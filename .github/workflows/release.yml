@@ -442,21 +442,62 @@ jobs:
   # The four server bundles (Linux and macOS only: server cores are Unix-only). The job waits for the four Unix mixdogd
   # artifacts in its own step, so it neither idles behind the Windows build nor holds a runner while it waits. The
   # macOS bundles are signed with the app's Developer ID before anything takes them. The packagers carry only their
-  # manifest; the bundles themselves become assets of the hidden draft, and the desktop fetches the one a server needs.
+  # manifest; the bundles themselves become assets of the hidden draft (server-bundle-assets), and the desktop fetches
+  # the one a server needs.
   server-cores:
-    needs: [identity, prepare-github-release]
+    needs: [identity]
     uses: ./.github/workflows/server-cores-build.yml
     permissions:
-      contents: write
+      contents: read
       actions: read
     with:
       ref: ${{ inputs.ref }}
       sign_darwin: true
-      tag: ${{ inputs.tag }}
-      release_id: ${{ needs.prepare-github-release.outputs.release_id }}
     secrets:
       MAC_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
       MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+
+  # The bundles are assets of the release, not of any package: a desktop carries their manifest and fetches the one a
+  # server needs when it installs there. They go to the hidden draft from the set every package takes (the signed one),
+  # checked first as the ssh install unpacks them; publish refuses a draft whose bundles are not the bytes this manifest
+  # lists (release-assets.mjs verify-desktop). The job is here and not in server-cores-build.yml: a called workflow may
+  # ask for no more access than its caller has, and the Linux verification calls that one with read access.
+  server-bundle-assets:
+    name: server-core-release-assets
+    needs: [server-cores, prepare-github-release]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # upload the bundles to the hidden draft release
+    outputs:
+      manifest: ${{ steps.manifest.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/assert-sha
+        with:
+          expected: ${{ inputs.ref }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: server-cores
+          path: server-cores-in
+      - name: Check every bundle against the manifest, unpacked as the ssh install unpacks it
+        run: node apps/desktop/scripts/verify-staged-package.mjs --server-set=server-cores-in
+      - name: Upload the bundles to the hidden draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_ID: ${{ needs.prepare-github-release.outputs.release_id }}
+          RELEASE_REF: ${{ inputs.ref }}
+        run: bash .github/scripts/upload-release-assets.sh server-cores-in/mixdog-server-*.tgz
+      - name: Hand the manifest to the publish check
+        id: manifest
+        run: echo "manifest=$(jq -c . server-cores-in/servers.json)" >> "$GITHUB_OUTPUT"
 
   # The npm package and the native runtime archives it points at (scripts/npm-platforms.mjs): one archive per platform from
   # the programs mixdogd-build.yml built once (mixdogd-<target> and mixdog-entry-<target>), and the package with the manifest
@@ -711,7 +752,7 @@ jobs:
 
   publish:
     name: publish-staged-release
-    needs: [coverage-gate, push-release-refs, prepared-runtime-join, validate, desktop-build, server-cores, pack-npm, verify-npm-install, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, linux-verify-full, linux-verify-sha-gate]
+    needs: [coverage-gate, push-release-refs, prepared-runtime-join, validate, desktop-build, server-cores, server-bundle-assets, pack-npm, verify-npm-install, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, linux-verify-full, linux-verify-sha-gate]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -806,7 +847,7 @@ jobs:
           LINUX_X64_ASSETS: ${{ needs.desktop-linux-x64.outputs.assets }}
           MERGED_FEED: ${{ steps.merged-feed.outputs.assets }}
           # The manifest every installer carries: the draft must hold each server bundle with the bytes it lists.
-          SERVER_BUNDLES_MANIFEST: ${{ needs.server-cores.outputs.manifest }}
+          SERVER_BUNDLES_MANIFEST: ${{ needs.server-bundle-assets.outputs.manifest }}
         shell: bash
         run: |
           set -euo pipefail

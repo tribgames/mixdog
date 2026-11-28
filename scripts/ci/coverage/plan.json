@@ -1682,7 +1682,7 @@
     },
     {
       "workflow": "release.yml",
-      "job": "server-cores",
+      "job": "server-bundle-assets",
       "kind": "staging",
       "gate": null,
       "reason": "uploads the four server bundles to the hidden draft only (the draft is public only at publish, which checks them against the manifest)",
@@ -1997,6 +1997,12 @@
     },
     {
       "workflow": "linux-desktop-verify.yml",
+      "job": "server-cores",
+      "reason": "calls a build workflow that makes run artifacts; no release-visible effect",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
       "job": "server-cores",
       "reason": "calls a build workflow that makes run artifacts; no release-visible effect",
       "owner": "release-engineering"
