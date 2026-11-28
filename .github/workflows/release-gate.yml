@@ -2262,12 +2262,14 @@ jobs:
       run:
         shell: bash
     steps: &mixdogd-steps
+      # The key names the features the build enables: a program built with others is never taken for these (run 46145354382 stored
+      # a mixdogd built with none, whose provider requests went to the real API).
       - name: Take the programs of these inputs from the store
         id: store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-store
-          key: mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-${{ needs.changes.outputs.store_key_mixdogd_dev }}
+          key: mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-dev-controls-${{ needs.changes.outputs.store_key_mixdogd_dev }}
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         if: steps.store.outputs.cache-hit != 'true'
         with:
@@ -2307,10 +2309,13 @@ jobs:
       # The parallel front end for the workspace crates: these programs only drive tests, none is shipped.
       - uses: ./.github/actions/rustc-threads
         if: steps.store.outputs.cache-hit != 'true'
+      # `--features dev-controls`, the feature of the selected mixdog-cli. Cargo reads `mixdog-cli/dev-controls` as the feature of a
+      # dependency named mixdog-cli, here mixdog-cli's own dev-dependency on itself, which a build of the programs never uses: the
+      # programs got it only while mixdog depended on mixdog-cli, and the mixdogd of run 46145354382 was built without it.
       - name: Build the mixdogd the desktop replays drive, and the programs the npm package check starts
         if: steps.store.outputs.cache-hit != 'true'
         run: |
-          cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd -p mixdog-entry --bin mixdog -p mixdog-askpass --bin mixdog-askpass --features mixdog-cli/dev-controls
+          cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd -p mixdog-entry --bin mixdog -p mixdog-askpass --bin mixdog-askpass --features dev-controls
           mkdir -p ../../mixdogd-store
           cp target/debug/mixdogd${{ matrix.exe }} target/debug/mixdog${{ matrix.exe }} target/debug/mixdog-askpass${{ matrix.exe }} ../../mixdogd-store/
       - name: Keep the programs in the store
@@ -2555,9 +2560,10 @@ jobs:
       #
       # The interactive scenarios of mixdog-entry (tests/node_free.rs) are ignored because they need the development mixdogd this
       # run's `mixdogd` job makes (mixdog-cli/dev-controls includes mixdog-ai/test-support): job core-entry runs them against that
-      # artifact, so no partition waits for a daemon. Its hand-off scenarios (tests/handoff.rs) are ignored because they need a built
-      # mixdogd beside mixdog: every system runs them as its `handoff` profile, Linux in core-entry against that artifact, Windows
-      # below and macOS in core-pg-macos against the mixdogd of their archive (the full gate's, which holds mixdog-cli).
+      # artifact, so no partition waits for a daemon. Its hand-off scenarios (tests/handoff.rs, and the `exec_` scenarios of
+      # tests/node_free.rs, which drive the stand-in provider) are ignored because they need a built mixdogd with that feature beside
+      # mixdog: every system runs them as its `handoff` profile, Linux in core-entry against that artifact, Windows below and macOS
+      # in core-pg-macos against the mixdogd of their archive (the full gate's, which holds mixdog-cli, built with its tests' features).
       - name: List the archive (unfiltered, and per profile that runs ignored tests)
         id: ignored-audit
         env:
@@ -2581,10 +2587,10 @@ jobs:
           fi
           if [[ "$OS" == linux ]]; then
             cargo nextest list "${reuse[@]}" --config-file native/core/.config/nextest.toml \
-              --run-ignored only -E 'package(mixdog-entry) & binary(node_free)' --message-format json > rust-lists/entry.json
+              --run-ignored only -E 'package(mixdog-entry) & binary(node_free) & not test(/^exec_/)' --message-format json > rust-lists/entry.json
           fi
           cargo nextest list "${reuse[@]}" --config-file native/core/.config/nextest.toml \
-            --run-ignored only -E 'package(mixdog-entry) & binary(handoff)' --message-format json > rust-lists/handoff.json
+            --run-ignored only -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' --message-format json > rust-lists/handoff.json
       # The lanes of release.yml `rust-lanes` (scripts/rust-core/k1-lanes.mjs) run `cargo test -p <package> <filter>`, and
       # a filter that selects no test fails that job after the packagers have started. Here, on Linux, each lane's package
       # and filter are checked against the unfiltered list of the archive core-build compiled (module declarations, #[path],
@@ -2609,8 +2615,8 @@ jobs:
           path: rust-lists
           if-no-files-found: error
           retention-days: 14
-      # The Windows hand-off (the job that ends mixdogd with mixdog among it) from the archive this job holds, beside the test legs:
-      # leg windows/core-entry/1of1, the Windows variant's `handoff` profile.
+      # The Windows hand-off (the job that ends mixdogd with mixdog among it, and the execs against the stand-in provider) from the
+      # archive this job holds, beside the test legs: leg windows/core-entry/1of1, the Windows variant's `handoff` profile.
       - name: Run the hand-off scenarios (Windows, against the mixdogd of the archive)
         id: handoff
         if: matrix.os == 'windows'
@@ -2621,7 +2627,7 @@ jobs:
         run: |
           node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/ci-ignored/junit.xml -- \
             --archive-file core-tests.tar.zst --workspace-remap native/core --config-file native/core/.config/nextest.toml --profile ci-ignored \
-            -E 'package(mixdog-entry) & binary(handoff)' -- --run-ignored only --no-tests=fail
+            -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' -- --run-ignored only --no-tests=fail
       - name: Upload the evidence of this leg
         if: ${{ !cancelled() && (steps.handoff.outcome == 'success' || steps.handoff.outcome == 'failure') }}
         uses: ./.github/actions/upload-evidence
@@ -2704,9 +2710,9 @@ jobs:
   # The interactive scenarios of mixdog-entry (tests/node_free.rs, the terminal interface and --plain, without Node): ignored in the
   # partitions because they drive the development mixdogd, so they run here, from the Linux archive against the Linux daemon of
   # this run, and the partitions depend on the archives alone. Selected when the archive holds mixdog-entry (core-select.mjs);
-  # the reconciliation credits the `entry` profile of the Linux variant to this leg. The hand-off scenarios (tests/handoff.rs) run
-  # against the same daemon laid out beside the archive's mixdog, the Linux variant's `handoff` profile: a pull request's archive
-  # may not hold mixdog-cli, whose mixdogd the other systems' full-gate archives have.
+  # the reconciliation credits the `entry` profile of the Linux variant to this leg. The hand-off scenarios (tests/handoff.rs and the
+  # `exec_` scenarios of tests/node_free.rs) run against the same daemon laid out beside the archive's mixdog, the Linux variant's
+  # `handoff` profile: a pull request's archive may not hold mixdog-cli, whose mixdogd the other systems' full-gate archives have.
   core-entry:
     needs: [changes, core-build-linux, mixdogd-linux]
     if: needs.changes.outputs.core_entry == 'true'
@@ -2755,7 +2761,7 @@ jobs:
           MIXDOGD_BIN="$PWD/native-dev/mixdogd" \
             node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/ci-ignored/junit.xml -- \
             --archive-file core-tests.tar.zst --workspace-remap native/core --config-file native/core/.config/nextest.toml --profile ci-ignored \
-            -E 'package(mixdog-entry) & binary(node_free)' -- --run-ignored only --no-tests=fail
+            -E 'package(mixdog-entry) & binary(node_free) & not test(/^exec_/)' -- --run-ignored only --no-tests=fail
       # After the entry scenarios whatever they ended, never after a failed setup.
       - name: Run the hand-off scenarios (against the development mixdogd)
         id: handoff
@@ -2767,7 +2773,7 @@ jobs:
           MIXDOGD_BIN="$PWD/native-dev/mixdogd" \
             node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/ci-ignored/junit.xml -- \
             --archive-file core-tests.tar.zst --workspace-remap native/core --config-file native/core/.config/nextest.toml --profile ci-ignored \
-            -E 'package(mixdog-entry) & binary(handoff)' -- --run-ignored only --no-tests=fail
+            -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' -- --run-ignored only --no-tests=fail
       - name: Upload the evidence of this leg
         if: ${{ !cancelled() && (steps.entry.outcome == 'success' || steps.entry.outcome == 'failure' || steps.handoff.outcome == 'success' || steps.handoff.outcome == 'failure') }}
         uses: ./.github/actions/upload-evidence
@@ -2895,7 +2901,7 @@ jobs:
               --profile "$profile" --run-ignored only --message-format json > "$RUNNER_TEMP/rust-lists/$profile.json"
           done
           cargo nextest list "${reuse[@]}" --config-file native/core/.config/nextest.toml \
-            --run-ignored only -E 'package(mixdog-entry) & binary(handoff)' --message-format json > "$RUNNER_TEMP/rust-lists/handoff.json"
+            --run-ignored only -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' --message-format json > "$RUNNER_TEMP/rust-lists/handoff.json"
           rm -rf "$RUNNER_TEMP/core-extract"
       - name: Upload the unfiltered nextest listings of this build variant
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -2936,8 +2942,9 @@ jobs:
             --config-file native/core/.config/nextest.toml --profile pg \
             -- --run-ignored only \
             --no-tests=fail --status-level slow --final-status-level slow --failure-output immediate-final --success-output never
-      # The hand-off of mixdog-entry (tests/handoff.rs) against the mixdogd of this archive, the full gate's, which holds mixdog-cli:
-      # the macOS variant's `handoff` profile, after the profiles whatever they ended, never after a failed listing.
+      # The hand-off of mixdog-entry (tests/handoff.rs, and the execs against the stand-in provider) against the mixdogd of this
+      # archive, the full gate's, which holds mixdog-cli: the macOS variant's `handoff` profile, after the profiles whatever they
+      # ended, never after a failed listing.
       - name: Run the hand-off scenarios (against the mixdogd of the archive)
         id: handoff
         if: ${{ !cancelled() && steps.ignored-audit.outcome == 'success' }}
@@ -2947,7 +2954,7 @@ jobs:
         run: |
           node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/ci-ignored/junit.xml -- \
             --archive-file core-tests.tar.zst --workspace-remap native/core --config-file native/core/.config/nextest.toml --profile ci-ignored \
-            -E 'package(mixdog-entry) & binary(handoff)' -- --run-ignored only --no-tests=fail
+            -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' -- --run-ignored only --no-tests=fail
       - name: Upload the evidence of this leg
         if: ${{ !cancelled() && (steps.services_pg.outcome == 'success' || steps.services_pg.outcome == 'failure' || steps.pg.outcome == 'success' || steps.pg.outcome == 'failure' || steps.handoff.outcome == 'success' || steps.handoff.outcome == 'failure') }}
         uses: ./.github/actions/upload-evidence

@@ -150,9 +150,9 @@ impl Drop for PendingConnect {
     }
 }
 
-/// The first connect of a scope in progress. Dropped without having returned (a panic, or the task
-/// cancelled), it records the failure on the scope, which stays open; dropped either way it settles
-/// the readiness barrier, so no opener or queued operation waits for ever.
+/// The first connect of a scope in progress. Dropped without having returned (its task cancelled), it
+/// records the failure on the scope, which stays open; dropped either way it settles the readiness
+/// barrier, so no opener or queued operation waits for ever.
 struct FirstConnect<'a> {
     cell: &'a Arc<Cell>,
     returned: bool,
@@ -161,8 +161,7 @@ struct FirstConnect<'a> {
 impl Drop for FirstConnect<'_> {
     fn drop(&mut self) {
         if !self.returned {
-            let why = if std::thread::panicking() { "the initial MCP connect panicked" } else { "the initial MCP connect was cancelled" };
-            *lock(&self.cell.failure) = Some(why.to_owned());
+            *lock(&self.cell.failure) = Some("the initial MCP connect was cancelled".to_owned());
         }
         self.cell.ready.send_replace(true);
     }
@@ -427,7 +426,7 @@ impl ScopeRuntime {
 
     /// The scope's first connect: a full connect (`connectAll`, `connect.mjs:98`). The readiness
     /// barrier is settled on every way out (Node clears `mcpConnectInFlight` in a `finally`,
-    /// `connect.mjs:61`): the connect returning, panicking or being cancelled with its task. One that
+    /// `connect.mjs:61`): the connect returning or being cancelled with its task. One that
     /// does not return leaves the failure recorded on the scope, which stays open and in the fan-out
     /// ([`FirstConnect`]), as Node keeps the runtime and records the failed connect.
     async fn first_connect(&self, cell: &Arc<Cell>, generation: u64) {

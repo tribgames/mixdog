@@ -332,11 +332,17 @@ consumes it (the test runs the selection over a table of paths).
   and on Linux the lane-filter check) are produced by `core-list-linux` on Linux, `core-list-windows` on Windows and
   `core-pg-macos` on macOS (list legs `<os>/core-list/1of1` in `plan.json` `listLegs`), beside the legs rather than on the first of
   them. The
-  ignored interactive scenarios of `mixdog-entry` (`tests/node_free.rs`) drive the dev daemon, so `core-entry` (leg
+  ignored interactive scenarios of `mixdog-entry` (`tests/node_free.rs`) drive the dev daemon (built with
+  `--features dev-controls`, so its provider requests take the stand-in's pin), so `core-entry` (leg
   `linux/core-entry/1of1`, the Linux variant's `entry` profile) runs them from the Linux archive against the Linux daemon. Its
-  hand-off scenarios (`tests/handoff.rs`) need a built `mixdogd` beside `mixdog` and are every variant's `handoff` profile:
+  hand-off scenarios (`tests/handoff.rs`, and the `exec_` scenarios of `tests/node_free.rs`, which a terminal program hands to
+  the `mixdogd` beside it) need a built `mixdogd` beside `mixdog` and are every variant's `handoff` profile:
   `core-entry` runs them against the same daemon (slot `handoff`), `core-list-windows` (leg `windows/core-entry/1of1`) and
-  `core-pg-macos` (slot `handoff` of `macos/core-pg/1of1`) against the `mixdogd` of the full gate's archive. A pull
+  `core-pg-macos` (slot `handoff` of `macos/core-pg/1of1`) against the `mixdogd` of the full gate's archive. Every scenario's
+  proxy variables name a loopback fence that closes what it takes, so a `mixdogd` that ignores the pin fails the scenario
+  instead of reaching a provider, the ACP agents are off (`MIXDOG_FEATURE_ACP_AGENTS=0`), so a daemon runs no agent CLI
+  of the host's, and the daemon has no memory runtime (`MIXDOG_DAEMON_SKIP_MEMORY=1`), so a turn downloads no PostgreSQL
+  runtime. A pull
   request and a push archive the changed crates and their reverse dependencies (the whole workspace for a core input outside
   the crates); the full gate archives the whole workspace. Only a build of every crate on main writes the dependency cache. The
   doctests (`cargo test --doc` of `mixdog-core-api` and `mixdog-image-egress`, `run-doctest.mjs`) are `core-doctests`, leg

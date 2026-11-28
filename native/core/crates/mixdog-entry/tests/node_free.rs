@@ -1,6 +1,7 @@
 //! The interactive and the `exec` scenarios need `mixdogd` (`MIXDOGD_BIN`, or the one beside the test's target folder) built with
 //! mixdog-ai's `test-support` feature, so its provider requests reach the stand-in (`REPLAY_PROVIDER_PIN`); they run with
-//! `-- --ignored`. An `exec` runs on the `mixdogd` beside the program, so those scenarios lay the program out beside it.
+//! `-- --ignored`. A `mixdogd` without it sends them to the sandbox's proxy fence, which closes them on this machine, and the
+//! scenario fails saying so. An `exec` runs on the `mixdogd` beside the program, so those scenarios lay the program out beside it.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "the test runs the binary as a process and lays out folders")]
 
 #[path = "support/procs.rs"]
@@ -46,8 +47,9 @@ impl Steps<'_> {
     /// stayed blank in the release gate's `core-entry` job, where only the `--plain` screen named the boot error.
     fn state(&self) -> String {
         format!(
-            "stand-in requests: {}; interpreter runs: {:?}; the screen:\n{}\nwhat the core left of its end:\n{}",
+            "stand-in requests: {}; {}; interpreter runs: {:?}; the screen:\n{}\nwhat the core left of its end:\n{}",
             self.stand_in.requests(),
+            fenced(self.sandbox),
             self.daemon.interpreter_runs(),
             self.pty.screen().join("\n"),
             left_by_the_core(self.sandbox.root())
@@ -124,6 +126,15 @@ impl DaemonInstall {
     }
 }
 
+/// The connections of the run that went past the stand-in to the sandbox's fence, what they asked for, and what that means.
+fn fenced(sandbox: &Sandbox) -> String {
+    format!(
+        "connections fenced: {} {:?} (requests of the run that did not take the stand-in's pin; a mixdogd without mixdog-ai/test-support ignores it)",
+        sandbox.fenced(),
+        sandbox.fenced_requests()
+    )
+}
+
 /// What a core left of its end under the sandbox: the crash capture's records (`daemon-crash`) and every log, the end of each.
 fn left_by_the_core(root: &std::path::Path) -> String {
     const TAIL: usize = 2000;
@@ -186,6 +197,7 @@ fn the_terminal_interface_boots_answers_and_exits_without_node() {
     assert!(started.is_empty(), "started {started:?}");
     assert_eq!(daemon.interpreter_runs(), "", "the install's interpreter was run");
     assert!(stand_in.requests() >= 1);
+    assert_eq!(sandbox.fenced(), 0, "{state}");
 }
 
 #[test]
@@ -208,17 +220,20 @@ fn plain_answers_one_turn_without_node() {
     assert_eq!(code, Some(0), "/quit did not end the REPL; {state}");
     assert!(started.is_empty(), "started {started:?}");
     assert_eq!(daemon.interpreter_runs(), "", "the install's interpreter was run");
+    assert_eq!(sandbox.fenced(), 0, "{state}");
 }
 
 /// Runs `program args` to its end with the sandbox's environment and the stand-in's pin; (exit code, stdout, stderr, the Node or
-/// Electron images the watcher saw).
+/// Electron images the watcher saw). A run whose provider requests went past the stand-in fails here, before its answer is judged.
 fn run(program: &std::path::Path, sandbox: &Sandbox, stand_in: &StandIn, args: &[&str]) -> (Option<i32>, String, String, Vec<String>) {
     let mut command = Command::new(program);
     command.args(args).current_dir(sandbox.work()).env_clear().envs(sandbox.env()).envs(stand_in.pin());
     let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let watch = procs::Watch::start(child.id());
     let output = child.wait_with_output().unwrap();
-    (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned(), watch.finish())
+    let (out, err) = (String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned());
+    assert_eq!(sandbox.fenced(), 0, "{}\nstdout: {out}\nstderr: {err}", fenced(sandbox));
+    (output.status.code(), out, err, watch.finish())
 }
 /// An install's `js-runtime.json` over the interpreter `program` and this checkout's package.
 fn runtime_manifest(program: &std::path::Path) -> String {

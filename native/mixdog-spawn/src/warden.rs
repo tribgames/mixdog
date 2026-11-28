@@ -387,6 +387,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn an_interrupted_session_gets_its_sigint_and_is_killed_only_after_its_wait() {
+        use std::io::BufRead;
         use std::os::fd::IntoRawFd;
         use std::os::unix::process::CommandExt;
         use std::os::unix::process::ExitStatusExt;
@@ -397,13 +398,18 @@ mod tests {
         let warden = std::thread::spawn(move || watch::watch(input));
         let leader = |script: &str| {
             let mut shell = std::process::Command::new("sh");
-            shell.args(["-c", script]);
+            shell.args(["-c", script]).stdout(std::process::Stdio::piped());
             // SAFETY: the hook only calls the async-signal-safe setsid.
             unsafe { shell.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
-            shell.spawn().unwrap()
+            let mut shell = shell.spawn().unwrap();
+            // A SIGINT that came before the trap would end the shell the default way.
+            let mut set = String::new();
+            std::io::BufReader::new(shell.stdout.take().unwrap()).read_line(&mut set).unwrap();
+            assert_eq!(set, "set\n", "the shell set its trap");
+            shell
         };
-        let mut stops = leader("trap 'exit 7' INT; while :; do sleep 0.1; done");
-        let mut ignores = leader("trap '' INT; while :; do sleep 0.1; done");
+        let mut stops = leader("trap 'exit 7' INT; echo set; while :; do sleep 0.1; done");
+        let mut ignores = leader("trap '' INT; echo set; while :; do sleep 0.1; done");
         tie(stops.id(), End::Interrupt(std::time::Duration::from_secs(30))).unwrap();
         tie(ignores.id(), End::Interrupt(std::time::Duration::from_millis(300))).unwrap();
         // The owner's end: the last writer of the warden's input closes.

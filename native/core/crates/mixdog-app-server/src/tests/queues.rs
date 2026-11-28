@@ -323,19 +323,3 @@ async fn requests_of_a_closed_connection_are_dropped_unrun() {
     finished.await.unwrap();
     assert!(log.lock().unwrap().is_empty());
 }
-
-#[tokio::test]
-async fn a_panicking_request_frees_its_key() {
-    let queues = setup();
-    queues.enqueue(global("k"), Access::Exclusive, CancellationToken::new(), Box::pin(async { panic!("handler bug") }));
-    let (done, finished) = oneshot::channel::<()>();
-    queues.enqueue(
-        global("k"),
-        Access::Exclusive,
-        CancellationToken::new(),
-        Box::pin(async move {
-            let _ = done.send(());
-        }),
-    );
-    finished.await.unwrap();
-}

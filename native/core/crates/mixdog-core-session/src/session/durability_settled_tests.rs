@@ -117,27 +117,4 @@ async fn settled_answers_an_error_when_a_record_from_before_it_failed() {
     );
 }
 
-/// A thread whose actor ends with a record from before the call not yet acked: nobody commits it now, so the call answers
-/// that failure, naming the thread, instead of waiting for ever.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn settled_answers_an_error_when_the_thread_ends_with_a_record_unwritten() {
-    let rig = Rig::new();
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    let (arrived, _go) = rig.store.hold_title("held");
-    let mut renamed = Box::pin(handle.request(rename(&handle, "op-held", "held")));
-    assert!(futures::poll!(renamed.as_mut()).is_pending());
-    tokio::time::timeout(DEADLINE, arrived.notified()).await.expect("the record did not reach the store within 10 s");
-    let settling = directory.durability_settled();
-    assert_eq!(settling.pending(), vec![format!("thread {}: the thread's records", handle.id.as_str())]);
-    handle.inbox.send(super::actor::Inbox::Unwind(super::actor::UnwindAt::Now)).await.expect("the actor takes the inbox");
-    let answer = tokio::time::timeout(DEADLINE, settling.wait()).await.expect("settled did not answer within 10 s of the thread's end");
-    let error = answer.expect_err("an unwritten record from before the call is the call's error");
-    assert!(
-        error.starts_with(&format!("thread {}: the thread's records: write ", handle.id.as_str()))
-            && error.ends_with("failed: the thread ended before the record was committed"),
-        "{error}"
-    );
-}
-
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);

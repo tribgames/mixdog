@@ -325,23 +325,6 @@ impl HeaderMoves {
 pub type AwaitingHeaderUpdate =
     Box<dyn FnOnce(mixdog_store::schema::record::Header) -> futures::future::BoxFuture<'static, mixdog_store::schema::record::HeaderChange> + Send>;
 
-/// Where a test's injected unwind of the actor happens.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) enum UnwindAt {
-    /// As the actor takes the message.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used by this crate's unit tests; compiled for test-support so the hooks around it behave as in a test build")
-    )]
-    Now,
-    /// As the actor takes the next `Ctl::Delete`, before it answers it.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used by this crate's unit tests; compiled for test-support so the hooks around it behave as in a test build")
-    )]
-    Delete,
-}
-
 /// What waits on a scheduled compaction: the requests asked meanwhile, in arrival order, and
 /// whether the settled turn's Goal continues.
 pub(super) struct AfterCompaction {
@@ -1114,13 +1097,6 @@ pub(crate) enum Inbox {
         update: AwaitingHeaderUpdate,
         tx: Waiter,
     },
-    /// A test's injected unwind of the actor.
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used by this crate's unit tests; compiled for test-support so the hooks around it behave as in a test build")
-    )]
-    Unwind(UnwindAt),
     /// The end of a test's marked turn (`ControlCell::ask_marked`; Node's `markSessionDone`): the mark is cleared and
     /// the prune the turn stopped runs, as a turn's end runs it (`run_ended`).
     #[cfg(test)]
@@ -1613,9 +1589,6 @@ pub(crate) struct SessionActor {
     seed: Option<super::seams::SeededThread>,
     /// A created thread whose `session` record has not settled yet: its failure ends the thread.
     uncreated: bool,
-    /// A test's injected unwind waits for the next `Ctl::Delete` (`UnwindAt::Delete`).
-    #[cfg(any(test, feature = "test-support"))]
-    unwind_at_delete: bool,
     deps: Arc<SessionDeps>,
     cell: Arc<ControlCell>,
     feed: Arc<dyn Feed>,
@@ -2211,8 +2184,6 @@ impl SessionActor {
             slot: None,
             seed: None,
             uncreated: false,
-            #[cfg(any(test, feature = "test-support"))]
-            unwind_at_delete: false,
             id,
             cell,
             feed,
@@ -5549,10 +5520,6 @@ impl SessionActor {
             Inbox::ProjectMove { target, projects, tx } => self.project_move(target, projects, tx),
             // Awaited by the run loop, which handles it before this match.
             Inbox::UpdateHeaderAwaiting { .. } => unreachable!("the run loop awaits it"),
-            #[cfg(any(test, feature = "test-support"))]
-            Inbox::Unwind(UnwindAt::Now) => panic!("the test's injected unwind"),
-            #[cfg(any(test, feature = "test-support"))]
-            Inbox::Unwind(UnwindAt::Delete) => self.unwind_at_delete = true,
             #[cfg(test)]
             Inbox::AskEnded => {
                 self.cell.ask_marked.store(false, SeqCst);

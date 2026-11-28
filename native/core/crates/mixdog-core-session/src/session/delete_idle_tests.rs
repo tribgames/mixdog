@@ -433,13 +433,20 @@ async fn replay(name: &str, world: &World) -> Value {
             world.flags(true, false).await;
             json!({ "reply": world.ask(&id, stale).await })
         }
-        // The thread's actor ends as it takes the close: the close cannot be carried out. (An actor that has ended leaves no
-        // slot behind, so a later close opens the thread again.)
+        // The shutdown seals the directory and stops the thread while the delete waits after its judgment: the close finds
+        // the thread no longer loaded and may not open it again.
         "close-failed" => {
-            world.handle.inbox.send(super::actor::Inbox::Unwind(super::actor::UnwindAt::Delete)).await.expect("the actor runs");
-            // The patch is answered after the actor took the unwind's message (one inbox, in order).
             world.flags(true, false).await;
-            let reply = world.ask(&id, same).await;
+            let (arrived_tx, arrived) = tokio::sync::oneshot::channel();
+            let (go, go_rx) = tokio::sync::oneshot::channel();
+            super::delete::JUDGED_HOLDS.lock().unwrap().push((id.clone(), arrived_tx, go_rx));
+            let shutdown = async {
+                arrived.await.expect("the delete judged");
+                world.directory.shutdown().await;
+                assert!(!world.directory.is_open(&world.handle.id), "the shutdown stopped the thread");
+                go.send(()).expect("the delete waits");
+            };
+            let (reply, ()) = tokio::join!(world.ask(&id, same), shutdown);
             json!({ "reply": reply })
         }
         other => panic!("no situation for the case {other}"),

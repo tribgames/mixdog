@@ -168,17 +168,12 @@ enum Settled {
     Flushed(tokio::sync::oneshot::Sender<()>),
 }
 
-/// Marks the projector stopped when its task ends, and says so once when a panic ended it.
+/// Marks the projector stopped when its task ends.
 struct StopMark(Arc<std::sync::atomic::AtomicBool>);
 
 impl Drop for StopMark {
     fn drop(&mut self) {
         self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-        if std::thread::panicking() {
-            tracing::error!(
-                "the index projector stopped: lists answer what the index holds from now on, and the sessions written since are re-projected at the next start"
-            );
-        }
     }
 }
 
@@ -745,16 +740,6 @@ mod projector_tests {
     fn empty_projection(session: &str) -> Projection {
         let head = CatalogHead { session: session.into(), log_id: "L".into(), base_session: None, header: Default::default() };
         Projection { session: session.into(), frames: Vec::new(), head: Arc::new(head) }
-    }
-
-    /// A projector whose task died (a panic while projecting) leaves its count of queued projections behind; a list must not wait
-    /// on it from then on: the wait that was pending ends, and no later list gets one.
-    #[tokio::test]
-    async fn a_projector_that_died_is_not_waited_on() {
-        let projector = Projector::spawn_with(|_| async { Ok(async { panic!("the projection panicked") }) });
-        projector.send(empty_projection("sess_lost"));
-        projector.settle().expect("a queued projection is pending").await;
-        assert!(projector.settle().is_none(), "a dead projector is waited on");
     }
 
     /// A session write the index failed to take is never answered as in the index: the wait after it (`ThreadStore::indexed`,

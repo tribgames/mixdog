@@ -1000,12 +1000,14 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
   assert.equal(gate.jobs['core-entry'].env.MIXDOG_LEG, 'linux/core-entry/1of1');
   assert.equal(run.env.MIXDOG_SLOT, 'entry');
   assert.equal(gate.jobs['core-entry'].if, "needs.changes.outputs.core_entry == 'true'");
-  for (const text of [rust.run, run.run]) assert.match(text, /package\(mixdog-entry\) & binary\(node_free\)/);
-  // the hand-off scenarios run on every system from its own archive with a built mixdogd beside mixdog (Linux: the daemon core-entry
-  // downloads; macOS and Windows: the full gate's archive holds mixdog-cli's), each the `handoff` profile of its variant, listed with
-  // the run's filter
+  for (const text of [rust.run, run.run])
+    assert.match(text, /package\(mixdog-entry\) & binary\(node_free\) & not test\(\/\^exec_\/\)'/);
+  // the hand-off scenarios (and the execs, which a terminal program hands to its mixdogd) run on every system from its own archive
+  // with a built mixdogd beside mixdog (Linux: the daemon core-entry downloads; macOS and Windows: the full gate's archive holds
+  // mixdog-cli's), each the `handoff` profile of its variant, listed with the run's filter
   const plan = JSON.parse(read('scripts/ci/coverage/plan.json'));
-  const handoffFilter = /-E 'package\(mixdog-entry\) & binary\(handoff\)' -- --run-ignored only --no-tests=fail/;
+  const handoffSet = String.raw`package\(mixdog-entry\) & \(binary\(handoff\) \| \(binary\(node_free\) & test\(\/\^exec_\/\)\)\)`;
+  const handoffFilter = new RegExp(`-E '${handoffSet}' -- --run-ignored only --no-tests=fail`);
   for (const [os, job, leg] of [
     ['linux', 'core-entry', 'linux/core-entry/1of1'],
     ['macos', 'core-pg-macos', 'macos/core-pg/1of1'],
@@ -1023,7 +1025,7 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
   for (const text of [rust.run, macList.run])
     assert.match(
       text,
-      /--run-ignored only -E 'package\(mixdog-entry\) & binary\(handoff\)' --message-format json > "?(\$RUNNER_TEMP\/)?rust-lists\/handoff\.json/
+      new RegExp(`--run-ignored only -E '${handoffSet}' --message-format json > "?(\\$RUNNER_TEMP/)?rust-lists/handoff\\.json`)
     );
   const readers = stepsOf(gate.jobs.changes).find((step) => /check-clean-checkout\.mjs --readers/.test(step.run ?? ''));
   assert.equal(readers['continue-on-error'], true, 'the reader scan is advice, like the silent-return scan');
@@ -1240,6 +1242,15 @@ test('release-gate.yml: a program of unchanged inputs is taken from a store keye
     );
     assert.match(save.if, /steps\.store\.outputs\.cache-hit != 'true'/, job);
     assert.equal(save.with.path, steps[restore].with.path, job);
+  }
+  // The development mixdogd gets its controls as the selected mixdog-cli's own feature: `mixdog-cli/dev-controls` reaches only
+  // mixdog-cli's dev-dependency on itself, and the mixdogd of run 46145354382 was built without them. The store key names them.
+  for (const job of ['mixdogd-linux', 'mixdogd-windows']) {
+    const steps = stepsOf(gate.jobs[job]);
+    const build = steps.find((step) => /Build the mixdogd the desktop replays drive/.test(step.name ?? ''));
+    assert.match(build.run, /-p mixdog-cli --bin mixdogd .*--features dev-controls\s/, job);
+    assert.doesNotMatch(build.run, /mixdog-cli\/dev-controls/, job);
+    assert.match(steps.find((step) => step.id === 'store').with.key, /-dev-controls-\$\{\{ needs\.changes/, job);
   }
   // the dependency entry is written by a build of every crate only, never by a push's selection
   for (const step of stepsOf(gate.jobs['core-build-linux']).filter((s) =>

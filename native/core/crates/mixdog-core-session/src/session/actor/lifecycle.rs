@@ -13,10 +13,6 @@ impl SessionActor {
         mark: oneshot::Receiver<serde_json::Map<String, Value>>,
         marked: oneshot::Sender<Result<(), RunError>>,
     ) {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.unwind_at_delete {
-            panic!("the test's injected unwind at a delete");
-        }
         // Another delete holds the thread: it is gone for this one.
         if self.deleting {
             let _ = closed.send(Err("missing"));

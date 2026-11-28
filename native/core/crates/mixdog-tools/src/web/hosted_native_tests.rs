@@ -405,9 +405,6 @@ fn a_turn_hears_the_newest_live_registration_of_its_session() {
     sinks.report(Some("s1"), || json!({}));
     sinks.report(Some("other"), || json!({}));
     assert_eq!(*heard.lock().unwrap(), vec!["b", "b"]);
-    let third = sinks.register("s2", Arc::new(|_| panic!("boom")));
-    sinks.report(Some("s2"), || json!({}));
-    drop(third);
 }
 
 /// Cases that differ only in the thread's Main route: the route and the candidates it resolves to.

@@ -1758,47 +1758,6 @@ async fn a_control_start_cancelled_after_its_create_leaves_a_synced_thread() {
     assert_eq!(directory.control_ids(), [id]);
 }
 
-/// Actor panics before the reply. An actor that unwinds while the thread's first record is at the store releases its slot before it
-/// drops the create's reply: the caller learns the thread is closing and finds it unlisted, with no slot left behind.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_control_actor_that_unwinds_before_its_reply_leaves_nothing_to_sync() {
-    let rig = Rig::new();
-    let directory = Arc::new(SessionDirectory::new(Arc::new(rig.deps_parts(rig.store.clone()))));
-    let (arrived, go) = (Arc::new(tokio::sync::Notify::new()), std::sync::mpsc::channel());
-    *lock(&rig.store.create_gate) = Some((arrived.clone(), go.1));
-    let start = tokio::spawn({
-        let directory = directory.clone();
-        async move { start_control(&directory, "op-control").await }
-    });
-    arrived.notified().await;
-    let [id] = <[ThreadId; 1]>::try_from(directory.control_ids()).expect("the published control thread");
-    let handle = directory.handle(&id).expect("published");
-    handle.inbox.send(super::actor::Inbox::Unwind(super::actor::UnwindAt::Now)).await.expect("the actor runs");
-    let ended = start.await.expect("joined").err().expect("the create's reply is gone");
-    assert!(matches!(ended, CoreError::ThreadClosing { .. }), "{ended:?}");
-    assert!(directory.handle(&id).is_none());
-    assert!(directory.control_ids().is_empty());
-    go.0.send(()).expect("lane waits");
-}
-
-/// Actor panics after the reply, then reopen. An actor that unwinds after its thread was created releases its slot: the thread is not
-/// live and is not synced. Reopened, the thread is the control session again, from the kind its own record carries.
-#[tokio::test(start_paused = true)]
-async fn a_control_actor_that_unwinds_after_its_reply_is_unlisted_until_it_is_reopened() {
-    let rig = Rig::new();
-    let directory = SessionDirectory::new(rig.deps());
-    let id = start_control(&directory, "op-control").await.expect("control start");
-    let handle = directory.handle(&id).expect("loaded");
-    assert_eq!(directory.control_ids(), [id.clone()]);
-    handle.inbox.send(super::actor::Inbox::Unwind(super::actor::UnwindAt::Now)).await.expect("the actor runs");
-    handle.inbox.closed().await;
-    assert!(directory.handle(&id).is_none());
-    assert!(directory.control_ids().is_empty());
-    let reopened = directory.open_handle(&id, &CallContext::internal("test")).await.expect("reopened");
-    assert!(!Arc::ptr_eq(&reopened, &handle));
-    assert_eq!(directory.control_ids(), [id]);
-}
-
 /// Close. A control thread the idle close tombstones leaves the directory and is not synced.
 #[tokio::test(start_paused = true)]
 async fn a_closed_control_thread_is_not_synced() {
@@ -7888,7 +7847,7 @@ async fn a_header_without_an_epoch_is_named_one_and_keeps_its_provider_state() {
 }
 
 /// The prefix guard is the actor incarnation's: the runs of one actor share it (a turn's guard is the next turn's baseline), and an
-/// actor that ends, however it ends, takes it along, so a replacement starts its first run on none (the agent that failed with
+/// actor that ends takes it along, so a replacement starts its first run on none (the agent that failed with
 /// `Session state changed unexpectedly.` a minute after its turn ended was refused by the old actor's guard).
 #[tokio::test(start_paused = true)]
 async fn the_prefix_guard_goes_with_the_actor_incarnation_that_kept_it() {
@@ -7918,15 +7877,8 @@ async fn the_prefix_guard_goes_with_the_actor_incarnation_that_kept_it() {
     let reopened = directory.open_handle(&handle.id, &connection()).await.expect("reopen");
     turn(&reopened, "hello", "op-3").await;
     eventually_on!(&[&reopened.cell.stepped], || (idle(&reopened) && lock(&seen).len() == 3 && !reopened.turn_busy()).then_some(())).await;
-    // Ended by an unwind, which releases the slot without an unload.
-    reopened.inbox.send(super::actor::Inbox::Unwind(super::actor::UnwindAt::Now)).await.expect("the actor runs");
-    reopened.inbox.closed().await;
-    assert!(directory.handle(&handle.id).is_none());
-    let replacement = directory.open_handle(&handle.id, &connection()).await.expect("reopen after the unwind");
-    turn(&replacement, "hello", "op-4").await;
-    eventually_on!(&[&replacement.cell.stepped], || (idle(&replacement) && lock(&seen).len() == 4 && !replacement.turn_busy()).then_some(())).await;
     let kept = Some(mixdog_agent::prefix_guard::Snapshot { provider: "kept".into(), ..Default::default() });
-    assert_eq!(*lock(&seen), [None, kept, None, None], "first run, the same actor's next run, the run after an unload, the run after an unwind");
+    assert_eq!(*lock(&seen), [None, kept, None], "first run, the same actor's next run, the run after an unload");
 }
 
 #[tokio::test(start_paused = true)]

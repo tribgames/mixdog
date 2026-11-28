@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { chmod, cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -48,6 +49,23 @@ const sha256File = async (file) =>
     .update(await readFile(file))
     .digest('hex');
 
+/** Runs tar in `cwd` on `archive` as its stdin, or as its stdout when `create`. No path reaches tar: GNU tar (first on
+ *  PATH under Git for Windows) reads a drive-letter archive path as a remote host. */
+async function tarThrough(archive, args, { cwd, create = false }) {
+  const file = await open(archive, create ? 'w' : 'r');
+  try {
+    const child = spawn('tar', args, { cwd, stdio: create ? ['ignore', file.fd, 'pipe'] : [file.fd, 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => {
+      stderr += chunk;
+    });
+    const [code, signal] = await once(child, 'close');
+    if (code !== 0) throw new Error(`tar ${args.join(' ')} in ${cwd} failed (${signal ?? `exit ${code}`}): ${stderr.trim()}`);
+  } finally {
+    await file.close();
+  }
+}
+
 /** The pinned Node of `key`: downloads its release tarball (checked against the pinned sha256), keeps only
  *  `bin/node` and `LICENSE`. Cached under `cacheDir`. */
 export async function fetchPinnedNode(key, cacheDir, { pin, fetchImpl = fetch } = {}) {
@@ -79,15 +97,7 @@ export async function fetchPinnedNode(key, cacheDir, { pin, fetchImpl = fetch } 
   }
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
-  await execFileAsync('tar', [
-    '-xzf',
-    archive,
-    '-C',
-    dir,
-    '--strip-components=1',
-    `${name}/bin/node`,
-    `${name}/LICENSE`,
-  ]);
+  await tarThrough(archive, ['-xzf', '-', '--strip-components=1', `${name}/bin/node`, `${name}/LICENSE`], { cwd: dir });
   await cp(join(dir, 'bin', 'node'), node);
   await rm(join(dir, 'bin'), { recursive: true, force: true });
   return { node, license, version: wanted.version };
@@ -265,7 +275,7 @@ export async function createBundleArchive({ binary, payloadDir, out }) {
   const moved = join(assembly, 'payload');
   await rename(payloadDir, moved);
   try {
-    await execFileAsync('tar', ['-czf', out, '-C', assembly, 'mixdogd', 'payload'], { maxBuffer: 16 * 1024 * 1024 });
+    await tarThrough(out, ['-czf', '-', 'mixdogd', 'payload'], { cwd: assembly, create: true });
   } finally {
     await rename(moved, payloadDir);
     await rm(assembly, { recursive: true, force: true });

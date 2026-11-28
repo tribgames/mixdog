@@ -46,8 +46,6 @@ struct Configs {
     configs: Mutex<Vec<McpServerConfig>>,
     gates: Mutex<VecDeque<Gate>>,
     resolves: Mutex<usize>,
-    /// The next resolve that was let on panics.
-    panic_next: std::sync::atomic::AtomicBool,
     /// The plugin data folders a resolve answers, by server name.
     data_folders: Mutex<Vec<(String, PathBuf)>>,
     /// The data folders made, in order.
@@ -66,9 +64,6 @@ impl ScopeConfigs for Configs {
         if let Some((entered, go)) = gate {
             let _ = entered.send(());
             let _ = go.await;
-        }
-        if self.panic_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            panic!("the configuration could not be read");
         }
         Resolved { configs: snapshot, targets: only.map(|name| vec![name.to_owned()]).unwrap_or_default(), data_folders: lock(&self.data_folders).clone() }
     }
@@ -132,11 +127,11 @@ fn a_recorded_scope_failure_marks_only_the_server_it_names() {
         let row = |name: &str| status["servers"].as_array().unwrap().iter().find(|row| row["name"] == name).cloned().unwrap();
         (row("linear"), row("mcp"), status["failedCount"].clone())
     };
-    let (linear, generic, failed) = status_of(Some("the initial MCP connect panicked"));
+    let (linear, generic, failed) = status_of(Some("the initial MCP connect was cancelled"));
     assert_eq!(linear["status"], "disconnected");
     assert_eq!(linear["error"], json!(null));
     assert_eq!(generic["status"], "failed");
-    assert_eq!(generic["error"], "the initial MCP connect panicked");
+    assert_eq!(generic["error"], "the initial MCP connect was cancelled");
     assert_eq!(failed, 1);
     let (linear, generic, failed) = status_of(None);
     assert_eq!((linear["status"].clone(), generic["status"].clone(), failed), (json!("disconnected"), json!("disconnected"), json!(0)));
@@ -537,41 +532,6 @@ async fn a_newer_full_connect_voids_the_older_operations_and_the_last_configurat
     assert!(hub.servers_in("s1").is_empty());
     assert!(!hub.is_released("s1") && runtime.is_open("s1"), "voiding operations leaves the scope itself open");
 }
-/// A panic in a scope's first connect settles the readiness barrier and records the failure on the
-/// scope, which stays open: both openers are released and succeed (a session's seed is not refused),
-/// the scope stays in the fan-out, and a later reconcile connects what the first connect did not.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_panic_in_the_first_connect_is_recorded_and_a_later_reconcile_recovers() {
-    let Rig { runtime, hub, configs, .. } = rig();
-    configs.set(&["alpha"]);
-    let (entered, go) = configs.arm();
-    configs.panic_next.store(true, std::sync::atomic::Ordering::SeqCst);
-    let first = tokio::spawn({
-        let runtime = runtime.clone();
-        async move { runtime.open("s1", "lead", "/w").await }
-    });
-    entered.await.unwrap();
-    let second = tokio::spawn({
-        let runtime = runtime.clone();
-        async move { runtime.open("s1", "worker", "/w").await }
-    });
-    // Both are at the barrier when the connect panics.
-    let mut waiting = runtime.waiting("s1").expect("the scope is open");
-    waiting.wait_for(|count| *count == 2).await.unwrap();
-    go.send(()).unwrap();
-    assert_eq!(first.await.unwrap(), Ok(()), "the opener is not left waiting, nor refused");
-    assert_eq!(second.await.unwrap(), Ok(()));
-    assert!(runtime.is_open("s1") && !hub.is_released("s1"), "the scope is kept");
-    assert_eq!(runtime.failure_of("s1").as_deref(), Some("the initial MCP connect panicked"), "the failure is recorded");
-    assert!(hub.servers_in("s1").is_empty(), "nothing was connected");
-    let fan = runtime.fan_out(&Op::Reconcile);
-    assert_eq!(fan.len(), 1, "the failed scope is still in the fan-out");
-    for task in fan {
-        task.await.unwrap();
-    }
-    assert!(ready(&hub.server_in("s1", "alpha").unwrap().state()), "the reconcile connected the server");
-    assert_eq!(runtime.failure_of("s1"), None, "an operation that applied clears the failure");
-}
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_server_is_connected_again_by_the_next_operation_once_per_operation() {
     let Rig { runtime, hub, configs, .. } = rig();
@@ -722,51 +682,6 @@ async fn starting_the_runtime_scope_does_not_wait_for_its_connect_but_an_operati
     assert!(ready(&hub.server_in(&scope, "alpha").unwrap().state()));
     assert_eq!(configs.resolves(), 2, "the operation resolved after the first connect, in its own turn");
     assert_eq!(runtime.runtime_ready().await.as_deref(), Some(scope.as_str()));
-}
-#[tokio::test]
-async fn a_reconcile_requested_before_the_first_connect_has_run_still_runs_when_that_connect_fails() {
-    let Rig { runtime, hub, configs, .. } = rig();
-    configs.set(&["alpha"]);
-    let (entered, go) = configs.arm();
-    configs.panic_next.store(true, std::sync::atomic::Ordering::SeqCst);
-    let scope = runtime.start_runtime("/w").expect("started");
-    assert_eq!(configs.resolves(), 0, "the first connect has not started");
-    assert_eq!(hub.generation(&scope), 1, "its generation is already taken");
-    let reconcile = runtime.fan_out(&Op::Reconcile);
-    assert_eq!(reconcile.len(), 1);
-
-    entered.await.unwrap();
-    assert!(hub.servers_in(&scope).is_empty(), "the first connect is held before it connects anything");
-    go.send(()).unwrap();
-    for task in reconcile {
-        task.await.unwrap();
-    }
-    assert_eq!(configs.resolves(), 2, "the failed first connect resolved once and the reconcile once");
-    assert!(ready(&hub.server_in(&scope, "alpha").unwrap().state()), "the reconcile connected the server");
-    assert_eq!(runtime.failure_of(&scope), None, "an operation that applied clears the recorded failure");
-}
-/// A reconnect (a full connect) requested while the first connect is held at a gate supersedes it, and
-/// still runs after that connect fails: the barrier lets it through, its generation (2) stands.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_reconnect_requested_while_the_first_connect_is_held_runs_after_it_fails() {
-    let Rig { runtime, hub, configs, .. } = rig();
-    configs.set(&["alpha"]);
-    let (entered, go) = configs.arm();
-    configs.panic_next.store(true, std::sync::atomic::Ordering::SeqCst);
-    let scope = runtime.start_runtime("/w").expect("started");
-    entered.await.unwrap();
-    assert_eq!(hub.generation(&scope), 1);
-    let reconnect = runtime.fan_out(&Op::Reset);
-    assert_eq!(reconnect.len(), 1);
-    assert_eq!(hub.generation(&scope), 2, "the reconnect supersedes the first connect");
-
-    go.send(()).unwrap();
-    for task in reconnect {
-        task.await.unwrap();
-    }
-    assert_eq!(configs.resolves(), 2);
-    assert!(ready(&hub.server_in(&scope, "alpha").unwrap().state()), "the reconnect connected the server");
-    assert_eq!(runtime.failure_of(&scope), None);
 }
 /// `awaitInitialConnect` (`initial-connect-gate.mjs`): a wait for a scope whose first connect is held ends when that connect settles, at the
 /// same instant (the clock is paused: it moves only by the runtime's timers), and otherwise only when the startup budget passes (the default

@@ -325,41 +325,6 @@ async fn hooked(stored_doc: Value, replies: Vec<(u16, Value)>) -> (tempfile::Tem
     (dir, file, endpoint, oauth)
 }
 
-/// The refresh task panics holding the lease: its waiters, holding no token still in date, get a failure, the lease is
-/// gone (the guard's drop released it while unwinding) and the flight is cleared, so the same credential object runs a
-/// later refresh that succeeds.
-#[tokio::test]
-async fn a_refresh_task_that_panics_frees_its_lease_and_its_flight() {
-    let (_dir, file, endpoint, oauth) = hooked(stored("a1", now_ms().saturating_sub(1_000)), vec![tokens_reply("a2", "r2")]).await;
-    let oauth = Arc::new(oauth);
-    let (entered, gate) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
-    endpoint.on_next_send({
-        let (entered, gate) = (entered.clone(), gate.clone());
-        move || {
-            Box::pin(async move {
-                entered.notify_one();
-                gate.notified().await;
-                panic!("the refresh task dies holding the lease");
-            })
-        }
-    });
-    // The first caller starts the flight, which stops at the gate holding the lease. The second is polled while it is
-    // there: the lanes of a test run inline, so its token read finishes in that one poll and it joins the flight at once.
-    // Only then is the gate opened, so both callers are on the flight when it dies.
-    let first = tokio::spawn({
-        let oauth = oauth.clone();
-        async move { oauth.current().await }
-    });
-    entered.notified().await;
-    let mut second = Box::pin(oauth.current());
-    assert!(futures::poll!(second.as_mut()).is_pending(), "the second caller waits on the flight");
-    gate.notify_one();
-    let (a, b) = (first.await.unwrap(), second.await);
-    assert!(a.is_err() && b.is_err(), "every waiter of the dead flight gets a failure");
-    assert!(!lock_of(&file).exists(), "the lease went with the task");
-    assert_eq!(oauth.current().await.unwrap().bearer, "a2", "a later refresh on the same object succeeds");
-}
-
 /// The runtime is shut down mid-refresh while the credential object lives on outside it: the dropped task's guards release
 /// the lease (nothing is queued to do it later) and clear the flight, so a new runtime refreshes with the same object.
 #[test]

@@ -321,6 +321,25 @@ mod tests {
         }
     }
 
+    /// A PC that answers every provider question with its own failure, and counts the questions.
+    struct FailingPc(std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl HostChannel for FailingPc {
+        async fn request(&self, _: HostCapability, _: Method, _: Value) -> Result<Value, HostError> {
+            unreachable!("a provider question is a streamed request")
+        }
+
+        fn notify(&self, _: HostCapability, _: Method, _: Value) -> Result<(), CoreError> {
+            unreachable!("a provider question sends no notification")
+        }
+
+        async fn request_streamed(&self, _: HostCapability, _: Method, _: Value, _: &mut (dyn FnMut(Value) + Send)) -> Result<Value, HostError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(HostError::Rpc { code: -32000, message: "model proxy call failed".into(), data: None })
+        }
+    }
+
     /// No PC at all.
     struct Absent;
 
@@ -356,13 +375,19 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failed_read_reaches_both_waiters_and_the_next_call_reads_again() {
         mixdog_rt::testing::tokens();
-        let providers = HostProxyProviders::new(Arc::new(Absent), Epoch::new(), Arc::new(|| 1_000_000));
+        let pc = Arc::new(FailingPc(std::sync::atomic::AtomicUsize::new(0)));
+        let providers = HostProxyProviders::new(pc.clone(), Epoch::new(), Arc::new(|| 1_000_000));
         let (first, second) = futures::join!(providers.providers(false), providers.providers(false));
         let (first, second) = (first.unwrap_err(), second.unwrap_err());
-        assert_eq!(first.message(), second.message(), "the second call joined the first one's read");
-        let state = providers.inner.state();
-        assert!(state.is_idle(), "the failure is not retained in the slot");
-        assert!(state.state.is_none(), "nothing was published");
+        assert_eq!(first.message(), second.message(), "both waiters get the read's failure");
+        assert_eq!(pc.0.load(Ordering::SeqCst), 1, "the second call joined the first one's read");
+        {
+            let state = providers.inner.state();
+            assert!(state.is_idle(), "the failure is not retained in the slot");
+            assert!(state.state.is_none(), "nothing was published");
+        }
+        providers.providers(false).await.unwrap_err();
+        assert_eq!(pc.0.load(Ordering::SeqCst), 2, "the next call reads again");
     }
 
     #[tokio::test(start_paused = true)]

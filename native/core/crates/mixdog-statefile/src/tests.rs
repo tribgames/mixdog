@@ -154,18 +154,6 @@ fn a_nested_request_for_a_held_lock_does_not_wait_on_itself() {
     });
     assert_eq!(inner, 3);
 }
-#[test]
-fn a_panicking_body_still_releases_the_lock() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("f.json");
-    let panicked = std::thread::spawn({
-        let file = file.clone();
-        move || on_lane(move |lane| with_lock(lane, &file, &within(Duration::ZERO), || -> () { panic!("body") }))
-    })
-    .join();
-    assert!(panicked.is_err());
-    assert!(!mixdog_testkit::exists(lock_path(&file)));
-}
 /// Node (`file-lock.mjs`) and this port take the same lock file, so each excludes the other.
 #[test]
 fn node_and_this_port_exclude_each_other() {

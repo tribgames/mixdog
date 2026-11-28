@@ -36,7 +36,7 @@ test('a half-moved payload from an interrupted stage is rebuilt, never packaged'
       copyPptxgenjs: async () => {},
     });
 
-  // A failed tar (its output directory does not exist) puts the payload back.
+  // A failed archive (its output directory does not exist) puts the payload back.
   await build();
   await assert.rejects(createBundleArchive({ binary, payloadDir, out: join(work, 'missing', 'bundle.tgz') }));
   assert.ok(existsSync(join(payloadDir, 'js', 'node')), 'payload restored after a failed tar');
