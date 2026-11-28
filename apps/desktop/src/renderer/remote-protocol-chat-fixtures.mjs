@@ -94,10 +94,10 @@ export function checkCoreRecording(name, file, recording) {
     throw new Error(`${label} does not bind its core binary and the sources it was built from`);
   if (!/^[A-Za-z0-9._-]+$/.test(manifest.binary ?? ''))
     throw new Error(`${label}: the manifest's binary must be a bare file name`);
-  if (
-    manifest.clientVersion !== JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version
-  )
-    throw new Error(`${label} announced another client version than this tree's`);
+  // The version the recorder announced, as a release version. It is not held to this tree's: a release moves the tree's version in the
+  // commit it gates, and the recorder, the harness and the core's sources already bind the capture.
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(manifest.clientVersion ?? ''))
+    throw new Error(`${label} does not name the client version it announced`);
   const leaked = privatePathIn(recording);
   if (leaked) throw new Error(`${label} names a private path: ${leaked}`);
 }

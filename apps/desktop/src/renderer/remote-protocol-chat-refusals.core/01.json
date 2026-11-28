@@ -1,11 +1,11 @@
 {
   "manifest": {
     "binary": "mixdogd.exe",
-    "binarySha256": "b43edcf5149706369d3d1184212772177214d9f9a91cc0d9ead1cfe111288ebe",
-    "binaryBuilt": "2026-11-26T18:19:03.755Z",
+    "binarySha256": "5a3de0b536ada20b3910f4bdc772e91434a2048c136b2aaa803bc7c44e1be57f",
+    "binaryBuilt": "2026-11-28T23:13:48.107Z",
     "builtFrom": {
-      "sources": 3997,
-      "sourceSha256": "58cae8fa796a1ca0988295a33490b9ad3d4a2e046a0bb50101915f7bd3f74f09"
+      "sources": 4034,
+      "sourceSha256": "fa39715426682722db9916558ecd58e0dbf5df4cb220681deff302778c5a1b14"
     },
     "recorder": {
       "remote-protocol-chat-refusals.record.mjs": "8de931c0ec88db4d93efacf2c65465143f9e12e2c10639a4fe0937c5300b9b0e",
@@ -14,7 +14,7 @@
       "../shared/core-lanes/service-route.ts": "a3dc121df9b6b7312ca4f31d7c78dde3e11abfd53f4656996f006b7933683748",
       "remote-protocol-chat-abort-live.mjs": "ab8a94b2f2ec6617be3b96fda8102176b67c1d4ab4345e1a0063517fc1728b7b",
       "remote-protocol-chat-record-core.mjs": "e20cdfa2f5c6125d05888c0c490a29d80d1cdfb69cfb24c5b9321477172c961e",
-      "remote-protocol-chat-fixtures.mjs": "0b9f09acc0f8e3081caeca251fda858d25fe8f89223a38aeefc77c46db83a6dc",
+      "remote-protocol-chat-fixtures.mjs": "c67478bda66c9f0b37aed5587fab66233811257e80b7561976a15fd452800043",
       "remote-protocol-chat-abort-procs.mjs": "578e53261a43ba05dbb5fd8f2ec1074994c6da7bae4b50f1cada803006fb694d"
     },
     "harness": {
@@ -29,21 +29,21 @@
     "clientVersion": "1.5.0",
     "source": "running mixdogd serve, isolated env (the public harness remote-protocol-chat-harness/lib, pinned above), driven over the WebSocket JSON-RPC protocol"
   },
-  "thread": "sess_19376_1795717179765_1795717179765_d4c1ef928192452c85efb12823b7c5c9",
-  "project": "C:\\mixdog-chat-record\\refusals-TZMJth\\ws\\a",
-  "unregistered": "C:\\mixdog-chat-record\\refusals-TZMJth\\ws\\never-registered",
+  "thread": "sess_40940_1795907688901_1795907688901_360933e994964edf9e7406ff6c0fc218",
+  "project": "C:\\mixdog-chat-record\\refusals-uI3XN2\\ws\\a",
+  "unregistered": "C:\\mixdog-chat-record\\refusals-uI3XN2\\ws\\never-registered",
   "cases": [
     {
       "name": "abortSession-idle",
       "call": "abortSession",
       "args": [
-        "sess_19376_1795717179765_1795717179765_d4c1ef928192452c85efb12823b7c5c9",
+        "sess_40940_1795907688901_1795907688901_360933e994964edf9e7406ff6c0fc218",
         {}
       ],
       "request": {
         "method": "turn/interrupt",
         "params": {
-          "threadId": "sess_19376_1795717179765_1795717179765_d4c1ef928192452c85efb12823b7c5c9"
+          "threadId": "sess_40940_1795907688901_1795907688901_360933e994964edf9e7406ff6c0fc218"
         }
       },
       "reply": {
@@ -63,7 +63,7 @@
       "name": "submitToSession-empty",
       "call": "submitToSession",
       "args": [
-        "sess_19376_1795717179765_1795717179765_d4c1ef928192452c85efb12823b7c5c9",
+        "sess_40940_1795907688901_1795907688901_360933e994964edf9e7406ff6c0fc218",
         "",
         {
           "id": "refusals-empty"
@@ -72,7 +72,7 @@
       "request": {
         "method": "turn/start",
         "params": {
-          "threadId": "sess_19376_1795717179765_1795717179765_d4c1ef928192452c85efb12823b7c5c9",
+          "threadId": "sess_40940_1795907688901_1795907688901_360933e994964edf9e7406ff6c0fc218",
           "input": {
             "prompt": "",
             "options": {
@@ -97,7 +97,7 @@
       "name": "submitToSession-blank",
       "call": "submitToSession",
       "args": [
-        "sess_19376_1795717179765_1795717179765_d4c1ef928192452c85efb12823b7c5c9",
+        "sess_40940_1795907688901_1795907688901_360933e994964edf9e7406ff6c0fc218",
         "   ",
         {
           "id": "refusals-blank"
@@ -106,7 +106,7 @@
       "request": {
         "method": "turn/start",
         "params": {
-          "threadId": "sess_19376_1795717179765_1795717179765_d4c1ef928192452c85efb12823b7c5c9",
+          "threadId": "sess_40940_1795907688901_1795907688901_360933e994964edf9e7406ff6c0fc218",
           "input": {
             "prompt": "   ",
             "options": {
@@ -208,12 +208,12 @@
       "name": "startProjectTask-unknown",
       "call": "startProjectTask",
       "args": [
-        "C:\\mixdog-chat-record\\refusals-TZMJth\\ws\\never-registered"
+        "C:\\mixdog-chat-record\\refusals-uI3XN2\\ws\\never-registered"
       ],
       "request": {
         "method": "project/directory",
         "params": {
-          "path": "C:\\mixdog-chat-record\\refusals-TZMJth\\ws\\never-registered",
+          "path": "C:\\mixdog-chat-record\\refusals-uI3XN2\\ws\\never-registered",
           "owner": true
         }
       },

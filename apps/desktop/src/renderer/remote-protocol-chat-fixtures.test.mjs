@@ -60,7 +60,8 @@ const goodRecording = () => ({
     builtFrom: { sources: 1, sourceSha256: hex },
     binary: 'mixdogd.exe',
     source: 'running mixdogd serve',
-    clientVersion: JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version,
+    // A release behind this tree's: the release that gates a version bump replays recordings made before it.
+    clientVersion: '1.0.0',
   },
   projects: { a: 'C:\\mixdog-chat-record\\live-x1\\ws\\a' },
   steps: [{ listed: { data: [{ cwd: '\\\\?\\C:\\mixdog-chat-record\\live-x1\\ws\\a' }] } }],
@@ -96,11 +97,11 @@ test('a core recording of this recorder and harness, binding a core build, namin
       },
       /bare file name/,
     ],
-    'another client version': [
+    'no client version': [
       (m) => {
-        m.manifest.clientVersion = '0.0.0';
+        delete m.manifest.clientVersion;
       },
-      /another client version/,
+      /does not name the client version/,
     ],
     'a drive path in a raw reply': [
       (m) => {
