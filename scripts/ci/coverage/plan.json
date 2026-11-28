@@ -1831,7 +1831,7 @@
     },
     "pinnedJobs": {
       "deploy.yml#native-commit": "e543833393737460666d7178864c12ae951974660d5427920bf4a554ac63342e",
-      "deploy.yml#prepare-app": "4dd37ab3bc241eb99a8e1cd8981b3328ed02ca333613d06b2ac4b12e228ade1a",
+      "deploy.yml#prepare-app": "4b930c85c118cbfc2184cd8915907512046ba9b896e7a174087c7091b176fac0",
       "deploy.yml#candidate-cleanup": "7926c2a91d48a0e5eaebd2ec73d0f2d8c1b46fef3d9afef7f9e328e46a8835e3",
       "release.yml#push-release-refs": "136a19cfb32311cfdcf1de696be07cdf1f13dc59a14b8a8789394adbcc0f8b47",
       "refresh-runtime-manifest.yml#authorize": "96db9520b2513bbd5c55b2bbc8765896a728ea0a8cebcecbf7f88f8e9533ca94",

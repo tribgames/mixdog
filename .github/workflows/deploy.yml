@@ -550,7 +550,7 @@ jobs:
           git add package.json package-lock.json CHANGELOG.md changelog \
             apps/desktop/package.json apps/desktop/package-lock.json \
             apps/relay/package.json apps/relay/package-lock.json \
-            native/core/Cargo.toml native/core/Cargo.lock native/mixdog-main-native/Cargo.lock \
+            native/core/Cargo.toml native/core/Cargo.lock native/mixdog-main-native/Cargo.lock native/mixdog-spawn/Cargo.lock \
             src/runtime/memory/data/runtime-manifest.json \
             src/runtime/channels/data/voice-runtime-manifest.json \
             src/runtime/agent/orchestrator/tools/graph-manifest.json

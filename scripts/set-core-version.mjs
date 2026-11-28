@@ -12,14 +12,17 @@ import { workspaceVersion } from './check-release-version.mjs';
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const STRICT = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+// Every lock that carries the workspace's crates: the workspace's own, and those of the crates outside it that link core
+// crates by path (the desktop's main-process module, and mixdog-spawn, whose `core` feature takes six of them). A lock left
+// at the old version fails that crate's `--locked` build of the release commit.
+export const CORE_VERSION_LOCKS = ['native/core/Cargo.lock', 'native/mixdog-main-native/Cargo.lock', 'native/mixdog-spawn/Cargo.lock'];
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** @returns {Promise<{from: string, lockEntries: number}>} */
 export async function setCoreVersion(version, root = DEFAULT_ROOT) {
   if (!STRICT.test(version)) throw new Error(`not a strict MAJOR.MINOR.PATCH version: ${version}`);
   const manifestPath = join(root, 'native/core/Cargo.toml');
-  // The desktop's main-process module is a workspace of its own that links two core crates by path, so its lock carries their version.
-  const lockPaths = [join(root, 'native/core/Cargo.lock'), join(root, 'native/mixdog-main-native/Cargo.lock')];
+  const lockPaths = CORE_VERSION_LOCKS.map((path) => join(root, path));
   const from = await workspaceVersion(manifestPath);
 
   const manifest = await readFile(manifestPath, 'utf8');
