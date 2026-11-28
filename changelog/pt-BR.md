@@ -4,6 +4,63 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+Olá a todos que amam o Mixdog. Sou Plankton, mantenedor do Mixdog.
+
+Primeiro, peço sinceras desculpas por esta atualização ter chegado muito mais tarde do que o planejado. Muito obrigado de coração por esperarem tanto tempo.
+
+No Mixdog 1.5.0, reconstruí o motor em Rust. Foi uma grande transição feita pensando no futuro de longo prazo do Mixdog. Como resultado, o motor usa muito menos memória, lida melhor com várias sessões e agentes ao mesmo tempo e funciona de forma mais rápida e estável.
+
+Com o aumento recente de suspensões de contas do Antigravity, introduzi o Antigravity ACP, que se conecta ao servidor ACP oficial do Google. Esse método passa pelo servidor oficial e é conhecido por apresentar um risco de suspensão menor do que o anterior. Daqui para frente, por favor, use o Antigravity instalando e conectando o Antigravity ACP em Configurações › Provedores › Antigravity ACP.
+
+Alguns erros ainda podem permanecer logo após a transição, mas agora voltarei a responder e corrigi-los imediatamente, como antes. Vou trabalhar duro para mostrar o Mixdog melhorando rapidamente.
+
+Na primeira inicialização após atualizar, seus dados existentes serão convertidos para o novo formato e o progresso será exibido. Se você tiver muitos dados, isso pode levar algum tempo, então, por favor, não feche o aplicativo até terminar.
+
+Se encontrar algum problema, por favor me avise no [GitHub Issues](https://github.com/tribgames/mixdog/issues) ou no aplicativo em Configurações › Sobre › Enviar feedback. Observe que, depois que a versão 1.5.0 for executada em uma pasta de dados, a 1.4.5 não conseguirá abri-la. Se houver a chance de voltar para a 1.4.5, copie sua pasta de dados (`~/.mixdog/data`, ou `C:\Users\<username>\.mixdog\data` no Windows) antes de atualizar. Para voltar, reinstale a 1.4.5 e substitua a pasta de dados por essa cópia.
+
+Mais uma vez, meu sincero agradecimento a todos que têm carinho pelo Mixdog e esperaram por ele.
+
+### Novos recursos
+
+- **Antigravity ACP** — Adicionado um cartão do Antigravity ACP em Configurações › Provedores para instalar, entrar e sair, com seus modelos e níveis de esforço no seletor de modelos.
+- **Painel da sessão** — Adicionadas seções para objetivo, lista de tarefas, agentes, contexto, alterações e saídas, com um cartão Agentes que agrupa agentes por função e modelo e os filtra por estado.
+- **Abas de arquivos no painel lateral** — Adicionadas abas de arquivos ao painel lateral que mantêm edições não salvas ao alternar entre abas.
+- **Proxy de rede** — Adicionados os modos de proxy do sistema, `http`/`https`/`socks5` personalizado e desativado com teste de conexão em Configurações › Sistema › Proxy de rede (#317).
+- **Novas sessões a partir de qualquer sessão** — Adicionada a opção de iniciar uma nova sessão independente a partir de qualquer sessão, não apenas de um chat de bot (#336).
+- **Lista de modelos do Vertex AI** — Adicionados à lista os modelos oferecidos pelos publicadores do Vertex AI para que novos modelos Gemini e Claude apareçam sem atualizar o app (#363).
+
+### Alterações
+
+- Alterada a troca de sessões para mostrar a conversa na hora e para que conversas longas carreguem apenas a parte visível.
+- Alterada a conexão remota do celular para começar a conectar diretamente ao PC assim que é aberta, e adicionadas rotas de retransmissão TCP e TLS para redes que bloqueiam UDP.
+- Alteradas as cadeias de fallback para aceitar dois modelos do mesmo provedor e para que cada linha mostre como sua rota faz login (#367, #340).
+- Alterada a seção Recentes na barra lateral para aceitar itens soltos: um favorito solto ali deixa de ser favorito e uma sessão de projeto sai do seu projeto (#395).
+- Alteradas as ações do navegador para tentar primeiro sessões existentes e logins salvos, repassando apenas senhas, cartões, códigos ou verificações de identidade.
+- Alterado o app Android para exibir uma tela de reconexão, reconectar automaticamente quando a rede voltar ou o app for reaberto e oferecer "Escolher outro PC".
+- Alterada a remoção de worktree para excluir uma branch apenas quando o Mixdog a tiver criado e o git a considerar mesclada.
+
+### Correções de bugs
+
+- Corrigido o problema em que o app iOS não foi atualizado com a 1.5.0; o build do TestFlight agora corresponde ao app Android.
+- Corrigido o problema em que o app ficava lento ou travava com muitas sessões abertas (#316).
+- Corrigido o problema em que o celular não conseguia se conectar diretamente ao PC a partir de redes externas e sempre passava pelo servidor de retransmissão.
+- Corrigido o problema em que cliques do Computer Use erravam o alvo em telas HiDPI e a sua entrada pausava todos os agentes em vez de apenas o agente interrompido (#323).
+- Corrigido o problema em que workers e subagentes em atividade eram mostrados como travados (#319).
+- Corrigido o problema em que as datas de validade dos tíquetes de redefinição eram cortadas no pop-up de uso (#324).
+- Corrigido o problema em que a linha de status ao vivo sobrepunha o texto em janelas estreitas (#326).
+- Corrigido o problema em que a moldura da janela piscava quando o foco mudava no Windows.
+- Corrigido o problema em que o disco cheio encerrava o serviço em segundo plano.
+- Corrigido o problema em que `/stop` informava tarefas do shell já concluídas como "Não foi possível parar".
+- Corrigido o problema em que o app no celular abria painéis laterais com atraso, desconectava após uma única confirmação perdida e travava ao iniciar a entrada por voz.
+- Corrigido o problema em que a aba de uma sessão arquivada não fechava (#352).
+- Corrigido o problema em que os botões da caixa de diálogo de skins eram empurrados para fora da área visível (#384).
+- Corrigido o problema em que o botão de arquivar ficava em uma posição diferente em cada linha de sessão (#357).
+- Corrigido o problema em que dispositivos HID escolhidos no navegador integrado não se conectavam e não exibiam os nomes dos dispositivos (#313, #314).
+- Corrigido o problema em que a lista Sessões exibia linhas em branco ou saltava para o topo ao retornar de outro menu (#315).
+- Corrigido o problema em que fórmulas matemáticas exibiam um erro por um instante durante o streaming.
+- Corrigido o problema em que o app ficava em branco quando o motor não conseguia iniciar; agora aparece um cartão de falha de inicialização.
+
+
 ## v1.5.0 - 2026-11-28
 
 Olá a todos que amam o Mixdog. Sou Plankton, mantenedor do Mixdog.

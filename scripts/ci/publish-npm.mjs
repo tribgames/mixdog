@@ -124,7 +124,16 @@ async function publish(staged, version) {
     return;
   }
   await publishNpmPackage(pkg);
-  if (!(await alreadyPublished(pkg))) throw new Error(`Cannot confirm publication of mixdog@${version}`);
+  await untilPublished(() => alreadyPublished(pkg));
+}
+
+/**
+ * npm accepts a publish before the registry serves the version ("being processed and may take a few minutes"; 1.5.0 took
+ * about four): `check` is asked again every 15 s until the version is there, and a version there with other bytes is its
+ * error. The job's timeout is the limit.
+ */
+export async function untilPublished(check, sleep = defaultSleep) {
+  while (!(await check())) await sleep(15_000);
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
