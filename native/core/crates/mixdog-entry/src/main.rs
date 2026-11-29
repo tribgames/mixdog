@@ -11,7 +11,7 @@ fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // A helper's line is its own grammar's, handed on with its words as the OS gave them.
     if args.first().and_then(|word| word.to_str()).is_some_and(|word| mixdog_launch::command::HELPER_SUBCOMMANDS.contains(&word)) {
-        std::process::exit(handoff::hand_off(&args));
+        std::process::exit(handoff::hand_off(&args, false));
     }
     // Node reads its arguments as text: a word that is not Unicode is read with its invalid parts replaced.
     let words: Vec<String> = args.iter().map(|word| word.to_string_lossy().into_owned()).collect();

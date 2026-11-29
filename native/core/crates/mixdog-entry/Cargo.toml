@@ -28,9 +28,9 @@ serde_json = { workspace = true }
 mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }
 
 [target.'cfg(windows)'.dependencies]
-# The hand-off's wait on `mixdogd` in this console: Ctrl+C and Ctrl+Break left to it, no console window of its own without one, and
-# the job that ends it with this process.
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# The hand-off's wait on `mixdogd` in this console: Ctrl+C, Ctrl+Break and an exec's console close left to it (within the close
+# window the system parameters set), no console window of its own without one, and the job that ends it with this process.
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 mixdog-testkit = { workspace = true }

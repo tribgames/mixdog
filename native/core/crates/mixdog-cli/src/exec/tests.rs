@@ -9,14 +9,18 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Duration;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use clap::Parser;
 use mixdog_app_server_client::api::RpcNotification;
 use mixdog_app_server_client::api::ThreadReducer;
+use mixdog_rt::CancellationToken;
 use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
+use tokio::sync::oneshot;
 
 use super::ExecArgs;
 use super::ExecOptions;
@@ -28,6 +32,7 @@ use super::boundary::BoundaryRequest;
 use super::boundary::HostCredentials;
 use super::lifecycle::Clock;
 use super::run::Host;
+use super::run::Interrupt;
 use super::run::Signal;
 use super::run::run_exec;
 use super::seams::CoreLauncher;
@@ -149,6 +154,12 @@ enum Paced {
     Probe(PathBuf),
 }
 
+/// What a held `close` waits for: it marks `closing` (a file the test watches), then waits until the run has seen the signal.
+struct CloseHold {
+    closing: PathBuf,
+    seen: oneshot::Receiver<()>,
+}
+
 struct FakeSession {
     feed: Arc<dyn ThreadReducer>,
     thread_id: String,
@@ -158,6 +169,8 @@ struct FakeSession {
     close_error: Option<String>,
     services_error: Option<String>,
     probes: Arc<Mutex<Vec<Option<String>>>>,
+    hold_close: Mutex<Option<CloseHold>>,
+    signal_on_close: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 fn feed_in(feed: &Arc<dyn ThreadReducer>, notification: &RpcNotification) {
@@ -202,6 +215,15 @@ impl CoreSession for FakeSession {
 
     async fn close(&self) -> Result<(), String> {
         self.order.lock().unwrap().push("close");
+        if let Some(publish) = self.signal_on_close.lock().unwrap().take() {
+            let _ = publish.send(());
+        }
+        let held = self.hold_close.lock().unwrap().take();
+        if let Some(hold) = held {
+            std::fs::write(&hold.closing, b"").unwrap();
+            // Bounded: a run that no longer reads its signal never lets the close go on.
+            let _ = mixdog_rt::time::timeout(Duration::from_secs(10), hold.seen).await;
+        }
         self.close_error.clone().map_or(Ok(()), Err)
     }
 
@@ -226,6 +248,13 @@ struct FakeLauncher {
     session: Mutex<Option<Arc<FakeSession>>>,
     captured: Mutex<Option<Captured>>,
     probes: Arc<Mutex<Vec<Option<String>>>>,
+    /// The launch says here that it started, then waits for its interrupt before it composes.
+    hold_launch: Mutex<Option<oneshot::Sender<()>>>,
+    /// Whether an interrupted composition still finishes (else it gives back what it acquired and fails).
+    composes_after_stop: bool,
+    hold_close: Mutex<Option<CloseHold>>,
+    /// The session's close publishes the run's signal here as it returns, without waiting for the run to read it.
+    signal_on_close: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl FakeLauncher {
@@ -239,6 +268,10 @@ impl FakeLauncher {
             session: Mutex::default(),
             captured: Mutex::default(),
             probes: Arc::default(),
+            hold_launch: Mutex::default(),
+            composes_after_stop: false,
+            hold_close: Mutex::default(),
+            signal_on_close: Mutex::default(),
         }
     }
 
@@ -269,13 +302,23 @@ impl CoreLauncher for FakeLauncher {
         &[]
     }
 
-    async fn launch(&self, boundary: &Boundary, feed: Arc<dyn ThreadReducer>) -> Result<Arc<dyn CoreSession>, String> {
+    async fn launch(&self, boundary: &Boundary, feed: Arc<dyn ThreadReducer>, interrupt: CancellationToken) -> Result<Arc<dyn CoreSession>, String> {
         assert!(boundary.data_dir.is_dir() && boundary.runtime_root.is_dir());
         *self.captured.lock().unwrap() = Some(Captured {
             root: boundary.root_dir.clone(),
             env: boundary.env.clone(),
             credential: boundary.credential.as_ref().map(|binding| binding.path.clone()),
         });
+        let held = self.hold_launch.lock().unwrap().take();
+        if let Some(launching) = held {
+            let _ = launching.send(());
+            mixdog_rt::time::timeout(Duration::from_secs(10), interrupt.cancelled()).await.expect("the startup was interrupted");
+            // What the composition acquired is given back here: on its root, or on one already removed under it.
+            self.order.lock().unwrap().push(if boundary.root_dir.is_dir() { "interrupted on its root" } else { "interrupted without its root" });
+            if !self.composes_after_stop {
+                return Err("composition interrupted".into());
+            }
+        }
         let session = Arc::new(FakeSession {
             feed,
             thread_id: self.thread_id.clone(),
@@ -285,6 +328,8 @@ impl CoreLauncher for FakeLauncher {
             close_error: self.close_error.clone(),
             services_error: self.services_error.clone(),
             probes: self.probes.clone(),
+            hold_close: Mutex::new(self.hold_close.lock().unwrap().take()),
+            signal_on_close: Mutex::new(self.signal_on_close.lock().unwrap().take()),
         });
         *self.session.lock().unwrap() = Some(session.clone());
         Ok(session)
@@ -319,8 +364,13 @@ fn fixed_clock() -> Clock {
     Arc::new(|| T)
 }
 
+/// A signal that comes when `first` resolves, to handlers that are retired, once the shutdown is over, before any other.
+fn signal_when(first: impl std::future::Future<Output = Interrupt> + Send + 'static) -> Signal {
+    Signal { first: Box::pin(first), retire: Box::new(|| true) }
+}
+
 fn never() -> Signal {
-    Box::pin(std::future::pending())
+    signal_when(std::future::pending())
 }
 
 async fn run_with(opts: ExecOptions, launcher: &FakeLauncher, dir: &Path, signal: Signal) -> (i32, Arc<Out>) {
@@ -491,7 +541,7 @@ async fn a_core_that_cannot_start_fails_the_run_and_leaves_no_root() {
         fn agent_presets(&self) -> &[mixdog_acp::preset::AgentPreset] {
             &[]
         }
-        async fn launch(&self, _: &Boundary, _: Arc<dyn ThreadReducer>) -> Result<Arc<dyn CoreSession>, String> {
+        async fn launch(&self, _: &Boundary, _: Arc<dyn ThreadReducer>, _: CancellationToken) -> Result<Arc<dyn CoreSession>, String> {
             Err("the core binary is missing".into())
         }
     }
@@ -560,11 +610,11 @@ async fn missing_credentials_fail_closed_and_leave_no_root() {
 async fn a_termination_signal_runs_the_shutdown_once_and_returns_its_code() {
     let dir = tempfile::tempdir().unwrap();
     let launcher = FakeLauncher::new("sess_signal", vec![Turn::Hang]);
-    let signal: Signal = Box::pin(async {
+    let signal = signal_when(async {
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
-        130
+        Interrupt { code: 130, at: Instant::now() }
     });
     let (code, sink) = run_with(options(dir.path()), &launcher, dir.path(), signal).await;
 
@@ -573,6 +623,318 @@ async fn a_termination_signal_runs_the_shutdown_once_and_returns_its_code() {
     assert_eq!(sink.stderr(), ["mixdog: Session \"sess_signal\" closed: runtime close (reason=SIGINT)\n"]);
     assert_eq!(*launcher.order.lock().unwrap(), ["close", "services"]);
     assert!(!launcher.root().exists());
+}
+
+/// A signal while the core is still starting interrupts its composition and waits for it: what it acquired is given back,
+/// or what it finished is closed, before the root goes, and the run ends with the signal's code.
+#[tokio::test]
+async fn a_signal_during_startup_interrupts_the_core_and_removes_the_root_once_it_settled() {
+    for composes in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = FakeLauncher::new("sess_startup", vec![]);
+        launcher.composes_after_stop = composes;
+        let (launching, launched) = oneshot::channel();
+        *launcher.hold_launch.lock().unwrap() = Some(launching);
+        let signal = signal_when(async move {
+            let _ = launched.await;
+            Interrupt { code: 143, at: Instant::now() }
+        });
+        let (code, sink) = run_with(options(dir.path()), &launcher, dir.path(), signal).await;
+
+        assert_eq!(code, 143, "composes={composes}");
+        let order: &[&str] = if composes { &["interrupted on its root", "close", "services"] } else { &["interrupted on its root"] };
+        assert_eq!(*launcher.order.lock().unwrap(), order, "composes={composes}");
+        assert_eq!(leftover_roots(dir.path()), 0, "composes={composes}");
+        assert_eq!(sink.stderr(), ["mixdog: Session \"pending\" closed: runtime close (reason=SIGTERM)\n"], "composes={composes}");
+    }
+}
+
+/// The records of a JSON run that ended: its `turn.completed`/`turn.failed` and `result` events.
+fn ends(events: &[Value]) -> Vec<&Value> {
+    events.iter().filter(|event| ["turn.completed", "turn.failed", "result"].contains(&event["type"].as_str().unwrap_or(""))).collect()
+}
+
+fn types<'a>(events: &[&'a Value]) -> Vec<&'a str> {
+    events.iter().map(|event| event["type"].as_str().unwrap()).collect()
+}
+
+/// A signal published before the session's close returned, which the close does not wait to see read, still wins over the
+/// shutdown's end: the run ends with the signal's code after its one close, and its success is recorded, as Node's exit
+/// path recorded it before the signal path's exit.
+#[tokio::test]
+async fn a_signal_published_before_the_close_returned_ends_the_run_with_its_code_after_its_recorded_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = FakeLauncher::new("sess_close_signal", vec![Turn::Events(vec![assistant("done"), completed()])]);
+    let (publish, published) = oneshot::channel();
+    *launcher.signal_on_close.lock().unwrap() = Some(publish);
+    let signal = signal_when(async move {
+        let _ = published.await;
+        Interrupt { code: 143, at: Instant::now() }
+    });
+    let mut opts = options(dir.path());
+    opts.json = true;
+    let (code, sink) = run_with(opts, &launcher, dir.path(), signal).await;
+
+    assert_eq!(code, 143, "{:?}", sink.stderr());
+    assert_eq!(*launcher.order.lock().unwrap(), ["close", "services"]);
+    assert_eq!(leftover_roots(dir.path()), 0);
+    let events = json_lines(&sink);
+    let ends = ends(&events);
+    assert_eq!(types(&ends), ["turn.completed", "result"]);
+    assert_eq!(ends[1]["subtype"], "success");
+    assert!(sink.stderr().is_empty(), "{:?}", sink.stderr());
+}
+
+/// What 1.4.5's exec recorded and printed for a signal, by when it came (its `headless-exec.mjs` with `process-shutdown.mjs`
+/// run on a scripted runtime): during the turn, the signal path's shutdown ends the process before the exit path records,
+/// unless that shutdown failed; during the shutdown, the exit path records its outcome, or the shutdown's failure, first.
+/// Either way the run ends with the signal's code. A signal the handlers took before the shutdown's end is counted even when
+/// it is published after it.
+#[tokio::test]
+async fn a_signal_ends_the_run_with_its_code_and_the_records_nodes_exit_path_reached() {
+    enum When {
+        Turn,
+        Close,
+        TakenBeforeRetire,
+    }
+    // A JSON run's session is named by the id its stream reserved.
+    const CLOSED: &str = "Session \"{thread}\" closed: runtime close (reason=SIGTERM)";
+    const CLOSED_LINE: &str = "mixdog: Session \"{thread}\" closed: runtime close (reason=SIGTERM)";
+    let cases: [(When, Option<&str>, &[&str], &[&str], Option<&str>); 5] = [
+        (When::Turn, None, &[CLOSED_LINE], &[], None),
+        (
+            When::Turn,
+            Some("store stuck"),
+            &[CLOSED_LINE, "mixdog: shutdown failed: store stuck", "[mixdog-exec] cleanup failed: store stuck"],
+            &["turn.failed", "result"],
+            Some(CLOSED),
+        ),
+        (
+            When::Close,
+            Some("store stuck"),
+            &["mixdog: shutdown failed: store stuck", "[mixdog-exec] cleanup failed: store stuck"],
+            &["turn.failed", "result"],
+            Some("store stuck"),
+        ),
+        (When::TakenBeforeRetire, None, &[], &["turn.completed", "result"], None),
+        (
+            When::TakenBeforeRetire,
+            Some("store stuck"),
+            &["mixdog: shutdown failed: store stuck", "[mixdog-exec] cleanup failed: store stuck"],
+            &["turn.failed", "result"],
+            Some("store stuck"),
+        ),
+    ];
+    for (index, (when, close_error, stderr, records, failure)) in cases.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let turn = if matches!(when, When::Turn) { Turn::Hang } else { Turn::Events(vec![assistant("done"), completed()]) };
+        let mut launcher = FakeLauncher::new("sess_table", vec![turn]);
+        launcher.close_error = close_error.map(str::to_owned);
+        let sigterm = || Interrupt { code: 143, at: Instant::now() };
+        let signal = match when {
+            When::Turn => signal_when(async move {
+                for _ in 0..50 {
+                    tokio::task::yield_now().await;
+                }
+                sigterm()
+            }),
+            When::Close => {
+                let (publish, published) = oneshot::channel();
+                *launcher.signal_on_close.lock().unwrap() = Some(publish);
+                signal_when(async move {
+                    let _ = published.await;
+                    sigterm()
+                })
+            }
+            When::TakenBeforeRetire => {
+                let (publish, published) = oneshot::channel();
+                let publish = Mutex::new(Some(publish));
+                Signal {
+                    first: Box::pin(async move {
+                        let _ = published.await;
+                        sigterm()
+                    }),
+                    retire: Box::new(move || {
+                        let _ = publish.lock().unwrap().take().map(|publish| publish.send(()));
+                        false
+                    }),
+                }
+            }
+        };
+        let mut opts = options(dir.path());
+        opts.json = true;
+        let (code, sink) = run_with(opts, &launcher, dir.path(), signal).await;
+
+        assert_eq!(code, 143, "case {index}: {:?}", sink.stderr());
+        let events = json_lines(&sink);
+        let named = |line: &str| line.replace("{thread}", events[0]["thread_id"].as_str().unwrap());
+        assert_eq!(sink.stderr(), stderr.iter().map(|line| format!("{}\n", named(line))).collect::<Vec<_>>(), "case {index}");
+        let ends = ends(&events);
+        assert_eq!(types(&ends), records, "case {index}");
+        if let Some(failure) = failure {
+            assert_eq!((&ends[1]["subtype"], &ends[1]["errors"]), (&json!("error_during_execution"), &json!([named(failure)])), "case {index}");
+        }
+        assert_eq!(*launcher.order.lock().unwrap(), ["close", "services"], "case {index}");
+    }
+}
+
+/// The folder of the run [`signalled_exec_child`] makes, set by the test that signals it.
+const SIGNALLED_EXEC_DIR: &str = "MIXDOG_TEST_SIGNALLED_EXEC_DIR";
+/// `close`: the child's turn ends and its session's close holds until the run has seen the signal; else its turn never ends.
+const SIGNALLED_EXEC_HOLD: &str = "MIXDOG_TEST_SIGNALLED_EXEC_HOLD";
+
+/// Not a test of its own: a JSON exec with the process's signal handling, which the tests below signal. It does nothing in a
+/// normal run.
+#[test]
+fn signalled_exec_child() {
+    let Some(dir) = std::env::var_os(SIGNALLED_EXEC_DIR).map(PathBuf::from) else { return };
+    let held_close = std::env::var(SIGNALLED_EXEC_HOLD).as_deref() == Ok("close");
+    let turn = if held_close { Turn::Events(vec![assistant("done"), completed()]) } else { Turn::Hang };
+    let launcher = FakeLauncher::new("sess_sigterm", vec![turn]);
+    let mut signal = super::signals::install();
+    if held_close {
+        let (seen, held) = oneshot::channel();
+        *launcher.hold_close.lock().unwrap() = Some(CloseHold { closing: dir.join("closing"), seen: held });
+        let first = signal.first;
+        signal.first = Box::pin(async move {
+            let arrived = first.await;
+            let _ = seen.send(());
+            arrived
+        });
+    }
+    let host = Host {
+        launcher: &launcher,
+        credentials: &Creds,
+        host_env: host_env(),
+        host_data_dir: dir.join("host-data"),
+        agents_dir: dir.join("agents"),
+        temp_dir: dir.join("tmp"),
+        sink: Arc::new(super::StdSink),
+        now: fixed_clock(),
+    };
+    let mut opts = options(&dir);
+    opts.json = true;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let code = runtime.block_on(run_exec(opts, host, signal));
+    eprintln!("ORDER:{}", launcher.order.lock().unwrap().join(","));
+    // The process ends with the run's code, as `mixdogd exec` does.
+    std::process::exit(code);
+}
+
+/// How a [`signalled_exec_child`] ended.
+#[cfg(unix)]
+struct Signalled {
+    code: Option<i32>,
+    /// The signal that ended it, when one did.
+    signal: Option<i32>,
+    root_left: bool,
+    stdout: String,
+    stderr: String,
+}
+
+#[cfg(unix)]
+impl Signalled {
+    /// The types of its end records, and the records.
+    fn ends(&self) -> (Vec<String>, Vec<Value>) {
+        let events: Vec<Value> = self.stdout.lines().filter(|line| line.starts_with('{')).map(|line| serde_json::from_str(line).unwrap()).collect();
+        let ends: Vec<Value> = ends(&events).into_iter().cloned().collect();
+        (ends.iter().map(|event| event["type"].as_str().unwrap().to_owned()).collect(), ends)
+    }
+}
+
+/// Runs [`signalled_exec_child`] with `hold`, sends it a SIGTERM once `ready` holds of its folder, and waits for its end,
+/// which the run's deadline and the forced exit a second after it bound.
+#[cfg(unix)]
+fn sigterm_exec(hold: &str, ready: impl Fn(&Path) -> bool) -> Signalled {
+    signal_exec(hold, ready, &[libc::SIGTERM])
+}
+
+/// [`sigterm_exec`] with `signals`, sent one right after the other.
+#[cfg(unix)]
+#[allow(clippy::disallowed_types, reason = "the test runs the exec in a process of its own to signal it")]
+fn signal_exec(hold: &str, ready: impl Fn(&Path) -> bool, signals: &[i32]) -> Signalled {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Command;
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("tmp")).unwrap();
+    std::fs::create_dir_all(dir.path().join("host-data")).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "exec::tests::signalled_exec_child", "--nocapture", "--test-threads=1"])
+        .env(SIGNALLED_EXEC_DIR, dir.path())
+        .env(SIGNALLED_EXEC_HOLD, hold)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started_by = Instant::now() + Duration::from_secs(60);
+    while !ready(dir.path()) {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("the exec ended before it was ready for the signal: {status}");
+        }
+        assert!(Instant::now() < started_by, "the exec did not get ready for the signal");
+        std::thread::park_timeout(Duration::from_millis(10));
+    }
+    let root = std::fs::read_dir(dir.path().join("tmp")).unwrap().next().expect("the run's root").unwrap().path();
+    for &signal in signals {
+        // SAFETY: signals the process this test started and has not reaped.
+        assert_eq!(unsafe { libc::kill(libc::pid_t::try_from(child.id()).unwrap(), signal) }, 0);
+    }
+    let ended_by = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= ended_by {
+            let _ = child.kill();
+            panic!("the exec did not end after the SIGTERM");
+        }
+        std::thread::park_timeout(Duration::from_millis(10));
+    };
+    let (mut stdout, mut stderr) = (String::new(), String::new());
+    child.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
+    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    Signalled { code: status.code(), signal: status.signal(), root_left: root.exists(), stdout, stderr }
+}
+
+/// A SIGTERM to a running exec (a CI timeout, `timeout`, systemd) runs its shutdown, which removes the run's root, and ends
+/// the process with 143 (`installProcessSignalCleanup` and `SIGNAL_EXIT_CODES`, `process-shutdown.mjs`), before any end is
+/// recorded, as Node's signal path exited before its exit path recorded the aborted turn.
+#[cfg(unix)]
+#[test]
+fn a_sigterm_ends_a_running_exec_with_143_once_its_shutdown_removed_the_root() {
+    let ended = sigterm_exec("turn", |dir| std::fs::read_dir(dir.join("tmp")).unwrap().next().is_some());
+    assert_eq!(ended.code, Some(143), "stderr: {}", ended.stderr);
+    assert!(!ended.root_left, "the run's root is left");
+    assert_eq!(ended.ends().0, Vec::<String>::new(), "{}", ended.stdout);
+    assert!(ended.stderr.contains("closed: runtime close (reason=SIGTERM)\n"), "{}", ended.stderr);
+}
+
+/// A SIGTERM while the normal shutdown of a run that succeeded closes the session ends the run once that one close is over,
+/// with 143 and the run's success recorded, as Node's exit path recorded it before the signal path's exit: the run ends
+/// the process, never the signal's handler beside it.
+#[cfg(unix)]
+#[test]
+fn a_sigterm_during_the_normal_shutdown_ends_the_run_with_143_after_its_one_close_and_its_recorded_success() {
+    let ended = sigterm_exec("close", |dir| dir.join("closing").exists());
+    assert_eq!(ended.code, Some(143), "stderr: {}", ended.stderr);
+    assert!(!ended.root_left, "the run's root is left");
+    let (types, ends) = ended.ends();
+    assert_eq!(types, ["turn.completed", "result"], "{}", ended.stdout);
+    assert_eq!(ends[1]["subtype"], "success");
+    assert!(ended.stderr.contains("ORDER:close,services\n"), "{}", ended.stderr);
+}
+
+/// A signal after the one the run took ends the process by its default action, as it did once Node's handlers were gone.
+#[cfg(unix)]
+#[test]
+fn a_second_signal_ends_the_exec_by_its_default_action() {
+    let ended = signal_exec("close", |dir| dir.join("closing").exists(), &[libc::SIGTERM, libc::SIGINT]);
+    assert_eq!(ended.code, None, "stderr: {}", ended.stderr);
+    assert!(matches!(ended.signal, Some(libc::SIGTERM | libc::SIGINT)), "{:?}", ended.signal);
 }
 
 /// B-8 (a deliberate difference from Node): `--provider-config` defines the one custom provider, audited, its key read

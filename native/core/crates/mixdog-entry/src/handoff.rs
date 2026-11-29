@@ -1,8 +1,9 @@
 //! What this program hands to the `mixdogd` installed beside it, which holds the core this one does not: `exec`, and the helper
 //! subcommands a core starts its own program with. The run is `mixdogd`'s with this process's standard streams, console, working
 //! folder and environment, and its exit status is this program's: on Unix this process becomes `mixdogd`; on Windows it waits for
-//! it, leaves Ctrl+C and Ctrl+Break to it, as it shares this console, and ends it when this process is ended. No other `mixdogd`
-//! stands in for the one beside this program: a missing one, or one of another version, is refused.
+//! it, leaves Ctrl+C and Ctrl+Break to it (an exec's, the console's close too), as it shares this console, and ends it when this
+//! process is ended. No other `mixdogd` stands in for the one beside this program: a missing one, or one of another version, is
+//! refused.
 #![allow(
     clippy::disallowed_methods,
     clippy::disallowed_types,
@@ -47,12 +48,12 @@ fn reported_version(daemon: &Path) -> std::io::Result<String> {
 }
 
 /// Runs `mixdogd words` in place of this program and answers its exit status; what keeps it from running is one `mixdog:` line on
-/// stderr and status 1.
-pub fn hand_off(words: &[OsString]) -> i32 {
+/// stderr and status 1. `exec`: the line is an exec's, whose shutdown on the console's close is `mixdogd`'s own (Windows).
+pub fn hand_off(words: &[OsString], exec: bool) -> i32 {
     let started = std::env::current_exe()
         .map_err(|error| format!("cannot locate this program: {error}"))
         .and_then(|program| daemon_beside(&program, &reported_version))
-        .and_then(|daemon| run(&daemon, words));
+        .and_then(|daemon| run(&daemon, words, exec));
     started.unwrap_or_else(|line| {
         eprintln!("mixdog: {line}");
         1
@@ -60,16 +61,16 @@ pub fn hand_off(words: &[OsString]) -> i32 {
 }
 
 #[cfg(unix)]
-fn run(daemon: &Path, words: &[OsString]) -> Result<i32, String> {
+fn run(daemon: &Path, words: &[OsString], _exec: bool) -> Result<i32, String> {
     use std::os::unix::process::CommandExt;
     let error = Command::new(daemon).args(words).exec();
     Err(format!("cannot run {}: {error}", daemon.display()))
 }
 
 #[cfg(windows)]
-fn run(daemon: &Path, words: &[OsString]) -> Result<i32, String> {
+fn run(daemon: &Path, words: &[OsString], exec: bool) -> Result<i32, String> {
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
-    leave_interrupts_to_the_daemon();
+    leave_interrupts_to_the_daemon(exec);
     let mut command = Command::new(daemon);
     command.args(words);
     std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_SUSPENDED | console_flags());
@@ -79,12 +80,17 @@ fn run(daemon: &Path, words: &[OsString]) -> Result<i32, String> {
     Ok(status.code().unwrap_or(1))
 }
 
-/// Ending this process ends the `mixdogd` it handed its run to, as it ended the run this program once made in its own process.
+/// Ending this process ends the `mixdogd` it handed its run to, as it ended the run this program once made in its own process;
+/// on an exec's console close, what the run left ends with `mixdogd` instead.
 #[cfg(windows)]
 mod job {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
+    use std::sync::atomic::AtomicPtr;
+    use std::sync::atomic::Ordering;
 
+    use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
+    use windows_sys::Win32::Foundation::DuplicateHandle;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
     use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
@@ -93,12 +99,18 @@ mod job {
     use windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
     use windows_sys::Win32::System::JobObjects::JobObjectExtendedLimitInformation;
     use windows_sys::Win32::System::JobObjects::SetInformationJobObject;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     #[link(name = "ntdll")]
     unsafe extern "system" {
         /// Resumes every thread of a process created suspended.
         fn NtResumeProcess(process: HANDLE) -> i32;
     }
+
+    /// The job [`start_bound`] put `mixdogd` in, and this process's own handle of `mixdogd`, both open for the life of this
+    /// process, for [`hold_in_daemon`].
+    static JOB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    static DAEMON: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
     /// Puts `child`, created suspended, in a job whose one handle is this process's, so the system ends what the job holds when
     /// this process ends however it ends, and lets it run. A process `mixdogd` starts with `CREATE_BREAKAWAY_FROM_JOB` (the Office
@@ -113,8 +125,13 @@ mod job {
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
                 info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
                 let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-                if SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast::<c_void>(), size) != 0 {
-                    AssignProcessToJobObject(job, process);
+                let mut daemon: HANDLE = std::ptr::null_mut();
+                if SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast::<c_void>(), size) != 0
+                    && AssignProcessToJobObject(job, process) != 0
+                    && DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), &mut daemon, 0, 0, DUPLICATE_SAME_ACCESS) != 0
+                {
+                    JOB.store(job, Ordering::SeqCst);
+                    DAEMON.store(daemon, Ordering::SeqCst);
                 }
             }
             NtResumeProcess(process)
@@ -125,20 +142,70 @@ mod job {
         }
         Ok(())
     }
+
+    /// The console's close: `mixdogd` holds the job too, so the system's end of this process does not end it before its own
+    /// close window does, and the job, which ends what it holds once its last handle closes, ends what the run left the moment
+    /// `mixdogd` has ended.
+    pub(super) fn hold_in_daemon() {
+        let (job, daemon) = (JOB.load(Ordering::SeqCst), DAEMON.load(Ordering::SeqCst));
+        if job.is_null() || daemon.is_null() {
+            return;
+        }
+        let mut held: HANDLE = std::ptr::null_mut();
+        // SAFETY: copies this process's open job handle into `mixdogd` (its handle stays open here), not inheritable, so that
+        // `mixdogd` alone holds it and the system closes it when `mixdogd` ends.
+        unsafe { DuplicateHandle(GetCurrentProcess(), job, daemon, &mut held, 0, 0, DUPLICATE_SAME_ACCESS) };
+    }
 }
 
 /// Ctrl+C and Ctrl+Break reach every process of the console: `mixdogd` answers them (an exec ends with 130 after its shutdown) and
 /// this process waits for that end. A registered routine is not inherited, so `mixdogd` keeps its own handling.
+///
+/// The console's close, for an exec: the system notifies the console's processes one after another, newest first (conhost's
+/// order: `mixdogd` before this process), and ends each one a close window after its notification ([`close_window`]) unless it
+/// ended first; nothing extends that window. A notification that reaches this process while `mixdogd` still runs makes `mixdogd`
+/// hold the job too ([`job::hold_in_daemon`]): the end of this process cuts no window of `mixdogd`'s short, and nothing in the
+/// job outlives `mixdogd`. This process waits for it until its own window ends: a `mixdogd` that ends in time ends this one with
+/// its status (the wait in `run`); past it the routine returns and the system ends this process with `STATUS_CONTROL_C_EXIT`,
+/// as it ended 1.4.5's Node process whose `SIGHUP` cleanup outlasted the window.
 #[cfg(windows)]
-fn leave_interrupts_to_the_daemon() {
+fn leave_interrupts_to_the_daemon(exec: bool) {
+    use std::time::Instant;
+
     use windows_sys::Win32::System::Console::CTRL_BREAK_EVENT;
     use windows_sys::Win32::System::Console::CTRL_C_EVENT;
+    use windows_sys::Win32::System::Console::CTRL_CLOSE_EVENT;
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
-    unsafe extern "system" fn handled(kind: u32) -> i32 {
+    unsafe extern "system" fn interrupts(kind: u32) -> i32 {
         i32::from(kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT)
     }
+    unsafe extern "system" fn interrupts_and_close(kind: u32) -> i32 {
+        if kind != CTRL_CLOSE_EVENT {
+            // SAFETY: the routine above, called as the system calls it.
+            return unsafe { interrupts(kind) };
+        }
+        job::hold_in_daemon();
+        let window = Instant::now() + close_window();
+        while let Some(left) = window.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+            std::thread::park_timeout(left);
+        }
+        1
+    }
+    let routine: unsafe extern "system" fn(u32) -> i32 = if exec { interrupts_and_close } else { interrupts };
     // SAFETY: registers a handler routine with the signature the system expects.
-    unsafe { SetConsoleCtrlHandler(Some(handled), 1) };
+    unsafe { SetConsoleCtrlHandler(Some(routine), 1) };
+}
+
+/// How long a routine may run on the console's close before the system ends its process: `SPI_GETHUNGAPPTIMEOUT`, by default
+/// 5000 ms (`HandlerRoutine`).
+#[cfg(windows)]
+fn close_window() -> std::time::Duration {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SPI_GETHUNGAPPTIMEOUT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
+    let mut ms: u32 = 5000;
+    // SAFETY: the system writes the parameter, an integer, into `ms` during the call.
+    unsafe { SystemParametersInfoW(SPI_GETHUNGAPPTIMEOUT, 0, std::ptr::from_mut(&mut ms).cast(), 0) };
+    std::time::Duration::from_millis(u64::from(ms))
 }
 
 /// A console program started from a process without a console opens a console window of its own: `mixdogd` is started without one

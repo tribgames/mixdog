@@ -339,6 +339,9 @@ pub struct CleanupConfig {
     pub timeout: Duration,
     /// Whether a signal ends the process once the cleanup ran.
     pub exit: bool,
+    /// Whether Windows' Ctrl+Break (`SIGBREAK`) runs the cleanup; when not, the system's handling ends the process, as it
+    /// ends a Node process that does not listen to `SIGBREAK`.
+    pub ctrl_break: bool,
     /// Runs first, on the signal's thread: restores the terminal.
     pub before_cleanup: Option<Hook>,
     /// The long step (disposing the session): runs on a thread of its own and is abandoned after `timeout`.
@@ -359,6 +362,7 @@ impl CleanupConfig {
             name: name.into(),
             timeout: Duration::from_millis(6500),
             exit: true,
+            ctrl_break: true,
             before_cleanup: None,
             cleanup: None,
             after_cleanup: None,
@@ -521,9 +525,10 @@ impl std::fmt::Debug for SignalCleanup {
 }
 
 impl SignalCleanup {
-    /// Installs the handlers: SIGINT, SIGTERM and SIGHUP on Unix; Ctrl+C, Ctrl+Break and the console close event on
-    /// Windows. A signal runs the cleanup and, when `config.exit`, ends the process with 128 plus the signal number.
-    /// Once the cleanup began (or after [`SignalCleanup::uninstall`]) a further signal takes its default action.
+    /// Installs the handlers: SIGINT, SIGTERM and SIGHUP on Unix; Ctrl+C, Ctrl+Break (unless `config.ctrl_break` is off) and
+    /// the console close event on Windows. The first signal runs the cleanup and, when `config.exit`, ends the process with 128
+    /// plus the signal number; every later one (and any after [`SignalCleanup::retire`] or [`SignalCleanup::uninstall`]) takes
+    /// its default action, as Node's handlers are gone once the first ran (`removeHandlers`).
     pub fn install(config: CleanupConfig) -> SignalCleanup {
         let inner = Arc::new(Inner { config, running: AtomicBool::new(false), removed: AtomicBool::new(false), timer: Mutex::new(None) });
         signals::install(&inner);
@@ -583,6 +588,12 @@ impl SignalCleanup {
         true
     }
 
+    /// Takes the handlers off as Node's `uninstall` does, so that later signals take their default action, but leaves the
+    /// routine registered: on Windows taking it off waits for one that runs. False when a signal reached the handlers first.
+    pub fn retire(&self) -> bool {
+        !self.inner.removed.swap(true, Ordering::SeqCst)
+    }
+
     /// Takes the handlers off: later signals take their default action, and a pending forced exit is dropped.
     pub fn uninstall(&self) {
         self.inner.removed.store(true, Ordering::SeqCst);
@@ -624,7 +635,7 @@ mod signals {
             let inner = Arc::clone(&inner);
             move || {
                 for signal in signals.forever() {
-                    if inner.removed.load(Ordering::SeqCst) {
+                    if inner.removed.swap(true, Ordering::SeqCst) {
                         // No listener any more: the default action, as Node does.
                         let _ = signal_hook::low_level::emulate_default_handler(signal);
                         continue;
@@ -632,10 +643,14 @@ mod signals {
                     let cleanup = SignalCleanup { inner: Arc::clone(&inner) };
                     let name = signal_name(signal);
                     // On a thread of its own so that a second signal during the cleanup is seen here.
-                    let _ = thread::Builder::new().name("mixdog-term-signal-run".into()).spawn(move || {
+                    let spawned = thread::Builder::new().name("mixdog-term-signal-run".into()).spawn(move || {
                         let options = RunOptions { code: signal_exit_code(name), should_exit: cleanup.inner.config.exit, error: None };
                         cleanup.run(name, options);
                     });
+                    if spawned.is_err() {
+                        // The signal the handlers took is not dropped.
+                        let _ = signal_hook::low_level::emulate_default_handler(signal);
+                    }
                 }
             }
         });
@@ -663,21 +678,21 @@ mod signals {
         CURRENT.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Ctrl+C is `SIGINT`, Ctrl+Break `SIGBREAK` and closing the console window `SIGHUP`, as Node reports them. Other
-    /// events (logoff, shutdown) keep the system's handling.
+    /// Ctrl+C is `SIGINT`, Ctrl+Break `SIGBREAK` (when `ctrl_break`) and closing the console window `SIGHUP`, as Node
+    /// reports them. Other events (logoff, shutdown) keep the system's handling.
     unsafe extern "system" fn handler(kind: u32) -> i32 {
         let Some(inner) = current() else {
             return 0;
         };
-        if inner.removed.load(Ordering::SeqCst) {
-            return 0;
-        }
         let (name, inline) = match kind {
             CTRL_C_EVENT => ("SIGINT", false),
-            CTRL_BREAK_EVENT => ("SIGBREAK", false),
+            CTRL_BREAK_EVENT if inner.config.ctrl_break => ("SIGBREAK", false),
             CTRL_CLOSE_EVENT => ("SIGHUP", true),
             _ => return 0,
         };
+        if inner.removed.swap(true, Ordering::SeqCst) {
+            return 0;
+        }
         let cleanup = SignalCleanup { inner: Arc::clone(&inner) };
         let run = move || {
             let options = RunOptions { code: signal_exit_code(name), should_exit: cleanup.inner.config.exit, error: None };

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_acp::preset::AgentPreset;
 use mixdog_app_server_client::api::ThreadReducer;
+use mixdog_rt::CancellationToken;
 use serde_json::Value;
 
 use super::boundary::Boundary;
@@ -35,6 +36,7 @@ pub trait CoreLauncher: Send + Sync {
     fn agent_presets(&self) -> &[AgentPreset];
 
     /// Starts the core on `boundary` and connects to it; `feed` is the thread reducer of the
-    /// connection, which sees every notification of the run's thread.
-    async fn launch(&self, boundary: &Boundary, feed: Arc<dyn ThreadReducer>) -> Result<Arc<dyn CoreSession>, String>;
+    /// connection, which sees every notification of the run's thread. `interrupt` ends the startup's
+    /// slow waits; the call still returns only once what it started is given back or connected.
+    async fn launch(&self, boundary: &Boundary, feed: Arc<dyn ThreadReducer>, interrupt: CancellationToken) -> Result<Arc<dyn CoreSession>, String>;
 }

@@ -13,6 +13,7 @@ pub mod profile;
 pub mod route;
 pub mod run;
 pub mod seams;
+pub mod signals;
 pub mod usage;
 
 #[cfg(test)]
@@ -329,13 +330,6 @@ pub fn run_command(options: ExecOptions) -> i32 {
         sink: Arc::new(StdSink),
         now: lifecycle::system_clock(),
     };
-    // `installProcessSignalCleanup`: an interrupt ends the run with 130 after the shutdown.
-    let signal: run::Signal = Box::pin(async {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => 130,
-            Err(_) => std::future::pending().await,
-        }
-    });
-    let code = runtime.block_on(run::run_exec(options, host, signal));
+    let code = runtime.block_on(run::run_exec(options, host, signals::install()));
     i32::from(u8::try_from(code).unwrap_or(1))
 }

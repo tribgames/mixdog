@@ -153,7 +153,7 @@ impl CoreLauncher for InProcessLauncher {
         &self.agent_presets
     }
 
-    async fn launch(&self, boundary: &Boundary, feed: Arc<dyn ThreadReducer>) -> Result<Arc<dyn CoreSession>, String> {
+    async fn launch(&self, boundary: &Boundary, feed: Arc<dyn ThreadReducer>, interrupt: mixdog_rt::CancellationToken) -> Result<Arc<dyn CoreSession>, String> {
         apply_env(&boundary.env);
         bind_exec_core(boundary);
         // The run's providers' credentials are bound in process and never named in the environment tools see
@@ -202,12 +202,13 @@ impl CoreLauncher for InProcessLauncher {
             agent_presets: self.agent_presets.clone(),
             acp_data_dir: Some(self.acp_data_dir.clone()),
         };
-        // Composed inside the executors, as the daemon composes its core: every ambient handle lands on them.
+        // Composed inside the executors, as the daemon composes its core: every ambient handle lands on them. An interrupted
+        // composition gives back what it acquired before it fails (`compose_interruptible`), and is awaited to that end.
         let tokens = self.tokens.clone();
         let core = self
             .executors
             .handle(TaskClass::Work)
-            .spawn(async move { mixdog_app_server_daemon::compose::compose(&tokens, config).await.map_err(|error| error.to_string()) })
+            .spawn(async move { mixdog_app_server_daemon::compose::compose_interruptible(&tokens, config, interrupt).await.map_err(|error| error.to_string()) })
             .await
             .map_err(|error| error.to_string())??;
         // Before the first request: the lifecycle counts the exec's calls as the daemon's counts its own.

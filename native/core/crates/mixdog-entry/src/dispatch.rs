@@ -164,7 +164,7 @@ fn execute(invocation: &Invocation) -> i32 {
     }
     let Some(options) = &invocation.options else { return 1 };
     match &invocation.kind {
-        Kind::Exec { words } => hand_off(&exec_line(words, options).words().into_iter().map(OsString::from).collect::<Vec<_>>()),
+        Kind::Exec { words } => hand_off(&exec_line(words, options).words().into_iter().map(OsString::from).collect::<Vec<_>>(), true),
         Kind::Plain => run_interactive(Mode::Plain, options),
         _ => run_interactive(Mode::Tui, options),
     }

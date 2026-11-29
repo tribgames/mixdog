@@ -90,7 +90,9 @@ tempfile = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 clap = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+# `mixdog exec`'s signals end its run as the terminal's (`SignalCleanup`, src/exec/signals.rs).
+mixdog-term = { workspace = true }
 tracing = { workspace = true }
 # The `webrtc` driver logs through `log`: `log_filter.rs` reads the target of a bridged record.
 tracing-log = "0.2"
@@ -187,6 +189,10 @@ winresource = "0.1"
 [target.'cfg(windows)'.dependencies]
 # `serve` leaves the console it was given and claims the desktop app's AppUserModelID (Task Manager's grouping).
 windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_UI_Shell"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+# The SIGTERM a test sends to the exec it runs in a process of its own (src/exec/tests.rs).
+libc = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 # The CLI replay's Ctrl+C (a console control event to the binary's own console) and the processes a killed run leaves.
