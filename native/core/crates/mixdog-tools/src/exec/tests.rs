@@ -3397,9 +3397,18 @@ async fn hanging_spawn_honours_user_cancel_and_leaves_no_process_behind() {
     let c = ctx(&rig, "hang-cancel");
     let cancel = c.cancel.clone();
     let shell = ShellTool::new(rig.runtime.clone());
-    let call = tokio::spawn(async move { shell.call(&c, serde_json::json!({"command": LONG_SLEEP})).await });
+    // Not a leading sleep, which the call guard refuses before any spawn.
+    let mut call = tokio::spawn(async move { shell.call(&c, serde_json::json!({"command": format!("echo begin; {LONG_SLEEP}")})).await });
 
-    tokio::task::spawn_blocking(mixdog_spawn::testing::wait_answer_window_entered).await.unwrap();
+    let (entered, mut parked) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        mixdog_spawn::testing::wait_answer_window_entered();
+        let _ = entered.send(());
+    });
+    tokio::select! {
+        _ = &mut parked => {}
+        ended = &mut call => panic!("the call ended before its spawn was answered: {:?}", ended.map(|result| result.map(|_| ()).map_err(|error| error.message_for_model))),
+    }
     cancel.cancel();
 
     let err = tokio::time::timeout(std::time::Duration::from_secs(3), call)

@@ -288,24 +288,27 @@ mod tests {
         let dir = temp();
         let (bin, args): (&str, Vec<String>) =
             if cfg!(windows) { ("cmd.exe", vec!["/C".into(), "ping -n 30 127.0.0.1 >nul".into()]) } else { ("sh", vec!["-c".into(), "sleep 30".into()]) };
-        let manager: Arc<dyn ProcessManager> = Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
+        let local = Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
+        let manager: Arc<dyn ProcessManager> = local.clone();
         let processes = Processes::new(manager.clone(), tokens.durability_io);
-        seam::arm_answer_window();
         if before_launch {
             seam::arm_launch_window();
-        }
-        let mut run = Box::pin(processes.run(bin, &args, RunOptions::new(dir.path())));
-        assert!(run.as_mut().now_or_never().is_none(), "the spawn is in flight");
-        let mut run = Some(run);
-        if before_launch {
+            let mut run = Box::pin(processes.run(bin, &args, RunOptions::new(dir.path())));
+            assert!(run.as_mut().now_or_never().is_none(), "the spawn is in flight");
             seam::wait_launch_window_entered();
             assert!(manager.list().is_empty(), "no child is committed yet");
-            run = None;
+            drop(run);
             seam::release_launch_window();
-            seam::wait_answer_window_entered();
-        } else {
-            seam::wait_answer_window_entered();
+            // The shutdown returns once the abandoned spawn has given its admission back.
+            futures::executor::block_on(local.shutdown());
+            assert!(manager.list().is_empty(), "a run dropped before its launch starts no child");
+            assert_eq!(local.live(), 0);
+            return;
         }
+        seam::arm_answer_window();
+        let mut run = Box::pin(processes.run(bin, &args, RunOptions::new(dir.path())));
+        assert!(run.as_mut().now_or_never().is_none(), "the spawn is in flight");
+        seam::wait_answer_window_entered();
         let child = manager.list().remove(0);
         let mut events = manager.subscribe(&child.handle, Some(0)).unwrap();
         drop(run);
@@ -320,7 +323,7 @@ mod tests {
         assert_eq!(exit.killed, Some(KillReason::Requested));
     }
     #[test]
-    fn a_run_dropped_before_its_child_is_committed_still_ends_the_child() {
+    fn a_run_dropped_before_its_launch_starts_no_child() {
         the_child_ends_when_the_run_is_dropped_during_its_spawn(true);
     }
     #[test]
