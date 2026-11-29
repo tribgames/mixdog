@@ -256,15 +256,30 @@ fn traits_of(name: &str, adapter: &dyn p::ProviderAdapter) -> Value {
 }
 
 pub struct PcProviderConfig {
-    /// The providers section of the live config (`config.agent().providers`), as every host reads it.
+    /// The loaded providers (`LoadedConfig::providers()`), so signed-in OAuth, keychain and env providers are available.
     providers: Arc<dyn Fn() -> Map<String, Value> + Send + Sync>,
+    /// Immediate stored veto (`stored_off` over stored `agent.providers`), evaluated before async sync rebuilds.
+    switched_off: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     registry: Arc<dyn PcRegistry>,
     credentials: Arc<dyn CredentialProbe>,
 }
 
 impl PcProviderConfig {
     pub fn new(providers: Arc<dyn Fn() -> Map<String, Value> + Send + Sync>, registry: Arc<dyn PcRegistry>, credentials: Arc<dyn CredentialProbe>) -> Self {
-        Self { providers, registry, credentials }
+        Self { providers, switched_off: Arc::new(|_| false), registry, credentials }
+    }
+
+    pub fn with_switched_off(mut self, switched_off: Arc<dyn Fn(&str) -> bool + Send + Sync>) -> Self {
+        self.switched_off = switched_off;
+        self
+    }
+
+    async fn apply_available(&self, available: &Map<String, Value>) -> Result<(), String> {
+        let active: Map<String, Value> = available.iter().filter(|(name, _)| !(self.switched_off)(name)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        if active.is_empty() {
+            return Ok(());
+        }
+        self.registry.apply(&active).await
     }
 }
 
@@ -273,7 +288,7 @@ impl ProviderConfigSource for PcProviderConfig {
     async fn public(&self) -> Result<(Vec<(String, w::ProxyProviderInfo)>, bool), String> {
         let available = (self.providers)();
         // The registry is loaded first, so a cold PC never answers "nothing enabled".
-        self.registry.apply(&available).await?;
+        self.apply_available(&available).await?;
         let live = self.registry.live();
         let mut names: Vec<&String> = available.keys().collect();
         names.extend(live.iter().map(|(name, _)| name).filter(|name| !available.contains_key(*name)));
@@ -282,8 +297,8 @@ impl ProviderConfigSource for PcProviderConfig {
             let instance = live.iter().find(|(live_name, _)| live_name == name).map(|(_, adapter)| adapter);
             let configured = available.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
             let auth_state = self.credentials.auth_state(name, &configured).await?;
-            let configured_enabled =
-                configured.get("enabled") == Some(&Value::Bool(true)) || configured.get("credentialProbeUnavailable") == Some(&Value::Bool(true));
+            let configured_enabled = !(self.switched_off)(name)
+                && (configured.get("enabled") == Some(&Value::Bool(true)) || configured.get("credentialProbeUnavailable") == Some(&Value::Bool(true)));
             // Only the fields the public projection reads are carried: no key, URL or account leaves this map.
             let mut item = Map::new();
             for key in ["type", "name", "models", "modelOverrides"] {
@@ -317,13 +332,16 @@ impl ProviderConfigSource for PcProviderConfig {
 #[async_trait]
 impl ProviderLookup for PcProviderConfig {
     async fn adapter(&self, name: &str) -> Option<Arc<dyn p::ProviderAdapter>> {
+        if (self.switched_off)(name) {
+            return None;
+        }
         let available = (self.providers)();
         let configured = available.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
         let enabled = configured.get("enabled") == Some(&Value::Bool(true)) || configured.get("credentialProbeUnavailable") == Some(&Value::Bool(true));
         if !enabled || self.credentials.auth_state(name, &configured).await.ok()? == "absent" {
             return None;
         }
-        self.registry.apply(&available).await.ok()?;
+        self.apply_available(&available).await.ok()?;
         self.registry.get(name).await
     }
 }

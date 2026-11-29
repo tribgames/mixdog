@@ -113,8 +113,7 @@ impl ExplorerHost for ConfigExplorerHost {
             chosen => chosen,
         };
         let Chosen::Route(route) = chosen else {
-            let providers = config.get("providers").and_then(Value::as_object).cloned().unwrap_or_default();
-            self.facts.sender(Some(&providers), "undefined").await?;
+            self.facts.sender(Some(&Map::new()), "undefined").await?;
             return Err(not_ready("undefined"));
         };
         // A provider the user switched off is not there, though it may still be registered from before.

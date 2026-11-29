@@ -162,8 +162,7 @@ impl TitleModel for TitleCompletion {
             Route::Incomplete => return Err(TitleError::Failed("Error: Session title maintenance route requires provider and model.".into())),
             Route::Complete { provider, model, effort, fast } => (provider, model, effort, fast),
         };
-        let providers = config.get("providers").and_then(Value::as_object).cloned().unwrap_or_default();
-        let provider = match deps.facts.sender(Some(&providers), &provider_name).await.map_err(TitleError::Failed)? {
+        let provider = match deps.facts.sender(Some(&Map::new()), &provider_name).await.map_err(TitleError::Failed)? {
             Some(RouteSender::Provider(provider)) => provider,
             Some(RouteSender::Agent(agent)) => {
                 let answer = agent.ask(&model, &system_prompt(locale), text).await.map_err(|error| TitleError::Failed(format!("Error: {error}")))?;

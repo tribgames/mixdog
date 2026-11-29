@@ -145,8 +145,7 @@ impl MaintainerModel for HeartbeatMaintainer {
 
     async fn send(&self, route: &MaintainerRoute, system: &str, user: &str, max_output_tokens: u32) -> Result<String, String> {
         let deps = &self.deps;
-        let providers = (deps.config)().get("providers").and_then(Value::as_object).cloned().unwrap_or_default();
-        let provider = match deps.facts.sender(Some(&providers), &route.provider).await? {
+        let provider = match deps.facts.sender(Some(&serde_json::Map::new()), &route.provider).await? {
             Some(RouteSender::Provider(provider)) => provider,
             Some(RouteSender::Agent(agent)) => return agent.ask(&route.model, system, user).await.map(|answer| answer.text),
             None => return Err(format!("Heartbeat provider is unavailable: {}", route.provider)),

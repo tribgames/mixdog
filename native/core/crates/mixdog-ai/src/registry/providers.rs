@@ -233,7 +233,7 @@ struct Plan {
 }
 
 /// Whether the stored `decisions` turn `name` off: they disable it, or it is a custom provider they no longer hold.
-fn stored_off(decisions: &Map<String, Value>, name: &str) -> bool {
+pub fn stored_off(decisions: &Map<String, Value>, name: &str) -> bool {
     decisions.get(name).and_then(|v| v.get("enabled")).and_then(Value::as_bool) == Some(false) || (name.starts_with("custom-") && !decisions.contains_key(name))
 }
 

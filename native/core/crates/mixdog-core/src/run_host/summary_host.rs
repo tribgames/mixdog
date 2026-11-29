@@ -192,8 +192,8 @@ impl SummaryHost for ProcessSummaryHost {
     /// the step's own failure (no readiness failure is one `fallsToNextRoute` passes on); a route with nobody to send
     /// on it is not ready.
     async fn provider_ready(&self, provider: &str, init: bool) -> Result<bool, SummaryFailure> {
-        let providers = init.then(|| (self.deps.config)().get("providers").and_then(Value::as_object).cloned().unwrap_or_default());
-        Ok(self.deps.facts.sender(providers.as_ref(), provider).await.map_err(SummaryFailure::Failed)?.is_some())
+        let loaded = Map::new();
+        Ok(self.deps.facts.sender(init.then_some(&loaded), provider).await.map_err(SummaryFailure::Failed)?.is_some())
     }
 
     fn whole_window(&self, provider: &str, model: &str) -> u64 {

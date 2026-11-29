@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use mixdog_ai::registry::ProviderRegistry;
+use mixdog_ai::catalog::ProviderReadiness;
 use mixdog_core_config::config::{Config, ConfigError};
 use mixdog_rt::{CancellationToken, DurabilityIo};
 use mixdog_services::channels::ports::{WebhookPatch, WebhookSettings};
@@ -213,25 +213,23 @@ impl PublicBase for HookIdentityBase {
     }
 }
 
-/// The channel runtime's view of the agent runtime: the start registers the providers of the live
-/// config (`initProviders(agentConfig.providers || {})`). `reload_config` leaves them alone, as
-/// the worker's `MIXDOG_STANDALONE=1` does (`tool-dispatch.mjs:66`).
+/// The channel runtime's view of the agent runtime: the start registers the providers of the loaded
+/// config (`ensure_providers_ready(None)`). `reload_config` leaves them alone, as the worker's
+/// `MIXDOG_STANDALONE=1` does (`tool-dispatch.mjs:66`).
 pub struct RegistryAgentRuntime {
-    config: Config,
-    registry: Arc<ProviderRegistry>,
+    readiness: Arc<ProviderReadiness>,
 }
 
 impl RegistryAgentRuntime {
-    pub fn new(config: Config, registry: Arc<ProviderRegistry>) -> Self {
-        Self { config, registry }
+    pub fn new(readiness: Arc<ProviderReadiness>) -> Self {
+        Self { readiness }
     }
 }
 
 #[async_trait]
 impl AgentRuntime for RegistryAgentRuntime {
     async fn init_providers(&self) -> Result<(), String> {
-        let providers = self.config.agent().get("providers").and_then(Value::as_object).cloned().unwrap_or_default();
-        self.registry.init_providers(&providers).await.map_err(|error| error.to_string())
+        self.readiness.ensure_providers_ready(None).await.map_err(|error| error.to_string())
     }
 }
 

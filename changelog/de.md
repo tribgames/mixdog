@@ -4,61 +4,27 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
-Hallo an alle, die Mixdog lieben. Ich bin Plankton, der Maintainer von Mixdog.
-
-Zunächst tut es mir wirklich leid, dass dieses Update viel später erschienen ist als geplant. Vielen herzlichen Dank, dass Sie so lange gewartet haben.
-
-In Mixdog 1.5.0 habe ich die Engine in Rust neu geschrieben. Das war ein großer Umbau mit Blick auf die langfristige Zukunft von Mixdog. Dadurch verbraucht die Engine deutlich weniger Speicher, kommt besser mit mehreren Sitzungen und Agenten gleichzeitig zurecht und läuft schneller und stabiler.
-
-Da es in letzter Zeit vermehrt zu Sperrungen von Antigravity-Konten gekommen ist, habe ich Antigravity ACP eingeführt, das eine Verbindung zum offiziellen ACP-Server von Google herstellt. Diese Methode läuft über den offiziellen Server und birgt bekanntermaßen ein geringeres Sperrrisiko als die bisherige. Bitte nutzen Sie Antigravity künftig, indem Sie Antigravity ACP unter Einstellungen › Anbieter › Antigravity ACP installieren und verbinden.
-
-Direkt nach dem Wechsel können vereinzelt noch Fehler bestehen, aber ab jetzt werde ich wieder wie gewohnt sofort darauf reagieren und sie beheben. Ich werde hart daran arbeiten, Ihnen zu zeigen, wie sich Mixdog schnell weiter verbessert.
-
-Beim ersten Start nach dem Update werden Ihre bestehenden Daten in das neue Format umgewandelt, und der Fortschritt wird angezeigt. Wenn Sie viele Daten haben, kann dies eine Weile dauern – schließen Sie die App bitte nicht, bis der Vorgang abgeschlossen ist.
-
-Falls Sie auf Probleme stoßen, teilen Sie sie mir bitte auf [GitHub Issues](https://github.com/tribgames/mixdog/issues) oder in der App über Einstellungen › Über › Feedback geben mit. Beachten Sie, dass 1.4.5 einen Datenordner nicht mehr öffnen kann, sobald 1.5.0 einmal darauf ausgeführt wurde. Wenn Sie eventuell zu 1.4.5 zurückkehren möchten, kopieren Sie vor dem Update Ihren Datenordner (`~/.mixdog/data`, unter Windows `C:\Users\<username>\.mixdog\data`). Um zurückzukehren, installieren Sie 1.4.5 neu und ersetzen Sie den Datenordner durch diese Kopie.
-
-Noch einmal meinen herzlichen Dank an alle, denen Mixdog am Herzen liegt und die darauf gewartet haben.
-
-### Neue Funktionen
-
-- **Antigravity ACP** — Karte für Antigravity ACP unter Einstellungen › Anbieter zum Installieren, An- und Abmelden hinzugefügt, mit den zugehörigen Modellen und Aufwandsstufen in der Modellauswahl.
-- **Sitzungsbereich** — Abschnitte für Ziel, To-do, Agenten, Kontext, Änderungen und Ausgaben hinzugefügt, mit einer Agenten-Karte, die Agenten nach Rolle und Modell gruppiert und nach Status filtert.
-- **Dateitabs im Seitenbereich** — Dateitabs im Seitenbereich hinzugefügt, die ungespeicherte Änderungen beim Wechseln zwischen Tabs behalten.
-- **Netzwerk-Proxy** — Proxy-Modi „System“, benutzerdefiniertes `http`/`https`/`socks5` und „Aus“ mit Verbindungstest unter Einstellungen › System › Netzwerk-Proxy hinzugefügt (#317).
-- **Neue Sitzungen aus jeder Sitzung** — Möglichkeit hinzugefügt, eine unabhängige neue Sitzung aus jeder beliebigen Sitzung heraus zu starten, nicht nur aus einem Bot-Chat (#336).
-- **Vertex AI-Modellliste** — Von Vertex AI-Publishern bereitgestellte Modelle zur Liste hinzugefügt, sodass neue Gemini- und Claude-Modelle ohne App-Update erscheinen (#363).
-
-### Änderungen
-
-- Sitzungswechsel so geändert, dass die Unterhaltung sofort erscheint und lange Unterhaltungen nur den sichtbaren Ausschnitt laden.
-- Fernverbindung des Smartphones so geändert, dass sie beim Öffnen sofort direkt eine Verbindung zum PC aufbaut, sowie TCP- und TLS-Relay-Pfade für Netzwerke hinzugefügt, die UDP blockieren.
-- Fallback-Ketten so geändert, dass sie zwei Modelle desselben Anbieters akzeptieren und jede Zeile anzeigt, wie sich ihre Route anmeldet (#367, #340).
-- „Zuletzt“ in der Seitenleiste so geändert, dass Einträge dort abgelegt werden können: Ein dort abgelegter Favorit wird aus den Favoriten entfernt, und eine Projektsitzung verlässt ihr Projekt (#395).
-- Browser-Aktionen so geändert, dass zuerst bestehende Sitzungen und gespeicherte Logins genutzt werden; nur Passwörter, Karten, Codes oder Identitätsprüfungen werden übergeben.
-- Android-App so geändert, dass sie einen Wiederverbindungsbildschirm zeigt, sich bei Rückkehr des Netzwerks oder beim erneuten Öffnen der App automatisch wieder verbindet und „Anderen PC wählen“ anbietet.
-- Entfernen von Worktrees so geändert, dass ein Branch nur gelöscht wird, wenn Mixdog ihn erstellt hat und Git ihn als zusammengeführt betrachtet.
-
 ### Fehlerbehebungen
 
+- Behoben, dass Gesprächszusammenfassungen und die Speicherbereinigung fehlschlugen, wenn Anbieter nur per Anmeldung verbunden sind; Antigravity-Sitzungen blieben bei der ersten Zusammenfassung stehen (#429, #431).
+- Behoben, dass Shift+Enter während der koreanischen Eingabe das letzte Zeichen in die nächste Zeile verschob und eine zusätzliche Leerzeile einfügte (#425).
+- Behoben, dass Shell-Befehle unter Windows eine Sitzung Dutzende Minuten lang blockierten, wenn PowerShell nicht startete; das Zeitlimit des Aufrufs gilt nun auch für den Start, und ein installiertes PowerShell 7 wird der Store-Version vorgezogen (#428).
+- Behoben, dass die Engine nach dem Update nicht startete, wenn der Datenordner eine Junction oder einen Symlink enthält; verknüpfte Einträge bleiben nun unverändert (#416).
+- Behoben, dass Nachrichten, die während einer laufenden Aufgabe gesendet wurden, an der falschen Stelle oder gar nicht erschienen (#417).
+- Behoben, dass Einrichtungsanfragen aus einer Unterhaltung die Desktop-App nicht erreichten oder lange ohne Antwort warteten (#418).
+- Behoben, dass ACP-Agenten beim Start installiert und aktualisiert wurden, obwohl die Funktion ausgeschaltet war (#419).
+- Behoben, dass Antigravity als verbunden angezeigt wurde, bevor die Gemini-Anmeldung abgeschlossen war; ein fehlgeschlagener Schritt zeigt nun den Grund und eine Option zum erneuten Versuch an (#423).
+- Behoben, dass Linux bei jedem Lesen eines Schlüssels eine neue Schlüsselbund-Verbindung öffnete, was wiederholte Entsperrabfragen auslöste (#412; danke an @115dkk für #421).
+- Behoben, dass einige Shell-Programme unter Windows nicht gestartet werden konnten (#415).
+- Behoben, dass das Speicher-Embedding unter Linux nicht lief (#414).
+- Behoben, dass das Laden der Modellliste von Vertex AI immer fehlschlug und Gemini-Modelle die Aufwandsstufe `xhigh` ablehnten (#413; danke an @moooohung für #422).
+- Behoben, dass Bot-Sitzungen Fortschrittsanweisungen erhielten, die für Coding-Sitzungen gedacht waren (#410).
+- Behoben, dass breite Tabellen, lange Überschriften und lange Dateilinks am Rand der Unterhaltung abgeschnitten wurden; breite Tabellen lassen sich nun seitwärts scrollen.
+- Behoben, dass die Smartphone-App nach der Rückkehr aus dem Hintergrund eine gesendete Nachricht als Zeitüberschreitung zurückgab.
+- Behoben, dass archivierte Sitzungen nach Ablauf ihrer Aufbewahrungsfrist nicht entfernt wurden, solange ein Shell-Auftrag lief.
+- Behoben, dass MCP-Server beim Beenden ihre Prozesse zurückließen.
+- Behoben, dass `mixdog exec` bei einer Unterbrechung mit einem anderen Exit-Code und Datensatz als 1.4.5 endete.
 - Behoben, dass die iOS-App mit 1.5.0 nicht aktualisiert wurde; der TestFlight-Build entspricht nun der Android-App.
-- Behoben, dass die App bei vielen geöffneten Sitzungen langsamer wurde oder stockte (#316).
-- Behoben, dass das Smartphone aus externen Netzwerken keine direkte Verbindung zum PC herstellen konnte und immer über den Relay-Server ging.
-- Behoben, dass Klicks von Computer Use auf HiDPI-Displays Ziele verfehlten und eigene Eingaben jeden Agenten statt nur des unterbrochenen pausierten (#323).
-- Behoben, dass arbeitende Worker und Unteragenten als hängend angezeigt wurden (#319).
-- Behoben, dass Ablaufdaten von Reset-Tickets im Nutzungs-Popup abgeschnitten wurden (#324).
-- Behoben, dass sich der Text in der Live-Statuszeile in schmalen Fenstern überlagerte (#326).
-- Behoben, dass der Fensterrahmen unter Windows beim Fokuswechsel flackerte.
-- Behoben, dass ein voller Datenträger den Hintergrunddienst beendete.
-- Behoben, dass `/stop` bereits abgeschlossene Shell-Aufträge als „Konnte nicht gestoppt werden“ meldete.
-- Behoben, dass die Smartphone-App Seitenleisten verspätet öffnete, nach einer einzelnen verpassten Bestätigung die Verbindung trennte und beim Starten der Spracheingabe hängen blieb.
-- Behoben, dass der Tab einer archivierten Sitzung nicht geschlossen wurde (#352).
-- Behoben, dass die Schaltflächen im Skin-Dialog aus dem sichtbaren Bereich geschoben wurden (#384).
-- Behoben, dass die Archivieren-Schaltfläche in jeder Sitzungszeile an einer anderen Stelle saß (#357).
-- Behoben, dass im integrierten Browser ausgewählte HID-Geräte sich nicht verbanden und keine Gerätenamen anzeigten (#313, #314).
-- Behoben, dass die Liste „Sitzungen“ beim Zurückkehren aus einem anderen Menü leere Zeilen zeigte oder nach oben sprang (#315).
-- Behoben, dass mathematische Formeln während des Streamings kurz einen Fehler anzeigten.
-- Behoben, dass die App leer blieb, wenn die Engine nicht starten konnte; nun erscheint eine Karte für den Startfehler.
 
 
 ## v1.5.0 - 2026-11-28

@@ -4,61 +4,27 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
-Olá a todos que amam o Mixdog. Sou Plankton, mantenedor do Mixdog.
-
-Primeiro, peço sinceras desculpas por esta atualização ter chegado muito mais tarde do que o planejado. Muito obrigado de coração por esperarem tanto tempo.
-
-No Mixdog 1.5.0, reconstruí o motor em Rust. Foi uma grande transição feita pensando no futuro de longo prazo do Mixdog. Como resultado, o motor usa muito menos memória, lida melhor com várias sessões e agentes ao mesmo tempo e funciona de forma mais rápida e estável.
-
-Com o aumento recente de suspensões de contas do Antigravity, introduzi o Antigravity ACP, que se conecta ao servidor ACP oficial do Google. Esse método passa pelo servidor oficial e é conhecido por apresentar um risco de suspensão menor do que o anterior. Daqui para frente, por favor, use o Antigravity instalando e conectando o Antigravity ACP em Configurações › Provedores › Antigravity ACP.
-
-Alguns erros ainda podem permanecer logo após a transição, mas agora voltarei a responder e corrigi-los imediatamente, como antes. Vou trabalhar duro para mostrar o Mixdog melhorando rapidamente.
-
-Na primeira inicialização após atualizar, seus dados existentes serão convertidos para o novo formato e o progresso será exibido. Se você tiver muitos dados, isso pode levar algum tempo, então, por favor, não feche o aplicativo até terminar.
-
-Se encontrar algum problema, por favor me avise no [GitHub Issues](https://github.com/tribgames/mixdog/issues) ou no aplicativo em Configurações › Sobre › Enviar feedback. Observe que, depois que a versão 1.5.0 for executada em uma pasta de dados, a 1.4.5 não conseguirá abri-la. Se houver a chance de voltar para a 1.4.5, copie sua pasta de dados (`~/.mixdog/data`, ou `C:\Users\<username>\.mixdog\data` no Windows) antes de atualizar. Para voltar, reinstale a 1.4.5 e substitua a pasta de dados por essa cópia.
-
-Mais uma vez, meu sincero agradecimento a todos que têm carinho pelo Mixdog e esperaram por ele.
-
-### Novos recursos
-
-- **Antigravity ACP** — Adicionado um cartão do Antigravity ACP em Configurações › Provedores para instalar, entrar e sair, com seus modelos e níveis de esforço no seletor de modelos.
-- **Painel da sessão** — Adicionadas seções para objetivo, lista de tarefas, agentes, contexto, alterações e saídas, com um cartão Agentes que agrupa agentes por função e modelo e os filtra por estado.
-- **Abas de arquivos no painel lateral** — Adicionadas abas de arquivos ao painel lateral que mantêm edições não salvas ao alternar entre abas.
-- **Proxy de rede** — Adicionados os modos de proxy do sistema, `http`/`https`/`socks5` personalizado e desativado com teste de conexão em Configurações › Sistema › Proxy de rede (#317).
-- **Novas sessões a partir de qualquer sessão** — Adicionada a opção de iniciar uma nova sessão independente a partir de qualquer sessão, não apenas de um chat de bot (#336).
-- **Lista de modelos do Vertex AI** — Adicionados à lista os modelos oferecidos pelos publicadores do Vertex AI para que novos modelos Gemini e Claude apareçam sem atualizar o app (#363).
-
-### Alterações
-
-- Alterada a troca de sessões para mostrar a conversa na hora e para que conversas longas carreguem apenas a parte visível.
-- Alterada a conexão remota do celular para começar a conectar diretamente ao PC assim que é aberta, e adicionadas rotas de retransmissão TCP e TLS para redes que bloqueiam UDP.
-- Alteradas as cadeias de fallback para aceitar dois modelos do mesmo provedor e para que cada linha mostre como sua rota faz login (#367, #340).
-- Alterada a seção Recentes na barra lateral para aceitar itens soltos: um favorito solto ali deixa de ser favorito e uma sessão de projeto sai do seu projeto (#395).
-- Alteradas as ações do navegador para tentar primeiro sessões existentes e logins salvos, repassando apenas senhas, cartões, códigos ou verificações de identidade.
-- Alterado o app Android para exibir uma tela de reconexão, reconectar automaticamente quando a rede voltar ou o app for reaberto e oferecer "Escolher outro PC".
-- Alterada a remoção de worktree para excluir uma branch apenas quando o Mixdog a tiver criado e o git a considerar mesclada.
-
 ### Correções de bugs
 
+- Corrigido o problema em que resumos de conversas e a limpeza de memória falhavam quando os provedores estão conectados apenas por login; as sessões do Antigravity paravam no primeiro resumo (#429, #431).
+- Corrigido o problema em que Shift+Enter durante a digitação em coreano movia o último caractere para a próxima linha e adicionava uma linha vazia extra (#425).
+- Corrigido o problema em que comandos do shell prendiam uma sessão por dezenas de minutos no Windows quando o PowerShell não iniciava; o limite de tempo da chamada agora cobre a inicialização, e um PowerShell 7 instalado tem preferência sobre a versão da Store (#428).
+- Corrigido o problema em que o motor não iniciava após a atualização quando a pasta de dados contém uma junção ou um link simbólico; as entradas vinculadas agora são mantidas no lugar (#416).
+- Corrigido o problema em que mensagens enviadas enquanto uma tarefa está em execução apareciam fora do lugar ou não apareciam (#417).
+- Corrigido o problema em que solicitações de configuração vindas de uma conversa não chegavam ao app para desktop ou aguardavam muito tempo sem resposta (#418).
+- Corrigido o problema em que agentes ACP eram instalados e atualizados na inicialização enquanto o recurso estava desativado (#419).
+- Corrigido o problema em que o Antigravity aparecia como conectado antes de o login no Gemini terminar; uma etapa com falha agora exibe o motivo e uma opção para tentar novamente (#423).
+- Corrigido o problema em que o Linux abria uma nova conexão com o chaveiro a cada leitura de chave, causando solicitações repetidas de desbloqueio (#412; obrigado a @115dkk por #421).
+- Corrigido o problema em que alguns programas de shell falhavam ao iniciar no Windows (#415).
+- Corrigido o problema em que o embedding de memória não era executado no Linux (#414).
+- Corrigido o problema em que a lista de modelos do Vertex AI sempre falhava ao carregar e modelos Gemini recusavam o nível de esforço `xhigh` (#413; obrigado a @moooohung por #422).
+- Corrigido o problema em que sessões de bot recebiam instruções de progresso destinadas a sessões de programação (#410).
+- Corrigido o problema em que tabelas largas, títulos longos e links de arquivos longos eram cortados na borda da conversa; tabelas largas agora rolam horizontalmente.
+- Corrigido o problema em que o app no celular retornava uma mensagem enviada como expirada após voltar do segundo plano.
+- Corrigido o problema em que sessões arquivadas após o período de retenção não eram removidas enquanto uma tarefa do shell estava em execução.
+- Corrigido o problema em que servidores MCP deixavam seus processos em execução ao serem interrompidos.
+- Corrigido o problema em que `mixdog exec` terminava com código de saída e registro diferentes dos da 1.4.5 quando interrompido.
 - Corrigido o problema em que o app iOS não foi atualizado com a 1.5.0; o build do TestFlight agora corresponde ao app Android.
-- Corrigido o problema em que o app ficava lento ou travava com muitas sessões abertas (#316).
-- Corrigido o problema em que o celular não conseguia se conectar diretamente ao PC a partir de redes externas e sempre passava pelo servidor de retransmissão.
-- Corrigido o problema em que cliques do Computer Use erravam o alvo em telas HiDPI e a sua entrada pausava todos os agentes em vez de apenas o agente interrompido (#323).
-- Corrigido o problema em que workers e subagentes em atividade eram mostrados como travados (#319).
-- Corrigido o problema em que as datas de validade dos tíquetes de redefinição eram cortadas no pop-up de uso (#324).
-- Corrigido o problema em que a linha de status ao vivo sobrepunha o texto em janelas estreitas (#326).
-- Corrigido o problema em que a moldura da janela piscava quando o foco mudava no Windows.
-- Corrigido o problema em que o disco cheio encerrava o serviço em segundo plano.
-- Corrigido o problema em que `/stop` informava tarefas do shell já concluídas como "Não foi possível parar".
-- Corrigido o problema em que o app no celular abria painéis laterais com atraso, desconectava após uma única confirmação perdida e travava ao iniciar a entrada por voz.
-- Corrigido o problema em que a aba de uma sessão arquivada não fechava (#352).
-- Corrigido o problema em que os botões da caixa de diálogo de skins eram empurrados para fora da área visível (#384).
-- Corrigido o problema em que o botão de arquivar ficava em uma posição diferente em cada linha de sessão (#357).
-- Corrigido o problema em que dispositivos HID escolhidos no navegador integrado não se conectavam e não exibiam os nomes dos dispositivos (#313, #314).
-- Corrigido o problema em que a lista Sessões exibia linhas em branco ou saltava para o topo ao retornar de outro menu (#315).
-- Corrigido o problema em que fórmulas matemáticas exibiam um erro por um instante durante o streaming.
-- Corrigido o problema em que o app ficava em branco quando o motor não conseguia iniciar; agora aparece um cartão de falha de inicialização.
 
 
 ## v1.5.0 - 2026-11-28
