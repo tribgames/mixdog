@@ -435,7 +435,8 @@ mod tests {
         TIE.store(tie.into_raw_fd(), Ordering::Release);
         let warden = std::thread::spawn(move || watch::watch(input));
         let mut shell = std::process::Command::new("sh");
-        shell.args(["-c", "sleep 600 & echo $!; wait"]).stdout(std::process::Stdio::piped());
+        // `exec` keeps the leader running even if the background job is killed first.
+        shell.args(["-c", "sleep 600 & echo $!; exec sleep 600"]).stdout(std::process::Stdio::piped());
         // SAFETY: the hook is enter_session, async-signal-safe.
         unsafe { shell.pre_exec(enter_session) };
         let mut shell = shell.spawn().unwrap();
@@ -453,7 +454,9 @@ mod tests {
         if ended.recv_timeout(std::time::Duration::from_secs(10)).is_err() {
             // SAFETY: a signal to the job this test started.
             unsafe { libc::kill(job, libc::SIGKILL) };
-            panic!("the background job of the tied session outlived its owner");
+            let _ = shell.kill();
+            let _ = shell.wait();
+            panic!("the tied session outlived its owner");
         }
         assert_eq!(shell.wait().unwrap().signal(), Some(libc::SIGKILL), "the session's leader was killed");
     }
