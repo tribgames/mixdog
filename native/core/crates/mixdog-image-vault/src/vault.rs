@@ -178,6 +178,12 @@ impl ImageVault {
         }
     }
 
+    /// Whether `reference` (64 hex) already holds a current manifest and its blobs on disk.
+    pub fn has_verdict<L: IoLane>(&self, lane: &InLane<L>, reference: &str) -> bool {
+        digest_of_reference(reference).is_some()
+            && matches!(self.lookup(lane, reference), Lookup::Found(manifest) if self.blobs_present(lane, &manifest))
+    }
+
     /// Import `bytes` as `name`. The existing verdict is returned without decoding when it is intact and its blobs are present;
     /// a missing blob is republished (repair). Equal concurrent imports share one validation.
     pub fn import<L: IoLane>(&self, lane: &InLane<L>, bytes: &[u8], name: &str, cancel: &Cancel) -> Result<Manifest, ImportError> {

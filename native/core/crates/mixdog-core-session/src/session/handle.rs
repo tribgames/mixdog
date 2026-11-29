@@ -448,8 +448,14 @@ impl SessionHandle {
         let cancel = req.ctx.cancel.clone();
         let id = self.id.as_str();
         warned(id, TurnStage::Starting, Some("core-hold"), self.deferring(&req.ctx)).await.0?;
-        // A thread just opened is still reading its history for images; the send is judged on that answer.
-        self.start_wait(&cancel, "image-check", self.image_gate.scanned()).await?;
+        // A thread just opened is still checking its history for un-verified images: a client connection gets the
+        // progress refusal once the scan finds work to import, while an internal producer (agent send, wake, room,
+        // routine) has no UI polling progress and waits for the check to settle.
+        if matches!(req.ctx.caller, Caller::Internal(_)) {
+            self.start_wait(&cancel, "image-check", self.image_gate.settled()).await?;
+        } else {
+            self.start_wait(&cancel, "image-check", self.image_gate.scanned()).await?;
+        }
         if let Some(sentence) = self.image_gate.refusal() {
             return Err(mixdog_core_base::support::failed("session", sentence));
         }

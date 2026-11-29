@@ -1511,6 +1511,151 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 1, "the session ran no turn for it");
         assert!(handle.cell.agent_starts.lock().unwrap().is_empty(), "and no start waits for a later turn to take");
     }
+
+    /// Regression (#432, #434): a follow-up `agent` `send` into an unloaded sub-agent session holding images starts cleanly
+    /// instead of failing with `"Nothing was sent. 0 of N images in this conversation are checked"`, both when the images
+    /// already hold 1.5.0 vault verdicts and when legacy images still need migration; an unreadable image still refuses.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn follow_up_agent_send_starts_after_unload_when_session_holds_images() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+        use crate::eventually_on;
+        use crate::session::tests::{request, settled_idle, start_thread};
+        use mixdog_agent::agent_tool::flow::seams::TurnKind;
+        use mixdog_core_base::support::on_lane_wait;
+        use mixdog_image_egress::admission::Cancel;
+        use mixdog_image_vault::ImageVault;
+        use mixdog_imaging::Format;
+        use mixdog_imaging::decode::Raster;
+        use mixdog_imaging::encode::encode_in_format;
+        use mixdog_rt::CancellationToken;
+        use mixdog_store::blobs::hex;
+        use std::time::Duration;
+
+        fn png(seed: u8) -> Vec<u8> {
+            let data = (0..16 * 16).flat_map(|i| [(i as u8).wrapping_add(seed), ((i * 3) as u8).wrapping_add(seed), 90]).collect();
+            encode_in_format(&Raster { width: 16, height: 16, has_alpha: false, data }, Format::Png).expect("encode png")
+        }
+
+        async fn unload(directory: &SessionDirectory, handle: &crate::session::SessionHandle) {
+            eventually_on!(&[&handle.cell.stepped], || {
+                (settled_idle(handle) && !handle.cell.goal_pending.load(Ordering::SeqCst)).then_some(())
+            })
+            .await;
+            handle.inbox.send(crate::session::actor::Inbox::IdleDue).await.expect("send idle due");
+            mixdog_rt::time::timeout(
+                Duration::from_secs(5),
+                eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())),
+            )
+            .await
+            .expect("session unloaded");
+            mixdog_rt::time::timeout(Duration::from_secs(5), directory.unload_settled(&handle.id)).await.expect("unload settled");
+        }
+
+        let rig = crate::session::testing::Rig::new();
+        let deps = rig.deps();
+        let blobs = deps.attachments.0.clone();
+        let vaulted_bytes = png(1);
+        let legacy_blob_bytes = png(2);
+        let legacy_inline_b64 = STANDARD.encode(png(3));
+        let (vaulted_ref, legacy_ref) = on_lane_wait(deps.lanes.io, &CancellationToken::new(), move |lane| {
+            let vault = ImageVault::for_blobs(blobs.clone());
+            let manifest = vault.import(lane, &vaulted_bytes, "still.png", &Cancel::default()).expect("vault import");
+            let digest = blobs.put_with(lane, &legacy_blob_bytes, mixdog_statefile::Access::Inherit).expect("blob put");
+            (manifest.original, hex(&digest).to_owned())
+        })
+        .await
+        .expect("seed images");
+        let missing_ref = "f".repeat(64);
+
+        let tool_content: Arc<Mutex<Option<Value>>> = Arc::default();
+        let emit_tool = tool_content.clone();
+        rig.set_script(Arc::new(move |run| {
+            let emit_tool = emit_tool.clone();
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let content = emit_tool.lock().unwrap().take();
+                if let Some(content) = content {
+                    let row = crate::session::ItemCommit {
+                        iid: mixdog_core_api::ids::ItemId::from(format!("tool-{}", run.turn)),
+                        role: Some("tool".into()),
+                        model: true,
+                        visible: true,
+                        body: json!({ "role": "tool", "content": content }),
+                        prompt: None,
+                    };
+                    run.port.commit_item(row).await.expect("commit tool image row");
+                }
+                let reply = assistant_reply(format!("a-{}", run.turn), json!({ "role": "assistant", "content": [{ "type": "text", "text": "ok" }] }));
+                run.port.commit_item(reply).await.expect("commit reply");
+                crate::session::RunOutcome::Completed(Box::new(TurnResult { content: "ok".into(), iterations: 1, ..Default::default() }))
+            })
+        }));
+
+        let directory = Arc::new(SessionDirectory::new(deps));
+        let turns = SessionTurns::new(directory.clone(), Arc::new(Released(Mutex::default())));
+
+        // 1. Session with 1.5.0 vaulted images (as `read` stores them): follow-up `agent` `send` and a client send both start.
+        let vaulted_session = start_thread(&directory).await;
+        *tool_content.lock().unwrap() = Some(json!([
+            {
+                "type": "tool_result",
+                "content": [
+                    { "type": "image", "attachmentRef": vaulted_ref, "mimeType": "image/png", "filename": "still-1.png" },
+                    { "type": "image", "attachmentRef": vaulted_ref, "mimeType": "image/png", "filename": "still-2.png" }
+                ]
+            }
+        ]));
+        assert_eq!(turns.run_turn(worker_request(&vaulted_session.id, "inspect stills", "sub-v1", None)).await.expect("spawn").content, "ok");
+        unload(&directory, &vaulted_session).await;
+
+        let follow_up = TurnRequest { kind: TurnKind::Send, ..worker_request(&vaulted_session.id, "follow up", "sub-v2", None) };
+        assert_eq!(turns.run_turn(follow_up).await.expect("follow-up send starts on vaulted session").content, "ok");
+
+        let reloaded = directory.handle(&vaulted_session.id).expect("loaded");
+        unload(&directory, &reloaded).await;
+        let reopened = directory.open_handle(&vaulted_session.id, &CallContext::internal("test")).await.expect("reopen");
+        let params = json!({ "threadId": reopened.id, "opId": "client-v3", "input": { "prompt": "human follow up" } });
+        let Reply::Value(reply) = reopened.request(request("turn/start", params, "client-v3")).await.expect("client send starts on vaulted session") else {
+            panic!("turn/start answers a value");
+        };
+        assert_eq!(reply["kind"], "started");
+        unload(&directory, &reopened).await;
+
+        // 2. Session with un-vaulted legacy images (bare blob ref + inline base64): internal `agent` `send` waits to settle and starts.
+        let legacy_session = start_thread(&directory).await;
+        *tool_content.lock().unwrap() = Some(json!([
+            {
+                "type": "tool_result",
+                "content": [
+                    { "type": "image", "attachmentRef": legacy_ref, "mimeType": "image/png", "filename": "legacy-blob.png" },
+                    { "type": "image", "data": legacy_inline_b64, "mimeType": "image/png", "filename": "legacy-inline.png" }
+                ]
+            }
+        ]));
+        assert_eq!(turns.run_turn(worker_request(&legacy_session.id, "inspect legacy", "sub-l1", None)).await.expect("spawn").content, "ok");
+        unload(&directory, &legacy_session).await;
+
+        let legacy_follow_up = TurnRequest { kind: TurnKind::Send, ..worker_request(&legacy_session.id, "follow up legacy", "sub-l2", None) };
+        assert_eq!(turns.run_turn(legacy_follow_up).await.expect("follow-up send waits for legacy image check and starts").content, "ok");
+
+        // 3. Session with a missing stored blob still refuses once the restore check settles to `Repair`.
+        let broken_session = start_thread(&directory).await;
+        *tool_content.lock().unwrap() = Some(json!([
+            {
+                "type": "tool_result",
+                "content": [
+                    { "type": "image", "attachmentRef": missing_ref, "mimeType": "image/png", "filename": "missing.png" }
+                ]
+            }
+        ]));
+        assert_eq!(turns.run_turn(worker_request(&broken_session.id, "inspect missing", "sub-b1", None)).await.expect("spawn").content, "ok");
+        unload(&directory, &broken_session).await;
+
+        let broken_follow_up = TurnRequest { kind: TurnKind::Send, ..worker_request(&broken_session.id, "follow up missing", "sub-b2", None) };
+        let refused = turns.run_turn(broken_follow_up).await.expect_err("missing image must still refuse");
+        assert!(refused.message.contains("These earlier images could not be checked"), "{}", refused.message);
+    }
 }
 
 /// The session layer as a worker's turn uses it (`TurnSessions`): reads over the stored model

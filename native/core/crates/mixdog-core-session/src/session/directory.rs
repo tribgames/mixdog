@@ -2272,11 +2272,19 @@ async fn image_gate_run(deps: Arc<SessionDeps>, id: ThreadId, gate: Arc<super::i
         gate.finish(&pending, &mixdog_image_vault::migration::Report { results: Vec::new(), cancelled: false });
         return;
     }
-    gate.progress(mixdog_image_vault::migration::Progress { done: 0, total: run_items.len() });
     let vault = mixdog_image_vault::ImageVault::for_blobs(deps.attachments.0.clone());
     let run_gate = gate.clone();
     let report = mixdog_core_base::support::on_lane_wait(deps.lanes.io, &CancellationToken::new(), move |lane| {
-        mixdog_image_vault::migration::migrate(&vault, lane, &run_items, &mixdog_image_egress::admission::Cancel::default(), &mut |progress| {
+        // Vaulted 1.5.0 images keep the `attachmentRef` row shape; skip references that already hold a current verdict.
+        let unverified: Vec<_> = run_items
+            .into_iter()
+            .filter(|item| !matches!(&item.source, mixdog_image_vault::migration::LegacySource::BlobRef(reference) if vault.has_verdict(lane, reference)))
+            .collect();
+        if unverified.is_empty() {
+            return mixdog_image_vault::migration::Report { results: Vec::new(), cancelled: false };
+        }
+        run_gate.progress(mixdog_image_vault::migration::Progress { done: 0, total: unverified.len() });
+        mixdog_image_vault::migration::migrate(&vault, lane, &unverified, &mixdog_image_egress::admission::Cancel::default(), &mut |progress| {
             run_gate.progress(progress)
         })
     })

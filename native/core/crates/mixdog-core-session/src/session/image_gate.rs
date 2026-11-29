@@ -149,6 +149,19 @@ impl ImageGate {
         }
     }
 
+    /// Returns once the restore check has settled (`Ready` or `Repair`).
+    pub async fn settled(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if !matches!(self.state(), GateState::Checking { .. }) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// Open sending when every image has a verdict; else name the ones that need repair (a cancelled or interrupted run
     /// included: running it again finishes it).
     pub(super) fn finish(&self, items: &[PendingImage], report: &Report) {
@@ -351,6 +364,34 @@ mod tests {
         gate.finish(&[], &Report { results: Vec::new(), cancelled: false });
         gate.scanned().await;
         assert_eq!(gate.refusal(), None, "a history with no image opens at once");
+    }
+
+    #[tokio::test]
+    async fn settled_waits_through_checking_progress_until_ready_or_repair() {
+        let gate = std::sync::Arc::new(ImageGate::default());
+        gate.begin();
+        let waiting = tokio::spawn({
+            let gate = gate.clone();
+            async move { gate.settled().await }
+        });
+        tokio::task::yield_now().await;
+        gate.progress(Progress { done: 0, total: 3 });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished(), "settled waits while images are still being checked");
+        gate.finish(&[], &Report { results: Vec::new(), cancelled: false });
+        waiting.await.unwrap();
+        assert_eq!(gate.refusal(), None);
+
+        gate.begin();
+        let waiting = tokio::spawn({
+            let gate = gate.clone();
+            async move { gate.settled().await }
+        });
+        gate.progress(Progress { done: 0, total: 1 });
+        let broken = Report { results: vec![("k".into(), ItemResult::Failed(ImportError::Missing("gone".into())))], cancelled: false };
+        gate.finish(&[item(Some(0), false)], &broken);
+        waiting.await.unwrap();
+        assert!(gate.refusal().unwrap().contains("These earlier images could not be checked"));
     }
 
     #[test]

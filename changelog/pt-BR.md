@@ -10,6 +10,7 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 - Corrigido o problema em que Shift+Enter durante a digitação em coreano movia o último caractere para a próxima linha e adicionava uma linha vazia extra (#425).
 - Corrigido o problema em que comandos do shell prendiam uma sessão por dezenas de minutos no Windows quando o PowerShell não iniciava; o limite de tempo da chamada agora cobre a inicialização, e um PowerShell 7 instalado tem preferência sobre a versão da Store (#428).
 - Corrigido o problema em que a chave Git e GitHub informava que o Git estava ausente no Windows mesmo com o painel do Git tendo-o encontrado; agora a chave, a lista de ferramentas e o painel procuram o Git da mesma forma (#424).
+- Corrigido o problema em que instruções de acompanhamento para um agente que havia visto imagens eram recusadas com "0 of N images in this conversation are checked"; imagens já verificadas não são mais contadas novamente, e a instrução de um agente aguarda o término da verificação (#432, #434).
 - Corrigido o problema em que o motor não iniciava após a atualização quando a pasta de dados contém uma junção ou um link simbólico; as entradas vinculadas agora são mantidas no lugar (#416).
 - Corrigido o problema em que mensagens enviadas enquanto uma tarefa está em execução apareciam fora do lugar ou não apareciam (#417).
 - Corrigido o problema em que solicitações de configuração vindas de uma conversa não chegavam ao app para desktop ou aguardavam muito tempo sem resposta (#418).
