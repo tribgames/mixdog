@@ -334,8 +334,29 @@ impl SseTransport {
 mod tests {
     use super::*;
 
-    /// The server opens the stream and never announces an endpoint. The open is given up (a startup budget drops it):
-    /// the stream it had opened is closed, not left to a task nobody owns.
+    /// Says when a request of the open was answered with success: from then on, in the same poll, the stream's pump runs and
+    /// the open waits for the endpoint.
+    struct Answered(std::sync::Mutex<Option<oneshot::Sender<()>>>);
+
+    #[async_trait]
+    impl Authorizer for Answered {
+        async fn token(&self) -> Result<Option<String>, TransportError> {
+            Ok(None)
+        }
+
+        async fn renew(&self, _rejected: Option<String>, _challenge: Option<String>) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn answered(&self, _sent: Option<&str>) {
+            if let Some(said) = self.0.lock().unwrap().take() {
+                let _ = said.send(());
+            }
+        }
+    }
+
+    /// The server opens the stream and never announces an endpoint. The open is given up (a startup budget drops it) while
+    /// it waits for the endpoint: the stream it had opened is closed, not left to a task nobody owns.
     #[tokio::test]
     async fn an_open_dropped_before_the_endpoint_closes_its_stream() {
         use tokio::io::AsyncReadExt;
@@ -355,8 +376,16 @@ mod tests {
             let _ = closed.send(());
         });
         let url = Url::parse(&format!("http://{addr}/sse")).unwrap();
-        let opened = tokio::time::timeout(std::time::Duration::from_millis(300), SseTransport::connect(url, &BTreeMap::new(), None)).await;
-        assert!(opened.is_err(), "the open was still waiting for the endpoint");
+        let headers = BTreeMap::new();
+        let (answered, streaming) = oneshot::channel();
+        let auth: Arc<dyn Authorizer> = Arc::new(Answered(std::sync::Mutex::new(Some(answered))));
+        let mut open = Box::pin(SseTransport::connect(url, &headers, Some(auth)));
+        tokio::select! {
+            biased;
+            opened = &mut open => panic!("the open ended without an endpoint: {:?}", opened.err()),
+            said = streaming => said.expect("the stream's request was answered"),
+        }
+        drop(open);
         tokio::time::timeout(std::time::Duration::from_secs(5), closes).await.expect("the stream is closed once its open is dropped").unwrap();
     }
 

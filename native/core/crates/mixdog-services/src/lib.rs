@@ -11,6 +11,8 @@ pub(crate) mod model_host;
 pub mod model_install;
 pub mod native_asset;
 pub(crate) mod params;
+#[cfg(test)]
+pub(crate) mod paused_loopback;
 pub mod scheduler;
 pub mod task_reports;
 pub mod tidy;

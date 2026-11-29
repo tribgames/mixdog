@@ -181,7 +181,8 @@ fn signed_out() -> bool {
 fn log(line: &str) {
     if let Some(path) = setting("FAKE_AGENT_LOG") {
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
-        writeln!(file, "{line}").unwrap();
+        // One write: the agents of a test share the log, and an appended write is not split by another's.
+        file.write_all(format!("{line}\n").as_bytes()).unwrap();
     }
 }
 

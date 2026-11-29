@@ -607,18 +607,28 @@ mod tests {
     }
 
     /// A warm-up inference the child never answers ends at the ready deadline: the start reports
-    /// ready, the idle release is armed, and the child is served once it answers.
+    /// ready, the idle release is armed, and the child is served once it answers. The clock stands
+    /// still while a loopback exchange is on the wire, and moves by itself once the warm-up waits
+    /// only for its answer: the first timer the start has then is the one that ends it.
     #[tokio::test(start_paused = true)]
     async fn a_warm_up_the_child_never_answers_ends_at_the_ready_deadline() {
+        use crate::paused_loopback::on_the_wire;
+
         let (dir, manager, server, contract) = scripted_server(Some(Duration::from_secs(10)));
+        let server = Arc::new(server);
         let wav = dir.path().join("a.wav");
         std::fs::write(&wav, b"RIFF").unwrap();
         manager.hang_inference.store(true, Ordering::SeqCst);
         let started = tokio::time::Instant::now();
-        server.ensure_ready(&contract).await.unwrap();
+        let start = tokio::spawn({
+            let (server, contract) = (server.clone(), contract.clone());
+            async move { server.ensure_ready(&contract).await }
+        });
+        on_the_wire("the warm-up inference reaching the child", manager.inference_seen.notified()).await;
+        start.await.unwrap().unwrap();
         assert!(started.elapsed() >= READY_TIMEOUT, "ready came before the deadline");
         manager.release_inference.notify_one();
-        assert_eq!(server.transcribe(&wav, None).await.unwrap(), " hello world ");
+        assert_eq!(on_the_wire("the transcription", server.transcribe(&wav, None)).await.unwrap(), " hello world ");
         let waited = tokio::time::Instant::now();
         while waited.elapsed() < Duration::from_secs(60) {
             if manager.servers.lock().unwrap().is_empty() {

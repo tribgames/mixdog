@@ -1120,7 +1120,9 @@ mod tests {
 
     /// A hold closes the handles under its root before it returns (Windows renames the folder at once), keeps a watch registered
     /// meanwhile without one, never touches the watch of a folder outside it, and at its end opens them again on the new folder
-    /// with an `Overflow` to each watch it served.
+    /// with an `Overflow` to each watch it served. The watch outside is read on a watcher whose backend records what it is asked
+    /// and reports nothing of its own, beside one under the root: an OS backend reports events of a folder it watches (macOS its
+    /// creation, made just before the watch opened), and each event is a revision of the watch.
     #[test]
     fn a_held_root_has_no_handle_until_the_hold_ends_and_other_watches_keep_theirs() {
         let dir = tempfile::tempdir().unwrap();
@@ -1130,15 +1132,27 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         let (watcher, rx) = watcher();
         watcher.watch("skills", &root.join("skills"), true).unwrap();
-        watcher.watch("other", &other, true).unwrap();
-        let untouched = watcher.recursive_revision(&other).unwrap();
+        let recorded = recording();
+        recorded.watch("skills", &root.join("skills"), true).unwrap();
+        recorded.watch("other", &other, true).unwrap();
+        let (untouched, before) = (recorded.recursive_revision(&other).unwrap(), recorded.asked().len());
         let hold = hold_root(&root).unwrap();
         assert!(watcher.recursive_revision(&root.join("skills")).is_none());
         watcher.watch("late", &root, false).unwrap();
         std::fs::rename(&root, base.join("plugin.backup")).expect("no handle is open under the held root");
         std::fs::create_dir_all(root.join("skills")).unwrap();
         drop(hold);
-        assert!(Arc::ptr_eq(&untouched, &watcher.recursive_revision(&other).unwrap()), "the unrelated watch was reopened");
+        let asked = recorded.asked();
+        let during = &asked[before..];
+        assert!(
+            during.contains(&Asked::Unwatch(root.join("skills"))) && during.contains(&Asked::Watch(root.join("skills"), true)),
+            "the hold did not close and reopen the watch under its root: {asked:?}"
+        );
+        assert!(
+            !during.iter().any(|asked| matches!(asked, Asked::Watch(path, _) | Asked::Unwatch(path) if *path == other)),
+            "the hold asked about the unrelated watch: {asked:?}"
+        );
+        assert!(Arc::ptr_eq(&untouched, &recorded.recursive_revision(&other).unwrap()), "the unrelated watch was reopened");
         let mut resumed: Vec<String> = rx.try_iter().filter(|(_, _, kind)| *kind == ChangeKind::Overflow).map(|(id, ..)| id).collect();
         resumed.sort();
         assert_eq!(resumed, ["late", "skills"]);

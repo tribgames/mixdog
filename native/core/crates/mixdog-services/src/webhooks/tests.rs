@@ -8,6 +8,7 @@ use sha2::Sha256;
 
 use super::*;
 use crate::channels::running::RunningWork;
+use crate::paused_loopback::on_the_wire;
 
 #[derive(Default)]
 struct MemStore {
@@ -453,23 +454,6 @@ async fn advance(ms: u64) {
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 async fn within<T>(waiting_for: &str, future: impl std::future::Future<Output = T>) -> T {
     mixdog_rt::time::timeout(DEADLINE, future).await.unwrap_or_else(|_| panic!("{waiting_for} did not arrive within {DEADLINE:?}"))
-}
-/// Awaits loopback I/O with the paused clock held still. The kernel completes it on its own schedule (macOS hands loopback
-/// packets to its network thread), and a paused runtime with nothing ready meanwhile jumps the clock to its next timer: a
-/// keep-alive or header expiry, or the [`within`] deadline. A running blocking task keeps tokio from auto-advancing; the
-/// deadline here is wall time.
-async fn on_the_wire<T>(waiting_for: &str, future: impl std::future::Future<Output = T>) -> T {
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let mut hold = tokio::task::spawn_blocking(move || held.recv_timeout(DEADLINE));
-    tokio::select! {
-        biased;
-        out = future => {
-            drop(release);
-            let _ = hold.await;
-            out
-        }
-        _ = &mut hold => panic!("{waiting_for} did not arrive within {DEADLINE:?} of wall time"),
-    }
 }
 async fn read_response(stream: &mut (impl AsyncReadExt + Unpin), pending: &mut Vec<u8>) -> Option<(u16, String)> {
     read_response_typed(stream, pending, "a reply").await.map(|(status, _, body, _)| (status, body))

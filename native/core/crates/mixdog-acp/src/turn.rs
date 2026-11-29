@@ -715,8 +715,9 @@ impl Reply<'_> {
         }
     }
 
-    /// The agent reported its context or cost: the window it names is the session's, and any reported cost is kept.
-    async fn context_reported(&mut self, update: &Value, is_live: bool) -> Result<(), RunError> {
+    /// The agent reported its context or cost: the window it names is the session's, and any reported cost is kept. A null
+    /// `update` tells `late`, the report no turn had told when this one attached.
+    async fn context_reported(&mut self, update: &Value, late: Option<(u64, ContextUse)>, is_live: bool) -> Result<(), RunError> {
         let cost_changed = match cost_of(update) {
             Some(cost) => {
                 let changed = self.cost != Some(cost);
@@ -725,8 +726,7 @@ impl Reply<'_> {
             }
             None => false,
         };
-        let reported =
-            if update.is_null() { self.session.unreported_context() } else { ContextUse::of(update).map(|context| (self.session.context_reports(), context)) };
+        let reported = if update.is_null() { late } else { ContextUse::of(update).map(|context| (self.session.context_reports(), context)) };
         if let Some((count, mut context)) = reported {
             let active_model = self.session.models().current;
             context.size = self.session.preset.quirks.effective_context_window_for(&self.context.model, active_model.as_deref(), context.size);
@@ -1666,7 +1666,7 @@ impl Reply<'_> {
             }
             "tool_call" | "tool_call_update" => self.call(update).await.map(drop),
             "plan" => self.plan(update).await,
-            "usage_update" => self.context_reported(update, is_live).await,
+            "usage_update" => self.context_reported(update, None, is_live).await,
             _ => Ok(()),
         }
     }
@@ -2020,7 +2020,7 @@ async fn handle_permission_request(
 pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask: Ask, mut context: TurnContext) -> TurnEnd {
     let record = context.record.take();
     let started_at_ms = (context.now_ms)();
-    let (waiting, mut stream) = session.attach(matches!(ask, Ask::Prompt(_)));
+    let (waiting, mut stream, late_context) = session.attach_reported(matches!(ask, Ask::Prompt(_)));
     let mut queued: VecDeque<Incoming> = waiting.into();
     let (launched, mut launched_rows) = tokio::sync::mpsc::unbounded_channel();
     let stop = CancellationToken::new();
@@ -2113,8 +2113,9 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
         }
         Ask::Reply => None,
     };
-    // Deliver any late context report that arrived while the session was detached between turns.
-    if !context.cancel.is_cancelled() && reply.context_reported(&Value::Null, false).await.is_err() {
+    // Deliver any late context report that arrived while the session was detached between turns. One the agent made since the
+    // attach is in the stream, behind what the agent sent before it.
+    if !context.cancel.is_cancelled() && reply.context_reported(&Value::Null, late_context, false).await.is_err() {
         session.cancel(prompt);
         let closing = surface.closing();
         reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
@@ -3393,74 +3394,131 @@ mod tests {
         assert_eq!(chosen_option(&refused, &options, false).as_deref(), Some("deny_forever"));
     }
 
+    /// A surface that records the text deltas and call marks it is told, and runs `on_context_update` at each context report.
+    #[derive(Clone)]
+    struct RecordingSurface {
+        deltas: Arc<std::sync::Mutex<Vec<String>>>,
+        marks: Arc<std::sync::Mutex<Vec<CallMark>>>,
+        on_context_update: Arc<dyn Fn() + Send + Sync>,
+    }
+
+    #[async_trait::async_trait]
+    impl TurnSurface for RecordingSurface {
+        async fn item_started(&self, _: ThreadItem) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn delta(&self, _: ItemId, chunk: String) -> Result<(), RunError> {
+            self.deltas.lock().unwrap().push(chunk);
+            Ok(())
+        }
+        async fn text_settled(&self, _: ItemId) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn reasoning_delta(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn reasoning_completed(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn commit(&self, _: mixdog_core_session::session::ItemCommit) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn notice(&self, _: String, _: bool) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn usage(&self, _: TurnUsage) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn context_update(&self, _: TurnUsage) -> Result<(), RunError> {
+            (self.on_context_update)();
+            Ok(())
+        }
+        async fn draft(&self, _: Value) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn save_header(&self, _: HeaderChange) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn approve(&self, _: ApprovalAsk) -> ApprovalResolution {
+            ApprovalResolution::Unavailable { at: 0 }
+        }
+        async fn stage(&self, _: &str) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn compact_event(&self, _: crate::surface::CompactEvent) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn call_mark(&self, mark: CallMark) -> Result<(), RunError> {
+            self.marks.lock().unwrap().push(mark);
+            Ok(())
+        }
+        fn call_epoch(&self) -> u64 {
+            0
+        }
+        fn closing(&self) -> Arc<dyn TurnSurface> {
+            Arc::new(self.clone())
+        }
+    }
+
+    /// The agent's whole reply, its report of its context last, is routed to the turn while the prompt is still being written:
+    /// the turn tells the report behind the text the agent sent before it, not as a report made before the turn.
+    #[tokio::test]
+    async fn a_context_report_routed_while_the_prompt_is_written_is_told_behind_the_text_sent_before_it() {
+        let _ = mixdog_rt::testing::tokens();
+        let write_started = Arc::new(tokio::sync::Notify::new());
+        let drain_gate = Arc::new(tokio::sync::Notify::new());
+        let processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager> = Arc::new(GatedStdinProcesses {
+            active_writes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            total_writes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            write_started: write_started.clone(),
+            drain_gate: drain_gate.clone(),
+            delivered: Arc::new(std::sync::Mutex::new(Vec::new())),
+            killed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            kill_notify: Arc::new(tokio::sync::Notify::new()),
+            block_all: false,
+            pass_immediately: false,
+        });
+        let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
+        let (connection, _incoming) = crate::connection::Connection::start(
+            processes,
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd },
+        )
+        .await
+        .expect("connection");
+        let session = AgentSession::test_session_for(connection);
+        // The prompt's write ends only once the whole reply is the turn's.
+        let feed_session = session.clone();
+        let feed_wait = write_started.notified_owned();
+        let feeder = tokio::spawn(async move {
+            feed_wait.await;
+            feed_session.take(Incoming::Notification {
+                method: "session/update".into(),
+                params: json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "hello" } } }),
+            });
+            feed_session.take(Incoming::Notification {
+                method: "session/update".into(),
+                params: json!({ "update": { "sessionUpdate": "usage_update", "used": 100, "size": 1000 } }),
+            });
+            feed_session.take(Incoming::Response { id: 1, result: Ok(json!({ "stopReason": "end_turn" })) });
+            drain_gate.notify_one();
+        });
+        let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told_after = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let on_context_update: Arc<dyn Fn() + Send + Sync> = {
+            let (deltas, told_after) = (deltas.clone(), told_after.clone());
+            Arc::new(move || told_after.lock().unwrap().push(deltas.lock().unwrap().len()))
+        };
+        let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface { deltas, marks: Arc::new(std::sync::Mutex::new(Vec::new())), on_context_update });
+
+        let end = run(&session, surface, Ask::Prompt(vec![json!({ "type": "text", "text": "hi" })]), test_context(CancellationToken::new())).await;
+        feeder.await.expect("feeder");
+        assert!(matches!(end, TurnEnd::Completed { .. }), "expected normal completion, got {end:?}");
+        assert_eq!(*told_after.lock().unwrap(), [1], "the deltas told when the context report was");
+    }
+
     #[tokio::test]
     async fn leading_blank_whitespace_does_not_mark_output_or_stream_delta_until_visible_text() {
         let _ = mixdog_rt::testing::tokens();
-
-        #[derive(Clone)]
-        struct RecordingSurface {
-            deltas: Arc<std::sync::Mutex<Vec<String>>>,
-            marks: Arc<std::sync::Mutex<Vec<CallMark>>>,
-            on_context_update: Arc<dyn Fn() + Send + Sync>,
-        }
-
-        #[async_trait::async_trait]
-        impl TurnSurface for RecordingSurface {
-            async fn item_started(&self, _: ThreadItem) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn delta(&self, _: ItemId, chunk: String) -> Result<(), RunError> {
-                self.deltas.lock().unwrap().push(chunk);
-                Ok(())
-            }
-            async fn text_settled(&self, _: ItemId) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn reasoning_delta(&self, _: ItemId, _: String) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn reasoning_completed(&self, _: ItemId, _: String) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn commit(&self, _: mixdog_core_session::session::ItemCommit) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn notice(&self, _: String, _: bool) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn usage(&self, _: TurnUsage) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn context_update(&self, _: TurnUsage) -> Result<(), RunError> {
-                (self.on_context_update)();
-                Ok(())
-            }
-            async fn draft(&self, _: Value) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn save_header(&self, _: HeaderChange) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn approve(&self, _: ApprovalAsk) -> ApprovalResolution {
-                ApprovalResolution::Unavailable { at: 0 }
-            }
-            async fn stage(&self, _: &str) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn compact_event(&self, _: crate::surface::CompactEvent) -> Result<(), RunError> {
-                Ok(())
-            }
-            async fn call_mark(&self, mark: CallMark) -> Result<(), RunError> {
-                self.marks.lock().unwrap().push(mark);
-                Ok(())
-            }
-            fn call_epoch(&self) -> u64 {
-                0
-            }
-            fn closing(&self) -> Arc<dyn TurnSurface> {
-                Arc::new(self.clone())
-            }
-        }
 
         let make_session = || async {
             let write_started = Arc::new(tokio::sync::Notify::new());

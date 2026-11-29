@@ -1206,6 +1206,13 @@ impl AgentSession {
     /// with the process: at once for a process that has already ended. A turn that sends a `prompt` ends the quiet a
     /// cancelled reply left.
     pub fn attach(&self, prompt: bool) -> (Vec<Incoming>, mpsc::UnboundedReceiver<Incoming>) {
+        let (waiting, rx, _) = self.attach_reported(prompt);
+        (waiting, rx)
+    }
+
+    /// [`Self::attach`], with the agent's report of its context that no turn has told yet ([`Self::unreported_context`]) as it
+    /// stands at the attach: one the agent makes from then on reaches the turn in its stream, behind what it sent before it.
+    pub fn attach_reported(&self, prompt: bool) -> (Vec<Incoming>, mpsc::UnboundedReceiver<Incoming>, Option<(u64, ContextUse)>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut routing = lock(&self.routing);
         routing.turn = (!routing.ended).then_some(tx);
@@ -1214,7 +1221,8 @@ impl AgentSession {
             routing.quiet = false;
         }
         self.reports.fetch_add(std::mem::take(&mut routing.uncounted), Ordering::SeqCst);
-        (std::mem::take(&mut routing.waiting), rx)
+        let unreported = self.unreported_context();
+        (std::mem::take(&mut routing.waiting), rx, unreported)
     }
 
     /// The turn ended; `background` are the tool calls it left running in the agent, by the agent's id of each. What
@@ -1537,16 +1545,11 @@ impl AgentSession {
     pub(crate) fn take(&self, incoming: Incoming) -> Routed {
         // What the agent reports of its context, and of the model it is on, is the session's, whichever turn it arrives
         // in or between.
-        let mut report = false;
+        let mut reported = None;
         if let Incoming::Notification { params, .. } = &incoming {
             let update = &params["update"];
             match is_update(&incoming) {
-                Some("usage_update") => {
-                    if let Some(reported) = ContextUse::of(update) {
-                        *lock(&self.context) = Some(reported);
-                        report = true;
-                    }
-                }
+                Some("usage_update") => reported = ContextUse::of(update),
                 Some("config_option_update") => {
                     if let Some(options) = update.get("configOptions").and_then(Value::as_array) {
                         lock(&self.models).refresh(options);
@@ -1556,22 +1559,31 @@ impl AgentSession {
             }
         }
         let mut routing = lock(&self.routing);
+        // Kept under the routing, as the report is counted: a turn attaching reads the report and the count of those routed
+        // before it together ([`Self::attach_reported`]).
+        let report = reported.is_some();
+        if let Some(reported) = reported {
+            *lock(&self.context) = Some(reported);
+        }
         if routing.unanswered.is_some() {
             return self.sort(&mut routing, incoming);
+        }
+        // Counted before it is sent: the turn that reads the report reads its count with it.
+        let counted = report && routing.turn.is_some();
+        if counted {
+            self.reports.fetch_add(1, Ordering::SeqCst);
         }
         let sent = match routing.turn.as_ref() {
             Some(turn) => turn.send(incoming).map_err(|unsent| unsent.0),
             None => Err(incoming),
         };
         match sent {
-            Ok(()) => {
-                if report {
-                    self.reports.fetch_add(1, Ordering::SeqCst);
-                }
-                Routed::Done
-            }
+            Ok(()) => Routed::Done,
             // No turn, or one whose stream is already closed.
             Err(unsent) => {
+                if counted {
+                    self.reports.fetch_sub(1, Ordering::SeqCst);
+                }
                 routing.turn = None;
                 routing.uncounted += u64::from(report);
                 self.sort(&mut routing, unsent)

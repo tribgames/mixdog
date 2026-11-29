@@ -484,10 +484,15 @@ pub trait IdleClock: Send + Sync {
     fn epoch_ms(&self) -> i64 {
         let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let (now, real) = (self.now(), Instant::now());
-        // Rounded once: two sums each rounded down to whole milliseconds answer a moved clock up to 1 ms short.
-        let placed = if now >= real { wall.saturating_add(now - real) } else { wall.saturating_sub(real - now) };
-        i64::try_from(placed.as_millis()).unwrap_or(i64::MAX)
+        placed_ms(wall, now, real)
     }
+}
+
+/// `wall`, the wall clock read at the real monotonic instant `real`, placed on a clock that stood at `now` then, in whole milliseconds.
+fn placed_ms(wall: std::time::Duration, now: Instant, real: Instant) -> i64 {
+    // Rounded once: two sums each rounded down to whole milliseconds answer a moved clock up to 1 ms short.
+    let placed = if now >= real { wall.saturating_add(now - real) } else { wall.saturating_sub(real - now) };
+    i64::try_from(placed.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The daemon's clock: the monotonic one, read through the runtime's own so that a test of the whole service on a paused runtime moves
@@ -2854,12 +2859,43 @@ mod tests {
         let again = open_project_download(&project, "sub/a.bin", &|_| {}).err().unwrap();
         assert_refused_as(again, &frame_of_call("ancestor swapped between resolving and opening", 0));
     }
+    /// The daemon's clock places the wall clock on the runtime's: an advance of the paused clock moves its epoch milliseconds by that
+    /// much. Each read takes the wall clock and the real monotonic clock afresh, whose sub-millisecond phases leave the rounded move
+    /// within a millisecond of it.
+    #[tokio::test(start_paused = true)]
+    async fn the_daemons_epoch_ms_move_by_what_the_runtime_clock_is_advanced() {
+        let advanced = std::time::Duration::from_millis(60_000);
+        let before = SystemClock.epoch_ms();
+        tokio::time::advance(advanced).await;
+        let moved = SystemClock.epoch_ms() - before;
+        let expected = i64::try_from(advanced.as_millis()).unwrap();
+        assert!((expected - 1..=expected + 1).contains(&moved), "moved {moved} ms for an advance of {expected} ms");
+    }
+
+    /// The daemon's clock with its wall clock held at one reading. The real one, read afresh at each use, carries its own sub-millisecond
+    /// phase, and the time between its read and the monotonic one's, into each rounding: that, not the runtime clock, would decide a 1 ms
+    /// boundary.
+    struct HeldWall {
+        wall: std::time::Duration,
+        real: Instant,
+    }
+
+    impl IdleClock for HeldWall {
+        fn now(&self) -> Instant {
+            SystemClock.now()
+        }
+        fn epoch_ms(&self) -> i64 {
+            placed_ms(self.wall, self.now(), self.real)
+        }
+    }
+
     /// A grant's expiry reads the runtime's clock afresh at each use, as a clock read at each use: moving that clock 1 ms short of the grant's life
     /// leaves it, moving it the whole life ends it (`grant expiry`: the begin at 59 999 ms succeeds, at 60 000 ms it is expired).
     #[tokio::test(start_paused = true)]
     async fn a_grant_lives_exactly_as_long_as_the_runtime_clock_says() {
         let dir = tempfile::tempdir().unwrap();
-        let t = Arc::new(Transfers::with_clock(Arc::new(SystemClock), UPLOAD_IDLE));
+        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let t = Arc::new(Transfers::with_clock(Arc::new(HeldWall { wall, real: Instant::now() }), UPLOAD_IDLE));
         let first = grant_of(&t, dir.path(), "dev", "s1");
         tokio::time::advance(std::time::Duration::from_millis(59_999)).await;
         t.begin_grant("dev", &first.grant_id).expect("one millisecond before the limit");

@@ -5437,15 +5437,17 @@ async fn positioned_subscriber_on(
     name: &'static str,
 ) -> (mixdog_core_api::mock::MockConnection, Arc<dyn mixdog_core_api::feed::FeedSource>, mixdog_core_api::ids::SubscriptionId, Value) {
     let params = json!({ "threadId": id, "window": { "lastItems": 32 }, "positionedWindow": true });
-    let handle = directory.open_handle(id, &CallContext::internal("test")).await.expect("open");
-    let Reply::Subscribe(reply) = handle.request(request("thread/resume", params, name)).await.expect("thread/resume") else {
+    let handle =
+        super::testing::awaiting(|| format!("the thread to open for {name}"), directory.open_handle(id, &CallContext::internal("test"))).await.expect("open");
+    let resumed = super::testing::awaiting(|| format!("the reply to {name}'s thread/resume"), handle.request(request("thread/resume", params, name))).await;
+    let Reply::Subscribe(reply) = resumed.expect("thread/resume") else {
         panic!("thread/resume subscribes");
     };
     let feed = reply.feed.clone();
     let sub = mixdog_core_api::ids::SubscriptionId::from(name);
     let attached = mixdog_core_api::feed::subscribe(&feed, sub.clone(), reply.window, reply.resume_from, &conn).expect("attach");
     mixdog_core_api::sink::ConnectionSink::send_control_release(&conn, bytes::Bytes::from_static(b"{}"), attached.release).expect("release");
-    let first = conn.drain_text_until(|frames| frames.iter().any(|frame| frame.contains("thread/snapshot"))).await;
+    let first = drained_until(&conn, &format!("{name}'s thread/snapshot"), |frames| frames.iter().any(|frame| frame.contains("thread/snapshot"))).await;
     let snapshot = lane_frames(&first).into_iter().find(|frame| frame["method"] == "thread/snapshot").expect("a snapshot");
     (conn, feed, sub, snapshot)
 }
@@ -5480,12 +5482,27 @@ async fn window_set(
     let params = json!({ "threadId": handle.id, "subscriptionId": sub, "baseWindowVersion": base, "requestId": request_id, "want": want });
     let ctx = CallContext::connection(mixdog_core_api::sink::ConnectionSink::id(conn), mixdog_protocol::Origin::Local, CancellationToken::new());
     let asked = CoreRequest { ctx, ..request("thread/window/set", params, request_id) };
-    handle.request(asked).await.expect("thread/window/set");
+    super::testing::awaiting(|| format!("the reply to thread/window/set {request_id} of {sub}"), handle.request(asked)).await.expect("thread/window/set");
     let answers = |frame: &Value| frame["method"] == "thread/window/changed" && frame["params"]["requestId"] == request_id;
-    let drained = conn.drain_text_until(|frames| lane_frames(frames).iter().any(answers)).await;
+    let waiting_for = format!("the thread/window/changed answering {request_id} on {sub}'s connection");
+    let drained = drained_until(conn, &waiting_for, |frames| lane_frames(frames).iter().any(answers)).await;
     let frames = lane_frames(&drained);
     let changed = frames.iter().find(|frame| answers(frame)).cloned().expect("the window change");
     (frames, changed)
+}
+
+/// [`mixdog_core_api::mock::MockConnection::drain_text_until`] under the tests' deadline: a wait that does not end fails naming
+/// `waiting_for` and the frames it drained by then.
+async fn drained_until(conn: &mixdog_core_api::mock::MockConnection, waiting_for: &str, mut done: impl FnMut(&[String]) -> bool) -> Vec<String> {
+    let seen = Mutex::new(Vec::new());
+    super::testing::awaiting(
+        || format!("{waiting_for}; drained by then: {:?}", seen.lock().unwrap()),
+        conn.drain_text_until(|frames| {
+            *seen.lock().unwrap() = frames.to_vec();
+            done(frames)
+        }),
+    )
+    .await
 }
 
 /// The rig's text transcript with each record's rows at their history positions, as the stored records' own transcript
@@ -5852,8 +5869,10 @@ async fn a_message_taking_over_the_turn_leaves_the_queue_with_its_row_while_a_re
 /// behind the start, whose row reaches a positioned subscription as its unit after the release.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_drained_as_its_turn_ends_behind_a_read_leaves_the_queue_with_its_row() {
+    use super::testing::awaiting;
+
     let data = tempfile::tempdir().expect("data dir");
-    let store = super::testing::CallCounted::paging(real_store(data.path()).await);
+    let store = super::testing::CallCounted::paging(awaiting(|| "the store to open".to_owned(), real_store(data.path())).await);
     let rig = Rig::new();
     let ends = Arc::new(tokio::sync::Notify::new());
     let script_ends = ends.clone();
@@ -5870,8 +5889,8 @@ async fn a_message_drained_as_its_turn_ends_behind_a_read_leaves_the_queue_with_
         })
     }));
     let directory = positioned_directory(&rig, store.clone());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "zero", "op-0").await;
+    let handle = awaiting(|| "the reply to thread/start".to_owned(), start_thread(&directory)).await;
+    awaiting(|| "the reply to turn/start zero".to_owned(), turn(&handle, "zero", "op-0")).await;
     stored_rows(&handle, 0).await;
     let id = handle.id.clone();
     let (a, _feed_a, _sub_a, _snapshot_a) = positioned_subscriber(&directory, &id, 1, "a").await;
@@ -5880,9 +5899,9 @@ async fn a_message_drained_as_its_turn_ends_behind_a_read_leaves_the_queue_with_
     let (_, released) = window_set(&handle, &b, "b", version_b, "release", json!({ "ranges": [], "followTail": false, "pinned": [] })).await;
     let version_b = released["params"]["windowVersion"].as_u64().expect("a window version");
 
-    turn(&handle, "first", "op-1").await;
+    awaiting(|| "the reply to turn/start first".to_owned(), turn(&handle, "first", "op-1")).await;
     let first = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
-    turn(&handle, "next", "op-2").await;
+    awaiting(|| "the reply to turn/start next".to_owned(), turn(&handle, "next", "op-2")).await;
     // B's demand is read in the line, held at its read, when the turn ends: the end, and the start stored after it, wait for it.
     let mut read = store.hold("unit_page");
     let asked = window_set(&handle, &b, "b", version_b, "tail", json!({ "ranges": [], "followTail": true, "pinned": [] }));
@@ -5906,7 +5925,8 @@ async fn a_message_drained_as_its_turn_ends_behind_a_read_leaves_the_queue_with_
     asked.await;
     let shown =
         |frames: &[String]| lane_frames(frames).iter().skip_while(|frame| frame["method"] != "turn/started").any(|frame| frame["method"] == "thread/frame");
-    to_a.extend(lane_frames(&a.drain_text_until(shown).await));
+    let waiting_for = format!("a thread/frame behind a turn/started on A's connection, after the frames drained before the release: {to_a:?}");
+    to_a.extend(lane_frames(&drained_until(&a, &waiting_for, shown).await));
     assert_next_left_the_queue_with_its_row(&to_a);
 }
 
