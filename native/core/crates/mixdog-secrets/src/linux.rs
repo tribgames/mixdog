@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use secret_service::EncryptionType;
@@ -89,12 +91,63 @@ fn attributes(account: &str) -> HashMap<&str, &str> {
     HashMap::from([("service", SERVICE), ("account", account)])
 }
 
-pub struct SecretServiceStore;
+/// Keeps one Secret Service connection, with its encrypted session, for every call, as libsecret
+/// does per process. Opening one per call left gnome-keyring-daemon about 8 KB larger each time.
+pub struct SecretServiceStore {
+    held: Mutex<Option<Arc<SecretService<'static>>>>,
+}
 
 impl SecretServiceStore {
     pub fn new() -> Self {
-        Self
+        Self { held: Mutex::new(None) }
     }
+
+    /// The held connection, or a new one (`true`) when there is none.
+    async fn service(&self, action: &str) -> Result<(Arc<SecretService<'static>>, bool), SecretError> {
+        if let Some(held) = self.held.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Ok((held, false));
+        }
+        let opened = Arc::new(connect(action).await?);
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        Ok((Arc::clone(held.get_or_insert(opened)), true))
+    }
+
+    /// Runs `op` on the held connection. A D-Bus failure on a connection an earlier call opened means
+    /// it went stale (the keyring daemon restarted), so it is dropped and `op` runs once on a new one.
+    async fn with_service<T, F, Fut>(&self, action: &str, op: F) -> Result<T, SecretError>
+    where
+        F: Fn(Arc<SecretService<'static>>) -> Fut,
+        Fut: Future<Output = Result<T, secret_service::Error>>,
+    {
+        let (service, opened) = self.service(action).await?;
+        let error = match op(Arc::clone(&service)).await {
+            Err(error) if is_dbus_failure(&error) => error,
+            done => return done.map_err(|e| failure(action, &e)),
+        };
+        self.forget(&service);
+        if opened {
+            return Err(failure(action, &error));
+        }
+        let (service, _) = self.service(action).await?;
+        op(Arc::clone(&service)).await.map_err(|e| {
+            if is_dbus_failure(&e) {
+                self.forget(&service);
+            }
+            failure(action, &e)
+        })
+    }
+
+    fn forget(&self, used: &Arc<SecretService<'static>>) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if held.as_ref().is_some_and(|h| Arc::ptr_eq(h, used)) {
+            *held = None;
+        }
+    }
+}
+
+/// A failure of the connection itself, not an answer about the keyring (locked, nothing found).
+fn is_dbus_failure(error: &secret_service::Error) -> bool {
+    matches!(error, secret_service::Error::Zbus(_) | secret_service::Error::ZbusFdo(_) | secret_service::Error::Unavailable)
 }
 
 #[cfg(test)]
@@ -121,6 +174,26 @@ mod tests {
         assert!(!no_session_bus(None, Some(":0"), false));
         assert!(!no_session_bus(None, None, true));
     }
+
+    /// Needs a real Secret Service, so it runs only with `MIXDOG_TEST_SECRET_SERVICE=1` (for example
+    /// gnome-keyring under `dbus-run-session`). A connection per call left gnome-keyring-daemon about
+    /// 8 KB larger each time, and mixdogd makes dozens of these calls a minute even when idle.
+    #[tokio::test]
+    async fn calls_on_one_store_share_one_connection() {
+        if std::env::var_os("MIXDOG_TEST_SECRET_SERVICE").is_none() {
+            return;
+        }
+        let store = SecretServiceStore::new();
+        let account = format!("mixdog-secrets-test-{:08x}", rand::random::<u32>());
+        let before = crate::work::secret_service_connects();
+        store.set(&account, "value").await.unwrap();
+        for _ in 0..20 {
+            assert_eq!(store.get(&account).await.unwrap().as_deref(), Some("value"));
+        }
+        store.delete(&account).await.unwrap();
+        assert_eq!(store.get(&account).await.unwrap(), None);
+        assert_eq!(crate::work::secret_service_connects() - before, 1);
+    }
 }
 
 #[allow(clippy::disallowed_methods, reason = "a bounded stat of the user's runtime bus socket")]
@@ -143,34 +216,30 @@ async fn connect(action: &str) -> Result<SecretService<'static>, SecretError> {
     if session_bus_missing() {
         return Err(SecretError { message: "no D-Bus session bus is available".to_owned(), no_provider: true, unrun: false });
     }
+    #[cfg(feature = "count-work")]
+    crate::work::secret_service_connect();
     SecretService::connect(EncryptionType::Dh).await.map_err(|e| failure(action, &e))
 }
-async fn lookup(account: &str) -> Result<Option<String>, SecretError> {
+async fn lookup(service: Arc<SecretService<'static>>, account: &str) -> Result<Option<String>, secret_service::Error> {
     #[cfg(feature = "count-work")]
     crate::work::secret_read();
-    let service = connect("lookup").await?;
-    let found = service.search_items(attributes(account)).await.map_err(|e| failure("lookup", &e))?;
+    let found = service.search_items(attributes(account)).await?;
     let Some(item) = found.unlocked.iter().chain(found.locked.iter()).next() else { return Ok(None) };
-    item.ensure_unlocked().await.map_err(|e| failure("lookup", &e))?;
-    let secret = item.get_secret().await.map_err(|e| failure("lookup", &e))?;
+    item.ensure_unlocked().await?;
+    let secret = item.get_secret().await?;
     Ok(Some(String::from_utf8_lossy(&secret).into_owned()))
 }
-async fn store(account: &str, value: &str) -> Result<(), SecretError> {
-    let service = connect("store").await?;
-    let collection = service.get_default_collection().await.map_err(|e| failure("store", &e))?;
-    collection.ensure_unlocked().await.map_err(|e| failure("store", &e))?;
-    collection
-        .create_item(&format!("{SERVICE} {account}"), attributes(account), value.as_bytes(), true, "text/plain")
-        .await
-        .map_err(|e| failure("store", &e))?;
+async fn store(service: Arc<SecretService<'static>>, account: &str, value: &str) -> Result<(), secret_service::Error> {
+    let collection = service.get_default_collection().await?;
+    collection.ensure_unlocked().await?;
+    collection.create_item(&format!("{SERVICE} {account}"), attributes(account), value.as_bytes(), true, "text/plain").await?;
     Ok(())
 }
-async fn clear(account: &str) -> Result<(), SecretError> {
-    let service = connect("clear").await?;
-    let found = service.search_items(attributes(account)).await.map_err(|e| failure("clear", &e))?;
+async fn clear(service: Arc<SecretService<'static>>, account: &str) -> Result<(), secret_service::Error> {
+    let found = service.search_items(attributes(account)).await?;
     for item in found.unlocked.iter().chain(found.locked.iter()) {
-        item.ensure_unlocked().await.map_err(|e| failure("clear", &e))?;
-        item.delete().await.map_err(|e| failure("clear", &e))?;
+        item.ensure_unlocked().await?;
+        item.delete().await?;
     }
     Ok(())
 }
@@ -178,12 +247,16 @@ async fn clear(account: &str) -> Result<(), SecretError> {
 impl SecretStore for SecretServiceStore {
     async fn probe_keychain(&self, interactive: bool) -> Result<(), SecretError> {
         let check = async {
-            let service = connect("check").await?;
-            let collection = service.get_default_collection().await.map_err(|e| failure("check", &e))?;
-            if interactive && collection.is_locked().await.map_err(|e| failure("check", &e))? {
-                collection.unlock().await.map_err(|e| failure("unlock", &e))?;
+            let collection_locked = self
+                .with_service("check", |service| async move {
+                    let collection = service.get_default_collection().await?;
+                    collection.is_locked().await
+                })
+                .await?;
+            if interactive && collection_locked {
+                self.with_service("unlock", |service| async move { service.get_default_collection().await?.unlock().await }).await?;
             }
-            collection.ensure_unlocked().await.map_err(|e| failure("check", &e))
+            self.with_service("check", |service| async move { service.get_default_collection().await?.ensure_unlocked().await }).await
         };
         if interactive {
             bounded("unlock", check).await
@@ -195,15 +268,15 @@ impl SecretStore for SecretServiceStore {
     }
 
     async fn get(&self, account: &str) -> Result<Option<String>, SecretError> {
-        bounded("lookup", lookup(account)).await
+        bounded("lookup", self.with_service("lookup", |service| lookup(service, account))).await
     }
 
     async fn set(&self, account: &str, value: &str) -> Result<(), SecretError> {
-        bounded("store", store(account, value)).await
+        bounded("store", self.with_service("store", |service| store(service, account, value))).await
     }
 
     async fn delete(&self, account: &str) -> Result<(), SecretError> {
-        bounded("clear", clear(account)).await
+        bounded("clear", self.with_service("clear", |service| clear(service, account))).await
     }
 
     async fn is_fallback(&self, _account: &str) -> Result<bool, SecretError> {
