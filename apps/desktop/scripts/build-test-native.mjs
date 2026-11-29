@@ -18,7 +18,11 @@ const sourceFiles = [join(root, 'native', 'core', 'Cargo.toml')];
 const libraryFile =
   { win32: 'mixdog_main_native.dll', darwin: 'libmixdog_main_native.dylib' }[process.platform] ??
   'libmixdog_main_native.so';
-const library = join(process.env.CARGO_TARGET_DIR ?? join(crate, 'target'), 'release', libraryFile);
+const releaseDir = join(process.env.CARGO_TARGET_DIR ?? join(crate, 'target'), 'release');
+const library = join(releaseDir, libraryFile);
+// Cargo rewrites the dep-info file on every successful build, also one that finds the library up to date and leaves it
+// untouched (an edit of the workspace manifest outside what the module inherits from it): its time is the last check.
+const depInfo = join(releaseDir, `${libraryFile.slice(0, libraryFile.lastIndexOf('.'))}.d`);
 
 /** The newest modification time under `directory`, build output and dependencies left out. */
 function newestSource(directory) {
@@ -32,7 +36,8 @@ function newestSource(directory) {
 }
 
 const newest = Math.max(...sourceRoots.map(newestSource), ...sourceFiles.map((file) => statSync(file).mtimeMs));
-if (existsSync(library) && statSync(library).mtimeMs >= newest) process.exit(0);
+const checked = Math.max(...[library, depInfo].filter(existsSync).map((file) => statSync(file).mtimeMs));
+if (existsSync(library) && checked >= newest) process.exit(0);
 
 console.log(`[build-test-native] building ${libraryFile} (cargo build --release in native/mixdog-main-native)`);
 // The crate's own folder is the working directory: its .cargo/config.toml sets the Windows linker and static CRT.
