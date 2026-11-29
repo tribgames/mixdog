@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::*;
@@ -26,13 +28,20 @@ fn record() -> RetentionRecord {
 #[derive(Default)]
 struct State {
     sessions: Vec<Session>,
+    /// The archive stamps the listing and each fresh read carry, by id.
     stamps: HashMap<String, f64>,
-    background: HashSet<String>,
+    /// Sessions a fresh read of cannot be made.
+    failing: HashSet<String>,
+    /// Fresh reads of one session.
+    fresh_reads: usize,
     live_sub: HashSet<String>,
     /// Sub-sessions that turn live only by the time the final judgment reads them afresh (a turn completed since the listing).
     live_sub_fresh: HashSet<String>,
-    /// The sub-sessions a session has, with the activity stamp of each.
+    /// The sub-sessions a session has, with the activity stamp of each: one active within the archive window keeps it unless the
+    /// sub-session is archived (its stamp in `stamps`).
     children: HashMap<String, Vec<(String, f64)>>,
+    /// Archive stamps of sub-sessions read one at a time.
+    child_stamp_reads: usize,
     /// What the session's own actor answers an archive with, by id; anything else is archived.
     archive_refusals: HashMap<String, String>,
     /// The archives asked for, with the policy each was judged under.
@@ -74,6 +83,51 @@ impl Fake {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.lock().unwrap()
     }
+
+    /// The archive of `id` as the session runtime makes it ([`DirectoryAutoRetention::archive_held`]): its tree held, judged again
+    /// over `judging`'s fresh reads ([`judged_whole`]), committed unless refused.
+    async fn archive(&self, judging: &dyn AutoRetentionHost, id: &str, now: f64, policy: Policy, admit: Admit) -> Result<TreeOutcome, String> {
+        let (hold, gate) = {
+            let mut state = self.state();
+            state.entered += 1;
+            state.active += 1;
+            state.max_active = state.max_active.max(state.active);
+            (state.hold, state.gate.clone())
+        };
+        if hold {
+            gate.notified().await;
+        }
+        self.state().active -= 1;
+        // Admitted as the state writer admits it: a stop, or a policy changed since the judgment, admits nothing.
+        if let Some(reason) = admit.refusal() {
+            return Ok(TreeOutcome::Refused(reason.to_owned()));
+        }
+        let held: Vec<String> = self.state().children.get(id).into_iter().flatten().map(|(child, _)| child.clone()).collect();
+        let record = self.record().await?;
+        if let Some(reason) = judged_whole(judging, id, now, policy, &record, &held).await? {
+            return Ok(TreeOutcome::Refused(reason.to_owned()));
+        }
+        let mut state = self.state();
+        if state.policy != Some(policy) {
+            return Ok(TreeOutcome::Refused("policy".to_owned()));
+        }
+        if let Some(reason) = state.archive_refusals.get(id).cloned() {
+            return Ok(TreeOutcome::Refused(reason));
+        }
+        state.trees.push((id.to_owned(), policy));
+        state.archived.push(id.to_owned());
+        // The archive stamps the session now: it is archived from here on.
+        state.stamps.insert(id.to_owned(), NOW);
+        if let Some(found) = state.sessions.iter_mut().find(|s| s.id == id) {
+            found.archived = true;
+        }
+        Ok(TreeOutcome::Archived(vec![id.to_owned()]))
+    }
+}
+
+/// `session` as a read carries it: with the stamp of its archive.
+fn as_read(state: &State, session: &Session) -> Session {
+    Session { archived_stamp: state.stamps.get(&session.id).copied().filter(|_| session.archived), ..session.clone() }
 }
 
 #[async_trait]
@@ -90,62 +144,57 @@ impl AutoRetentionHost for Fake {
     async fn sessions(&self) -> Result<Listing, String> {
         let mut state = self.state();
         state.listings += 1;
-        Ok(Listing { sessions: state.sessions.clone(), agent_rows: state.agent_rows.clone() })
+        // The listing reads the archive stamps of its sessions and of their sub-sessions at once, as the session runtime does.
+        let mut agent_rows = state.agent_rows.clone();
+        agent_rows.stamps =
+            state.children.values().flatten().filter_map(|(child, _)| Some((child.clone(), *state.stamps.get(child)?))).collect();
+        Ok(Listing { sessions: state.sessions.iter().map(|s| as_read(&state, s)).collect(), agent_rows })
     }
     async fn session(&self, id: &str) -> Result<Option<Session>, String> {
-        Ok(self.state().sessions.iter().find(|s| s.id == id).cloned())
+        let mut state = self.state();
+        state.fresh_reads += 1;
+        if state.failing.contains(id) {
+            return Err(format!("{id} cannot be read"));
+        }
+        Ok(state.sessions.iter().find(|s| s.id == id).map(|s| as_read(&state, s)))
     }
-    async fn archived_stamp(&self, id: &str) -> Result<Option<f64>, String> {
-        Ok(self.state().stamps.get(id).copied())
-    }
-    async fn background_jobs(&self, id: &str) -> Result<bool, String> {
-        Ok(self.state().background.contains(id))
-    }
-    async fn sub_sessions(&self, id: &str, _now: f64, _window: f64, listed: Option<&AgentRows>) -> Result<Option<Vec<(String, f64)>>, String> {
+    async fn sub_sessions(&self, id: &str, now: f64, window: f64, listed: Option<&AgentRows>) -> Result<Option<Vec<(String, f64)>>, String> {
         let mut state = self.state();
         state.sub_reads.push((id.to_owned(), listed.map(|listed| listed.rows.iter().map(|(row, _)| row.clone()).collect())));
         if state.live_sub.contains(id) || (listed.is_none() && state.live_sub_fresh.contains(id)) {
             return Ok(None);
         }
-        Ok(Some(state.children.get(id).cloned().unwrap_or_default()))
+        let children = state.children.get(id).cloned().unwrap_or_default();
+        for (child, activity) in &children {
+            if *activity <= now - window {
+                continue;
+            }
+            // Recently used: kept unless archived, as the listing read it for the plan, read now before an action.
+            let archived = match listed {
+                Some(listed) => listed.stamps.contains_key(child),
+                None => {
+                    state.child_stamp_reads += 1;
+                    state.stamps.contains_key(child)
+                }
+            };
+            if !archived {
+                return Ok(None);
+            }
+        }
+        Ok(Some(children))
     }
-    async fn archive_tree(&self, id: &str, _now: f64, policy: Policy, admit: Admit) -> Result<TreeOutcome, String> {
-        let (hold, gate) = {
-            let mut state = self.state();
-            state.entered += 1;
-            state.active += 1;
-            state.max_active = state.max_active.max(state.active);
-            (state.hold, state.gate.clone())
-        };
-        if hold {
-            gate.notified().await;
-        }
-        let mut state = self.state();
-        state.active -= 1;
-        // Admitted as the state writer admits it: a stop, or a policy changed since the judgment, admits nothing.
-        if let Some(reason) = admit.refusal() {
-            return Ok(TreeOutcome::Refused(reason.to_owned()));
-        }
-        if state.policy != Some(policy) {
-            return Ok(TreeOutcome::Refused("policy".to_owned()));
-        }
-        if let Some(reason) = state.archive_refusals.get(id).cloned() {
-            return Ok(TreeOutcome::Refused(reason));
-        }
-        state.trees.push((id.to_owned(), policy));
-        state.archived.push(id.to_owned());
-        // The archive stamps the session now: it is archived from here on.
-        state.stamps.insert(id.to_owned(), NOW);
-        if let Some(found) = state.sessions.iter_mut().find(|s| s.id == id) {
-            found.archived = true;
-        }
-        Ok(TreeOutcome::Archived(vec![id.to_owned()]))
+    async fn archive_tree(&self, id: &str, now: f64, policy: Policy, admit: Admit) -> Result<TreeOutcome, String> {
+        self.archive(self, id, now, policy, admit).await
     }
-    async fn delete_if_idle(&self, id: &str, last_used_at: f64, _activity: f64, _cancel: &CancellationToken) -> Result<IdleDelete, String> {
+    async fn delete_if_idle(&self, id: &str, last_used_at: f64, activity: f64, _cancel: &CancellationToken) -> Result<IdleDelete, String> {
         let mut state = self.state();
         state.deleted_asked.push((id.to_owned(), last_used_at));
         if let Some(reason) = state.refusals.get(id).cloned() {
             return Ok(IdleDelete { deleted: false, reason: Some(reason) });
+        }
+        // The actor's own check: refused unless the session is still at the stamps it is asked with.
+        if state.sessions.iter().any(|s| s.id == id && (s.last_used_at != last_used_at || s.activity_stamp != activity)) {
+            return Ok(IdleDelete { deleted: false, reason: Some("changed".to_owned()) });
         }
         state.sessions.retain(|s| s.id != id);
         Ok(IdleDelete { deleted: true, reason: None })
@@ -177,12 +226,51 @@ async fn verdict_with(host: &Fake, s: &Session, record: &RetentionRecord, policy
 /// Agent-only rows of `ids`, linked to nothing.
 fn agent_rows(ids: &[&str]) -> AgentRows {
     let rows: Vec<(String, Map<String, Value>)> = ids.iter().map(|id| ((*id).to_owned(), Map::new())).collect();
-    AgentRows { adjacency: Adjacency::of(&rows), rows }
+    AgentRows { adjacency: Adjacency::of(&rows), rows, stamps: HashMap::new() }
+}
+
+/// One pass of the sweep `pending`, never asking whether the computer is idle.
+async fn pass_over(host: &Fake, pending: &mut HashSet<String>) -> Option<Report> {
+    let clock = || NOW;
+    run_pass(host, &clock, &CancellationToken::new(), &Arc::default(), Control { idle: None, pending }).await.unwrap()
 }
 
 async fn pass(host: &Fake) -> Option<Report> {
-    let clock = || NOW;
-    run_pass(host, &clock, &CancellationToken::new(), &Arc::default()).await.unwrap()
+    pass_over(host, &mut HashSet::new()).await
+}
+
+/// `s000`, `s001`, ...: the sessions of `range`, oldest first.
+fn names(range: std::ops::Range<usize>) -> Vec<String> {
+    range.map(|n| format!("s{n:03}")).collect()
+}
+
+/// Sessions `s000`.. of `count`, each a little newer than the one before, all due for an archive.
+fn aged(count: usize) -> Vec<Session> {
+    names(0..count).iter().enumerate().map(|(n, id)| session(id, 40.0 - n as f64 * 0.1)).collect()
+}
+
+/// The computer's idle time: what `answer` gives the n-th ask (from 0).
+struct Idle {
+    answer: Box<dyn Fn(usize) -> Option<f64> + Send + Sync>,
+    asked: AtomicUsize,
+}
+
+impl Idle {
+    fn new(answer: impl Fn(usize) -> Option<f64> + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self { answer: Box::new(answer), asked: AtomicUsize::new(0) })
+    }
+}
+
+#[async_trait]
+impl SystemIdle for Idle {
+    async fn idle_seconds(&self, _cancel: &CancellationToken) -> Option<f64> {
+        (self.answer)(self.asked.fetch_add(1, Ordering::SeqCst))
+    }
+}
+
+/// Idle 15 minutes, the least that counts (`SESSION_RETENTION_MIN_IDLE_SECONDS`), at every ask.
+fn idle_always() -> Arc<Idle> {
+    Idle::new(|_| Some(900.0))
 }
 
 #[tokio::test]
@@ -216,6 +304,7 @@ exempt!(a_sub_agent_session_is_exempt, |s| s.agent_session = true);
 exempt!(a_running_session_is_exempt, |s| s.working = true);
 exempt!(a_session_open_in_a_window_is_exempt, |s| s.visible = true);
 exempt!(a_scheduled_quota_resume_is_exempt, |s| s.scheduled_resume = true);
+exempt!(background_jobs_the_shell_runtime_counts_are_exempt, |s| s.shell_jobs = true);
 exempt!(unread_output_is_exempt, |s| {
     s.read_message_count = Some(2.0);
     s.message_count = 4.0;
@@ -248,13 +337,10 @@ async fn a_read_cursor_at_the_end_or_none_at_all_is_not_unread() {
 }
 
 #[tokio::test]
-async fn background_jobs_and_a_live_sub_session_exempt_from_the_archive() {
+async fn a_live_sub_session_exempts_from_the_archive() {
     let host = Fake::with(vec![]);
     let s = session("a", 30.0);
     assert_eq!(verdict_with(&host, &s, &record(), POLICY).await, Some(Action::Archive));
-    host.state().background.insert("a".into());
-    assert_eq!(verdict_with(&host, &s, &record(), POLICY).await, None);
-    host.state().background.clear();
     host.state().live_sub.insert("a".into());
     assert_eq!(verdict_with(&host, &s, &record(), POLICY).await, None);
 }
@@ -279,26 +365,26 @@ fn archived(id: &str) -> Session {
     Session { archived: true, ..session(id, 90.0) }
 }
 
+/// [`archived`] `days_ago` days ago, as a read carries it.
+fn stamped(id: &str, days_ago: f64) -> Session {
+    Session { archived_stamp: Some(NOW - days(days_ago)), ..archived(id) }
+}
+
 #[tokio::test]
 async fn an_archived_session_is_deleted_once_its_archive_is_old_enough() {
     let host = Fake::with(vec![]);
-    let s = archived("a");
     // No stamp: the archive's age is unknown, nothing is deleted.
-    assert_eq!(verdict_with(&host, &s, &record(), POLICY).await, None);
-    host.state().stamps.insert("a".into(), NOW - days(29.9));
-    assert_eq!(verdict_with(&host, &s, &record(), POLICY).await, None);
-    host.state().stamps.insert("a".into(), NOW - days(30.0));
-    assert_eq!(verdict_with(&host, &s, &record(), POLICY).await, Some(Action::Delete));
+    assert_eq!(verdict_with(&host, &archived("a"), &record(), POLICY).await, None);
+    assert_eq!(verdict_with(&host, &stamped("a", 29.9), &record(), POLICY).await, None);
+    assert_eq!(verdict_with(&host, &stamped("a", 30.0), &record(), POLICY).await, Some(Action::Delete));
     // The delete window runs from the archive, not from the last activity: a long-idle session archived today is kept.
-    host.state().stamps.insert("a".into(), NOW);
-    assert_eq!(verdict_with(&host, &s, &record(), POLICY).await, None);
+    assert_eq!(verdict_with(&host, &stamped("a", 0.0), &record(), POLICY).await, None);
 }
 
 #[tokio::test]
 async fn an_archive_from_before_the_feature_counts_from_its_start() {
     let host = Fake::with(vec![]);
-    let s = archived("a");
-    host.state().stamps.insert("a".into(), NOW - days(100.0));
+    let s = stamped("a", 100.0);
     // The feature first ran 5 days ago: the archive is aged from then.
     let recent = RetentionRecord { enabled_at: NOW - days(5.0), restored: HashMap::new() };
     assert_eq!(verdict_with(&host, &s, &recent, POLICY).await, None);
@@ -309,23 +395,20 @@ async fn an_archive_from_before_the_feature_counts_from_its_start() {
 #[tokio::test]
 async fn the_delete_step_off_deletes_nothing_and_the_archive_step_off_archives_nothing() {
     let host = Fake::with(vec![]);
-    host.state().stamps.insert("a".into(), NOW - days(100.0));
     let off_delete = Policy { archive_days: 7, delete_days: 0 };
-    assert_eq!(verdict_with(&host, &archived("a"), &record(), off_delete).await, None);
+    assert_eq!(verdict_with(&host, &stamped("a", 100.0), &record(), off_delete).await, None);
     let off_archive = Policy { archive_days: 0, delete_days: 30 };
     assert_eq!(verdict_with(&host, &session("b", 99.0), &record(), off_archive).await, None);
-    assert_eq!(verdict_with(&host, &archived("a"), &record(), off_archive).await, Some(Action::Delete));
+    assert_eq!(verdict_with(&host, &stamped("a", 100.0), &record(), off_archive).await, Some(Action::Delete));
 }
 
 #[tokio::test]
 async fn a_favorite_busy_or_jobbed_archived_session_is_not_deleted() {
     let host = Fake::with(vec![]);
-    host.state().stamps.insert("a".into(), NOW - days(100.0));
-    assert_eq!(verdict_with(&host, &archived("a"), &record(), POLICY).await, Some(Action::Delete));
-    assert_eq!(verdict_with(&host, &Session { favorite: true, ..archived("a") }, &record(), POLICY).await, None);
-    assert_eq!(verdict_with(&host, &Session { visible: true, ..archived("a") }, &record(), POLICY).await, None);
-    host.state().background.insert("a".into());
-    assert_eq!(verdict_with(&host, &archived("a"), &record(), POLICY).await, None);
+    assert_eq!(verdict_with(&host, &stamped("a", 100.0), &record(), POLICY).await, Some(Action::Delete));
+    assert_eq!(verdict_with(&host, &Session { favorite: true, ..stamped("a", 100.0) }, &record(), POLICY).await, None);
+    assert_eq!(verdict_with(&host, &Session { visible: true, ..stamped("a", 100.0) }, &record(), POLICY).await, None);
+    assert_eq!(verdict_with(&host, &Session { shell_jobs: true, ..stamped("a", 100.0) }, &record(), POLICY).await, None);
 }
 
 #[tokio::test]
@@ -360,14 +443,100 @@ async fn a_pass_reads_the_setting_afresh_and_a_turned_off_policy_does_nothing() 
     assert!(host.state().sessions.iter().any(|s| s.id == "a"));
 }
 
+/// `SESSION_RETENTION_PASS_CAP`: fifty candidates a pass, oldest first; the rest wait for the passes after it.
 #[tokio::test]
-async fn one_pass_acts_on_everything_due_with_no_cap() {
-    let sessions: Vec<Session> = (0..120).map(|n| session(&format!("s{n:03}"), 40.0 - f64::from(n) * 0.1)).collect();
-    let host = Fake::with(sessions);
-    let report = pass(&host).await.unwrap();
-    assert_eq!(report.archived.len(), 120);
+async fn a_pass_examines_at_most_fifty_and_the_rest_wait_for_the_next() {
+    let host = Fake::with(aged(120));
+    let mut pending = HashSet::new();
+    assert_eq!(pass_over(&host, &mut pending).await.unwrap().archived, names(0..50));
+    assert_eq!(pass_over(&host, &mut pending).await.unwrap().archived, names(50..100));
+    assert_eq!(pass_over(&host, &mut pending).await.unwrap().archived, names(100..120));
     assert_eq!(host.state().archived.len(), 120);
-    assert_eq!(host.state().listings, 1);
+}
+
+/// The plan reads nothing beyond the one listing (it carries the archive stamps of the sessions and of their sub-agent sessions,
+/// and the shell counts): of 120 old sessions, each with a sub-agent session used yesterday and archived since, a pass reads
+/// afresh only the ones it examines, one fresh judgment for each archive, as the session runtime's archive makes it.
+#[tokio::test]
+async fn a_pass_reads_afresh_only_the_archives_it_examines_once_each() {
+    let host = Fake::with(aged(120));
+    for id in names(0..120) {
+        let child = format!("{id}_child");
+        host.state().children.insert(id, vec![(child.clone(), NOW - days(1.0))]);
+        host.state().stamps.insert(child, NOW - days(0.5));
+    }
+    assert_eq!(pass(&host).await.unwrap().archived, names(0..50));
+    let state = host.state();
+    assert_eq!((state.listings, state.fresh_reads), (1, 50));
+    assert_eq!(state.sub_reads.iter().filter(|(_, listed)| listed.is_none()).count(), 50, "one fresh read of the sub-agent sessions each");
+    assert_eq!(state.child_stamp_reads, 50, "the plan read no sub-agent session's archive on its own");
+}
+
+/// A sub-agent session used recently and not archived keeps its parent out of the archive.
+#[tokio::test]
+async fn a_recently_used_unarchived_sub_session_keeps_its_parent() {
+    let host = Fake::with(vec![session("parent", 40.0)]);
+    host.state().children.insert("parent".into(), vec![("child".into(), NOW - days(1.0))]);
+    assert!(pass(&host).await.unwrap().archived.is_empty());
+    host.state().stamps.insert("child".into(), NOW - days(0.5));
+    assert_eq!(pass(&host).await.unwrap().archived, ["parent"]);
+}
+
+/// The same for deletes: a fresh read before its judgment and one after the worktree check, each delete alone.
+#[tokio::test]
+async fn a_pass_reads_afresh_only_the_deletes_it_examines() {
+    let host = Fake::with(names(0..120).iter().map(|id| archived(id)).collect());
+    for (n, id) in names(0..120).into_iter().enumerate() {
+        host.state().stamps.insert(id, NOW - days(100.0 - n as f64 * 0.1));
+    }
+    assert_eq!(pass(&host).await.unwrap().deleted, names(0..50));
+    let state = host.state();
+    assert_eq!((state.listings, state.fresh_reads, state.wt_entered), (1, 100, 50));
+}
+
+/// A session that cannot be read right before its action holds back none of the others.
+#[tokio::test]
+async fn a_session_that_cannot_be_read_holds_back_no_other() {
+    let host = Fake::with(vec![session("unreadable", 50.0), archived("unread"), session("good", 40.0), archived("gone")]);
+    host.state().stamps.extend([("unread".to_owned(), NOW - days(60.0)), ("gone".to_owned(), NOW - days(50.0))]);
+    host.state().failing.extend(["unreadable".to_owned(), "unread".to_owned()]);
+    let report = pass(&host).await.expect("the pass runs");
+    assert_eq!((report.archived, report.deleted, report.failed), (vec!["good".to_owned()], vec!["gone".to_owned()], 2));
+    assert!(host.state().sessions.iter().any(|s| s.id == "unread"));
+}
+
+/// More refused candidates than a pass examines do not starve the newer ones: a candidate examined in this sweep waits until the
+/// sweep's others had their turn.
+#[tokio::test]
+async fn candidates_refused_beyond_the_cap_do_not_hold_back_newer_ones() {
+    let host = Fake::with(aged(70));
+    for id in names(0..60) {
+        host.state().archive_refusals.insert(id, "attached".into());
+    }
+    let mut pending = HashSet::new();
+    let first = pass_over(&host, &mut pending).await.unwrap();
+    assert_eq!((first.refused, first.archived), (names(0..50), Vec::new()));
+    let second = pass_over(&host, &mut pending).await.unwrap();
+    assert_eq!((second.refused, second.archived), (names(50..60), names(60..70)));
+    // The sweep is over: the next one examines the refused ones again.
+    assert_eq!(pass_over(&host, &mut pending).await.unwrap().refused, names(0..50));
+}
+
+/// The user comes back during a pass: it stops before the next session, and the rest are left to a later pass.
+#[tokio::test]
+async fn a_pass_stops_when_the_computer_is_in_use_again() {
+    let host = Fake::with(vec![session("a", 40.0), session("b", 30.0), session("c", 20.0)]);
+    let clock = || NOW;
+    let mut pending = HashSet::new();
+    // Idle when asked before "a", in use when asked before "b".
+    let back = Idle::new(|asked| Some(if asked == 0 { 900.0 } else { 0.0 }));
+    let control = Control { idle: Some(&*back), pending: &mut pending };
+    let report = run_pass(&host, &clock, &CancellationToken::new(), &Arc::default(), control).await.unwrap().unwrap();
+    assert_eq!(report.archived, ["a"]);
+    let idle = idle_always();
+    let control = Control { idle: Some(&*idle), pending: &mut pending };
+    let report = run_pass(&host, &clock, &CancellationToken::new(), &Arc::default(), control).await.unwrap().unwrap();
+    assert_eq!(report.archived, ["b", "c"]);
 }
 
 #[tokio::test]
@@ -421,17 +590,11 @@ impl AutoRetentionHost for Opens {
     async fn session(&self, id: &str) -> Result<Option<Session>, String> {
         Ok(self.0.session(id).await?.map(|s| Session { visible: true, ..s }))
     }
-    async fn archived_stamp(&self, id: &str) -> Result<Option<f64>, String> {
-        self.0.archived_stamp(id).await
-    }
-    async fn background_jobs(&self, id: &str) -> Result<bool, String> {
-        self.0.background_jobs(id).await
-    }
     async fn sub_sessions(&self, id: &str, now: f64, window: f64, listed: Option<&AgentRows>) -> Result<Option<Vec<(String, f64)>>, String> {
         self.0.sub_sessions(id, now, window, listed).await
     }
     async fn archive_tree(&self, id: &str, now: f64, policy: Policy, admit: Admit) -> Result<TreeOutcome, String> {
-        self.0.archive_tree(id, now, policy, admit).await
+        self.0.archive(self, id, now, policy, admit).await
     }
     async fn delete_if_idle(&self, id: &str, last_used_at: f64, activity: f64, cancel: &CancellationToken) -> Result<IdleDelete, String> {
         self.0.delete_if_idle(id, last_used_at, activity, cancel).await
@@ -448,7 +611,8 @@ impl AutoRetentionHost for Opens {
 async fn a_session_that_became_exempt_before_it_was_acted_on_is_left_alone() {
     let host = Opens(Fake::with(vec![session("a", 40.0)]));
     let clock = || NOW;
-    let report = run_pass(&host, &clock, &CancellationToken::new(), &Arc::default()).await.unwrap().unwrap();
+    let control = Control { idle: None, pending: &mut HashSet::new() };
+    let report = run_pass(&host, &clock, &CancellationToken::new(), &Arc::default(), control).await.unwrap().unwrap();
     assert_eq!(report.skipped, ["a"]);
     assert!(host.0.state().archived.is_empty());
 }
@@ -456,11 +620,11 @@ async fn a_session_that_became_exempt_before_it_was_acted_on_is_left_alone() {
 #[tokio::test]
 async fn a_stopped_pass_acts_on_nothing_further() {
     let host = Fake::with(vec![session("a", 40.0)]);
-    let clock = || NOW;
     let stopped = CancellationToken::new();
     stopped.cancel();
-    let report = run_pass(&host, &clock, &stopped, &Arc::default()).await.unwrap().unwrap();
-    assert_eq!(report.archived.len() + report.deleted.len(), 0);
+    let clock = || NOW;
+    let control = Control { idle: None, pending: &mut HashSet::new() };
+    assert_eq!(run_pass(&host, &clock, &stopped, &Arc::default(), control).await.unwrap(), None, "stopped before the plan");
     assert!(host.state().archived.is_empty());
 }
 
@@ -476,86 +640,113 @@ async fn until(what: &str, mut ready: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-fn clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
+/// The wall clock the cycle reads, moved by the paused runtime: [`NOW`] at the start.
+fn paused_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
     // `start` spawns on the runtime's lanes, which a test process installs first.
     mixdog_rt::testing::tokens();
-    Arc::new(|| NOW)
+    let began = mixdog_rt::time::Instant::now();
+    Arc::new(move || NOW + began.elapsed().as_millis() as f64)
 }
 
-fn changed(tx: &tokio::sync::watch::Sender<u64>) {
-    tx.send_modify(|revision| *revision += 1);
-}
+const MINUTE: Duration = Duration::from_secs(60);
 
-#[tokio::test]
-async fn the_cycle_runs_one_complete_pass_at_start_and_none_after_it() {
-    let host = Arc::new(Fake::with((0..120).map(|n| session(&format!("s{n:03}"), 40.0)).collect()));
-    let (tx, rx) = tokio::sync::watch::channel(0u64);
+/// A core that keeps running: no pass at start, after the 10-minute start delay or before the first 15-minute interval; then one
+/// each interval, and a session that ages past the archive window after the start is archived by the next one.
+#[tokio::test(start_paused = true)]
+async fn a_pass_runs_every_fifteen_minutes_and_takes_a_session_that_aged_past_the_window_since_the_start() {
+    // Seven days idle less 20 minutes at the start: not due at the first pass (15 minutes), due at the second (30).
+    let ageing = session("ageing", 7.0 - 20.0 / (24.0 * 60.0));
+    let host = Arc::new(Fake::with(vec![session("old", 40.0), ageing]));
     let stop = CancellationToken::new();
-    let task = start(host.clone(), clock(), stop.clone(), Arc::default(), rx);
-    until("the pass at start", || host.state().archived.len() == 120).await;
-    // A config write that leaves the options alone starts nothing.
-    changed(&tx);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(host.state().listings, 1, "one pass in all");
+    let task = start(host.clone(), idle_always(), paused_clock(), stop.clone(), Arc::default());
+    mixdog_rt::time::sleep(10 * MINUTE + Duration::from_millis(1)).await;
+    assert_eq!(host.state().listings, 0, "nothing at start or once the start delay is over");
+    mixdog_rt::time::sleep(5 * MINUTE - Duration::from_millis(2)).await;
+    assert_eq!(host.state().listings, 0, "nothing before the first interval");
+    mixdog_rt::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(host.state().archived, ["old"], "the first pass; the ageing session is not yet idle seven days");
+    mixdog_rt::time::sleep(15 * MINUTE).await;
+    assert_eq!(host.state().archived, ["old", "ageing"]);
+    assert_eq!(host.state().listings, 2, "one pass each interval");
     stop.cancel();
     task.await.unwrap();
 }
 
-#[tokio::test]
-async fn changing_an_option_runs_a_pass_with_the_new_value() {
-    let host = Arc::new(Fake::with(vec![session("a", 10.0), session("b", 40.0)]));
-    host.state().policy = Some(Policy { archive_days: 30, delete_days: 0 });
-    let (tx, rx) = tokio::sync::watch::channel(0u64);
+/// A tick finds the computer in use (input 14:59 ago), or cannot learn its idle time (no desktop host): no pass. Idle 15 minutes:
+/// the next tick runs one.
+#[tokio::test(start_paused = true)]
+async fn no_pass_runs_while_the_computer_is_in_use_or_its_idle_time_is_unknown() {
+    let host = Arc::new(Fake::with(vec![session("old", 40.0)]));
+    let seconds = Arc::new(Mutex::new(Some(899.0)));
+    let idle = {
+        let seconds = seconds.clone();
+        Idle::new(move |_| *seconds.lock().unwrap())
+    };
     let stop = CancellationToken::new();
-    let task = start(host.clone(), clock(), stop.clone(), Arc::default(), rx);
-    until("the pass at start", || host.state().archived == ["b"]).await;
-    // 30 days archived only the 40-day-old one; 7 days takes the 10-day-old one too.
-    host.state().policy = Some(Policy { archive_days: 7, delete_days: 0 });
-    changed(&tx);
-    until("the pass with the new value", || host.state().archived == ["b", "a"]).await;
-    assert_eq!(host.state().listings, 2);
+    let task = start(host.clone(), idle, paused_clock(), stop.clone(), Arc::default());
+    mixdog_rt::time::sleep(15 * MINUTE + Duration::from_millis(1)).await;
+    assert_eq!(host.state().listings, 0, "in use");
+    *seconds.lock().unwrap() = None;
+    mixdog_rt::time::sleep(15 * MINUTE).await;
+    assert_eq!(host.state().listings, 0, "an unknown idle time is not idle");
+    *seconds.lock().unwrap() = Some(900.0);
+    mixdog_rt::time::sleep(15 * MINUTE).await;
+    assert_eq!(host.state().archived, ["old"]);
     stop.cancel();
     task.await.unwrap();
 }
 
-#[tokio::test]
-async fn a_change_during_a_pass_supersedes_it_and_two_never_run_together() {
-    let host = Arc::new(Fake::with(vec![session("a", 40.0), session("b", 30.0), session("c", 20.0)]));
+/// A pass that outlasts the interval: the tick due while it runs starts nothing, the next pass falls on the interval after it
+/// ends, and two never run together.
+#[tokio::test(start_paused = true)]
+async fn a_tick_that_falls_during_a_pass_starts_no_extra_pass() {
+    let host = Arc::new(Fake::with(vec![session("a", 40.0), session("b", 30.0)]));
     host.state().hold = true;
-    let (tx, rx) = tokio::sync::watch::channel(0u64);
     let stop = CancellationToken::new();
-    let task = start(host.clone(), clock(), stop.clone(), Arc::default(), rx);
-    until("the first archive to begin", || host.state().entered == 1).await;
-    // Delete turned on while the first pass is inside its first archive.
-    host.state().policy = Some(Policy { archive_days: 7, delete_days: 90 });
-    changed(&tx);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(host.state().entered, 1, "the superseding pass waits for the one under way");
+    let task = start(host.clone(), idle_always(), paused_clock(), stop.clone(), Arc::default());
+    // The first pass begins at 15 minutes and is held inside its first archive until 31.
+    mixdog_rt::time::sleep(31 * MINUTE).await;
+    assert_eq!(host.state().entered, 1);
     host.state().hold = false;
     host.state().gate.notify_one();
-    until("the new pass to finish", || host.state().archived.len() == 3).await;
-    let state = host.state();
-    assert_eq!(state.archived, ["a", "b", "c"], "each archived once, in order");
-    assert_eq!(state.listings, 2, "the superseded pass and the one that replaced it");
-    assert_eq!(state.max_active, 1, "never two at once");
-    drop(state);
+    mixdog_rt::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(host.state().archived, ["a", "b"], "the first pass has finished");
+    assert_eq!(host.state().listings, 1, "the tick due at 30 minutes started nothing");
+    mixdog_rt::time::sleep(14 * MINUTE).await;
+    assert_eq!(host.state().listings, 2, "the next pass at 45 minutes");
+    assert_eq!(host.state().max_active, 1, "never two at once");
     stop.cancel();
     task.await.unwrap();
+}
+
+/// A stop while the worktree check hangs: the check is abandoned, the cycle ends within a bound with the check still held, and
+/// nothing is deleted.
+#[tokio::test(start_paused = true)]
+async fn shutdown_while_the_worktree_check_hangs_ends_the_cycle_and_deletes_nothing() {
+    let host = due_for_delete();
+    let stop = CancellationToken::new();
+    let task = start(host.clone(), idle_always(), paused_clock(), stop.clone(), Arc::default());
+    mixdog_rt::time::sleep(15 * MINUTE + Duration::from_millis(1)).await;
+    assert_eq!(host.state().wt_entered, 1, "the pass is inside the worktree check");
+    stop.cancel();
+    mixdog_rt::time::timeout(Duration::from_secs(5), task).await.expect("the cycle ends").unwrap();
+    assert!(host.state().deleted_asked.is_empty(), "the core was never asked to delete");
+    assert!(host.state().sessions.iter().any(|s| s.id == "a"));
 }
 
 /// A stop that comes before the archive under way is admitted admits nothing, and no other archive starts.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shutdown_mid_pass_admits_nothing_further() {
     let host = Arc::new(Fake::with(vec![session("a", 40.0), session("b", 30.0), session("c", 20.0)]));
     host.state().hold = true;
-    let (_tx, rx) = tokio::sync::watch::channel(0u64);
     let stop = CancellationToken::new();
-    let task = start(host.clone(), clock(), stop.clone(), Arc::default(), rx);
-    until("the first archive to begin", || host.state().entered == 1).await;
+    let task = start(host.clone(), idle_always(), paused_clock(), stop.clone(), Arc::default());
+    mixdog_rt::time::sleep(15 * MINUTE + Duration::from_millis(1)).await;
+    assert_eq!(host.state().entered, 1, "the first archive has begun");
     stop.cancel();
     host.state().hold = false;
     host.state().gate.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), task).await.expect("the task ends").unwrap();
+    mixdog_rt::time::timeout(Duration::from_secs(5), task).await.expect("the task ends").unwrap();
     assert!(host.state().archived.is_empty(), "the archive not yet admitted commits nothing");
     assert_eq!(host.state().entered, 1, "no other archive starts");
 }
@@ -567,7 +758,7 @@ fn spawn_pass(host: &Arc<Fake>, cancel: &CancellationToken) -> tokio::task::Join
     let (host, cancel) = (host.clone(), cancel.clone());
     tokio::spawn(async move {
         let clock = || NOW;
-        run_pass(&*host, &clock, &cancel, &Arc::default()).await.unwrap()
+        run_pass(&*host, &clock, &cancel, &Arc::default(), Control { idle: None, pending: &mut HashSet::new() }).await.unwrap()
     })
 }
 
@@ -592,19 +783,38 @@ async fn the_delete_option_turned_off_while_the_worktree_check_is_pending_delete
     assert!(host.state().sessions.iter().any(|s| s.id == "a"));
 }
 
-#[tokio::test]
-async fn shutdown_while_the_worktree_check_is_pending_deletes_nothing() {
+/// A turn on the archived session while its worktree is checked: the judgment made before the check no longer holds, and the
+/// delete is not asked for at stamps read after it.
+#[tokio::test(start_paused = true)]
+async fn activity_during_the_worktree_check_stops_the_delete() {
     let host = due_for_delete();
-    let stop = CancellationToken::new();
-    let task = spawn_pass(&host, &stop);
+    let task = spawn_pass(&host, &CancellationToken::new());
     until("the worktree check to begin", || host.state().wt_entered == 1).await;
-    stop.cancel();
-    // The read in progress runs to its end (it releases what it opened); nothing is acted on after it.
+    {
+        let mut state = host.state();
+        let used = state.sessions.iter_mut().find(|s| s.id == "a").unwrap();
+        used.last_used_at = NOW;
+        used.activity_stamp = NOW;
+    }
     host.state().wt_gate.notify_one();
-    let report = tokio::time::timeout(Duration::from_secs(5), task).await.expect("the pass ends").unwrap().unwrap();
-    assert!(host.state().deleted_asked.is_empty());
-    assert!(report.deleted.is_empty());
+    let report = task.await.unwrap().unwrap();
+    assert_eq!(report.skipped, ["a"]);
+    assert!(host.state().deleted_asked.is_empty(), "the core was never asked to delete");
     assert!(host.state().sessions.iter().any(|s| s.id == "a"));
+}
+
+/// Only `updatedAt` moves while the worktree is checked, `lastUsedAt` (and so the stamps the delete states) as it was: the
+/// session changed since it was judged, and no delete is asked for.
+#[tokio::test(start_paused = true)]
+async fn an_updated_at_change_during_the_worktree_check_stops_the_delete() {
+    let host = due_for_delete();
+    let task = spawn_pass(&host, &CancellationToken::new());
+    until("the worktree check to begin", || host.state().wt_entered == 1).await;
+    host.state().sessions.iter_mut().find(|s| s.id == "a").unwrap().updated_at = NOW;
+    host.state().wt_gate.notify_one();
+    let report = task.await.unwrap().unwrap();
+    assert_eq!(report.skipped, ["a"]);
+    assert!(host.state().deleted_asked.is_empty(), "the core was never asked to delete");
 }
 
 #[tokio::test]

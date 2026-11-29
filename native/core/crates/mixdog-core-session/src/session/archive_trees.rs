@@ -420,11 +420,20 @@ impl ArchiveTrees {
     }
 
     /// Prepares the archive of `root` with every sub-agent session under it: the tree read, every member held by its actor, each
-    /// with its entry and archive state then. `admit` is asked between steps; a refusal holds nothing more.
+    /// with its entry and archive state then. `admit` is asked between steps; a refusal holds nothing more. A cancel of `admit`
+    /// ends it at once, mid-step: the read under way is dropped, an open under way finishes on its own task and is let go of at
+    /// the thread's idle deadline, and the members held so far are let go of by the commit or abandon that follows.
     pub async fn prepare(&self, root: &str, admit: &Admit) -> Preparation {
         let mut prep = Preparation { root: root.to_owned(), members: Vec::new(), created: 0, opened: Vec::new(), refused: None };
-        if let Err(error) = self.reserve(&mut prep, admit).await {
-            prep.refuse(format!("{error:?}"));
+        let reserved = tokio::select! {
+            biased;
+            () = admit.cancel.cancelled() => None,
+            reserved = self.reserve(&mut prep, admit) => Some(reserved),
+        };
+        match reserved {
+            None => prep.refuse("stopped"),
+            Some(Err(error)) => prep.refuse(format!("{error:?}")),
+            Some(Ok(())) => {}
         }
         prep
     }

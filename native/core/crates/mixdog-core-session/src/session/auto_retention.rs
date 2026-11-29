@@ -1,5 +1,15 @@
+//! Settings → General → Sessions: auto-archive of unused sessions and auto-delete of archived ones (1.4.5
+//! `session-auto-retention.ts`), run in the core.
+//!
+//! Known difference from 1.4.5: a session made a favorite and plain again while its worktree is checked is deleted in that pass
+//! (the comparison after the check reads its state, which ends unfavorited, archived and idle), where 1.4.5's lifecycle version
+//! put the delete off to the next sweep.
+
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_core_api::CallContext;
@@ -39,6 +49,14 @@ const AWAITING_USER_GRACE_MS: f64 = DAY_MS;
 /// `catalog` page size of the listing the pass reads.
 const PAGE: usize = 500;
 const CALLER: &str = "session-auto-retention";
+/// `SESSION_RETENTION_INTERVAL_MS`: how often a pass falls due.
+pub const INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// `SESSION_RETENTION_START_DELAY_MS`: no pass in the first minutes after start: the app is being used then.
+pub const START_DELAY: Duration = Duration::from_secs(10 * 60);
+/// `SESSION_RETENTION_MIN_IDLE_SECONDS`: the computer counts as idle after this long without input anywhere.
+pub const MIN_IDLE_SECONDS: f64 = 15.0 * 60.0;
+/// `SESSION_RETENTION_PASS_CAP`: candidates examined (each may cost a fresh read, a jobs listing and a worktree check) in one pass.
+pub const PASS_CAP: usize = 50;
 
 /// `SessionRetentionPolicy`: days of no use before an archive, days archived before a delete; `0` turns the step off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,9 +93,18 @@ pub struct Session {
     pub visible: bool,
     /// A quota resume is queued for it (`quota-resume.json`).
     pub scheduled_resume: bool,
+    /// It holds background shells of its own (`jobs.count > 0` of Node's `statusFor`): the shell runtime's count of them, read with
+    /// the row. A held shell another session left in a folder it sees is listed to it, but is not its own.
+    pub shell_jobs: bool,
     pub archived: bool,
+    /// The stamp of its archive (`archivedAt`) as the archive authority resolves it, read with the row; none when it is not
+    /// archived, its header could not be read, or its state is not trusted (after the entries were lost, a state with no entry may
+    /// hide a restore the user made).
+    pub archived_stamp: Option<f64>,
     /// `positive(activityAt) || positive(updatedAt)`.
     pub activity_at: f64,
+    /// The row's own `updatedAt`: it moves on bookkeeping `lastUsedAt` does not (Node's resident token holds both).
+    pub updated_at: f64,
     /// `Number(messageCount) || 0`.
     pub message_count: f64,
     /// `readMessageCount`: the settled read cursor, none while the session was never read anywhere.
@@ -124,12 +151,8 @@ pub trait AutoRetentionHost: Send + Sync {
     async fn record(&self) -> Result<RetentionRecord, String>;
     /// Every listed session, with the agent-only rows read with them.
     async fn sessions(&self) -> Result<Listing, String>;
-    /// One session as the listing has it now; none when it is gone.
+    /// One session as the listing has it now, read afresh; none when it is gone.
     async fn session(&self, id: &str) -> Result<Option<Session>, String>;
-    /// The stamp of its archive (`archivedAt`), none when it has none.
-    async fn archived_stamp(&self, id: &str) -> Result<Option<f64>, String>;
-    /// It holds background shell jobs (`shellJobsPoller.statusFor(..).count > 0`).
-    async fn background_jobs(&self, id: &str) -> Result<bool, String>;
     /// `hasLiveSubSession`'s read: none when a sub-session of it is running, waiting on the user, or unarchived and active within
     /// `window_ms`; else every sub-session under it with its activity stamp. `listed`: the agent-only rows of the listing the plan
     /// is made on; none: read now (the final judgment before an archive).
@@ -143,6 +166,27 @@ pub trait AutoRetentionHost: Send + Sync {
     fn log(&self, line: &str);
 }
 
+/// The schedule's `idleSeconds`: how long the computer has gone without input.
+#[async_trait]
+pub trait SystemIdle: Send + Sync {
+    /// Seconds since the last input anywhere on the computer; none when unknown, or once `cancel` fires.
+    async fn idle_seconds(&self, cancel: &CancellationToken) -> Option<f64>;
+}
+
+/// Known to be idle long enough: an unknown idle time is not idle.
+fn idle_enough(seconds: Option<f64>) -> bool {
+    seconds.is_some_and(|seconds| seconds >= MIN_IDLE_SECONDS)
+}
+
+/// `unlessStopped`: `work`'s result, or none as soon as `cancel` fires. Only reads go through it: dropping one changes nothing.
+async fn unless_stopped<T>(cancel: &CancellationToken, work: impl std::future::Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        result = work => Some(result),
+    }
+}
+
 fn unread_output(session: &Session) -> bool {
     let Some(read) = session.read_message_count else { return false };
     if session.message_count.max(0.0) <= read {
@@ -152,7 +196,7 @@ fn unread_output(session: &Session) -> bool {
 }
 
 /// Never touched by either rule: bot chats and rooms, automations and their targets, favorites, and anything running, on screen,
-/// holding a quota resume. (Background jobs are the live check, [`judge`].)
+/// holding background shells or a quota resume.
 fn permanent_or_busy(session: &Session) -> bool {
     session.favorite
         || session.agent_home
@@ -162,6 +206,7 @@ fn permanent_or_busy(session: &Session) -> bool {
         || session.task_run
         || session.working
         || session.visible
+        || session.shell_jobs
         || session.scheduled_resume
 }
 
@@ -175,8 +220,8 @@ pub struct Verdict {
 }
 
 /// `retentionJudge`: what may happen to `session` now, or none. `listed`: the agent-only rows of the listing the plan is made on;
-/// none: the facts outside the session actor that the judgment reads (the sub-agent sessions) are read now, the final judgment
-/// before an action.
+/// none: the facts outside the session that the judgment reads (the sub-agent sessions) are read now, the final judgment before an
+/// action.
 pub async fn judge(
     host: &dyn AutoRetentionHost,
     session: &Session,
@@ -196,10 +241,10 @@ pub async fn judge(
         if delete_window == 0.0 {
             return Ok(None);
         }
-        let Some(stamp) = host.archived_stamp(id).await? else { return Ok(None) };
+        let Some(stamp) = session.archived_stamp else { return Ok(None) };
         // An archive from before this feature existed counts from its start.
         let since = stamp.max(record.enabled_at);
-        if now - since < delete_window || host.background_jobs(id).await? {
+        if now - since < delete_window {
             return Ok(None);
         }
         return Ok(Some(Verdict { action: Action::Delete, at: since, children: Vec::new() }));
@@ -218,7 +263,7 @@ pub async fn judge(
     if session.awaiting_approval && now - activity < AWAITING_USER_GRACE_MS {
         return Ok(None);
     }
-    if unread_output(session) || host.background_jobs(id).await? {
+    if unread_output(session) {
         return Ok(None);
     }
     let Some(children) = host.sub_sessions(id, now, archive_window, listed).await? else { return Ok(None) };
@@ -232,31 +277,23 @@ pub struct Plan {
     pub delete: Vec<String>,
 }
 
-pub async fn plan(
-    host: &dyn AutoRetentionHost,
-    listing: &Listing,
-    now: f64,
-    policy: Policy,
-    record: &RetentionRecord,
-    cancel: &CancellationToken,
-) -> Result<Plan, String> {
+/// `planSessionRetention` over `listing`. A session whose judgment cannot be read is logged and left out of this plan: it keeps
+/// none of the others waiting.
+pub async fn plan(host: &dyn AutoRetentionHost, listing: &Listing, now: f64, policy: Policy, record: &RetentionRecord) -> Plan {
     let (mut archive, mut delete): (AgedSessions, AgedSessions) = (Vec::new(), Vec::new());
     for session in &listing.sessions {
-        // Stopped (shutdown, or superseded): what is planned so far is never acted on, the pass stops before its first action.
-        if cancel.is_cancelled() {
-            break;
-        }
-        match judge(host, session, now, policy, record, Some(&listing.agent_rows)).await? {
-            Some(Verdict { action: Action::Archive, at, .. }) => archive.push((session.id.clone(), at)),
-            Some(Verdict { action: Action::Delete, at, .. }) => delete.push((session.id.clone(), at)),
-            None => {}
+        match judge(host, session, now, policy, record, Some(&listing.agent_rows)).await {
+            Ok(Some(Verdict { action: Action::Archive, at, .. })) => archive.push((session.id.clone(), at)),
+            Ok(Some(Verdict { action: Action::Delete, at, .. })) => delete.push((session.id.clone(), at)),
+            Ok(None) => {}
+            Err(error) => host.log(&format!("[mixdog-session] auto-retention failed: judge {}: {error}", session.id)),
         }
     }
     let oldest_first = |mut entries: Vec<(String, f64)>| {
         entries.sort_by(|a, b| a.1.total_cmp(&b.1));
         entries.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
     };
-    Ok(Plan { archive: oldest_first(archive), delete: oldest_first(delete) })
+    Plan { archive: oldest_first(archive), delete: oldest_first(delete) }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -290,71 +327,129 @@ async fn act(
     cancel: &CancellationToken,
     gate: &Arc<AdmissionGate>,
 ) -> Result<Outcome, String> {
+    // A stop abandons the read under way: it admitted nothing.
     macro_rules! read {
         ($work:expr) => {{
-            let result = $work.await?;
-            if cancel.is_cancelled() {
-                return Ok(Outcome::Skipped);
+            match unless_stopped(cancel, $work).await {
+                Some(result) => result?,
+                None => return Ok(Outcome::Skipped),
             }
-            result
         }};
     }
     let identity = host.identity();
     let admit = Admit { gate: gate.clone(), cancel: cancel.clone(), policy: identity.clone(), judged: identity.current() };
     let Some(policy) = host.policy() else { return Ok(Outcome::Skipped) };
-    let record = read!(host.record());
-    let Some(fresh) = read!(host.session(id)) else { return Ok(Outcome::Skipped) };
-    let verdict = read!(judge(host, &fresh, now(), policy, &record, None));
-    if verdict.filter(|verdict| verdict.action == action).is_none() {
-        return Ok(Outcome::Skipped);
-    }
     if action == Action::Archive {
+        // Judged afresh with its tree held, and admitted by that judgment ([`judged_whole`]).
         return Ok(match host.archive_tree(id, now(), policy, admit).await? {
             TreeOutcome::Archived(_) => Outcome::Archived,
-            // Stopped, or the policy it was judged under is gone: nothing was admitted.
-            TreeOutcome::Refused(reason) if reason == "stopped" || reason == "policy" => Outcome::Skipped,
+            // Stopped, the policy it was judged under is gone, or no longer due: nothing was admitted.
+            TreeOutcome::Refused(reason) if ["stopped", "policy", MISSING, NOT_DUE].contains(&reason.as_str()) => Outcome::Skipped,
             TreeOutcome::Refused(_) => Outcome::Refused,
             TreeOutcome::Failed(error) => return Err(error),
         });
     }
+    let record = read!(host.record());
+    let Some(fresh) = read!(host.session(id)) else { return Ok(Outcome::Skipped) };
+    if read!(judge(host, &fresh, now(), policy, &record, None)).filter(|verdict| verdict.action == action).is_none() {
+        return Ok(Outcome::Skipped);
+    }
     if read!(host.worktree_work(id)) {
         return Ok(Outcome::KeptForWorktree);
     }
-    // The slow check ran: the session is looked at again.
+    // The slow check ran: the session is read again only to see that nothing moved (Node's resident token: its archive stamp,
+    // favorite, activity, `updatedAt`, run state and approvals). The judgment made before the check decides, and the delete is
+    // asked for at the stamps it read.
     let Some(judged) = read!(host.session(id)) else { return Ok(Outcome::Skipped) };
-    if read!(judge(host, &judged, now(), policy, &record, None)).filter(|verdict| verdict.action == action).is_none() {
+    if judged != fresh || cancel.is_cancelled() || host.policy() != Some(policy) {
         return Ok(Outcome::Skipped);
     }
-    if cancel.is_cancelled() || host.policy() != Some(policy) {
-        return Ok(Outcome::Skipped);
-    }
-    Ok(if host.delete_if_idle(id, judged.last_used_at, judged.activity_stamp, cancel).await?.deleted { Outcome::Deleted } else { Outcome::Refused })
+    Ok(if host.delete_if_idle(id, fresh.last_used_at, fresh.activity_stamp, cancel).await?.deleted { Outcome::Deleted } else { Outcome::Refused })
 }
-/// One complete pass: every session is judged and every due one acted on, archives first (they can be undone), each judged again
-/// from a fresh read right before it is acted on. Stops between sessions when `cancel` fires (shutdown, or the options changed and
-/// a new pass takes over). One log line with the counts. None when the policy is invalid or turned off.
+
+/// Why a held tree is not archived: its root is gone.
+const MISSING: &str = "missing";
+/// Why a held tree is not archived: its root is no longer due.
+const NOT_DUE: &str = "not-due";
+
+/// The session's whole retention judgment again, from fresh reads with its tree held: still due for an archive, and judged over
+/// exactly the sub-agent sessions held (`held`). Why it no longer holds, if it does not.
+pub async fn judged_whole(
+    host: &dyn AutoRetentionHost,
+    id: &str,
+    now: f64,
+    policy: Policy,
+    record: &RetentionRecord,
+    held: &[String],
+) -> Result<Option<&'static str>, String> {
+    let Some(fresh) = host.session(id).await? else { return Ok(Some(MISSING)) };
+    let Some(verdict) = judge(host, &fresh, now, policy, record, None).await?.filter(|verdict| verdict.action == Action::Archive) else {
+        return Ok(Some(NOT_DUE));
+    };
+    let mut judged: Vec<&str> = verdict.children.iter().map(|(child, _)| child.as_str()).collect();
+    let mut holding: Vec<&str> = held.iter().map(String::as_str).collect();
+    judged.sort_unstable();
+    holding.sort_unstable();
+    // A sub-agent session that joined or left the tree since it was read is a tree nobody judged.
+    Ok((judged != holding).then_some("changed"))
+}
+
+/// What a pass answers to besides the host (`SessionRetentionControl`).
+pub struct Control<'a> {
+    /// Asked before each session; not idle (the user is back) ends the pass. None: never asked.
+    pub idle: Option<&'a dyn SystemIdle>,
+    /// The candidates still to examine in the current sweep, kept across passes. A sweep covers the candidates that existed when it
+    /// began; when none are left the next pass begins a new one over the then-current candidates, so a newcomer waits for the next
+    /// sweep and a session kept or skipped is not examined again until the sweep's others had their turn.
+    pub pending: &'a mut HashSet<String>,
+}
+
+/// One pass: examines at most [`PASS_CAP`] of the due sessions still pending in the sweep, archives first (they can be undone),
+/// each judged again from a fresh read right before it is acted on. Stops between sessions when the computer is in use again,
+/// and as soon as `cancel` fires (shutdown): a read under way is abandoned. A log line with the counts when it archived, deleted
+/// or kept a session. None when the policy is invalid or turned off, or the pass was stopped before the plan.
 pub async fn run_pass(
     host: &dyn AutoRetentionHost,
     now: &(dyn Fn() -> f64 + Send + Sync),
     cancel: &CancellationToken,
     gate: &Arc<AdmissionGate>,
+    control: Control<'_>,
 ) -> Result<Option<Report>, String> {
+    let Control { idle, pending } = control;
     let Some(policy) = host.policy() else { return Ok(None) };
     if policy.archive_days <= 0 && policy.delete_days <= 0 {
         return Ok(None);
     }
-    let record = host.record().await?;
-    let plan = {
+    let planned = unless_stopped(cancel, async {
+        let record = host.record().await?;
         let listing = host.sessions().await?;
-        plan(host, &listing, now(), policy, &record, cancel).await?
-    };
-    let candidates = plan.archive.into_iter().map(|id| (id, Action::Archive)).chain(plan.delete.into_iter().map(|id| (id, Action::Delete)));
+        Ok::<_, String>(plan(host, &listing, now(), policy, &record).await)
+    });
+    let Some(plan) = planned.await else { return Ok(None) };
+    let plan = plan?;
+    let candidates: Vec<(String, Action)> =
+        plan.archive.into_iter().map(|id| (id, Action::Archive)).chain(plan.delete.into_iter().map(|id| (id, Action::Delete))).collect();
+    {
+        let due: HashSet<&str> = candidates.iter().map(|(id, _)| id.as_str()).collect();
+        pending.retain(|id| due.contains(id.as_str()));
+        if pending.is_empty() {
+            pending.extend(due.into_iter().map(str::to_owned));
+        }
+    }
+    let queue: Vec<(String, Action)> = candidates.into_iter().filter(|(id, _)| pending.contains(id)).take(PASS_CAP).collect();
     let mut report = Report::default();
-    for (id, action) in candidates {
+    for (id, action) in queue {
         if cancel.is_cancelled() {
             break;
         }
-        match act(host, &id, action, now, cancel, gate).await {
+        if let Some(idle) = idle
+            && !idle_enough(idle.idle_seconds(cancel).await)
+        {
+            break;
+        }
+        let outcome = act(host, &id, action, now, cancel, gate).await;
+        pending.remove(&id);
+        match outcome {
             Ok(Outcome::Archived) => report.archived.push(id),
             Ok(Outcome::Deleted) => report.deleted.push(id),
             Ok(Outcome::KeptForWorktree) => report.kept_for_worktree.push(id),
@@ -366,73 +461,65 @@ pub async fn run_pass(
             }
         }
     }
-    host.log(&format!(
-        "[mixdog-session] auto-retention: archived {}, deleted {}, kept {}, refused {}",
-        report.archived.len(),
-        report.deleted.len(),
-        report.kept_for_worktree.len(),
-        report.refused.len(),
-    ));
+    if !report.archived.is_empty() || !report.deleted.is_empty() || !report.kept_for_worktree.is_empty() {
+        host.log(&format!(
+            "[mixdog-session] auto-retention: archived {}, deleted {}, kept {}, refused {}",
+            report.archived.len(),
+            report.deleted.len(),
+            report.kept_for_worktree.len(),
+            report.refused.len(),
+        ));
+    }
     Ok(Some(report))
 }
 
-/// Resolves once the options differ from `was` (a config write that left them alone is not a change).
-async fn policy_changed(host: &dyn AutoRetentionHost, changes: &mut tokio::sync::watch::Receiver<u64>, was: Option<Policy>) {
-    loop {
-        if changes.changed().await.is_err() {
-            std::future::pending::<()>().await;
-        }
-        if host.policy() != was {
-            return;
-        }
-    }
-}
-
-/// The cycle: one complete pass at once (the task is spawned, so it never delays startup or a request), then one more each time
-/// an option changes. A pass under way when the options change is told to stop between sessions and replaced by one with the
-/// new values, so two never run together. The record is read first (Node did at service start: "recording the start date now
-/// dates archives from before this feature"). `cancel` stops a pass between sessions; a delete already begun finishes, an
-/// archive admitted before `gate` closed (or `cancel` fired) commits whole and one not yet admitted commits nothing, and the
-/// returned task ends after that.
+/// `startSessionRetentionSchedule`: a pass every [`INTERVAL`], the first one an interval after the start, when the tick allows it:
+/// past [`START_DELAY`] and the computer known (`idle`) to have gone [`MIN_IDLE_SECONDS`] without input. A tick that falls while a
+/// pass is under way is dropped. The sweep's pending candidates are kept from pass to pass. The record is read first (Node did at
+/// service start: "recording the start date now dates archives from before this feature"). `cancel` stops a pass between
+/// sessions; a delete already begun finishes, an archive admitted before `gate` closed (or `cancel` fired) commits whole and one
+/// not yet admitted commits nothing, and the returned task ends after that.
 pub fn start(
     host: Arc<dyn AutoRetentionHost>,
+    idle: Arc<dyn SystemIdle>,
     now: Arc<dyn Fn() -> f64 + Send + Sync>,
     cancel: CancellationToken,
     gate: Arc<AdmissionGate>,
-    mut changes: tokio::sync::watch::Receiver<u64>,
 ) -> tokio::task::JoinHandle<()> {
     mixdog_rt::spawn("session.auto-retention", TaskClass::Work, async move {
-        if let Err(error) = host.record().await {
-            host.log(&format!("[mixdog-session] Could not read the auto-retention record: {error}"));
+        let started_at = now();
+        // Node's timer is unref'd: it never keeps the process alive.
+        let mut ticks = mixdog_rt::time::interval_at_unrefed(mixdog_rt::time::Instant::now() + INTERVAL, INTERVAL);
+        ticks.set_missed_tick_behavior(mixdog_rt::time::MissedTickBehavior::Skip);
+        match unless_stopped(&cancel, host.record()).await {
+            None => return,
+            Some(Err(error)) => host.log(&format!("[mixdog-session] Could not read the auto-retention record: {error}")),
+            Some(Ok(_)) => {}
         }
+        let mut pending = HashSet::new();
         loop {
-            let policy = host.policy();
-            let pass_cancel = cancel.child_token();
-            let mut pass = std::pin::pin!(run_pass(host.as_ref(), now.as_ref(), &pass_cancel, &gate));
-            let finished = tokio::select! {
-                result = &mut pass => Some(result),
-                () = policy_changed(host.as_ref(), &mut changes, policy) => None,
-            };
-            let superseded = finished.is_none();
-            let result = match finished {
-                Some(result) => result,
-                None => {
-                    pass_cancel.cancel();
-                    pass.await
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                _ = ticks.tick() => {}
+            }
+            let seconds = idle.idle_seconds(&cancel).await;
+            if cancel.is_cancelled() {
+                return;
+            }
+            if now() - started_at < START_DELAY.as_millis() as f64 || !idle_enough(seconds) {
+                continue;
+            }
+            let control = Control { idle: Some(idle.as_ref()), pending: &mut pending };
+            let mut pass = std::pin::pin!(run_pass(host.as_ref(), now.as_ref(), &cancel, &gate, control));
+            let result = loop {
+                tokio::select! {
+                    result = &mut pass => break result,
+                    // Due while the pass is under way: dropped, so the next pass falls on the interval after it ends.
+                    _ = ticks.tick() => {}
                 }
             };
             if let Err(error) = result {
                 host.log(&format!("[mixdog-session] auto-retention pass failed: {error}"));
-            }
-            if cancel.is_cancelled() {
-                return;
-            }
-            if superseded {
-                continue;
-            }
-            tokio::select! {
-                () = cancel.cancelled() => return,
-                () = policy_changed(host.as_ref(), &mut changes, policy) => {}
             }
         }
     })
@@ -543,7 +630,7 @@ impl DirectoryAutoRetention {
             .filter(|(id, _)| !id.is_empty())
             .collect();
         adjacency.rows(&rows);
-        Ok(AgentRows { rows, adjacency })
+        Ok(AgentRows { rows, adjacency, stamps: HashMap::new() })
     }
 
     /// `working`: the session's own turn, or an agent's working for it (`inFlightSessionActivity`).
@@ -555,7 +642,35 @@ impl DirectoryAutoRetention {
         self.directory.handle(&ThreadId::from(id)).is_some_and(|handle| handle.cell.shown_approval.load().as_ref().is_some())
     }
 
-    fn facts(&self, listed: &LeadRow, flight: &InFlight) -> Session {
+    /// The archive stamp of each of `rows` that is archived, and of each archived one of the agent-only rows `agents`, read in one
+    /// listing of their `archivedAt` (from the index, the live header of a loaded one) and resolved by the archive authority (Node
+    /// read them all from its one archive map). None for a row not archived, one whose header could not be read (nothing is done
+    /// on a guess), or whose state is not trusted.
+    async fn stamps(&self, rows: &[LeadRow], agents: &[(String, Map<String, Value>)]) -> (Vec<Option<f64>>, HashMap<String, f64>) {
+        let leads = rows.iter().filter(|listed| listed.archived).map(|listed| text(listed.row.get("id")));
+        let ids: Vec<String> = leads.chain(agents.iter().map(|(id, _)| id.clone())).collect();
+        let asked: Vec<ThreadId> = ids.iter().map(|id| ThreadId::from(id.as_str())).collect();
+        let headers = self.directory.listed_fields_of(&asked, &["archivedAt"]).await;
+        let stamps: HashMap<String, f64> = ids
+            .into_iter()
+            .zip(headers)
+            .filter_map(|(id, header)| {
+                let state = self.directory.archive_state(&id, &header?);
+                let stamp = state.trusted().then_some(state.archived_at).flatten()?;
+                Some((id, stamp))
+            })
+            .collect();
+        let leads = rows.iter().map(|listed| if listed.archived { stamps.get(&text(listed.row.get("id"))).copied() } else { None }).collect();
+        (leads, stamps)
+    }
+
+    /// A sub-agent session's archive stamp, as [`Self::stamps`] reads it; `Err` when its header could not be read.
+    async fn archived_stamp(&self, id: &str) -> Result<Option<f64>, String> {
+        let header = self.directory.try_listed_fields_of(&[ThreadId::from(id)], &["archivedAt"]).await.map_err(|error| format!("{error:?}"))?.pop().flatten();
+        Ok(header.map(|header| self.directory.archive_state(id, &header)).filter(|state| state.trusted()).and_then(|state| state.archived_at))
+    }
+
+    fn facts(&self, listed: &LeadRow, flight: &InFlight, archived_stamp: Option<f64>) -> Session {
         let row = &listed.row;
         let id = text(row.get("id"));
         let activity = positive(row.get("lastUsedAt"));
@@ -580,9 +695,12 @@ impl DirectoryAutoRetention {
             awaiting_approval: self.awaiting_approval(&id),
             visible: self.directory.handle(&ThreadId::from(id.as_str())).is_some_and(|handle| handle.cell.attached() > 0),
             scheduled_resume: self.directory.deps().quota.goals.entry(&id).is_some(),
+            shell_jobs: holds_shell_jobs(self.directory.deps().shell_strips.as_ref(), &id),
             // The index's flag, resolved through the archive authority by the listing.
             archived: listed.archived,
+            archived_stamp,
             activity_at,
+            updated_at: positive(row.get("updatedAt")),
             message_count: row.get("messageCount").and_then(Value::as_f64).filter(|n| n.is_finite()).unwrap_or(0.0),
             read_message_count: cursor.map(|cursor| cursor.get("messageCount").and_then(Value::as_f64).unwrap_or(0.0)),
             incoming_tail,
@@ -608,11 +726,15 @@ impl DirectoryAutoRetention {
         let mut prep = self.trees.prepare(id, admit).await;
         let mut failure = None;
         if let Some(held) = prep.children() {
-            let judged = match self.record().await {
-                Ok(record) => self.judged_whole(id, now, policy, &prep.judged_record(record), &held).await,
-                Err(error) => Err(error),
-            };
-            match judged {
+            // A stop abandons the judgment's reads: what is held is let go of, nothing committed.
+            let judged = unless_stopped(&admit.cancel, async {
+                match self.record().await {
+                    Ok(record) => judged_whole(self, id, now, policy, &prep.judged_record(record), &held).await,
+                    Err(error) => Err(error),
+                }
+            })
+            .await;
+            match judged.unwrap_or(Ok(Some("stopped"))) {
                 Ok(None) => {}
                 Ok(Some(reason)) => prep.refuse(reason),
                 Err(error) => {
@@ -627,21 +749,12 @@ impl DirectoryAutoRetention {
             None => Ok(outcome),
         }
     }
+}
 
-    /// The session's whole retention judgment again, from fresh reads with its tree held: still due for an archive, and judged
-    /// over exactly the sub-agent sessions held. `Some(reason)` when it no longer holds.
-    async fn judged_whole(&self, id: &str, now: f64, policy: Policy, record: &RetentionRecord, held: &[String]) -> Result<Option<String>, String> {
-        let Some(fresh) = self.session(id).await? else { return Ok(Some("missing".to_owned())) };
-        let Some(verdict) = judge(self, &fresh, now, policy, record, None).await?.filter(|verdict| verdict.action == Action::Archive) else {
-            return Ok(Some("changed".to_owned()));
-        };
-        let mut judged: Vec<&str> = verdict.children.iter().map(|(child, _)| child.as_str()).collect();
-        let mut holding: Vec<&str> = held.iter().map(String::as_str).collect();
-        judged.sort_unstable();
-        holding.sort_unstable();
-        // A sub-agent session that joined or left the tree since it was read is a tree nobody judged.
-        Ok((judged != holding).then(|| "changed".to_owned()))
-    }
+/// The session holds background shells of its own: the shell runtime's count of them (Node's `jobs.count > 0`), not the held
+/// shells of closed sessions that its folder sees, which its job list also shows.
+pub fn holds_shell_jobs(strips: &dyn super::shell_jobs::ShellStrips, id: &str) -> bool {
+    strips.strip(&ThreadId::from(id)).and_then(|strip| strip.get("count")?.as_u64()).is_some_and(|count| count > 0)
 }
 
 #[async_trait]
@@ -668,48 +781,36 @@ impl AutoRetentionHost for DirectoryAutoRetention {
     }
 
     async fn sessions(&self) -> Result<Listing, String> {
-        let agent_rows = self.read_agent_rows().await?;
+        let mut agent_rows = self.read_agent_rows().await?;
         let flight = self.directory.in_flight();
-        let mut out = Vec::new();
+        let mut listed = Vec::new();
         let mut after = None;
         loop {
             let page = self.store.lead_page(after, LeadFilter::default(), PAGE).await.map_err(|error| error.to_string())?;
-            out.extend(page.rows.iter().map(|listed| self.facts(listed, &flight)));
-            let Some(last) = page.rows.last().filter(|_| page.more) else { break };
-            let encoded = encode_catalog_cursor(&last.row);
+            let cursor = page.rows.last().filter(|_| page.more).map(|last| encode_catalog_cursor(&last.row));
+            listed.extend(page.rows);
+            let Some(encoded) = cursor else { break };
             after = decode_catalog_cursor(Some(encoded.as_str())).map_err(|error| error.to_string())?;
         }
-        Ok(Listing { sessions: out, agent_rows })
+        let (stamps, archived) = self.stamps(&listed, &agent_rows.rows).await;
+        agent_rows.stamps = archived;
+        let sessions = listed.iter().zip(stamps).map(|(listed, stamp)| self.facts(listed, &flight, stamp)).collect();
+        Ok(Listing { sessions, agent_rows })
     }
 
     async fn session(&self, id: &str) -> Result<Option<Session>, String> {
-        let listed = self.store.lead_row(id).await.map_err(|error| error.to_string())?;
-        Ok(listed.map(|listed| self.facts(&listed, &self.directory.in_flight())))
-    }
-
-    /// The archive's stamp as the archive authority resolves it; none for a state only a header holds after the entries were lost
-    /// (a restore the user made may be among them).
-    async fn archived_stamp(&self, id: &str) -> Result<Option<f64>, String> {
-        let header = self.directory.try_stored_header(&ThreadId::from(id)).await.map_err(|error| format!("{error:?}"))?;
-        Ok(header.map(|header| self.directory.archive_state(id, &header)).filter(|state| state.trusted()).and_then(|state| state.archived_at))
-    }
-
-    async fn background_jobs(&self, id: &str) -> Result<bool, String> {
-        let loaded = self.unloaded(&[id.to_owned()]);
-        let list = self.call("thread/listShellJobs", json!({ "threadId": id })).await;
-        self.release(loaded).await;
-        let list = list?;
-        // A list that could not be completed is not "no jobs".
-        Ok(list.get("error").is_some() || list.get("jobs").and_then(Value::as_array).is_none_or(|jobs| !jobs.is_empty()))
+        let Some(listed) = self.store.lead_row(id).await.map_err(|error| error.to_string())? else { return Ok(None) };
+        let stamp = self.stamps(std::slice::from_ref(&listed), &[]).await.0.pop().flatten();
+        Ok(Some(self.facts(&listed, &self.directory.in_flight(), stamp)))
     }
 
     async fn sub_sessions(&self, id: &str, now: f64, window_ms: f64, listed: Option<&AgentRows>) -> Result<Option<Vec<(String, f64)>>, String> {
         let fresh;
-        let listed = match listed {
-            Some(listed) => listed,
+        let (listed, planned) = match listed {
+            Some(listed) => (listed, true),
             None => {
                 fresh = self.read_agent_rows().await?;
-                &fresh
+                (&fresh, false)
             }
         };
         let by_id: std::collections::HashMap<&str, &Map<String, Value>> = listed.rows.iter().map(|(row_id, row)| (row_id.as_str(), row)).collect();
@@ -722,8 +823,12 @@ impl AutoRetentionHost for DirectoryAutoRetention {
             }
             let used = positive(row.get("lastUsedAt"));
             let activity = if used > 0.0 { used } else { positive(row.get("updatedAt")) };
-            if activity > now - window_ms && self.archived_stamp(&child).await?.is_none() {
-                return Ok(None);
+            if activity > now - window_ms {
+                // The plan reads the stamp the listing read; the judgment before an action reads it now.
+                let archived = if planned { listed.stamps.contains_key(&child) } else { self.archived_stamp(&child).await?.is_some() };
+                if !archived {
+                    return Ok(None);
+                }
             }
             members.push((child, super::sub_agent_retention::activity_at(row)));
         }
@@ -781,4 +886,7 @@ type AgedSessions = Vec<(String, f64)>;
 pub struct AgentRows {
     pub rows: Vec<(String, Map<String, Value>)>,
     pub adjacency: Adjacency,
+    /// The archive stamp of each archived session of the listing these rows were read with, as [`Session::archived_stamp`] reads
+    /// it: what the plan reads of a sub-agent session's archive. Empty for rows read afresh.
+    pub stamps: HashMap<String, f64>,
 }

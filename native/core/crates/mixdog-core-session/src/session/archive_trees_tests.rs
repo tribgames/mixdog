@@ -169,6 +169,24 @@ async fn a_stop_during_the_descendant_read_archives_nothing() {
     world.untouched();
 }
 
+/// A stop while the preparation hangs with the root held: it ends at once with the step still hanging, lets go of the root, and
+/// nothing is archived.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_while_the_preparation_hangs_ends_it_and_lets_go_of_what_it_held() {
+    let world = world().await;
+    let admit = admit();
+    let (arrived, _go) = world.trees.hold_at(TreeStep::Reserving);
+    let task = world.spawn(admit.clone());
+    arrived.await.unwrap();
+    let root = world.directory.handle(&ThreadId::from(ROOT)).expect("loaded");
+    assert!(root.cell.retention.held(), "the root is held");
+    admit.cancel.cancel();
+    let outcome = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), task).await.expect("the preparation ends").unwrap();
+    assert_eq!(outcome, TreeOutcome::Refused("stopped".into()));
+    assert!(!root.cell.retention.held(), "the root is let go of");
+    world.untouched();
+}
+
 /// An option change (the policy identity moved) while the members are being held: nothing is admitted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_option_change_during_the_reservations_archives_nothing() {

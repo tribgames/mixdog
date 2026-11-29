@@ -12,12 +12,31 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
+use mixdog_app_protocol::v2::host::HostNotificationStatus;
+use mixdog_core_api::host::HostCapability;
+use mixdog_core_api::host::HostChannel;
+use mixdog_core_api::ids::Method;
 use mixdog_core_session::session::archive_trees::AdmissionGate;
 use mixdog_core_session::session::auto_retention::AutoRetentionHost;
+use mixdog_core_session::session::auto_retention::SystemIdle;
 use mixdog_core_session::session::auto_retention::start as auto_start;
 use mixdog_core_session::session::sub_agent_retention::RetentionHost;
 use mixdog_core_session::session::sub_agent_retention::start as start_cycle;
 use tokio_util::sync::CancellationToken;
+
+/// This PC's idle time as the desktop host reports it (`host/notification/status` `idleSeconds`: Node's schedule read
+/// `notificationStatus().idleSeconds`, desktop-service.ts:1129). Unknown with no desktop host, or one that did not answer in the
+/// capability's deadline: a core without a desktop runs no pass.
+pub struct HostIdle(pub Arc<dyn HostChannel>);
+
+#[async_trait]
+impl SystemIdle for HostIdle {
+    async fn idle_seconds(&self, cancel: &CancellationToken) -> Option<f64> {
+        let answer = self.0.request_scoped(HostCapability::Notifications, Method("host/notification/status"), serde_json::json!({}), cancel).await.ok()?;
+        serde_json::from_value::<HostNotificationStatus>(answer).ok()?.idle_seconds
+    }
+}
 
 /// The running cycle.
 pub struct Running {
@@ -39,11 +58,11 @@ pub fn start(host: Arc<dyn RetentionHost>, now: Arc<dyn Fn() -> f64 + Send + Syn
 
 impl Running {
     /// Starts the cycle that archives the user's idle sessions and deletes the long archived ones (Node's
-    /// `startSessionRetentionSchedule`, `session-auto-retention.ts`) under this one's stop: one pass now, one more each time
-    /// the options change (`changes`: the config's revision).
+    /// `startSessionRetentionSchedule`, `session-auto-retention.ts`) under this one's stop: a pass every interval while `idle`
+    /// reports the computer idle.
     #[must_use]
-    pub fn with_auto(mut self, host: Arc<dyn AutoRetentionHost>, now: Arc<dyn Fn() -> f64 + Send + Sync>, changes: tokio::sync::watch::Receiver<u64>) -> Self {
-        self.auto = Some(auto_start(host, now, self.stop.clone(), self.gate.clone(), changes));
+    pub fn with_auto(mut self, host: Arc<dyn AutoRetentionHost>, idle: Arc<dyn SystemIdle>, now: Arc<dyn Fn() -> f64 + Send + Sync>) -> Self {
+        self.auto = Some(auto_start(host, idle, now, self.stop.clone(), self.gate.clone()));
         self
     }
 
@@ -66,7 +85,6 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use async_trait::async_trait;
     use mixdog_core_api::CoreError;
     use mixdog_core_session::session::sub_agent_retention::SWEEP_INTERVAL;
     use mixdog_store::schema::record::Header;
@@ -164,6 +182,17 @@ mod tests {
         assert!(store.archived.lock().unwrap().iter().all(|id| id.starts_with("sess_idle")), "the live and the recent tree were never archived");
 
         running.end().await;
+    }
+
+    /// The idle time is the desktop host's `idleSeconds`; a core with no desktop host (headless) cannot learn it.
+    #[tokio::test]
+    async fn the_idle_time_is_the_desktop_hosts_and_unknown_without_one() {
+        let headless = Arc::new(mixdog_core_api::mock::MockHostChannel::default());
+        assert_eq!(HostIdle(headless).idle_seconds(&CancellationToken::new()).await, None);
+        let desktop = Arc::new(mixdog_core_api::mock::MockHostChannel::default());
+        desktop.claim(HostCapability::Notifications);
+        desktop.reply(Method("host/notification/status"), json!({ "supported": true, "idleSeconds": 901.0 }));
+        assert_eq!(HostIdle(desktop).idle_seconds(&CancellationToken::new()).await, Some(901.0));
     }
 
     /// Ending the cycle admits no pass after it: nothing is archived by a pass that would have fallen due.

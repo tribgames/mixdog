@@ -517,6 +517,25 @@ mod tests {
         assert_eq!(finished_at(FINISHED_RETENTION_MS + 1).await, Vec::<String>::new(), "a session opened after it shows no stale strip");
     }
 
+    /// What the session auto-retention counts as a session's background jobs: its own running shells. A held shell a closed session
+    /// left in a folder it sees is listed to it, and holds it back from nothing.
+    #[tokio::test]
+    async fn retention_counts_only_a_sessions_own_shells_not_a_held_one_its_folder_sees() {
+        use crate::session::auto_retention::holds_shell_jobs;
+        let dir = tempfile::tempdir().unwrap();
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(1_767_323_045_678));
+        let (service, tasks, folders) = service_at(dir.path(), Arc::new(Sees(vec![("/w", "/w")])), now).await;
+        folders.0.lock().unwrap().insert("viewer".into(), "/w".into());
+        let viewer = ThreadId::from("viewer");
+        start(&tasks, "held", "shell", Some("closed-session"), "serve", "/w", true);
+        tasks.owner_closed("closed-session");
+        let listed = service.list_jobs(Some(&viewer)).await;
+        assert_eq!(listed["jobs"][0]["taskId"], json!("held"), "the held shell is listed to the session that sees it");
+        assert!(!holds_shell_jobs(service.shells.as_ref(), "viewer"), "but it is not the session's own");
+        start(&tasks, "own", "shell", Some("viewer"), "build", "/w", false);
+        assert!(holds_shell_jobs(service.shells.as_ref(), "viewer"), "its own running shell is");
+    }
+
     /// A session's release (its close or its delete) ends the calls of its tools that went on in the background, beside its
     /// shells: each is stopped and reads cancelled, and another session's goes on.
     #[test]
