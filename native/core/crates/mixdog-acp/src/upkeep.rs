@@ -596,6 +596,21 @@ impl Agents {
         true
     }
 
+    /// Whether what the agents keep shows they were used before this start: a turn on one (the context window it
+    /// reported, or its refusal of the account), or a sign-in made through Mixdog in the home it keeps for one. Only
+    /// files are read.
+    pub async fn used_before(&self) -> bool {
+        if self.parts.refusals.read_windows().await.values().any(|models| !models.is_empty()) || !self.parts.refusals.read().await.is_empty() {
+            return true;
+        }
+        for preset in &self.parts.presets {
+            if self.home_signed_in(preset).await {
+                return true;
+            }
+        }
+        false
+    }
+
     /// `preset`'s shared server, started while the account's hand-overs stood at `epoch`, opened its first session with
     /// `answer`: what it told of itself is kept and shown, over what was kept before where it tells nothing of it (a
     /// reopened session lists no models and no plan).
@@ -785,6 +800,10 @@ impl Agents {
 
     /// The running check of `preset`, or a new one with `plan`.
     pub(crate) fn share_check(self: &Arc<Self>, slots: &mut HashMap<String, Slot>, preset: &AgentPreset, plan: Plan) -> watch::Receiver<bool> {
+        // While the feature is off no CLI runs: whoever waits finds the check ended with nothing found.
+        if !self.enabled() {
+            return watch::channel(true).1;
+        }
         let slot = slots.entry(preset.id.clone()).or_default();
         if let Some(running) = &slot.running {
             return running.done.clone();
@@ -1259,7 +1278,8 @@ mod tests {
             let CommandSpec::Argv { args, .. } = request.command else { panic!("argv expected") };
             self.spawns.lock().unwrap().push((args.clone(), request.env.set));
             let (tx, rx) = mpsc::unbounded_channel();
-            if args.iter().any(|arg| arg == "--version") {
+            // An update ends at once, printing what a version run prints.
+            if args.iter().any(|arg| arg == "--version" || arg == "update") {
                 let _ = tx.send(ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes: b"1.5.16\n".to_vec() });
                 let _ = tx.send(ProcessEvent::Exited { seq: 1, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
             } else if args.iter().any(|arg| arg == "/usage") {
@@ -1410,5 +1430,121 @@ mod tests {
         assert_eq!(spawns.len(), 1, "{spawns:?}");
         assert_eq!(spawns[0].0, ["--print", "/usage", "--output-format", "json"]);
         assert!(spawns[0].1.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"));
+    }
+
+    /// The agents' CLI is the user's own program. Under a profile that never turned the agents on in Providers, the
+    /// settings value, the model picker, a sign-in's settle and the usage dashboard's refresh run nothing; turned on,
+    /// the settings value's first look brings the CLI up to date and checks it in its ACP mode, and the dashboard reads
+    /// its quota.
+    #[tokio::test]
+    async fn no_agents_cli_runs_until_the_agents_are_turned_on() {
+        let _ = mixdog_rt::testing::tokens();
+        let presets = crate::preset::builtin();
+        let cli = presets.iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset").clone();
+        let turned_on = json!({ "builtins": { "acpAgents": { "installed": true } }, "modules": { "acpAgents": { "enabled": true } } });
+        for (profile, ran) in [(json!({}), Vec::<&str>::new()), (turned_on, vec!["--version", "update", "--version", "acp", "--print"])] {
+            let doc = profile.as_object().cloned().expect("an agent section");
+            let processes = Arc::new(AgyProbeProcesses::default());
+            let cwd = std::env::temp_dir();
+            let agents = Agents::new(AgentsParts {
+                refusals: Arc::new(NoRefusals),
+                presets: presets.clone(),
+                processes: processes.clone(),
+                files: Arc::new(NoFiles),
+                fit: crate::mcp::in_process_fit(),
+                enabled: Arc::new(move || mixdog_core_config::tool_modules::builtin_feature_active(&doc, crate::FEATURE, &|_: &str| None, false)),
+                changed: Arc::new(|| {}),
+                probe_cwd: cwd.clone(),
+                definitions: cwd.clone(),
+                data_dir: cwd,
+                env: Arc::new(|_| None),
+                mcp_bridge: None,
+                registry: None,
+            });
+
+            agents.status();
+            agents.look(&cli).await;
+            agents.picker_rows();
+            for preset in &presets {
+                if agents.reports_usage(preset) {
+                    assert_eq!(agents.usage(preset).await, Some(Ok(json!({ "groups": [] }))), "{profile}");
+                }
+            }
+            let spawned: Vec<String> = processes.spawns.lock().unwrap().iter().map(|(args, _)| args[0].clone()).collect();
+            assert_eq!(spawned, ran, "{profile}");
+        }
+    }
+
+    /// What the agents keep, as a later start finds it.
+    struct Kept {
+        refused: HashMap<String, String>,
+        windows: Windows,
+    }
+
+    #[async_trait]
+    impl Refusals for Kept {
+        async fn read(&self) -> HashMap<String, String> {
+            self.refused.clone()
+        }
+        async fn keep(&self, _: HashMap<String, String>) {}
+        async fn read_windows(&self) -> Windows {
+            self.windows.clone()
+        }
+        async fn keep_windows(&self, _: Windows) {}
+    }
+
+    /// The files of the feature's folder, by path.
+    struct Held(HashMap<std::path::PathBuf, String>);
+
+    #[async_trait]
+    impl TextFiles for Held {
+        async fn read(&self, path: AbsPath) -> Result<String, String> {
+            self.0.get(path.as_path()).cloned().ok_or_else(|| "no file".to_owned())
+        }
+        async fn resolved(&self, path: AbsPath) -> Result<AbsPath, String> {
+            Ok(path)
+        }
+        async fn create(&self, _: AbsPath, _: String) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// A use of the agents before this start is a turn on one (the window it reported, its refusal of the account) or a
+    /// sign-in made through Mixdog in the home it keeps for one; with none of them kept there is none.
+    #[tokio::test]
+    async fn a_turn_or_a_sign_in_through_mixdog_is_a_use_the_agents_kept() {
+        let _ = mixdog_rt::testing::tokens();
+        let data = std::env::temp_dir().join("acp-agents");
+        let home = data.join("homes").join("antigravity");
+        let sign_in: HashMap<std::path::PathBuf, String> = ["antigravity-acp/settings.json", "antigravity-acp/acp_token.json"]
+            .iter()
+            .map(|file| (AbsPath::new(home.join(file)).expect("an absolute path").as_path().to_path_buf(), "{}".to_owned()))
+            .collect();
+        let window = HashMap::from([("antigravity-cli".to_owned(), HashMap::from([("gemini-3-pro".to_owned(), 1_048_576)]))]);
+        let refusal = HashMap::from([("antigravity-cli".to_owned(), "This service has been disabled in this account.".to_owned())]);
+        let cases = [
+            ("nothing kept", HashMap::new(), HashMap::new(), HashMap::new(), false),
+            ("a window a turn reported", HashMap::new(), window, HashMap::new(), true),
+            ("a refusal a turn met", refusal, HashMap::new(), HashMap::new(), true),
+            ("a sign-in through Mixdog", HashMap::new(), HashMap::new(), sign_in, true),
+        ];
+        for (case, refused, windows, files, used) in cases {
+            let agents = Agents::new(AgentsParts {
+                refusals: Arc::new(Kept { refused, windows }),
+                presets: crate::preset::builtin(),
+                processes: Arc::new(AgyProbeProcesses::default()),
+                files: Arc::new(Held(files)),
+                fit: crate::mcp::in_process_fit(),
+                enabled: Arc::new(|| false),
+                changed: Arc::new(|| {}),
+                probe_cwd: std::env::temp_dir(),
+                definitions: std::env::temp_dir(),
+                data_dir: data.clone(),
+                env: Arc::new(|_| None),
+                mcp_bridge: None,
+                registry: None,
+            });
+            assert_eq!(agents.used_before().await, used, "{case}");
+        }
     }
 }

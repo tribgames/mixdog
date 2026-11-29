@@ -15,7 +15,7 @@ import {
   refreshUsageDashboardAfterAuth,
 } from '../usage-dashboard-store';
 import { SlotProgress } from './built-in-install-progress';
-import { ActionButton, ListEmpty } from './capability-controls';
+import { ActionButton, CompactSwitch, ListEmpty } from './capability-controls';
 import { invalidateCapabilitySettings, type PanelContext, type RecordValue } from './capability-data';
 import { openExternalUrl } from './desktop-bridge';
 import { ExtensionAction, ExtensionItemRow, ExtensionNote, type ExtensionItemTone } from './extension-detail';
@@ -548,8 +548,8 @@ function AcpAgentRow({
   );
 }
 
-/** Antigravity ACP among the providers: each agent the core reports, its presets as one, with its state, its install,
- *  update and sign-in, and a way to look again. */
+/** Antigravity ACP among the providers: its switch, off until the user turns it on, and once on each agent the core
+ *  reports, its presets as one, with its state, its install, update and sign-in, and a way to look again. */
 export function AcpProviders({
   api,
   data,
@@ -614,48 +614,60 @@ export function AcpProviders({
     []
   );
   const checkBlocked = busy || install.running || checking || signingIn.size > 0;
-  if (!enabled) return null;
+  // A host with no ACP agents reports none.
+  if (value === undefined) return null;
   return (
     <section className="settings-group settings-provider-cards" data-acp-agents="true">
       <header>
         <div className="settings-group-head">
           <h3>{t('Antigravity ACP')}</h3>
-          {refreshShown && (
-            <ExtensionAction
-              ariaLabel={t('Check again')}
-              tooltip={t('Check again')}
-              disabled={checkBlocked}
-              onClick={onCheckAgain}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-            </ExtensionAction>
-          )}
-        </div>
-      </header>
-      {groups.length ? (
-        groups.map((group) => (
-          <div className="settings-group-body" key={group.agent.id}>
-            <AcpAgentRow
-              group={group}
-              busy={busy}
-              installRequested={install.running}
-              onInstall={onInstall}
-              signInAfterInstall={signInNext}
-              onSignInAfterInstall={() => setSignInNext(false)}
-              onSigningIn={noteSignIn}
-              onCheckAgain={onCheckAgain}
-              checkBlocked={checkBlocked}
-              run={run}
-              confirm={confirm}
+          <div className="settings-acp-head-actions">
+            {enabled && refreshShown && (
+              <ExtensionAction
+                ariaLabel={t('Check again')}
+                tooltip={t('Check again')}
+                disabled={checkBlocked}
+                onClick={onCheckAgain}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+              </ExtensionAction>
+            )}
+            {/* Switching off ends an install under way, so the switch is not held behind it. */}
+            <CompactSwitch
+              label={t('Antigravity ACP')}
+              checked={enabled}
+              disabled={busy}
+              optimistic={false}
+              onChange={(next) => void run('setBuiltinToolEnabled', ['acpAgents', next], 'acp-switch')}
             />
           </div>
-        ))
-      ) : (
-        <div className="settings-group-body">
-          <ListEmpty text={t('No agents were reported. Check again, or update Mixdog if none appear.')} />
         </div>
-      )}
-      <ErrorNotice errors={[said ? '' : install.error]} />
+      </header>
+      {enabled &&
+        (groups.length ? (
+          groups.map((group) => (
+            <div className="settings-group-body" key={group.agent.id}>
+              <AcpAgentRow
+                group={group}
+                busy={busy}
+                installRequested={install.running}
+                onInstall={onInstall}
+                signInAfterInstall={signInNext}
+                onSignInAfterInstall={() => setSignInNext(false)}
+                onSigningIn={noteSignIn}
+                onCheckAgain={onCheckAgain}
+                checkBlocked={checkBlocked}
+                run={run}
+                confirm={confirm}
+              />
+            </div>
+          ))
+        ) : (
+          <div className="settings-group-body">
+            <ListEmpty text={t('No agents were reported. Check again, or update Mixdog if none appear.')} />
+          </div>
+        ))}
+      {enabled && <ErrorNotice errors={[said ? '' : install.error]} />}
     </section>
   );
 }

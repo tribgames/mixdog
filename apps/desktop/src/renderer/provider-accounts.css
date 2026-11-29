@@ -12,6 +12,11 @@
 .settings-provider-cards > header {
   margin-bottom: -4px;
 }
+.settings-acp-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .settings-provider-cards > .settings-group-body {
   padding: 0 20px;
 }

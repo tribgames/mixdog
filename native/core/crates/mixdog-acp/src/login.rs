@@ -427,6 +427,10 @@ impl Agents {
                 if lock(&self.slots).get(&preset.id).is_none_or(|slot| slot.program.is_none()) {
                     self.look(preset).await;
                 }
+                // Turned off while the sign-in waited: nothing of the agents starts.
+                if !self.enabled() {
+                    return Err("ACP agents were turned off before the sign-in started.".to_owned());
+                }
                 let launch = Launch { program: self.program(preset).path, args: args.clone(), env: preset.env.clone(), env_remove: env_remove.clone(), cwd };
                 let (handle, events) =
                     spawn_piped(&self.parts.processes, launch).await.map_err(|fault| format!("{}'s sign-in did not start: {fault}", preset.label))?;
@@ -463,18 +467,24 @@ impl Agents {
         let staging = AbsPath::new(&staging).ok_or_else(|| format!("{} is not an absolute folder", staging.display()))?;
         let files = self.parts.files.clone();
         files.make_folder(staging.clone()).await?;
+        let not_started = |fault: Fault| format!("{}'s sign-in did not start: {fault}", preset.label);
         let started = async {
             let program = Program { env: vec![(home_env.clone(), staging.as_path().to_string_lossy().into_owned())], ..installed.program };
-            let temp = Temp { folder: self.server_temp().await?, files: files.clone() };
-            let (connection, _incoming) = Connection::start_in(self.parts.processes.clone(), launch(preset, &program, cwd), Some(temp)).await?;
-            Ok::<_, Fault>(connection)
+            let temp = Temp { folder: self.server_temp().await.map_err(not_started)?, files: files.clone() };
+            // Turned off while the sign-in waited: nothing of the agents starts.
+            if !self.enabled() {
+                remove_folder(files.as_ref(), temp.folder, "the sign-in's temporary folder").await;
+                return Err("ACP agents were turned off before the sign-in started.".to_owned());
+            }
+            let (connection, _incoming) = Connection::start_in(self.parts.processes.clone(), launch(preset, &program, cwd), Some(temp)).await.map_err(not_started)?;
+            Ok(connection)
         }
         .await;
         match started {
             Ok(connection) => Ok((connection, staging)),
-            Err(fault) => {
+            Err(message) => {
                 let _ = files.remove_folder(staging).await;
-                Err(format!("{}'s sign-in did not start: {fault}", preset.label))
+                Err(message)
             }
         }
     }

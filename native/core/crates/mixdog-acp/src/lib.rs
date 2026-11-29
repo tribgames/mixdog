@@ -33,5 +33,5 @@ pub mod tiers;
 pub mod turn;
 pub mod upkeep;
 
-/// The built-in feature's id, on by default and switched in Providers (`modules.acpAgents.enabled`).
+/// The built-in feature's id, off until turned on in Providers (`builtins.acpAgents.installed`, `modules.acpAgents.enabled`).
 pub const FEATURE: &str = "acpAgents";

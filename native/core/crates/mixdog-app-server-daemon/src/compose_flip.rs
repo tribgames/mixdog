@@ -1658,6 +1658,13 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     });
     // The window each agent reported before this start is the one its routes are sized by until it reports again.
     acp_agents.restore_windows().await;
+    // A profile from when the agents ran unless switched off keeps them on only where it used them.
+    let acp_providers: Vec<String> = acp_agents.presets().iter().map(|preset| preset.provider.clone()).collect();
+    match mixdog_core_config::tool_modules::carry_acp_agents(&config, &acp_providers, acp_agents.used_before()).await {
+        Ok(true) => mixdog_rt::node_stderr!("[acp] ACP agents kept on: this profile used them while they ran unless switched off"),
+        Ok(false) => {}
+        Err(error) => mixdog_rt::node_stderr!("[acp] whether this profile used the ACP agents was not kept: {error}"),
+    }
     // What earlier runs left: the servers' temporary folders of daemons gone since, builds that are not the installed one,
     // and the staging homes of sign-ins that did not end.
     acp_agents.sweep_leftovers().await;

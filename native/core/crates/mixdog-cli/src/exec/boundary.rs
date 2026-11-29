@@ -23,7 +23,7 @@ use mixdog_ai::providers::custom::config::normalize as normalize_custom;
 use mixdog_ai::service::admin_models::model_proxy_client_mode;
 use mixdog_ai::service::admin_models::provider_available;
 use mixdog_ai::service::admin_route::workflow_preset_id;
-use mixdog_core_config::tool_modules::builtin_feature_active;
+use mixdog_core_config::tool_modules::value::acp_agents_requested;
 
 use super::profile;
 use super::profile::LeadRoute;
@@ -182,8 +182,11 @@ fn minimal_config(
         preset.insert("fallbacks".into(), json!([fallback]));
     }
     let mut agent = agent_defaults.clone();
-    // The run's own switch of the ACP agents, which are on by default: on only for a Lead that is one.
+    // The run's own switch of the ACP agents: turned on, as Providers turns them on, only for a Lead that is one.
     agent.insert("modules".into(), json!({ "acpAgents": { "enabled": on_agent } }));
+    if on_agent {
+        agent.entry("builtins").or_insert_with(|| json!({}))["acpAgents"] = json!({ "installed": true });
+    }
     agent.insert("providers".into(), Value::Object(providers));
     agent.insert("presets".into(), json!([Value::Object(preset)]));
     agent.insert("default".into(), json!(lead_preset));
@@ -323,13 +326,14 @@ fn scrubbed_env(
     env
 }
 
-/// The host's switch of the built-in feature `id`, as the app reads it from the environment's override and the stored config.
-fn host_feature_active(request: &BoundaryRequest<'_>, contract: &Value, id: &str) -> bool {
+/// Whether the host lets this run, which names an ACP agent, run it: the host's switch as the stored config and the
+/// environment's override give it, with the run's own naming of the agent its request (`acp_agents_requested`).
+fn host_allows_agent_run(request: &BoundaryRequest<'_>, contract: &Value) -> bool {
     let stored = std::fs::read_to_string(request.host_data_dir.join(contract["configFileName"].as_str().expect("configFileName")))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
     let agent = stored.as_ref().and_then(|stored| stored["agent"].as_object()).cloned().unwrap_or_default();
-    builtin_feature_active(&agent, id, &|name| request.host_env.get(name).cloned(), false)
+    acp_agents_requested(&agent, &|name| request.host_env.get(name).cloned())
 }
 
 /// Binds the host's OAuth credential for `provider` and copies its model catalog into `data_dir`; answers the binding and how many
@@ -399,10 +403,11 @@ impl Boundary {
         let lead = LeadRoute { provider, model, effort, fast: request.fast };
         let profile = request.route_profile.map(|raw| profile::parse(raw, &lead, request.agents_dir)).transpose()?.unwrap_or_default();
         let agent_of = |on: &str| request.agent_presets.iter().find(|preset| preset.provider == on);
-        // An ACP agent signs in with its own CLI and runs behind the feature's switch, which is the host's, as in the app.
+        // An ACP agent signs in with its own CLI and runs unless the host switched the feature off: the run that names it
+        // asks for it, and installs or updates nothing of it.
         let agent = agent_of(provider);
         if let Some(agent) = agent
-            && !host_feature_active(request, contract, mixdog_acp::FEATURE)
+            && !host_allows_agent_run(request, contract)
         {
             return Err(format!("route \"lead\" provider \"{provider}\" is the ACP agent {}: {}", agent.label, Refusal::Off.message(agent)));
         }

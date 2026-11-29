@@ -71,10 +71,8 @@ fn exec_in(dir: &Path) {
     let manifest = json!({ "program": "./node", "packageRoot": package }).to_string();
     std::fs::write(core.join(mixdog_app_server_daemon::js_runtime::MANIFEST_FILE), manifest).unwrap();
     let js = mixdog_app_server_daemon::js_runtime::resolve(&core.join("mixdogd"), None).expect("the install");
-    // The host's settings: nothing stored, so the ACP agents are on as they are by default.
-    let host_data = dir.join("host-data");
-    std::fs::create_dir_all(&host_data).unwrap();
-    std::fs::write(host_data.join("mixdog-config.json"), json!({ "agent": {} }).to_string()).unwrap();
+    // The host's settings: the ACP agents turned on in Providers.
+    let host_data = host_settings(dir, turned_on());
     let (ws, tmp) = (dir.join("ws"), dir.join("tmp"));
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
@@ -152,6 +150,11 @@ fn a_lead_route_on_an_acp_agent_runs_in_the_agent_and_its_answer_is_the_execs_re
     assert!(!asked.lines().any(|line| line == "update"), "the run updated the agent's CLI: {asked}");
 }
 
+/// The host's agent section once the ACP agents were turned on in Providers.
+fn turned_on() -> Value {
+    json!({ "builtins": { "acpAgents": { "installed": true } }, "modules": { "acpAgents": { "enabled": true } } })
+}
+
 /// The host's settings with the ACP agents switched as `agent` says, in `dir`.
 fn host_settings(dir: &Path, agent: Value) -> PathBuf {
     let host = dir.join("host-data");
@@ -184,23 +187,66 @@ fn boundary_on(dir: &Path, provider: &str, host: &Path, host_env: &BTreeMap<Stri
     })
 }
 
-/// The ACP agents' switch is the host's, as the app reads it: on by default, off once switched off in Providers or by the
-/// environment's override. A run it refuses says so before anything starts and leaves no root.
+/// A run that names an ACP agent asks for it: it runs unless the host switched the agents off, in Providers (now, or
+/// before they waited to be turned on) or by the environment's override. A run it refuses says so before anything starts
+/// and leaves no root.
 #[test]
-fn an_acp_lead_runs_only_while_the_hosts_switch_of_the_agents_is_on() {
+fn an_acp_lead_runs_unless_the_host_switched_the_agents_off() {
     let none = BTreeMap::new();
     let overridden: BTreeMap<String, String> = [("MIXDOG_FEATURE_ACP_AGENTS".to_owned(), "0".to_owned())].into();
-    for (agent, env) in [(json!({ "modules": { "acpAgents": { "enabled": false } } }), &none), (json!({}), &overridden)] {
+    let switched_off = json!({ "builtins": { "acpAgents": { "installed": true } }, "modules": { "acpAgents": { "enabled": false } } });
+    let switched_off_before = json!({ "modules": { "acpAgents": { "enabled": false } } });
+    for (agent, env) in [(switched_off, &none), (switched_off_before, &none), (turned_on(), &overridden), (json!({}), &overridden)] {
         let dir = tempfile::tempdir().unwrap();
         let host = host_settings(dir.path(), agent.clone());
         let refused = boundary_on(dir.path(), "acp-antigravity", &host, env, None).err().expect("refused");
         assert_eq!(refused, "route \"lead\" provider \"acp-antigravity\" is the ACP agent Antigravity: ACP agents are turned off in Settings.", "{agent}");
         assert_eq!(std::fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0, "{agent}");
     }
-    let dir = tempfile::tempdir().unwrap();
-    let host = host_settings(dir.path(), json!({}));
-    let boundary = boundary_on(dir.path(), "acp-antigravity", &host, &none, None).expect("the agents are on by default");
-    std::fs::remove_dir_all(&boundary.root_dir).unwrap();
+    for agent in [turned_on(), json!({})] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_settings(dir.path(), agent.clone());
+        let boundary = boundary_on(dir.path(), "acp-antigravity", &host, &none, None).unwrap_or_else(|refused| panic!("{agent}: {refused}"));
+        std::fs::remove_dir_all(&boundary.root_dir).unwrap();
+    }
+}
+
+/// The daemon's first start after an upgrade from when the agents ran unless switched off, on the host's settings in
+/// `host`: what it keeps of the agents, with no use of them kept in the app's own folder (an exec's turns are in its
+/// own).
+fn daemon_first_start(host: &Path) {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let tokens = mixdog_rt::testing::tokens();
+        let lanes = mixdog_core_config::config::ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+        let publisher = Arc::new(mixdog_core_api::mock::MockStatePublisher::default());
+        let (config, _) = mixdog_core_config::config::Config::open(host.join("mixdog-config.json"), publisher, lanes).await.expect("the host's settings");
+        let providers: Vec<String> = mixdog_app_server_daemon::acp_tools::builtin_presets().into_iter().map(|preset| preset.provider).collect();
+        mixdog_core_config::tool_modules::carry_acp_agents(&config, &providers, async { false }).await.expect("kept");
+    });
+}
+
+/// `mixdog exec --provider acp-antigravity-cli` of a profile from when the agents ran unless switched off (#419): the run
+/// that names the agent runs it whether the daemon has started once since the upgrade or not, and leaves the host's
+/// saved switch as it found it.
+#[test]
+fn an_exec_naming_an_acp_agent_runs_it_before_and_after_the_daemons_first_start_and_flips_no_saved_switch() {
+    let route = json!({ "presets": [{ "id": "main", "name": "main", "provider": "acp-antigravity-cli", "model": "claude-opus-5-5" }], "default": "main" });
+    for agent in [json!({}), route] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_settings(dir.path(), agent.clone());
+        let settings = host.join("mixdog-config.json");
+        for start in ["before", "after"] {
+            if start == "after" {
+                daemon_first_start(&host);
+            }
+            let saved = std::fs::read(&settings).unwrap();
+            let boundary = boundary_on(dir.path(), "acp-antigravity-cli", &host, &BTreeMap::new(), None)
+                .unwrap_or_else(|refused| panic!("{agent} {start} the daemon's first start: {refused}"));
+            assert_eq!(std::fs::read(&settings).unwrap(), saved, "{agent} {start}: the run wrote the host's settings");
+            std::fs::remove_dir_all(&boundary.root_dir).unwrap();
+        }
+    }
 }
 
 /// The pristine run of an ACP Lead: the agents switched on in the run's own config, the agent no provider of it, no Mixdog
@@ -208,11 +254,11 @@ fn an_acp_lead_runs_only_while_the_hosts_switch_of_the_agents_is_on() {
 #[test]
 fn the_pristine_run_of_an_acp_lead_switches_the_agents_on_and_binds_no_credential() {
     let dir = tempfile::tempdir().unwrap();
-    let host = host_settings(dir.path(), json!({}));
+    let host = host_settings(dir.path(), turned_on());
     let boundary = boundary_on(dir.path(), "acp-antigravity", &host, &BTreeMap::new(), None).expect("the switch is on");
     let written: Value = serde_json::from_str(&std::fs::read_to_string(boundary.data_dir.join("mixdog-config.json")).unwrap()).unwrap();
     let agent = &written["agent"];
-    assert_eq!(agent["modules"], json!({ "acpAgents": { "enabled": true } }));
+    assert_eq!((&agent["builtins"], &agent["modules"]), (&turned_on()["builtins"], &turned_on()["modules"]));
     assert_eq!(agent["providers"], json!({}), "the agent is no provider of the registry");
     assert_eq!((&agent["presets"][0]["provider"], &agent["presets"][0]["model"]), (&json!("acp-antigravity"), &json!("default")));
     assert_eq!(boundary.runtime_config, *agent);

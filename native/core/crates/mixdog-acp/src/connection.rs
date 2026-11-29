@@ -205,20 +205,36 @@ fn spawn_request(launch: Launch, stdin_piped: bool) -> SpawnRequest {
     }
 }
 
+/// Starts `launch`. Every start of an agent's program, and every start that fails, is one line of the daemon log.
+async fn spawn_logged(
+    processes: &Arc<dyn ProcessManager>,
+    launch: Launch,
+    stdin_piped: bool,
+) -> Result<(ProcessHandle, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
+    let run = std::iter::once(&launch.program).chain(&launch.args).map(String::as_str).collect::<Vec<_>>().join(" ");
+    let request = spawn_request(launch, stdin_piped);
+    let handle = request.handle.clone();
+    match processes.spawn_subscribed(request).await {
+        Ok((spawned, events)) => {
+            mixdog_rt::node_stderr!("[acp] started {run} (pid {})", spawned.pid);
+            Ok((handle, events))
+        }
+        Err(error) => {
+            mixdog_rt::node_stderr!("[acp] {run} did not start: {error:?}");
+            Err(error)
+        }
+    }
+}
+
 /// A process with its stdin piped, and its events to the exit. The caller owns ending it.
 pub async fn spawn_piped(processes: &Arc<dyn ProcessManager>, launch: Launch) -> Result<(ProcessHandle, Box<dyn EventSource<ProcessEvent>>), Fault> {
-    let request = spawn_request(launch, true);
-    let handle = request.handle.clone();
-    let (_, events) = processes.spawn_subscribed(request).await.map_err(start_fault)?;
-    Ok((handle, events))
+    spawn_logged(processes, launch, true).await.map_err(start_fault)
 }
 
 /// Runs `launch` to its exit. A future dropped before the exit, and a process whose events end without one,
 /// leave no process behind.
 pub async fn run_to_exit(processes: &Arc<dyn ProcessManager>, launch: Launch) -> Result<Ran, Fault> {
-    let request = spawn_request(launch, false);
-    let handle = request.handle.clone();
-    let (_, mut events) = processes.spawn_subscribed(request).await.map_err(start_fault)?;
+    let (handle, mut events) = spawn_logged(processes, launch, false).await.map_err(start_fault)?;
     let mut ended = KillUnlessExited { processes: processes.clone(), handle, exited: false };
     let mut stdout = Vec::new();
     let mut ran = Ran::default();
@@ -387,10 +403,8 @@ impl Connection {
         temp: Option<Temp>,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>), Fault> {
         launch.env.extend(temp.iter().flat_map(Temp::env));
-        let request = spawn_request(launch, true);
-        let handle = request.handle.clone();
-        let events = match processes.spawn_subscribed(request).await {
-            Ok((_, events)) => events,
+        let (handle, events) = match spawn_logged(&processes, launch, true).await {
+            Ok(started) => started,
             Err(error) => {
                 if let Some(temp) = temp {
                     remove_folder(temp.files.as_ref(), temp.folder, TEMP_FOLDER).await;

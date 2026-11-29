@@ -227,19 +227,7 @@ impl ToolModules {
     }
 
     async fn write(&self, change: impl FnOnce(&mut value::Doc) + Send + 'static) -> Result<(), ToolModulesError> {
-        // `saveConfigAndAdopt`: the setter edits the adopted config (`withGrandfatheredBuiltins`) and what is stored is that
-        // config, so a stored section without `builtins` is written with the whole adopted one (the seed) and never reads
-        // differently afterwards: grandfathered ids stay installed, a fresh profile stays fresh.
-        let origin = self.config.origin();
-        self.config
-            .update_agent(move |agent| {
-                let mut adopted = value::adopt(agent, origin);
-                change(&mut adopted);
-                *agent = adopted;
-                Ok(())
-            })
-            .await?;
-        Ok(())
+        Ok(write_adopted(&self.config, change).await?)
     }
 
     /// `setWebSearchEnabled`.
@@ -306,12 +294,8 @@ impl ToolModules {
             ));
         }
         // Turned on while it is on, the core looks at every agent's programs again, and the value tells what it finds.
-        if name == "acpAgents" {
-            if enabled && value::builtin_feature_active(&self.config.agent(), name, &*self.env, false) {
-                let _ = self.prepare(name, None).await?;
-            } else {
-                self.write(move |doc| edit::set_module_enabled(doc, "acpAgents", enabled)).await?;
-            }
+        if name == "acpAgents" && enabled && value::builtin_feature_active(&self.config.agent(), name, &*self.env, false) {
+            let _ = self.prepare(name, None).await?;
             return Ok(self.refresh().await);
         }
         if name == "localProvider" {
@@ -441,4 +425,37 @@ impl ToolModules {
     async fn prepare(&self, name: &str, engines: Option<&[String]>) -> Result<Option<Value>, ToolModulesError> {
         self.host.prepare_builtin_feature(name, engines).await.map_err(ToolModulesError::Failed)
     }
+}
+
+/// `saveConfigAndAdopt`: the setter edits the adopted config (`withGrandfatheredBuiltins`) and what is stored is that
+/// config, so a stored section without `builtins` is written with the whole adopted one (the seed) and never reads
+/// differently afterwards: grandfathered ids stay installed, a fresh profile stays fresh.
+async fn write_adopted(config: &Config, change: impl FnOnce(&mut value::Doc) + Send + 'static) -> Result<(), ConfigError> {
+    let origin = config.origin();
+    config
+        .update_agent(move |agent| {
+            let mut adopted = value::adopt(agent, origin);
+            change(&mut adopted);
+            *agent = adopted;
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+/// The ACP agents once ran unless they were switched off. A profile that holds no choice of them since keeps them on,
+/// turned on as Providers turns them on, where it shows it used them: switched on, a route on one of their `providers`,
+/// or `used`, what the agents keep of a use (asked only when the section shows none). Any other profile has them off
+/// until the user turns them on. Answers whether they were turned on.
+pub async fn carry_acp_agents(config: &Config, providers: &[String], used: impl std::future::Future<Output = bool> + Send) -> Result<bool, ConfigError> {
+    let agent = config.agent();
+    if !value::acp_agents_unchosen(&agent) || !(value::acp_agents_named(&agent, providers) || used.await) {
+        return Ok(false);
+    }
+    write_adopted(config, |doc| {
+        edit::set_module_enabled(doc, "acpAgents", true);
+        edit::set_builtin_installed(doc, "acpAgents");
+    })
+    .await?;
+    Ok(true)
 }

@@ -241,3 +241,63 @@ async fn host_status_and_other_config_writers_push_without_polling() {
 
     cancel.cancel();
 }
+
+fn acp_agents_active(config: &Config) -> bool {
+    builtin_feature_active(&config.agent(), "acpAgents", &|_: &str| None, false)
+}
+
+/// The ACP agents run the user's own CLI: a profile that never turned them on in Providers has them off and refuses their
+/// install; turned on, they are a feature the user added, and turned off they stay off whatever the profile shows.
+#[tokio::test]
+async fn the_acp_agents_are_off_until_turned_on_in_providers_and_stay_off_once_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modules, _, _, config, cancel) = service(&dir, Some(&json!({ "presets": [] })), plain_external(), Arc::new(|_| None)).await;
+    assert!(!acp_agents_active(&config));
+    assert_eq!(modules.install_builtin_feature("acpAgents", None).await.unwrap_err().to_string(), ACP_AGENTS_OFF);
+
+    modules.set_builtin_tool_enabled("acpAgents", true).await.unwrap();
+    assert!(acp_agents_active(&config));
+    for id in ["git", "memory", "office"] {
+        assert!(value::builtin_installed(&config.agent(), id), "{id} stays as the profile held it");
+    }
+    modules.install_builtin_feature("acpAgents", None).await.unwrap();
+
+    modules.set_builtin_tool_enabled("acpAgents", false).await.unwrap();
+    assert!(!acp_agents_active(&config));
+    let providers = vec!["acp-antigravity-cli".to_owned()];
+    assert!(!carry_acp_agents(&config, &providers, async { true }).await.unwrap());
+    assert!(!acp_agents_active(&config));
+    cancel.cancel();
+}
+
+/// A profile from when the ACP agents ran unless switched off keeps them on where it used them: a route on one (a
+/// preset, a role's), the switch turned on, or a use the agents kept. With none of them, or switched off, they are off
+/// and nothing is written.
+#[tokio::test]
+async fn a_profile_keeps_the_acp_agents_on_only_where_it_used_them_while_they_ran_unasked() {
+    let providers = vec!["acp-antigravity".to_owned(), "acp-antigravity-cli".to_owned()];
+    let presets = json!([{ "id": "main", "name": "main", "provider": "acp-antigravity-cli", "model": "gemini-3-pro" }]);
+    let cases = [
+        ("a preset on an agent", json!({ "presets": presets, "default": "main" }), false, true),
+        ("a role's route on an agent", json!({ "agents": { "worker": { "provider": "acp-antigravity", "model": "default" } }, "builtins": { "tidy": { "installed": true } } }), false, true),
+        ("switched on", json!({ "modules": { "acpAgents": { "enabled": true } } }), false, true),
+        ("a use the agents kept", json!({ "presets": [] }), true, true),
+        ("no use", json!({ "presets": [{ "id": "main", "name": "main", "provider": "openai", "model": "gpt-5" }] }), false, false),
+        ("switched off", json!({ "modules": { "acpAgents": { "enabled": false } }, "presets": presets }), true, false),
+    ];
+    for (case, stored, used, kept) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, _, config, cancel) = service(&dir, Some(&stored), plain_external(), Arc::new(|_| None)).await;
+        let before = config.agent();
+        assert_eq!(carry_acp_agents(&config, &providers, async move { used }).await.unwrap(), kept, "{case}");
+        assert_eq!(acp_agents_active(&config), kept, "{case}");
+        let after = config.agent();
+        if !kept {
+            assert_eq!(after, before, "{case}: nothing is written");
+        }
+        for id in ["git", "memory", "office", "tidy"] {
+            assert_eq!(value::builtin_installed(&after, id), value::builtin_installed(&before, id), "{case}: {id}");
+        }
+        cancel.cancel();
+    }
+}

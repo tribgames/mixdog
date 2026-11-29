@@ -144,7 +144,8 @@ fn hooked(data: &Path) -> Vec<String> {
     payloads.filter_map(|payload| payload["tool_name"].as_str().map(str::to_owned)).collect()
 }
 
-/// A user's settings with the Mixdog provider at `port`, which is also the Maintainer's route; the ACP agents are on by default.
+/// A user's settings with the Mixdog provider at `port`, which is also the Maintainer's route, and the ACP agents turned
+/// on in Providers.
 fn seed(data: &Path, port: u16) {
     seed_hooks(data);
     crate::compose_test_support::seed_default_model(data);
@@ -152,6 +153,9 @@ fn seed(data: &Path, port: u16) {
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("the settings file")).expect("JSON");
     config["agent"]["providers"][PROVIDER]["baseURL"] = json!(format!("http://127.0.0.1:{port}"));
     config["agent"]["agents"]["maintainer"] = json!({ "provider": PROVIDER, "model": MODEL });
+    let installed = json!({ "installed": true });
+    config["agent"]["builtins"] = json!({ "git": installed, "memory": installed, "office": installed, "acpAgents": installed });
+    config["agent"]["modules"] = json!({ "acpAgents": { "enabled": true } });
     std::fs::write(file, config.to_string()).expect("the settings file");
 }
 

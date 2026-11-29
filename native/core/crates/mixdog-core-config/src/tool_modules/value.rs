@@ -124,14 +124,48 @@ pub fn builtin_feature_active(doc: &Doc, id: &str, env: Env<'_>, onnx_supported:
         "localProvider" => builtin_installed(doc, id) && module_enabled(doc, id),
         "autoEffort" => onnx_supported && var("MIXDOG_FEATURE_AUTO_EFFORT").unwrap_or_else(|| module_enabled(doc, id)),
         "media" => var("MIXDOG_FEATURE_MEDIA").unwrap_or_else(|| module_enabled(doc, id)),
-        // On unless switched off in Providers.
-        "acpAgents" => var("MIXDOG_FEATURE_ACP_AGENTS").unwrap_or_else(|| module_enabled(doc, id)),
+        // Off until turned on in Providers, which runs the user's own CLI.
+        "acpAgents" => installed_and_enabled(doc, id, var(ACP_AGENTS_ENV)),
         _ => false,
     }
 }
 
 fn installed_and_enabled(doc: &Doc, id: &str, over: Option<bool>) -> bool {
     over.unwrap_or_else(|| builtin_installed(doc, id) && module_enabled(doc, id))
+}
+
+/// The environment's override of the ACP agents' switch.
+const ACP_AGENTS_ENV: &str = "MIXDOG_FEATURE_ACP_AGENTS";
+
+/// Whether a run that names an ACP agent itself may run it: that naming is the user's request for the run, so the agents
+/// run unless switched off (in Providers or by the environment's override), as they did before they waited to be turned
+/// on. Nothing of the section is changed by it.
+pub fn acp_agents_requested(doc: &Doc, env: Env<'_>) -> bool {
+    feature_env_override(env, ACP_AGENTS_ENV).unwrap_or_else(|| module_enabled(doc, "acpAgents"))
+}
+
+/// The section holds no choice of the ACP agents: never turned on in Providers (which marks them installed) and not
+/// switched off.
+pub fn acp_agents_unchosen(doc: &Doc) -> bool {
+    !builtin_installed(doc, "acpAgents") && module_enabled(doc, "acpAgents")
+}
+
+/// The section shows the ACP agents used while they ran unless switched off: switched on explicitly, or a route (a
+/// preset, a role's, a fallback) on one of their `providers`.
+pub fn acp_agents_named(doc: &Doc, providers: &[String]) -> bool {
+    entry(doc, "modules", "acpAgents").and_then(|entry| entry.get("enabled")) == Some(&Value::Bool(true))
+        || doc.values().any(|value| names_provider(value, providers))
+}
+
+fn names_provider(value: &Value, providers: &[String]) -> bool {
+    match value {
+        Value::Object(map) => {
+            map.get("provider").and_then(Value::as_str).is_some_and(|named| providers.iter().any(|provider| provider == named))
+                || map.values().any(|value| names_provider(value, providers))
+        }
+        Value::Array(items) => items.iter().any(|value| names_provider(value, providers)),
+        _ => false,
+    }
 }
 
 /// `withGrandfatheredBuiltins` over a config of the given origin: the stored keys are kept, `builtins` is the section it has, or

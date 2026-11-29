@@ -145,18 +145,34 @@ const fault = (row) =>
 const button = (root, text) => [...root.querySelectorAll('button')].find((node) => node.textContent === text);
 const checkAgain = () => dialog().querySelector('button[aria-label="Check again"]');
 
-test('Antigravity ACP is among the providers with the core report, and has no switch', async (t) => {
-  const render = await mount(t, acpAgents(true, agent('checking')));
+test('Antigravity ACP is among the providers, off with its switch until the user turns it on', async (t) => {
+  const calls = [];
+  const render = await mount(t, acpAgents(false, agent('off')), {
+    run: async (capability, args) => {
+      calls.push([capability, args]);
+      return {};
+    },
+  });
+  const toggle = () => dialog().querySelector('input[type="checkbox"]');
   assert.equal(dialog().querySelector('h3').textContent, 'Antigravity ACP');
-  assert.equal(dialog().querySelector('input[type="checkbox"]'), null);
+  assert.equal(toggle().checked, false);
+  assert.equal(toggle().getAttribute('aria-label'), 'Antigravity ACP');
+  assert.equal(agentRow(), null, 'nothing of the agents is shown or looked at while it is off');
+  await act(async () => toggle().click());
+  assert.deepEqual(calls, [['setBuiltinToolEnabled', ['acpAgents', true]]]);
+
+  await render(acpAgents(true, agent('checking')));
+  assert.equal(toggle().checked, true);
   assert.deepEqual(words(agentRow()), ['Checking…', 'Looking for agy…']);
 
   // Signed in, the agent is the provider account card.
   await render(acpAgents(true, agent('ready', { version: '1.5.15', models: [{ id: 'g', name: 'Gemini' }] })));
   assert.deepEqual(card(agentRow()), signedIn);
+  await act(async () => toggle().click());
+  assert.deepEqual(calls.at(-1), ['setBuiltinToolEnabled', ['acpAgents', false]]);
 
-  // Off only where the core reports it so (the environment's override, or a host with none): no section.
-  await render(acpAgents(false, agent('off')));
+  // A host with no ACP agents reports none: no section.
+  await render(undefined);
   assert.equal(dialog(), null);
 });
 

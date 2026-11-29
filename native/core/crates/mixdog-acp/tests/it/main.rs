@@ -3716,6 +3716,22 @@ async fn a_sign_in_begun_before_any_check_runs_the_cli_where_it_is_found() {
     world.all_exited().await;
 }
 
+/// A CLI sign-in begun while the agents are on, switched off while it still looks for the CLI, starts nothing (#419).
+#[tokio::test]
+async fn a_cli_sign_in_switched_off_while_it_looks_for_the_cli_starts_nothing() {
+    let world = World::new(&[("FAKE_AGENT_INIT_UNTIL", "initialize-answers")]);
+    let begun = world.agents.begin_login(&world.preset);
+    let off = async {
+        world.logs("initialize").await;
+        world.enabled.store(false, Ordering::SeqCst);
+        world.agents.status();
+    };
+    let (begun, ()) = within("the sign-in's start", async { tokio::join!(begun, off) }).await;
+    assert_eq!(begun.err().as_deref(), Some("ACP agents were turned off before the sign-in started."));
+    world.all_exited().await;
+    assert_eq!(world.logged("login"), 0, "{:?}", world.log());
+}
+
 /// An update that never ends holds no turn: the turn ends it, and runs on the CLI as it was before it.
 #[tokio::test]
 async fn a_turn_ends_an_update_that_never_ends_and_runs_on_the_cli_as_it_was() {
