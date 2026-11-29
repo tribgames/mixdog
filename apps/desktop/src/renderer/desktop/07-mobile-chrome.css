@@ -1464,6 +1464,11 @@ html[data-mixdog-mobile-tabs] :is(.markdown-code > pre, .markdown-table) {
 html[data-mixdog-mobile-tabs] :is(.markdown-code > pre, .markdown-table)::-webkit-scrollbar {
   display: none;
 }
+/* A table wider than its frame pans sideways itself; the edge swipe yields to
+   it (touch-gestures.ts). */
+html[data-mixdog-mobile-tabs] .markdown-table[data-overflowing] {
+  touch-action: pan-x pan-y;
+}
 
 /* Pane-scoped dialogs sit inside the pane (below the strip, above the
    composer), so they take the phone gutter but no system-bar reserve. */

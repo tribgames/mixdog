@@ -647,13 +647,15 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
      from turning into a scroll strip in a split pane. */
   font-size: var(--mx-font-minor);
   line-height: var(--mx-line-emphasis);
+  /* Cells' top and bottom padding; a scrolling table's bar may use the
+     last row's (below). */
+  --markdown-cell-pad-block: 8px;
 }
 .markdown th,
 .markdown td {
-  padding: 8px 12px;
-  /* No width floor: a table must always fit the column and wrap, never scroll
-     sideways. A per-cell floor times many columns would push it wider than
-     the pane. */
+  padding: var(--markdown-cell-pad-block) 12px;
+  /* No width floor: cells wrap to the column first. A per-cell floor times
+     many columns would send a table that could wrap into a sideways scroll. */
   min-width: 0;
   border-bottom: var(--mx-hairline) solid var(--mx-border);
   text-align: left;
@@ -680,18 +682,21 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
 @container (max-width: 639px) {
   .markdown th,
   .markdown td {
-    padding: 8px 6px;
+    padding: var(--markdown-cell-pad-block) 6px;
   }
 }
 /* At phone width only a many-column table shrinks its cells to a hairline
    gap; a few columns keep a readable gap between them. */
 @container (max-width: 419px) {
+  .markdown table {
+    --markdown-cell-pad-block: 6px;
+  }
   .markdown th,
   .markdown td {
-    padding: 6px;
+    padding: var(--markdown-cell-pad-block) 6px;
   }
   .markdown table[data-wide] tr :is(th, td) {
-    padding: 6px 3px;
+    padding: var(--markdown-cell-pad-block) 3px;
   }
 }
 /* Up to three columns have the room at any width: their text keeps the
@@ -705,6 +710,13 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
    table past the pane, so only these tokens may break anywhere. */
 .markdown :is(th, td) a {
   overflow-wrap: anywhere;
+}
+/* On a phone every file link and mention may break anywhere
+   (shell-overrides.css), so beside columns of unbreakable words its column
+   would be squeezed to a few letters a line; it keeps room for a readable
+   piece of the path, and a table that no longer fits scrolls. */
+html[data-mixdog-mobile-tabs] .markdown :is(th, td):has(.markdown-path-link) {
+  min-width: 16ch;
 }
 /* A word-wide floor times many columns outgrows a narrow pane (12 columns of
    8-letter words are ~800px at 375px), so a table of six or more columns goes
@@ -747,6 +759,14 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   overflow-wrap: anywhere;
   word-break: keep-all;
   text-wrap: pretty;
+}
+/* Every place Markdown is mounted: a long URL or token breaks instead of
+   running past the column. Surfaces without the transcript's `.markdown`
+   scope (agent task cards, agent bubbles, room speech) keep their own look;
+   this rule changes only text that would overflow. */
+:is(.markdown, .message-body, .mx-task-card-answer, .mx-routine-summary)
+  :is(h1, h2, h3, h4, h5, h6, p, li, blockquote, dt, dd) {
+  overflow-wrap: anywhere;
 }
 /* A reply streaming in breaks its lines greedily: `pretty` re-balances a
    paragraph's last lines on every word that arrives, so words already shown
@@ -856,6 +876,13 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
 .markdown .markdown-path-mention {
   white-space: inherit;
 }
+/* Only a caption wider than its whole line (markdown-file-link-fit.ts) wraps,
+   filling each line: with overflow-wrap the break after the icon would come
+   first and leave the icon alone on its line. */
+.markdown .markdown-path-link[data-overlong] {
+  white-space: normal;
+  word-break: break-all;
+}
 .markdown a > .seti-icon,
 .markdown .markdown-path-link .seti-icon,
 .tool-path-link .seti-icon {
@@ -918,10 +945,10 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   outline: 2px solid var(--mx-focus);
   outline-offset: 2px;
 }
-/* The frame paints the rounded card; the scroller inside stays square. A
-   radius on the scroller (or any rounded clip around it) keeps Chromium from
-   hit-testing wheel scrolls on the compositor, so every wheel over a table
-   waited on the main thread. */
+/* The frame paints the rounded card; while the table fits, the box inside
+   stays a square plain box. A radius on a scroller (or any rounded clip
+   around it) keeps Chromium from hit-testing wheel scrolls on the compositor,
+   so every wheel over a table waited on the main thread. */
 .markdown-table-frame {
   max-width: 100%;
   margin: 18px 0;
@@ -960,6 +987,58 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   max-width: 100%;
   background: transparent;
 }
+/* A table wider than its frame scrolls inside it (MarkdownTable marks it).
+   The scroller rounds with the frame so a scrolled header band stays inside
+   its corners; only a table that scrolls pays that radius's main-thread hit
+   test. */
+.markdown-table[data-overflowing] {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  border-radius: var(--mx-radius-lg);
+}
+/* On desktop the bar is the pointer's control and the sign that columns lie
+   past the edge. It lies over the last row's bottom padding, which the table
+   gives back, so marking a table overflowing (mid-stream too) does not grow
+   it; a bar taller than that padding adds only the difference, and no cell
+   content goes under it. An overlay bar reserves nothing, so nothing is
+   given back for it. */
+html:not([data-mixdog-mobile-tabs]) .markdown-table[data-overflowing] > table {
+  margin-bottom: calc(-1 * min(var(--mx-scrollbar-gutter), var(--markdown-cell-pad-block, 0px)));
+}
+/* The scroller clips an outset ring at its edges. */
+.markdown-table[data-overflowing] a:focus-visible {
+  outline-offset: -2px;
+}
+/* The phone hides the bar (07-mobile-chrome.css) and pans; an edge with
+   columns past it fades instead (data-fade-start/-end). Desktop has no fade:
+   a masked scroller paints no bar. */
+html[data-mixdog-mobile-tabs] .markdown-table[data-overflowing] {
+  --markdown-table-fade-start: 0px;
+  --markdown-table-fade-end: 0px;
+}
+html[data-mixdog-mobile-tabs] .markdown-table[data-overflowing][data-fade-start] {
+  --markdown-table-fade-start: 32px;
+}
+html[data-mixdog-mobile-tabs] .markdown-table[data-overflowing][data-fade-end] {
+  --markdown-table-fade-end: 32px;
+}
+html[data-mixdog-mobile-tabs] .markdown-table[data-overflowing]:is([data-fade-start], [data-fade-end]) {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--markdown-table-fade-start),
+    #000 calc(100% - var(--markdown-table-fade-end)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--markdown-table-fade-start),
+    #000 calc(100% - var(--markdown-table-fade-end)),
+    transparent 100%
+  );
+}
 .markdown-table:focus-visible {
   outline: none;
 }
@@ -975,8 +1054,8 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
      unbroken line, so a single prose cell pushed the whole table into
      horizontal scroll while the pane still had room — the columns never got
      the chance to divide the width they had. Auto layout splits the pane by
-     content and cells wrap (long tokens break), so the table fits the column
-     at any width. */
+     content and cells wrap; only words that still do not fit make the table
+     wider than its frame, which then scrolls it. */
   width: 100%;
   margin: 0;
   display: table;

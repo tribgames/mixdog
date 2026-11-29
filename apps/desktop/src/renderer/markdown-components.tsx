@@ -1,9 +1,17 @@
 // One markdown element grammar for both pipelines: the lazy react-markdown
 // chunk (MarkdownBody) and the worker AST renderer (MarkdownAstBody) build
 // their overrides here so links, tables, and code cards never diverge.
-import React, { useContext, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
+import React, {
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+  type ComponentType,
+  type ReactNode,
+} from 'react';
 import { Play } from 'lucide-react';
-import { t } from './i18n';
+import { subscribeUiLanguage, t } from './i18n';
+import { markTabStripFades } from './tab-strip-fades';
 import { childrenText, MarkdownLink, MarkdownSessionContext } from './MarkdownLink';
 import { MarkdownCodeLines } from './markdown-code-lines';
 import { LOCAL_IMAGE_TAG } from './markdown-plugins';
@@ -39,7 +47,11 @@ function RunInTerminal({ code }: { code: string }) {
   );
 }
 
-/** Tables wrap inside the transcript column and never scroll sideways. */
+/** A table's cells wrap inside the column; one whose words still do not fit
+ *  scrolls sideways inside its frame. Only then is the wrapper a scroll region
+ *  (data-overflowing): a scroll container that never scrolled still sent every
+ *  wheel over the table through a main-thread hit test. Attributes are written
+ *  straight to the DOM, so a resize or a scroll renders nothing. */
 function MarkdownTable({
   children,
   'data-md-unit': unit,
@@ -52,9 +64,50 @@ function MarkdownTable({
   'data-wide'?: boolean;
   'data-narrow'?: boolean;
 }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = scroller.current;
+    const table = box?.firstElementChild;
+    if (!box || !table) return undefined;
+    const sync = () => {
+      const overflowing = box.scrollWidth - box.clientWidth > 1;
+      box.toggleAttribute('data-overflowing', overflowing);
+      box.toggleAttribute('data-scrollable', overflowing);
+      // A table that fits again while focused keeps its focus stop until
+      // focus leaves it, so focus never drops to the page.
+      const region = overflowing || box === box.ownerDocument.activeElement;
+      if (region !== box.hasAttribute('tabindex')) {
+        if (region) {
+          box.tabIndex = 0;
+          box.setAttribute('role', 'region');
+          box.setAttribute('aria-label', t('Scrollable table'));
+        } else {
+          for (const name of ['tabindex', 'role', 'aria-label']) box.removeAttribute(name);
+        }
+      }
+      markTabStripFades(box);
+    };
+    // The observer's first delivery runs after the frame's layout and before
+    // its paint, so the first frame already carries the flag.
+    const observer = new ResizeObserver(sync);
+    observer.observe(box);
+    observer.observe(table);
+    const onScroll = () => markTabStripFades(box);
+    box.addEventListener('scroll', onScroll, { passive: true });
+    box.addEventListener('focusout', sync);
+    const stopRelabel = subscribeUiLanguage(() => {
+      if (box.hasAttribute('aria-label')) box.setAttribute('aria-label', t('Scrollable table'));
+    });
+    return () => {
+      observer.disconnect();
+      box.removeEventListener('scroll', onScroll);
+      box.removeEventListener('focusout', sync);
+      stopRelabel();
+    };
+  }, []);
   return (
     <div className="markdown-table-frame" data-md-unit={unit}>
-      <div className="markdown-table">
+      <div ref={scroller} className="markdown-table">
         <table data-wide={wide ? '' : undefined} data-narrow={narrow ? '' : undefined}>
           {children}
         </table>

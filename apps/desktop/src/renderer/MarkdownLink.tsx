@@ -1,8 +1,9 @@
-import { createContext, isValidElement, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, isValidElement, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { showDesktopToast } from './desktop-toasts';
 import { LinkKindIcon } from './link-kind-icon';
 import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
+import { observeFileLinkFit } from './markdown-file-link-fit';
 import { localPathMentionHref, PATH_LINK_CLASS } from './markdown-plugins';
 import { isLocalMarkdownLink, localMarkdownPath, projectRelativeFilePath } from './markdown-url';
 import { prefetchEditorPane, scheduleEditorPanePrefetch } from './lazy-widgets';
@@ -695,6 +696,13 @@ export function MarkdownLink({
   // no file-name caption. Verification only adds link ink and the click, so
   // resolving one can never change the line's text, width or height.
   const mention = automatic && local;
+  // A new caption (a streamed link growing in place) is fitted again: the
+  // changed key re-attaches the ref, which measures it.
+  const fileCaption = pathLike && !mention ? `${target}\n${text}` : '';
+  const fitRef = useCallback(
+    (element: HTMLElement | null) => (element && fileCaption ? observeFileLinkFit(element) : undefined),
+    [fileCaption]
+  );
   let label: ReactNode = children;
   // An icon-button link brings its own glyph; the file icon on top of it
   // drew two icons over each other in the artifact card corner.
@@ -754,6 +762,7 @@ export function MarkdownLink({
   if (!raw) {
     return (
       <span
+        ref={fitRef}
         className={[linkClass, 'markdown-link-pending'].filter(Boolean).join(' ')}
         title={title || link.title}
         aria-disabled="true"
@@ -790,6 +799,7 @@ export function MarkdownLink({
     <>
       {menu && <ScmContextMenu state={menu} onClose={() => setMenu(null)} />}
       <a
+        ref={fitRef}
         href={target}
         className={mention ? mentionClass : linkClass}
         title={local ? title || link.title : title}
