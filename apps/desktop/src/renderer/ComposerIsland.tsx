@@ -44,7 +44,6 @@ import {
 } from './background-jobs-model';
 import { agentStateWords } from './agent-row-meta';
 import { useSharedRouteText } from './agent-row-parts';
-import { modelDisplayName } from './provider-display';
 import {
   type IslandUsageSummary,
   islandUsageCue,
@@ -205,98 +204,64 @@ export function agentsHeadMark(agents: IslandAgentRow[]): ReactNode {
 }
 
 type AgentKindGroup = {
-  /** The kind, provider and model together: one fold each. */
-  key: string;
+  /** One fold each. */
   kind: string;
-  provider: string;
-  model: string;
   rows: IslandAgentRow[];
 };
 
-/** The listed agents by kind (Worker, Reviewer, …) and the provider and model they run on, each group's rows in the
- *  list's order. The groups stand in the order their first agent appeared (started), so work starting or ending moves
- *  no group. */
+/** The listed agents by kind (Worker, Reviewer, …), whatever provider or model each runs on, each kind's rows in the
+ *  list's order. The kinds stand in the order their first agent appeared (started), so work starting or ending moves
+ *  no kind. */
 function agentKindGroups(sessionId: string, agents: readonly IslandAgentRow[]): AgentKindGroup[] {
   const groups = new Map<string, AgentKindGroup & { first: number }>();
-  // An agent keeps its place and its last known route through a restart: its kind keeps its key, its fold and its place.
-  const routed = (row: IslandAgentRow) => {
+  for (const row of agents) {
     const { agent } = row.node;
-    const { provider, model, at } = agentPlace(sessionId, agent);
-    return { kind: agentRoleLabel(agent.agent || agent.tag), provider, model, appeared: at };
-  };
-  // An agent whose route is not known yet stands with the first of its kind whose route is.
-  const known = new Map<string, { provider: string; model: string }>();
-  for (const row of agents) {
-    const { kind, provider, model } = routed(row);
-    if ((provider || model) && !known.has(kind)) known.set(kind, { provider, model });
-  }
-  for (const row of agents) {
-    const own = routed(row);
-    const { kind, appeared } = own;
-    const { provider, model } = own.provider || own.model ? own : (known.get(kind) ?? own);
-    const key = [kind, provider, model].join('/');
-    const group = groups.get(key);
+    const kind = agentRoleLabel(agent.agent || agent.tag);
+    // An agent keeps its place through a restart: its kind keeps its fold and its place.
+    const appeared = agentPlace(sessionId, agent).at;
+    const group = groups.get(kind);
     if (group) {
       group.rows.push(row);
       group.first = Math.min(group.first, appeared);
     } else {
-      groups.set(key, { key, kind, provider, model, rows: [row], first: appeared });
+      groups.set(kind, { kind, rows: [row], first: appeared });
     }
   }
-  // Groups that started together, or with no start time, stand by name: the input's order follows activity.
+  // Kinds that started together, or with no start time, stand by name: the input's order follows activity.
   return [...groups.values()]
-    .sort((a, b) => a.first - b.first || a.key.localeCompare(b.key))
+    .sort((a, b) => a.first - b.first || a.kind.localeCompare(b.kind))
     .map(({ first: _first, ...group }) => group);
 }
 
-/** The short model name a kind line adds where another listed group shares its kind and provider on another model
- *  ("Worker · Opus 5.5"): the model's display name less the brand word they all lead with. Keyed by group. */
-function kindModelLabels(groups: readonly AgentKindGroup[]): Map<string, string> {
-  const labels = new Map<string, string>();
-  const named = new Map<string, AgentKindGroup[]>();
-  for (const group of groups) {
-    const same = `${group.kind}/${group.provider}`;
-    named.set(same, [...(named.get(same) ?? []), group]);
-  }
-  for (const same of named.values()) {
-    if (same.length < 2) continue;
-    const names = same.map(({ model, provider }) => modelDisplayName(model, provider));
-    const brand = names[0].split(' ')[0];
-    const shared = names.every((name) => name.includes(' ') && name.split(' ')[0] === brand);
-    for (const [index, group] of same.entries()) {
-      labels.set(group.key, shared ? names[index].slice(brand.length + 1) : names[index]);
-    }
-  }
-  return labels;
+/** `agent` on the route its place remembers while its own row carries none, as between turns. */
+function rememberedRoute(sessionId: string, agent: DesktopAgentPoolRow): DesktopAgentPoolRow {
+  if (agent.provider || agent.model) return agent;
+  const { provider, model } = agentPlace(sessionId, agent);
+  return provider || model ? { ...agent, provider, model } : agent;
 }
 
-/** A kind's fold, one line, as To-do's "Remaining 6" line: the kind (and the short model where another listed kind
- *  shares its name and provider), the chevron, then at the line's end the mark and how many are in progress, as a
- *  section head reads, neither with none in progress. The route (model and effort) is the line's tooltip. */
+/** A kind's fold, one line, as To-do's "Remaining 6" line: the kind, the chevron, then at the line's end the mark and
+ *  how many are in progress, as a section head reads, neither with none in progress. The route (model and effort)
+ *  is the line's tooltip where every agent of the kind whose route is known, now or last, shows the same one. */
 function AgentKindFold({
+  sessionId,
   group,
-  model,
   foldKey,
   open,
   onToggle,
 }: {
+  sessionId: string;
   group: AgentKindGroup;
-  /** The short model name, only where it tells two kinds of one name apart. */
-  model: string;
   foldKey: string;
   open: boolean;
   onToggle(): void;
 }) {
   const { kind, rows } = group;
-  const route = useSharedRouteText(rows.map(({ node }) => node.agent)) || modelDisplayName(group.model, group.provider);
+  const route = useSharedRouteText(rows.map(({ node }) => rememberedRoute(sessionId, node.agent)));
   const active = agentsInProgress(rows);
   const needs = rows.filter((row) => row.state === 'needs-user').length;
   const Chevron = open ? ChevronDown : ChevronRight;
-  const label = t('{{kind}}: {{count}} agents, {{active}} not finished', {
-    kind: model ? `${kind} · ${model}` : kind,
-    count: rows.length,
-    active,
-  });
+  const label = t('{{kind}}: {{count}} agents, {{active}} not finished', { kind, count: rows.length, active });
   return (
     <div className="composer-island-agent-group" role="none">
       <button
@@ -315,7 +280,6 @@ function AgentKindFold({
         }}
       >
         <span className="composer-island-agent-fold-name">{kind}</span>
-        {model && <span className="composer-island-agent-fold-model">{` · ${model}`}</span>}
         <Chevron size={12} className="composer-island-agent-fold-cv" aria-hidden="true" />
         {/* At the line's end, as a section head writes its own: the mark, then how many are in progress. */}
         {active > 0 && jobsTabMark('agent', rows, 0)}
@@ -326,7 +290,7 @@ function AgentKindFold({
 }
 
 /** An agents list (the island's Agents tab, the session panel's Agents
- *  section), built as the To-do list: one fold a kind and route
+ *  section), built as the To-do list: one fold a kind
  *  (AgentKindFold), its agents one line each under it. A fold is remembered
  *  per session; a kind the user never folded or opened is open as
  *  `kindsOpen` says. `sizer` holds the state column's width. */
@@ -354,20 +318,17 @@ export function AgentGroupList({
 }) {
   const folds = useSessionRailFolds(sessionId);
   const groups = agentKindGroups(sessionId, agents);
-  const models = kindModelLabels(groups);
   return (
     <div ref={listRef} className={className} role="tree" aria-label={t('Agents')}>
       {groups.map((group) => {
         const { rows } = group;
-        const key = `agents:${group.key}`;
-        const fallback =
-          group.provider || group.model ? folds.groupOpen(`agents:${group.kind}//`, kindsOpen) : kindsOpen;
-        const open = folds.groupOpen(key, fallback);
+        const key = `agents:${group.kind}`;
+        const open = folds.groupOpen(key, kindsOpen);
         return (
-          <Fragment key={group.key}>
+          <Fragment key={group.kind}>
             <AgentKindFold
+              sessionId={sessionId}
               group={group}
-              model={models.get(group.key) ?? ''}
               foldKey={key}
               open={open}
               onToggle={() => folds.setGroups({ [key]: !open })}

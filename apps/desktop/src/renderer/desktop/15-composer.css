@@ -1245,12 +1245,6 @@ ul.composer-island-jobs > .composer-island-row {
   flex: none;
   white-space: nowrap;
 }
-.composer-island-agent-fold-model {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: pre;
-}
 .composer-island-agent-fold-count {
   flex: none;
   font-weight: var(--mx-weight-regular);

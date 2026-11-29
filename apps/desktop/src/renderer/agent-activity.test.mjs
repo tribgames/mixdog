@@ -3218,55 +3218,6 @@ test('closing an agent and spawning a new session on the same tag replaces the r
   assert.equal(agentPlace(owner, respawnedBetweenTurns).model, 'gpt-5.4');
 });
 
-test('a kind header opened before its first route arrives stays open once its provider and model land', async () => {
-  const { AgentGroupList } = await import('./ComposerIsland.tsx');
-  const { islandAgentRows } = await import('./agent-activity-model.ts');
-  const owner = 'lead-fold-route-arrival';
-  const dom = installDom();
-  try {
-    const lead = { sessionId: owner, ownerSessionId: owner, agent: 'lead', tag: `lead:${owner}`, status: 'idle' };
-    const starting = {
-      sessionId: 'h1',
-      ownerSessionId: owner,
-      parentSessionId: owner,
-      agent: 'heavy-worker',
-      tag: 'new-heavy',
-      status: 'running',
-      stage: 'queued',
-      provider: null,
-      model: null,
-      createdAt: 1_000,
-    };
-    const render = (pool) =>
-      React.createElement(AgentGroupList, {
-        sessionId: owner,
-        agents: islandAgentRows(pool, owner),
-        usage: { agentRowTokens: new Map(), agentRowFloors: new Set() },
-        clock: 2_000,
-        className: 'agent-pool-list',
-        sizer: null,
-        kindsOpen: false,
-      });
-    await act(async () => dom.root.render(render([lead, starting])));
-    const fold = () => document.querySelector('.composer-island-agent-fold');
-    assert.equal(fold().getAttribute('aria-expanded'), 'false');
-    await act(async () => fold().click());
-    assert.equal(fold().getAttribute('aria-expanded'), 'true');
-    // The provider and model arrive for the first time: the header must stay open.
-    await act(async () =>
-      dom.root.render(render([lead, { ...starting, stage: 'streaming', provider: 'anthropic', model: 'claude-opus' }]))
-    );
-    assert.equal(fold().getAttribute('aria-expanded'), 'true');
-    assert.ok(document.querySelector('[data-agent-tag="new-heavy"]'));
-    // Folding it explicitly afterwards persists closed.
-    await act(async () => fold().click());
-    assert.equal(fold().getAttribute('aria-expanded'), 'false');
-  } finally {
-    await act(async () => dom.root.unmount());
-    dom.close();
-  }
-});
-
 test('stampless siblings break ties by first-seen seq and releaseAgentPlaces cleans up deleted sessions', async () => {
   const { agentPlace, islandAgentRows, releaseAgentPlaces } = await import('./agent-activity-model.ts');
   const owner = 'lead-stampless-seq';

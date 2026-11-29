@@ -617,7 +617,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   // The session panel's kinds start folded (the island's start open); the user's own fold wins from then on.
   assert.deepEqual(
     [...list.querySelectorAll('.composer-island-agent-fold')].map((fold) => fold.getAttribute('aria-expanded')),
-    ['false', 'false', 'false']
+    ['false', 'false']
   );
   assert.equal(list.querySelectorAll('.agent-pool-row').length, 0, 'no rows under a folded kind');
   await openKinds(document);
@@ -632,8 +632,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
       }
       return 'sizer';
     });
-  // A kind on another model is a kind of its own: Worker on Opus, then (by name, both with no start time) Reviewer and
-  // Worker on Fable.
+  // A kind on two models is one fold: Worker on Opus and on Fable, then Reviewer.
   assert.deepEqual(outline(), [
     'fold Worker',
     'fold-rules',
@@ -642,14 +641,12 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
     'unconfirmed',
     'queued',
     'ask',
+    'audit',
     'fold Reviewer',
     'review',
-    'fold Worker',
-    'audit',
     'sizer',
   ]);
-  // A kind's line, as To-do's "Remaining 6": the provider's mark, the kind (with its model only where another kind
-  // of that name and provider runs another), how many, the chevron; the route its tooltip.
+  // A kind's line, as To-do's "Remaining 6": the kind, how many, the chevron; the route its agents share its tooltip.
   const folds = () => [...list.querySelectorAll(':scope > .composer-island-agent-group > .composer-island-agent-fold')];
   const fold = (kind) =>
     folds().find((node) => node.querySelector('.composer-island-agent-fold-name').textContent === kind);
@@ -668,13 +665,12 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
     );
   assert.deepEqual(parts(fold('Worker')), [
     ['composer-island-agent-fold-name', 'Worker'],
-    ['composer-island-agent-fold-model', ' · claude-opus'],
     ['svg', 'lucide-chevron-down'],
     // Open, the mark of its agent waiting on the user, in the same place as folded.
     ['composer-island-attention', ''],
     ['composer-island-agent-fold-count', '6'],
   ]);
-  assert.equal(folds()[2].querySelector('.composer-island-agent-fold-model').textContent, ' · claude-fable');
+  assert.equal(fold('Worker').title, '', 'its agents run on two models: no route');
   const review = list.querySelector('[data-agent-tag="review"]');
   // Its one agent finished: nothing in progress, so neither the mark nor a count; the row is still listed.
   assert.deepEqual(parts(fold('Reviewer')), [
@@ -688,9 +684,9 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
       node.getAttribute('aria-level'),
       node.getAttribute('aria-expanded'),
     ]),
-    Array.from({ length: 3 }, () => ['treeitem', '1', 'true'])
+    Array.from({ length: 2 }, () => ['treeitem', '1', 'true'])
   );
-  assert.equal(fold('Worker').getAttribute('aria-label'), 'Worker · claude-opus: 6 agents, 6 not finished');
+  assert.equal(fold('Worker').getAttribute('aria-label'), 'Worker: 7 agents, 6 not finished');
   // A row, as a to-do row: its ring where a to-do's state circle stands (a step list or none), the dot of a step in
   // hand at its centre while the agent is not finished, the agent's own name, then its step
   // figure and its state (a running clock in minutes past a minute) in their own columns.
@@ -711,8 +707,8 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
     { name: 'unconfirmed', ring: true, dot: true, step: '', sep: false, time: 'Cancel unconfirmed', working: false },
     { name: 'queued', ring: true, dot: true, step: '', sep: false, time: 'Queued', working: false },
     { name: 'ask', ring: true, dot: true, step: '', sep: false, time: 'Waiting for approval', working: false },
-    { name: 'review', ring: true, dot: false, step: '', sep: false, time: 'Idle', working: false },
     { name: 'audit', ring: true, dot: false, step: '', sep: false, time: 'Idle', working: false },
+    { name: 'review', ring: true, dot: false, step: '', sep: false, time: 'Idle', working: false },
   ]);
   for (const row of rows) {
     assert.deepEqual(
@@ -731,7 +727,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
       row.getAttribute('aria-posinset'),
       row.getAttribute('aria-setsize'),
     ]),
-    [...Array.from({ length: 6 }, (_, index) => ['2', String(index + 1), '6']), ['2', '1', '1'], ['2', '1', '1']]
+    [...Array.from({ length: 7 }, (_, index) => ['2', String(index + 1), '7']), ['2', '1', '1']]
   );
   // The model is the row's tooltip and, after its state, its description, with the step in hand and a finished
   // agent's worked time.
@@ -744,7 +740,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   assert.match(model, /\S/);
   assert.equal(step, 'To-do 2 of 8 done: Rewrite the fold rules');
   assert.deepEqual(described(rows[0]), ['2/8·11m', rows[0].title]);
-  const [auditModel, worked] = rows[7].title.split('\n');
+  const [auditModel, worked] = rows[6].title.split('\n');
   assert.notEqual(auditModel, model, 'each its own model');
   assert.equal(worked, 'Worked 11m 53s');
 
@@ -755,18 +751,14 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   const openParts = lineParts();
   await act(async () => fold('Worker').click());
   assert.deepEqual(lineParts(), openParts, 'the same parts open and folded');
-  assert.deepEqual(outline(), ['fold Worker', 'fold Reviewer', 'review', 'fold Worker', 'audit', 'sizer']);
+  assert.deepEqual(outline(), ['fold Worker', 'fold Reviewer', 'review', 'sizer']);
   assert.equal(fold('Worker').getAttribute('aria-expanded'), 'false');
   assert.ok(fold('Worker').querySelector('svg.lucide-chevron-right'));
-  assert.equal(
-    fold('Worker').getAttribute('aria-label'),
-    'Worker · claude-opus: 6 agents, 6 not finished, Needs you 1'
-  );
+  assert.equal(fold('Worker').getAttribute('aria-label'), 'Worker: 7 agents, 6 not finished, Needs you 1');
   assert.deepEqual(
     parts(fold('Worker')).map(([kind]) => kind.split(' ')[0]),
     [
       'composer-island-agent-fold-name',
-      'composer-island-agent-fold-model',
       'svg',
       'composer-island-attention',
       'composer-island-agent-fold-count',
@@ -779,7 +771,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   assert.equal(fold('Reviewer').querySelector(mark), null, 'all finished: no mark');
   await act(async () => fold('Reviewer').click());
   await act(async () => fold('Worker').click());
-  assert.equal(outline().length, 12);
+  assert.equal(outline().length, 11);
   const rowsAgain = [...list.querySelectorAll(':scope > .composer-island-agent-item > [role="treeitem"]')];
   rows.splice(0, rows.length, ...rowsAgain);
   // A row is described by its trailing meta cluster first.
@@ -804,22 +796,24 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   assert.equal(read(rows[2]).time, '31s', 'the clock ticked');
   assert.equal(read(rows[0]).time, '11m', 'past a minute, minutes alone');
   assert.equal(catalogReads, 0, 'a tick reads the catalog zero times');
-  assert.equal(read(rows[7]).time, 'Idle');
+  assert.equal(read(rows[6]).time, 'Idle');
 
   // Any row opens its agent's session.
   await act(async () => rows[0].click());
-  await act(async () => rows[7].click());
+  await act(async () => rows[6].click());
   assert.deepEqual(opened, ['fold-rules', 'audit']);
 });
 
-test('a kind line names its model only where another listed kind of that name and provider runs another, less the brand word they share', async (t) => {
+test("one kind on several routes is one fold, above a kind started after its first agent; its line shows a route only when its agents share one", async (t) => {
   const { AgentsSection } = await import('./session-rail-jobs.tsx');
-  const run = (id, provider, model, kind = 'worker') => ({
+  const now = Date.now();
+  const run = (id, createdAt, provider, model, kind = 'worker') => ({
     ...agent(id, 'running', 'streaming'),
     agent: kind,
     provider,
     model,
     effort: 'medium',
+    createdAt,
   });
   const element = (pool) =>
     React.createElement(AgentsSection, {
@@ -831,43 +825,39 @@ test('a kind line names its model only where another listed kind of that name an
       open: true,
       onToggle() {},
     });
-  const lines = () =>
-    [...document.querySelectorAll('[data-category="agents"] .composer-island-agent-fold')].map((fold) => [
-      fold.querySelector('.composer-island-agent-fold-name').textContent,
-      fold.querySelector('.composer-island-agent-fold-model')?.textContent ?? '',
-    ]);
-  const { document, root } = await mount(
-    t,
-    element([run('a', 'anthropic', 'claude-opus-4-5'), run('b', 'anthropic', 'claude-sonnet-4-5')])
-  );
-  assert.deepEqual(lines(), [
-    ['Worker', ' · Opus 4.5'],
-    ['Worker', ' · Sonnet 4.5'],
-  ]);
-  await act(async () => root.render(element([run('a', 'openai', 'gpt-5.5'), run('b', 'openai', 'gpt-5.4')])));
-  assert.deepEqual(
-    lines(),
-    [
-      ['Worker', ' · GPT-5.4'],
-      ['Worker', ' · GPT-5.5'],
-    ],
-    'no brand word they share: the whole name'
-  );
-  // One kind on two providers: the mark tells them apart, no model; another kind's model is no reason either.
-  await act(async () =>
-    root.render(
-      element([
-        run('a', 'anthropic', 'claude-opus-4-5'),
-        run('b', 'openai', 'gpt-5.5'),
-        run('c', 'anthropic', 'claude-sonnet-4-5', 'reviewer'),
-      ])
-    )
-  );
-  assert.deepEqual(lines(), [
-    ['Reviewer', ''],
-    ['Worker', ''],
-    ['Worker', ''],
-  ]);
+  const outline = () =>
+    [...document.querySelectorAll('[data-category="agents"] [role="tree"] > *')]
+      .map((child) => {
+        const fold = child.querySelector('.composer-island-agent-fold');
+        if (fold)
+          return `${fold.querySelector('.composer-island-agent-fold-name').textContent} ${fold.querySelector('.composer-island-agent-fold-count')?.textContent}`;
+        return child.querySelector('.agent-pool-row')?.dataset.agentTag;
+      })
+      .filter(Boolean);
+  const worker = () =>
+    [...document.querySelectorAll('.composer-island-agent-fold')].find(
+      (fold) => fold.querySelector('.composer-island-agent-fold-name').textContent === 'Worker'
+    );
+  const opus = run('opus', now - 90_000, 'anthropic', 'claude-opus-4-5');
+  const heavy = run('heavy', now - 80_000, 'anthropic', 'claude-opus-4-5', 'heavy-worker');
+  const gpt = run('gpt', now - 70_000, 'openai', 'gpt-5.5');
+  const unknown = run('unknown', now - 60_000, null, null);
+  const { document, root } = await mount(t, element([opus, heavy, gpt, unknown]));
+  await openKinds(document);
+  assert.deepEqual(outline(), ['Worker 3', 'opus', 'gpt', 'unknown', 'Heavy Worker 1', 'heavy']);
+  assert.equal(worker().title, '', 'two routes: none on the line');
+  // Between turns a row reports no route; its remembered one still counts.
+  const betweenTurns = (row) => ({ ...row, provider: null, model: null });
+  await act(async () => root.render(element([opus, heavy, betweenTurns(gpt), unknown])));
+  assert.equal(worker().title, '', 'the agent between turns is still on its other route');
+  const onOpus = { ...gpt, provider: 'anthropic', model: 'claude-opus-4-5' };
+  await act(async () => root.render(element([opus, heavy, onOpus, unknown])));
+  assert.deepEqual(outline(), ['Worker 3', 'opus', 'gpt', 'unknown', 'Heavy Worker 1', 'heavy']);
+  const shared = document.querySelector('[data-category="agents"] [data-agent-tag="opus"]').title.split('\n')[0];
+  assert.match(shared, /\S/);
+  assert.equal(worker().title, shared, 'one route: the line shows it');
+  await act(async () => root.render(element([betweenTurns(opus), heavy, betweenTurns(onOpus), unknown])));
+  assert.equal(worker().title, shared, 'all between turns: the route they last shared');
 });
 
 test('kinds stand in the order their first agent started: work starting or ending moves no kind', async (t) => {
@@ -1005,7 +995,6 @@ test("a kind's line carries the route its agents with a known route share as its
   assert.match(known, /\S/);
   const folds = [...document.querySelectorAll('.composer-island-agent-fold')];
   assert.equal(folds.length, 1, 'one kind');
-  assert.equal(folds[0].querySelector('.composer-island-agent-fold-model'), null, 'no model on the line');
   assert.equal(folds[0].title, known);
 });
 
