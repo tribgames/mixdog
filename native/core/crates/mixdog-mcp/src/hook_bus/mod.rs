@@ -567,6 +567,12 @@ impl HookBus {
             Ok(loaded) => loaded,
             Err(message) => return Some(self.policy_check_failed(input, &message)),
         };
+        if let Some(reason) = &loaded.config.connectors_denied
+            && crate::permissions::parse_mcp_tool_name(input.name).is_some_and(|(server, _)| server != crate::permissions::SELF_MCP_SERVER)
+        {
+            self.emit_tool(input, "tool:deny", Some(reason));
+            return Some(Outcome { action: "deny", name: None, args: None, reason: Some(reason.clone()) });
+        }
         if loaded.config.disabled {
             return None;
         }

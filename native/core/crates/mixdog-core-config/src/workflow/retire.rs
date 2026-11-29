@@ -42,7 +42,8 @@ fn file_hash(file: &Path) -> Option<String> {
     std::fs::read(file).ok().map(|bytes| hash_text(&String::from_utf8_lossy(&bytes)))
 }
 
-/// `readTreeFiles(dir)`: every regular file below, with its `/` path; any unreadable entry fails the whole read.
+/// `readTreeFiles(dir)`: every regular file below, with its `/` path; any unreadable entry fails the whole read, and so does a
+/// link (symlink, junction, a broken one too): a tree holding one is no unmodified shipped copy.
 fn read_tree_files(dir: &Path, prefix: &str) -> std::io::Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir)? {
@@ -50,6 +51,9 @@ fn read_tree_files(dir: &Path, prefix: &str) -> std::io::Result<Vec<(String, Vec
         let name = entry.file_name().to_string_lossy().into_owned();
         let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(std::io::Error::other(format!("{} is a link", entry.path().display())));
+        }
         if kind.is_dir() {
             files.extend(read_tree_files(&entry.path(), &rel)?);
         } else if kind.is_file() {
@@ -178,10 +182,17 @@ fn holds_only_editor_files(dir: &Path, allowed: &[&str], entry: &str) -> bool {
         && entries.iter().all(|item| is_file(item) && (allowed.contains(&named(item).as_str()) || is_stray(&named(item))))
 }
 
+/// Whether `path` is a directory itself, not a link (symlink, junction) to one.
+fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
 /// `retireSeededSkillCopies`: built-in skills (`<root>/defaults/skills/<name>/`) compared as a whole tree. Returns the names retired.
+/// A skills folder or a skill folder that is a link belongs to the tree it points into (people share skills with other tools
+/// that way): it is never retired.
 fn retire_skill_copies(lane: &InLane<MaintenanceIo>, paths: &WorkflowPaths, backup: &mut Backup<'_>, history: &History) -> Result<Vec<String>, String> {
     let target_root = paths.data.join("skills");
-    if !target_root.exists() {
+    if !real_dir(&target_root) {
         return Ok(Vec::new());
     }
     let section = history.get("skills");
@@ -190,7 +201,7 @@ fn retire_skill_copies(lane: &InLane<MaintenanceIo>, paths: &WorkflowPaths, back
     for bundled_dir in mixdog_mcp::plugins::skills_roots(lane, &paths.root.join("defaults")) {
         for name in child_names(&bundled_dir, true) {
             let copy = target_root.join(&name);
-            if !copy.exists() {
+            if !real_dir(&copy) {
                 continue;
             }
             let Some(copy_hash) = tree_hash_from_dir(&copy) else { continue };
@@ -212,9 +223,13 @@ fn retire_skill_copies(lane: &InLane<MaintenanceIo>, paths: &WorkflowPaths, back
 const PACK_KINDS: [(&str, &str, &[&str]); 2] = [("workflows", "WORKFLOW.md", &["WORKFLOW.md"]), ("agents", "AGENT.md", &["AGENT.md", "agent.json"])];
 
 /// `retireSeededPackCopies`: workflows, agents, output styles and orchestration modes. Returns what was retired as `<folder>/<name>`.
+/// A collection folder that is a link belongs to the tree it points into: nothing is retired out of it.
 fn retire_pack_copies(paths: &WorkflowPaths, backup: &mut Backup<'_>, history: &History) -> Result<Vec<String>, String> {
     let mut retired = Vec::new();
     for (dir, entry, files) in PACK_KINDS {
+        if !real_dir(&paths.data.join(dir)) {
+            continue;
+        }
         for name in child_names(&paths.data.join(dir), true) {
             let text = name.to_string_lossy().into_owned();
             let copy = paths.data.join(dir).join(&name);
@@ -234,6 +249,9 @@ fn retire_pack_copies(paths: &WorkflowPaths, backup: &mut Backup<'_>, history: &
         }
     }
     for (dir, section) in [("output-styles", "outputStyles"), ("orchestration", "orchestration")] {
+        if !real_dir(&paths.data.join(dir)) {
+            continue;
+        }
         for name in child_names(&paths.data.join(dir), false) {
             let text = name.to_string_lossy().into_owned();
             let Some(bundled) = file_hash(&paths.root.join(dir).join(&name)) else { continue };

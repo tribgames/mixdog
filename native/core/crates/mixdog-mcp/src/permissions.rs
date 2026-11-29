@@ -8,9 +8,14 @@
 //!
 //! A tool without an override is `auto`, except a catalog connector's high-risk tools, which ask.
 //! A legacy agent list (an array: only its enabled entries were mounted) is enforced as written.
-//! A policy that exists but cannot be read mounts nothing. The policies are read into a snapshot
-//! at start (`reload`) and stat-checked again at each turn start and before each connector call
-//! (`refresh`, Node `cachedRead`), so the permission checks themselves are memory reads.
+//! A policy that exists but cannot be read mounts nothing. A policy reached through a link is
+//! read where it is, never repaired there, and through the merges recorded for it
+//! (`crate::connector_merges`), since it may still name a server merged into another; while that
+//! record exists but does not read, such a policy (an agent's, a project's) mounts nothing. Any
+//! other policy was rewritten by the migration and is read as it is, record or no record. The
+//! policies are read into a snapshot at start (`reload`) and stat-checked again at each turn start
+//! and before each connector call (`refresh`, Node `cachedRead`), so the permission checks
+//! themselves are memory reads.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -32,6 +37,8 @@ use serde_json::Map;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::connector_merges;
+use crate::connector_merges::Merges;
 use crate::connectors;
 use crate::hook_bus::config::stamp;
 use crate::scopes::within_projects;
@@ -247,11 +254,46 @@ fn reread<T>(
     (!current).then(|| Stamped::of(lane, path, read))
 }
 
+/// A policy file as read, and whether it was reached through a link below the data dir ([`read_in_place`]).
+#[derive(Clone, Default)]
+struct PolicyRead<T> {
+    policy: T,
+    linked: bool,
+}
+
 #[derive(Clone, Default)]
 struct Snapshot {
-    agents: HashMap<String, Stamped<Loaded>>,
+    agents: HashMap<String, Stamped<PolicyRead<Loaded>>>,
     /// `None` until the project policy is first read: no policy.
-    projects: Option<Stamped<Projects>>,
+    projects: Option<Stamped<PolicyRead<Projects>>>,
+    /// The recorded connector merges a policy reached through a link is read through; `None` until one is read: none.
+    merges: Option<Stamped<Merges>>,
+}
+
+impl Snapshot {
+    /// `policy` as its file is read: one reached through a link through the recorded merges, `None` while the record
+    /// does not read; any other as it is.
+    fn merged(&self, policy: Policy, linked: bool) -> Option<Policy> {
+        match &self.merges {
+            Some(read) if linked => read.value.policy(policy),
+            _ => Some(policy),
+        }
+    }
+}
+
+/// The merge record read when a policy reached through a link needs it (`linked`): `None` while `previous` still holds
+/// it unchanged, as [`reread`], except that a record that did not read is read again. The warning is given once each
+/// time it stops reading, not at every read.
+fn reread_merges(lane: &InLane<MaintenanceIo>, data_dir: &Path, previous: Option<&Stamped<Merges>>, linked: bool) -> Option<Stamped<Merges>> {
+    if !linked {
+        return None;
+    }
+    let settled = previous.filter(|read| read.value != Merges::Unreadable);
+    let next = reread(lane, data_dir.join(connector_merges::PENDING_FILE), settled, connector_merges::read_merges)?;
+    if next.value == Merges::Unreadable && previous.is_none_or(|read| read.value != Merges::Unreadable) {
+        tracing::warn!(path = %next.path.display(), "the connector merge record does not read; connector policies reached through a link fail closed until it does");
+    }
+    Some(next)
 }
 
 fn lone_policy(manifest: &Value) -> Result<Loaded, String> {
@@ -269,14 +311,15 @@ fn is_present<L: WriteLane>(_lane: &InLane<L>, path: &Path) -> bool {
 /// Node `readJson` over a policy file: no file (or a path through a file) is `absent`; a file
 /// that cannot be read is `deny`; a damaged one (empty, NUL-filled, torn, or a shape `parse`
 /// refuses) falls back to its last good copy `<file>.bak` and, without one, is `deny` — it never
-/// fails open.
-fn read_policy_file<L: WriteLane, T>(lane: &InLane<L>, path: &Path, parse: impl Fn(&Value) -> Result<T, String>, absent: T, deny: T) -> T {
+/// fails open. One read `in_place` is only read ([`read_in_place`]).
+fn read_policy_file<L: WriteLane, T>(lane: &InLane<L>, path: &Path, in_place: bool, parse: impl Fn(&Value) -> Result<T, String>, absent: T, deny: T) -> T {
     // With a good copy the damaged file is kept aside (`<file>.corrupt-<ms>`) and the copy
     // restored in its place, so the user's deny list survives. Without one the file stays
     // where it is (`keep_without_backup`): moving it would read as "no policy" (all on).
     let valid = |value: &Value| parse(value).map(drop).map_err(mixdog_statefile::Invalid::Damaged);
     let opts = mixdog_statefile::Opts { keep_without_backup: true, ..mixdog_statefile::Opts::default() };
-    match mixdog_statefile::read_json(lane, path, Some(&valid), &opts) {
+    let read = if in_place { read_in_place(lane, path, &valid) } else { mixdog_statefile::read_json(lane, path, Some(&valid), &opts) };
+    match read {
         Ok(Some(value)) => parse(&value).unwrap_or(deny),
         // Nothing there is `absent`; a damaged file left in place with no good copy denies.
         Ok(None) if is_present(lane, path) => {
@@ -290,8 +333,37 @@ fn read_policy_file<L: WriteLane, T>(lane: &InLane<L>, path: &Path, parse: impl 
     }
 }
 
-fn read_agent_policy(lane: &InLane<MaintenanceIo>, path: &Path) -> Loaded {
-    read_policy_file(lane, path, lone_policy, Loaded::Absent, Loaded::DenyAll)
+/// A policy file of another tool's tree (a link on the way from the data dir, or the file itself), read where it is: a
+/// damaged one is judged by its last good copy, which is not restored, so nothing there is renamed, written or locked.
+fn read_in_place<L: WriteLane>(lane: &InLane<L>, path: &Path, valid: mixdog_statefile::Validate<'_>) -> std::io::Result<Option<Value>> {
+    use mixdog_statefile::Peek;
+    match mixdog_statefile::peek(lane, path, Some(valid))? {
+        Peek::Value(value) => Ok(Some(value)),
+        Peek::Damaged(_) => {
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(".bak");
+            match mixdog_statefile::peek(lane, Path::new(&backup), Some(valid)) {
+                Ok(Peek::Value(value)) => Ok(Some(value)),
+                _ => Ok(None),
+            }
+        }
+        Peek::Absent | Peek::Unsupported => Ok(None),
+    }
+}
+
+/// Whether `path` is reached through a link below `data_dir`: it is read [`read_in_place`].
+fn in_place<L: WriteLane>(lane: &InLane<L>, data_dir: &Path, path: &Path) -> bool {
+    mixdog_statefile::link_below(lane, data_dir, path).is_some()
+}
+
+fn read_agent_policy(lane: &InLane<MaintenanceIo>, data_dir: &Path, path: &Path) -> PolicyRead<Loaded> {
+    let linked = in_place(lane, data_dir, path);
+    PolicyRead { policy: read_policy_file(lane, path, linked, lone_policy, Loaded::Absent, Loaded::DenyAll), linked }
+}
+
+fn read_project_policy(lane: &InLane<MaintenanceIo>, data_dir: &Path, path: &Path) -> PolicyRead<Projects> {
+    let linked = in_place(lane, data_dir, path);
+    PolicyRead { policy: read_policy_file(lane, path, linked, projects_of, Projects::Absent, Projects::DenyAll), linked }
 }
 
 /// The `connectors` field of an `agent.json`, as the file holds it.
@@ -313,7 +385,7 @@ pub fn read_raw_policy<L: WriteLane>(lane: &InLane<L>, path: &Path) -> RawPolicy
         parse_connector_policy(field)?;
         Ok(field.map_or(RawPolicy::Absent, |field| RawPolicy::Field(field.clone())))
     };
-    read_policy_file(lane, path, parse, RawPolicy::Absent, RawPolicy::DenyAll)
+    read_policy_file(lane, path, false, parse, RawPolicy::Absent, RawPolicy::DenyAll)
 }
 
 fn projects_of(raw: &Value) -> Result<Projects, String> {
@@ -339,7 +411,7 @@ fn projects_of(raw: &Value) -> Result<Projects, String> {
 
 /// `readProjectConnectorsFile`: the project policy file.
 pub fn read_projects<L: WriteLane>(lane: &InLane<L>, path: &Path) -> Projects {
-    read_policy_file(lane, path, projects_of, Projects::Absent, Projects::DenyAll)
+    read_policy_file(lane, path, false, projects_of, Projects::Absent, Projects::DenyAll)
 }
 
 /// The folder of agent `id`'s definition. Mixy (`lead`) lives in her identity folder.
@@ -376,8 +448,10 @@ fn valid_agent_id(id: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// Every policy file read now; the merge record only when a policy reached through a link needs it, `previous`'s read of
+/// it kept while it is unchanged.
 #[allow(clippy::disallowed_methods, reason = "runs as a maintenance-lane job (InLane proof)")]
-fn load_snapshot(lane: &InLane<MaintenanceIo>, data_dir: &Path) -> Snapshot {
+fn load_snapshot(lane: &InLane<MaintenanceIo>, data_dir: &Path, previous: &Snapshot) -> Snapshot {
     let store = bot_store(data_dir);
     let mut ids: BTreeSet<String> = BTreeSet::from([MIXY_AGENT_ID.to_owned()]);
     for folder in ["agents", "bots"] {
@@ -388,14 +462,17 @@ fn load_snapshot(lane: &InLane<MaintenanceIo>, data_dir: &Path) -> Snapshot {
             }
         }
     }
-    let agents = ids
+    let agents: HashMap<String, Stamped<PolicyRead<Loaded>>> = ids
         .into_iter()
         .map(|id| {
-            let read = Stamped::of(lane, agent_policy_path(data_dir, &id, &store), read_agent_policy);
+            let read = Stamped::of(lane, agent_policy_path(data_dir, &id, &store), |lane, path| read_agent_policy(lane, data_dir, path));
             (id, read)
         })
         .collect();
-    Snapshot { agents, projects: Some(Stamped::of(lane, data_dir.join(PROJECT_CONNECTORS_FILE), read_projects::<MaintenanceIo>)) }
+    let projects = Stamped::of(lane, data_dir.join(PROJECT_CONNECTORS_FILE), |lane, path| read_project_policy(lane, data_dir, path));
+    let linked = projects.value.linked || agents.values().any(|read| read.value.linked);
+    let merges = reread_merges(lane, data_dir, previous.merges.as_ref(), linked).or_else(|| previous.merges.clone().filter(|_| linked));
+    Snapshot { agents, projects: Some(projects), merges }
 }
 
 /// Where connector policies are read from and saved to.
@@ -467,8 +544,8 @@ impl ConnectorPolicy {
 
     /// Re-reads every policy file: at start, and once a permission is saved here.
     pub async fn reload(&self) {
-        let data_dir = self.data_dir.clone();
-        let Ok(job) = self.io.maintenance.submit(&CancellationToken::new(), move |lane| load_snapshot(lane, &data_dir)) else {
+        let (data_dir, previous) = (self.data_dir.clone(), self.snapshot.load_full());
+        let Ok(job) = self.io.maintenance.submit(&CancellationToken::new(), move |lane| load_snapshot(lane, &data_dir, &previous)) else {
             return;
         };
         if let Ok(snapshot) = job.await {
@@ -489,17 +566,21 @@ impl ConnectorPolicy {
         let Ok(job) = self.io.maintenance.submit(&CancellationToken::new(), move |lane| {
             let own = if valid_agent_id(&agent) {
                 let path = agent_policy_path(&data_dir, &agent, &bot_store(&data_dir));
-                reread(lane, path, current.agents.get(&agent), read_agent_policy).map(|read| (agent, read))
+                reread(lane, path, current.agents.get(&agent), |lane, path| read_agent_policy(lane, &data_dir, path)).map(|read| (agent.clone(), read))
             } else {
                 None
             };
-            let projects = reread(lane, data_dir.join(PROJECT_CONNECTORS_FILE), current.projects.as_ref(), read_projects::<MaintenanceIo>);
-            (own, projects)
+            let projects =
+                reread(lane, data_dir.join(PROJECT_CONNECTORS_FILE), current.projects.as_ref(), |lane, path| read_project_policy(lane, &data_dir, path));
+            let own_linked = own.as_ref().map(|(_, read)| read.value.linked).or_else(|| current.agents.get(&agent).map(|read| read.value.linked));
+            let projects_linked = projects.as_ref().or(current.projects.as_ref()).is_some_and(|read| read.value.linked);
+            let merges = reread_merges(lane, &data_dir, current.merges.as_ref(), own_linked.unwrap_or(false) || projects_linked);
+            (own, projects, merges)
         }) else {
             return;
         };
-        let Ok((own, projects)) = job.await else { return };
-        if own.is_none() && projects.is_none() {
+        let Ok((own, projects, merges)) = job.await else { return };
+        if own.is_none() && projects.is_none() && merges.is_none() {
             return;
         }
         self.snapshot.rcu(|snapshot| {
@@ -509,6 +590,9 @@ impl ConnectorPolicy {
             }
             if let Some(read) = &projects {
                 next.projects = Some(read.clone());
+            }
+            if let Some(read) = &merges {
+                next.merges = Some(read.clone());
             }
             next
         });
@@ -552,7 +636,11 @@ impl ConnectorPolicy {
     pub fn permission(&self, agent: &str, name: &str) -> Permission {
         let Some((server, tool)) = self.split(name) else { return Permission::Auto };
         let snapshot = self.snapshot.load();
-        let loaded = if valid_agent_id(agent) { snapshot.agents.get(agent).map(|read| read.value.clone()).unwrap_or_default() } else { Loaded::Absent };
+        let read = if valid_agent_id(agent) { snapshot.agents.get(agent).map(|read| read.value.clone()).unwrap_or_default() } else { PolicyRead::default() };
+        let loaded = match read.policy {
+            Loaded::Policy(policy) => snapshot.merged(policy, read.linked).map_or(Loaded::DenyAll, Loaded::Policy),
+            other => other,
+        };
         permission(&loaded, &server, &tool, self.connector_of(&server).as_deref())
     }
 
@@ -569,12 +657,15 @@ impl ConnectorPolicy {
             return false;
         }
         let snapshot = self.snapshot.load();
-        match snapshot.projects.as_ref().map(|read| &read.value) {
-            None | Some(Projects::Absent) => false,
-            Some(Projects::DenyAll) => true,
-            Some(Projects::Roots(list)) => {
-                list.iter().any(|p| p.off.contains(&server) && paths.iter().any(|path| within_projects(path, std::slice::from_ref(&p.root))))
-            }
+        let Some(read) = snapshot.projects.as_ref().map(|read| &read.value) else { return false };
+        match &read.policy {
+            Projects::Absent => false,
+            Projects::DenyAll => true,
+            Projects::Roots(list) => list.iter().any(|p| {
+                let policy = Policy { off: p.off.clone(), ..Policy::default() };
+                let off = snapshot.merged(policy, read.linked).is_none_or(|policy| policy.off.contains(&server));
+                off && paths.iter().any(|path| within_projects(path, std::slice::from_ref(&p.root)))
+            }),
         }
     }
 

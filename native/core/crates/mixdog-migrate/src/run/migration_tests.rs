@@ -1879,6 +1879,593 @@ fn directory_stores_carry_non_data_json_and_isolate_damaged_data_files() {
     }
 }
 
+/// Makes `link` a link to the directory `target`: a junction on Windows (no privilege needed; how people link skill
+/// folders there), a symlink elsewhere.
+pub(crate) fn link_dir(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(made.status.success(), "mklink: {}", String::from_utf8_lossy(&made.stderr));
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// Where each of `links` points; each must still be a link.
+fn link_targets(links: &[PathBuf]) -> Vec<PathBuf> {
+    links
+        .iter()
+        .map(|link| {
+            assert!(std::fs::symlink_metadata(link).unwrap().file_type().is_symlink(), "{} is no longer a link", link.display());
+            std::fs::read_link(link).unwrap()
+        })
+        .collect()
+}
+
+/// #416: `<data>/skills` is a link into another tool's skills, which links in one more folder (`ego-browser`, which stopped
+/// the migration: `open`, os error 5). Nothing is read or removed through it (a 1.4.5 temp left in that tree included), and
+/// both links still point where they did.
+#[test]
+fn a_skills_folder_that_is_a_link_is_left_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+    std::fs::create_dir_all(&roots.data).unwrap();
+    let shared = dir.path().join("claude-skills");
+    let ego = dir.path().join("ego-skills");
+    let leftover = "own/SKILL.md.mixdog-tmp-0123456789abcdef";
+    write(&shared, "own/SKILL.md", b"---\nname: own\n---\n");
+    write(&shared, leftover, b"half");
+    write(&ego, "SKILL.md", b"---\nname: ego-browser\n---\n");
+    link_dir(&ego, &shared.join("ego-browser"));
+    link_dir(&shared, &roots.data.join("skills"));
+    let links = [roots.data.join("skills"), shared.join("ego-browser")];
+    let pointed = link_targets(&links);
+
+    migrator(&roots, None).run().unwrap();
+
+    assert_eq!(link_targets(&links), pointed);
+    assert_eq!(std::fs::read(shared.join(leftover)).unwrap(), b"half", "nothing is removed through the link");
+    let skills = roots.data.join("skills");
+    assert_eq!(std::fs::read(skills.join("own").join("SKILL.md")).unwrap(), b"---\nname: own\n---\n");
+    assert_eq!(std::fs::read(skills.join("ego-browser").join("SKILL.md")).unwrap(), b"---\nname: ego-browser\n---\n");
+}
+
+const TEMP: &str = "mixdog-tmp-0123456789abcdef";
+
+/// #416 for the packs people author and share: `<data>/workflows` is a link into another tool's folder, and one agent of
+/// a real `<data>/agents` is a linked folder whose `agent.json` is damaged beside a good `.bak`; each holds a 1.4.5 temp. A
+/// fresh migration plans nothing through either link: it completes, both temps survive, nothing is restored through the
+/// link, and both links still point where they did.
+#[test]
+fn a_fresh_plan_leaves_linked_workflows_and_agents_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+    let flows = dir.path().join("other-workflows");
+    let helper = dir.path().join("other-helper");
+    write(&flows, "flow/WORKFLOW.md", b"---\nname: flow\n---\nsteps\n");
+    write(&flows, &format!("flow/WORKFLOW.md.{TEMP}"), b"half");
+    write(&roots.data, "agents/own/AGENT.md", b"---\nname: own\n---\nbody\n");
+    write(&helper, "AGENT.md", b"---\nname: helper\n---\nbody\n");
+    write(&helper, "agent.json", b"{broken");
+    write(&helper, "agent.json.bak", br#"{"connectors":{"off":["gmail"]}}"#);
+    write(&helper, &format!("AGENT.md.{TEMP}"), b"half");
+    link_dir(&flows, &roots.data.join("workflows"));
+    link_dir(&helper, &roots.data.join("agents").join("helper"));
+    let links = [roots.data.join("workflows"), roots.data.join("agents").join("helper")];
+    let pointed = link_targets(&links);
+
+    migrator(&roots, None).run().unwrap();
+
+    assert_eq!(link_targets(&links), pointed);
+    assert_eq!(std::fs::read(flows.join(format!("flow/WORKFLOW.md.{TEMP}"))).unwrap(), b"half");
+    assert_eq!(std::fs::read(helper.join(format!("AGENT.md.{TEMP}"))).unwrap(), b"half");
+    assert_eq!(std::fs::read(helper.join("agent.json")).unwrap(), b"{broken", "nothing is restored through the link");
+    assert_eq!(std::fs::read(roots.data.join("agents/own/AGENT.md")).unwrap(), b"---\nname: own\n---\nbody\n");
+}
+
+/// The same packs planned by an earlier run, cut right after its plan was journaled, while `<data>/workflows` and
+/// `<data>/agents` were folders of their own. Both move into another tool's tree and are linked back, and that tool edits a
+/// workflow. The resumed run reads, restores and removes nothing through the links: it completes, the temps and the damaged
+/// `agent.json` files stay as they are, and the links still point where they did.
+#[test]
+fn a_resumed_plan_leaves_workflows_and_agents_that_became_links_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+    write(&roots.data, "workflows/flow/WORKFLOW.md", b"---\nname: flow\n---\nsteps\n");
+    write(&roots.data, &format!("workflows/flow/WORKFLOW.md.{TEMP}"), b"half");
+    write(&roots.data, "agents/a/AGENT.md", b"---\nname: a\n---\nbody\n");
+    write(&roots.data, &format!("agents/a/AGENT.md.{TEMP}"), b"half");
+    write(&roots.data, "agents/bad/agent.json", b"{broken");
+    write(&roots.data, "agents/bak/agent.json", b"{broken");
+    write(&roots.data, "agents/bak/agent.json.bak", br#"{"connectors":{"off":["gmail"]}}"#);
+    let cut: FaultHook = Arc::new(|point: &str| if point == "journal:plan:after" { Err(Blocked::journal("cut")) } else { Ok(()) });
+    assert!(migrator(&roots, Some(cut)).run().is_err(), "the first run ends once its plan is journaled");
+    let (flows, agents) = (dir.path().join("other-workflows"), dir.path().join("other-agents"));
+    std::fs::rename(roots.data.join("workflows"), &flows).unwrap();
+    std::fs::rename(roots.data.join("agents"), &agents).unwrap();
+    link_dir(&flows, &roots.data.join("workflows"));
+    link_dir(&agents, &roots.data.join("agents"));
+    write(&flows, "flow/WORKFLOW.md", b"---\nname: flow\n---\nedited by the other tool\n");
+    let links = [roots.data.join("workflows"), roots.data.join("agents")];
+    let pointed = link_targets(&links);
+
+    migrator(&roots, None).run().unwrap();
+
+    assert_eq!(link_targets(&links), pointed);
+    for (base, rel, want) in [
+        (&flows, format!("flow/WORKFLOW.md.{TEMP}"), b"half".as_slice()),
+        (&flows, "flow/WORKFLOW.md".to_owned(), b"---\nname: flow\n---\nedited by the other tool\n".as_slice()),
+        (&agents, format!("a/AGENT.md.{TEMP}"), b"half".as_slice()),
+        (&agents, "bad/agent.json".to_owned(), b"{broken".as_slice()),
+        (&agents, "bak/agent.json".to_owned(), b"{broken".as_slice()),
+        (&agents, "bak/agent.json.bak".to_owned(), br#"{"connectors":{"off":["gmail"]}}"#.as_slice()),
+    ] {
+        assert_eq!(std::fs::read(base.join(&rel)).unwrap(), want, "{rel}");
+    }
+    assert!(!roots.data.join(QUARANTINE_DIR).join("carried_set_aside").exists(), "nothing was set aside through the link");
+}
+
+/// #416 on a run an earlier 1.5.0 build began: its journaled plan holds `store/skills` and a 1.4.5 temp of the skills
+/// folder as a retire item. Before the run resumes, the folder has moved into another tool's tree, linked back as
+/// `<data>/skills`, and that tool has edited the skill. The resumed run settles both items unread: it completes, the temp
+/// in the other tool's tree is still there, the link still points where it did, and the catalog finds the skill as edited.
+#[test]
+fn a_resumed_plan_leaves_a_skills_folder_that_became_a_link_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+    let temp = "skills/shared/SKILL.md.mixdog-tmp-0123456789abcdef";
+    write(&roots.data, "skills/shared/SKILL.md", b"---\nname: shared\ndescription: before\n---\nbody\n");
+    write(&roots.data, temp, b"half");
+    let items = vec![
+        crate::plan::item(
+            &crate::plan::retire_key(Root::Data, temp),
+            KindGroup::Data,
+            ItemKind::Retired,
+            Contract::Retire,
+            vec![planned_source(&roots, temp)],
+            None,
+        )
+        .unwrap(),
+        crate::plan::item(
+            &crate::stores::store_key(ItemKind::Skills),
+            KindGroup::Data,
+            ItemKind::Skills,
+            Contract::Preserve,
+            vec![planned_source(&roots, "skills/shared/SKILL.md")],
+            None,
+        )
+        .unwrap(),
+    ];
+    journal_plan(&roots, items);
+    let shared = dir.path().join("claude-skills");
+    std::fs::rename(roots.data.join("skills"), &shared).unwrap();
+    link_dir(&shared, &roots.data.join("skills"));
+    write(&shared, "shared/SKILL.md", b"---\nname: shared\ndescription: edited by the other tool\n---\nbody\n");
+    let links = [roots.data.join("skills")];
+    let pointed = link_targets(&links);
+
+    migrator(&roots, None).run().unwrap();
+
+    assert_eq!(link_targets(&links), pointed);
+    assert_eq!(std::fs::read(shared.join("shared").join("SKILL.md.mixdog-tmp-0123456789abcdef")).unwrap(), b"half", "nothing is removed through the link");
+    let data = roots.data.clone();
+    let found = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+        use mixdog_rt::LaneToken as _;
+        let skill_roots = [mixdog_mcp::skills::SkillRoot { dir: data.join("skills"), source: mixdog_mcp::skills::SkillSource::Global, plugin: None }];
+        mixdog_rt::testing::tokens()
+            .maintenance_io
+            .submit(&mixdog_rt::CancellationToken::new(), move |lane| mixdog_mcp::skills::collect_skills(lane, &data, &skill_roots))
+            .unwrap()
+            .await
+            .unwrap()
+    });
+    let listed: Vec<(&str, &str)> = found.iter().map(|skill| (skill.name.as_str(), skill.description.as_str())).collect();
+    assert_eq!(listed, [("shared", "edited by the other tool")]);
+}
+
+/// `rel` under `<data>` as a plan names it now.
+fn planned_source(roots: &MigrationRoots, rel: &str) -> SourceFile {
+    let (size, sha256) = durable::hash_file(&roots.data.join(rel)).unwrap();
+    SourceFile { root: Root::Data, path: rel.to_owned(), size, sha256, secret: false }
+}
+
+/// Journals `items` as the plan of an earlier build, nothing of it run yet.
+fn journal_plan(roots: &MigrationRoots, items: Vec<ManifestItem>) {
+    let manifest = Manifest { format: mixdog_store::schema::migration::MANIFEST_FORMAT, roots: roots.to_schema(), items, shared: Vec::new() };
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    let manifest_sha = durable::sha256_hex(&manifest_bytes);
+    durable::publish_file(&roots.data.join(MANIFEST_PATH), &manifest_bytes).unwrap();
+    Journal::create(
+        &roots.data.join(JOURNAL_PATH),
+        PlanEntry { manifest_sha256: Text::try_from(manifest_sha.as_str()).unwrap(), items: manifest.items.len() as u64 },
+        &manifest,
+    )
+    .unwrap();
+}
+
+/// Removes the link `link`, leaving the folder it points to.
+fn unlink_dir(link: &Path) {
+    #[cfg(windows)]
+    std::fs::remove_dir(link).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(link).unwrap();
+}
+
+const LINEAR_SERVERS: &[u8] = br#"{"agent":{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp","connector":"linear"},"linear-2":{"url":"https://mcp.linear.app/mcp","oauthKey":"2","connector":"linear"}}}}"#;
+const LINEAR_2_OFF: &[u8] = br#"{"connectors":{"off":["linear-2"]}}"#;
+/// A legacy list that mounts `linear-2` alone.
+const LINEAR_2_ALLOWED: &[u8] = br#"{"connectors":[{"id":"linear-2","enabled":true}]}"#;
+/// The config a 1.4.5 start left once it merged `linear-2` into `linear`, and its record of the merge for a store it could
+/// not rewrite.
+const LINEAR_MERGED: &[u8] = br#"{"agent":{"mcpServers":{"linear":{"type":"http","url":"https://connectors.mixdog.invalid/linear/mcp","connector":"linear","accounts":[{"name":"linear","url":"https://mcp.linear.app/mcp","id":"a"},{"name":"linear-2","url":"https://mcp.linear.app/mcp","oauthKey":"2","id":"b"}]}}}}"#;
+const LINEAR_RECORD: &[u8] = br#"{"merged":[{"name":"linear","from":["linear","linear-2"]}]}"#;
+const LINEAR_TOOL: &str = "mcp__linear__list_issues";
+
+/// Every file under `dir` with its bytes.
+fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    durable::walk_files(dir).unwrap().into_iter().map(|rel| (rel.clone(), std::fs::read(dir.join(rel)).unwrap())).collect()
+}
+
+/// The permission the daemon's connector policy gives `agent` for `tool` once it has loaded `data`.
+fn policy_permission(data: &Path, agent: &str, tool: &str) -> &'static str {
+    let (data, agent, tool) = (data.to_path_buf(), agent.to_owned(), tool.to_owned());
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+        let tokens = mixdog_rt::testing::tokens();
+        let io = mixdog_mcp::permissions::PolicyIo { maintenance: tokens.maintenance_io, interactive: tokens.interactive_io, durability: tokens.durability_io };
+        let policy = mixdog_mcp::permissions::ConnectorPolicy::new(data, io);
+        policy.reload().await;
+        policy.permission(&agent, &tool).name()
+    })
+}
+
+/// #416 for the connector transition: an agent's or a bot's policy reached through a link (a linked folder under a real
+/// `<data>/agents`, a linked `<data>/agents` or `<data>/bots`, or a damaged policy there beside a `.bak`) names `linear-2`,
+/// which this start merges into `linear` or a 1.4.5 start already did. Nothing is written through the link, the merge stays
+/// recorded, and the daemon's policy, loaded without writing there either, still switches `linear` off for that agent, or
+/// keeps it on for one that mounted `linear-2` alone.
+#[test]
+fn a_linked_policy_naming_a_merged_away_server_still_applies_to_the_surviving_one() {
+    #[derive(Clone, Copy, Debug)]
+    enum At {
+        Folder,
+        Agents,
+        Bots,
+    }
+    for (config, record) in [(LINEAR_SERVERS, None), (LINEAR_MERGED, Some(LINEAR_RECORD))] {
+        for (at, policy, bak, want) in [
+            (At::Folder, LINEAR_2_OFF, None, "disabled"),
+            (At::Agents, LINEAR_2_OFF, None, "disabled"),
+            (At::Bots, LINEAR_2_OFF, None, "disabled"),
+            (At::Folder, b"{broken".as_slice(), Some(LINEAR_2_OFF), "disabled"),
+            (At::Folder, LINEAR_2_ALLOWED, None, "auto"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+            let other = dir.path().join("other");
+            write(&roots.data, "mixdog-config.json", config);
+            if let Some(record) = record {
+                write(&roots.data, "connector-merge-pending.json", record);
+            }
+            write(&other, "helper/AGENT.md", b"---\nname: helper\n---\nbody\n");
+            write(&other, "helper/agent.json", policy);
+            if let Some(bak) = bak {
+                write(&other, "helper/agent.json.bak", bak);
+            }
+            let link = match at {
+                At::Folder => {
+                    std::fs::create_dir_all(roots.data.join("agents")).unwrap();
+                    roots.data.join("agents").join("helper")
+                }
+                At::Agents => roots.data.join("agents"),
+                At::Bots => {
+                    write(&other, "migration.json", br#"{"version":1,"bots":["helper"]}"#);
+                    roots.data.join("bots")
+                }
+            };
+            let target = if matches!(at, At::Folder) { other.join("helper") } else { other.clone() };
+            link_dir(&target, &link);
+            let links = [link];
+            let pointed = link_targets(&links);
+            let before = files_of(&other);
+
+            migrator(&roots, None).run().unwrap();
+            let permission = policy_permission(&roots.data, "helper", LINEAR_TOOL);
+
+            let case = format!("{at:?} {} {}", String::from_utf8_lossy(policy), record.is_some());
+            assert_eq!(link_targets(&links), pointed, "{case}");
+            assert_eq!(files_of(&other), before, "nothing is written through the link: {case}");
+            let config: Value = serde_json::from_slice(&std::fs::read(roots.data.join("mixdog-config.json")).unwrap()).unwrap();
+            assert_eq!(config["agent"]["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["linear"], "{case}");
+            let kept: Value = serde_json::from_slice(&std::fs::read(roots.data.join("connector-merge-pending.json")).unwrap()).unwrap();
+            assert_eq!(kept["merged"], json!([{"name": "linear", "from": ["linear", "linear-2"]}]), "{case}");
+            assert_eq!(permission, want, "{case}");
+        }
+    }
+}
+
+/// The connector transition staged while `<data>/agents` was a folder of its own, cut before it published; the folder then
+/// moves into another tool's tree and is linked back. The resumed run publishes nothing, neither the agent's rewrite
+/// through the link nor the merge without it, and completes with the transition quarantined, so the daemon starts with
+/// the link in place and the agent's policy still switches off the server it names.
+#[test]
+fn a_staged_connector_rewrite_behind_a_new_link_is_left_unpublished_and_the_run_completes() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+    write(&roots.data, "mixdog-config.json", LINEAR_SERVERS);
+    write(&roots.data, "agents/helper/agent.json", LINEAR_2_OFF);
+    let point = format!("journal:staged:{}:after", crate::connectors::ITEM);
+    let cut: FaultHook = Arc::new(move |at: &str| if at == point { Err(Blocked::journal("cut")) } else { Ok(()) });
+    assert!(migrator(&roots, Some(cut)).run().is_err(), "the first run ends once the rewrite is staged");
+    let (agents, other) = (roots.data.join("agents"), dir.path().join("other-agents"));
+    std::fs::rename(&agents, &other).unwrap();
+    link_dir(&other, &agents);
+
+    let complete = migrator(&roots, None).run().unwrap();
+
+    assert_eq!(files_of(&other), BTreeMap::from([("helper/agent.json".to_owned(), LINEAR_2_OFF.to_vec())]));
+    assert_eq!(std::fs::read(roots.data.join("mixdog-config.json")).unwrap(), LINEAR_SERVERS);
+    assert_eq!(complete.kinds.data.quarantined_unexpected, 1);
+    let reasons = unexpected_reasons(&roots);
+    assert!(reasons.iter().any(|reason| reason["detail"].as_str().is_some_and(|detail| detail.contains("reached through a link"))), "{reasons:?}");
+    assert_eq!(policy_permission(&roots.data, "helper", "mcp__linear-2__list_issues"), "disabled");
+}
+
+/// #416 for the record of connector merges a 1.4.5 start left (`connector-merge-pending.json`). One that is a link into
+/// another tool's tree is neither read nor hashed: the transition is quarantined, the run completes, and the link still
+/// points where it did. One that does not parse, while an agent's policy naming `linear-2` is reached through a link, is
+/// kept as it is: the daemon keeps that agent's connectors off rather than read the policy as if nothing was merged.
+#[test]
+fn a_merge_record_reached_through_a_link_or_damaged_is_kept_and_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+    let other = dir.path().join("other");
+    write(&roots.data, "mixdog-config.json", LINEAR_MERGED);
+    write(&roots.data, "agents/helper/agent.json", LINEAR_2_OFF);
+    write(&other, "record/pending.json", LINEAR_RECORD);
+    let link = roots.data.join("connector-merge-pending.json");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(other.join("record").join("pending.json"), &link).unwrap();
+    #[cfg(windows)]
+    link_dir(&other.join("record"), &link);
+    let links = [link];
+    let pointed = link_targets(&links);
+    let before = files_of(&other);
+
+    let complete = migrator(&roots, None).run().unwrap();
+
+    assert_eq!(link_targets(&links), pointed);
+    assert_eq!(files_of(&other), before);
+    let manifest: Manifest = serde_json::from_slice(&std::fs::read(roots.data.join(MANIFEST_PATH)).unwrap()).unwrap();
+    let planned = manifest.items.iter().find(|item| item.key.as_str() == crate::connectors::ITEM).unwrap();
+    assert!(planned.sources.is_empty(), "the record is not hashed");
+    assert_eq!(complete.kinds.data.quarantined_unexpected, 1);
+    let reasons = unexpected_reasons(&roots);
+    assert!(reasons.iter().any(|reason| reason["detail"].as_str().is_some_and(|detail| detail.contains("reached through a link"))), "{reasons:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+    let other = dir.path().join("other");
+    write(&roots.data, "mixdog-config.json", LINEAR_MERGED);
+    write(&roots.data, "connector-merge-pending.json", b"{broken");
+    write(&other, "helper/agent.json", LINEAR_2_OFF);
+    std::fs::create_dir_all(roots.data.join("agents")).unwrap();
+    link_dir(&other.join("helper"), &roots.data.join("agents").join("helper"));
+
+    migrator(&roots, None).run().unwrap();
+
+    assert_eq!(std::fs::read(roots.data.join("connector-merge-pending.json")).unwrap(), b"{broken");
+    assert_eq!(policy_permission(&roots.data, "helper", LINEAR_TOOL), "disabled");
+    assert_eq!(policy_permission(&roots.data, "helper", "mcp__gmail__read"), "disabled");
+}
+
+/// #416 for every other store folder (`bots`, `hooks`, `goals`, `human-gate`, `schedules`, `tui-prompt-history`): the
+/// folder is a link into another tool's tree or a synced folder, or a folder in it is, holding a damaged file beside a good
+/// `.bak` and a 1.4.5 temp. The migration completes: nothing is read, restored, set aside or removed through the link,
+/// and the link still points where it did.
+#[test]
+fn a_linked_store_folder_is_carried_as_it_is_and_the_migration_completes() {
+    let stores: [(&str, &str, &[u8]); 6] = [
+        ("bots", "migration.json", br#"{"version":1}"#),
+        ("hooks", "hooks.json", b"{}"),
+        ("goals", "sess_a.json", br#"{"version":1,"goal":null}"#),
+        ("human-gate", "grants.json", b"{}"),
+        ("schedules", "s.json", b"{}"),
+        ("tui-prompt-history", "p.json", br#"{"entries":[]}"#),
+    ];
+    for (store, file, good) in stores {
+        for nested in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+            std::fs::create_dir_all(roots.data.join(store)).unwrap();
+            let other = dir.path().join("other");
+            write(&other, file, b"{broken");
+            write(&other, &format!("{file}.bak"), good);
+            write(&other, &format!("{file}.{TEMP}"), b"half");
+            let link = if nested { roots.data.join(store).join("shared") } else { roots.data.join(store) };
+            if !nested {
+                std::fs::remove_dir(&link).unwrap();
+            }
+            link_dir(&other, &link);
+            let links = [link];
+            let pointed = link_targets(&links);
+            let before = files_of(&other);
+
+            migrator(&roots, None).run().unwrap();
+
+            assert_eq!(link_targets(&links), pointed, "{store} {nested}");
+            assert_eq!(files_of(&other), before, "{store} {nested}");
+            assert!(!roots.data.join(QUARANTINE_DIR).join("carried_set_aside").exists(), "{store} {nested}");
+        }
+    }
+}
+
+/// #416 for hooks: `<data>/hooks` is a link into another tool's tree whose `hooks.json` holds a hook for
+/// `mcp__linear-2__…`, a server this start merges into `linear` (and on Unix `<data>/hooks.json` links to such a file too).
+/// Nothing is rewritten through the link, and the hooks the runtime loads there match the surviving server's tools.
+#[test]
+fn a_linked_hooks_file_naming_a_merged_away_server_matches_the_surviving_one() {
+    const HOOKS: &[u8] = br#"{"hooks":{"PreToolUse":[{"matcher":"mcp__linear-2__.*","hooks":[{"type":"command","command":"exit 2"}]}]}}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+    let other = dir.path().join("other");
+    write(&roots.data, "mixdog-config.json", LINEAR_SERVERS);
+    write(&other, "hooks/hooks.json", HOOKS);
+    link_dir(&other.join("hooks"), &roots.data.join("hooks"));
+    #[cfg(unix)]
+    {
+        write(&other, "top.json", HOOKS);
+        std::os::unix::fs::symlink(other.join("top.json"), roots.data.join("hooks.json")).unwrap();
+    }
+    let before = files_of(&other);
+
+    migrator(&roots, None).run().unwrap();
+    let (data, cwd) = (roots.data.clone(), dir.path().to_path_buf());
+    let loaded = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+        use mixdog_rt::LaneToken as _;
+        mixdog_rt::testing::tokens()
+            .maintenance_io
+            .submit(&mixdog_rt::CancellationToken::new(), move |lane| mixdog_mcp::hook_bus::config::load_config(lane, &data, &cwd, None, None))
+            .unwrap()
+            .await
+            .unwrap()
+    });
+
+    assert_eq!(files_of(&other), before, "nothing is rewritten through the link");
+    let matchers: Vec<Option<String>> = loaded.config.events["PreToolUse"].iter().map(|group| group.matcher_text.clone()).collect();
+    assert_eq!(matchers, vec![Some("mcp__linear__.*".to_owned()); if cfg!(unix) { 2 } else { 1 }]);
+}
+
+/// #416, the repair of a damaged store file from its `.bak` on a plan an earlier build journaled with both in one item:
+/// the `.bak` has since become a link into another tool's tree. It is no good copy to repair from: nothing is read or
+/// restored through it, the run completes, and the link still points where it did.
+#[test]
+fn a_damaged_store_file_is_not_repaired_from_a_bak_reached_through_a_link() {
+    const GOOD: &[u8] = br#"{"version":1,"goal":null}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+    let (rel, bak) = ("goals/sess_a.json", "goals/sess_a.json.bak");
+    write(&roots.data, rel, b"{broken");
+    write(&roots.data, bak, GOOD);
+    let item = crate::plan::item(
+        &crate::stores::store_key(ItemKind::Goals),
+        KindGroup::Data,
+        ItemKind::Goals,
+        Contract::Preserve,
+        vec![planned_source(&roots, rel), planned_source(&roots, bak)],
+        None,
+    )
+    .unwrap();
+    journal_plan(&roots, vec![item]);
+    let other = dir.path().join("other");
+    write(&other, "good/copy.json", GOOD);
+    let link = roots.data.join("goals").join("sess_a.json.bak");
+    std::fs::remove_file(&link).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(other.join("good").join("copy.json"), &link).unwrap();
+    #[cfg(windows)]
+    link_dir(&other.join("good"), &link);
+    let links = [link];
+    let pointed = link_targets(&links);
+    let before = files_of(&other);
+
+    migrator(&roots, None).run().unwrap();
+
+    assert_eq!(link_targets(&links), pointed);
+    assert_eq!(files_of(&other), before);
+    assert_ne!(std::fs::read(roots.data.join(rel)).ok().as_deref(), Some(GOOD), "nothing is restored from the link");
+}
+
+/// One pack of a planned `store/workflows` moves into another tool's tree and is linked back before the run resumes, while
+/// another, still a folder of its own, is edited: the linked one is skipped unread, and the edited one still stops the
+/// run as a changed source.
+#[test]
+fn a_linked_pack_does_not_exempt_the_other_sources_of_its_store_from_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+    write(&roots.data, "workflows/shared/WORKFLOW.md", b"---\nname: shared\n---\nsteps\n");
+    write(&roots.data, "workflows/own/WORKFLOW.md", b"---\nname: own\n---\nsteps\n");
+    let cut: FaultHook = Arc::new(|point: &str| if point == "journal:plan:after" { Err(Blocked::journal("cut")) } else { Ok(()) });
+    assert!(migrator(&roots, Some(cut)).run().is_err(), "the first run ends once its plan is journaled");
+    let other = dir.path().join("other-shared");
+    std::fs::rename(roots.data.join("workflows").join("shared"), &other).unwrap();
+    link_dir(&other, &roots.data.join("workflows").join("shared"));
+    write(&roots.data, "workflows/own/WORKFLOW.md", b"---\nname: own\n---\nedited\n");
+
+    let changed = roots.data.join("workflows").join("own").join("WORKFLOW.md");
+    assert_eq!(migrator(&roots, None).run().unwrap_err(), Blocked::SourceChanged { path: changed });
+}
+
+/// `remove_if_planned` takes a planned file aside under a name only it gives, and judges an aside a 1.5.0 run left under the
+/// name it gave every file (`<file>.mixdog-migrated`) when its own is missing, as that run would have: the planned file
+/// held there is removed (`a`), and a serving writer's replacement is given back (`b`). A link at the 1.5.0 name (`c`) or
+/// at the planned name (`d`) is neither read, moved nor removed.
+#[test]
+fn removing_a_planned_file_judges_a_1_5_0_aside_and_leaves_links_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, other) = (dir.path().join("data"), dir.path().join("other"));
+    let planned = b"planned";
+    let (size, sha256) = (planned.len() as u64, durable::sha256_hex(planned));
+    write(&other, "shared/file", planned);
+    write(&data, "a.mixdog-migrated", planned);
+    write(&data, "b.mixdog-migrated", b"the writer's");
+    write(&data, "c", planned);
+    let links = [data.join("c.mixdog-migrated"), data.join("d")];
+    for link in &links {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(other.join("shared").join("file"), link).unwrap();
+        #[cfg(windows)]
+        link_dir(&other.join("shared"), link);
+    }
+    let pointed = link_targets(&links);
+
+    for name in ["a", "b", "c", "d"] {
+        durable::remove_if_planned(&data.join(name), size, &sha256).unwrap();
+    }
+
+    let mut left: Vec<String> = std::fs::read_dir(&data).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["b", "c.mixdog-migrated", "d"], "the planned files and the judged asides are gone");
+    assert_eq!(std::fs::read(data.join("b")).unwrap(), b"the writer's");
+    assert_eq!(link_targets(&links), pointed);
+    assert_eq!(std::fs::read(other.join("shared").join("file")).unwrap(), planned);
+}
+
+/// #416, a journal staged unread: a damaged `agents/<id>/agent.json` beside a good `.bak` is planned while `<data>/agents`
+/// is a folder of its own; the folder then moves into another tool's tree and is linked back, and the resumed run is cut
+/// right after one item of that file (the set-aside of the damaged file, or the restore of its `.bak`) took its first
+/// step unread. The person then puts the folder back in place. The next run completes, and the policy file is still
+/// there: restored when only the set-aside was settled through the link, as it was when the restore was.
+#[test]
+fn an_item_settled_unread_through_a_link_completes_once_the_link_is_gone() {
+    const DAMAGED: &[u8] = b"{broken";
+    const GOOD: &[u8] = br#"{"connectors":{"off":["gmail"]}}"#;
+    let rel = "agents/bak/agent.json";
+    let restore = crate::stores::store_file_key(ItemKind::Agents, rel);
+    let set_aside = crate::plan::retain_key(Root::Data, rel);
+    for (unread, left) in [(set_aside, GOOD), (restore, DAMAGED)] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None };
+        write(&roots.data, rel, DAMAGED);
+        write(&roots.data, &format!("{rel}.bak"), GOOD);
+        let planned: FaultHook = Arc::new(|point: &str| if point == "journal:plan:after" { Err(Blocked::journal("cut")) } else { Ok(()) });
+        assert!(migrator(&roots, Some(planned)).run().is_err(), "the first run ends once its plan is journaled");
+        let (agents, other) = (roots.data.join("agents"), dir.path().join("other-agents"));
+        std::fs::rename(&agents, &other).unwrap();
+        link_dir(&other, &agents);
+        let points = [format!("journal:staged:{unread}:after"), format!("journal:quarantined:{unread}:after")];
+        let cut: FaultHook = Arc::new(move |at: &str| if points.iter().any(|point| point == at) { Err(Blocked::journal("cut")) } else { Ok(()) });
+        assert!(migrator(&roots, Some(cut)).run().is_err(), "{unread} took its first step through the link");
+        assert_eq!(std::fs::read(other.join("bak").join("agent.json")).unwrap(), DAMAGED, "nothing is restored through the link");
+        unlink_dir(&agents);
+        std::fs::rename(&other, &agents).unwrap();
+
+        migrator(&roots, None).run().unwrap();
+
+        assert_eq!(std::fs::read(roots.data.join(rel)).unwrap(), left, "{unread}");
+        assert_eq!(std::fs::read(roots.data.join(format!("{rel}.bak"))).unwrap(), GOOD, "{unread}");
+    }
+}
+
 #[test]
 fn damaged_singletons_follow_1_4_5_reader_behavior_and_report_repairs() {
     // With good `.bak`: projects.json, plugins/registry.json (owner-only), and project-connectors.json

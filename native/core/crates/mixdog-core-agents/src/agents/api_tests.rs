@@ -51,6 +51,126 @@ impl ConnectorCatalog for Live {
     }
 }
 
+/// A catalog of one connector, `linear`, whose server connects no catalog connector the defaults would ask for.
+struct Linear;
+
+#[async_trait]
+impl ConnectorCatalog for Linear {
+    async fn installed(&self) -> Result<Vec<String>, String> {
+        Ok(vec!["linear".into()])
+    }
+    async fn tool_names(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(vec!["list_issues".into()])
+    }
+    fn connector_of(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+const LINEAR_2_OFF: &[u8] = br#"{"connectors":{"off":["linear-2"]}}"#;
+const LINEAR_TOOL: &str = "mcp__linear__list_issues";
+
+/// A directory link: a junction on Windows (it needs no privilege), a symlink elsewhere.
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(made.status.success(), "mklink: {}", String::from_utf8_lossy(&made.stderr));
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// Ada, saved, whose policy switches off `linear-2`; with `linked`, her folder is then moved under `elsewhere` and linked
+/// back. Answers her `agent.json`, and the connector switches and dispatch's policy over the same data folder.
+async fn ada(agents: &Arc<AgentDefinitions>, elsewhere: Option<&Path>) -> (std::path::PathBuf, AgentConnectors, Arc<mixdog_mcp::permissions::ConnectorPolicy>) {
+    agents.save(json!({ "name": "Ada", "body": "Body" }).as_object().unwrap()).await.unwrap();
+    let data = dir_data(agents);
+    let mut folder = data.join("agents").join("ada");
+    if let Some(elsewhere) = elsewhere {
+        let kept = elsewhere.join("ada");
+        std::fs::rename(&folder, &kept).unwrap();
+        link_dir(&kept, &folder);
+        folder = kept;
+    }
+    write(&folder.join("agent.json"), LINEAR_2_OFF).unwrap();
+    let connectors = AgentConnectors::new(agents.clone(), Arc::new(Linear));
+    let tokens = mixdog_rt::testing::tokens();
+    let io = mixdog_mcp::permissions::PolicyIo { maintenance: tokens.maintenance_io, interactive: tokens.interactive_io, durability: tokens.durability_io };
+    (folder.join("agent.json"), connectors, mixdog_mcp::permissions::ConnectorPolicy::new(data, io))
+}
+
+/// #416: Ada's folder is a link into another tool's tree, whose policy switches off `linear-2`, which a start merged into
+/// `linear` and recorded for that policy. Settings reads it as dispatch does: `linear` shows off and its tool reads
+/// `disabled` in both; switching `linear` on from Settings writes that choice, and both then read it on.
+#[tokio::test]
+async fn settings_read_a_linked_policy_through_the_recorded_merges_as_dispatch_does() {
+    use mixdog_mcp::permissions::Permission;
+    let (_dir, agents) = writable(json!({})).await;
+    let agents = Arc::new(agents);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (_, connectors, dispatch) = ada(&agents, Some(elsewhere.path())).await;
+    write(&dir_data(&agents).join("connector-merge-pending.json"), br#"{"merged":[{"name":"linear","from":["linear","linear-2"]}]}"#).unwrap();
+
+    dispatch.reload().await;
+    assert_eq!(connectors.list("ada").await.unwrap(), json!([{ "id": "linear", "enabled": false }]));
+    assert_eq!(connectors.tool_permission("ada", "linear", "list_issues").await.unwrap(), Permission::Disabled);
+    assert_eq!(dispatch.permission("ada", LINEAR_TOOL), Permission::Disabled);
+
+    connectors.set_enabled("ada", &json!("linear"), &json!(true), false).await.unwrap();
+    dispatch.reload().await;
+    assert_eq!(connectors.list("ada").await.unwrap(), json!([{ "id": "linear", "enabled": true }]));
+    assert_eq!(connectors.tool_permission("ada", "linear", "list_issues").await.unwrap(), Permission::Auto);
+    assert_eq!(dispatch.permission("ada", LINEAR_TOOL), Permission::Auto);
+}
+
+/// In an installation with no link, the zero-length merge record a cut 1.4.5 start left is not read: Settings shows Ada's
+/// policy as v1.5.0 did, `linear` on beside the `linear-2` it switches off, as dispatch reads it, and switching `linear` off
+/// saves that choice over her policy, nothing else.
+#[tokio::test]
+async fn without_a_link_settings_show_and_save_a_policy_whatever_the_merge_record_holds() {
+    use mixdog_mcp::permissions::Permission;
+    let (_dir, agents) = writable(json!({})).await;
+    let agents = Arc::new(agents);
+    let (file, connectors, dispatch) = ada(&agents, None).await;
+    write(&dir_data(&agents).join("connector-merge-pending.json"), b"").unwrap();
+
+    dispatch.reload().await;
+    assert_eq!(connectors.list("ada").await.unwrap(), json!([{ "id": "linear", "enabled": true }]));
+    assert_eq!(connectors.tool_permission("ada", "linear", "list_issues").await.unwrap(), Permission::Auto);
+    assert_eq!(dispatch.permission("ada", LINEAR_TOOL), Permission::Auto);
+
+    connectors.set_enabled("ada", &json!("linear"), &json!(false), false).await.unwrap();
+    dispatch.reload().await;
+    let stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(stored["connectors"], json!({ "off": ["linear", "linear-2"] }));
+    assert_eq!(connectors.list("ada").await.unwrap(), json!([{ "id": "linear", "enabled": false }]));
+    assert_eq!(dispatch.permission("ada", LINEAR_TOOL), Permission::Disabled);
+}
+
+/// #416: Ada's folder is a link into another tool's tree and the merge record parses but holds no valid group. Settings
+/// shows her policy as dispatch enforces it, every connector off, and refuses an edit, saying why, rather than save a policy
+/// derived from that view: her `agent.json` stays as it is.
+#[tokio::test]
+async fn settings_refuse_to_edit_a_linked_policy_while_the_merge_record_does_not_read() {
+    use mixdog_mcp::permissions::Permission;
+    let (_dir, agents) = writable(json!({})).await;
+    let agents = Arc::new(agents);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (file, connectors, dispatch) = ada(&agents, Some(elsewhere.path())).await;
+    write(&dir_data(&agents).join("connector-merge-pending.json"), br#"{"merged":[{"name":"linear","frum":["linear","linear-2"]}]}"#).unwrap();
+
+    dispatch.reload().await;
+    assert_eq!(connectors.list("ada").await.unwrap(), json!([{ "id": "linear", "enabled": false }]));
+    assert_eq!(connectors.tool_permission("ada", "linear", "list_issues").await.unwrap(), Permission::Disabled);
+    assert_eq!(dispatch.permission("ada", LINEAR_TOOL), Permission::Disabled);
+    for enabled in [true, false] {
+        let refusal = connectors.set_enabled("ada", &json!("linear"), &json!(enabled), false).await.unwrap_err();
+        assert!(matches!(&refusal, AgentsError::Refused(message) if message == HELD_POLICY), "{refusal:?}");
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), LINEAR_2_OFF);
+}
+
 #[tokio::test]
 async fn a_connector_installed_while_an_edit_waits_is_not_enabled_by_migrating_a_legacy_policy() {
     let (_dir, agents) = writable(serde_json::json!({})).await;

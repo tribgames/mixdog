@@ -10,6 +10,7 @@ mod ajv_stack;
 pub mod config;
 pub mod connector_accounts;
 pub mod connector_instructions;
+pub mod connector_merges;
 pub mod connector_model;
 pub mod connector_transport;
 pub mod connectors;

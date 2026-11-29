@@ -325,6 +325,23 @@ pub fn symlink_metadata<P: ReadProof>(lane: &P, path: &Path) -> io::Result<Metad
     mixdog_fsio::symlink_metadata(lane, path)
 }
 
+/// The first name on the way from `base` to `path`, `path` itself included, that is a link (symlink, junction) or whose
+/// metadata does not read (no proof it is not one); `None` when there is none, a name is gone before one, or `path` is
+/// not under `base`. `base` itself is not judged: a data dir kept elsewhere through a link is still the data dir.
+pub fn link_below<P: ReadProof>(lane: &P, base: &Path, path: &Path) -> Option<PathBuf> {
+    let mut at = base.to_path_buf();
+    for part in path.strip_prefix(base).ok()?.components() {
+        at.push(part);
+        match mixdog_fsio::symlink_metadata(lane, &at) {
+            Ok(meta) if meta.file_type().is_symlink() => return Some(at),
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return None,
+            Err(_) => return Some(at),
+        }
+    }
+    None
+}
+
 /// `rmSync(path, { recursive: true })`: the directory and what it holds; a missing path is an
 /// error.
 pub fn remove_dir_all<P: WriteProof>(lane: &P, path: &Path) -> io::Result<()> {

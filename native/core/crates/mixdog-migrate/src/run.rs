@@ -904,7 +904,8 @@ impl Migrator {
     /// can delete converts ([`Retention::candidate`]). A run that finds the phase judges nothing, on whatever day it runs;
     /// one cut before it judges again, at the time of the first verdict when there is one. Each session's header is read
     /// once, by the sources its conversion would read. A session whose deletion is more than removing its own files
-    /// ([`RetentionFacts::bound`], or one a goal, a connector conversation or a worktree names) is never settled here: it
+    /// ([`RetentionFacts::bound`], or one a goal, a connector conversation or a worktree names, every one while one of those
+    /// stores is reached through a link) is never settled here: it
     /// converts and is left to the product's retention. So is one a person has asked for: an open is either seen by the
     /// verdict, which then keeps the session and its tree, or finds the session already gone ([`Waiting::expire`]).
     /// Opens are served at every moment of it ([`Self::while_serving`]): one of a session no verdict can delete waits
@@ -931,7 +932,7 @@ impl Migrator {
             }
             let item = shared.with_sources(item)?;
             if let Some(facts) = self.driver(&item)?.retention_facts(cx, &item, &fields)? {
-                let bound = facts.bound || linked.contains(id);
+                let bound = facts.bound || linked.as_ref().is_none_or(|ids| ids.contains(id));
                 read.lock().expect("retention facts").insert(id.to_owned(), (facts.header, bound));
             }
             Ok(())
@@ -1259,8 +1260,13 @@ impl Migrator {
         match progress.state {
             ItemState::Disposed => return Ok(()),
             ItemState::Verified => {
-                // Sources kept are the target, or a database that is not Mixdog's.
-                if !(driver.keeps_sources(item) || crate::stores::keeps_catalog_item(item, &self.roots.data)) {
+                // Sources kept are the target, a database that is not Mixdog's, one reached through a link, or the record of
+                // connector merges a file there is still read through.
+                if !(driver.keeps_sources(item)
+                    || crate::stores::keeps_catalog_item(item, &self.roots.data)
+                    || crate::stores::through_link(item, &self.roots)
+                    || crate::connectors::keeps_record(item, &self.roots.data)?)
+                {
                     self.remove_sources(shared, cx, item)?;
                 }
             }

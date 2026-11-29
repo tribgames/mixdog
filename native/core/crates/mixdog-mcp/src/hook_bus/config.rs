@@ -12,9 +12,12 @@ use mixdog_rt::MaintenanceIo;
 use serde_json::Value;
 
 use super::rules::normalize_rules;
+use crate::connector_merges;
+use crate::connector_merges::Merges;
 use crate::hooks::HookConfigEntry;
 use crate::hooks::HookEvents;
 use crate::hooks::HookSources;
+use crate::hooks::SourceType;
 use crate::hooks::config_entries;
 use crate::hooks::config_report;
 use crate::hooks::merge_events;
@@ -35,6 +38,9 @@ pub struct HookConfig {
     /// The rules the rules file itself holds (its `toolBefore` list), used when no hooks file
     /// supplied legacy rules.
     pub fallback_rules: Vec<Value>,
+    /// Why every connector tool call is denied: a hooks file reached through a link is in scope while the connector merge
+    /// record does not read, so a rule of it naming a merged-away server cannot be judged.
+    pub connectors_denied: Option<String>,
 }
 
 pub struct Loaded {
@@ -112,6 +118,22 @@ pub fn read_document(lane: &InLane<MaintenanceIo>, path: &Path, restore: bool) -
     Err(Unreadable::Damaged(damage))
 }
 
+/// The rules file reached through a link, read where it is: a damaged one is read from its last good copy `<file>.bak`,
+/// which is not restored, so nothing there is renamed or written (`crate::permissions` reads a linked policy so).
+fn read_in_place(lane: &InLane<MaintenanceIo>, path: &Path) -> Result<Option<Value>, Unreadable> {
+    match read_document(lane, path, false) {
+        Err(Unreadable::Damaged(problem)) => {
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(".bak");
+            match read_document(lane, Path::new(&backup), false) {
+                Ok(Some(value)) => Ok(Some(value)),
+                _ => Err(Unreadable::Damaged(problem)),
+            }
+        }
+        read => read,
+    }
+}
+
 fn fold_document(config: &mut HookConfig, entry: &HookConfigEntry, parsed: &Value) {
     if parsed.get("disableAllHooks").is_some() {
         config.disabled = parsed.get("disableAllHooks") == Some(&Value::Bool(true));
@@ -131,23 +153,58 @@ fn fold_document(config: &mut HookConfig, entry: &HookConfigEntry, parsed: &Valu
     }
 }
 
-/// Loads the configuration that applies at `cwd`, reusing `previous` while no file changed.
+/// Loads the configuration that applies at `cwd`, reusing `previous` while no file changed. A data-dir hooks file reached
+/// through a link is read through the connector merges recorded for it (`crate::connector_merges`), and every connector
+/// tool call is denied while that record does not read ([`HookConfig::connectors_denied`]); the other files were rewritten
+/// by the migration and the record is not read for them. The rules file is repaired only when it is not reached through a
+/// link; through one, a damaged rules file is read from its backup ([`read_in_place`]).
 pub fn load_config(lane: &InLane<MaintenanceIo>, data_dir: &Path, cwd: &Path, env_file: Option<&Path>, previous: Option<Arc<HookConfig>>) -> Loaded {
     let trusted = read_trusted_projects(lane, data_dir);
     let plugins = read_registry(lane, data_dir);
     let entries = config_entries(&HookSources { env_file, data_dir, project_dir: cwd, trusted_projects: &trusted, plugins: &plugins });
     #[allow(clippy::disallowed_methods, reason = "runs as a maintenance-lane job (InLane proof)")]
     let project_exists = cwd.exists();
-    let (key, cacheable) = cache_key(&entries);
-    if cacheable && let Some(previous) = previous.filter(|p| p.key == key) {
-        return Loaded { config: previous, project_exists, fresh: false };
+    let linked: Vec<bool> =
+        entries.iter().map(|entry| entry.source_type == SourceType::Data && mixdog_statefile::link_below(lane, data_dir, &entry.path).is_some()).collect();
+    let merges = linked.contains(&true).then(|| data_dir.join(connector_merges::PENDING_FILE));
+    let held = previous.as_ref().is_some_and(|previous| previous.connectors_denied.is_some());
+    let (mut key, mut cacheable) = cache_key(&entries);
+    if let Some(merges) = &merges {
+        match stamp(merges) {
+            Ok(found) => key.push_str(&format!("\n{}|{}", merges.display(), found.unwrap_or_default())),
+            Err(()) => cacheable = false,
+        }
     }
-    let rules_path = env_file.map_or_else(|| data_dir.join("hooks.json"), Path::to_path_buf);
-    let rules_path = std::path::absolute(&rules_path).unwrap_or(rules_path);
+    if cacheable && let Some(previous) = previous.filter(|p| p.key == key) {
+        // A record that did not read is read again each time, until it does.
+        let unread = |merges: &PathBuf| connector_merges::read_merges(lane, merges) == Merges::Unreadable;
+        if previous.connectors_denied.is_none() || merges.as_ref().is_some_and(unread) {
+            return Loaded { config: previous, project_exists, fresh: false };
+        }
+    }
     let mut config = HookConfig::default();
-    let mut cacheable = cacheable;
-    for entry in &entries {
-        let parsed = match read_document(lane, &entry.path, entry.path == rules_path) {
+    let renames = match merges.as_ref().map(|merges| (merges, connector_merges::read_merges(lane, merges))) {
+        None => Vec::new(),
+        Some((_, Merges::Groups(groups))) => connector_merges::renames(&groups),
+        Some((merges, Merges::Unreadable)) => {
+            let file = entries.iter().zip(&linked).find(|(_, linked)| **linked).map(|(entry, _)| entry.path.display().to_string()).unwrap_or_default();
+            config.connectors_denied = Some(format!(
+                "connector tools are unavailable: {} does not read, so the hooks in {file}, kept through a link, may name a connector merged since and cannot be judged; repair that record",
+                merges.display()
+            ));
+            if !held {
+                config.errors.push((merges.clone(), "the connector merge record does not read: connector tool calls are denied until it does".to_owned()));
+            }
+            Vec::new()
+        }
+    };
+    let rules_path = env_file.map_or_else(|| data_dir.join("hooks.json"), Path::to_path_buf);
+    let rules_linked = mixdog_statefile::link_below(lane, data_dir, &rules_path).is_some();
+    let rules_path = std::path::absolute(&rules_path).unwrap_or(rules_path);
+    let read_rules = |path: &Path| if rules_linked { read_in_place(lane, path) } else { read_document(lane, path, true) };
+    for (entry, linked) in entries.iter().zip(&linked) {
+        let read = if entry.path == rules_path { read_rules(&entry.path) } else { read_document(lane, &entry.path, false) };
+        let mut parsed = match read {
             Ok(Some(parsed)) => parsed,
             Ok(None) => continue,
             Err(Unreadable::Damaged(problem)) => {
@@ -160,9 +217,18 @@ pub fn load_config(lane: &InLane<MaintenanceIo>, data_dir: &Path, cwd: &Path, en
                 continue;
             }
         };
+        if *linked {
+            connector_merges::rename_in_hooks(&mut parsed, &renames);
+        }
         fold_document(&mut config, entry, &parsed);
     }
-    config.fallback_rules = read_document(lane, &rules_path, true).ok().flatten().map(|d| normalize_rules(&d)).unwrap_or_default();
+    let fallback = read_rules(&rules_path).ok().flatten().map(|mut document| {
+        if env_file.is_none() && rules_linked {
+            connector_merges::rename_in_hooks(&mut document, &renames);
+        }
+        normalize_rules(&document)
+    });
+    config.fallback_rules = fallback.unwrap_or_default();
     config.standard = !config.events.is_empty();
     config.key = if cacheable { key } else { String::new() };
     Loaded { config: Arc::new(config), project_exists, fresh: true }

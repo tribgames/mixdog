@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use mixdog_mcp::connector_merges::Merges;
 use mixdog_mcp::connectors::group_id;
 use mixdog_mcp::permissions::Permission;
 use mixdog_mcp::permissions::Policy;
@@ -132,6 +133,31 @@ impl Parsed {
         }
     }
 
+    fn policy(&self) -> Policy {
+        let tools = self
+            .tools
+            .iter()
+            .map(|(id, own)| {
+                let own = own.as_object().into_iter().flatten().filter_map(|(tool, p)| Some((tool.clone(), Permission::parse(p.as_str()?)?))).collect();
+                (id.clone(), own)
+            })
+            .collect();
+        Policy { allow: self.allow.as_ref().map(|allow| allow.iter().cloned().collect()), off: self.off.iter().cloned().collect(), tools }
+    }
+
+    fn of_policy(policy: &Policy) -> Self {
+        let tools = policy
+            .tools
+            .iter()
+            .map(|(id, own)| (id.clone(), Value::Object(own.iter().map(|(tool, p)| (tool.clone(), Value::String(p.name().to_owned()))).collect())))
+            .collect();
+        Self {
+            allow: policy.allow.as_ref().map(|allow| utf16_sorted(allow.iter().cloned().collect())),
+            off: utf16_sorted(policy.off.iter().cloned().collect()),
+            tools,
+        }
+    }
+
     /// The object Node holds: `{ off, tools }`, with `allow` first for a legacy list.
     pub fn json(&self) -> Value {
         let mut out = Map::new();
@@ -152,6 +178,10 @@ pub enum Stored {
     Policy(Parsed),
     /// A policy that cannot be trusted: no connector is on.
     DenyAll,
+    /// A policy reached through a link while the record of connector merges does not read: what its names mean now is
+    /// unknown, so no connector is on, as dispatch reads it, and it is not edited
+    /// ([`mixdog_mcp::connector_merges::HELD_POLICY`]).
+    Held,
 }
 
 impl Stored {
@@ -160,6 +190,18 @@ impl Stored {
             RawPolicy::Absent => Self::Absent,
             RawPolicy::Field(field) => Parsed::of_field(&field).map_or(Self::Absent, Self::Policy),
             RawPolicy::DenyAll => Self::DenyAll,
+        }
+    }
+
+    /// The policy of a file reached through a link read through the recorded connector merges, as dispatch reads it
+    /// (`mixdog_mcp::connector_merges`): a merged-away server it names is the surviving one, and while the record does not
+    /// read it is [`Self::Held`].
+    pub(super) fn merged(self, merges: &Merges) -> Self {
+        let Self::Policy(parsed) = &self else { return self };
+        match merges.policy(parsed.policy()) {
+            None => Self::Held,
+            Some(policy) if policy == parsed.policy() => self,
+            Some(policy) => Self::Policy(Parsed::of_policy(&policy)),
         }
     }
 
@@ -172,7 +214,7 @@ impl Stored {
         match self {
             Self::Absent => None,
             Self::Policy(policy) => Some(policy.clone()),
-            Self::DenyAll => Some(Parsed::deny_all()),
+            Self::DenyAll | Self::Held => Some(Parsed::deny_all()),
         }
     }
 

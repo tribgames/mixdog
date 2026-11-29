@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::tests::drivers;
 use super::tests::journal_records;
+use super::tests::link_dir;
 use super::tests::write;
 use super::*;
 
@@ -174,6 +175,75 @@ fn an_expired_session_is_removed_unconverted_unless_something_else_is_bound_to_i
         assert!(data.join("sessions").join(id).is_dir(), "{id} converts");
     }
     assert!(data.join("tool-results/sess_tools/1.txt").exists());
+}
+
+/// Makes `link` a link to `file`: a symlink on Unix; on Windows, where a link to a file needs a privilege, a junction to the
+/// folder holding it, which the plan reads no more than a link to the file.
+fn link_file(file: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(file, link).unwrap();
+    #[cfg(windows)]
+    link_dir(file.parent().unwrap(), link);
+}
+
+/// #416: a store that names the sessions it keeps (the goals, the connector conversations, the worktree registry) is kept
+/// in another tool's tree or a synced folder and linked in, as a whole folder, one file or its `.bak`. The plan does not read
+/// it, so its names are unknown: the judgement expires no session that run, neither the one it names nor any other.
+#[test]
+fn a_session_naming_store_reached_through_a_link_expires_no_session() {
+    const GOAL: &[u8] = br#"{"version":1,"goal":{"sessionId":"sess_named"}}"#;
+    const CONVERSATIONS: &[u8] = br#"{"sess_named":{"notion":"notion"}}"#;
+    const WORKTREES: &[u8] = br#"{"version":1,"entries":{"w1":{"ownerSessionId":"sess_named"}}}"#;
+    let cases: [(&str, fn(&Path, &Path)); 7] = [
+        ("goals", |data, other| {
+            write(other, "goals/sess_named.json", GOAL);
+            link_dir(&other.join("goals"), &data.join("goals"));
+        }),
+        ("a goal file", |data, other| {
+            write(other, "goal/sess_named.json", GOAL);
+            std::fs::create_dir_all(data.join("goals")).unwrap();
+            link_file(&other.join("goal").join("sess_named.json"), &data.join("goals").join("sess_named.json"));
+        }),
+        ("a goal history", |data, other| {
+            write(other, "history/1.json", br#"{"version":1,"goal":null}"#);
+            std::fs::create_dir_all(data.join("goals").join("history")).unwrap();
+            link_dir(&other.join("history"), &data.join("goals").join("history").join("sess_named"));
+        }),
+        ("the conversations", |data, other| {
+            write(other, "conversations/by-conversation.json", CONVERSATIONS);
+            link_file(&other.join("conversations").join("by-conversation.json"), &data.join("connector-accounts-by-conversation.json"));
+        }),
+        ("the conversations' .bak", |data, other| {
+            write(data, "connector-accounts-by-conversation.json", b"{}");
+            write(other, "conversations/by-conversation.json.bak", CONVERSATIONS);
+            link_file(&other.join("conversations").join("by-conversation.json.bak"), &data.join("connector-accounts-by-conversation.json.bak"));
+        }),
+        ("the worktree folder", |data, other| {
+            write(other, "worktrees/registry.json", WORKTREES);
+            link_dir(&other.join("worktrees"), &data.join("worktrees-v1"));
+        }),
+        ("the worktree registry", |data, other| {
+            write(other, "worktrees/registry.json", WORKTREES);
+            std::fs::create_dir_all(data.join("worktrees-v1")).unwrap();
+            link_file(&other.join("worktrees").join("registry.json"), &data.join("worktrees-v1").join("registry.json"));
+        }),
+    ];
+    for (case, link) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots(dir.path());
+        let data = &roots.data;
+        for id in ["sess_plain", "sess_named"] {
+            session(data, id, OLD, "");
+        }
+        link(data, &dir.path().join("other"));
+
+        serving(&roots, Some(Week::at(NOW)), None).run().unwrap();
+
+        assert_eq!(expired(&roots), BTreeMap::new(), "{case}");
+        for id in ["sess_plain", "sess_named"] {
+            assert!(data.join("sessions").join(id).is_dir(), "{id} converts ({case})");
+        }
+    }
 }
 
 /// A connector or worktree store that does not parse is set aside and names no session: the judgement reads neither, in

@@ -8,6 +8,7 @@
 //! of its status pulse is a speed device and is not ported.
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test fixtures move, link and read agent folders")]
 mod api_tests;
 mod avatar;
 mod catalog_json;
@@ -97,6 +98,9 @@ use mixdog_core_rooms::rooms::RoomError;
 use mixdog_core_rooms::rooms::home::Presence;
 use mixdog_core_rooms::rooms::service::KnownAgent;
 use mixdog_core_rooms::rooms::sessions::AgentCatalog;
+use mixdog_mcp::connector_merges::HELD_POLICY;
+use mixdog_mcp::connector_merges::PENDING_FILE;
+use mixdog_mcp::connector_merges::read_merges;
 use mixdog_mcp::permissions::read_raw_policy;
 
 type AgentStoreBackup = Arc<dyn Fn(&mixdog_rt::InLane<DurabilityIo>, &str) + Send + Sync>;
@@ -467,9 +471,20 @@ impl AgentDefinitions {
             })
             .await?
             .map_err(AgentsError::Refused)?;
-        // A read on the writers' lane, so it sees what they stored; it waits out a full lane.
-        let raw = on_lane_wait(writes.lane, &CancellationToken::new(), move |lane| read_raw_policy(lane, &file)).await.map_err(AgentsError::Lane)?;
-        Ok(Stored::of_raw(raw))
+        // A read on the writers' lane, so it sees what they stored; it waits out a full lane. A policy reached through a
+        // link is read through the recorded connector merges, as dispatch enforces it; any other as it is.
+        let data = self.folders.data.clone();
+        let (raw, merges) = on_lane_wait(writes.lane, &CancellationToken::new(), move |lane| {
+            let merges = mixdog_statefile::link_below(lane, &data, &file).map(|_| read_merges(lane, &data.join(PENDING_FILE)));
+            (read_raw_policy(lane, &file), merges)
+        })
+        .await
+        .map_err(AgentsError::Lane)?;
+        let stored = Stored::of_raw(raw);
+        Ok(match merges {
+            Some(merges) => stored.merged(&merges),
+            None => stored,
+        })
     }
 
     /// `updateAgentConnectorPolicy(agentId, derive)`: a read-modify-write of the policy as one turn
@@ -498,6 +513,9 @@ impl AgentDefinitions {
         let turn = lifecycle(&self.folders.data, &id).await;
         let seen = snapshot.await.map_err(AgentsError::Refused)?;
         let current = self.connector_policy(&id).await?;
+        if current == Stored::Held {
+            return Err(AgentsError::Refused(HELD_POLICY.to_owned()));
+        }
         let next = connectors::policy_input(&derive(&current, seen).map_err(AgentsError::Refused)?).map_err(AgentsError::Refused)?;
         let wanted = id.clone();
         let file = self

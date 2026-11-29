@@ -354,18 +354,40 @@ pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
 /// aside under a name nothing else writes, in one rename, and judged there: the planned file is deleted; any other is that
 /// writer's, and is given back unless a newer one already stands in its place.
 /// In that case keep the displaced replacement under its aside name. An aside
-/// a run left when it ended in between is judged first.
+/// a run left when it ended in between is judged first. The aside name carries the planned digest, so the file judged is
+/// one of a name only this function gives; only a regular file is taken aside or judged, so nothing is read through a link,
+/// and a link at either name stays as it is. Without one, an aside a 1.5.0 run left under the name it gave every file
+/// (`<file>.mixdog-migrated`) is judged as that run would have.
 pub fn remove_if_planned(path: &Path, size: u64, sha256: &str) -> Result<()> {
-    let mut aside = path.as_os_str().to_owned();
-    aside.push(".mixdog-migrated");
-    let aside = Path::new(&aside);
-    if !exists(aside)? {
-        match fs::rename(path, aside) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(Blocked::io("rename", path, e)),
+    let named = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        std::path::PathBuf::from(name)
+    };
+    let planned = named(&format!(".mixdog-migrated.{}", sha256.get(..16).unwrap_or(sha256)));
+    let legacy = named(".mixdog-migrated");
+    let kind = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta.file_type())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Blocked::io("stat", path, e)),
+    };
+    let aside = match kind(&planned)? {
+        Some(found) if !found.is_file() => return Ok(()),
+        Some(_) => planned,
+        None if kind(&legacy)?.is_some_and(|found| found.is_file()) => legacy,
+        None => {
+            if !kind(path)?.is_some_and(|found| found.is_file()) {
+                return Ok(());
+            }
+            match fs::rename(path, &planned) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(Blocked::io("rename", path, e)),
+            }
+            planned
         }
-    }
+    };
+    let aside = aside.as_path();
     let (found_size, found_sha256) = hash_file(aside)?;
     if found_size != size || found_sha256 != sha256 {
         match fs::hard_link(aside, path) {
@@ -416,8 +438,9 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// Entries of a directory (name, is_dir), sorted by name; empty when it does not exist.
-pub fn list_dir(path: &Path) -> Result<Vec<(String, bool)>> {
+/// Entries of a directory with the type of each entry itself (a link's, not its target's), sorted by name; empty when it
+/// does not exist.
+fn entries(path: &Path) -> Result<Vec<(String, fs::FileType)>> {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -427,28 +450,74 @@ pub fn list_dir(path: &Path) -> Result<Vec<(String, bool)>> {
     for entry in entries {
         let entry = entry.map_err(|e| Blocked::io("list", path, e))?;
         let kind = entry.file_type().map_err(|e| Blocked::io("stat", &entry.path(), e))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        out.push((name, kind.is_dir()));
+        out.push((entry.file_name().to_string_lossy().into_owned(), kind));
     }
-    out.sort();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
 
-/// Every file under `dir`, as `/`-separated paths relative to `dir`, sorted.
+/// Entries of a directory (name, is_dir), sorted by name; empty when it does not exist. A link is not a directory.
+pub fn list_dir(path: &Path) -> Result<Vec<(String, bool)>> {
+    Ok(entries(path)?.into_iter().map(|(name, kind)| (name, kind.is_dir())).collect())
+}
+
+/// Every file under `dir`, as `/`-separated paths relative to `dir`, sorted. Anything that is not a directory is a file,
+/// a link included.
 pub fn walk_files(dir: &Path) -> Result<Vec<String>> {
+    walk(dir, Walk::Files)
+}
+
+/// [`walk_files`] over a store people may keep, or a folder or file of, in another tool's tree and link in: a link
+/// (symlink, junction), `dir` itself included, is neither descended into nor listed, so nothing it points at is read or
+/// removed and it stays as it is. A `dir` whose metadata does not read is no proof it is not a link: it lists nothing.
+pub fn walk_files_unlinked(dir: &Path) -> Result<Vec<String>> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if !meta.file_type().is_symlink() => walk(dir, Walk::Unlinked),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// The links under `dir` at any depth, `dir` itself not judged, as [`walk_files`] names them: none is followed.
+pub fn walk_links(dir: &Path) -> Result<Vec<String>> {
+    walk(dir, Walk::Links)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    Files,
+    Unlinked,
+    Links,
+}
+
+fn walk(dir: &Path, what: Walk) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let mut stack = vec![String::new()];
     while let Some(rel) = stack.pop() {
         let abs = if rel.is_empty() { dir.to_path_buf() } else { dir.join(&rel) };
-        for (name, is_dir) in list_dir(&abs)? {
-            let child = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-            if is_dir {
+        for (name, kind) in entries(&abs)? {
+            let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            if kind.is_symlink() && what != Walk::Files {
+                if what == Walk::Links {
+                    out.push(child);
+                }
+            } else if kind.is_dir() {
                 stack.push(child);
-            } else {
+            } else if what != Walk::Links {
                 out.push(child);
             }
         }
     }
     out.sort();
     Ok(out)
+}
+
+/// Whether `rel` (`/`-separated, under `base`) is reached through a link (symlink, junction): a folder on the way or the
+/// name itself, or one whose metadata does not read, no proof it is not one ([`mixdog_statefile::link_below`]).
+pub fn through_link(base: &Path, rel: &str) -> bool {
+    mixdog_statefile::link_below(&mixdog_fsio::Unlaned, base, &base.join(rel)).is_some()
+}
+
+/// Whether `path` is a directory, a link to one included.
+pub fn is_dir(path: &Path) -> bool {
+    path.is_dir()
 }

@@ -21,8 +21,14 @@ use std::sync::LazyLock;
 use icu_collator::CollatorBorrowed;
 use icu_collator::options::CollatorOptions;
 use icu_locale_core::Locale;
-use mixdog_js::JsRegex;
 use mixdog_js::js_trim;
+pub use mixdog_mcp::connector_merges::Group;
+pub use mixdog_mcp::connector_merges::PENDING_FILE;
+use mixdog_mcp::connector_merges::groups_of;
+use mixdog_mcp::connector_merges::map_policy;
+use mixdog_mcp::connector_merges::record;
+use mixdog_mcp::connector_merges::rename_in_hooks;
+use mixdog_mcp::connector_merges::renames;
 use mixdog_mcp::connector_model::account_enabled;
 use mixdog_mcp::connector_model::account_entry;
 use mixdog_mcp::connector_model::account_server;
@@ -32,7 +38,6 @@ use mixdog_mcp::connector_model::connector_of_server;
 use mixdog_mcp::connector_model::gmail_app_password_account;
 use mixdog_mcp::connector_model::server_settings;
 use mixdog_mcp::connectors::CATALOG;
-use mixdog_mcp::hooks::config_report;
 use mixdog_mcp::permissions::PROJECT_CONNECTORS_FILE;
 use mixdog_mcp::permissions::Permission;
 use mixdog_mcp::permissions::Policy;
@@ -68,8 +73,6 @@ use crate::stores;
 
 pub const ITEM: &str = "config/agent.mcpServers";
 const TARGET_KEY: &str = "agent.mcpServers";
-/// `connector-merge-migration.mjs` `PENDING_MERGE_FILE`.
-pub const PENDING_FILE: &str = "connector-merge-pending.json";
 /// `connector-accounts-mcp.mjs` `ACCOUNTS_IN_USE_FILE`.
 pub const IN_USE_FILE: &str = "connector-accounts-in-use.json";
 /// The data-dir hook files (`migrateHookFiles`); project and plugin ones are never rewritten.
@@ -80,14 +83,6 @@ const IDS_MIGRATED: &str = "#ids";
 /// Under the item's stage dir: the index of the rewritten files and each one's bytes.
 const INDEX_FILE: &str = "index.json";
 const FILES_DIR: &str = "files";
-
-/// A merged connector: the surviving server and every server merged into it, the surviving
-/// one first, then the others lowest-numbered first.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Group {
-    pub name: String,
-    pub from: Vec<String>,
-}
 
 // ── The config merge (`connector-catalog.mjs` `mergeConnectorAccountServers`) ──────────────
 
@@ -258,60 +253,7 @@ fn bind_in_use(stored: &Map<String, Value>, servers: &Map<String, Value>) -> Opt
     Some(next)
 }
 
-// ── Stores naming a server (`connector-merge-migration.mjs`) ──────────────────────────────────
-
-fn named(policy: &Policy, server: &str) -> bool {
-    policy.off.contains(server) || policy.allow.as_ref().is_some_and(|allow| allow.contains(server)) || policy.tools.contains_key(server)
-}
-
-/// The policy with every merged-away server mapped onto its surviving one; `None` when it
-/// names none (`mapMergedConnectorPolicy`). The merged connector is on or off as the
-/// surviving server was when the policy names it, else as the lowest-numbered one it names;
-/// per-tool entries move to the surviving name, the surviving server's own first, those of a
-/// server that was off dropped when the connector stays on.
-pub fn map_policy(policy: &Policy, groups: &[Group]) -> Option<Policy> {
-    let mut current = policy.clone();
-    let mut changed = false;
-    for Group { name, from } in groups {
-        if !from.iter().filter(|server| *server != name).any(|server| named(&current, server)) {
-            continue;
-        }
-        let live: Vec<&String> = from.iter().filter(|server| current.enabled(server)).collect();
-        let first = from.iter().find(|server| named(&current, server)).expect("a merged-away server is named");
-        let on = current.enabled(first);
-        let mut off: BTreeSet<String> = current.off.iter().filter(|server| !from.contains(server)).cloned().collect();
-        let mut allow: Option<BTreeSet<String>> = current.allow.as_ref().map(|allow| allow.iter().filter(|server| !from.contains(server)).cloned().collect());
-        match &mut allow {
-            Some(allow) if on => {
-                allow.insert(name.clone());
-            }
-            None if !on => {
-                off.insert(name.clone());
-            }
-            _ => {}
-        }
-        let mut tools = current.tools.clone();
-        for server in from {
-            tools.remove(server);
-        }
-        let sources: Vec<&String> = if on { live } else { from.iter().collect() };
-        let mut moved: BTreeMap<String, Permission> = BTreeMap::new();
-        for server in std::iter::once(name).chain(sources.iter().copied().filter(|id| *id != name)) {
-            if !sources.contains(&server) {
-                continue;
-            }
-            for (tool, permission) in current.tools.get(server).into_iter().flatten() {
-                moved.entry(tool.clone()).or_insert(*permission);
-            }
-        }
-        if !moved.is_empty() {
-            tools.insert(name.clone(), moved);
-        }
-        current = Policy { allow, off, tools };
-        changed = true;
-    }
-    changed.then_some(current)
-}
+// ── Stores naming a server (`connector-merge-migration.mjs`, `mixdog_mcp::connector_merges`) ──────────────
 
 fn tools_value(tools: &BTreeMap<String, Permission>) -> Value {
     Value::Object(tools.iter().map(|(tool, permission)| (tool.clone(), json!(permission.name()))).collect())
@@ -348,107 +290,6 @@ fn stored_value(policy: &Policy) -> Option<Value> {
     ))
 }
 
-/// JS `escapeRegExp`.
-fn escape_reg_exp(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if ".*+?^${}()|[]\\".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
-type Renames = Vec<(String, String)>;
-
-/// A tool identifier or pattern (`mcp__a__x`, `^mcp__a__.*$`, `Bash|mcp__a__x`) with each
-/// `mcp__<merged-away>` alternative renamed (`renameToolPattern`).
-fn rename_tool_pattern(value: &str, renames: &Renames) -> String {
-    let mut next = value.to_owned();
-    for (gone, name) in renames {
-        let pattern = format!(r"(^|\|)(\^?)mcp__{}(?=__|(?![A-Za-z0-9_-]))", escape_reg_exp(gone));
-        let identifier = JsRegex::new(&pattern, "").expect("an escaped name is a literal");
-        next = identifier.replace_all_with(&next, |caps| format!("{}{}mcp__{name}", caps.get(1).unwrap_or(""), caps.get(2).unwrap_or("")));
-    }
-    next
-}
-
-/// A condition `Tool(arguments)`: only the tool part is an identifier (`renameCondition`).
-fn rename_condition(value: &str, renames: &Renames) -> String {
-    match value.find('(') {
-        None => rename_tool_pattern(value, renames),
-        Some(open) => rename_tool_pattern(&value[..open], renames) + &value[open..],
-    }
-}
-
-/// Renames a string field of `owner`; true when it changed.
-fn rename_field(owner: &mut Map<String, Value>, key: &str, renames: &Renames, rename: fn(&str, &Renames) -> String) -> bool {
-    let Some(Value::String(text)) = owner.get(key) else { return false };
-    let next = rename(text, renames);
-    if next == *text {
-        return false;
-    }
-    owner.insert(key.to_owned(), Value::String(next));
-    true
-}
-
-fn rename_handler(hook: &mut Value, renames: &Renames) -> bool {
-    let Some(hook) = hook.as_object_mut() else { return false };
-    let mut changed = false;
-    if hook.get("type").and_then(Value::as_str) == Some("mcp_tool") {
-        let surviving = hook.get("server").and_then(Value::as_str).and_then(|server| {
-            let server = js_trim(server);
-            renames.iter().find(|(gone, _)| gone == server).map(|(_, name)| name.clone())
-        });
-        if let Some(name) = surviving {
-            hook.insert("server".into(), Value::String(name));
-            changed = true;
-        }
-        changed |= rename_field(hook, "tool", renames, rename_tool_pattern);
-    }
-    changed | rename_field(hook, "if", renames, rename_condition)
-}
-
-/// The legacy rule list of a hooks document, as `normalizeRules` finds it.
-fn rules_mut(document: &mut Value) -> Option<&mut Vec<Value>> {
-    if document.is_array() {
-        return document.as_array_mut();
-    }
-    for key in ["toolBefore", "beforeTool"] {
-        if document.get(key).is_some_and(Value::is_array) {
-            return document.get_mut(key).and_then(Value::as_array_mut);
-        }
-    }
-    document.pointer_mut("/hooks/toolBefore").and_then(Value::as_array_mut)
-}
-
-/// Renames the tool identifiers of a hooks document in place; true when any changed
-/// (`renameInHooks`).
-fn rename_in_hooks(document: &mut Value, renames: &Renames) -> bool {
-    let mut changed = false;
-    if config_report(document).standard {
-        for groups in document["hooks"].as_object_mut().into_iter().flat_map(|hooks| hooks.values_mut()) {
-            for group in groups.as_array_mut().into_iter().flatten() {
-                let Some(group) = group.as_object_mut() else { continue };
-                changed |= rename_field(group, "matcher", renames, rename_tool_pattern);
-                changed |= rename_field(group, "if", renames, rename_condition);
-                for hook in group.get_mut("hooks").and_then(Value::as_array_mut).into_iter().flatten() {
-                    changed |= rename_handler(hook, renames);
-                }
-            }
-        }
-    } else {
-        for rule in rules_mut(document).into_iter().flatten() {
-            let Some(rule) = rule.as_object_mut() else { continue };
-            changed |= rename_field(rule, "tool", renames, rename_tool_pattern);
-            changed |= rename_field(rule, "name", renames, rename_tool_pattern);
-            changed |= rename_field(rule, "if", renames, rename_condition);
-        }
-    }
-    changed
-}
-
 // ── The whole transition over a data dir ──────────────────────────────────────────────────
 
 /// The files the transition rewrites, in publication order (a backup before its file), and
@@ -457,6 +298,10 @@ fn rename_in_hooks(document: &mut Value, renames: &Renames) -> bool {
 struct Conversion {
     outputs: Vec<(String, Vec<u8>)>,
     replaced: u64,
+    /// A file reached through a link ([`durable::through_link`]) names a merged-away server, or does not read or parse
+    /// there: it is not rewritten, and the merges stay recorded in the pending file, which the runtime reads it through
+    /// (`mixdog_mcp::connector_merges`).
+    keeps_record: bool,
 }
 
 impl Conversion {
@@ -483,31 +328,78 @@ fn read_document(path: &Path) -> Result<Option<(Vec<u8>, Option<Parsed>)>> {
     Ok(Some((bytes, parsed)))
 }
 
-/// The groups the pending record still maps (`validGroup`); none when it is absent or does
-/// not parse.
-fn pending_groups(data: &Path) -> Result<Vec<Group>> {
-    let Some((_, Some((document, _)))) = read_document(&data.join(PENDING_FILE))? else { return Ok(Vec::new()) };
-    let groups = document.get("merged").and_then(Value::as_array).into_iter().flatten();
-    Ok(groups
-        .filter_map(|group| {
-            let name = group.get("name")?.as_str()?;
-            let from = group.get("from")?.as_array()?.iter().map(|s| s.as_str().map(str::to_owned)).collect::<Option<_>>()?;
-            Some(Group { name: name.to_owned(), from })
-        })
-        .collect())
+/// The groups the pending record still maps; none when it is absent, `None` when it does not parse or is not a record of
+/// valid groups ([`groups_of`]).
+fn pending_groups(data: &Path) -> Result<Option<Vec<Group>>> {
+    Ok(match read_document(&data.join(PENDING_FILE))? {
+        None => Some(Vec::new()),
+        Some((_, Some((document, _)))) => groups_of(&document),
+        Some((_, None)) => None,
+    })
+}
+
+/// Whether a file a pending record maps is reached through a link: an `agent.json` of `agents` or `bots` (or the store
+/// folder), a hooks file, or the project policy.
+fn mapped_through_link(data: &Path) -> Result<bool> {
+    for store in AGENT_STORES {
+        if durable::through_link(data, store) {
+            return Ok(true);
+        }
+        for (entry, _) in durable::list_dir(&data.join(store))? {
+            if durable::through_link(data, &format!("{store}/{entry}/agent.json")) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(HOOK_FILES.into_iter().chain([PROJECT_CONNECTORS_FILE]).any(|rel| durable::through_link(data, rel)))
+}
+
+/// The document at `rel` as [`read_document`] reads it, `None` when it is missing or damaged. Reached through a link
+/// (`linked`), one that does not read or is damaged cannot be resolved: the merges stay recorded for it.
+fn read_held(data: &Path, rel: &str, linked: bool, out: &mut Conversion) -> Result<Option<(Vec<u8>, Parsed)>> {
+    match read_document(&data.join(rel)) {
+        Ok(Some((bytes, Some(parsed)))) => Ok(Some((bytes, parsed))),
+        Ok(None) => Ok(None),
+        Ok(Some((_, None))) | Err(_) if linked => {
+            out.keeps_record = true;
+            Ok(None)
+        }
+        Ok(Some((_, None))) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn convert_agents(data: &Path, groups: &[Group], writable: &dyn Fn(&str) -> bool, out: &mut Conversion) -> Result<()> {
     for store in AGENT_STORES {
-        for (entry, is_dir) in durable::list_dir(&data.join(store))? {
-            let rel = format!("{store}/{entry}/agent.json");
-            if !is_dir || !writable(&rel) {
+        let entries = match durable::list_dir(&data.join(store)) {
+            Ok(entries) => entries,
+            Err(_) if durable::through_link(data, store) => {
+                out.keeps_record = true;
                 continue;
             }
-            let Some((bytes, Some((mut document, replaced)))) = read_document(&data.join(&rel))? else { continue };
+            Err(error) => return Err(error),
+        };
+        for (entry, is_dir) in entries {
+            let rel = format!("{store}/{entry}/agent.json");
+            let linked = durable::through_link(data, &rel);
+            if !(is_dir || (linked && durable::is_dir(&data.join(store).join(&entry)))) || !writable(&rel) {
+                continue;
+            }
+            let Some((bytes, (mut document, replaced))) = read_held(data, &rel, linked, out)? else { continue };
             let Some(manifest) = document.as_object_mut() else { continue };
-            let Ok(Some(policy)) = parse_connector_policy(manifest.get("connectors")) else { continue };
+            let policy = match parse_connector_policy(manifest.get("connectors")) {
+                Ok(Some(policy)) => policy,
+                Ok(None) => continue,
+                Err(_) => {
+                    out.keeps_record |= linked;
+                    continue;
+                }
+            };
             let Some(next) = map_policy(&policy, groups) else { continue };
+            if linked {
+                out.keeps_record = true;
+                continue;
+            }
             match stored_value(&next) {
                 Some(value) => manifest.insert("connectors".into(), value),
                 None => manifest.shift_remove("connectors"),
@@ -522,7 +414,8 @@ fn convert_projects(data: &Path, groups: &[Group], writable: &dyn Fn(&str) -> bo
     if !writable(PROJECT_CONNECTORS_FILE) {
         return Ok(());
     }
-    let Some((bytes, Some((mut document, replaced)))) = read_document(&data.join(PROJECT_CONNECTORS_FILE))? else {
+    let linked = durable::through_link(data, PROJECT_CONNECTORS_FILE);
+    let Some((bytes, (mut document, replaced))) = read_held(data, PROJECT_CONNECTORS_FILE, linked, out)? else {
         return Ok(());
     };
     let Some(projects) = document.get_mut("projects").and_then(Value::as_object_mut) else { return Ok(()) };
@@ -539,36 +432,34 @@ fn convert_projects(data: &Path, groups: &[Group], writable: &dyn Fn(&str) -> bo
         }
         changed = true;
     }
-    if changed {
+    if changed && linked {
+        out.keeps_record = true;
+    } else if changed {
         out.rewrite(PROJECT_CONNECTORS_FILE, bytes, &document, replaced, true);
     }
     Ok(())
 }
 
 fn convert_hooks(data: &Path, groups: &[Group], writable: &dyn Fn(&str) -> bool, out: &mut Conversion) -> Result<()> {
-    // `new Map(entries)`: a later entry for the same server replaces the value in place.
-    let mut renames: Renames = Vec::new();
-    for Group { name, from } in groups {
-        for gone in from.iter().filter(|server| *server != name) {
-            match renames.iter_mut().find(|(server, _)| server == gone) {
-                Some(entry) => entry.1 = name.clone(),
-                None => renames.push((gone.clone(), name.clone())),
-            }
-        }
-    }
+    let renames = renames(groups);
     for rel in HOOK_FILES {
         if !writable(rel) {
             continue;
         }
-        let Some((bytes, Some((mut document, replaced)))) = read_document(&data.join(rel))? else { continue };
+        let linked = durable::through_link(data, rel);
+        let Some((bytes, (mut document, replaced))) = read_held(data, rel, linked, out)? else { continue };
         if (document.is_object() || document.is_array()) && rename_in_hooks(&mut document, &renames) {
-            out.rewrite(rel, bytes, &document, replaced, true);
+            if linked {
+                out.keeps_record = true;
+            } else {
+                out.rewrite(rel, bytes, &document, replaced, true);
+            }
         }
     }
     Ok(())
 }
 
-/// The config with its connectors merged (and their MCP scopes dropped) and every account
+/// The config with its connectors merged (and their MCP scopes dropped), every account
 /// given its id, and the groups merged; `None` when it changes nothing.
 fn convert_config(bytes: &[u8], document: &Value) -> (Option<Value>, Map<String, Value>, Vec<Group>) {
     let agent = document.get("agent").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -605,15 +496,21 @@ fn convert_config(bytes: &[u8], document: &Value) -> (Option<Value>, Map<String,
 }
 
 /// Every file the transition rewrites over the data dir as it is; `writable` says whether a
-/// file may be rewritten.
+/// file may be rewritten. Nothing is rewritten through a link ([`durable::through_link`]): a config there merges nothing
+/// and gives no account its id, so the accounts-in-use records stay unbound too; a store file there left naming a
+/// merged-away server, or not resolved there, keeps the merges recorded ([`Conversion::keeps_record`]), published before
+/// the merge it records. A record that does not parse may map what such a file names: it is kept then, and never
+/// rewritten, so the runtime keeps failing closed over it.
 fn convert(data: &Path, writable: &dyn Fn(&str) -> bool) -> Result<Conversion> {
     let mut out = Conversion::default();
-    let config = stores::read_config(data)?;
+    let config_linked = durable::through_link(data, stores::CONFIG_FILE);
+    let config = if config_linked { None } else { stores::read_config(data)? };
     let (config_next, servers, merged) = match &config {
         Some((bytes, document)) => convert_config(bytes, document),
         None => (None, Map::new(), Vec::new()),
     };
-    let mut groups = pending_groups(data)?;
+    let pending = pending_groups(data)?;
+    let mut groups = pending.clone().unwrap_or_default();
     for group in merged {
         if !groups.contains(&group) {
             groups.push(group);
@@ -624,11 +521,20 @@ fn convert(data: &Path, writable: &dyn Fn(&str) -> bool) -> Result<Conversion> {
         convert_projects(data, &groups, writable, &mut out)?;
         convert_hooks(data, &groups, writable, &mut out)?;
     }
-    if let (Some(next), Some((bytes, _))) = (&config_next, config) {
-        out.rewrite(stores::CONFIG_FILE, bytes, next, 0, false);
+    match &pending {
+        Some(pending) if out.keeps_record && groups != *pending => {
+            out.outputs.push((PENDING_FILE.to_owned(), stores::config_bytes(&record(&groups))));
+        }
+        Some(_) => {}
+        None => out.keeps_record |= mapped_through_link(data)?,
+    }
+    if let (Some(next), Some((bytes, _))) = (&config_next, &config) {
+        out.rewrite(stores::CONFIG_FILE, bytes.clone(), next, 0, false);
     }
     // A missing file is left missing: the runtime reads no marker.
     if writable(IN_USE_FILE)
+        && !config_linked
+        && !durable::through_link(data, IN_USE_FILE)
         && let Some((bytes, Some((stored, replaced)))) = read_document(&data.join(IN_USE_FILE))?
     {
         let stored = stored.as_object().cloned().unwrap_or_default();
@@ -654,10 +560,12 @@ fn owner(rel: &str) -> Option<ItemKind> {
 
 // ── The item ────────────────────────────────────────────────────────────────────────────────
 
-/// One item when the transition changes anything or a pending record is left.
+/// One item when the transition changes anything or a pending record is left. A record reached through a link is neither
+/// read nor hashed: its item has no source, and stages quarantined.
 pub fn plan(roots: &MigrationRoots, sink: &mut PlanSink) -> Result<()> {
-    let pending = durable::is_file(&roots.data.join(PENDING_FILE));
-    if !pending && convert(&roots.data, &|_| true)?.outputs.is_empty() {
+    let linked = durable::through_link(&roots.data, PENDING_FILE);
+    let pending = !linked && durable::is_file(&roots.data.join(PENDING_FILE));
+    if !linked && !pending && convert(&roots.data, &|_| true)?.outputs.is_empty() {
         return Ok(());
     }
     let sources = if pending { vec![sink.source(Root::Data, PENDING_FILE, false)?] } else { Vec::new() };
@@ -667,6 +575,12 @@ pub fn plan(roots: &MigrationRoots, sink: &mut PlanSink) -> Result<()> {
 /// Every rewritten file under the stage dir, with the index naming each one's target and
 /// SHA-256; the index's SHA-256 is the output. A file of a quarantined store is not rewritten.
 pub fn stage(cx: &ItemContext<'_>, item: &ManifestItem) -> Result<Staged> {
+    if durable::through_link(&cx.roots.data, PENDING_FILE) {
+        return Ok(Staged::Quarantine {
+            code: QuarantineCode::ParseError,
+            detail: format!("{PENDING_FILE} is reached through a link and was not read: the connector transition did not run"),
+        });
+    }
     let writable = |rel: &str| {
         owner(rel).is_none_or(|kind| {
             cx.state(&stores::store_key(kind)) != Some(ItemState::Quarantined) && cx.state(&stores::store_file_key(kind, rel)) != Some(ItemState::Quarantined)
@@ -709,6 +623,12 @@ pub fn publish(cx: &ItemContext<'_>, item: &ManifestItem, staged: &StagedEntry) 
     if sha256 != staged.output_sha256.as_str() {
         return Err(Blocked::journal(format!("{}: the staged index changed", item.key.as_str())));
     }
+    // Staged before a target was reached through a link: nothing is published through the link, and nothing without it,
+    // which would leave the file there naming a server merged away with no record of the merge. Verification quarantines
+    // the transition, and its record stays.
+    if index.iter().any(|(rel, _)| durable::through_link(&cx.roots.data, rel)) {
+        return Ok(());
+    }
     let dir = cx.stage_dir(item.key.as_str()).join(FILES_DIR);
     for (n, (rel, sha256)) in index.iter().enumerate() {
         let target = cx.roots.data.join(rel);
@@ -728,15 +648,34 @@ pub fn publish(cx: &ItemContext<'_>, item: &ManifestItem, staged: &StagedEntry) 
     Ok(())
 }
 
-/// Every target holds what was staged for it.
+/// Every target holds what was staged for it; one reached through a link is not read there.
 pub fn verify(cx: &ItemContext<'_>, item: &ManifestItem) -> Result<Verdict> {
     let (sha256, index) = staged_index(cx, item)?;
-    for (rel, want) in &index {
-        if !holds(&cx.roots.data.join(rel), want)? {
-            return Ok(Verdict::Quarantine { code: QuarantineCode::DigestMismatch, detail: format!("{rel} does not hold its converted bytes") });
+    let data = &cx.roots.data;
+    let linked = index.iter().map(|(rel, _)| rel.as_str()).find(|rel| durable::through_link(data, rel));
+    for (rel, want) in index.iter().filter(|(rel, _)| !durable::through_link(data, rel)) {
+        if !holds(&data.join(rel), want)? {
+            let detail = match linked {
+                Some(link) => format!("{link} is reached through a link: the connector transition was not published"),
+                None => format!("{rel} does not hold its converted bytes"),
+            };
+            return Ok(Verdict::Quarantine { code: QuarantineCode::DigestMismatch, detail });
         }
     }
     Ok(Verdict::Verified { digest: Some(json::hex_digest(&sha256)) })
+}
+
+/// Whether disposal keeps `item`'s pending record: a file reached through a link is still read through it
+/// ([`Conversion::keeps_record`]).
+pub(crate) fn keeps_record(item: &ManifestItem, data: &Path) -> Result<bool> {
+    if item.key.as_str() != ITEM {
+        return Ok(false);
+    }
+    // Not read through a link, and never removed through one.
+    if durable::through_link(data, PENDING_FILE) {
+        return Ok(true);
+    }
+    Ok(convert(data, &|_| true)?.keeps_record)
 }
 
 #[cfg(test)]

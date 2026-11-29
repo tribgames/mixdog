@@ -71,6 +71,7 @@ pub use publish::Published;
 pub use publish::Step;
 pub use publish::append_file;
 pub use publish::holds_no_data;
+pub use publish::link_below;
 pub use publish::list_dir;
 pub use publish::metadata;
 pub use publish::read_content;

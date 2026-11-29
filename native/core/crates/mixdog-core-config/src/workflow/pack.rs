@@ -466,7 +466,8 @@ pub(crate) fn is_stray(name: &str) -> bool {
 
 /// `absorbSaveEqualToShipped`: a save equal to the shipped pack keeps no user copy, so the pack
 /// keeps following the shipped version; an existing copy moves into a backup. `false` means
-/// the caller writes the copy.
+/// the caller writes the copy, also when an ordinary copy could not be moved. A copy that is a link (symlink, junction) and
+/// could not be moved is an error instead: the write would land in the tree it points into.
 fn absorb_equal_to_shipped(paths: &WorkflowPaths, id: &str, definition: &Definition, now: &dyn Fn() -> String) -> Result<bool, CoreError> {
     let kind = ShippedKind { dir: "workflows", entry: ENTRY, files: &[ENTRY] };
     absorb_kind_equal_to_shipped(&paths.root, &paths.data, &kind, id, definition, now)
@@ -508,19 +509,31 @@ pub fn absorb_kind_equal_to_shipped(
     {
         return Ok(false);
     }
-    Ok(Backup::new(data, now).move_target(&copy))
+    let mut backup = Backup::new(data, now);
+    if std::fs::symlink_metadata(&copy).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return backup
+            .try_move(&copy)
+            .map(|()| true)
+            .map_err(|error| failed(DOMAIN, format!("the linked copy at '{}' could not be moved into a backup: {error}", copy.display())));
+    }
+    Ok(backup.move_target(&copy))
 }
 
 /// `cpSync(from, to, { recursive: true, force: false, errorOnExist: true })`: `dereference` and `verbatimSymlinks` stay off, so a
-/// symbolic link is created again at `to` pointing at its target resolved to an absolute path. A Windows junction is not a symlink
-/// to Node's copy: it is followed and copied as the folder it shows (recorded: `skill-with-junction`, `cross-volume-skill-with-junction`).
+/// symbolic link is created again at `to` pointing at its target resolved to an absolute path. A link is never followed: on
+/// Windows, where Node follows a junction and copies the folder it shows, and making a link again needs a privilege, the copy
+/// stops at any link instead, so nothing of the tree it points into is copied.
 /// A file keeps its source mode, a folder does not (the native copy creates it with the default mode).
 /// The first error stops the copy and whatever was copied stays; a source that cannot be opened leaves no file behind.
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
     if std::fs::symlink_metadata(from)?.is_symlink() {
-        let target = std::fs::read_link(from)?;
-        return std::os::unix::fs::symlink(weakly_canonical(&from.parent().unwrap_or(Path::new("")).join(target)), to);
+        #[cfg(unix)]
+        {
+            let target = std::fs::read_link(from)?;
+            return std::os::unix::fs::symlink(weakly_canonical(&from.parent().unwrap_or(Path::new("")).join(target)), to);
+        }
+        #[cfg(not(unix))]
+        return Err(std::io::Error::other(format!("{} is a link", from.display())));
     }
     if from.is_dir() {
         std::fs::create_dir_all(to)?;
@@ -579,12 +592,19 @@ impl<'a> Backup<'a> {
         Self { data, now, root: None, failures: 0 }
     }
 
-    /// `claimRoot`: an existing backup folder is never reused.
+    /// `claimRoot`: an existing backup folder is never reused. A `backups` linked to a folder elsewhere (another disk) is
+    /// where the person keeps backups: a new folder is made there and nothing in it is read, renamed or deleted. One that
+    /// is no folder, or whose metadata does not read, takes nothing.
     fn claim_root(&self) -> std::io::Result<PathBuf> {
         let stamp = (self.now)().replace([':', '.'], "-");
         let backups = self.data.join("backups");
         let base = format!("defaults-separation-{stamp}");
-        std::fs::create_dir_all(&backups)?;
+        match std::fs::symlink_metadata(&backups) {
+            Ok(meta) if meta.is_dir() || (meta.file_type().is_symlink() && backups.is_dir()) => {}
+            Ok(_) => return Err(std::io::Error::other(format!("{} is not a folder of its own", backups.display()))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir_all(&backups)?,
+            Err(error) => return Err(error),
+        }
         let mut n = 1;
         loop {
             let candidate = if n == 1 { backups.join(&base) } else { backups.join(format!("{base}-{n}")) };
@@ -598,8 +618,13 @@ impl<'a> Backup<'a> {
 
     /// `move(target)`: the target moves into the backup; `false` when it could not be moved (counted in `failures`).
     pub fn move_target(&mut self, target: &Path) -> bool {
+        self.try_move(target).is_ok()
+    }
+
+    /// [`Self::move_target`] with why the move failed.
+    pub fn try_move(&mut self, target: &Path) -> std::io::Result<()> {
         if !target.exists() {
-            return true;
+            return Ok(());
         }
         let attempt = |this: &mut Self| -> std::io::Result<()> {
             let root = match this.root.clone() {
@@ -629,8 +654,8 @@ impl<'a> Backup<'a> {
             }
             Ok(())
         };
-        let moved = attempt(self).is_ok();
-        if !moved {
+        let moved = attempt(self);
+        if moved.is_err() {
             self.failures += 1;
         }
         moved

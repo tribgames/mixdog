@@ -41,11 +41,15 @@ use crate::plan;
 use crate::plan::PlanSink;
 use crate::temp_files;
 
-/// What a preserved store consists of, relative to its root.
+/// What a preserved store consists of, relative to its root. People keep a store, or a folder or file of it, in another
+/// tool's tree or a synced folder and link it in: nothing is planned through a link (symlink, junction), a source an earlier
+/// plan holds there is skipped unread while it is reached through one ([`through_link`]), and the core reads it there as it
+/// did. Only its damage check and `.bak` restore are given up; the connector transition (`crate::connectors`) reads such a
+/// file through the merges it records.
 enum Spec {
     /// Exact files (each with its `.bak` sibling when present).
     Files(&'static [&'static str]),
-    /// Every file under these directories.
+    /// Every file under these directories ([`durable::walk_files_unlinked`]).
     Dirs(&'static [&'static str]),
 }
 
@@ -82,7 +86,6 @@ const STORES: &[Store] = &[
     store(K::Workflows, D, Spec::Dirs(&["workflows"]), false),
     store(K::Schedules, D, Spec::Dirs(&["schedules"]), false),
     store(K::Hooks, D, Spec::Dirs(&["hooks"]), false),
-    store(K::Skills, D, Spec::Dirs(&["skills"]), false),
     store(K::Plugins, D, Spec::Files(&["plugins/registry.json"]), false),
     store(K::McpConfig, D, Spec::Files(&[".mcp.json"]), false),
     store(K::ProjectConnectors, D, Spec::Files(&["project-connectors.json"]), false),
@@ -158,6 +161,26 @@ const LEGACY_ATTACHMENTS: &str = "prompt-attachments/";
 
 fn in_legacy_attachments(item: &ManifestItem) -> bool {
     item.kind == K::AttachmentBlobs || item.sources.iter().any(|s| s.root == D && s.path.starts_with(LEGACY_ATTACHMENTS))
+}
+
+/// The person's skills folder, often shared with other tools (a link into another tool's skills, skills linked in): the
+/// core reads it where it is and nothing of it is planned. Only a manifest an earlier build planned has items there
+/// (`store/skills`, and its 1.4.5 temps as retire items); such an item settles with its sources left where they are, unread.
+fn in_legacy_skills(item: &ManifestItem) -> bool {
+    item.kind == K::Skills
+        || (item.kind == K::Retired
+            && item.key.as_str().strip_prefix("retire/data/").is_some_and(|rel| rel.starts_with("skills/") && temp_files::is_store_leftover(rel)))
+}
+
+/// Whether `source` is reached through a link now ([`durable::through_link`]), linked into another tool's tree since an
+/// earlier plan named it: it is skipped unread, and nothing writes, moves or removes it.
+fn linked_source(source: &SourceFile, roots: &MigrationRoots) -> bool {
+    roots.root(source.root).is_some_and(|base| durable::through_link(base, &source.path))
+}
+
+/// Whether any source of `item` is [`linked_source`]: disposal neither moves nor deletes its sources.
+pub(crate) fn through_link(item: &ManifestItem, roots: &MigrationRoots) -> bool {
+    item.sources.iter().any(|source| linked_source(source, roots))
 }
 
 /// Retired directories under `<D>`, one item each.
@@ -468,7 +491,7 @@ fn digest(hex: &str) -> Result<Digest> {
 }
 
 fn handles(kind: ItemKind) -> bool {
-    matches!(kind, K::AttachmentBlobs | K::LedgerBackups | K::Retired | K::LedgerLegacyInputs) || STORES.iter().any(|s| s.kind == kind)
+    matches!(kind, K::AttachmentBlobs | K::Skills | K::LedgerBackups | K::Retired | K::LedgerLegacyInputs) || STORES.iter().any(|s| s.kind == kind)
 }
 
 /// A preserved store as it stands. It is its own target, verified in its wave; the core that serves while the sessions
@@ -495,14 +518,27 @@ fn linked_sessions(item: &ManifestItem, cx: &ItemContext<'_>) -> Result<Vec<Stri
     }
 }
 
+/// The files besides `goals` whose stores name sessions ([`linked_sessions`]), with their `.bak`.
+const SESSION_NAMING_FILES: &[&str] =
+    &["connector-accounts-by-conversation.json", "connector-accounts-by-conversation.json.bak", "worktrees-v1/registry.json", "worktrees-v1/registry.json.bak"];
+
 /// Every session a goal, a connector conversation or a worktree names, as those stores stand. A store that did not verify
-/// is set aside, out of the core's reach, and names none.
-pub(crate) fn linked_session_ids(cx: &ItemContext<'_>) -> Result<std::collections::BTreeSet<String>> {
-    let mut ids = std::collections::BTreeSet::new();
+/// is set aside, out of the core's reach, and names none. `None` when one of them is reached through a link (a goal file or
+/// folder, `goals` itself, the conversations or the worktree registry, a `.bak` of either, or a folder on the way), which
+/// no plan reads: any session may be one it names.
+pub(crate) fn linked_session_ids(cx: &ItemContext<'_>) -> Result<Option<BTreeSet<String>>> {
+    let data = &cx.roots.data;
+    if durable::through_link(data, "goals")
+        || !durable::walk_links(&data.join("goals"))?.is_empty()
+        || SESSION_NAMING_FILES.iter().any(|rel| durable::through_link(data, rel))
+    {
+        return Ok(None);
+    }
+    let mut ids = BTreeSet::new();
     for item in cx.manifest.items.iter().filter(|item| cx.state(item.key.as_str()) == Some(ItemState::Verified)) {
         ids.extend(linked_sessions(item, cx)?);
     }
-    Ok(ids)
+    Ok(Some(ids))
 }
 
 fn goal_session_ids(sources: &[SourceFile]) -> Vec<String> {
@@ -665,8 +701,8 @@ impl StoresDriver {
                     let bak_rel = format!("{name}.bak");
                     let path = roots.resolve(store.root, name)?;
                     let bak_path = roots.resolve(store.root, &bak_rel)?;
-                    let has_primary = durable::is_file(&path);
-                    let has_bak = durable::is_file(&bak_path);
+                    let has_primary = !durable::through_link(base, name) && durable::is_file(&path);
+                    let has_bak = !durable::through_link(base, &bak_rel) && durable::is_file(&bak_path);
                     if !has_primary && !has_bak {
                         continue;
                     }
@@ -745,7 +781,7 @@ impl StoresDriver {
             Spec::Dirs(dirs) => {
                 let mut kept = Vec::new();
                 for dir in *dirs {
-                    let paths: Vec<String> = durable::walk_files(&base.join(dir))?.into_iter().map(|rel| format!("{dir}/{rel}")).collect();
+                    let paths: Vec<String> = durable::walk_files_unlinked(&base.join(dir))?.into_iter().map(|rel| format!("{dir}/{rel}")).collect();
                     sink.hash_ahead(store.root, &paths)?;
                     for path in paths {
                         // An interrupted write was never renamed, so it was never state (SM §11.2): it is retired,
@@ -812,11 +848,11 @@ impl StoresDriver {
                 || name.starts_with("pricing-backup-")
                 || name == "audits"
                 || name.starts_with("antigravity-audit-");
-            if !backup {
+            if !backup || durable::through_link(&roots.data, &format!("usage/{name}")) {
                 continue;
             }
             if is_dir {
-                rels.extend(durable::walk_files(&usage.join(&name))?.into_iter().map(|rel| format!("usage/{name}/{rel}")));
+                rels.extend(durable::walk_files_unlinked(&usage.join(&name))?.into_iter().map(|rel| format!("usage/{name}/{rel}")));
             } else {
                 rels.push(format!("usage/{name}"));
             }
@@ -839,19 +875,22 @@ impl StoresDriver {
             if foreign_catalog && rel.starts_with(session_catalog_name()) {
                 continue;
             }
-            if durable::is_file(&roots.data.join(rel)) {
+            if !durable::through_link(&roots.data, rel) && durable::is_file(&roots.data.join(rel)) {
                 let source = sink.source(D, rel, false)?;
                 retire(sink, rel.to_string(), vec![source])?;
             }
         }
         for (name, is_dir) in durable::list_dir(&roots.data)? {
-            if !is_dir && !RETIRED_FILES.contains(&name.as_str()) && is_retired_pattern(&name) {
+            if !is_dir && !RETIRED_FILES.contains(&name.as_str()) && is_retired_pattern(&name) && !durable::through_link(&roots.data, &name) {
                 let source = sink.source(D, &name, false)?;
                 retire(sink, name, vec![source])?;
             }
         }
         for dir in RETIRED_DIRS {
-            let files = durable::walk_files(&roots.data.join(dir))?;
+            if durable::through_link(&roots.data, dir) {
+                continue;
+            }
+            let files = durable::walk_files_unlinked(&roots.data.join(dir))?;
             if files.is_empty() {
                 continue;
             }
@@ -868,7 +907,7 @@ impl StoresDriver {
     fn plan_ledger_inputs(&self, roots: &MigrationRoots, sink: &mut PlanSink) -> Result<()> {
         let imported = crate::ledger::imported_through(&roots.data)?;
         for rel in LEDGER_LEGACY_INPUTS {
-            if !durable::is_file(&roots.data.join(rel)) {
+            if durable::through_link(&roots.data, rel) || !durable::is_file(&roots.data.join(rel)) {
                 continue;
             }
             let source = sink.source(D, rel, false)?;
@@ -879,6 +918,10 @@ impl StoresDriver {
     }
 
     fn plan_legacy_compaction(&self, roots: &MigrationRoots, sink: &mut PlanSink) -> Result<()> {
+        // A config reached through a link is not rewritten there.
+        if durable::through_link(&roots.data, CONFIG_FILE) {
+            return Ok(());
+        }
         let Some((_, doc)) = read_config(&roots.data)? else {
             return Ok(());
         };
@@ -908,6 +951,10 @@ impl StoresDriver {
     }
 
     fn publish_legacy_compaction(&self, cx: &ItemContext<'_>, item: &ManifestItem, staged: &StagedEntry) -> Result<()> {
+        // Reached through a link since it was staged: nothing is published there, and verification finds the keys kept.
+        if durable::through_link(&cx.roots.data, CONFIG_FILE) {
+            return Ok(());
+        }
         let target = cx.roots.data.join(CONFIG_FILE);
         let current = durable::read(&target)?;
         if durable::sha256_hex(&current) == staged.output_sha256.as_str() {
@@ -1017,12 +1064,16 @@ impl StoresDriver {
         let singleton = STORES.iter().any(|s| s.kind == item.kind && s.singleton);
         let mut first_failure: Option<(QuarantineCode, String)> = None;
         for source in &item.sources {
+            if linked_source(source, cx.roots) {
+                continue;
+            }
             let path = cx.source_path(source)?;
             let policy = file_policy(item.kind, &source.path);
+            // A `.bak` reached through a link is no good copy to repair from.
             let bak = (!singleton && policy.is_some_and(|p| p.restore_bak))
                 .then(|| {
                     let bak_rel = format!("{}.bak", source.path);
-                    item.sources.iter().find(|s| s.root == source.root && s.path == bak_rel)
+                    item.sources.iter().find(|s| s.root == source.root && s.path == bak_rel && !linked_source(s, cx.roots))
                 })
                 .flatten();
             let bytes = match cx.read_source(source) {
@@ -1116,9 +1167,21 @@ impl ItemDriver for StoresDriver {
             return connectors::stage(cx, item);
         }
         if is_restore_item(item) {
+            if through_link(item, cx.roots) {
+                // Settled here, so no later run, with the link gone or not, publishes a restore that was never staged.
+                let rel = item.sources.first().map_or(item.key.as_str(), |s| s.path.as_str());
+                return Ok(Staged::Quarantine {
+                    code: QuarantineCode::ParseError,
+                    detail: format!("{rel} is damaged and was left in place: it is reached through a link"),
+                });
+            }
             return self.stage_restore(cx, item);
         }
         if is_set_aside_item(item) {
+            if through_link(item, cx.roots) {
+                // Staged unread, it settles verified (`verify`) and its source stays where it is.
+                return Ok(Staged::Output { output_sha256: sources_sha256(&item.sources), replaced_surrogates: 0 });
+            }
             let rel = item.sources.first().map_or(item.key.as_str(), |s| s.path.as_str());
             return Ok(Staged::Quarantine {
                 code: QuarantineCode::CarriedSetAside,
@@ -1132,6 +1195,9 @@ impl ItemDriver for StoresDriver {
             }),
             Contract::Retain => {
                 for source in &item.sources {
+                    if linked_source(source, cx.roots) {
+                        continue;
+                    }
                     let path = cx.source_path(source)?;
                     let bytes = cx.read_source(source)?;
                     if let Err((code, detail)) = validate_store_bytes(item.kind, &path, &source.path, &bytes) {
@@ -1152,7 +1218,7 @@ impl ItemDriver for StoresDriver {
         if item.key.as_str() == connectors::ITEM {
             return connectors::publish(cx, item, staged);
         }
-        if is_restore_item(item) {
+        if is_restore_item(item) && !through_link(item, cx.roots) {
             return self.publish_restore(cx, item, staged);
         }
         Ok(())
@@ -1165,12 +1231,14 @@ impl ItemDriver for StoresDriver {
         if item.key.as_str() == connectors::ITEM {
             return connectors::verify(cx, item);
         }
+        // Unread: a set-aside item reaches verification only staged unread through a link; one of its own is quarantined
+        // as it is staged.
+        if in_legacy_attachments(item) || in_legacy_skills(item) || is_set_aside_item(item) || (is_restore_item(item) && through_link(item, cx.roots)) {
+            let digest = (item.contract != Contract::Retire).then(|| digest(&sources_sha256(&item.sources))).transpose()?;
+            return Ok(Verdict::Verified { digest });
+        }
         if is_restore_item(item) {
             return self.verify_restore(cx, item);
-        }
-        if in_legacy_attachments(item) {
-            let digest = (item.contract == Contract::Preserve).then(|| digest(&sources_sha256(&item.sources))).transpose()?;
-            return Ok(Verdict::Verified { digest });
         }
         match item.contract {
             Contract::Retire => Ok(Verdict::Verified { digest: None }),
@@ -1194,12 +1262,16 @@ impl ItemDriver for StoresDriver {
             || is_restore_item(item)
             || item.key.as_str() == LEGACY_COMPACTION_ITEM
             || in_legacy_attachments(item)
+            || in_legacy_skills(item)
             // Retained in place: ledger legacy inputs and fail-closed damaged stores (`keepWithoutBackup`).
             || item.contract == Contract::Retain
             || (item.kind == K::Retired && KEPT_RECORDS.iter().any(|rel| item.key.as_str() == plan::retire_key(D, rel)))
     }
 
     fn keeps_quarantined_source(&self, cx: &ItemContext<'_>, item: &ManifestItem, source: &SourceFile) -> bool {
+        if linked_source(source, cx.roots) {
+            return true;
+        }
         if is_set_aside_item(item) {
             return false;
         }
