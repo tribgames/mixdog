@@ -315,7 +315,8 @@ async fn vertex_express_adds_discovered_gemini_models_to_the_table() {
     // Express: one publisher, paged by token.
     let sent = http.sent();
     assert_eq!(sent.len(), 2);
-    assert!(sent[0].url.starts_with("https://aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=1000"));
+    // The service refuses a page over 300 rows with 400 INVALID_ARGUMENT, which ends the discovery.
+    assert!(sent[0].url.starts_with("https://aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=300"));
     assert!(sent[1].url.ends_with("pageToken=t2"));
     // A table row keeps its hand-written facts.
     assert!(records.iter().any(|r| r.id == "xai/grok-4.7"));

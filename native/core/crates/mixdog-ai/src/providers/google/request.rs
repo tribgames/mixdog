@@ -968,4 +968,18 @@ mod tests {
         request.options.effort = Some("extreme".into());
         assert_eq!(build_request(&request, &dialect(), &AllGemini).unwrap_err().kind, ErrorKind::InvalidRequest);
     }
+
+    /// Vertex serves `thinkingLevel: xhigh` (Gemini 4 Hydrogen answers it), so a model the catalog declares no ladder for
+    /// sends it and lets the server decide, as it does every other level.
+    #[test]
+    fn an_undeclared_model_sends_xhigh_to_the_server() {
+        let request = ModelRequest {
+            model: "gemini-4-hydrogen".into(),
+            messages: vec![msg(Role::User, "hi")],
+            tools: vec![],
+            options: RequestOptions { effort: Some("xhigh".into()), ..RequestOptions::default() },
+        };
+        let body = build_request(&request, &dialect(), &AllGemini).expect("xhigh is a wire level");
+        assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "xhigh");
+    }
 }
