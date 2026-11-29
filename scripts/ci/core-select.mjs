@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Prints, as `name=value` lines (GitHub's output file format): core, core_scope (all | packages | none), core_packages,
 // core_archive_args, core_filter, core_features, core_pg, core_pg_matrix, core_pg_macos, core_pg_macos_profiles, core_entry,
-// core_tests, core_build, mixdogd_linux, mixdogd_windows, test_matrix_linux, test_matrix_macos, test_matrix_windows, core_systems,
-// core_macos, core_windows, build_matrix_<os>, core_real_matrix, lint_matrix, core_doctests, core_daemon, store_key_<program>.
+// core_tests, core_build, mixdogd_linux, mixdogd_windows, mixdogd_matrix_windows, test_matrix_linux, test_matrix_macos,
+// test_matrix_windows, core_systems, core_macos, core_windows, build_matrix_<os>, core_real_matrix, lint_matrix, core_doctests,
+// core_daemon, store_key_<program>.
 //
 // --all is the full gate (every crate, three systems); without it a push or a pull request (the crates the change can affect,
 // Linux). Also store_key_<program>: the content key of each program a job keeps in its store (STORES).
@@ -326,7 +327,23 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
     const runner = ownMachines.includes(buildRunner) ? buildRunner : system.runner;
     build[system.os] = on ? [{ os: system.os, runner }] : [];
   }
-  return { mixdogd, test, build };
+  // On a full gate core-build-windows already takes mixdog-pc; keep mixdogd-windows on the hosted runner there so the two
+  // jobs run in parallel instead of queueing behind each other on the one machine.
+  const windowsSystem = SYSTEMS.find((system) => system.os === 'windows');
+  const windowsArchiveOnOwn = build.windows.some((entry) => entry.runner === windowsSystem.buildRunner);
+  const mixdogdWindowsMatrix = mixdogdWindows
+    ? [
+        {
+          os: windowsSystem.os,
+          runner:
+            !windowsArchiveOnOwn && ownMachines.includes(windowsSystem.buildRunner)
+              ? windowsSystem.buildRunner
+              : windowsSystem.runner,
+          exe: windowsSystem.exe,
+        },
+      ]
+    : [];
+  return { mixdogd, mixdogdWindowsMatrix, test, build };
 }
 
 // The crate that owns a path: the one with the deepest directory containing it.
@@ -468,8 +485,8 @@ function storeKey(options) {
  *   request: the crates the change can affect, on Linux)
  * @param {string[]} [options.stage] the tracked files (`git ls-files -s`), for the store keys
  * @param {string[]} [options.ownMachines] the project's own runners that are online now (SYSTEMS `buildRunner`): a system
- *   whose machine is among them builds its archive there, any other on its hosted runner. None for the nightly run and for a
- *   pull request from a fork.
+ *   whose machine is among them builds its archive (and on Windows, its dev daemon when core-build-windows is not using that
+ *   machine) there, any other on its hosted runner. None for the nightly run and for a pull request from a fork.
  */
 export function selectCore({
   root,
@@ -516,7 +533,15 @@ export function selectCore({
   const systems = all ? SYSTEMS.map((system) => system.os) : ['linux'];
   const pgMacos = all ? pgProfiles : [];
   const entry = selected.some((crate) => crate.name === 'mixdog-entry');
-  const { mixdogd, test, build } = jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems, ownMachines });
+  const { mixdogd, mixdogdWindowsMatrix, test, build } = jobMatrices({
+    scope,
+    tests,
+    entry,
+    mixdogdDev,
+    mixdogdWindows,
+    systems,
+    ownMachines,
+  });
   const real = systems.map((os) => ({ os, ...REAL[os] }));
   // Clippy and the plain stable compile on the systems the archive is built for (the full gate's three, Linux otherwise).
   const lint =
@@ -552,6 +577,7 @@ export function selectCore({
     core_build: scope !== 'none',
     mixdogd_linux: mixdogd.some((system) => system.os === 'linux'),
     mixdogd_windows: mixdogd.some((system) => system.os === 'windows'),
+    mixdogd_matrix_windows: JSON.stringify({ include: mixdogdWindowsMatrix }),
     test_matrix_linux: JSON.stringify({ include: test.linux }),
     test_matrix_macos: JSON.stringify({ include: test.macos }),
     test_matrix_windows: JSON.stringify({ include: test.windows }),

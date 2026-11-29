@@ -188,15 +188,25 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
   // the dev daemon builds beside the archive, so no consumer of either waits for both builds of the slowest system; the
   // partitions take no daemon, only the entry scenarios do
   // a job per system: each consumer waits for the daemon of its own system, never for the other's build
-  assert.deepEqual(gate.jobs['mixdogd-windows'].steps, gate.jobs['mixdogd-linux'].steps);
   for (const os of ['linux', 'windows']) {
     assert.deepEqual(needsOf(gate.jobs[`mixdogd-${os}`]), ['changes']);
     assert.equal(gate.jobs[`mixdogd-${os}`].if, `needs.changes.outputs.mixdogd_${os} == 'true'`);
-    assert.deepEqual(
-      gate.jobs[`mixdogd-${os}`].strategy.matrix.include.map((entry) => entry.os),
-      [os]
-    );
   }
+  assert.deepEqual(
+    gate.jobs['mixdogd-linux'].strategy.matrix.include.map((entry) => entry.os),
+    ['linux']
+  );
+  assert.equal(
+    gate.jobs['mixdogd-windows'].strategy.matrix,
+    '${{ fromJSON(needs.changes.outputs.mixdogd_matrix_windows) }}'
+  );
+  // fork pull requests and nightly runs never route to the project's own machines
+  const coreStep = stepsOf(gate.jobs.changes).find((step) => step.id === 'core');
+  assert.equal(coreStep.env.PR_HEAD_REPO, '${{ github.event.pull_request.head.repo.full_name }}');
+  assert.match(
+    coreStep.run,
+    /\$GITHUB_EVENT_NAME" != schedule && \( "\$GITHUB_EVENT_NAME" != pull_request \|\| "\$PR_HEAD_REPO" == "\$GITHUB_REPOSITORY" \) && -n "\$RUNNER_STATUS_TOKEN"/
+  );
   assert.deepEqual(needsOf(gate.jobs['core-entry']), ['changes', 'core-build-linux', 'mixdogd-linux']);
   assert.deepEqual(needsOf(gate.jobs['runtime-slow']), ['changes', 'mixdogd-linux']);
   assert.deepEqual(needsOf(gate.jobs['desktop-slow']), ['changes'], 'no *.slow.test file under apps/desktop reads the daemon');
@@ -223,7 +233,14 @@ test('release-gate.yml: only a push to main writes the Rust dependency cache', (
   assert.ok(uploaded >= 0, 'the timing reports are uploaded');
   assert.ok(removed > uploaded);
   assert.ok(removed < build.findIndex((step) => step.uses?.startsWith('actions/cache/save@')));
-  for (const name of ['core-build-linux', 'core-build-macos', 'core-build-windows', 'core-lint', 'core-real']) {
+  for (const name of [
+    'core-build-linux',
+    'core-build-macos',
+    'core-build-windows',
+    'mixdogd-windows',
+    'core-lint',
+    'core-real',
+  ]) {
     const save = stepsOf(gate.jobs[name]).filter(
       (step) => step.uses?.startsWith('actions/cache/save@') && !/steps\.store\./.test(step.with.key)
     );
@@ -235,6 +252,64 @@ test('release-gate.yml: only a push to main writes the Rust dependency cache', (
       `${name} uses restore and save, not a cache that saves on every miss`
     );
   }
+  // mixdogd-linux restores core-deps-linux-* and never saves a dependency cache (only its program store)
+  const mixdogdLinuxSteps = stepsOf(gate.jobs['mixdogd-linux']);
+  assert.equal(
+    mixdogdLinuxSteps.filter(
+      (step) => step.uses?.startsWith('actions/cache/save@') && !/steps\.store\./.test(step.with.key)
+    ).length,
+    0,
+    'mixdogd-linux must not save a dependency cache'
+  );
+  assert.match(mixdogdLinuxSteps.find((step) => step.id === 'deps').with.key, /^core-deps-\$\{\{ matrix\.os \}\}-/);
+
+  // mixdogd-windows saves its pruned third-party cache on hosted main runs under its own mixdogd-deps-windows-* key family
+  // (never restorable by core-build, core-doctests or any other job, exact or by prefix), restores that family first and
+  // falls back to core-deps-windows-*
+  const mixdogdSteps = stepsOf(gate.jobs['mixdogd-windows']);
+  const mixdogdDepsRestore = mixdogdSteps.find((step) => step.id === 'deps');
+  const mixdogdPrune = mixdogdSteps.findIndex((step) => /prune-core-target\.mjs/.test(step.run ?? ''));
+  const mixdogdDepsSave = mixdogdSteps.findIndex(
+    (step) => step.uses?.startsWith('actions/cache/save@') && step.with.key === '${{ steps.deps.outputs.cache-primary-key }}'
+  );
+  const mixdogdUpload = mixdogdSteps.findIndex((step) => step.name === 'Upload mixdogd');
+  assert.match(mixdogdDepsRestore.if, /runner\.environment == 'github-hosted'/);
+  const savedFamily = mixdogdDepsRestore.with.key.split('${{')[0];
+  assert.equal(savedFamily, 'mixdogd-deps-windows-');
+  const restoreKeys = mixdogdDepsRestore.with['restore-keys']
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  assert.ok(restoreKeys[0].startsWith('mixdogd-deps-windows-'), 'mixdogd-windows restores its own family first');
+  assert.ok(
+    restoreKeys.slice(1).some((line) => line.startsWith('core-deps-windows-')),
+    'mixdogd-windows falls back to core-deps-windows-*'
+  );
+  for (const [otherName, otherJob] of Object.entries(gate.jobs)) {
+    if (otherName === 'mixdogd-windows') continue;
+    for (const step of stepsOf(otherJob)) {
+      if (!step.uses?.startsWith('actions/cache/restore@')) continue;
+      const candidates = [
+        step.with.key,
+        ...(step.with['restore-keys'] ?? '')
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean),
+      ];
+      for (const candidate of candidates) {
+        const prefix = candidate.split('${{')[0];
+        assert.ok(
+          prefix.length > 0 && !savedFamily.startsWith(prefix) && !prefix.startsWith(savedFamily),
+          `${otherName} (${step.name ?? step.id}) could restore mixdogd-windows cache via ${candidate}`
+        );
+      }
+    }
+  }
+  assert.ok(mixdogdUpload >= 0 && mixdogdPrune > mixdogdUpload && mixdogdDepsSave > mixdogdPrune);
+  assert.equal(mixdogdSteps[mixdogdPrune].if, mixdogdSteps[mixdogdDepsSave].if);
+  assert.match(mixdogdSteps[mixdogdDepsSave].if, /runner\.environment == 'github-hosted'/);
+  assert.match(mixdogdSteps[mixdogdDepsSave].if, /steps\.store\.outputs\.cache-hit != 'true'/);
+  assert.match(mixdogdSteps[mixdogdDepsSave].if, /steps\.deps\.outputs\.cache-hit != 'true'/);
 });
 
 test('release-gate.yml: the desktop replays and fast shards build no Rust and depend on no producer', () => {
@@ -830,6 +905,7 @@ test('every workflow: a build in a kept build folder is preceded by the removal 
     'release-gate.yml#core-build-linux',
     'release-gate.yml#core-build-macos',
     'release-gate.yml#core-build-windows',
+    'release-gate.yml#mixdogd-windows',
   ]);
 });
 

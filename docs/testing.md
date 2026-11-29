@@ -353,15 +353,15 @@ the same commit builds.
 
 ## Kept build folders
 
-The project's own machines keep the Rust build folder between runs (`release-gate.yml` core-build, `mixdogd-build.yml`), emptied
+The project's own machines keep the Rust build folder between runs (`release-gate.yml` core-build and `mixdogd-windows`, `mixdogd-build.yml`), emptied
 only when the compiler or the third-party packages change, so a version-only commit compiles the workspace's crates and none of
 the 941 packages. cargo names an MSVC program of the workspace without the hash of its build (`deps/mixdog.exe`), while the
 fingerprint that calls it fresh is kept per build: a build whose fingerprint survived takes whatever another build wrote over that
 file since. Run 46204864593 (1.5.0) archived the `mixdog` its machine had built for 1.5.1 the day before (run 46198890570) beside
 its own `mixdogd`. The collision is MSVC's: on Linux and macOS cargo names every program by its build's hash.
 
-Still, the jobs that keep a folder outside a Linux-only build (`release-gate.yml` core-build on each system, `mixdogd-build.yml`'s
-Windows and macOS legs) run `scripts/ci/forget-kept-programs.mjs` after the folder's stamp and before they build: it removes the
+Still, the jobs that keep a folder outside a Linux-only build (`release-gate.yml` core-build on each system and `mixdogd-windows`,
+`mixdogd-build.yml`'s Windows and macOS legs) run `scripts/ci/forget-kept-programs.mjs` after the folder's stamp and before they build: it removes the
 workspace's programs (the bin and example targets of the members, the MSVC executables and the copies cargo places) from every
 profile folder of the manifest's target folder, and each is built again by that build; the libraries, the test binaries and the
 third-party packages stay. Every profile folder means each that holds cargo's fingerprints, `<target>/<profile>` and

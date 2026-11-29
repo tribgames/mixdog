@@ -1639,6 +1639,7 @@
     "core-build-linux",
     "core-build-macos",
     "core-build-windows",
+    "mixdogd-windows",
     "core-lint",
     "core-real"
   ],

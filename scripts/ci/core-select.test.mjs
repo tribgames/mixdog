@@ -383,7 +383,24 @@ test('an empty diff still builds the Linux daemon needed by desktop replay, and 
 });
 
 test('the Windows boot asks for the Windows dev daemon alone, beside the archive when there is one', () => {
-  assert.deepEqual(daemons(select([], { mixdogdWindows: true })), ['windows']);
+  assert.deepEqual(JSON.parse(select([]).mixdogd_matrix_windows).include, []);
+  const hosted = select([], { mixdogdWindows: true });
+  assert.deepEqual(daemons(hosted), ['windows']);
+  assert.deepEqual(JSON.parse(hosted.mixdogd_matrix_windows).include, [
+    { os: 'windows', runner: 'windows-2022', exe: '.exe' },
+  ]);
+  assert.deepEqual(JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc-linux'] }).mixdogd_matrix_windows).include, [
+    { os: 'windows', runner: 'windows-2022', exe: '.exe' },
+  ]);
+  assert.deepEqual(JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc'] }).mixdogd_matrix_windows).include, [
+    { os: 'windows', runner: 'mixdog-pc', exe: '.exe' },
+  ]);
+  // In a full gate core-build-windows already takes mixdog-pc; mixdogd-windows stays on windows-2022 so neither queues
+  const fullOnOwn = select([], { all: true, mixdogdWindows: true, ownMachines: ['mixdog-pc'] });
+  assert.deepEqual(JSON.parse(fullOnOwn.build_matrix_windows).include, [{ os: 'windows', runner: 'mixdog-pc' }]);
+  assert.deepEqual(JSON.parse(fullOnOwn.mixdogd_matrix_windows).include, [
+    { os: 'windows', runner: 'windows-2022', exe: '.exe' },
+  ]);
   const both = select(['native/core/crates/delta/src/lib.rs'], { mixdogdWindows: true });
   assert.equal(both.core_build, true);
   assert.deepEqual(daemons(both), ['windows']);

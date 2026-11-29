@@ -73,7 +73,8 @@ env:
 # crates that depend on them (scripts/ci/core-select.mjs), a push against the last commit the core's
 # jobs passed on (scripts/ci/core-base.mjs); the full gate (every gate call, the
 # nightly run, a manual full_gate run) runs every crate on the three systems. The Rust jobs restore
-# the compiled third-party dependencies from a cache that a build of every crate on main refreshes. The dev mixdogd is built on a
+# the compiled third-party dependencies from a cache that a build of every crate on main refreshes
+# (and mixdogd-windows keeps its own Windows-only cache on hosted main runs). The dev mixdogd is built on a
 # runner of its own beside the archive, not after it: its feature set recompiles most of the
 # workspace's crates anyway (12 of the 47 minutes of the Windows build when it ran after the
 # archive). Each system's tests need only its own archive: a `needs` waits for every entry of a
@@ -134,6 +135,7 @@ jobs:
       runtime_excluded_path: ${{ steps.shards.outputs.runtime_excluded_path }}
       mixdogd_linux: ${{ steps.core.outputs.mixdogd_linux || 'false' }}
       mixdogd_windows: ${{ steps.core.outputs.mixdogd_windows || 'false' }}
+      mixdogd_matrix_windows: ${{ steps.core.outputs.mixdogd_matrix_windows || '{"include":[]}' }}
       test_matrix_linux: ${{ steps.core.outputs.test_matrix_linux || '{"include":[]}' }}
       test_matrix_macos: ${{ steps.core.outputs.test_matrix_macos || '{"include":[]}' }}
       test_matrix_windows: ${{ steps.core.outputs.test_matrix_windows || '{"include":[]}' }}
@@ -307,16 +309,18 @@ jobs:
           MIXDOGD_WINDOWS: ${{ steps.paths.outputs.desktop_tests == 'true' || steps.paths.outputs.desktop_computer == 'true' }}
           RUSTUP_TOOLCHAIN: ${{ steps.rust-pin.outputs.version }}
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         shell: bash
         run: |
           set -euo pipefail
           args=(--changed /tmp/changed-core --mixdogd-dev "$MIXDOGD_DEV" --mixdogd-windows "$MIXDOGD_WINDOWS")
           if [[ "$FULL" == true ]]; then args+=(--all); fi
-          # The project's own machines build an archive only while they are on (core-select.mjs SYSTEMS `buildRunner`): the
-          # runners online now, read with a token that may list them (the workflow's own may not). Without the token (a pull
-          # request from a fork), on a failed read and in the nightly run, none: every archive is built on a hosted runner.
+          # The project's own machines build an archive (and on Windows, the dev daemon when core-build-windows is not using it)
+          # only while they are on (core-select.mjs SYSTEMS `buildRunner`): the runners online now, read with a token that may
+          # list them (the workflow's own may not). Without the token, for a pull request from a fork, on a failed read and in
+          # the nightly run, none: every build runs on a hosted runner.
           online=""
-          if [[ "$GITHUB_EVENT_NAME" != schedule && -n "$RUNNER_STATUS_TOKEN" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" != schedule && ( "$GITHUB_EVENT_NAME" != pull_request || "$PR_HEAD_REPO" == "$GITHUB_REPOSITORY" ) && -n "$RUNNER_STATUS_TOKEN" ]]; then
             online=$(curl -fsS --max-time 20 -H "Authorization: Bearer $RUNNER_STATUS_TOKEN" -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
               | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>console.log(JSON.parse(s).runners.filter((r)=>r.status==="online").map((r)=>r.name).join(",")))') || online=""
@@ -2067,7 +2071,7 @@ jobs:
   # Compiled third-party dependencies (the part that costs: 941 packages built with optimisation)
   # come from actions/cache, keyed by system, toolchain and exactly the files that decide them
   # (Cargo.lock, the manifests with their features, the cargo config, the toolchain file). Only a
-  # build of every crate on main (a push that reaches all, the nightly run) saves it, and only after the workspace's own crates, the test binaries and the
+  # build of every crate on main (a push that reaches all, the nightly run) saves core-deps-*, and only after the workspace's own crates, the test binaries and the
   # build state are removed from it (scripts/ci/prune-core-target.mjs): an entry is the size of the
   # dependencies, one per system, and a pull request reads the main entry without writing one.
   #
@@ -2247,8 +2251,14 @@ jobs:
   # feature on mixdog-cli only: scripts/check-npm-packages.slow.test.mjs packs the three programs into the npm packages and
   # starts them through the launcher, and skips without them (runtime-slow downloads this artifact). Its own runner, beside
   # core-build rather than after the archive in the same job: that order held every consumer of the archive and of the daemon
-  # behind both builds (run 44930949033: 7.8 min Linux, 12.3 min Windows after the archive). It reads the dependency cache
-  # core-build keeps and saves none.
+  # behind both builds (run 44930949033: 7.8 min Linux, 12.3 min Windows after the archive).
+  #
+  # `mixdogd-linux` reads the `core-deps-linux-*` dependency cache `core-build-linux` keeps and saves none. `mixdogd-windows`
+  # builds on the project's own Windows runner (`mixdog-pc`, core-select.mjs `mixdogd_matrix_windows`) on pushes and non-fork
+  # runs while `mixdog-pc` is online and not already used by `core-build-windows` (keeping its build folder across runs as
+  # `core-build-windows` does); on GitHub-hosted runners it restores its own `mixdogd-deps-windows-*` cache first (falling back
+  # to `core-deps-windows-*`) and saves pruned third-party dependencies on `main` under `mixdogd-deps-windows-*` so no
+  # `core-build` or `core-doctests` job can ever take a partial entry as a hit.
   #
   # The three programs of one set of inputs are the same programs: they are kept in a store keyed by those inputs
   # (core-select.mjs store_key_mixdogd_dev: every tracked core input but the crates this build does not compile) and built only
@@ -2270,7 +2280,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    steps: &mixdogd-steps
+    steps:
       # The key names the features the build enables: a program built with others is never taken for these (run 46145354382 stored
       # a mixdogd built with none, whose provider requests went to the real API).
       - name: Take the programs of these inputs from the store
@@ -2287,13 +2297,6 @@ jobs:
       - name: Check that the build is a clean checkout
         if: steps.store.outputs.cache-hit != 'true'
         run: node scripts/ci/check-clean-checkout.mjs --build
-      # The entries core-build saves hold the Windows registry from D: (the cache's paths are part of its key).
-      - name: Put the Rust homes on drive D (Windows)
-        if: runner.os == 'Windows' && steps.store.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          printf 'CARGO_HOME=D:\\.cargo\nRUSTUP_HOME=D:\\.rustup\n' >> "$GITHUB_ENV"
-          printf 'D:\\.cargo\\bin\n' >> "$GITHUB_PATH"
       - name: Read the repository Rust toolchain
         id: rust-pin
         if: steps.store.outputs.cache-hit != 'true'
@@ -2309,8 +2312,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
-            ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
+            ~/.cargo/registry
+            ~/.cargo/git
             native/core/target
           key: core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
           restore-keys: |
@@ -2336,7 +2339,7 @@ jobs:
       - name: Upload mixdogd
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: mixdogd-dev-${{ env.GATE_KEY }}${{ matrix.os == 'windows' && '-windows' || '' }}
+          name: mixdogd-dev-${{ env.GATE_KEY }}
           overwrite: true
           # One folder of the three programs: runtime-slow points MIXDOG_TEST_NATIVE_DIR at it.
           path: |
@@ -2353,13 +2356,123 @@ jobs:
     timeout-minutes: 60
     runs-on: ${{ matrix.runner }}
     strategy:
-      matrix:
-        include:
-          - { os: windows, runner: windows-2022, exe: .exe }
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.mixdogd_matrix_windows) }}
     defaults:
       run:
         shell: bash
-    steps: *mixdogd-steps
+    steps:
+      # The key names the features the build enables: a program built with others is never taken for these (run 46145354382 stored
+      # a mixdogd built with none, whose provider requests went to the real API).
+      - name: Take the programs of these inputs from the store
+        id: store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mixdogd-store
+          key: mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-dev-controls-${{ needs.changes.outputs.store_key_mixdogd_dev }}
+      # The project's own machine keeps its build folder (an ignored path, which a clean would remove) across runs, shared with
+      # core-build-windows; the check below still refuses any untracked Cargo test target.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: steps.store.outputs.cache-hit != 'true'
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          clean: ${{ runner.environment == 'github-hosted' }}
+      # The daemon the replays and the entry scenarios drive is built from a clean checkout, as the archive is (core-build).
+      - name: Check that the build is a clean checkout
+        if: steps.store.outputs.cache-hit != 'true'
+        run: node scripts/ci/check-clean-checkout.mjs --build
+      # The entries core-build and mixdogd-windows save hold the Windows registry from D: (the cache's paths are part of its key).
+      - name: Put the Rust homes on drive D (Windows)
+        if: runner.os == 'Windows' && steps.store.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          printf 'CARGO_HOME=D:\\.cargo\nRUSTUP_HOME=D:\\.rustup\n' >> "$GITHUB_ENV"
+          printf 'D:\\.cargo\\bin\n' >> "$GITHUB_PATH"
+      - name: Read the repository Rust toolchain
+        id: rust-pin
+        if: steps.store.outputs.cache-hit != 'true'
+        shell: bash
+        run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        if: steps.store.outputs.cache-hit != 'true'
+        with:
+          toolchain: ${{ steps.rust-pin.outputs.version }}
+      # A hosted runner's entry only: the project's own machine keeps its registry and build folder on disk. Uses its own
+      # `mixdogd-deps-windows-*` key family (never restorable by `core-build` or `core-doctests`, which require full-workspace
+      # `core-deps-*` entries) and falls back to `core-deps-windows-*` when no `mixdogd-deps-windows-*` entry exists.
+      - name: Restore the compiled dependencies
+        id: deps
+        if: runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            D:/.cargo/registry
+            D:/.cargo/git
+            native/core/target
+          key: mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          restore-keys: |
+            mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
+            core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+            core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
+      # Same stamp as core-build-steps, so core-build-windows and mixdogd-windows share the kept build folder on mixdog-pc
+      # and empty it only when the compiler or third-party packages change.
+      - name: Empty the kept build folder when the compiler or the third-party packages changed (the project's own machine)
+        if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
+        run: |
+          stamp="$(rustc --version) $(node scripts/cargo-cache-key.mjs native/core/Cargo.lock)"
+          if [[ -d native/core/target && "$(cat native/core/target/.build-stamp 2>/dev/null)" != "$stamp" ]]; then rm -rf native/core/target; fi
+          mkdir -p native/core/target
+          printf '%s' "$stamp" > native/core/target/.build-stamp
+      # Kept across runs on Windows, the folder holds one file per MSVC program without a build hash; removing the workspace's
+      # programs before building guarantees freshly linked dev-controls binaries instead of reusing a program left by core-build.
+      - name: Remove the workspace's programs an earlier build left in the kept build folder (the project's own machine)
+        if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
+        run: node scripts/ci/forget-kept-programs.mjs --manifest-path native/core/Cargo.toml
+      # The parallel front end for the workspace crates: these programs only drive tests, none is shipped.
+      - uses: ./.github/actions/rustc-threads
+        if: steps.store.outputs.cache-hit != 'true'
+      # `--features dev-controls`, the feature of the selected mixdog-cli. Cargo reads `mixdog-cli/dev-controls` as the feature of a
+      # dependency named mixdog-cli, here mixdog-cli's own dev-dependency on itself, which a build of the programs never uses: the
+      # programs got it only while mixdog depended on mixdog-cli, and the mixdogd of run 46145354382 was built without it.
+      - name: Build the mixdogd the desktop replays drive, and the programs the npm package check starts
+        if: steps.store.outputs.cache-hit != 'true'
+        run: |
+          cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd -p mixdog-entry --bin mixdog -p mixdog-askpass --bin mixdog-askpass --features dev-controls
+          rm -rf ../../mixdogd-store && mkdir -p ../../mixdogd-store
+          cp target/debug/mixdogd${{ matrix.exe }} target/debug/mixdog${{ matrix.exe }} target/debug/mixdog-askpass${{ matrix.exe }} ../../mixdogd-store/
+      - name: Keep the programs in the store
+        if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mixdogd-store
+          key: ${{ steps.store.outputs.cache-primary-key }}
+      - name: Upload mixdogd
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mixdogd-dev-${{ env.GATE_KEY }}-windows
+          overwrite: true
+          # One folder of the three programs: desktop-computer boots mixdogd.exe from it.
+          path: |
+            mixdogd-store/mixdogd${{ matrix.exe }}
+            mixdogd-store/mixdog${{ matrix.exe }}
+            mixdogd-store/mixdog-askpass${{ matrix.exe }}
+          retention-days: 1
+          if-no-files-found: error
+      # A push to main does not run core-build-windows; saving the pruned third-party dependencies here under its own
+      # `mixdogd-deps-windows-*` key keeps a usable Windows cache warm for GitHub-hosted runs (pull requests, other
+      # contributors) without polluting `core-deps-windows-*`.
+      - name: Keep only the third-party dependencies in the cache
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.store.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
+        run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile debug --manifest-path native/core/Cargo.toml
+      - name: Save the compiled dependencies
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.store.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            D:/.cargo/registry
+            D:/.cargo/git
+            native/core/target
+          key: ${{ steps.deps.outputs.cache-primary-key }}
 
   # The legs. Each downloads its system's archive and runs one partition of it: `count` deals the
   # tests (in binary and name order) out one by one, so the neighbouring tests of a heavy module
