@@ -14,6 +14,7 @@ export const KINDS = [
   'core-tests',
   'core-timings',
   'mixdogd-dev',
+  'tree-helper',
   'desktop-out',
 ];
 

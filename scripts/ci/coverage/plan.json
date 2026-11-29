@@ -512,7 +512,7 @@
       ]
     },
     {
-      "id": "macos/core-tests/1of4",
+      "id": "macos/core-tests/1of3",
       "os": "macos",
       "workflow": "release-gate.yml",
       "job": "core-tests-macos",
@@ -524,7 +524,7 @@
       ]
     },
     {
-      "id": "macos/core-tests/2of4",
+      "id": "macos/core-tests/2of3",
       "os": "macos",
       "workflow": "release-gate.yml",
       "job": "core-tests-macos",
@@ -536,19 +536,7 @@
       ]
     },
     {
-      "id": "macos/core-tests/3of4",
-      "os": "macos",
-      "workflow": "release-gate.yml",
-      "job": "core-tests-macos",
-      "slots": [
-        {
-          "id": "ci",
-          "producer": "nextest"
-        }
-      ]
-    },
-    {
-      "id": "macos/core-tests/4of4",
+      "id": "macos/core-tests/3of3",
       "os": "macos",
       "workflow": "release-gate.yml",
       "job": "core-tests-macos",
@@ -808,6 +796,7 @@
         "benchmarks/terminal-bench-2.1/analysis/**/*.slow.test.mjs",
         "benchmarks/terminal-bench-2.1/analysis/**/*.live.test.mjs",
         "benchmarks/terminal-bench-2.1/analysis/**/*.electron.test.mjs",
+        "scripts/ci/**",
         "scripts/rust-core/**",
         "packages/protocol-client/test/**"
       ],
@@ -817,6 +806,25 @@
         },
         {
           "anyOf": ["macos/root-fast/1of1"]
+        }
+      ]
+    },
+    {
+      "name": "ci-scripts",
+      "family": "node",
+      "owner": "release-engineering",
+      "include": [
+        "scripts/ci/**/*.test.mjs",
+        "scripts/ci/**/*-test.mjs"
+      ],
+      "exclude": [
+        "scripts/ci/**/*.slow.test.mjs",
+        "scripts/ci/**/*.live.test.mjs",
+        "scripts/ci/**/*.electron.test.mjs"
+      ],
+      "requires": [
+        {
+          "anyOf": ["linux/root-fast/1of1#root"]
         }
       ]
     },
@@ -1488,10 +1496,9 @@
         "os": "macos",
         "listLeg": "macos/core-list/1of1",
         "testLegs": [
-          "macos/core-tests/1of4#ci",
-          "macos/core-tests/2of4#ci",
-          "macos/core-tests/3of4#ci",
-          "macos/core-tests/4of4#ci"
+          "macos/core-tests/1of3#ci",
+          "macos/core-tests/2of3#ci",
+          "macos/core-tests/3of3#ci"
         ],
         "profileLegs": {
           "pg": ["macos/core-pg/1of1#pg"],
@@ -1639,6 +1646,7 @@
     "core-build-linux",
     "core-build-macos",
     "core-build-windows",
+    "mixdogd-linux",
     "mixdogd-windows",
     "core-lint",
     "core-real"
@@ -1664,12 +1672,33 @@
     },
     {
       "workflow": "release.yml",
-      "job": "mobile-android",
+      "job": "publish-mobile-android",
       "kind": "public-release",
       "gate": "coverage-gate",
       "owner": "release-engineering",
-      "requiredNeeds": ["coverage-gate", "push-release-refs"],
-      "if": "${{ inputs.mobile_version != '' }}"
+      "directGate": "coverage-gate",
+      "requiredNeeds": ["coverage-gate", "push-release-refs", "publish", "mobile-android"],
+      "if": "${{ !inputs.rehearsal && inputs.mobile_version != '' }}"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "publish-mobile-ios",
+      "kind": "external-upload",
+      "gate": "coverage-gate",
+      "owner": "release-engineering",
+      "directGate": "coverage-gate",
+      "requiredNeeds": ["coverage-gate", "push-release-refs", "publish", "mobile-ios"],
+      "if": "${{ !inputs.rehearsal && inputs.mobile_version != '' }}"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "submit-mobile-ios-review",
+      "kind": "external-upload",
+      "gate": "coverage-gate",
+      "owner": "release-engineering",
+      "directGate": "coverage-gate",
+      "requiredNeeds": ["coverage-gate", "push-release-refs", "publish-mobile-ios"],
+      "if": "${{ !inputs.rehearsal && inputs.mobile_version != '' }}"
     },
     {
       "workflow": "release.yml",
@@ -1780,14 +1809,6 @@
       "if": "${{ always() && needs.plan.result == 'success' && needs.prepare-app.result == 'success' }}"
     },
     {
-      "workflow": "deploy.yml",
-      "job": "mobile-ios",
-      "kind": "external-upload",
-      "gate": "coverage-gate",
-      "owner": "release-engineering",
-      "if": "${{ !cancelled() && needs.prepare-app.result == 'success' && needs.release.result == 'success' && needs.plan.outputs.mobile_release == 'true' }}"
-    },
-    {
       "workflow": "tidy-engines-mirror.yml",
       "job": "mirror",
       "kind": "public-release",
@@ -1813,7 +1834,7 @@
         "commands": [
           "node scripts/ci/coverage/cli.mjs reconcile --root . --manifest coverage/manifest.json --evidence evidence --rust-lists rust-lists --sha \"$EXPECTED_SHA\" --run-id \"$GITHUB_RUN_ID\" --attempt \"$GITHUB_RUN_ATTEMPT\" --repository \"$GITHUB_REPOSITORY\" --workflow \"$GITHUB_WORKFLOW_REF\""
         ],
-        "digest": "40b2cdd0e971d141805da7834bf6dce77705e74e01653c5c8afa0c03c498c336"
+        "digest": "750d5f1f54569eb46a323fdfdf84226d00c49f5e154bfc0d799507f34fd80a11"
       },
       "release.yml#prepared-runtime-join": {
         "if": "",
@@ -1838,7 +1859,7 @@
     },
     "pinnedJobs": {
       "deploy.yml#native-commit": "e543833393737460666d7178864c12ae951974660d5427920bf4a554ac63342e",
-      "deploy.yml#prepare-app": "c094b0b6f7c085d14d74b3b868736a4a32715865d8d43bec01502357e5232944",
+      "deploy.yml#prepare-app": "6801e9fd949e746fbeab8b058a6f7c99103c762bb54df304d483e41c1c6c68e3",
       "deploy.yml#candidate-cleanup": "202b50ceaf4963243e682c4642f6d5c64ead9e5dcb609cc649ff8629daff4b78",
       "release.yml#push-release-refs": "316706dbaaed570a4c6fb9b8258af45c06f77d6274c9ee539b53ff8264dc6035",
       "refresh-runtime-manifest.yml#authorize": "96db9520b2513bbd5c55b2bbc8765896a728ea0a8cebcecbf7f88f8e9533ca94",
@@ -1883,10 +1904,8 @@
     ],
     "runs": {
       "deploy.yml#release": "calls release.yml with rehearsal set, whose jobs this check walks in turn",
-      "deploy.yml#mobile-ios": "calls mobile-ios.yml with rehearsal set, which runs none of its jobs",
       "release.yml#push-release-refs": "checks that the release commit descends from the deploy's; the push does not run and the checkout keeps no credential",
       "release.yml#publish": "fills and verifies the rehearsal's own draft, writes the notes and runs npm's dry run without the npm token; publication, the public download check and the npm publish do not run",
-      "release.yml#mobile-android": "builds, signs and verifies the APK; attaching it to a release does not run",
       "release.yml#prepare-github-release": "creates the rehearsal's own draft (DRAFT_TAG)",
       "release.yml#server-bundle-assets": "uploads the server bundles to the rehearsal's own draft",
       "release.yml#desktop-windows": "signs and packages the installer and uploads it to the rehearsal's own draft",
@@ -1894,6 +1913,9 @@
       "release.yml#desktop-darwin-x64": "signs, notarizes and packages the app and uploads it to the rehearsal's own draft",
       "release.yml#desktop-linux-x64": "packages the app and uploads it to the rehearsal's own draft",
       "release.yml#desktop-linux-arm64": "packages the app and uploads it to the rehearsal's own draft"
+    },
+    "skipped": {
+      "deploy.yml#coverage-gate": "runs the full gate for the native release workers, none of which a rehearsal runs"
     },
     "cleanup": {
       "deploy.yml#candidate-cleanup": "deletes the run's candidate refs",
@@ -1995,6 +2017,18 @@
       "workflow": "release.yml",
       "job": "android-link",
       "reason": "records the Android outcome for deploy-relay; writes nothing",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "mobile-android",
+      "reason": "builds, signs and verifies the APK into a run artifact with read access only; publish-mobile-android attaches it to the release",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "mobile-ios",
+      "reason": "archives the signed iOS app into a run artifact (skipped in a rehearsal); publish-mobile-ios uploads it to TestFlight",
       "owner": "release-engineering"
     },
     {

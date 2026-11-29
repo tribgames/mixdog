@@ -219,7 +219,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/desktop/.cache/main-native
-          key: desktop-main-native-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ inputs.runner }}-rust${{ env.RUST_TOOLCHAIN }}-${{ steps.runtime-dependencies.outputs.main_native_cargo }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-main-native/**', '!native/mixdog-main-native/target/**', '!native/mixdog-main-native/Cargo.lock', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
+          key: desktop-main-native-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ inputs.runner }}-rust${{ env.RUST_TOOLCHAIN }}-${{ steps.runtime-dependencies.outputs.main_native_cargo }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-main-native/**', '!native/mixdog-main-native/target/**', '!native/mixdog-main-native/Cargo.lock', 'native/core/crates/mixdog-browser-rules/**','native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
       # macOS and Windows bundle the native Computer Use helper, which
       # prepare-runtime builds from native/mixdog-computer for the target
       # (Windows with the runner's cargo, like the other in-repo helpers).
@@ -393,8 +393,9 @@ jobs:
           # The receipt must exist, be complete and hold a test that ran; a skip here means the runtime this step exists to check was
           # not prepared (the suite skips without one), which is not a pass: --strict accepts no skip, whatever the reviewed list holds.
           node ../../scripts/ci/check-skips.mjs receipts --strict "$MIXDOG_RECEIPT"
-      # The caller runs this job after build-desktop-once, mixdogd (every target and the process-tree helper) and
-      # server-cores, so every artifact below exists.
+      # The caller runs this job after build-desktop-once and server-cores, which waited for the four Unix mixdogd builds
+      # (each uploads its process-tree helper before its mixdogd), and the Windows one after mixdogd too, so every artifact
+      # below exists.
       - name: Download common desktop output
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -413,13 +414,15 @@ jobs:
           # Git Bash's /d/a/... form is not a path node can open.
           if command -v cygpath > /dev/null; then helper=$(cygpath -m "$helper"); fi
           echo "MIXDOG_TREE_HELPER=$helper" >> "$GITHUB_ENV"
-      # The release's mixdogd for every target (mixdogd-build.yml, called by
+      # The release's mixdogd for this package's target and the four server targets (mixdogd-build.yml, called by
       # release.yml), laid out where stage-core.mjs takes them, and the four
       # server bundles built once for the whole run (server-cores-build.yml).
       # electron-builder packs .runtime/core (this app's core) and the manifest
       # .runtime/server-cores/servers.json as extraResources; the bundles are
       # release assets the SSH install fetches against that manifest.
       - uses: ./.github/actions/stage-mixdogd
+        with:
+          pattern: ${{ inputs.platform == 'win32' && 'mixdogd-*' || 'mixdogd-*-{linux-gnu,apple-darwin}' }}
       - name: Download the server bundles
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:

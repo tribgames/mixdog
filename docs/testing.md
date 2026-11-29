@@ -138,7 +138,7 @@ of 690 s and are given 720 s by an override in the config.
 
 Publication is impossible unless every tracked test file and Rust test target ran at least one case on each leg that must run it,
 and every skip a runner reported is an exact reviewed exception, at the exact release commit. `coverage-gate` is a literal hard `needs` of every job that publishes (`release.yml` `publish`, the
-`deploy.yml` publishing jobs, the sink workflows `mobile-android.yml` and `build-runtime.yml`, which are reachable only through
+`deploy.yml` publishing jobs, `release.yml` `publish-mobile-android`, `publish-mobile-ios` and `submit-mobile-ios-review`, the sink workflow `build-runtime.yml` and the signing workflows `mobile-android.yml` and `mobile-ios.yml`, which are reachable only through
 `workflow_call`). It has no `if`, and nothing reads run history to authorise a release: the gate runs for the resolved SHA on
 every path. **Refresh Runtime Manifest** dispatches from the default branch and runs the full gate. By default it re-smokes
 and verifies the five public runtime pairs without editing them; `force_rebuild` instead takes the gated build and publication
@@ -158,7 +158,9 @@ path. The handoff downloads the worker's manifest by artifact ID and stages the 
   creates the app tag there, and it waits for the prepared-runtime join as well as the gate: no release ref is written before every
   replacement an exception promises (a case skipped in the gate and run in the Windows package job) has its evidence, and the
   wiring check requires every leased push to need every job that runs `cli.mjs join`. A release tag is never forced or moved; an
-  existing tag at another commit fails the run. `publish` and `mobile-android` need `push-release-refs`. Every artifact a gate
+  existing tag at another commit fails the run. `publish`, `publish-mobile-android`, `publish-mobile-ios` and `submit-mobile-ios-review` need `push-release-refs`, and
+  `publish-mobile-android` and `publish-mobile-ios` need `publish` too: the APK `mobile-android` built and signed and the archive `mobile-ios` built beside the desktop packages go out (`mobile-vX.Y.Z` and TestFlight) only once the desktop release is public. A finished Deploy run's candidate refs are deleted seven days after it
+  ended, with its staging artifacts (`candidate-refs-cleanup.yml`). Every artifact a gate
   call produces or consumes (manifest, evidence, listings, the core-tests archive, `mixdogd-dev`) is scoped to the run and named by
   `artifacts.mjs`: kind, the caller's `gate` name and the SHA. A rerun producer replaces its own named artifact; consumers reuse
   successful producers' artifacts without merging downloads. Distinct calls in one run never share evidence. The join
@@ -353,14 +355,14 @@ the same commit builds.
 
 ## Kept build folders
 
-The project's own machines keep the Rust build folder between runs (`release-gate.yml` core-build and `mixdogd-windows`, `mixdogd-build.yml`), emptied
+The project's own machines keep the Rust build folder between runs (`release-gate.yml` core-build, `mixdogd-linux` and `mixdogd-windows`, `mixdogd-build.yml`), emptied
 only when the compiler or the third-party packages change, so a version-only commit compiles the workspace's crates and none of
 the 941 packages. cargo names an MSVC program of the workspace without the hash of its build (`deps/mixdog.exe`), while the
 fingerprint that calls it fresh is kept per build: a build whose fingerprint survived takes whatever another build wrote over that
 file since. Run 46204864593 (1.5.0) archived the `mixdog` its machine had built for 1.5.1 the day before (run 46198890570) beside
 its own `mixdogd`. The collision is MSVC's: on Linux and macOS cargo names every program by its build's hash.
 
-Still, the jobs that keep a folder outside a Linux-only build (`release-gate.yml` core-build on each system and `mixdogd-windows`,
+Still, the jobs that keep a folder outside a Linux-only build (`release-gate.yml` core-build on each system, `mixdogd-linux` and `mixdogd-windows`,
 `mixdogd-build.yml`'s Windows and macOS legs) run `scripts/ci/forget-kept-programs.mjs` after the folder's stamp and before they build: it removes the
 workspace's programs (the bin and example targets of the members, the MSVC executables and the copies cargo places) from every
 profile folder of the manifest's target folder, and each is built again by that build; the libraries, the test binaries and the
@@ -470,8 +472,8 @@ consumes it (the test runs the selection over a table of paths).
   the job summary. Nothing a release ships, nor the mixdogd `core-real` or the dev daemon jobs build, goes through it, and
   `core-lint` compiles the archive's selection, every target, on plain stable on each system the archive is built for
   (`release-gate-wiring.test.mjs` pins both). `core-lint` runs on Linux for a push and a pull request and on the three systems in
-  the full gate; the format check is its own job, `rustfmt`, selected by the files it formats on every event and run in every
-  full run (the other lanes' selection turns them all on for a push). The source inventory runs on
+  the full gate; the format check (`rustfmt`) runs inside `changes` before downstream jobs fan out (selected by the files it
+  formats on every event and run in every full run, stopping the gate early on a format failure). The source inventory runs on
   every run; the reconciliation against it only in the full gate. A push selects against the last commit the gate passed on for
   its branch (a newer push cancels an older one's run), both sides of a rename; the Rust core's crates against the last commit
   its jobs passed on (`scripts/ci/core-base.mjs`: the newest completed push run, not cancelled, whose `changes`, core jobs and
@@ -479,9 +481,9 @@ consumes it (the test runs the selection over a table of paths).
   base when no run qualifies or the query fails. Core-real builds the shipping profile in every full run.
   The legs of `core-tests-linux`, `core-tests-macos` and `core-tests-windows` each need their own system's archive alone: they
   download it and run `--profile ci --partition slice:k/N` (N from `scripts/ci/core-select.mjs`: on Linux one leg per 3,000
-  tests, at most six; on macOS one per 4,000 tests, at most four, whose five concurrent jobs per account the legs share with
-  `core-pg-macos`; on Windows, whose partitions run about twice as long as Linux's, one per 3,000 tests and at
-  most six). The listings of each archive (the unfiltered list and one per profile that runs ignored tests, with their binding,
+  tests, at most six; on macOS one per 4,000 tests, at most three, whose five concurrent hosted macOS jobs per account the legs
+  share with `core-pg-macos` and `core-lint` with no second queue wave; on Windows, whose partitions run about twice as long as
+  Linux's, one per 3,000 tests and at most six). The listings of each archive (the unfiltered list and one per profile that runs ignored tests, with their binding,
   and on Linux the lane-filter check) are produced by `core-list-linux` on Linux, `core-list-windows` on Windows and
   `core-pg-macos` on macOS (list legs `<os>/core-list/1of1` in `plan.json` `listLegs`), beside the legs rather than on the first of
   them. The
@@ -508,20 +510,22 @@ consumes it (the test runs the selection over a table of paths).
   them. The key leaves out the runner image: a program built by an older image's linker for the same inputs is taken. `core-pg` runs
   `services-pg` and `pg` from the Linux archive with the provisioned runtime, a leg per profile, when the archive holds the
   crate; `core-pg-macos` lists the macOS archive and runs both profiles, one after the other as the slots of leg `macos/core-pg/1of1`, in the full gate. `core-lint`
-  runs clippy of the daemon when the selection holds the daemon (`core_daemon`; every full run), beside the plain stable
-  compile. `rustfmt` is the format check of the whole workspace (`cargo fmt --all -- --check` for `native/core` and for each
+  checks the archive's selection once on plain stable: when the selection holds the daemon (`core_daemon`; every full run),
+  `scripts/ci/clippy-dispatch.rs` (with `scripts/ci/clippy-graph.mjs`) dispatches the daemon (all targets) and its workspace
+  dependency libraries/build scripts to plain-stable `clippy-driver` and every other target to plain `rustc`, without
+  `RUSTC_BOOTSTRAP` or `-Z` flags, failing after the pass if any `clippy-driver` unit emitted a warning. The `rustfmt` step in `changes` checks the whole workspace (`cargo fmt --all -- --check` for `native/core` and for each
   standalone tool under `native/` that has a `Cargo.lock`, configured by `native/rustfmt.toml`; `native/core/vendor` and the
-  generated tables marked `#[rustfmt::skip]` are left alone). `core-real` builds the process-tree helper and
-  runs its suites and the harness suites, and on Linux and macOS also builds the release `mixdogd` and boots it: on Linux for a
-  push, on the three systems in the full gate. What it boots depends on the run. On a push and in the nightly and manual full
-  gates it is the release-optimised build without the thin-LTO link (`--config profile.release.lto="off"`, opt-level 3), so the
-  boot smoke there proves that the release-optimised daemon boots, not the shipped binary; the LTO link was most of the macOS
-  build's 25-minute tail. A call of the gate builds the shipping profile, and the release's call builds nothing: it waits for
-  the `mixdogd-<target>` that `release.yml` `mixdogd` (`mixdogd-build.yml`) builds for the packages and boots that, the same
-  binary `release.yml` `core-smoke` boots and the npm packages ship. It runs on a push or in the full gate whenever the core or `scripts/rust-core` and its neighbours changed (everything, in
+  generated tables marked `#[rustfmt::skip]` are left alone) before downstream jobs start. `core-real` starts directly from `changes` (never waiting on `mixdogd-linux`), builds the process-tree helper and
+  runs its suites and the harness suites, and on Linux and macOS in a full gate (nightly, manual `full_gate`, or a gate call)
+  also builds (or on a `release` call downloads from `release.yml` `mixdogd`) and boots the shipping `mixdogd` — the same binary
+  `release.yml` `core-smoke` boots and the npm packages ship. Separately, `core-real-dev`
+  waits on `mixdogd-linux` and `core-real` via `needs:` (taking the Linux `tree-helper` artifact via `MIXDOG_TREE_HELPER`, with
+  no second Rust install/build and no runner sitting idle polling) and smokes the development `mixdogd` on Linux for
+  non-PR runs. `core-real` runs on a push or in the full gate whenever the core or `scripts/rust-core` and its neighbours changed (everything, in
   the full gate). On a pull request it runs only when `scripts/rust-core`, `benchmarks/token-lang`, the harness's Rust-core suites, the
   toolchain pin, the core's `Cargo.toml`/`Cargo.lock` or the workflow changed, and then it skips the release build and the boot.
 - **Node.** `runtime` (the root default lane, sharded by `scripts/ci/node-shards.mjs`), `runtime-slow` and `runtime-macos`
+  (the root default lane on macOS without `scripts/ci/**`, which run on Linux in `runtime` only)
   for the root tree; `desktop`, `desktop-tests` (three shards plus Windows) and `desktop-slow`; `relay`, `relay-rust`,
   `packages`, and the standalone native crates (`patch`, `graph`, `spawn`, `window`, `browser-import`,
   `secure-desktop`, `computer-backend`).

@@ -13,7 +13,7 @@
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-// The jobs that select by their own paths or, on a push, always (every Node lane, core-real and the format check), never by
+// The jobs that select by their own paths or, on a push, always (every Node lane, core-real and core-real-dev), never by
 // core-select.mjs: their result says nothing about the core's crates. Any other job, `changes`, the core's jobs, the dev daemon
 // core-entry drives and a job added or renamed later, must have passed or been skipped.
 export const OTHER_LANES = new Set([
@@ -36,8 +36,8 @@ export const OTHER_LANES = new Set([
   'secure-desktop',
   'window',
   'mobile-scripts',
-  'rustfmt',
   'core-real',
+  'core-real-dev',
   'complete',
 ]);
 

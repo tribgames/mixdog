@@ -114,6 +114,7 @@ jobs:
           NATIVE_MODE: ${{ inputs.native }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           node --input-type=module <<'NODE'
@@ -121,6 +122,7 @@ jobs:
           import { spawnSync } from 'node:child_process';
           import { checkChangelogLocales } from './scripts/check-changelog-locales.mjs';
           import { NATIVE_RELEASE_TOOLS, nativeReleaseStatuses, unreleasedProblems } from './scripts/native-release-status.mjs';
+          import { runtimeWorkerRuns, voiceWorkerRuns } from './scripts/ci/native-sinks.mjs';
 
           const output = process.env.GITHUB_OUTPUT;
           const mode = process.env.NATIVE_MODE;
@@ -180,6 +182,11 @@ jobs:
           const unreleasedSection = changelog.split(/^## /m).find(section => section.startsWith('Unreleased'));
           const unreleasedBody = unreleasedSection ? unreleasedSection.replace(/^Unreleased[^\n]*\n?/, '').trim() : '';
           if (!resume && !unreleasedBody) {
+            if (currentReleaseExists) {
+              throw new Error(
+                `${currentTag} is already public. A deploy that failed after publishing is finished with 'Re-run failed jobs' on that Deploy run (within 7 days); to release the next version, add Unreleased entries.`
+              );
+            }
             throw new Error('CHANGELOG.md: the Unreleased section is empty - a release requires changelog entries');
           }
           // Every changelog/<lang>.md must carry the same Unreleased entries.
@@ -233,6 +240,9 @@ jobs:
           const runtimeTag = readJson('src/runtime/memory/data/runtime-manifest.json').release_tag;
           if (!/^runtime-v\d+\.\d+\.\d+$/.test(runtimeTag)) throw new Error(`Invalid runtime tag ${runtimeTag}`);
           const nativeChanged = mode !== 'skip' && graph.build;
+          // A worker whose sources moved is called only when its own plan has something to build or publish. The runtime worker plans
+          // at the native commit; whether it skips does not depend on the commit (only on the bundled manifest, the build scripts and
+          // the release), and the native commit changes none of them.
           const runtimeNeeded = mode !== 'skip' && (mode === 'force' || changedSince(currentTag, [
             '.github/workflows/build-runtime.yml',
             'scripts/ci/release-assets.mjs',
@@ -245,7 +255,7 @@ jobs:
             'scripts/smoke-runtime-negative.sh',
             'scripts/smoke-runtime-negative.ps1',
             'src/runtime/memory/data/runtime-manifest.json',
-          ]));
+          ])) && runtimeWorkerRuns({ tag: runtimeTag, sha: process.env.GITHUB_SHA, force: mode === 'force' });
           const voiceRuntimeNeeded = mode !== 'skip' && (mode === 'force' || changedSince(currentTag, [
             '.github/workflows/build-voice-runtime.yml',
             'scripts/voice-runtime-config.json',
@@ -256,7 +266,7 @@ jobs:
             'scripts/plan-voice-runtime-release.mjs',
             'scripts/verify-voice-runtime-release.mjs',
             'scripts/sync-voice-runtime-manifest.mjs',
-          ]));
+          ])) && voiceWorkerRuns();
           const values = {
             app_version: appVersion,
             app_tag: `v${appVersion}`,
@@ -365,13 +375,15 @@ jobs:
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
   # The full-release gate for the commit the incremental asset workers publish from (native-commit): every lane of release-gate.yml and
-  # the reconciliation of what that commit's source defines with what the lanes executed. Only when a native worker runs: runtime,
-  # voice and graph list it in `needs` with the default success semantics, so a skipped or red gate leaves every one of them, their
-  # tags and their releases unwritten. The app's own commit is gated again inside release.yml, before any branch or tag push.
+  # the reconciliation of what that commit's source defines with what the lanes executed. Only when a native worker runs, which is
+  # when its own plan will build or publish (plan, scripts/ci/native-sinks.mjs), and never in a rehearsal, which runs none of them
+  # (plan.json rehearsal.skipped): runtime, voice and graph list it in `needs` with the default success semantics, so a skipped or red
+  # gate leaves every one of them, their tags and their releases unwritten. The app's own commit is gated again inside release.yml,
+  # before any branch or tag push.
   coverage-gate:
     name: native-assets-coverage
     needs: [plan, native-commit]
-    if: ${{ needs.plan.outputs.native_sinks == 'true' }}
+    if: ${{ !inputs.rehearsal && needs.plan.outputs.native_sinks == 'true' }}
     uses: ./.github/workflows/release-gate.yml
     permissions:
       contents: read
@@ -442,8 +454,8 @@ jobs:
 
   # The app's release commit: the native commit with the manifests the workers left, the synchronized app version and the stamped
   # changelogs. Like native-commit it writes no branch and no tag: it is pushed to refs/mixdog-candidates/<run>/app only, and
-  # release.yml gates exactly this SHA before it moves the default branch and creates the app tag (push-release-refs). A worker is
-  # accepted as skipped only when the plan did not ask for it, or in a rehearsal, which runs none.
+  # release.yml gates exactly this SHA before it moves the default branch and creates the app tag (push-release-refs). A worker, and
+  # the gate before them, is accepted as skipped only when the plan did not ask for it, or in a rehearsal, which runs none.
   prepare-app:
     name: prepare-app-commit
     needs: [plan, native-commit, coverage-gate, runtime, voice, graph]
@@ -452,7 +464,7 @@ jobs:
         always()
         && needs.plan.result == 'success'
         && needs.native-commit.result == 'success'
-        && (needs.coverage-gate.result == 'success' || (needs.plan.outputs.native_sinks != 'true' && needs.coverage-gate.result == 'skipped'))
+        && (needs.coverage-gate.result == 'success' || ((inputs.rehearsal || needs.plan.outputs.native_sinks != 'true') && needs.coverage-gate.result == 'skipped'))
         && (needs.runtime.result == 'success' || ((inputs.rehearsal || needs.plan.outputs.runtime_needed != 'true') && needs.runtime.result == 'skipped'))
         && (needs.voice.result == 'success' || ((inputs.rehearsal || needs.plan.outputs.voice_runtime_needed != 'true') && needs.voice.result == 'skipped'))
         && (needs.graph.result == 'success' || ((inputs.rehearsal || needs.plan.outputs.graph_build != 'true') && needs.graph.result == 'skipped'))
@@ -583,30 +595,6 @@ jobs:
           fi
           if [[ "$SHA" != "$BASE" ]]; then git push origin "${SHA}:refs/mixdog-candidates/${GITHUB_RUN_ID}/app"; fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-
-  # iOS ships after the release: a TestFlight upload is an external mutation, so it runs only once the release call (whose
-  # `coverage-gate` covered this exact commit, and whose publish needs it) has succeeded. A failed upload or beta-review submission
-  # fails this job (and the run) loudly but holds back neither the desktop publish nor the relay, and TestFlight review is never
-  # awaited. Android ships inside release.yml because the relay deploy waits for it. In a rehearsal the called workflow runs no job.
-  mobile-ios:
-    name: release-mobile-ios
-    needs: [plan, prepare-app, release]
-    # prepare-app's transitive skips would fail the implicit success().
-    if: ${{ !cancelled() && needs.prepare-app.result == 'success' && needs.release.result == 'success' && needs.plan.outputs.mobile_release == 'true' }}
-    uses: ./.github/workflows/mobile-ios.yml
-    permissions:
-      contents: read
-    with:
-      version: ${{ needs.plan.outputs.mobile_version }}
-      ref: ${{ needs.prepare-app.outputs.sha }}
-      rehearsal: ${{ inputs.rehearsal }}
-    secrets:
-      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-      IOS_DIST_P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
-      IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
-      TESTFLIGHT_EXTERNAL_GROUP_ID: ${{ secrets.TESTFLIGHT_EXTERNAL_GROUP_ID }}
 
   release:
     name: release-all-platforms

@@ -37,7 +37,7 @@ const CORE = [
 
 test('a run that failed in another lane proved the core at its head; one whose core failed did not', () => {
   // run 45064159113: relay-rust failed, and complete with it; every core job passed
-  const relay = [...CORE, job('relay-rust', 'failure'), job('complete', 'failure'), job('core-real')];
+  const relay = [...CORE, job('relay-rust', 'failure'), job('complete', 'failure'), job('core-real'), job('core-real-dev (linux)', 'failure')];
   assert.equal(coreProven(relay), true);
   for (const failed of [
     'core-tests (linux 2/4)',
@@ -177,16 +177,22 @@ test('release-gate.yml: every job core-select.mjs selects is checked, and so is 
     const reads = coreOutputs.filter((name) =>
       new RegExp(`needs\\.changes\\.outputs\\.${name}(?!\\w)`).test(String(job.if ?? ''))
     );
-    if (key === 'core-real') continue;
+    if (key === 'core-real' || key === 'core-real-dev') continue;
     assert.deepEqual(reads, [], `${key} is selected by the core's selection, so its result must be checked`);
   }
-  // core-real reads `core`, and on a push runs whatever it says: `core_scripts` is on for every push (`flag`)
+  // core-real and core-real-dev read core outputs, and on a push run whatever core-select says: `core_scripts` and `runtime`
+  // (which turns on `mixdogd_linux`) are both on for every push (`flag`)
   assert.match(
     gate.jobs['core-real'].if,
     /github\.event_name != 'pull_request' && \(needs\.changes\.outputs\.core == 'true' \|\| needs\.changes\.outputs\.core_scripts == 'true'\)/
   );
+  assert.match(
+    gate.jobs['core-real-dev'].if,
+    /github\.event_name != 'pull_request' && needs\.changes\.outputs\.mixdogd_linux == 'true' && \(needs\.changes\.outputs\.core == 'true' \|\| needs\.changes\.outputs\.core_scripts == 'true'\)/
+  );
   const paths = gate.jobs.changes.steps.find((step) => step.id === 'paths').run;
   assert.match(paths, /flag core_scripts "\$CORE_SCRIPTS_RE"/);
+  assert.match(paths, /flag runtime "\$RUNTIME_RE"/);
   assert.match(paths, /if \[\[ "\$EVENT_NAME" != pull_request \]\]; then echo "\$1=true"/);
   // the core's selection reads the list selected against that base, and a push alone asks for it
   const core = gate.jobs.changes.steps.find((step) => step.id === 'core').run;

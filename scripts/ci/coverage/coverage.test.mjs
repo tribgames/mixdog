@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { contentHash, makeRecord, integrityProblems, EVIDENCE_VERSION } from './evidence.mjs';
 import { artifactName, artifactTemplate, loadRustLists } from './artifacts.mjs';
-import { rehearsalDrafts, rehearsalLeftovers, releaseState, stageDraft } from '../release-state.mjs';
+import { rehearsalDrafts, rehearsalLeftovers, releaseState, stageDraft, staleCandidateRefs } from '../release-state.mjs';
 import { exceptionProblems } from './exceptions.mjs';
 import { idKey } from './ids.mjs';
 import { buildInventory } from './inventory.mjs';
@@ -1158,6 +1158,21 @@ test('release refs: no force, candidates only before the gate, and every sink ch
       /sink deploy\.yml voice publishes undefined/,
     ],
     [
+      'a native worker runs when the gate it needs was skipped',
+      (w) => {
+        w['deploy.yml'].jobs.runtime.if =
+          "${{ always() && !inputs.rehearsal && needs.plan.outputs.runtime_needed == 'true' }}";
+      },
+      /sink deploy\.yml runtime: its `if` is/,
+    ],
+    [
+      'a native worker no longer waits for the gate',
+      (w) => {
+        w['deploy.yml'].jobs.graph.needs = ['plan', 'native-commit'];
+      },
+      /sink deploy\.yml graph \(public-release\) does not need its gate coverage-gate/,
+    ],
+    [
       'a deploy job checks out the default branch',
       (w) => {
         w['deploy.yml'].jobs['prepare-app'].steps[0].with.ref = '${{ github.event.repository.default_branch }}';
@@ -1185,9 +1200,37 @@ test('release refs: no force, candidates only before the gate, and every sink ch
     [
       'the Android release no longer waits for the verified refs',
       (w) => {
-        w['release.yml'].jobs['mobile-android'].needs = ['coverage-gate'];
+        w['release.yml'].jobs['publish-mobile-android'].needs = ['coverage-gate', 'publish', 'mobile-android'];
       },
-      /mobile-android must list push-release-refs/,
+      /publish-mobile-android must list push-release-refs/,
+    ],
+    [
+      'the Android release goes public before the desktop release',
+      (w) => {
+        w['release.yml'].jobs['publish-mobile-android'].needs = ['coverage-gate', 'push-release-refs', 'mobile-android'];
+      },
+      /publish-mobile-android must list publish/,
+    ],
+    [
+      'the iOS TestFlight upload no longer waits for the verified refs',
+      (w) => {
+        w['release.yml'].jobs['publish-mobile-ios'].needs = ['coverage-gate', 'publish', 'mobile-ios'];
+      },
+      /publish-mobile-ios must list push-release-refs/,
+    ],
+    [
+      'the iOS TestFlight upload goes out before the desktop release',
+      (w) => {
+        w['release.yml'].jobs['publish-mobile-ios'].needs = ['coverage-gate', 'push-release-refs', 'mobile-ios'];
+      },
+      /publish-mobile-ios must list publish/,
+    ],
+    [
+      'the iOS TestFlight beta submission no longer waits for the verified refs',
+      (w) => {
+        w['release.yml'].jobs['submit-mobile-ios-review'].needs = ['coverage-gate', 'publish-mobile-ios'];
+      },
+      /submit-mobile-ios-review must list push-release-refs/,
     ],
     [
       'the refs are pushed without the gate',
@@ -1237,10 +1280,10 @@ test('release refs: no force, candidates only before the gate, and every sink ch
     [
       'the Android release runs when the join failed and the ref push was skipped',
       (w) => {
-        w['release.yml'].jobs['mobile-android'].if =
+        w['release.yml'].jobs['publish-mobile-android'].if =
           "${{ always() && (needs.coverage-gate.result == 'success' || needs.push-release-refs.result == 'skipped') }}";
       },
-      /sink release\.yml mobile-android: its `if` is/,
+      /sink release\.yml publish-mobile-android: its `if` is/,
     ],
     [
       'joins is an expression',
@@ -1396,26 +1439,48 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
       /release\.yml#deploy-relay is a release sink a rehearsal may run/,
     ],
     [
-      'a native release worker runs in a rehearsal',
+      'a native release worker and the gate it needs run in a rehearsal',
       (w) => {
         w['deploy.yml'].jobs.runtime.if = "${{ needs.plan.outputs.runtime_needed == 'true' }}";
+        w['deploy.yml'].jobs['coverage-gate'].if = "${{ needs.plan.outputs.native_sinks == 'true' }}";
       },
       /deploy\.yml#runtime may call build-runtime\.yml in a rehearsal, which creates the runtime tag/,
     ],
     [
+      'the gate of the native workers runs in a rehearsal, which runs none of them',
+      (w) => {
+        w['deploy.yml'].jobs['coverage-gate'].if = "${{ needs.plan.outputs.native_sinks == 'true' }}";
+      },
+      /deploy\.yml#coverage-gate runs the full gate for the native release workers, none of which a rehearsal runs: it must run in no rehearsal/,
+    ],
+    [
       'the Android APK is attached to its release in a rehearsal',
       (w) => {
-        w['mobile-android.yml'].jobs.apk.steps.find((step) => step.name === 'Attach to GitHub Release').if =
-          "steps.version.outputs.publish == 'true'";
+        w['release.yml'].jobs['publish-mobile-android'].if = "${{ inputs.mobile_version != '' }}";
       },
-      /mobile-android\.yml#apk step "Attach to GitHub Release" may create, change or publish a release in a rehearsal/,
+      /release\.yml#publish-mobile-android step "Attach the APK to its mobile release" may create, change or publish a release in a rehearsal/,
     ],
     [
       'the iOS build is uploaded in a rehearsal',
       (w) => {
-        delete w['mobile-ios.yml'].jobs.testflight.if;
+        w['release.yml'].jobs['publish-mobile-ios'].if = "${{ !cancelled() && inputs.mobile_version != '' }}";
       },
-      /mobile-ios\.yml#testflight step "Export and upload to TestFlight" may upload to TestFlight in a rehearsal/,
+      /release\.yml#publish-mobile-ios step "Export and upload to TestFlight" may upload to TestFlight in a rehearsal/,
+    ],
+    [
+      'the iOS beta review is submitted in a rehearsal',
+      (w) => {
+        w['release.yml'].jobs['submit-mobile-ios-review'].if = "${{ !cancelled() && inputs.mobile_version != '' }}";
+      },
+      /release\.yml#submit-mobile-ios-review step "Submit to external TestFlight \(beta app review\)" may upload to TestFlight in a rehearsal/,
+    ],
+    [
+      'the iOS archive runs in a rehearsal',
+      (w) => {
+        w['release.yml'].jobs['mobile-ios'].if = "${{ inputs.mobile_version != '' }}";
+        delete w['mobile-ios.yml'].jobs.archive.if;
+      },
+      /mobile-ios\.yml#archive step "Distribution certificate" may run in a rehearsal and holds IOS_DIST_P12_BASE64/,
     ],
     [
       'a rehearsal queues in the release group',
@@ -2457,6 +2522,22 @@ test("what a rehearsal left when its own cleanup never ran goes with the next on
     () => rehearsalLeftovers({ releases: [{ id: 6, tag_name: 'rehearsal-41-v1.2.3', draft: false }], refs: [], run, current: '42' }),
     /release 6 of rehearsal-41-v1\.2\.3 is public/
   );
+});
+
+test('the candidate refs of a Deploy run go seven days after it finished, never while it can still be re-run', () => {
+  const now = Date.parse('2026-12-10T00:00:00Z');
+  const deploy = { path: '.github/workflows/deploy.yml', display_title: 'Deploy' };
+  const runs = {
+    51: { ...deploy, status: 'completed', conclusion: 'failure', updated_at: '2026-12-02T23:59:59Z' },
+    52: { ...deploy, status: 'completed', conclusion: 'failure', updated_at: '2026-12-03T00:00:01Z' },
+    53: { ...deploy, status: 'in_progress', updated_at: '2026-11-01T00:00:00Z' },
+    54: { status: 'completed', conclusion: 'failure', path: '.github/workflows/other.yml', updated_at: '2026-11-01T00:00:00Z' },
+  };
+  const refs = ['51/native', '51/app', '52/app', '53/app', '54/app', '55/app'].map((name) => ({ ref: `refs/mixdog-candidates/${name}` }));
+  assert.deepEqual(staleCandidateRefs({ refs, run: (id) => runs[id] ?? null, now }), [
+    'refs/mixdog-candidates/51/native',
+    'refs/mixdog-candidates/51/app',
+  ]);
 });
 
 test("a rehearsal removes only its own drafts: never a release's draft, never a public release", () => {

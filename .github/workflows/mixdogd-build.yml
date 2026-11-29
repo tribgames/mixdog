@@ -124,21 +124,31 @@ jobs:
       - name: Resolve the version-neutral Cargo.lock key
         id: cargo-lock
         run: echo "key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.lock)" >> "$GITHUB_OUTPUT"
+      # The project's own machine keeps the build folder outside the checkout, one per target: another workflow's checkout of this
+      # repository in the same runner folder (clean: true) removes every ignored file there, and the build after it compiled every
+      # third-party package again. Both manifests build into it; the stamp and the removal below act on it.
+      - name: Keep the build folder outside the checkout (the project's own machine)
+        if: ${{ !matrix.image && runner.environment == 'self-hosted' }}
+        run: |
+          kept="$HOME/mixdog-release-build/target-${{ matrix.target }}"
+          # cargo and node on Windows read the C:/... form, not Git Bash's /c/... one.
+          if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
+          echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
       # The kept build folder holds what one compiler built of one set of third-party packages: a build with another reads none
       # of it, so the folder is emptied then, and the machine holds one build folder's worth.
       - name: Empty the kept build folder when the compiler or the third-party packages changed (the project's own machine)
         if: ${{ !matrix.image && runner.environment == 'self-hosted' }}
         run: |
           stamp="$(rustc +1.99.1 --version) ${{ steps.cargo-lock.outputs.key }}"
-          if [[ -d native/core/target && "$(cat native/core/target/.build-stamp 2>/dev/null)" != "$stamp" ]]; then rm -rf native/core/target; fi
-          mkdir -p native/core/target
-          printf '%s' "$stamp" > native/core/target/.build-stamp
+          if [[ -d "$CARGO_TARGET_DIR" && "$(cat "$CARGO_TARGET_DIR/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$CARGO_TARGET_DIR"; fi
+          mkdir -p "$CARGO_TARGET_DIR"
+          printf '%s' "$stamp" > "$CARGO_TARGET_DIR/.build-stamp"
       # Kept across versions, a folder holds one file per Windows program whatever build wrote it, and a build whose fingerprint
       # survived would ship the other build's file as its own (scripts/ci/forget-kept-programs.mjs). Without those files every
       # program of the leg is built by this build; mixdog-askpass reports no version a later step could check.
       - name: Remove the workspace's programs an earlier build left in the kept build folders (the project's own machine)
         if: ${{ !matrix.image && runner.environment == 'self-hosted' }}
-        # From every profile folder of the two target folders "Build the programs" copies the programs from.
+        # From every profile folder of the kept build folder (CARGO_TARGET_DIR) "Build the programs" copies the programs from.
         run: >-
           node scripts/ci/forget-kept-programs.mjs
           --manifest-path native/core/Cargo.toml --manifest-path scripts/rust-core/tree-helper/Cargo.toml
@@ -193,9 +203,9 @@ jobs:
           cargo build --locked --release --manifest-path native/core/Cargo.toml -p mixdog-entry --bin mixdog --target ${{ matrix.target }}
           cargo build --locked --release --manifest-path scripts/rust-core/tree-helper/Cargo.toml --target ${{ matrix.target }}
           mkdir -p out
-          release="native/core/target/${{ matrix.target }}/release"
+          release="${CARGO_TARGET_DIR:-native/core/target}/${{ matrix.target }}/release"
           cp "$release/mixdogd${{ matrix.exe }}" "$release/mixdog-askpass${{ matrix.exe }}" "$release/mixdog${{ matrix.exe }}" out/
-          cp "scripts/rust-core/tree-helper/target/${{ matrix.target }}/release/treerun${{ matrix.exe }}" out/
+          cp "${CARGO_TARGET_DIR:-scripts/rust-core/tree-helper/target}/${{ matrix.target }}/release/treerun${{ matrix.exe }}" out/
       # A shipped program runs on a Mac that has only the system: it is of the leg's architecture and loads nothing from
       # outside /usr/lib and /System (a Homebrew or /usr/local library is on the build machine alone).
       - name: The macOS programs are of the target's architecture and load only system libraries
@@ -314,6 +324,17 @@ jobs:
       - name: The core embeds the Google OAuth client
         if: ${{ env.MIXDOG_GOOGLE_OAUTH_CLIENT_ID != '' && env.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET != '' }}
         run: grep -qaF -- "$MIXDOG_GOOGLE_OAUTH_CLIENT_ID" out/mixdogd${{ matrix.exe }}
+      # Seven days, every artifact here: a re-run of a release's failed jobs downloads them again.
+      # The process-tree helper every smoke of a shipped mixdogd starts its children through (scripts/rust-core/tree-helper);
+      # the desktop packagers take it as MIXDOG_TREE_HELPER. It is uploaded before mixdogd-<target>: a Unix packager starts once
+      # server-cores has seen the four Unix mixdogd-<target> artifacts (release.yml), so its helper exists by then.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: treerun-${{ matrix.target }}
+          path: out/treerun${{ matrix.exe }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 7 }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: mixdogd-${{ matrix.target }}
@@ -321,21 +342,15 @@ jobs:
             out/mixdogd${{ matrix.exe }}
             out/mixdog-askpass${{ matrix.exe }}
           if-no-files-found: error
-          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 2 }}
+          overwrite: true
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 7 }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: mixdog-entry-${{ matrix.target }}
           path: out/mixdog${{ matrix.exe }}
           if-no-files-found: error
-          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 2 }}
-      # The process-tree helper every smoke of a shipped mixdogd starts its children through (scripts/rust-core/tree-helper);
-      # the desktop packagers take it as MIXDOG_TREE_HELPER.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: treerun-${{ matrix.target }}
-          path: out/treerun${{ matrix.exe }}
-          if-no-files-found: error
-          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 2 }}
+          overwrite: true
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 7 }}
       - name: Record the relay binary's actual source and digest
         if: ${{ matrix.relay }}
         run: node scripts/relay-artifact.mjs record out '${{ matrix.target }}' "$(git rev-parse HEAD)"
@@ -347,4 +362,5 @@ jobs:
             out/mixdog-relay
             out/relay-build.json
           if-no-files-found: error
-          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 2 }}
+          overwrite: true
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 7 }}

@@ -1,7 +1,8 @@
 // The state of the GitHub release for a tag, from the list of releases, never from a command's exit status: a listing that fails throws
 // (the run stops), a tag with no release is `none` only when the whole listing is read and shows none, and a draft is told from a public
 // release. Shared by deploy.yml's plan (which version to release) and release.yml's staging (which draft to fill) and its removal of a
-// rehearsal's draft, with what finished rehearsals left (`remove-rehearsal`).
+// rehearsal's draft, with what finished rehearsals left (`remove-rehearsal`), and by candidate-refs-cleanup.yml's removal of the
+// candidate refs of long-finished Deploy runs (`remove-stale-candidates`).
 import { appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -104,6 +105,36 @@ export function rehearsalLeftovers({ releases, refs, run, current }) {
   return { drafts, refs: refs.map(({ ref }) => ref).filter((ref) => leftBy(/^refs\/mixdog-candidates\/(\d+)\//.exec(ref)?.[1])) };
 }
 
+/** How long a finished Deploy run keeps its candidate refs: as long as its staging artifacts, which a re-run of it needs too. */
+export const CANDIDATE_REF_DAYS = 7;
+
+/**
+ * The candidate refs of `refs` whose Deploy run (`run`, as in rehearsalLeftovers) finished at least `days` days before `now`: a
+ * failed release keeps its refs for "Re-run failed jobs", which cannot complete once the run's artifacts have expired. A run
+ * that is queued or running again, one that finished more recently, one of another workflow and one the API does not show keep
+ * theirs.
+ * @returns {string[]}
+ */
+export function staleCandidateRefs({ refs, run, now, days = CANDIDATE_REF_DAYS }) {
+  const stale = new Map();
+  const finishedLongAgo = (id) => {
+    if (!id) return false;
+    if (!stale.has(id)) {
+      const found = run(id);
+      const finished = Date.parse(found?.updated_at ?? '');
+      stale.set(
+        id,
+        found?.status === 'completed' &&
+          found.path === '.github/workflows/deploy.yml' &&
+          Number.isFinite(finished) &&
+          now - finished >= days * 24 * 60 * 60 * 1000
+      );
+    }
+    return stale.get(id);
+  };
+  return refs.map(({ ref }) => ref).filter((ref) => finishedLongAgo(/^refs\/mixdog-candidates\/(\d+)\//.exec(ref)?.[1]));
+}
+
 // The jobs that run this file check out scripts/ci alone, so release-guard.mjs isHttp404 is not at hand: an explicit 404 only.
 function readRun(repo, id) {
   try {
@@ -130,9 +161,17 @@ export function removeRehearsalDrafts(repo, tag) {
   console.log(`removed what earlier rehearsals left: ${leftovers.drafts.length} drafts, ${leftovers.refs.length} candidate refs`);
 }
 
+export function removeStaleCandidateRefs(repo, now = Date.now()) {
+  const refs = JSON.parse(gh(['api', `repos/${repo}/git/matching-refs/mixdog-candidates/`]));
+  const stale = staleCandidateRefs({ refs, run: (id) => readRun(repo, id), now });
+  for (const ref of stale) gh(['api', '--method', 'DELETE', `repos/${repo}/git/${ref}`]);
+  console.log(`removed ${stale.length} of ${refs.length} candidate refs: ${stale.join(', ') || 'none'}`);
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const { GITHUB_REPOSITORY: repo, RELEASE_TAG: tag, RELEASE_REF: ref } = process.env;
   if (process.argv[2] === 'remove-rehearsal') removeRehearsalDrafts(repo, tag);
+  else if (process.argv[2] === 'remove-stale-candidates') removeStaleCandidateRefs(repo);
   else {
     const id = ensureDraft(repo, tag, ref);
     appendFileSync(process.env.GITHUB_OUTPUT, `id=${id}\n`);

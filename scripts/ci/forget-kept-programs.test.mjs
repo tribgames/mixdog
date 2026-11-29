@@ -95,6 +95,10 @@ test('a layout the removal does not know fails the step instead of leaving a pro
   assert.equal(targetOf({ metadata, manifest }), target);
   assert.throws(() => targetOf({ metadata: { ...metadata, build_directory: join(root, 'build') }, manifest }), /has a build directory of its own/);
   assert.throws(() => targetOf({ metadata: { ...metadata, target_directory: join(root, 'elsewhere') }, manifest }), /not the target folder beside it/);
+  // a machine's folder outside the checkout (CARGO_TARGET_DIR) is the target folder where cargo reports it, and only there
+  const outside = join(root, 'kept');
+  assert.equal(targetOf({ metadata: { ...metadata, target_directory: outside, build_directory: outside }, manifest, kept: outside }), outside);
+  assert.throws(() => targetOf({ metadata, manifest, kept: outside }), /not CARGO_TARGET_DIR/);
 
   // a cdylib or dylib of a path package keeps one file name whatever build made it, on every platform: a member's, or the library
   // of a path package outside the workspace, which cargo builds in every crate type it declares

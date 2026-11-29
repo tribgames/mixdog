@@ -5,7 +5,7 @@
 // evaluate as GitHub does is unknown, never false. A step that may run may write any name to $GITHUB_ENV, which replaces the job's
 // and the workflow's env for the steps after it: there, those env values are unknown. Walking deploy.yml and every workflow that a
 // job which may run calls (with the inputs that call binds), it requires that
-//   - every job of plan.json `sinks` that may run is reviewed in `rehearsal.runs`;
+//   - every job of plan.json `sinks` that may run is reviewed in `rehearsal.runs`, and no job of `rehearsal.skipped` may run;
 //   - no step that may run holds a secret (in its own, its job's or its workflow's env; by name in any case, dotted or indexed, or
 //     through an access to the secrets context this reader cannot name), runs a command or uses an action `rehearsal.forbidden`
 //     names (composite actions are read through, with the inputs the step passes; a secret a calling job passes on under another
@@ -464,6 +464,7 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
   const writers = (rehearsal.draftWriters ?? []).map((pattern) => new RegExp(pattern));
   const sinks = new Set((plan.sinks ?? []).map(({ workflow, job }) => `${workflow}#${job}`));
   const cleanup = rehearsal.cleanup ?? {};
+  const skippedJobs = rehearsal.skipped ?? {};
   const reached = new Set();
   const candidates = /^refs\/[\w-]+\/$/.test(rehearsal.candidateRefs ?? '') ? rehearsal.candidateRefs : null;
   if (!candidates)
@@ -630,6 +631,13 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
             `${ref} ${cleanup[ref]} and must run however a rehearsal ended: its condition ${JSON.stringify(job.if ?? '')} is not true in every rehearsal`
           );
       }
+      if (Object.hasOwn(skippedJobs, ref)) {
+        reached.add(ref);
+        if (!skipped)
+          report(
+            `${ref} ${skippedJobs[ref]}: it must run in no rehearsal, and its condition ${JSON.stringify(job.if ?? '')} is not false in every rehearsal`
+          );
+      }
       if (skipped) continue;
       if (sinks.has(ref) && !Object.hasOwn(rehearsal.runs ?? {}, ref))
         report(
@@ -707,6 +715,8 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
   );
   for (const ref of Object.keys(cleanup))
     if (!reached.has(ref)) report(`the rehearsal cleanup job ${ref} is not a job of a workflow a rehearsal enters`);
+  for (const ref of Object.keys(skippedJobs))
+    if (!reached.has(ref)) report(`the job ${ref} of rehearsal.skipped is not a job of a workflow a rehearsal enters`);
   for (const ref of Object.keys(rehearsal.runs ?? {}))
     if (!sinks.has(ref)) report(`plan.json rehearsal.runs lists ${ref}, which is not a release sink`);
 }

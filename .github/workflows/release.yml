@@ -38,7 +38,7 @@ on:
         required: true
         type: string
       mobile_version:
-        description: "Android app version X.Y.Z to publish as mobile-vX.Y.Z before the relay deploy; empty for none"
+        description: "Mobile app version X.Y.Z to publish as mobile-vX.Y.Z (Android) and TestFlight (iOS); empty for none"
         required: false
         type: string
         default: ""
@@ -98,6 +98,13 @@ on:
       ANDROID_KEY_PASSWORD:
         required: false
       FIREBASE_GOOGLE_SERVICES_JSON_B64:
+        required: false
+      # iOS TestFlight signing and external beta group; only read with mobile_version.
+      IOS_DIST_P12_BASE64:
+        required: false
+      IOS_DIST_P12_PASSWORD:
+        required: false
+      TESTFLIGHT_EXTERNAL_GROUP_ID:
         required: false
 
 # Read-only by default; jobs that create/publish releases or use npm
@@ -317,7 +324,7 @@ jobs:
   # main/preload/renderer output is platform-neutral. Build it once, cache it
   # by the exact desktop/shared source inputs, then feed the same verified
   # artifact to every native packager instead of running Vite four times.
-  # The packagers `need` this job (and mixdogd and server-cores) instead of
+  # The packagers `need` this job (and server-cores, the Windows one mixdogd) instead of
   # polling for their artifacts on a macOS or Windows runner that bills while it
   # idles; publish and stage-relay need it directly too.
   desktop-build:
@@ -424,7 +431,7 @@ jobs:
           name: desktop-out
           path: apps/desktop/out
           if-no-files-found: error
-          retention-days: ${{ inputs.rehearsal && 1 || 2 }}
+          retention-days: ${{ inputs.rehearsal && 1 || 7 }}
 
   # Keep partially uploaded platform assets invisible. Every platform writes to
   # this one draft, and the final job publishes it only after the remote asset
@@ -595,7 +602,7 @@ jobs:
             npm-tarballs/*.tgz
             npm-runtime/*.tar.gz
           if-no-files-found: error
-          retention-days: ${{ inputs.rehearsal && 1 || 2 }}
+          retention-days: ${{ inputs.rehearsal && 1 || 7 }}
 
   # The same install, started on the other operating systems: the package installed, the archive of the platform imported
   # with its own command, the launcher, the manifest it writes and each program. pack-npm did Linux x64 beside the check.
@@ -635,8 +642,11 @@ jobs:
   # Desktop update feed. electron-updater reads latest.yml from the LATEST
   # GitHub release, so a tag without these assets leaves every installed app
   # stranded on its current version ("no update available" forever).
-  # Each packager starts once the common desktop output, every mixdogd and the
-  # server set whose manifest it stages exist.
+  # Each packager starts once the common desktop output, the mixdogd builds it
+  # stages and the server set whose manifest it stages exist. The Windows one
+  # takes the Windows build (`mixdogd`, every leg); a Unix one takes only the
+  # four Unix builds, which server-cores waited for and bundled, so it does not
+  # wait for the Windows leg (desktop-package.yml downloads just those).
   desktop-windows:
     needs: [prepare-github-release, desktop-build, mixdogd, server-cores]
     uses: ./.github/workflows/desktop-package.yml
@@ -658,7 +668,7 @@ jobs:
       AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
 
   desktop-darwin-arm64:
-    needs: [prepare-github-release, desktop-build, mixdogd, server-cores]
+    needs: [prepare-github-release, desktop-build, server-cores]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
@@ -680,7 +690,7 @@ jobs:
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
 
   desktop-darwin-x64:
-    needs: [prepare-github-release, desktop-build, mixdogd, server-cores]
+    needs: [prepare-github-release, desktop-build, server-cores]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
@@ -716,7 +726,7 @@ jobs:
       ref: ${{ inputs.ref }}
 
   desktop-linux-x64:
-    needs: [prepare-github-release, linux-native-tools, desktop-build, mixdogd, server-cores]
+    needs: [prepare-github-release, linux-native-tools, desktop-build, server-cores]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
@@ -732,7 +742,7 @@ jobs:
       target: linux
 
   desktop-linux-arm64:
-    needs: [prepare-github-release, linux-native-tools, desktop-build, mixdogd, server-cores]
+    needs: [prepare-github-release, linux-native-tools, desktop-build, server-cores]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
@@ -979,14 +989,24 @@ jobs:
   # activation behind the public release boundary.
   stage-relay:
     name: stage-production-web-relay
-    needs: [identity, desktop-build, mixdogd]
+    needs: [identity, desktop-build]
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read # poll this run for the relay binary
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      # The relay binary comes from the Linux x64 mixdogd leg alone, so this waits for that leg (a failed one fails this at
+      # once) and not for the slowest one.
+      - name: Wait for the relay binary
+        timeout-minutes: 100
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/wait-for-artifact.sh mixdog-relay-x86_64-unknown-linux-gnu mixdogd-x86_64-unknown-linux-gnu 100
       - name: Download verified renderer
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -1029,19 +1049,20 @@ jobs:
             apps/relay/deploy
             apps/relay/renderer
           if-no-files-found: error
-          retention-days: ${{ inputs.rehearsal && 1 || 2 }}
+          retention-days: ${{ inputs.rehearsal && 1 || 7 }}
 
   # The Android APK release ships with the app release when Deploy planned one
-  # (scripts/mobile-release.mjs). It runs beside the desktop build and gates
-  # only the relay deploy below, whose /app page links it. A rehearsal builds
-  # and signs the APK and attaches it to no release.
+  # (scripts/mobile-release.mjs). The APK is built, signed and verified here,
+  # beside the desktop packages, and attached to nothing: publish-mobile-android
+  # attaches it once the desktop release is public. A rehearsal builds and
+  # signs the APK too.
   mobile-android:
-    name: release-mobile-android
-    needs: [coverage-gate, push-release-refs]
+    name: build-mobile-android
+    needs: [identity]
     if: ${{ inputs.mobile_version != '' }}
     uses: ./.github/workflows/mobile-android.yml
     permissions:
-      contents: write # callee creates the mobile-v* release and its tag
+      contents: read
     with:
       version: ${{ inputs.mobile_version }}
       ref: ${{ inputs.ref }}
@@ -1053,13 +1074,303 @@ jobs:
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       FIREBASE_GOOGLE_SERVICES_JSON_B64: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON_B64 }}
 
+  # The first public write of the Android release, and only once the desktop release is public (`publish`): a failed desktop
+  # publish never leaves Android ahead of it. The APK mobile-android verified joins the GitHub Release mobile-vX.Y.Z, which the app's
+  # own update check reads; creating the release creates its tag at the release commit. A tag of that name that names another
+  # commit stops the job, and no tag moves. A re-run finds the release it made (a draft left by hand is published here) and
+  # uploads the same APK again. A rehearsal attaches nothing.
+  publish-mobile-android:
+    name: publish-mobile-android
+    needs: [coverage-gate, push-release-refs, publish, mobile-android]
+    if: ${{ !inputs.rehearsal && inputs.mobile_version != '' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # the mobile-v* release and its tag
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.ref }}
+          # The tag is read with an anonymous git ls-remote of this public repository and every write goes through the API.
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - name: Download the verified APK
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: Mixdog-${{ inputs.mobile_version }}-apk
+          path: apk
+      - name: Attach the APK to its mobile release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: mobile-v${{ inputs.mobile_version }}
+          TARGET_SHA: ${{ inputs.ref }}
+          APK: apk/Mixdog-${{ inputs.mobile_version }}.apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          # publish-asset-release.mjs passes --latest=false and fails if Latest moved: the desktop updater follows the repo's
+          # "latest" release, which must stay a desktop release.
+          REMOTE=$(git ls-remote --tags origin "refs/tags/${TAG}" | awk 'NR == 1 { print $1 }')
+          if [[ -n "$REMOTE" && "$REMOTE" != "$TARGET_SHA" ]]; then
+            echo "::error::${TAG} names ${REMOTE}, not the release commit ${TARGET_SHA}"
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then
+              # A draft has no tag yet; publishing creates it at the release commit.
+              gh release edit "$TAG" --target "$TARGET_SHA"
+              node scripts/publish-asset-release.mjs publish "$TAG"
+            fi
+          else
+            node scripts/publish-asset-release.mjs create "$TAG" "$APK" --target "$TARGET_SHA" --title "Mixdog mobile ${TAG#mobile-v}" \
+              --notes "Mixdog Android app ${TAG#mobile-v}. Install the APK; the iOS build ships through TestFlight."
+          fi
+      # The relay's /app page links the release this job published: it must be public with an APK that actually downloads.
+      - name: Verify the published APK downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: mobile-v${{ inputs.mobile_version }}
+        run: node scripts/mobile-release.mjs link --require="$TAG"
+
+  # The iOS app ships to TestFlight with the app release when Deploy planned a
+  # mobile release (scripts/mobile-release.mjs). The signed archive is built
+  # here beside the desktop packages and left as a run artifact; nothing is
+  # uploaded until publish-mobile-ios runs after the gate, the ref push and the
+  # desktop release. A rehearsal skips it: signing reconciles App Store
+  # profiles under the mobile-ios-signing lock a release holds.
+  mobile-ios:
+    name: build-mobile-ios
+    needs: [identity]
+    if: ${{ !inputs.rehearsal && inputs.mobile_version != '' }}
+    uses: ./.github/workflows/mobile-ios.yml
+    permissions:
+      contents: read
+    with:
+      version: ${{ inputs.mobile_version }}
+      ref: ${{ inputs.ref }}
+      rehearsal: ${{ inputs.rehearsal }}
+    secrets:
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      IOS_DIST_P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
+      IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+
+  # Uploads the archive mobile-ios built to TestFlight, only after the gate,
+  # the ref push and the desktop release have succeeded. A failed upload fails
+  # the run loudly without holding back desktop, Android or the relay.
+  # A rehearsal runs none of it.
+  publish-mobile-ios:
+    name: publish-mobile-ios
+    needs: [coverage-gate, push-release-refs, publish, mobile-ios]
+    if: ${{ !inputs.rehearsal && inputs.mobile_version != '' }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ inputs.rehearsal && format('mobile-ios-rehearsal-{0}', github.run_id) || 'mobile-ios-signing' }}
+      cancel-in-progress: false
+    outputs:
+      build: ${{ steps.unpack.outputs.build }}
+    env:
+      DEVELOPMENT_TEAM: Q6C35DQU78
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.ref }}
+          sparse-checkout: apps/mobile/scripts
+          persist-credentials: false
+
+      - name: Select Xcode 26 (App Store Connect requires the iOS 26 SDK)
+        run: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+
+      - name: Download the iOS archive
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: Mixdog-${{ inputs.mobile_version }}-ios-archive
+          path: ${{ runner.temp }}/ios-archive
+
+      - name: Unpack archive and read build number
+        id: unpack
+        run: |
+          set -euo pipefail
+          tar -xzf "$RUNNER_TEMP/ios-archive/Mixdog.xcarchive.tar.gz" -C "$RUNNER_TEMP"
+          build="$(tr -d '\r\n ' < "$RUNNER_TEMP/ios-archive/build.txt")"
+          if ! printf '%s' "$build" | grep -Eq '^[0-9]+$'; then
+            echo "Invalid iOS build number '$build'" >&2
+            exit 1
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      - name: App Store Connect API key
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          for name in APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            if [ -z "${!name}" ]; then echo "Missing secret $name" >&2; exit 1; fi
+          done
+          key_dir="$RUNNER_TEMP/appstoreconnect"
+          mkdir -p "$key_dir"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
+          chmod 600 "$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
+          echo "ASC_KEY_PATH=$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8" >> "$GITHUB_ENV"
+
+      - name: Distribution certificate
+        env:
+          IOS_DIST_P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
+          IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in IOS_DIST_P12_BASE64 IOS_DIST_P12_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "Missing secret $name" >&2; exit 1; fi
+          done
+          (umask 077; printf '%s' "$IOS_DIST_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.p12")
+          # No --upgrade: the runner's Homebrew cryptography already satisfies
+          # the floor, and pip cannot uninstall a package Homebrew installed.
+          python3 -m pip install --quiet --break-system-packages pyjwt "cryptography>=42"
+
+      - name: App Store profiles for the distribution certificate
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+        run: python3 apps/mobile/scripts/ios-ci-signing.py setup
+
+      - name: Signing keychain
+        env:
+          IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/dist.p12" -P "$IOS_DIST_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Export and upload to TestFlight
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_KEY_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${DEVELOPMENT_TEAM}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>io.mixdog.app</key><string>Mixdog CI App Store</string>
+              <key>io.mixdog.app.NotificationService</key><string>Mixdog CI NotificationService App Store</string>
+            </dict>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Mixdog.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$APPLE_API_KEY_ID" \
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER"
+
+      - name: Report a failed TestFlight release
+        if: failure()
+        env:
+          VERSION: ${{ inputs.mobile_version }}
+        run: |
+          echo "::error title=iOS TestFlight release failed::Mixdog iOS ${VERSION:-?} was not uploaded or not submitted for beta review. Desktop and Android releases are unaffected; re-run this job once the cause is fixed."
+          printf '### iOS TestFlight release failed\n\nMixdog iOS %s was not uploaded or not submitted for beta review. Desktop and Android releases are unaffected; re-run this job once the cause is fixed.\n' "${VERSION:-?}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove signing keychain and .p12
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/dist.p12"
+
+      - name: Remove API key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/appstoreconnect"
+
+  # The beta-review submission only polls App Store Connect over HTTPS until the
+  # uploaded build has finished processing (3 min typically, up to 45): a Linux
+  # minute instead of a macOS one. A failed upload never reaches it.
+  submit-mobile-ios-review:
+    name: submit-testflight-review
+    needs: [coverage-gate, push-release-refs, publish-mobile-ios]
+    if: ${{ !inputs.rehearsal && inputs.mobile_version != '' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.ref }}
+          sparse-checkout: |
+            apps/mobile/scripts
+            apps/mobile/testflight
+          persist-credentials: false
+
+      - name: Submit to external TestFlight (beta app review)
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TESTFLIGHT_EXTERNAL_GROUP_ID: ${{ vars.TESTFLIGHT_EXTERNAL_GROUP_ID || secrets.TESTFLIGHT_EXTERNAL_GROUP_ID }}
+          VERSION: ${{ inputs.mobile_version }}
+          BUILD: ${{ needs.publish-mobile-ios.outputs.build }}
+        run: |
+          set -euo pipefail
+          for name in APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            if [ -z "${!name}" ]; then echo "Missing secret $name" >&2; exit 1; fi
+          done
+          key_dir="$RUNNER_TEMP/appstoreconnect"
+          mkdir -p "$key_dir"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
+          chmod 600 "$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
+          export ASC_KEY_PATH="$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
+          python3 -m pip install --quiet pyjwt "cryptography>=42"
+          python3 apps/mobile/scripts/testflight-submit.py "$VERSION" "$BUILD"
+
+      - name: Report a failed TestFlight submission
+        if: failure()
+        env:
+          VERSION: ${{ inputs.mobile_version }}
+        run: |
+          echo "::error title=iOS TestFlight submission failed::Mixdog iOS ${VERSION:-?} was uploaded but not submitted for beta review. Desktop and Android releases are unaffected; re-run this job once the cause is fixed."
+          printf '### iOS TestFlight submission failed\n\nMixdog iOS %s was uploaded but not submitted for beta review. Desktop and Android releases are unaffected; re-run this job once the cause is fixed.\n' "${VERSION:-?}" >> "$GITHUB_STEP_SUMMARY"
+
   # The Android release /app links: the newest published mobile-v* release
   # whose APK downloads, re-checked here. It runs once the Android release is
   # done; when that was skipped or failed, the newest earlier release stays
   # linked, never one that is missing.
   android-link:
     name: resolve-android-install-link
-    needs: [mobile-android]
+    needs: [publish-mobile-android]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -1078,7 +1389,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # A rehearsal publishes no Android release, so it expects none linked.
           MOBILE_VERSION: ${{ !inputs.rehearsal && inputs.mobile_version || '' }}
-          ANDROID_RESULT: ${{ needs.mobile-android.result }}
+          ANDROID_RESULT: ${{ needs.publish-mobile-android.result }}
         shell: bash
         run: |
           set -euo pipefail

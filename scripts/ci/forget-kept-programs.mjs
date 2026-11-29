@@ -14,7 +14,8 @@
 // this does not take one: it clears every folder of the target folder that holds cargo's fingerprints, <target>/<profile> and
 // <target>/<triple>/<profile>, the only ones whose programs a build can call fresh (a folder without them is built anew). The
 // target folder is the one cargo metadata reports for the manifest, which must be the folder beside it that the job's later
-// steps read, with no build directory of its own.
+// steps read, or, where the job sets CARGO_TARGET_DIR (a machine's folder kept outside the checkout), that folder, with no build
+// directory of its own.
 //
 // It reads nothing over the network: cargo metadata --no-deps --offline for the members, and for the path packages outside the
 // workspace (the lock's entries without a source) cargo pkgid --offline and their own manifests. It fails rather than leave a
@@ -112,10 +113,12 @@ export function pathPackagesOutside(metadata, manifest, cargo) {
   });
 }
 
-/** The target folder of `metadata` (cargo metadata of `manifest`), or the reason this layout is refused. */
-export function targetOf({ metadata, manifest }) {
+/** The target folder of `metadata` (cargo metadata of `manifest`, under CARGO_TARGET_DIR `kept` when set), or the reason this layout is refused. */
+export function targetOf({ metadata, manifest, kept }) {
   const target = resolve(metadata.target_directory);
-  if (target !== resolve(dirname(manifest), 'target'))
+  if (kept !== undefined && target !== resolve(kept))
+    throw new Error(`${manifest} builds into ${target}, not CARGO_TARGET_DIR ${kept}, which the job's later steps read`);
+  if (kept === undefined && target !== resolve(dirname(manifest), 'target'))
     throw new Error(`${manifest} builds into ${target}, not the target folder beside it, which the job's later steps read`);
   if (metadata.build_directory !== undefined && resolve(metadata.build_directory) !== target)
     throw new Error(`${manifest} has a build directory of its own (${metadata.build_directory}): its programs are not where this removes them`);
@@ -215,13 +218,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (process.env.GITHUB_ACTIONS !== 'true' || !process.env.GITHUB_WORKSPACE)
     throw new Error('the kept build folders are those of GitHub Actions workspaces');
   const workspace = resolve(process.env.GITHUB_WORKSPACE);
+  const kept = process.env.CARGO_TARGET_DIR || undefined;
+  if (kept !== undefined && !isAbsolute(kept)) throw new Error(`CARGO_TARGET_DIR ${kept} is not an absolute path`);
   const cargo = (words, cwd) => execFileSync('cargo', words, { cwd, encoding: 'utf8', maxBuffer: 1 << 28 });
   for (const manifest of manifests) {
     const metadata = JSON.parse(cargo(['metadata', '--offline', '--no-deps', '--format-version', '1', '--manifest-path', manifest], dirname(manifest)));
-    const target = targetOf({ metadata, manifest });
+    const target = targetOf({ metadata, manifest, kept });
+    const root = kept === undefined ? workspace : target;
     const inside = relative(workspace, target);
-    if (!inside || inside.startsWith('..') || isAbsolute(inside)) throw new Error(`${target} is not a folder inside the checkout ${workspace}`);
-    if (stat(target)) checked(target, workspace);
+    if (kept === undefined && (!inside || inside.startsWith('..') || isAbsolute(inside)))
+      throw new Error(`${target} is not a folder inside the checkout ${workspace}`);
+    if (stat(target)) checked(target, root);
     const programs = programsOf(metadata.packages, pathPackagesOutside(metadata, manifest, cargo));
     const folders = profileFoldersOf(target);
     const removed = forgetPrograms({ target, folders, programs });

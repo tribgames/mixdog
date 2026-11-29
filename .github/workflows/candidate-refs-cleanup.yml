@@ -1,0 +1,35 @@
+# Deletes the private candidate refs (refs/mixdog-candidates/<run>/...) of Deploy runs that finished at least seven days ago.
+# deploy.yml keeps the refs of a failed release so "Re-run failed jobs" can check its commits out again; seven days on, the run's
+# staging artifacts have expired as well and no re-run of it can complete. A run queued or running again keeps its refs
+# (scripts/ci/release-state.mjs staleCandidateRefs). No release, tag or branch is touched.
+name: Candidate refs cleanup
+
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: candidate-refs-cleanup
+  cancel-in-progress: false
+
+jobs:
+  remove-stale-candidates:
+    name: remove-stale-candidate-refs
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # deletes candidate refs
+      actions: read # whether the Deploy run a ref names has finished, and when
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - name: Delete the candidate refs of long-finished Deploy runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/release-state.mjs remove-stale-candidates

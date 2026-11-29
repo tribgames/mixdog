@@ -1,8 +1,8 @@
-# Mixdog Android app: builds the release APK signed with the upload keystore and
-# attaches it to a GitHub Release tagged mobile-vX.Y.Z (the app's own update
-# check reads these releases). Deploy calls it with every release whose mobile
-# sources changed (see scripts/mobile-release.mjs), after the release gate of that commit has passed. It has no other entry point: a
-# tag push or a manual run would publish with no gate (scripts/ci/coverage/wiring.mjs keeps it call-only).
+# Mixdog Android app: builds the release APK signed with the upload keystore, verifies it and leaves it as the run artifact
+# Mixdog-X.Y.Z-apk. It attaches it to no release: release.yml `publish-mobile-android` attaches it to the GitHub Release
+# mobile-vX.Y.Z (which the app's own update check reads) once the desktop release is public. Deploy calls it (through release.yml)
+# with every release whose mobile sources changed (see scripts/mobile-release.mjs). It has no other entry point: the job holds the
+# signing keys (scripts/ci/coverage/wiring.mjs keeps it call-only).
 #
 # Secrets: ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
 # ANDROID_KEY_PASSWORD, FIREBASE_GOOGLE_SERVICES_JSON_B64. See apps/mobile/README.md.
@@ -10,7 +10,6 @@
 name: Mobile Android
 
 on:
-  # Deploy's call (through release.yml, whose `coverage-gate` this call needs) publishes directly.
   workflow_call:
     inputs:
       version:
@@ -18,18 +17,10 @@ on:
         required: true
         type: string
       ref:
-        description: "Release commit SHA to build; a new mobile-v* tag points at it"
+        description: "Release commit SHA to build"
         required: true
         type: string
-      publish:
-        required: false
-        type: boolean
-        default: true
-      draft:
-        required: false
-        type: boolean
-        default: false
-      # Deploy's release rehearsal: the signed APK is built and verified, and attached to no release.
+      # Deploy's release rehearsal: the APK artifact of unmerged code lives one day.
       rehearsal:
         required: false
         type: boolean
@@ -47,7 +38,7 @@ on:
         required: false
 
 permissions:
-  contents: write # release creation + asset upload
+  contents: read
 
 # A queued run cancels the run queued before it in its group, so a rehearsal never queues in a release's group.
 concurrency:
@@ -63,15 +54,11 @@ jobs:
         working-directory: apps/mobile
     env:
       INPUT_VERSION: ${{ inputs.version }}
-      INPUT_PUBLISH: ${{ inputs.publish }}
-      INPUT_DRAFT: ${{ inputs.draft }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          # Empty outside Deploy's call: the triggering tag or branch.
           ref: ${{ inputs.ref }}
-          # npm ci and Gradle run the dependencies' code. The job writes through the API (GH_TOKEN) and reads the tag with an
-          # anonymous git ls-remote of this public repository, so the checkout leaves no git credential behind.
+          # npm ci and Gradle run the dependencies' code: the checkout leaves no git credential behind.
           persist-credentials: false
 
       - name: Resolve version
@@ -79,10 +66,8 @@ jobs:
         working-directory: .
         run: |
           set -euo pipefail
-          # A called run inherits the caller's ref (a branch): the explicit version and flags are the call's.
+          # A called run inherits the caller's ref (a branch): the explicit version is the call's.
           version="${INPUT_VERSION}"
-          publish="${INPUT_PUBLISH}"
-          draft="${INPUT_DRAFT}"
           if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "Version must be X.Y.Z, got '$version'" >&2
             exit 1
@@ -90,9 +75,6 @@ jobs:
           IFS=. read -r major minor patch <<< "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "code=$((major * 1000000 + minor * 1000 + patch))" >> "$GITHUB_OUTPUT"
-          echo "tag=mobile-v$version" >> "$GITHUB_OUTPUT"
-          echo "publish=$publish" >> "$GITHUB_OUTPUT"
-          echo "draft=$draft" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -167,59 +149,13 @@ jobs:
           apksigner="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
           "$apksigner" verify --verbose "$RUNNER_TEMP/Mixdog-${{ steps.version.outputs.version }}.apk"
 
+      # Read by name by release.yml `publish-mobile-android`, also on a re-run of failed jobs after this job succeeded: the name is
+      # the run's alone, and `overwrite` keeps a full re-run from colliding with the earlier attempt's artifact.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: Mixdog-${{ steps.version.outputs.version }}-apk
           path: ${{ runner.temp }}/Mixdog-${{ steps.version.outputs.version }}.apk
           if-no-files-found: error
+          overwrite: true
           # A rehearsal's APK is unmerged code.
           retention-days: ${{ inputs.rehearsal && 1 || '' }}
-
-      - name: Attach to GitHub Release
-        if: ${{ steps.version.outputs.publish == 'true' && !inputs.rehearsal }}
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          DRAFT: ${{ steps.version.outputs.draft }}
-          TARGET_SHA: ${{ inputs.ref }}
-          APK: ${{ runner.temp }}/Mixdog-${{ steps.version.outputs.version }}.apk
-        run: |
-          set -euo pipefail
-          # publish-asset-release.mjs passes --latest=false and fails if Latest
-          # moved: the desktop updater follows the repo's "latest" release,
-          # which must stay a desktop release.
-          # --draft (tag and manual runs): a new mobile release stays private
-          # (repo maintainers only; the app's update check ignores drafts) until
-          # someone publishes it. Deploy's call publishes directly.
-          # A mobile tag that exists names this commit: a release made at another commit never receives this APK, and no tag moves.
-          REMOTE=$(git ls-remote --tags origin "refs/tags/${TAG}" | awk 'NR == 1 { print $1 }')
-          if [[ -n "$REMOTE" && "$REMOTE" != "$TARGET_SHA" ]]; then
-            echo "::error::${TAG} names ${REMOTE}, not the release commit ${TARGET_SHA}"
-            exit 1
-          fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
-            if [ "$DRAFT" != true ] && [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then
-              # A draft left by a manual run has no tag yet; publishing creates
-              # it at the release commit.
-              gh release edit "$TAG" --target "$TARGET_SHA"
-              node scripts/publish-asset-release.mjs publish "$TAG"
-            fi
-          else
-            draft_flag=()
-            if [ "$DRAFT" = true ]; then draft_flag=(--draft); fi
-            node scripts/publish-asset-release.mjs create "$TAG" "$APK" --target "$TARGET_SHA" --title "Mixdog mobile ${TAG#mobile-v}" \
-              --notes "Mixdog Android app ${TAG#mobile-v}. Install the APK; the iOS build ships through TestFlight." \
-              "${draft_flag[@]}"
-          fi
-
-      # The relay's /app page links the release this run published: it must
-      # be public with an APK that actually downloads.
-      - name: Verify the published APK downloads
-        if: ${{ steps.version.outputs.publish == 'true' && steps.version.outputs.draft != 'true' && !inputs.rehearsal }}
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: node scripts/mobile-release.mjs link --require="$TAG"

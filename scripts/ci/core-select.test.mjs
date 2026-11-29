@@ -358,14 +358,14 @@ test('every system the product ships on gets its own test matrix with as many le
   });
 
   // Enough tests for three legs on every system (Linux and Windows take 3,000 a leg, macOS 4,000), and for more than the most a
-  // run has: macOS stops at four, Linux and Windows at six.
+  // run has: macOS stops at three, Linux and Windows at six.
   file('native/core/crates/delta/src/many.rs', tests(TESTS_PER_LEG * 2 + 1));
   const three = legsOf(select([], { all: true }));
   assert.deepEqual([three.linux.length, three.macos.length, three.windows.length], [3, 3, 3]);
   file('native/core/crates/delta/src/more.rs', tests(TESTS_PER_LEG * 5));
   const big = legsOf(select([], { all: true }));
   assert.deepEqual(big.linux, ['linux:1/6', 'linux:2/6', 'linux:3/6', 'linux:4/6', 'linux:5/6', 'linux:6/6']);
-  assert.deepEqual(big.macos, ['macos:1/4', 'macos:2/4', 'macos:3/4', 'macos:4/4']);
+  assert.deepEqual(big.macos, ['macos:1/3', 'macos:2/3', 'macos:3/3']);
   assert.equal(big.windows.length, 6);
   rmSync(join(root, 'native/core/crates/delta/src/many.rs'));
   rmSync(join(root, 'native/core/crates/delta/src/more.rs'));
@@ -374,10 +374,38 @@ test('every system the product ships on gets its own test matrix with as many le
 const daemons = (result) => ['linux', 'windows'].filter((os) => result[`mixdogd_${os}`]);
 
 test('an empty diff still builds the Linux daemon needed by desktop replay, and no archive', () => {
+  assert.deepEqual(JSON.parse(select([]).mixdogd_matrix_linux).include, []);
   const result = select([], { mixdogdDev: true });
   assert.equal(result.core, false);
   assert.equal(result.core_build, false);
   assert.deepEqual(daemons(result), ['linux']);
+  assert.deepEqual(JSON.parse(result.mixdogd_matrix_linux).include, [
+    { os: 'linux', runner: 'ubuntu-22.04', exe: '' },
+  ]);
+  assert.deepEqual(
+    JSON.parse(select([], { mixdogdDev: true, ownMachines: ['mixdog-pc'] }).mixdogd_matrix_linux).include,
+    [{ os: 'linux', runner: 'ubuntu-22.04', exe: '' }]
+  );
+  assert.deepEqual(
+    JSON.parse(select([], { mixdogdDev: true, ownMachines: ['mixdog-pc-linux'] }).mixdogd_matrix_linux).include,
+    [{ os: 'linux', runner: 'mixdog-pc-linux', exe: '' }]
+  );
+  // When core-build-linux already takes mixdog-pc-linux, mixdogd-linux stays on ubuntu-22.04 so neither queues
+  const partialOnOwn = select(['native/core/crates/delta/src/lib.rs'], {
+    mixdogdDev: true,
+    ownMachines: ['mixdog-pc-linux'],
+  });
+  assert.deepEqual(JSON.parse(partialOnOwn.build_matrix_linux).include, [
+    { os: 'linux', runner: 'mixdog-pc-linux' },
+  ]);
+  assert.deepEqual(JSON.parse(partialOnOwn.mixdogd_matrix_linux).include, [
+    { os: 'linux', runner: 'ubuntu-22.04', exe: '' },
+  ]);
+  const fullOnOwn = select([], { all: true, mixdogdDev: true, ownMachines: ['mixdog-pc-linux'] });
+  assert.deepEqual(JSON.parse(fullOnOwn.build_matrix_linux).include, [{ os: 'linux', runner: 'mixdog-pc-linux' }]);
+  assert.deepEqual(JSON.parse(fullOnOwn.mixdogd_matrix_linux).include, [
+    { os: 'linux', runner: 'ubuntu-22.04', exe: '' },
+  ]);
   assert.deepEqual(legsOf(result), { linux: [], macos: [], windows: [] });
   assert.deepEqual(daemons(select([])), []);
 });
