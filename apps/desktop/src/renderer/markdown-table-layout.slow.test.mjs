@@ -127,6 +127,20 @@ const centreOf = (page, selector) =>
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, left: rect.left, bottom: rect.bottom };
   });
 
+/** Lines the caption of the first element matching `selector` takes, whatever box the element is. */
+const textLines = (page, selector) =>
+  page.$eval(selector, (element) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const tops = new Set();
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement.closest('.seti-icon')) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) if (rect.width > 0) tops.add(Math.round(rect.top));
+    }
+    return tops.size;
+  });
+
 const tableGeometry = (page) =>
   page.evaluate(() => {
     const body = document.getElementById('body').getBoundingClientRect();
@@ -448,12 +462,33 @@ test('on a phone a file path beside columns of long words keeps readable pieces 
   const markdown = `| File | Status | Owner | Notes |\n| --- | --- | --- | --- |\n| ${path} | implemented | infrastructure | acknowledgement |`;
   for (const width of [360, 412]) {
     await render(width, markdown, { phone: true });
-    const lines = await page.$eval('td .markdown-path-mention', (mention) => mention.getClientRects().length);
+    const lines = await textLines(page, 'td .markdown-path-mention');
     assert.ok(lines <= Math.ceil(path.length / 8), `${width}px: the path is cut into ${lines} lines`);
     const geometry = await tableGeometry(page);
     assert.ok(geometry.frame[1] <= geometry.body[1] + 0.5, `${width}px: ${JSON.stringify(geometry)}`);
     assert.ok(geometry.scrollWidth > geometry.clientWidth, `${width}px: ${JSON.stringify(geometry)}`);
   }
+});
+
+test('on a phone a table of short file links fits the column with every name whole', async (t) => {
+  const { page, render } = await openMarkdownPage(t);
+  await render(360, '| A | B | C |\n| --- | --- | --- |\n| [a.ts](a.ts) | [b.ts](b.ts) | [c.ts](c.ts) |', {
+    phone: true,
+  });
+  const names = [];
+  for (const column of [1, 2, 3]) {
+    const selector = `td:nth-child(${column}) .markdown-path-link`;
+    // The caption follows the file icon's glyph.
+    const name = await page.$eval(selector, (link) => link.textContent.trim().slice(-4));
+    names.push({ name, lines: await textLines(page, selector) });
+  }
+  assert.deepEqual(
+    names,
+    ['a.ts', 'b.ts', 'c.ts'].map((name) => ({ name, lines: 1 }))
+  );
+  const geometry = await tableGeometry(page);
+  assert.ok(geometry.scrollWidth <= geometry.clientWidth, JSON.stringify(geometry));
+  assert.ok(geometry.frame[1] <= geometry.body[1] + 0.5, JSON.stringify(geometry));
 });
 
 test('a heading with a long URL wraps inside the column', async (t) => {
