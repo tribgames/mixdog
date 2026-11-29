@@ -193,9 +193,9 @@ struct Routing {
     issued: HashSet<String>,
     /// The process ended and all it wrote was routed: the agent sends nothing more.
     ended: bool,
-    /// The reports of its context (`usage_update`) the agent made while no turn ran, kept in `waiting`: they are the
-    /// reports of the turn that takes them.
-    uncounted: u64,
+    /// The reports of its context the agent made that no turn has told, in the order it made them: those a cancel or an
+    /// unread end let go are the next turn's to tell.
+    owed: Vec<(u64, ContextUse)>,
     /// The session ends once the running turn is over: its route left the preset while the turn ran.
     end_after_turn: bool,
     /// `detach_with_budget` is finishing unread refusals; keeps `end_after_turn` deferred until refusals finish.
@@ -230,6 +230,15 @@ impl ContextUse {
     pub fn of(update: &Value) -> Option<Self> {
         let count = |key: &str| update.get(key).and_then(Value::as_u64);
         Some(Self { used: count("used")?, size: count("size").filter(|size| *size > 0)? })
+    }
+}
+
+/// The place among the session's reports of the report `incoming` is, as [`AgentSession::take`] numbered it; `None` for one
+/// that is no report.
+fn report_sequence(incoming: &Incoming) -> Option<u64> {
+    match incoming {
+        Incoming::Notification { report: Some((sequence, _)), .. } => Some(*sequence),
+        _ => None,
     }
 }
 
@@ -279,9 +288,9 @@ pub struct AgentSession {
     pub(crate) closes: bool,
     /// The agent's last report of its own context.
     context: Mutex<Option<ContextUse>>,
-    /// How many reports of its context the agent has made.
+    /// How many reports of its context the agent has made: the place of the newest.
     reports: std::sync::atomic::AtomicU64,
-    /// The highest context report count already delivered to a turn.
+    /// The place of the newest report a turn told.
     reported_reports: std::sync::atomic::AtomicU64,
     /// Mixdog's prompt, where the agent's system prompt took none of it: the next prompt's text carries it.
     unsent: Mutex<Option<String>>,
@@ -442,7 +451,7 @@ async fn own_tools_off_home(
 
 fn is_update(incoming: &Incoming) -> Option<&str> {
     match incoming {
-        Incoming::Notification { method, params } if method == "session/update" => {
+        Incoming::Notification { method, params, .. } if method == "session/update" => {
             params.get("update").and_then(|update| update.get("sessionUpdate")).and_then(Value::as_str)
         }
         _ => None,
@@ -1156,7 +1165,6 @@ impl AgentSession {
             let mut routing = lock(&self.routing);
             routing.woken = false;
             routing.quiet = true;
-            routing.uncounted = 0;
             std::mem::take(&mut routing.waiting)
         };
         let mut budget = RefuseBudget::new();
@@ -1210,9 +1218,10 @@ impl AgentSession {
         (waiting, rx)
     }
 
-    /// [`Self::attach`], with the agent's report of its context that no turn has told yet ([`Self::unreported_context`]) as it
-    /// stands at the attach: one the agent makes from then on reaches the turn in its stream, behind what it sent before it.
-    pub fn attach_reported(&self, prompt: bool) -> (Vec<Incoming>, mpsc::UnboundedReceiver<Incoming>, Option<(u64, ContextUse)>) {
+    /// [`Self::attach`], with the agent's reports of its context that no turn told and the turn's queue does not hold, in the
+    /// order it made them: all were made before the queue's (one the queue holds is told from it, in its place there), and one
+    /// the agent makes from then on reaches the turn in its stream, behind what it sent before it.
+    pub fn attach_reported(&self, prompt: bool) -> (Vec<Incoming>, mpsc::UnboundedReceiver<Incoming>, Vec<(u64, ContextUse)>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut routing = lock(&self.routing);
         routing.turn = (!routing.ended).then_some(tx);
@@ -1220,9 +1229,10 @@ impl AgentSession {
         if prompt {
             routing.quiet = false;
         }
-        self.reports.fetch_add(std::mem::take(&mut routing.uncounted), Ordering::SeqCst);
-        let unreported = self.unreported_context();
-        (std::mem::take(&mut routing.waiting), rx, unreported)
+        let waiting = std::mem::take(&mut routing.waiting);
+        let owed =
+            routing.owed.iter().copied().filter(|(sequence, _)| !waiting.iter().any(|queued| report_sequence(queued) == Some(*sequence))).collect();
+        (waiting, rx, owed)
     }
 
     /// The turn ended; `background` are the tool calls it left running in the agent, by the agent's id of each. What
@@ -1332,7 +1342,6 @@ impl AgentSession {
             routing.unanswered = prompt;
             routing.quiet = prompt.is_none();
             routing.woken = false;
-            routing.uncounted = 0;
             std::mem::take(&mut routing.waiting)
         };
         self.cancels.send_modify(|pending| *pending += 1);
@@ -1439,20 +1448,10 @@ impl AgentSession {
         }
     }
 
-    /// How many reports of its own context the agent has made in this session.
-    pub fn context_reports(&self) -> u64 {
-        self.reports.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// The agent's latest context report if it has not yet been delivered to a turn, paired with its report count.
-    pub fn unreported_context(&self) -> Option<(u64, ContextUse)> {
-        let count = self.reports.load(std::sync::atomic::Ordering::SeqCst);
-        if count > self.reported_reports.load(std::sync::atomic::Ordering::SeqCst) { (*lock(&self.context)).map(|context| (count, context)) } else { None }
-    }
-
     /// Marks context reports through `count` as delivered so later turns without a new report do not re-emit them.
     pub fn mark_context_reported(&self, count: u64) {
         self.reported_reports.fetch_max(count, std::sync::atomic::Ordering::SeqCst);
+        lock(&self.routing).owed.retain(|(sequence, _)| *sequence > count);
     }
 
     /// The highest context report count already delivered to a turn.
@@ -1542,7 +1541,7 @@ impl AgentSession {
         Self::test_session(shared.connection.clone(), Host::Shared(shared), session_id)
     }
 
-    pub(crate) fn take(&self, incoming: Incoming) -> Routed {
+    pub(crate) fn take(&self, mut incoming: Incoming) -> Routed {
         // What the agent reports of its context, and of the model it is on, is the session's, whichever turn it arrives
         // in or between.
         let mut reported = None;
@@ -1559,19 +1558,18 @@ impl AgentSession {
             }
         }
         let mut routing = lock(&self.routing);
-        // Kept under the routing, as the report is counted: a turn attaching reads the report and the count of those routed
-        // before it together ([`Self::attach_reported`]).
-        let report = reported.is_some();
+        // Numbered under the routing as it is routed, the number and reading carried with it: whoever reads the report reads its
+        // own place and value, and a turn attaching sees which of those owed its queue holds ([`Self::attach_reported`]).
         if let Some(reported) = reported {
+            let sequence = self.reports.fetch_add(1, Ordering::SeqCst) + 1;
             *lock(&self.context) = Some(reported);
+            routing.owed.push((sequence, reported));
+            if let Incoming::Notification { report, .. } = &mut incoming {
+                *report = Some((sequence, reported));
+            }
         }
         if routing.unanswered.is_some() {
             return self.sort(&mut routing, incoming);
-        }
-        // Counted before it is sent: the turn that reads the report reads its count with it.
-        let counted = report && routing.turn.is_some();
-        if counted {
-            self.reports.fetch_add(1, Ordering::SeqCst);
         }
         let sent = match routing.turn.as_ref() {
             Some(turn) => turn.send(incoming).map_err(|unsent| unsent.0),
@@ -1581,11 +1579,7 @@ impl AgentSession {
             Ok(()) => Routed::Done,
             // No turn, or one whose stream is already closed.
             Err(unsent) => {
-                if counted {
-                    self.reports.fetch_sub(1, Ordering::SeqCst);
-                }
                 routing.turn = None;
-                routing.uncounted += u64::from(report);
                 self.sort(&mut routing, unsent)
             }
         }

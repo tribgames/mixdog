@@ -482,9 +482,14 @@ pub trait IdleClock: Send + Sync {
     /// moves (`tokio::time::advance` on a paused runtime) moves it by exactly that much, since the wall clock and the real monotonic one
     /// advance together.
     fn epoch_ms(&self) -> i64 {
+        let (wall, real) = self.readings();
+        placed_ms(wall, self.now(), real)
+    }
+
+    /// The wall clock and the real monotonic clock, read for [`Self::epoch_ms`]; tests hold them at chosen readings.
+    fn readings(&self) -> (std::time::Duration, Instant) {
         let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        let (now, real) = (self.now(), Instant::now());
-        placed_ms(wall, now, real)
+        (wall, Instant::now())
     }
 }
 
@@ -2859,17 +2864,17 @@ mod tests {
         let again = open_project_download(&project, "sub/a.bin", &|_| {}).err().unwrap();
         assert_refused_as(again, &frame_of_call("ancestor swapped between resolving and opening", 0));
     }
-    /// The daemon's clock places the wall clock on the runtime's: an advance of the paused clock moves its epoch milliseconds by that
-    /// much. Each read takes the wall clock and the real monotonic clock afresh, whose sub-millisecond phases leave the rounded move
-    /// within a millisecond of it.
+    /// The daemon's clock places the wall clock on the runtime's: between two reads the real time moved apart, the wall and real
+    /// monotonic clocks moving together by it, an advance of the paused runtime clock moves its epoch milliseconds by exactly the
+    /// advance, not by the real time.
     #[tokio::test(start_paused = true)]
     async fn the_daemons_epoch_ms_move_by_what_the_runtime_clock_is_advanced() {
-        let advanced = std::time::Duration::from_millis(60_000);
-        let before = SystemClock.epoch_ms();
-        tokio::time::advance(advanced).await;
-        let moved = SystemClock.epoch_ms() - before;
-        let expected = i64::try_from(advanced.as_millis()).unwrap();
-        assert!((expected - 1..=expected + 1).contains(&moved), "moved {moved} ms for an advance of {expected} ms");
+        let (wall, real) = (std::time::Duration::from_millis(1_750_000_000_000), SystemClock.now());
+        let between = std::time::Duration::from_millis(1_234);
+        let before = HeldWall { wall, real }.epoch_ms();
+        tokio::time::advance(std::time::Duration::from_secs(90)).await;
+        let after = HeldWall { wall: wall + between, real: real + between }.epoch_ms();
+        assert_eq!(after - before, 90_000);
     }
 
     /// The daemon's clock with its wall clock held at one reading. The real one, read afresh at each use, carries its own sub-millisecond
@@ -2884,8 +2889,8 @@ mod tests {
         fn now(&self) -> Instant {
             SystemClock.now()
         }
-        fn epoch_ms(&self) -> i64 {
-            placed_ms(self.wall, self.now(), self.real)
+        fn readings(&self) -> (std::time::Duration, Instant) {
+            (self.wall, self.real)
         }
     }
 

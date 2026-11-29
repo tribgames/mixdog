@@ -375,6 +375,12 @@ impl Surface {
             changed.await;
         }
     }
+
+    /// Until the turn has told the agent's report that its context holds `used` tokens.
+    async fn until_context(&self, used: u64) {
+        let told = |events: &[Event]| events.iter().any(|event| matches!(event, Event::Context(usage) if usage.context.is_some_and(|context| context.used == used)));
+        within("the turn's telling of the agent's context report", self.until(told)).await;
+    }
 }
 
 #[async_trait]
@@ -8031,14 +8037,12 @@ async fn mid_turn_compaction_waits_for_in_flight_tool_to_commit_before_rolling_o
         ..Turns::default()
     };
 
-    let release = tools.release.clone();
-    let releaser = tokio::spawn(async move {
-        // Give the fake agent time to emit usage_update while `slow` is actively blocked inside Mixdog.
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        release.add_permits(1);
-    });
-    let end = world.ask(&surface, "inflightcompact 260687 1048576 slow", turns).await;
-    releaser.await.expect("releaser task");
+    // The agent reports its context once `slow` runs; `slow` ends once the turn has read that report.
+    let release = async {
+        surface.until_context(260_687).await;
+        tools.release.add_permits(1);
+    };
+    let (end, ()) = tokio::join!(world.ask(&surface, "inflightcompact 260687 1048576 slow", turns), release);
 
     let text = completed_text(&end);
     assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "mid-turn compaction fires once after in-flight tool commits");
@@ -8808,14 +8812,12 @@ async fn mid_turn_compaction_waits_for_parallel_mixdog_and_agent_calls_to_both_c
         ..Turns::default()
     };
 
-    let release = tools.release.clone();
-    let releaser = tokio::spawn(async move {
-        // Release `slow` before the agent finishes `a1` so Mixdog finishes first and delivers normally while waiting for `a1`.
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        release.add_permits(1);
-    });
-    let end = world.ask(&surface, "parallelcompact 260687 1048576 slow", turns).await;
-    releaser.await.expect("releaser task");
+    // `slow` ends once the turn has read the report the agent makes while `slow` and `a1` run; `a1` ends after `slow`'s answer.
+    let release = async {
+        surface.until_context(260_687).await;
+        tools.release.add_permits(1);
+    };
+    let (end, ()) = tokio::join!(world.ask(&surface, "parallelcompact 260687 1048576 slow", turns), release);
 
     let text = completed_text(&end);
     assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "mid-turn compaction fires once after both parallel calls finish");
@@ -8861,26 +8863,16 @@ async fn cancel_during_mid_turn_compaction_drain_stops_cleanly() {
     };
 
     let cancel_trigger = cancel.clone();
-    let log_path = world.dir.path().join("agent.log");
-    let stopper = tokio::spawn(async move {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while tokio::time::Instant::now() < deadline {
-            #[allow(clippy::disallowed_methods, reason = "a test reads the fake agent's own log")]
-            let ready = std::fs::read_to_string(&log_path).is_ok_and(|body| body.lines().any(|line| line == "canceldrain-sent"));
-            if ready {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    // The user stops the turn once it has read the report the agent makes while `a1` is open.
+    let stop = async {
+        surface.until_context(260_687).await;
         cancel_trigger.cancel();
-    });
-    let end = within(
+    };
+    let serving = within(
         "cancel while waiting for quiet point",
         world.serve_with(&surface, json!({ "role": "user", "content": "canceldraincompact 260687 1048576" }), None, Some("RULES"), "default", cancel, turns),
-    )
-    .await;
-    stopper.await.expect("stopper task");
+    );
+    let (end, ()) = tokio::join!(serving, stop);
 
     assert!(matches!(end, TurnEnd::Interrupted), "expected TurnEnd::Interrupted, got {end:?}");
     assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "user cancel must not trigger mid-turn rollover");

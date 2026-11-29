@@ -715,9 +715,10 @@ impl Reply<'_> {
         }
     }
 
-    /// The agent reported its context or cost: the window it names is the session's, and any reported cost is kept. A null
-    /// `update` tells `late`, the report no turn had told when this one attached.
-    async fn context_reported(&mut self, update: &Value, late: Option<(u64, ContextUse)>, is_live: bool) -> Result<(), RunError> {
+    /// The agent reported its context or cost: the window it names is the session's, and any reported cost is kept. `report` is
+    /// the reading as the session routed it; a null `update` is a report owed from before the turn. The reading is the turn's to
+    /// acknowledge ([`Self::acknowledge`]) once the surface took what it changed.
+    async fn context_reported(&mut self, update: &Value, report: Option<(u64, ContextUse)>, is_live: bool) -> Result<(), RunError> {
         let cost_changed = match cost_of(update) {
             Some(cost) => {
                 let changed = self.cost != Some(cost);
@@ -726,11 +727,9 @@ impl Reply<'_> {
             }
             None => false,
         };
-        let reported = if update.is_null() { late } else { ContextUse::of(update).map(|context| (self.session.context_reports(), context)) };
-        if let Some((count, mut context)) = reported {
+        if let Some((count, mut context)) = report {
             let active_model = self.session.models().current;
             context.size = self.session.preset.quirks.effective_context_window_for(&self.context.model, active_model.as_deref(), context.size);
-            self.seen_context = Some((count, context));
             if self.window != Some(context.size) {
                 self.window = Some(context.size);
                 self.surface.window(context.size, self.context.selected_window).await?;
@@ -749,6 +748,7 @@ impl Reply<'_> {
                 };
                 self.surface.context_update(usage).await?;
             }
+            self.seen_context = Some((count, context));
             let effective = self.context.selected_window.map_or(context.size, |selected| selected.min(context.size));
             let auto_config = (!self.replying)
                 .then(|| self.context.mid_turn_compaction.as_ref().and_then(|cfg| (cfg.trigger)(effective).map(|trigger| (trigger, cfg.after_rollover))))
@@ -786,6 +786,14 @@ impl Reply<'_> {
             self.surface.context_update(usage).await?;
         }
         Ok(())
+    }
+
+    /// Marks the readings of its context this turn handed to its surface as told; each was told after all before it, and those
+    /// after the last stay owed to a later turn.
+    fn acknowledge(&self) {
+        if let Some((count, _)) = self.seen_context {
+            self.session.mark_context_reported(count);
+        }
     }
 
     /// Tells the turn's owner of a tool result the turn gained.
@@ -1643,7 +1651,7 @@ impl Reply<'_> {
         }
     }
 
-    async fn update(&mut self, update: &Value, is_live: bool) -> Result<(), RunError> {
+    async fn update(&mut self, update: &Value, report: Option<(u64, ContextUse)>, is_live: bool) -> Result<(), RunError> {
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         let chunk = || update.pointer("/content/text").and_then(Value::as_str).filter(|text| !text.is_empty());
         if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan") {
@@ -1666,7 +1674,7 @@ impl Reply<'_> {
             }
             "tool_call" | "tool_call_update" => self.call(update).await.map(drop),
             "plan" => self.plan(update).await,
-            "usage_update" => self.context_reported(update, None, is_live).await,
+            "usage_update" => self.context_reported(update, report, is_live).await,
             _ => Ok(()),
         }
     }
@@ -2020,7 +2028,7 @@ async fn handle_permission_request(
 pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask: Ask, mut context: TurnContext) -> TurnEnd {
     let record = context.record.take();
     let started_at_ms = (context.now_ms)();
-    let (waiting, mut stream, late_context) = session.attach_reported(matches!(ask, Ask::Prompt(_)));
+    let (waiting, mut stream, owed) = session.attach_reported(matches!(ask, Ask::Prompt(_)));
     let mut queued: VecDeque<Incoming> = waiting.into();
     let (launched, mut launched_rows) = tokio::sync::mpsc::unbounded_channel();
     let stop = CancellationToken::new();
@@ -2113,16 +2121,23 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
         }
         Ask::Reply => None,
     };
-    // Deliver any late context report that arrived while the session was detached between turns. One the agent made since the
-    // attach is in the stream, behind what the agent sent before it.
-    if !context.cancel.is_cancelled() && reply.context_reported(&Value::Null, late_context, false).await.is_err() {
-        session.cancel(prompt);
-        let closing = surface.closing();
-        reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
-        let _ = reply.close(closing.as_ref(), ("Cancelled", true)).await;
-        session.detach_with_budget(stream, Vec::new(), &mut refuse_budget).await;
-        context.mark(|progress, now| progress.settle("done", now, false));
-        return TurnEnd::Interrupted;
+    // Deliver, in the order the agent made them, its reports of its context that no turn told and the queue does not hold (those
+    // dropped with what a cancel or an unread end let go). One the queue holds is told in its place there, and one made since the
+    // attach is in the stream, behind what the agent sent before it. Those a stop leaves untold stay owed.
+    for report in owed {
+        if context.cancel.is_cancelled() {
+            break;
+        }
+        if reply.context_reported(&Value::Null, Some(report), false).await.is_err() {
+            reply.acknowledge();
+            session.cancel(prompt);
+            let closing = surface.closing();
+            reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
+            let _ = reply.close(closing.as_ref(), ("Cancelled", true)).await;
+            session.detach_with_budget(stream, Vec::new(), &mut refuse_budget).await;
+            context.mark(|progress, now| progress.settle("done", now, false));
+            return TurnEnd::Interrupted;
+        }
     }
     // What the agent sent on its own before a prompt's turn began is shown first, as rows of its own: it is no part of
     // the answer to the prompt.
@@ -2267,14 +2282,18 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             }
         };
         let step = match incoming {
-            Incoming::Notification { method, params } if method == "session/update" => {
+            Incoming::Notification { method, params, report } if method == "session/update" => {
                 let update = params.get("update").unwrap_or(&Value::Null);
                 // What the agent says once its prompt is cancelled for a compaction is its answer to the cancel
                 // ("The request was cancelled by the client."), no part of the turn: it is neither shown nor stored,
                 // or the summary would read it as the work having been interrupted.
                 let acknowledges_cancel = matches!(reply.mid_turn_compact, Some(MidTurnCompact::Cancelling { .. }))
                     && matches!(update.get("sessionUpdate").and_then(Value::as_str), Some("agent_message_chunk" | "agent_thought_chunk"));
-                if acknowledges_cancel { Ok(()) } else { reply.update(update, !backlog).await }
+                // A stopped turn tells no more readings: it acknowledges the prefix it told, and a reading it reads after the
+                // stop stays in `Routing::owed`, which holds every routed reading no turn acknowledged, for a later turn to
+                // tell. Its cost is this turn's.
+                let report = report.filter(|_| !context.cancel.is_cancelled());
+                if acknowledges_cancel { Ok(()) } else { reply.update(update, report, !backlog).await }
             }
             Incoming::Request { id, params, .. } => match reply.mid_turn_compact {
                 Some(MidTurnCompact::Cancelling { .. }) => {
@@ -2312,7 +2331,10 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
                     }
                     _ => {
                         let handed = reply.handed(ask).await;
-                        // A call the session's loss ended ends the turn with it.
+                        // A call the session's loss ended ends the turn with it. A report of its context the agent wrote
+                        // before it exited and not yet read is not told, here or by a later turn: the process's end can be
+                        // known before all it wrote is routed, and a new process is a new session. The meter keeps the
+                        // last reading told.
                         if session.gone().is_cancelled() {
                             break Ended::Gone;
                         }
@@ -2345,9 +2367,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
     let tool_calls = reply.order.len() as u64 + reply.late + reply.handed;
     // Report only context updates actually observed and surfaced by this turn (including late updates from between turns).
     let reported = reply.seen_context.map(|(_, context)| context);
-    if let Some((count, _)) = reply.seen_context {
-        session.mark_context_reported(count);
-    }
+    reply.acknowledge();
     let cancelled_by_agent = matches!(&ended, Ended::Agent(Some(Ok(answer))) if answer.get("stopReason").and_then(Value::as_str) == Some("cancelled"));
     let end = match ended {
         Ended::Agent(Some(Err(error))) => {
@@ -3308,7 +3328,8 @@ mod tests {
 
     /// Wall time elapsed while closing open tool cards (`reply.close`) between an active permission
     /// refusal and `detach_with_budget` does not consume `RefuseBudget` or kill a healthy connection.
-    #[tokio::test]
+    /// The runtime's clock is paused: the close's time passes on it alone, and the writes take none.
+    #[tokio::test(start_paused = true)]
     async fn slow_tool_card_close_does_not_exhaust_refuse_budget_on_healthy_connection() {
         let _ = mixdog_rt::testing::tokens();
         let delivered = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3333,12 +3354,7 @@ mod tests {
         .expect("connection");
         let session = AgentSession::test_session_for(connection);
         // Queue an open tool call so `reply.close` invokes `surface.commit` (which sleeps > RefuseBudget::LIMIT).
-        session.take(Incoming::Notification {
-            method: "session/update".into(),
-            params: json!({
-                "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-slow", "title": "Slow close", "kind": "execute", "status": "in_progress" }
-            }),
-        });
+        session.take(agent_says(json!({ "sessionUpdate": "tool_call", "toolCallId": "tc-slow", "title": "Slow close", "kind": "execute", "status": "in_progress" })));
         session.take(permission_request(10, "p-first"));
 
         let cancel = CancellationToken::new();
@@ -3394,12 +3410,14 @@ mod tests {
         assert_eq!(chosen_option(&refused, &options, false).as_deref(), Some("deny_forever"));
     }
 
-    /// A surface that records the text deltas and call marks it is told, and runs `on_context_update` at each context report.
+    /// A surface that records the text deltas, call marks and turn usages it is told, and answers each context report with
+    /// `on_context_update`.
     #[derive(Clone)]
     struct RecordingSurface {
         deltas: Arc<std::sync::Mutex<Vec<String>>>,
         marks: Arc<std::sync::Mutex<Vec<CallMark>>>,
-        on_context_update: Arc<dyn Fn() + Send + Sync>,
+        usages: Arc<std::sync::Mutex<Vec<TurnUsage>>>,
+        on_context_update: Arc<dyn Fn(&TurnUsage) -> Result<(), RunError> + Send + Sync>,
     }
 
     #[async_trait::async_trait]
@@ -3426,12 +3444,12 @@ mod tests {
         async fn notice(&self, _: String, _: bool) -> Result<(), RunError> {
             Ok(())
         }
-        async fn usage(&self, _: TurnUsage) -> Result<(), RunError> {
+        async fn usage(&self, usage: TurnUsage) -> Result<(), RunError> {
+            self.usages.lock().unwrap().push(usage);
             Ok(())
         }
-        async fn context_update(&self, _: TurnUsage) -> Result<(), RunError> {
-            (self.on_context_update)();
-            Ok(())
+        async fn context_update(&self, usage: TurnUsage) -> Result<(), RunError> {
+            (self.on_context_update)(&usage)
         }
         async fn draft(&self, _: Value) -> Result<(), RunError> {
             Ok(())
@@ -3460,10 +3478,15 @@ mod tests {
         }
     }
 
-    /// The agent's whole reply, its report of its context last, is routed to the turn while the prompt is still being written:
-    /// the turn tells the report behind the text the agent sent before it, not as a report made before the turn.
-    #[tokio::test]
-    async fn a_context_report_routed_while_the_prompt_is_written_is_told_behind_the_text_sent_before_it() {
+    /// A session over [`GatedStdinProcesses`] whose writes each wait for one notification of `drain_gate`.
+    struct Gated {
+        session: Arc<AgentSession>,
+        write_started: Arc<tokio::sync::Notify>,
+        drain_gate: Arc<tokio::sync::Notify>,
+        _incoming: tokio::sync::mpsc::UnboundedReceiver<Incoming>,
+    }
+
+    async fn gated_session() -> Gated {
         let _ = mixdog_rt::testing::tokens();
         let write_started = Arc::new(tokio::sync::Notify::new());
         let drain_gate = Arc::new(tokio::sync::Notify::new());
@@ -3479,41 +3502,242 @@ mod tests {
             pass_immediately: false,
         });
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
-        let (connection, _incoming) = crate::connection::Connection::start(
+        let (connection, incoming) = crate::connection::Connection::start(
             processes,
             crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd },
         )
         .await
         .expect("connection");
-        let session = AgentSession::test_session_for(connection);
-        // The prompt's write ends only once the whole reply is the turn's.
-        let feed_session = session.clone();
-        let feed_wait = write_started.notified_owned();
-        let feeder = tokio::spawn(async move {
-            feed_wait.await;
-            feed_session.take(Incoming::Notification {
-                method: "session/update".into(),
-                params: json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "hello" } } }),
-            });
-            feed_session.take(Incoming::Notification {
-                method: "session/update".into(),
-                params: json!({ "update": { "sessionUpdate": "usage_update", "used": 100, "size": 1000 } }),
-            });
-            feed_session.take(Incoming::Response { id: 1, result: Ok(json!({ "stopReason": "end_turn" })) });
-            drain_gate.notify_one();
-        });
-        let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let told_after = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let on_context_update: Arc<dyn Fn() + Send + Sync> = {
-            let (deltas, told_after) = (deltas.clone(), told_after.clone());
-            Arc::new(move || told_after.lock().unwrap().push(deltas.lock().unwrap().len()))
-        };
-        let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface { deltas, marks: Arc::new(std::sync::Mutex::new(Vec::new())), on_context_update });
+        Gated { session: AgentSession::test_session_for(connection), write_started, drain_gate, _incoming: incoming }
+    }
 
-        let end = run(&session, surface, Ask::Prompt(vec![json!({ "type": "text", "text": "hi" })]), test_context(CancellationToken::new())).await;
+    impl Gated {
+        /// Routes `reply` to the session once the next prompt's write has begun, then lets that write end.
+        fn reply_to_next_prompt(&self, reply: Vec<Incoming>) -> tokio::task::JoinHandle<()> {
+            let (session, drain_gate) = (self.session.clone(), self.drain_gate.clone());
+            let write_started = self.write_started.clone().notified_owned();
+            tokio::spawn(async move {
+                write_started.await;
+                for incoming in reply {
+                    session.take(incoming);
+                }
+                drain_gate.notify_one();
+            })
+        }
+    }
+
+    fn agent_says(update: Value) -> Incoming {
+        Incoming::Notification { method: "session/update".into(), params: json!({ "update": update }), report: None }
+    }
+
+    fn context_report(used: u64) -> Incoming {
+        agent_says(json!({ "sessionUpdate": "usage_update", "used": used, "size": 1000 }))
+    }
+
+    fn prompt_ends(id: u64, stop_reason: &str) -> Incoming {
+        Incoming::Response { id, result: Ok(json!({ "stopReason": stop_reason })) }
+    }
+
+    fn hi() -> Ask {
+        Ask::Prompt(vec![json!({ "type": "text", "text": "hi" })])
+    }
+
+    /// A [`RecordingSurface`] that answers each context report with `then` and records, at each it takes, how many deltas it was
+    /// told before it and the tokens it says the context holds.
+    fn telling_surface(
+        then: impl Fn() -> Result<(), RunError> + Send + Sync + 'static,
+    ) -> (Arc<dyn TurnSurface>, Arc<std::sync::Mutex<Vec<(usize, u64)>>>) {
+        let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let on_context_update: Arc<dyn Fn(&TurnUsage) -> Result<(), RunError> + Send + Sync> = {
+            let (deltas, told) = (deltas.clone(), told.clone());
+            Arc::new(move |usage: &TurnUsage| {
+                then()?;
+                told.lock().unwrap().push((deltas.lock().unwrap().len(), usage.context.map_or(0, |context| context.used)));
+                Ok(())
+            })
+        };
+        (Arc::new(RecordingSurface { deltas, marks: Arc::default(), usages: Arc::default(), on_context_update }), told)
+    }
+
+    /// The surface of a turn that takes every context report.
+    fn taking() -> Result<(), RunError> {
+        Ok(())
+    }
+
+    /// The surface of a turn that the user stops through `cancel` as it takes its first context report.
+    fn stopping(cancel: &CancellationToken) -> impl Fn() -> Result<(), RunError> + Send + Sync + 'static {
+        let stop = cancel.clone();
+        move || {
+            stop.cancel();
+            Ok(())
+        }
+    }
+
+    /// The surface of a turn that takes `taken` context reports and fails at the next.
+    fn failing_after(taken: usize) -> impl Fn() -> Result<(), RunError> + Send + Sync + 'static {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        move || if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < taken { Ok(()) } else { Err(RunError::Cancelled) }
+    }
+
+    /// The agent's whole reply, its report of its context last, is routed to the turn while the prompt is still being written:
+    /// the turn tells the report behind the text the agent sent before it, not as a report made before the turn.
+    #[tokio::test]
+    async fn a_context_report_routed_while_the_prompt_is_written_is_told_behind_the_text_sent_before_it() {
+        let gated = gated_session().await;
+        let hello = agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "hello" } }));
+        let feeder = gated.reply_to_next_prompt(vec![hello, context_report(100), prompt_ends(1, "end_turn")]);
+        let (surface, told) = telling_surface(taking);
+
+        let end = run(&gated.session, surface, hi(), test_context(CancellationToken::new())).await;
         feeder.await.expect("feeder");
         assert!(matches!(end, TurnEnd::Completed { .. }), "expected normal completion, got {end:?}");
-        assert_eq!(*told_after.lock().unwrap(), [1], "the deltas told when the context report was");
+        assert_eq!(*told.lock().unwrap(), [(1, 100)], "the deltas told when the context report was, and its tokens");
+    }
+
+    /// What the agent sent while no turn ran, its reports of its context among it, is the next turn's queue: the meter is told each
+    /// changed reading in its place behind the text sent before it, and nothing of the queue ahead of it.
+    #[tokio::test]
+    async fn readings_reported_between_turns_reach_the_meter_in_their_place_in_the_queue_and_not_ahead_of_it() {
+        let gated = gated_session().await;
+        gated.session.take(agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "meanwhile" } })));
+        gated.session.take(context_report(10));
+        gated.session.take(context_report(20));
+        let feeder = gated.reply_to_next_prompt(vec![prompt_ends(1, "end_turn")]);
+        let (surface, told) = telling_surface(taking);
+
+        let end = run(&gated.session, surface, hi(), test_context(CancellationToken::new())).await;
+        feeder.await.expect("feeder");
+        assert!(matches!(end, TurnEnd::Completed { .. }), "expected normal completion, got {end:?}");
+        assert_eq!(*told.lock().unwrap(), [(1, 10), (1, 20)], "the readings told, each behind the deltas before it, and their tokens");
+    }
+
+    /// Runs a turn on `gated`, stopped through `cancel`, whose surface answers each context report with `then` ([`telling_surface`]),
+    /// the agent's `reply` reaching it before it reads any: how it ended, and the readings its surface took.
+    async fn turn_told(
+        gated: &Gated,
+        reply: Vec<Incoming>,
+        cancel: CancellationToken,
+        then: impl Fn() -> Result<(), RunError> + Send + Sync + 'static,
+    ) -> (TurnEnd, Vec<(usize, u64)>) {
+        let feeder = gated.reply_to_next_prompt(reply);
+        let (surface, told) = telling_surface(then);
+        let end = run(&gated.session, surface, hi(), test_context(cancel)).await;
+        feeder.await.expect("feeder");
+        let told = told.lock().unwrap().clone();
+        (end, told)
+    }
+
+    /// Runs a turn on `gated` that the user stops as it tells its first reading, `reports` reaching it before it reads any: the
+    /// readings its surface took.
+    async fn stopped_at_the_first_of(gated: &Gated, reports: Vec<Incoming>) -> Vec<(usize, u64)> {
+        let cancel = CancellationToken::new();
+        let (end, told) = turn_told(gated, reports, cancel.clone(), stopping(&cancel)).await;
+        assert_eq!(end, TurnEnd::Interrupted);
+        told
+    }
+
+    /// Runs the next turn on `gated`, which the agent ends as prompt `id` at once: the readings its surface took.
+    async fn next_turn_told(gated: &Gated, id: u64) -> Vec<(usize, u64)> {
+        let (end, told) = turn_told(gated, vec![prompt_ends(id, "end_turn")], CancellationToken::new(), taking).await;
+        assert!(matches!(end, TurnEnd::Completed { .. }), "expected normal completion, got {end:?}");
+        told
+    }
+
+    /// The user stops a turn as it tells a report, with later ones routed to it unread and one more made while its cancelled prompt
+    /// is still open: the turn marks told only the report it read, and the next turn tells every one it left, in the order the agent
+    /// made them, though the cancel dropped them with the prompt.
+    #[tokio::test]
+    async fn reports_a_stopped_turn_left_unread_are_told_in_order_by_the_next_turn() {
+        let gated = gated_session().await;
+        let told = stopped_at_the_first_of(&gated, vec![context_report(10), context_report(20), context_report(30)]).await;
+        assert_eq!(told, [(0, 10)], "the stopped turn told the reading it read and no other");
+        gated.session.take(context_report(40));
+        // The agent closes the cancelled prompt.
+        gated.session.take(prompt_ends(1, "cancelled"));
+
+        assert_eq!(next_turn_told(&gated, 2).await, [(0, 20), (0, 30), (0, 40)], "the readings the stopped turn left, in order");
+    }
+
+    /// The user stops a turn as it tells the first of the readings it owes, a later one waiting in its queue: it tells that one
+    /// alone, and the next turn tells the one it owed after it and the queued one, in the order the agent made them.
+    #[tokio::test]
+    async fn a_turn_stopped_among_the_readings_it_owes_leaves_the_rest_and_its_queues_to_the_next_turn() {
+        let gated = gated_session().await;
+        let told = stopped_at_the_first_of(&gated, vec![context_report(10), context_report(20), context_report(30)]).await;
+        assert_eq!(told, [(0, 10)], "the first stopped turn told the reading it read and no other");
+        gated.session.take(prompt_ends(1, "cancelled"));
+        gated.session.take(context_report(40));
+
+        assert_eq!(stopped_at_the_first_of(&gated, Vec::new()).await, [(0, 20)], "the second stopped turn told the first reading it owed");
+        gated.session.take(prompt_ends(2, "cancelled"));
+        assert_eq!(next_turn_told(&gated, 3).await, [(0, 30), (0, 40)], "the readings the second stopped turn left, in order");
+    }
+
+    /// The surface fails to take one of the readings a turn owes: the turn ends there, the readings it took before it are not told
+    /// again, and the next turn tells the one it failed at.
+    #[tokio::test]
+    async fn a_reading_the_surface_fails_to_take_among_those_owed_is_the_next_turns_and_those_before_it_are_not() {
+        let gated = gated_session().await;
+        stopped_at_the_first_of(&gated, vec![context_report(10), context_report(20), context_report(30)]).await;
+        gated.session.take(prompt_ends(1, "cancelled"));
+
+        let (end, told) = turn_told(&gated, Vec::new(), CancellationToken::new(), failing_after(1)).await;
+        assert_eq!((end, told), (TurnEnd::Interrupted, vec![(0, 20)]), "the turn ends at the reading its surface failed to take");
+        gated.session.take(prompt_ends(2, "cancelled"));
+        assert_eq!(next_turn_told(&gated, 3).await, [(0, 30)], "the reading the surface failed to take, and not the one before it");
+    }
+
+    /// The surface fails to take a reading as it reaches the turn: the turn ends there with it unacknowledged, and the next turn
+    /// tells it.
+    #[tokio::test]
+    async fn a_reading_the_surface_fails_to_take_as_it_arrives_is_the_next_turns() {
+        let gated = gated_session().await;
+        let (end, told) = turn_told(&gated, vec![context_report(100), context_report(200)], CancellationToken::new(), failing_after(1)).await;
+        assert_eq!((end, told), (TurnEnd::Interrupted, vec![(0, 100)]), "the turn ends at the reading its surface failed to take");
+        gated.session.take(prompt_ends(1, "cancelled"));
+        assert_eq!(next_turn_told(&gated, 2).await, [(0, 200)], "the reading the surface failed to take");
+    }
+
+    /// The user stops a turn as it tells the first of the reports its queue holds; the next one, which carries a cost, it reads
+    /// after the stop: its usage holds that cost, and the next turn tells that report's reading.
+    #[tokio::test]
+    async fn the_cost_of_a_report_a_stopped_turn_reads_after_the_stop_is_its_and_the_reading_the_next_turns() {
+        let gated = gated_session().await;
+        gated.session.take(context_report(10));
+        gated.session.take(agent_says(json!({ "sessionUpdate": "usage_update", "used": 20, "size": 1000, "cost": { "amount": 0.5, "currency": "USD" } })));
+        let feeder = gated.reply_to_next_prompt(Vec::new());
+        let cancel = CancellationToken::new();
+        let stop = stopping(&cancel);
+        let usages = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let surface =
+            Arc::new(RecordingSurface { deltas: Arc::default(), marks: Arc::default(), usages: usages.clone(), on_context_update: Arc::new(move |_: &TurnUsage| stop()) });
+        let end = run(&gated.session, surface, hi(), test_context(cancel)).await;
+        feeder.await.expect("feeder");
+        assert_eq!(end, TurnEnd::Interrupted);
+        let usage = usages.lock().unwrap().last().cloned().expect("the stopped turn's usage");
+        assert_eq!((usage.context, usage.cost), (Some(ContextUse { used: 10, size: 1000 }), UsdTicks::from_usd(0.5)), "the reading it told, and the cost it read");
+        gated.session.take(prompt_ends(1, "cancelled"));
+
+        assert_eq!(next_turn_told(&gated, 2).await, [(0, 20)], "the reading the stopped turn read after the stop");
+    }
+
+    /// An update of another kind the agent sends between turns, though it carries a report's fields, is no report: it neither
+    /// stands for a report the next turn owes nor reaches the meter.
+    #[tokio::test]
+    async fn an_update_shaped_like_a_report_neither_stands_for_an_owed_report_nor_reaches_the_meter() {
+        let gated = gated_session().await;
+        assert_eq!(stopped_at_the_first_of(&gated, vec![context_report(100), context_report(200)]).await, [(0, 100)]);
+        gated.session.take(prompt_ends(1, "cancelled"));
+        gated.session.take(agent_says(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "meanwhile" },
+            "used": 999,
+            "size": 1000,
+            "mixdogReportSequence": 2,
+        })));
+
+        assert_eq!(next_turn_told(&gated, 2).await, [(0, 200)], "the reading the stopped turn left, and not the update's");
     }
 
     #[tokio::test]
@@ -3543,12 +3767,7 @@ mod tests {
             (AgentSession::test_session_for(connection), write_started)
         };
 
-        let blank_chunk = |text: &str| Incoming::Notification {
-            method: "session/update".into(),
-            params: json!({
-                "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } }
-            }),
-        };
+        let blank_chunk = |text: &str| agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } }));
 
         // (a) Blank-only chunk followed by an eligible refusal must not mark visible output or text stream delta.
         {
@@ -3563,7 +3782,7 @@ mod tests {
             });
             let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
             let marks = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface { deltas: deltas.clone(), marks: marks.clone(), on_context_update: Arc::new(|| {}) });
+            let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface { deltas: deltas.clone(), marks: marks.clone(), usages: Arc::default(), on_context_update: Arc::new(|_: &TurnUsage| taking()) });
             let mut prog = RunProgress::default();
             prog.ask_start(1_000);
             let (progress_tx, progress_rx) = watch::channel(prog);
@@ -3591,17 +3810,17 @@ mod tests {
             let feeder = tokio::spawn(async move {
                 feed_wait.await;
                 feed_session.take(blank_chunk("\n   "));
-                feed_session.take(Incoming::Notification {
-                    method: "session/update".into(),
-                    params: json!({ "update": { "sessionUpdate": "usage_update", "used": 100, "size": 100000 } }),
-                });
+                feed_session.take(agent_says(json!({ "sessionUpdate": "usage_update", "used": 100, "size": 100000 })));
             });
             let cancel = CancellationToken::new();
             let cancel_on_usage = cancel.clone();
             let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
             let marks = Arc::new(std::sync::Mutex::new(Vec::new()));
             let surface: Arc<dyn TurnSurface> =
-                Arc::new(RecordingSurface { deltas: deltas.clone(), marks: marks.clone(), on_context_update: Arc::new(move || cancel_on_usage.cancel()) });
+                Arc::new(RecordingSurface { deltas: deltas.clone(), marks: marks.clone(), usages: Arc::default(), on_context_update: Arc::new(move |_: &TurnUsage| {
+                cancel_on_usage.cancel();
+                Ok(())
+            }) });
             let mut prog = RunProgress::default();
             prog.ask_start(1_000);
             let (progress_tx, progress_rx) = watch::channel(prog);
@@ -3634,7 +3853,7 @@ mod tests {
             });
             let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
             let marks = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface { deltas: deltas.clone(), marks: marks.clone(), on_context_update: Arc::new(|| {}) });
+            let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface { deltas: deltas.clone(), marks: marks.clone(), usages: Arc::default(), on_context_update: Arc::new(|_: &TurnUsage| taking()) });
             let mut prog = RunProgress::default();
             prog.ask_start(1_000);
             let (progress_tx, progress_rx) = watch::channel(prog);

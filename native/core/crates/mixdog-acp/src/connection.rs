@@ -98,6 +98,10 @@ pub enum Incoming {
     Notification {
         method: String,
         params: Value,
+        /// The report of its context this notification is, as the session that routed it numbered it
+        /// ([`crate::session::AgentSession::take`]): its place among the session's reports, and its reading. `None` from the
+        /// connection, and for every notification that is no report.
+        report: Option<(u64, crate::session::ContextUse)>,
     },
     /// The answer to a request sent with [`Connection::send`]: it takes its place among the
     /// notifications written before it.
@@ -580,7 +584,7 @@ impl Connection {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let incoming = match (method, message.get("id")) {
             (Some(method), Some(id)) if !id.is_null() => Incoming::Request { id: id.clone(), method, params },
-            (Some(method), _) => Incoming::Notification { method, params },
+            (Some(method), _) => Incoming::Notification { method, params, report: None },
             // The agent's answer to a line it could not read as a request (JSON-RPC's parse error, invalid request): it
             // answers no request of this client's, and the process goes on.
             (None, Some(id)) if id.is_null() => {

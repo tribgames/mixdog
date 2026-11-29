@@ -890,9 +890,9 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
         };
 
         match incoming {
-            Incoming::Notification { method, params } if method == "session/update" => {
+            Incoming::Notification { method, params, report } if method == "session/update" => {
                 let update = &params["update"];
-                state.handle_update(session, quirks, update);
+                state.handle_update(quirks, update, report);
             }
             Incoming::Request { id, method, params } if method == "session/request_permission" => {
                 let (answer, is_grant) = decide_search_permission(&params, &mut state);
@@ -1261,7 +1261,8 @@ impl SearchTurnState {
         Some(id)
     }
 
-    fn handle_update(&mut self, session: &AgentSession, quirks: &Quirks, update: &Value) {
+    /// `report` is the reading of a report of its context as the session routed it.
+    fn handle_update(&mut self, quirks: &Quirks, update: &Value, report: Option<(u64, ContextUse)>) {
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan") {
             self.flush_held();
@@ -1297,8 +1298,8 @@ impl SearchTurnState {
                 if let Some(cost) = cost_of(update) {
                     self.cost = Some(cost);
                 }
-                if let Some(context) = session.unreported_context() {
-                    self.seen_context = Some(context);
+                if report.is_some() {
+                    self.seen_context = report;
                 }
             }
             _ => {}
@@ -2120,6 +2121,37 @@ mod tests {
         state.merge_tool(&json!({ "toolCallId": "ws-perm-only", "name": "search_web", "rawInput": { "query": "q3" } }));
         let (calls, _) = extract_calls_and_citations(&state, "fallback");
         assert!(calls.is_empty(), "only genuinely completed search_web calls may count as SearchCalls");
+    }
+
+    /// A search takes a report of its context it reads as that report was routed, its own place and value, not those of a report
+    /// routed behind it that it has not read.
+    #[tokio::test]
+    async fn a_search_takes_the_report_it_reads_not_a_later_one() {
+        let _ = mixdog_rt::testing::tokens();
+        let (_event_tx, event_rx) = mpsc::unbounded_channel();
+        let (written_tx, _written_rx) = mpsc::unbounded_channel();
+        let manager = Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: Arc::default() });
+        let launch = Launch {
+            program: "fake-agent".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            cwd: AbsPath::new(std::env::current_dir().unwrap()).unwrap(),
+        };
+        let (connection, _incoming) = Connection::start(manager, launch).await.unwrap();
+        let session = AgentSession::test_session_for(connection);
+        let (_waiting, mut stream) = session.attach(true);
+        let report = |used: u64| Incoming::Notification {
+            method: "session/update".into(),
+            params: json!({ "update": { "sessionUpdate": "usage_update", "used": used, "size": 1000 } }),
+            report: None,
+        };
+        session.take(report(100));
+        session.take(report(200));
+        let Some(Incoming::Notification { params, report, .. }) = stream.recv().await else { panic!("the first report reaches the search") };
+        let mut state = SearchTurnState::default();
+        state.handle_update(&session.preset.quirks, &params["update"], report);
+        assert_eq!(state.seen_context, Some((1, ContextUse { used: 100, size: 1000 })));
     }
 
     #[tokio::test]

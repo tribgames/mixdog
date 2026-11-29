@@ -1343,7 +1343,7 @@ async fn run_image_turn(
         };
 
         match incoming {
-            Incoming::Notification { method, params } if method == "session/update" => {
+            Incoming::Notification { method, params, .. } if method == "session/update" => {
                 let update = &params["update"];
                 state.handle_update(quirks, update);
             }
