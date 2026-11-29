@@ -90,6 +90,9 @@ struct ScriptedSignals {
     group_probes: Vec<bool>,
     pid_probes: Vec<bool>,
     asked: [AtomicUsize; 2],
+    /// What each identified kill comes to, the last answer again once they run out; none is sent.
+    kills: Vec<Signalled>,
+    killed: AtomicUsize,
     /// Whether exits are announced (they are never, unless a test asks).
     exits: bool,
     log: Log,
@@ -97,7 +100,20 @@ struct ScriptedSignals {
 
 impl ScriptedSignals {
     fn new(log: &Log) -> Self {
-        Self { group_probes: vec![true], pid_probes: vec![true], asked: [AtomicUsize::new(0), AtomicUsize::new(0)], exits: false, log: log.clone() }
+        Self {
+            group_probes: vec![true],
+            pid_probes: vec![true],
+            asked: [AtomicUsize::new(0), AtomicUsize::new(0)],
+            kills: vec![Signalled::Gone],
+            killed: AtomicUsize::new(0),
+            exits: false,
+            log: log.clone(),
+        }
+    }
+
+    fn kills(mut self, answers: &[Signalled]) -> Self {
+        self.kills = answers.to_vec();
+        self
     }
 
     fn probes(mut self, group: &Value, pid: &Value) -> Self {
@@ -127,9 +143,9 @@ impl Signals for ScriptedSignals {
         self.send("pid", pid, signal, &self.pid_probes, &self.asked[1])
     }
 
-    fn kill_identified(&self, target: &Identity) -> bool {
+    fn kill_identified(&self, target: &Identity) -> Signalled {
         push(&self.log, json!({"op": "kill_identified", "id": target.pid}));
-        false
+        self.kills[self.killed.fetch_add(1, Ordering::SeqCst).min(self.kills.len() - 1)]
     }
 
     async fn exited(&self, _watched: &[Identity]) -> bool {
@@ -196,6 +212,34 @@ async fn shutdown_neither_signals_a_reused_group_nor_forgets_an_escaped_descenda
     assert_eq!(sent, vec![&json!({"op": "kill", "target": "group", "id": ROOT, "signal": "SIGKILL"})]);
     let identified: Vec<_> = log.iter().filter(|event| event["op"] == "kill_identified").collect();
     assert_eq!(identified, vec![&json!({"op": "kill_identified", "id": 5200})]);
+}
+
+/// The defect this catches: a kill that could not be tried now (no descriptor free) ended the rounds as though nothing were
+/// left to kill, and the process it was for lived on.
+#[tokio::test]
+async fn a_kill_that_could_not_be_tried_is_tried_again_the_next_round() {
+    let log = Log::default();
+    let tables = json!([
+        [
+            {"pid": ROOT, "ppid": 1, "pgid": ROOT, "token": "leader"},
+            {"pid": 5200, "ppid": ROOT, "pgid": 5200, "token": "descendant"}
+        ],
+        [
+            {"pid": 5200, "ppid": 1, "pgid": 5200, "token": "descendant"}
+        ]
+    ]);
+    let clock = ScriptedClock::new(&log);
+    let signals = ScriptedSignals::new(&log).kills(&[Signalled::NotNow, Signalled::Gone]);
+    let tree = Arc::new(Tree::new(ScriptedReader::new(&tables, &log), signals, clock.clone(), ROOT, Some("leader".to_owned())));
+    tree.shutdown_private_group();
+    tree.root_reaped();
+    let task = tokio::spawn({
+        let tree = tree.clone();
+        async move { tree.shutdown_descendants().await }
+    });
+    run_gated(task, &clock, &log, |_| {}).await;
+    let identified: Vec<_> = log.lock().unwrap().iter().filter(|event| event["op"] == "kill_identified").cloned().collect();
+    assert_eq!(identified, vec![json!({"op": "kill_identified", "id": 5200}); 2], "tried again once, then known gone");
 }
 
 #[test]

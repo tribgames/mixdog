@@ -478,18 +478,18 @@ mod imp {
 
     /// The tree of a child started as its own group leader (`setsid`): one
     /// [`Tree`] follows it by identity, whether the group still has members or not.
-    pub(crate) struct Containment {
+    pub struct Containment {
         tree: OnceLock<Tree<OsReader, OsSignals, TokioClock>>,
     }
 
     impl Containment {
-        pub(crate) fn create(_breakaway_ok: bool) -> std::io::Result<Self> {
+        pub fn create(_breakaway_ok: bool) -> std::io::Result<Self> {
             Ok(Self { tree: OnceLock::new() })
         }
 
         /// `pid` is our own child, just spawned and not yet reaped: the one moment its start token is
         /// known to be its own.
-        pub(crate) fn adopt(&self, pid: u32) {
+        pub fn adopt(&self, pid: u32) {
             let _ = self.tree.set(Tree::new(OsReader, OsSignals, TokioClock, pid, OsReader::identity(pid)));
         }
 
@@ -507,11 +507,27 @@ mod imp {
         }
 
         /// The root has exited and its reaper has not reaped it yet: what its group holds is what the command leaves
-        /// behind, kept for the shutdown ([`Tree::keep_private_group`]).
-        pub(crate) fn root_exited(&self) {
+        /// behind, kept for the shutdown ([`Tree::keep_private_group`]). A stop that lists the tree before it asks a
+        /// running root to end keeps it the same way: the root is not reaped meanwhile either.
+        pub fn root_exited(&self) {
             if let Some(tree) = self.tree.get() {
                 tree.keep_private_group();
             }
+        }
+
+        /// SIGTERM to what was kept ([`Tree::terminate_kept`]); whether it was sent to any.
+        pub fn terminate_kept(&self) -> bool {
+            self.tree.get().is_some_and(Tree::terminate_kept)
+        }
+
+        /// SIGKILL to what was kept and what it started since ([`Tree::kill_kept`]); whether another round is due.
+        pub fn kill_kept(&self) -> bool {
+            self.tree.get().is_some_and(Tree::kill_kept)
+        }
+
+        /// Whether everything kept is known to have ended ([`Tree::kept_ended`]): one whose row cannot be read is not.
+        pub fn kept_ended(&self) -> bool {
+            self.tree.get().is_none_or(Tree::kept_ended)
         }
 
         /// The caller holds the lock that excludes reaping the root.
@@ -598,6 +614,9 @@ mod imp {
         }
     }
 }
+#[cfg(unix)]
+pub use imp::Containment;
+#[cfg(windows)]
 pub(crate) use imp::Containment;
 
 /// Whether a process's job lets a member start a child outside it. Only the computer helper's does: its

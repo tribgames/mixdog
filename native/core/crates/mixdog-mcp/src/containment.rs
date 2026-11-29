@@ -1,8 +1,11 @@
 //! Process-tree containment of a stdio server: a Windows job object (kill-on-close) or, on
 //! Unix, the child's own process group (it leads a session of its own, which the core's warden
-//! ends with the core). A forced shutdown ends the server and everything it started.
-//! Termination is the OS exit; nothing here waits.
+//! ends with the core) and its tree followed by identity (`mixdog_spawn::Containment`), which
+//! reaches what left the group. A forced shutdown ends the server and everything it started.
+//! Termination is the OS exit; nothing here waits. On Unix what follows the tree reads the process
+//! table, blocking file I/O, so it is a `Tree` the caller runs where such work belongs.
 
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -10,8 +13,17 @@ use std::sync::atomic::Ordering;
 use tokio::process::Child;
 
 pub struct Containment {
-    exited: AtomicBool,
+    /// The leader's exit was observed, or its being unreaped could not be proven: the group id may be anyone's from then on.
+    exited: Arc<AtomicBool>,
     os: os::Handle,
+}
+
+/// The tree of a [`Containment`] followed by identity, for the work of a stop. On Windows the job holds the tree.
+#[cfg(unix)]
+#[derive(Clone)]
+pub struct Tree {
+    exited: Arc<AtomicBool>,
+    os: os::Tree,
 }
 
 #[cfg(test)]
@@ -33,7 +45,7 @@ impl Containment {
         let process = child.raw_handle();
         #[cfg(unix)]
         let process = child.id();
-        Ok(Self { exited: AtomicBool::new(false), os: os::attach(process)? })
+        Ok(Self { exited: Arc::default(), os: os::attach(process)? })
     }
 
     /// [`Self::attach`] for a `std` child (created suspended on Windows, leading its own group on Unix).
@@ -42,7 +54,7 @@ impl Containment {
         let process = Some(std::os::windows::io::AsRawHandle::as_raw_handle(child));
         #[cfg(unix)]
         let process = Some(child.id());
-        Ok(Self { exited: AtomicBool::new(false), os: os::attach(process)? })
+        Ok(Self { exited: Arc::default(), os: os::attach(process)? })
     }
 
     /// Kills the child and everything in its job or group. A no-op once the exit was observed:
@@ -55,6 +67,45 @@ impl Containment {
 
     pub fn mark_exited(&self) {
         self.exited.store(true, Ordering::Release);
+    }
+
+    /// The tree, for work that runs off the runtime.
+    #[cfg(unix)]
+    pub fn tree(&self) -> Tree {
+        Tree { exited: self.exited.clone(), os: os::tree(&self.os) }
+    }
+
+    /// SIGTERM to the leader, unless its exit was marked; whether it was sent.
+    #[cfg(unix)]
+    pub fn term_leader(&self) -> bool {
+        !self.exited.load(Ordering::Acquire) && os::term_leader(&self.os)
+    }
+}
+
+#[cfg(unix)]
+impl Tree {
+    /// Lists the tree by identity as it stands now, the group's members with what they started: a listed process is stopped
+    /// with the server even once it has left the group or been re-parented. Nothing once the leader's exit is marked: the
+    /// group may no longer be the server's.
+    pub fn keep(&self) {
+        if !self.exited.load(Ordering::Acquire) {
+            os::keep(&self.os);
+        }
+    }
+
+    /// SIGTERM to every listed process still the one listed; whether it was sent to any.
+    pub fn term(&self) -> bool {
+        os::term_kept(&self.os)
+    }
+
+    /// Whether a listed process may still run: one whose row cannot be read may.
+    pub fn running(&self) -> bool {
+        os::kept_running(&self.os)
+    }
+
+    /// SIGKILL to every listed process still the one listed, and to what those started since.
+    pub fn kill(&self) {
+        os::kill_kept(&self.os);
     }
 }
 
@@ -135,19 +186,55 @@ mod os {
 
 #[cfg(unix)]
 mod os {
-    /// The child's process-group id (the child leads its own group).
-    pub(super) struct Handle(i32);
+    use std::sync::Arc;
+
+    /// The child's process-group id (the child leads its own group, so it is also the child's pid), and its tree.
+    pub(super) struct Handle {
+        group: i32,
+        tree: Tree,
+    }
+
+    pub(super) type Tree = Arc<mixdog_spawn::Containment>;
 
     pub(super) fn attach(pid: Option<u32>) -> std::io::Result<Handle> {
-        pid.and_then(|pid| i32::try_from(pid).ok()).map(Handle).ok_or_else(|| std::io::Error::other("child already exited"))
+        let (pid, group) = pid.and_then(|pid| Some((pid, i32::try_from(pid).ok()?))).ok_or_else(|| std::io::Error::other("child already exited"))?;
+        // The child is unreaped, so its start token is read as its own.
+        let tree = mixdog_spawn::Containment::create(false)?;
+        tree.adopt(pid);
+        Ok(Handle { group, tree: Arc::new(tree) })
+    }
+
+    pub(super) fn tree(handle: &Handle) -> Tree {
+        handle.tree.clone()
+    }
+
+    pub(super) fn term_leader(handle: &Handle) -> bool {
+        // SAFETY: the leader is this process's unreaped child: its exit is marked before it is reaped.
+        unsafe { libc::kill(handle.group, libc::SIGTERM) == 0 }
     }
 
     pub(super) fn terminate(handle: &Handle) {
         // SAFETY: signalling the group this process created; never called after the exit.
         unsafe {
-            libc::killpg(handle.0, libc::SIGKILL);
+            libc::killpg(handle.group, libc::SIGKILL);
         }
     }
 
     pub(super) fn release(_handle: &Handle) {}
+
+    pub(super) fn keep(tree: &Tree) {
+        tree.root_exited();
+    }
+
+    pub(super) fn term_kept(tree: &Tree) -> bool {
+        tree.terminate_kept()
+    }
+
+    pub(super) fn kept_running(tree: &Tree) -> bool {
+        !tree.kept_ended()
+    }
+
+    pub(super) fn kill_kept(tree: &Tree) {
+        tree.kill_kept();
+    }
 }

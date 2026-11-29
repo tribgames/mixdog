@@ -1,5 +1,5 @@
 //! stdio transport: one child process, newline-delimited JSON on its stdin/stdout. The child
-//! is created on the spawn lane; the process-group leader is killed as a group.
+//! is created on the spawn lane, and stopped with its tree as Node's `shutdownStdioChild` stopped it (`stop`).
 
 use mixdog_rt::InLane;
 use mixdog_rt::Liveness;
@@ -26,6 +26,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::LogQueue;
 use crate::containment::Containment;
+#[cfg(unix)]
+use crate::containment::Tree;
 use crate::cross_spawn;
 use crate::cross_spawn::Launch;
 use crate::transport::CloseCause;
@@ -139,16 +141,23 @@ fn push_tail(tail: &Mutex<String>, chunk: &str) {
     }
 }
 
-/// Ends the whole tree (job object / process group); the direct kill covers a failed attach.
-fn kill_tree(child: &mut Child, containment: Option<&Containment>) {
-    if let Some(containment) = containment {
-        containment.terminate();
-    }
+/// Ends the whole tree (job object / process group), and the leader directly.
+fn kill_tree(child: &mut Child, containment: &Containment) {
+    containment.terminate();
     let _ = child.start_kill();
 }
 
 /// How long a killed leader is given to exit before the close settles without it.
 const KILL_SETTLE: Duration = Duration::from_secs(5);
+
+/// How long what a stop sent SIGTERM is given to end before the SIGKILL (`killVerified`: `delay(500)`, `child-tree.mjs:474`).
+#[cfg(unix)]
+const TERM_GRACE: Duration = Duration::from_millis(500);
+
+/// How often a stop looks whether the listed processes it sent SIGTERM have ended (the warden's look at a leader it
+/// interrupted, `ENDED_POLL`).
+#[cfg(unix)]
+const ENDED_POLL: Duration = Duration::from_millis(50);
 
 /// Resolves once the leader exited, with whether its tree may still be signalled. On Windows the job handle names the tree,
 /// reaped or not. On Unix the leader is left unreaped: its zombie keeps the process-group id from being reused until
@@ -206,17 +215,18 @@ impl StdioTransport {
             })
             .map_err(|_| TransportError::LaneFull)?;
         let (mut child, containment) = job.await.map_err(|_| TransportError::Closed)??;
-        let containment = Some(containment);
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (incoming_tx, incoming_rx) = mpsc::unbounded_channel();
         let (outgoing, outgoing_rx) = mpsc::unbounded_channel();
         let shutdown = CancellationToken::new();
+        // Raised by the stop once it has listed the tree, which then is still whole.
+        let close_stdin = CancellationToken::new();
         let tail = Arc::new(Mutex::new(String::new()));
 
         if let Some(stdin) = stdin {
-            mixdog_rt::spawn("mcp.stdio.write", TaskClass::Work, write_loop(stdin, outgoing_rx, shutdown.clone()));
+            mixdog_rt::spawn("mcp.stdio.write", TaskClass::Work, write_loop(stdin, outgoing_rx, close_stdin.clone()));
         }
         let reader = stdout.map(|out| mixdog_rt::spawn("mcp.stdio.read", TaskClass::Work, read_loop(out, incoming_tx.clone())));
         let stderr_reader = stderr.map(|err| {
@@ -225,7 +235,8 @@ impl StdioTransport {
         });
         let stopped = CancellationToken::new();
         let stopped_on_exit = stopped.clone().drop_guard();
-        let supervising = supervise(child, containment, shutdown.clone(), spec.shutdown_grace, (reader, stderr_reader), tail.clone(), incoming_tx);
+        let supervising =
+            supervise(child, containment, (io, shutdown.clone(), close_stdin), spec.shutdown_grace, (reader, stderr_reader), tail.clone(), incoming_tx);
         mixdog_rt::spawn("mcp.stdio.supervise", TaskClass::Work, async move {
             let _stopped_on_exit = stopped_on_exit;
             supervising.await;
@@ -234,18 +245,30 @@ impl StdioTransport {
     }
 }
 
-async fn write_loop(mut stdin: tokio::process::ChildStdin, mut rx: mpsc::UnboundedReceiver<Vec<u8>>, shutdown: CancellationToken) {
+/// Writes what is sent until `close` is raised, which ends a write in progress too: a server that reads its stdin then
+/// reaches its end after what the pipe holds. Whatever ends the writing first, stdin is held until then, so the stop has
+/// listed the tree before the server can see the end.
+async fn write_loop(mut stdin: tokio::process::ChildStdin, mut rx: mpsc::UnboundedReceiver<Vec<u8>>, close: CancellationToken) {
     loop {
-        tokio::select! {
-            () = shutdown.cancelled() => break,
-            line = rx.recv() => {
-                let Some(line) = line else { break };
-                if stdin.write_all(&line).await.is_err() || stdin.flush().await.is_err() {
-                    break;
-                }
-            }
+        let line = tokio::select! {
+            biased;
+            () = close.cancelled() => return,
+            line = rx.recv() => line,
+        };
+        let Some(line) = line else { break };
+        let written = tokio::select! {
+            biased;
+            () = close.cancelled() => return,
+            written = async {
+                stdin.write_all(&line).await?;
+                stdin.flush().await
+            } => written,
+        };
+        if written.is_err() {
+            break;
         }
     }
+    close.cancelled().await;
 }
 
 /// Line buffer capacity kept between reads; anything larger is returned to the allocator after the line is parsed.
@@ -462,17 +485,18 @@ async fn stderr_loop(mut stderr: tokio::process::ChildStderr, mut sink: StderrSi
 
 async fn supervise(
     mut child: Child,
-    containment: Option<Containment>,
-    shutdown: CancellationToken,
+    containment: Containment,
+    (io, shutdown, close_stdin): (SpawnIo, CancellationToken, CancellationToken),
     grace: Duration,
     (reader, stderr_reader): (Option<tokio::task::JoinHandle<()>>, Option<tokio::task::JoinHandle<()>>),
     tail: Arc<Mutex<String>>,
     tx: IncomingTx,
 ) {
-    let exited = await_leader_exit(&mut child, containment.as_ref(), &shutdown, grace).await;
+    let _stdin_closes_when_supervised = close_stdin.clone().drop_guard();
+    let exited = await_leader_exit(&mut child, &containment, io, &shutdown, &close_stdin, grace).await;
     // A wrapper that exits promptly leaves its descendants behind: the tree ends with the connection (`shutdownStdioChild`).
     // On Unix this runs before the leader is reaped, while its zombie still holds the group id.
-    if let (Some(containment), Some(signalable)) = (&containment, exited) {
+    if let Some(signalable) = exited {
         if signalable {
             containment.terminate();
         }
@@ -496,21 +520,115 @@ async fn supervise(
     let _ = tx.send(Incoming::Closed(CloseCause { reason, stderr_tail }));
 }
 
-/// `Some(group may be signalled)` once the leader exited; `None`: it outlived its kill.
-async fn await_leader_exit(child: &mut Child, containment: Option<&Containment>, shutdown: &CancellationToken, grace: Duration) -> Option<bool> {
+/// `Some(group may be signalled)` once the leader exited; `None`: it outlived its kill. A requested stop is taken even when
+/// the leader's exit is seen at the same time: what it left is stopped too.
+async fn await_leader_exit(
+    child: &mut Child,
+    containment: &Containment,
+    io: SpawnIo,
+    shutdown: &CancellationToken,
+    close_stdin: &CancellationToken,
+    grace: Duration,
+) -> Option<bool> {
     tokio::select! {
+        biased;
+        () = shutdown.cancelled() => stop(child, containment, io, close_stdin, grace).await,
         signalable = leader_exited(child) => Some(signalable),
-        () = shutdown.cancelled() => {
-            // stdin is closed by the writer; a well-behaved server exits within the grace.
-            match mixdog_rt::time::timeout(grace, leader_exited(child)).await {
-                Ok(signalable) => Some(signalable),
-                Err(_) => {
-                    kill_tree(child, containment);
-                    mixdog_rt::time::timeout(KILL_SETTLE, leader_exited(child)).await.ok()
-                }
+    }
+}
+
+/// `shutdownStdioChild` (`child-tree.mjs:486-521`): the tree is listed while it is whole, stdin closed, and the server given
+/// `grace` to exit on its own; the tree is listed again, then every listed process, and the server only if it is still
+/// running, gets SIGTERM and [`TERM_GRACE`] to end before one SIGKILL pass. Each wait ends once what it waits for has ended;
+/// the tree's reads run on the spawn lane. `Some(group may be signalled)` once the leader exited; `None`: it outlived its
+/// kill.
+///
+/// A list holds the group's members and the descendants of the server and of every process it holds; what it holds is
+/// stopped even once it has been re-parented. What has left the group (a session of its own) is reached only as a child of
+/// the server or of a listed process, so it is in neither list when its parent had ended before a list could see it there:
+/// one the server starts in a session of its own after the first list (in answer to its stdin's end, say) before the server
+/// exits ahead of the second, or one whose starter ended before the first list. 1.4.5's lists, the descendants of the
+/// server's pid (`child-tree.mjs:494-495`, `:508-509`), missed the same.
+#[cfg(unix)]
+async fn stop(child: &mut Child, containment: &Containment, io: SpawnIo, close_stdin: &CancellationToken, grace: Duration) -> Option<bool> {
+    let tree = containment.tree();
+    on_lane(io, &tree, Tree::keep).await;
+    close_stdin.cancel();
+    let mut exited = mixdog_rt::time::timeout(grace, observed_exit(child, containment)).await.ok();
+    on_lane(io, &tree, Tree::keep).await;
+    let leader = exited.is_none() && containment.term_leader();
+    let kept = on_lane(io, &tree, Tree::term).await;
+    if leader || kept {
+        let ended = async {
+            if exited.is_none() {
+                exited = Some(observed_exit(child, containment).await);
             }
+            while on_lane(io, &tree, Tree::running).await {
+                mixdog_rt::time::sleep(ENDED_POLL).await;
+            }
+        };
+        let _ = mixdog_rt::time::timeout(TERM_GRACE, ended).await;
+    }
+    if exited.is_none() {
+        kill_tree(child, containment);
+    }
+    on_lane(io, &tree, Tree::kill).await;
+    match exited {
+        Some(signalable) => Some(signalable),
+        None => mixdog_rt::time::timeout(KILL_SETTLE, observed_exit(child, containment)).await.ok(),
+    }
+}
+
+/// The job holds the whole tree, so the stop is 1.5.0's, as 1.4.5's was one tree kill (`child-tree.mjs:466-469`): stdin
+/// closed, `grace` for the server to exit on its own, then the job ended. `Some(group may be signalled)` once the leader
+/// exited; `None`: it outlived its kill.
+#[cfg(windows)]
+async fn stop(child: &mut Child, containment: &Containment, _io: SpawnIo, close_stdin: &CancellationToken, grace: Duration) -> Option<bool> {
+    close_stdin.cancel();
+    match mixdog_rt::time::timeout(grace, leader_exited(child)).await {
+        Ok(signalable) => Some(signalable),
+        Err(_) => {
+            kill_tree(child, containment);
+            mixdog_rt::time::timeout(KILL_SETTLE, leader_exited(child)).await.ok()
         }
     }
+}
+
+/// `work` on `tree`, run on the spawn lane: it reads the process table. When the lane gives no result (it cannot take the job,
+/// is wedged or shut down, or the job panicked there), the work runs on a thread of its own. When that thread's sender is
+/// dropped without a result (the thread could not be started, or the work panicked on it), the work runs here, on the
+/// caller: a work that panicked runs again.
+#[cfg(unix)]
+async fn on_lane<R: Send + 'static>(io: SpawnIo, tree: &Tree, work: fn(&Tree) -> R) -> R {
+    let job = {
+        let tree = tree.clone();
+        io.submit_wait(&CancellationToken::new(), move |_| work(&tree)).await
+    };
+    if let Ok(job) = job
+        && let Ok(done) = job.await
+    {
+        return done;
+    }
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let own = tree.clone();
+    // The sender goes without a result when the thread cannot be started (it is dropped with the body) or the work panics.
+    let _ = std::thread::Builder::new().name("mcp-stdio-stop".to_owned()).spawn(move || {
+        let _ = done.send(work(&own));
+    });
+    match finished.await {
+        Ok(done) => done,
+        Err(_) => work(tree),
+    }
+}
+
+/// [`leader_exited`]; an exit after which the group may not be signalled is marked on the containment at once.
+#[cfg(unix)]
+async fn observed_exit(child: &mut Child, containment: &Containment) -> bool {
+    let signalable = leader_exited(child).await;
+    if !signalable {
+        containment.mark_exited();
+    }
+    signalable
 }
 
 async fn drain_readers(reader: Option<tokio::task::JoinHandle<()>>, stderr_reader: Option<tokio::task::JoinHandle<()>>, grace: Duration) {
@@ -853,6 +971,218 @@ mod tests {
         .await
         .expect("the grandchild ended with its group in 30 s");
         assert!(child.wait().await.unwrap().success());
+    }
+
+    /// A server running `script` in `sh`, its stderr kept in the tail, stopped with the configured grace.
+    #[cfg(unix)]
+    async fn sh_server(script: &str) -> (StdioTransport, IncomingRx) {
+        let args = ["-c".to_owned(), script.to_owned()];
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        let spec = StdioSpec {
+            command: "sh",
+            args: &args,
+            env: &env,
+            cwd: None,
+            shutdown_grace: crate::config::DEFAULT_SHUTDOWN_GRACE,
+            name: "stop",
+            secrets: &[],
+            stderr: "pipe",
+            log: None,
+        };
+        StdioTransport::spawn(mixdog_rt::testing::tokens().spawn_io, spec).await.expect("the server starts")
+    }
+
+    /// Waits until the server's stderr says `text`.
+    #[cfg(unix)]
+    async fn says(transport: &StdioTransport, text: &str) {
+        let said = mixdog_rt::time::timeout(Duration::from_secs(30), async {
+            while !transport.stderr_tail().contains(text) {
+                mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        said.await.unwrap_or_else(|_| panic!("the server said {text:?} in 30 s"));
+    }
+
+    /// Closes the transport; why it ended.
+    #[cfg(unix)]
+    async fn close(transport: &StdioTransport, incoming: &mut IncomingRx) -> CloseCause {
+        mixdog_rt::time::timeout(Duration::from_secs(30), transport.close()).await.expect("the close settles in 30 s");
+        loop {
+            match incoming.try_recv() {
+                Ok(Incoming::Closed(cause)) => return cause,
+                Ok(Incoming::Message(_)) => {}
+                Err(error) => panic!("the transport ended without its cause: {error}"),
+            }
+        }
+    }
+
+    /// The defect this catches: what a server that ends when its stdin closes left running was killed at once, where Node's
+    /// stop (`shutdownStdioChild`) leaves the server alone and sends what it left SIGTERM first; and a stop that waits out
+    /// its grace once nothing is left to wait for.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_exits_on_stdin_close_is_not_signalled_and_what_it_left_gets_sigterm() {
+        let (transport, mut incoming) = sh_server(concat!(
+            "trap 'echo server-term >&2' TERM; ",
+            "sh -c 'trap \"echo child-term >&2; exit 0\" TERM; echo child-ready >&2; sleep 100 & wait' & ",
+            "cat >/dev/null"
+        ))
+        .await;
+        says(&transport, "child-ready").await;
+        let began = std::time::Instant::now();
+        let cause = close(&transport, &mut incoming).await;
+        assert_eq!(cause.reason, "process exited: exit status: 0", "the server did not end on its own: {}", cause.stderr_tail);
+        assert!(!cause.stderr_tail.contains("server-term"), "the server was sent SIGTERM: {}", cause.stderr_tail);
+        assert!(cause.stderr_tail.contains("child-term"), "what the server left got no SIGTERM: {}", cause.stderr_tail);
+        assert!(began.elapsed() < crate::config::DEFAULT_SHUTDOWN_GRACE, "the stop outlasted what it waited for: {:?}", began.elapsed());
+    }
+
+    /// The defect this catches: a server that does not end when its stdin closes was killed outright, never sent the SIGTERM
+    /// Node's stop gives it before the SIGKILL.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_ignores_stdin_close_gets_sigterm_then_sigkill() {
+        let (transport, mut incoming) = sh_server("trap 'echo got-term >&2' TERM; echo ready >&2; while :; do sleep 0.1; done").await;
+        says(&transport, "ready").await;
+        let cause = close(&transport, &mut incoming).await;
+        assert!(cause.stderr_tail.contains("got-term"), "the running server got no SIGTERM: {}", cause.stderr_tail);
+        assert!(cause.reason.contains("signal: 9"), "the server that outlived its SIGTERM was not killed: {}", cause.reason);
+    }
+
+    /// A process a server starts in a session of its own (a browser a Playwright server starts detached), bound to the test by
+    /// a FIFO it alone reads: it ends at the FIFO's end, when the test's writer closes, so it never outlives the test, and a
+    /// write that finds no reader left tells that it has ended. No pid of it is probed or signalled.
+    #[cfg(unix)]
+    struct Detached {
+        _dir: tempfile::TempDir,
+        fifo: std::ffi::CString,
+        /// The FIFO's one writer, once the process has opened its end.
+        writer: Option<std::os::fd::OwnedFd>,
+    }
+
+    #[cfg(unix)]
+    impl Detached {
+        fn new() -> Self {
+            use std::os::unix::ffi::OsStrExt;
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            let fifo = std::ffi::CString::new(dir.path().join("life").as_os_str().as_bytes()).expect("a path without NUL");
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0, "the FIFO is made: {}", std::io::Error::last_os_error());
+            Self { _dir: dir, fifo, writer: None }
+        }
+
+        /// A server that starts the process, then ends as soon as its stdin closes.
+        fn server(&self) -> String {
+            let fifo = self.fifo.to_str().expect("a UTF-8 path");
+            format!(
+                "perl -MPOSIX -e 'POSIX::setsid() or die; open(my $life, \"<\", $ARGV[0]) or die; 1 while sysread($life, my $byte, 1)' \
+                 '{fifo}' </dev/null >/dev/null 2>&1 & exec cat >/dev/null"
+            )
+        }
+
+        /// Waits until the process has opened its end of the FIFO, which it does once it leads a session of its own.
+        async fn started(&mut self) {
+            use std::os::fd::FromRawFd;
+            let opened = mixdog_rt::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    // SAFETY: a NUL-terminated path. Close-on-exec: no process the test starts holds the writer.
+                    let fd = unsafe { libc::open(self.fifo.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+                    if fd >= 0 {
+                        // SAFETY: a descriptor just opened, owned nowhere else.
+                        return unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+                    }
+                    // No reader yet.
+                    mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+                }
+            });
+            self.writer = Some(opened.await.expect("the detached process opens the FIFO in 30 s"));
+        }
+
+        /// Fails unless the process ends within 10 s.
+        async fn gone(&self) {
+            use std::os::fd::AsRawFd;
+            let fd = self.writer.as_ref().expect("the process started").as_raw_fd();
+            let ended = mixdog_rt::time::timeout(Duration::from_secs(10), async {
+                // SAFETY: one byte of a live buffer to an open descriptor.
+                while unsafe { libc::write(fd, b"x".as_ptr().cast(), 1) } >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EPIPE) {
+                    mixdog_rt::time::sleep(Duration::from_millis(50)).await;
+                }
+            });
+            ended.await.expect("the detached process outlived the stop");
+        }
+    }
+
+    /// Drops the transport without closing it; why it ended, once its stop is over.
+    #[cfg(unix)]
+    async fn dropped(transport: StdioTransport, incoming: &mut IncomingRx) -> CloseCause {
+        drop(transport);
+        let ended = mixdog_rt::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match incoming.recv().await {
+                    Some(Incoming::Closed(cause)) => return cause,
+                    Some(Incoming::Message(_)) => {}
+                    None => panic!("the transport ended without its cause"),
+                }
+            }
+        });
+        ended.await.expect("the stop of a dropped transport ends in 30 s")
+    }
+
+    /// The defect this catches: a process the server started in a session of its own is outside the server's group, and
+    /// outlived the stop once the server had ended and it was re-parented.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_detached_grandchild_does_not_outlive_the_stop() {
+        let mut detached = Detached::new();
+        let (transport, mut incoming) = sh_server(&detached.server()).await;
+        detached.started().await;
+        close(&transport, &mut incoming).await;
+        detached.gone().await;
+    }
+
+    /// The defect this catches: dropping the transport let its writer close the server's stdin before the stop listed the
+    /// tree, so the server had ended, and what it detached was re-parented, before anything was listed.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_transport_stops_what_the_server_detached() {
+        let mut detached = Detached::new();
+        let (transport, mut incoming) = sh_server(&detached.server()).await;
+        detached.started().await;
+        dropped(transport, &mut incoming).await;
+        detached.gone().await;
+    }
+
+    /// The defect this catches: a write in progress held stdin open past the close, so a server that reads slowly never
+    /// reached its stdin's end within the grace and was sent SIGTERM, though it ends there.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stdin_closes_while_a_write_is_in_progress() {
+        let (transport, mut incoming) = sh_server(concat!(
+            r#"exec perl -e '$SIG{TERM} = sub { print STDERR "got-term\n"; exit 1 }; my $read = 0; "#,
+            r#"while (sysread(STDIN, my $chunk, 4096)) { print STDERR "reading\n" unless $read++; select(undef, undef, undef, 0.01) } "#,
+            r#"exit 0'"#
+        ))
+        .await;
+        // Far more than the pipe holds, read at 400 KB/s: the write lasts well past the grace.
+        transport.send(Value::String("x".repeat(8 << 20)), Liveness::unary(Duration::from_secs(60))).await.expect("the message is queued");
+        says(&transport, "reading").await;
+        let cause = close(&transport, &mut incoming).await;
+        assert_eq!(cause.reason, "process exited: exit status: 0", "the server did not end at its stdin's end: {}", cause.stderr_tail);
+        assert!(!cause.stderr_tail.contains("got-term"), "the server was sent SIGTERM: {}", cause.stderr_tail);
+    }
+
+    /// The defect this catches: one process whose name is not UTF-8 (a process names itself as it likes) failed the read of
+    /// the whole process table, so the stop listed nothing and what the server detached outlived it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_process_name_that_is_not_utf8_does_not_cost_the_list() {
+        let mut detached = Detached::new();
+        let script = format!(r#"perl -e '$0 = "\xff\xfe"; print STDERR "renamed\n"; sleep 300' & {}"#, detached.server());
+        let (transport, mut incoming) = sh_server(&script).await;
+        says(&transport, "renamed").await;
+        detached.started().await;
+        close(&transport, &mut incoming).await;
+        detached.gone().await;
     }
 
     /// A child the job refuses is not started: the start fails and the child, created suspended and never resumed, is

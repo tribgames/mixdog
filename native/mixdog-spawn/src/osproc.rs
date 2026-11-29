@@ -11,6 +11,8 @@ use crate::tree::Identity;
 use crate::tree::Reader;
 use crate::tree::Row;
 use crate::tree::Signal;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::tree::Signalled;
 use crate::tree::Signals;
 use crate::tree::Table;
 
@@ -50,8 +52,13 @@ impl Signals for OsSignals {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn kill_identified(&self, target: &Identity) -> bool {
-        sys::kill_identified(target)
+    fn kill_identified(&self, target: &Identity) -> Signalled {
+        sys::signal_identified(target, libc::SIGKILL)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn term_identified(&self, target: &Identity) -> Signalled {
+        sys::signal_identified(target, libc::SIGTERM)
     }
 
     async fn exited(&self, watched: &[Identity]) -> bool {
@@ -72,11 +79,35 @@ fn row_of(pid: u32) -> io::Result<Row> {
     }
 }
 
-/// SIGKILL to `target` where no process handle can carry the signal: sent only once its row, read right before, shows
-/// the process that was seen, as a cancel's kill is revalidated.
+/// `signal` to `target` where no process handle can carry it: sent only once its row, read right before, shows the
+/// process that was seen, as a cancel's kill is revalidated. What is left is the moment between the read and the signal:
+/// the process would have to end and its pid go to a new one in it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn kill_checked(target: &Identity) -> bool {
-    matches!(row_of(target.pid), Ok(Row::Readable(proc)) if proc.token == target.token) && unsafe { libc::kill(target.pid as libc::pid_t, libc::SIGKILL) } == 0
+fn signal_checked(target: &Identity, signal: libc::c_int) -> Signalled {
+    if let Err(unseen) = still_seen(target) {
+        return unseen;
+    }
+    if unsafe { libc::kill(target.pid as libc::pid_t, signal) } == 0 { Signalled::Sent } else { undelivered(&io::Error::last_os_error()) }
+}
+
+/// Whether `target`'s row, read now, shows the process that was seen; else what a signal to it comes to.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn still_seen(target: &Identity) -> Result<(), Signalled> {
+    match row_of(target.pid) {
+        Ok(Row::Readable(proc)) if proc.token == target.token => Ok(()),
+        Ok(Row::Readable(_) | Row::Absent) => Err(Signalled::Gone),
+        Ok(Row::Unreadable) | Err(_) => Err(Signalled::NotNow),
+    }
+}
+
+/// A signal the kernel did not deliver: to a process that has ended, or that is not ours to signal, nothing is left to
+/// send; any other refusal may pass.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn undelivered(error: &io::Error) -> Signalled {
+    match error.raw_os_error() {
+        Some(libc::ESRCH | libc::EPERM) => Signalled::Gone,
+        _ => Signalled::NotNow,
+    }
 }
 
 impl OsReader {
@@ -111,12 +142,13 @@ mod sys {
     use crate::tree::Identity;
     use crate::tree::Proc;
     use crate::tree::Row;
+    use crate::tree::Signalled;
     use crate::tree::Table;
 
     /// `/proc/<pid>/stat` of a live (not zombie) process; `None` once there is no such process.
     pub(super) fn proc_of(pid: u32) -> io::Result<Option<Proc>> {
         let path = format!("/proc/{pid}/stat");
-        let stat = match std::fs::read_to_string(&path) {
+        let stat = match std::fs::read(&path) {
             Ok(stat) => stat,
             Err(error) if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH) => {
                 return Ok(None);
@@ -124,8 +156,10 @@ mod sys {
             Err(error) => return Err(error),
         };
         let unreadable = || io::Error::new(io::ErrorKind::InvalidData, format!("{path} is not a process stat"));
-        // The command name may hold spaces and parentheses: the fields follow the last ')'.
-        let rest = stat.get(stat.rfind(')').ok_or_else(unreadable)? + 2..).ok_or_else(unreadable)?;
+        // The command name may hold spaces, parentheses and bytes that are not UTF-8 (a process names itself): the fields
+        // follow the last ')', and are ASCII.
+        let close = stat.iter().rposition(|&byte| byte == b')').ok_or_else(unreadable)?;
+        let rest = stat.get(close + 2..).and_then(|rest| std::str::from_utf8(rest).ok()).ok_or_else(unreadable)?;
         let mut fields = rest.split(' ');
         let state = fields.next().ok_or_else(unreadable)?;
         let ppid = fields.next().ok_or_else(unreadable)?.parse().map_err(|_| unreadable())?;
@@ -153,23 +187,44 @@ mod sys {
         Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
     }
 
-    pub(super) fn kill_identified(target: &Identity) -> bool {
-        if !pidfd_supported() {
-            return super::kill_checked(target);
+    pub(super) fn signal_identified(target: &Identity, signal: libc::c_int) -> Signalled {
+        match pidfd_supported() {
+            Some(true) => {}
+            Some(false) => return super::signal_checked(target, signal),
+            // A probe that may succeed later proves nothing about the kernel: this one signal is not sent, rather than
+            // sent to a bare pid.
+            None => return Signalled::NotNow,
         }
-        let Ok(fd) = pidfd_open(target.pid) else {
-            return false;
+        let fd = match pidfd_open(target.pid) {
+            Ok(fd) => fd,
+            Err(libc::ESRCH) => return Signalled::Gone,
+            Err(_) => return Signalled::NotNow,
         };
-        if !matches!(super::row_of(target.pid), Ok(Row::Readable(proc)) if proc.token == target.token) {
-            return false;
+        if let Err(unseen) = super::still_seen(target) {
+            return unseen;
         }
         // A recycled numeric PID cannot redirect this signal after the check.
-        unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), libc::SIGKILL, std::ptr::null::<libc::siginfo_t>(), 0) == 0 }
+        if unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), 0) } == 0 {
+            Signalled::Sent
+        } else {
+            super::undelivered(&io::Error::last_os_error())
+        }
     }
 
-    fn pidfd_supported() -> bool {
+    /// Whether the kernel has pidfds, from a pidfd of this process: kept once the kernel has answered. `None` while the open
+    /// fails for a reason that may pass (no descriptor or memory free), which is not kept.
+    fn pidfd_supported() -> Option<bool> {
         static SUPPORTED: OnceLock<bool> = OnceLock::new();
-        *SUPPORTED.get_or_init(|| pidfd_open(std::process::id()).is_ok())
+        if let Some(&supported) = SUPPORTED.get() {
+            return Some(supported);
+        }
+        let supported = match pidfd_open(std::process::id()) {
+            Ok(_) => true,
+            // No such call, no anonymous inode file system to make the descriptor in, or a filter that refuses the call.
+            Err(libc::ENOSYS | libc::ENODEV | libc::EPERM) => false,
+            Err(_) => return None,
+        };
+        Some(*SUPPORTED.get_or_init(|| supported))
     }
 
     /// Wakes the blocked waiter when the future that started it is dropped.
@@ -185,7 +240,7 @@ mod sys {
     /// Completes with `true` when one of `watched` has ended; `false` at once when it cannot wait
     /// (no pidfd, no thread, no descriptor): never "ended" for a wait that did not happen.
     pub(super) async fn exited(watched: &[Identity]) -> bool {
-        if !pidfd_supported() {
+        if pidfd_supported() != Some(true) {
             return false;
         }
         let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
@@ -242,6 +297,7 @@ mod sys {
 
     use crate::tree::Identity;
     use crate::tree::Proc;
+    use crate::tree::Signalled;
     use crate::tree::Table;
 
     /// `SZOMB` of `sys/proc.h`: a process that ended and awaits its reaper.
@@ -269,8 +325,8 @@ mod sys {
     }
 
     /// There is no process handle a signal can be sent through.
-    pub(super) fn kill_identified(target: &Identity) -> bool {
-        super::kill_checked(target)
+    pub(super) fn signal_identified(target: &Identity, signal: libc::c_int) -> Signalled {
+        super::signal_checked(target, signal)
     }
 
     /// One `proc_pidinfo` flavor of `pid` into `T`, a plain C struct of that flavor's size; `None` once there is no such process.

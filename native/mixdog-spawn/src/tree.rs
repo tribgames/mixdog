@@ -172,6 +172,19 @@ pub(crate) enum Signal {
     Kill,
 }
 
+/// What came of a signal to an identified process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Signalled {
+    /// It reached the process that was seen.
+    Sent,
+    /// There is nothing to send it to, now or later: the process that was seen has ended, its pid is another's, or the
+    /// kernel refuses us the signal (not ours to signal).
+    Gone,
+    /// It could not be tried now (no descriptor or memory free, a row that could not be read): the process may still run,
+    /// and is still to be signalled.
+    NotNow,
+}
+
 /// Signals, and the exit events there are.
 pub(crate) trait Signals: Send + Sync {
     /// To every member of the group `pgid`. For `Probe`: whether the group has a member we may
@@ -179,10 +192,14 @@ pub(crate) trait Signals: Send + Sync {
     fn group(&self, pgid: u32, signal: Signal) -> bool;
     /// The same for one process.
     fn process(&self, pid: u32, signal: Signal) -> bool;
-    /// SIGKILL to `target` only while it is still that process, the one way shutdown signals an individual: `false`
-    /// when nothing was sent.
-    fn kill_identified(&self, _target: &Identity) -> bool {
-        false
+    /// SIGKILL to `target` only while it is still that process, the one way shutdown signals an individual.
+    fn kill_identified(&self, _target: &Identity) -> Signalled {
+        Signalled::NotNow
+    }
+    /// SIGTERM to `target` the way [`Self::kill_identified`] sends SIGKILL.
+    #[cfg(unix)]
+    fn term_identified(&self, _target: &Identity) -> Signalled {
+        Signalled::NotNow
     }
     /// Completes with `true` when one of `watched` has ended (or is no longer the process that was
     /// seen). `false` at once when exit events cannot be had: the caller looks again later.
@@ -515,10 +532,19 @@ impl<R: Reader, S: Signals, C: Clock> Tree<R, S, C> {
             return false;
         }
         let tracker = self.tracker();
-        let gone = tracker
-            .shutdown_members()
-            .all(|identity| matches!(self.reader.row(identity.pid), Ok(row) if matches!(row.relation(identity), Relation::Absent | Relation::Different)));
+        let gone = tracker.shutdown_members().all(|identity| self.ended(identity));
         gone && tracker.shutdown_candidates_gone(|pid| self.reader.row(pid).unwrap_or(Row::Unreadable))
+    }
+
+    /// Whether `identity` is known to have ended, read now: its pid is free or another's. A row that cannot be read is not.
+    fn ended(&self, identity: &Identity) -> bool {
+        matches!(self.reader.row(identity.pid), Ok(row) if matches!(row.relation(identity), Relation::Absent | Relation::Different))
+    }
+
+    /// Whether everything kept for the shutdown is known to have ended ([`Self::ended`]).
+    #[cfg(unix)]
+    pub(crate) fn kept_ended(&self) -> bool {
+        self.tracker().shutdown_members().all(|identity| self.ended(identity))
     }
 
     pub(crate) async fn shutdown_descendants(&self) {
@@ -526,19 +552,26 @@ impl<R: Reader, S: Signals, C: Clock> Tree<R, S, C> {
             return;
         }
         for _ in 0..KILL_ROUNDS {
-            let Ok(table) = self.reader.table() else {
-                return;
-            };
-            let targets = {
-                let mut tracker = self.tracker();
-                tracker.absorb_shutdown(&table, false, &self.reader);
-                tracker.shutdown_tracked.iter().filter(|identity| table.row(identity.pid).relation(identity) == Relation::Same).cloned().collect::<Vec<_>>()
-            };
-            if !targets.iter().fold(false, |sent, target| self.signals.kill_identified(target) || sent) {
+            if !self.kill_kept() {
                 return;
             }
             self.clock.sleep(GROUP_FORCED_WAIT).await;
         }
+    }
+
+    /// One round of [`Self::shutdown_descendants`]: SIGKILL to what [`Self::keep_private_group`] kept and what those started
+    /// since, each only while it is still the process that was seen. Whether another round is due: a kill was sent, or one
+    /// could not be tried now. A table that cannot be read sends nothing, and no round is due.
+    pub(crate) fn kill_kept(&self) -> bool {
+        let Ok(table) = self.reader.table() else {
+            return false;
+        };
+        let targets = {
+            let mut tracker = self.tracker();
+            tracker.absorb_shutdown(&table, false, &self.reader);
+            tracker.shutdown_tracked.iter().filter(|identity| table.row(identity.pid).relation(identity) == Relation::Same).cloned().collect::<Vec<_>>()
+        };
+        targets.iter().fold(false, |due, target| self.signals.kill_identified(target) != Signalled::Gone || due)
     }
 
     /// A tree kill of the group while the command still runs, or while the group is still ours. The
@@ -609,6 +642,14 @@ impl<R: Reader, S: Signals, C: Clock> Tree<R, S, C> {
                 self.signals.process(identity.pid, Signal::Kill);
             }
         }
+    }
+
+    /// SIGTERM to what [`Self::keep_private_group`] kept, each only while it is still the process that was seen
+    /// ([`Signals::term_identified`]): the gentle stop that comes before [`Self::kill_kept`]. Whether it was sent to any.
+    #[cfg(unix)]
+    pub(crate) fn terminate_kept(&self) -> bool {
+        let kept: Vec<Identity> = self.tracker().shutdown_tracked.iter().cloned().collect();
+        kept.iter().fold(false, |sent, identity| self.signals.term_identified(identity) == Signalled::Sent || sent)
     }
 
     /// `killShellDescendants`: ends the group while it is still ours, then the verified identities

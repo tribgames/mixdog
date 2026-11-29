@@ -260,6 +260,8 @@ pub mod testing {
         KILL_WINDOW.pass();
     }
 }
+#[cfg(unix)]
+pub use contain::Containment;
 pub use contain::ShutdownOutcome;
 pub use manager::LocalProcessManager;
 pub use manager::OutputFilter;
