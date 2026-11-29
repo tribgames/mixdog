@@ -234,7 +234,7 @@ export async function endTree(child, { deadlineMs = KILL_DEADLINE_MS } = {}) {
 export function runTree(
   program,
   args,
-  { label, cwd, env, deadlineMs, inherit = false, shell = false, onSpawn, signal: abortSignal }
+  { label, cwd, env, deadlineMs, deadlineAfter, inherit = false, shell = false, onSpawn, signal: abortSignal }
 ) {
   return new Promise((resolveRun, reject) => {
     if (abortSignal?.aborted)
@@ -253,6 +253,7 @@ export function runTree(
     const stderrText = () => Buffer.concat(err).toString('utf8');
     // Once the tree is being ended, the child's own close is the kill working, not an answer; the first way out wins.
     let ending = false;
+    let deadline;
     // `code` is the spawn error's own (ENOENT for a program that is not there), so a caller can tell that from a deadline.
     const fail = async (message, code) => {
       if (ending) return;
@@ -271,10 +272,14 @@ export function runTree(
         reject(Object.assign(new Error(`${message}; ${error.message}`), { code }));
       }
     };
-    const deadline = setTimeout(
-      () => fail(`${label} did not finish within ${deadlineMs}ms and was ended\n${stderrText().slice(-600)}`),
-      deadlineMs
-    );
+    const armDeadline = () => {
+      if (ending) return;
+      deadline = setTimeout(
+        () => fail(`${label} did not finish within ${deadlineMs}ms and was ended\n${stderrText().slice(-600)}`),
+        deadlineMs
+      );
+    };
+    if (!deadlineAfter) armDeadline();
     const onAbort = () => fail(`${label} was aborted and its tree ended`, 'ABORT_ERR');
     abortSignal?.addEventListener('abort', onAbort, { once: true });
     child.once('error', (error) => fail(`${label} could not run: ${error.message}`, error.code));
@@ -320,6 +325,15 @@ export function runTree(
       onSpawn?.(child);
     } catch (error) {
       fail(`${label}: the onSpawn callback threw: ${error.message}`);
+    }
+    if (deadlineAfter && !ending) {
+      try {
+        Promise.resolve(deadlineAfter(child)).then(armDeadline, (error) =>
+          fail(`${label}: deadline trigger failed: ${error.message}`)
+        );
+      } catch (error) {
+        fail(`${label}: deadline trigger failed: ${error.message}`);
+      }
     }
   });
 }

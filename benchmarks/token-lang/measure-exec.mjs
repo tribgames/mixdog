@@ -89,6 +89,7 @@ export function execInputTokens({
   spawnImpl = spawnTree,
   endImpl = endTree,
   deadlineMs = EXEC_DEADLINE_MS,
+  deadlineAfter,
 }) {
   if (process.platform === 'win32' && text.length > WINDOWS_ARGUMENT_LIMIT) {
     throw new Error(`a text of ${text.length} characters does not fit a Windows command line; use a smaller --n`);
@@ -116,8 +117,11 @@ export function execInputTokens({
     child.stdout.on('data', (chunk) => (stdout += chunk));
     child.stderr.on('data', (chunk) => (stderr += chunk));
     let ending = false; // once the tree is being ended, the child's own close is the kill working, not a result
+    let deadline;
     const fail = async (message) => {
+      if (ending) return;
       ending = true;
+      clearTimeout(deadline);
       try {
         await endImpl(child);
       } catch (error) {
@@ -127,19 +131,23 @@ export function execInputTokens({
       }
       reject(new Error(message));
     };
-    const deadline = setTimeout(
-      () =>
-        fail(
-          `mixdogd exec (${provider} ${model}) did not finish within ${deadlineMs}ms and was ended; stderr: ${stderr.trim().slice(0, 300)}`
-        ),
-      deadlineMs
-    );
+    const armDeadline = () => {
+      if (ending) return;
+      deadline = setTimeout(
+        () =>
+          fail(
+            `mixdogd exec (${provider} ${model}) did not finish within ${deadlineMs}ms and was ended; stderr: ${stderr.trim().slice(0, 300)}`
+          ),
+        deadlineMs
+      );
+    };
+    if (!deadlineAfter) armDeadline();
     child.once('error', (error) => {
-      clearTimeout(deadline);
       fail(`mixdogd exec (${provider} ${model}) could not run: ${error.message}`);
     });
     child.once('close', (code) => {
       if (ending) return;
+      ending = true;
       clearTimeout(deadline);
       try {
         if (code !== 0) throw new Error(`mixdogd exec exited ${code}: ${stderr.trim().slice(0, 300)}`);
@@ -150,6 +158,15 @@ export function execInputTokens({
         rmSync(scratch, { recursive: true, force: true });
       }
     });
+    if (deadlineAfter && !ending) {
+      try {
+        Promise.resolve(deadlineAfter(child)).then(armDeadline, (error) =>
+          fail(`mixdogd exec (${provider} ${model}): ${error.message}`)
+        );
+      } catch (error) {
+        fail(`mixdogd exec (${provider} ${model}): ${error.message}`);
+      }
+    }
   });
 }
 

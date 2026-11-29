@@ -51,6 +51,28 @@ const firstData = (stream, what) =>
     });
   });
 
+const childReady = (child, what) =>
+  new Promise((resolveReady, reject) => {
+    let text = '';
+    const done = (fn, value) => {
+      clearTimeout(timer);
+      child.stdout.off('data', onData);
+      child.off('close', onClose);
+      child.off('error', onError);
+      fn(value);
+    };
+    const onData = (chunk) => {
+      text += chunk;
+      if (text.includes('ready')) done(resolveReady);
+    };
+    const onClose = () => done(reject, new Error(`${what}: child closed before signalling ready`));
+    const onError = (error) => done(reject, error);
+    const timer = setTimeout(() => done(reject, new Error(`${what} did not happen within 60000ms`)), 60_000);
+    child.stdout.on('data', onData);
+    child.once('close', onClose);
+    child.once('error', onError);
+  });
+
 // How long a fixture lives when nothing ends it (the leak guard; see leakGuard: a guard that fires fails the test).
 const LIFE_MS = 90_000;
 
@@ -98,10 +120,19 @@ test('at the deadline the child and the grandchild it started are both gone', ()
   withTree(async (dir, members, _remember, track) => {
     // The child is the hung process (it holds the event loop open, as a hung core does); the test returns at runTree's deadline.
     const script = join(dir, 'tree.mjs');
-    writeFileSync(script, treeScript(dir, { out: 'ignore', after: 'setInterval(() => {}, 1000);' }));
+    writeFileSync(
+      script,
+      treeScript(dir, { out: 'ignore', after: "console.log('ready'); setInterval(() => {}, 1000);" })
+    );
     await assert.rejects(
-      runTree(process.execPath, [script], { label: 'lane x (filter y)', cwd: dir, deadlineMs: 30_000, onSpawn: track }),
-      /lane x \(filter y\) did not finish within 30000ms and was ended/
+      runTree(process.execPath, [script], {
+        label: 'lane x (filter y)',
+        cwd: dir,
+        deadlineMs: 200,
+        deadlineAfter: (child) => childReady(child, 'the tree fixture writing its pids'),
+        onSpawn: track,
+      }),
+      /lane x \(filter y\) did not finish within 200ms and was ended/
     );
     assert.equal(members().length, 2);
     await assertTreeEnded(dir, members());
@@ -149,11 +180,21 @@ test('a process outside the tree is not touched by ending it', () =>
     });
     try {
       const script = join(dir, 'tree.mjs');
-      writeFileSync(script, treeScript(dir, { out: 'ignore', after: 'setInterval(() => {}, 1000);' }));
-      await assert.rejects(
-        runTree(process.execPath, [script], { label: 'lane s', cwd: dir, deadlineMs: 30_000, onSpawn: track }),
-        /did not finish within 30000ms/
+      writeFileSync(
+        script,
+        treeScript(dir, { out: 'ignore', after: "console.log('ready'); setInterval(() => {}, 1000);" })
       );
+      await assert.rejects(
+        runTree(process.execPath, [script], {
+          label: 'lane s',
+          cwd: dir,
+          deadlineMs: 200,
+          deadlineAfter: (child) => childReady(child, 'the tree fixture writing its pids'),
+          onSpawn: track,
+        }),
+        /did not finish within 200ms/
+      );
+      assert.equal(members().length, 2);
       await assertTreeEnded(dir, members());
       assert.equal(stranger.exitCode, null, 'the stranger is still running');
       assert.equal(stranger.kill(0), true);

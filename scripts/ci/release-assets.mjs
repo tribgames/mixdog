@@ -100,16 +100,27 @@ export function verifyAssets(actual, expected, names) {
 }
 
 // No idle-speed limit: GitHub sends nothing while it finalizes a fully received asset, over 20 s for ~1 GB.
-export async function postAsset(file, url) {
-  const { stdout } = await curl('curl', [
+export const POST_ASSET_DEFAULTS = Object.freeze({
+  connectTimeoutSec: 20,
+  maxTimeSec: 150,
+  idleLimit: null,
+});
+
+export function postAssetArgs(file, url, options = {}) {
+  const { connectTimeoutSec, maxTimeSec, idleLimit } = { ...POST_ASSET_DEFAULTS, ...options };
+  const idle = idleLimit
+    ? ['--speed-limit', String(idleLimit.bytesPerSec), '--speed-time', String(idleLimit.seconds)]
+    : [];
+  return [
     '--fail',
     '--silent',
     '--show-error',
     '--http1.1',
     '--connect-timeout',
-    '20',
+    String(connectTimeoutSec),
     '--max-time',
-    '150',
+    String(maxTimeSec),
+    ...idle,
     '--header',
     `Authorization: Bearer ${GH_TOKEN}`,
     '--header',
@@ -121,7 +132,11 @@ export async function postAsset(file, url) {
     '--data-binary',
     `@${file}`,
     url,
-  ]);
+  ];
+}
+
+export async function postAsset(file, url, options) {
+  const { stdout } = await curl('curl', postAssetArgs(file, url, options));
   return stdout;
 }
 
