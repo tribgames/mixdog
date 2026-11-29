@@ -457,18 +457,19 @@ impl GoogleAdapter {
         Ok(read.body)
     }
 
-    /// Every `publisherModels[]` row of one publisher, following `nextPageToken`.
+    /// Every `publisherModels[]` row of one publisher, following `nextPageToken`, appending each completed page
+    /// into `items` and incrementing `pages` so a mid-listing timeout keeps what already arrived.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn publisher_models(&self, publisher: &str) -> Result<Vec<Value>, ProviderError> {
-        let mut items = Vec::new();
+    async fn publisher_models(&self, publisher: &str, items: &mut Vec<Value>, pages: &mut usize) -> Result<(), ProviderError> {
         let mut token: Option<String> = None;
         loop {
             let body = self.fetch_listing(&models::publisher_request(publisher, token.as_deref())).await?;
             let page = models::publisher_page(&body)?;
+            *pages += 1;
             items.extend(page.models);
             match page.next {
                 Some(next) if token.as_deref() != Some(next.as_str()) => token = Some(next),
-                _ => return Ok(items),
+                _ => return Ok(()),
             }
         }
     }
@@ -476,29 +477,68 @@ impl GoogleAdapter {
 
 impl GoogleAdapter {
     async fn vertex_listing(&self, place: &super::serving::VertexPlace) -> (Vec<ModelRecord>, bool) {
+        enum Outcome {
+            Complete(Vec<Value>),
+            /// Budget ran out or a later page failed: pages already fetched are shown, but the listing stays incomplete for retry.
+            Partial(Vec<Value>),
+            Failed,
+        }
+
         // An express API key serves Gemini models only.
         let publishers: &[&'static str] = if place.account == VertexAccount::Express { &["google"] } else { &["google", "anthropic"] };
         let results = futures::future::join_all(publishers.iter().map(|&publisher| async move {
-            let listed = crate::transport::deadlines::bounded(VERTEX_DISCOVERY_BUDGET, self.publisher_models(publisher)).await;
-            let answer = match listed {
-                Some(Ok(items)) => Some(items),
-                Some(Err(error)) if error.kind == ErrorKind::Permission => Some(Vec::new()),
-                Some(Err(_)) | None => None,
+            let mut items = Vec::new();
+            let mut pages = 0usize;
+            let listed = crate::transport::deadlines::bounded(
+                VERTEX_DISCOVERY_BUDGET,
+                self.publisher_models(publisher, &mut items, &mut pages),
+            )
+            .await;
+            let outcome = match listed {
+                Some(Ok(())) => Outcome::Complete(items),
+                Some(Err(error)) if error.kind == ErrorKind::Permission && pages == 0 => Outcome::Complete(Vec::new()),
+                Some(Err(error)) => {
+                    let redacted = crate::oauth::carried::remembered().redact_str(&error.message);
+                    let message = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+                    match error.status {
+                        Some(status) => mixdog_rt::node_stderr!("[vertex-ai] publisher {publisher} model listing failed (HTTP {status}): {message}"),
+                        None => mixdog_rt::node_stderr!("[vertex-ai] publisher {publisher} model listing failed: {message}"),
+                    }
+                    if pages > 0 { Outcome::Partial(items) } else { Outcome::Failed }
+                }
+                None => {
+                    let page_word = if pages == 1 { "page" } else { "pages" };
+                    let model_word = if items.len() == 1 { "model" } else { "models" };
+                    mixdog_rt::node_stderr!(
+                        "[vertex-ai] publisher {publisher} model listing timed out after {}ms ({pages} {page_word}, {} {model_word} arrived)",
+                        VERTEX_DISCOVERY_BUDGET.as_millis(),
+                        items.len()
+                    );
+                    if pages > 0 { Outcome::Partial(items) } else { Outcome::Failed }
+                }
             };
-            (publisher, answer)
+            (publisher, outcome)
         }))
         .await;
-        let complete = results.iter().all(|(_, answer)| answer.is_some());
+        let complete = results.iter().all(|(_, outcome)| matches!(outcome, Outcome::Complete(_)));
         let mut found: Vec<(&str, Value)> = Vec::new();
         {
             let mut kept = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
-            for (publisher, answer) in results {
-                match answer {
-                    Some(items) => {
+            for (publisher, outcome) in results {
+                match outcome {
+                    Outcome::Complete(items) => {
                         kept.insert(publisher.to_owned(), items.clone());
                         found.extend(items.into_iter().map(|item| (publisher, item)));
                     }
-                    None => found.extend(kept.get(publisher).into_iter().flatten().map(|item| (publisher, item.clone()))),
+                    Outcome::Partial(items) => {
+                        found.extend(items.iter().cloned().map(|item| (publisher, item)));
+                        if let Some(previous) = kept.get(publisher) {
+                            found.extend(previous.iter().cloned().map(|item| (publisher, item)));
+                        } else {
+                            kept.insert(publisher.to_owned(), items);
+                        }
+                    }
+                    Outcome::Failed => found.extend(kept.get(publisher).into_iter().flatten().map(|item| (publisher, item.clone()))),
                 }
             }
         }

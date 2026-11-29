@@ -278,17 +278,21 @@ fn tier_option(id: &str) -> Option<ParameterOption> {
 const PUBLISHER_ORIGIN: &str = "https://aiplatform.googleapis.com";
 
 /// One page of `publishers.models.list` (`GET /v1beta1/publishers/{publisher}/models`). The credential header is
-/// the adapter's.
+/// the adapter's. No `pageSize` is sent so the API uses its own default rather than a client-guessed cap.
 pub fn publisher_request(publisher: &str, page_token: Option<&str>) -> WireRequest {
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query.append_pair("pageSize", "1000");
-    if let Some(token) = page_token {
-        query.append_pair("pageToken", token);
-    }
+    let base = format!("{PUBLISHER_ORIGIN}/v1beta1/publishers/{publisher}/models");
+    let url = match page_token {
+        Some(token) => {
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            query.append_pair("pageToken", token);
+            format!("{base}?{}", query.finish())
+        }
+        None => base,
+    };
     WireRequest {
         transport: TransportKind::Http1,
         method: "GET".into(),
-        url: format!("{PUBLISHER_ORIGIN}/v1beta1/publishers/{publisher}/models?{}", query.finish()),
+        url,
         headers: Vec::new(),
         body: Vec::new(),
     }

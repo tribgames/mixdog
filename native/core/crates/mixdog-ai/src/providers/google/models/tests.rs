@@ -273,13 +273,50 @@ async fn a_gemini_list_that_outlives_its_timer_reads_as_nodes() {
     assert_thrown("geminiModelList", &error.message);
 }
 
-fn vertex_adapter(http: Arc<Scripted>, place: super::super::serving::VertexPlace, auth: Arc<dyn RequestAuth>) -> GoogleAdapter {
+fn vertex_adapter<H: HttpSend + 'static>(http: Arc<H>, place: super::super::serving::VertexPlace, auth: Arc<dyn RequestAuth>) -> GoogleAdapter {
     GoogleAdapter::new(GoogleCodec::vertex(place, traits()), policy::gemini(), http, auth, String::new())
 }
 
 #[tokio::test]
 async fn vertex_express_adds_discovered_gemini_models_to_the_table() {
     use super::super::serving::VertexPlace;
+    struct PublisherEndpoint {
+        max_page_size: u64,
+        pages: Vec<(Option<&'static str>, Value)>,
+        sent: Mutex<Vec<WireRequest>>,
+    }
+
+    #[async_trait]
+    impl HttpSend for PublisherEndpoint {
+        async fn send(&self, request: WireRequest, _exchange: crate::transport::Exchange) -> Result<HttpResponse, ProviderError> {
+            let parsed = url::Url::parse(&request.url).expect("valid publisher listing url");
+            let page_size = parsed.query_pairs().find(|(k, _)| k == "pageSize").map(|(_, v)| v.into_owned());
+            let page_token = parsed.query_pairs().find(|(k, _)| k == "pageToken").map(|(_, v)| v.into_owned());
+            self.sent.lock().unwrap().push(request);
+            if let Some(size) = page_size
+                && size.parse::<u64>().ok().is_none_or(|n| n > self.max_page_size)
+            {
+                let body = json!({
+                    "error": {
+                        "code": 400,
+                        "message": format!("Page size should be non-negative and the maximum size is {}.", self.max_page_size),
+                        "status": "INVALID_ARGUMENT"
+                    }
+                })
+                .to_string();
+                return Ok(HttpResponse { status: 400, headers: vec![], body: Box::new(Once(Some(Bytes::from(body)))) });
+            }
+            let body = self
+                .pages
+                .iter()
+                .find(|(token, _)| *token == page_token.as_deref())
+                .expect("a scripted page for the token")
+                .1
+                .to_string();
+            Ok(HttpResponse { status: 200, headers: vec![], body: Box::new(Once(Some(Bytes::from(body)))) })
+        }
+    }
+
     let page1 = json!({
         "publisherModels": [
             {"name": "publishers/google/models/gemini-4-argon", "versionId": "009", "launchStage": "GA"},
@@ -292,14 +329,22 @@ async fn vertex_express_adds_discovered_gemini_models_to_the_table() {
         ],
         "nextPageToken": "t2"
     });
-    let page2 = json!({"publisherModels": [{"name": "publishers/google/models/gemini-9-neon-lite", "launchStage": "PRIVATE_PREVIEW"}]});
-    let http = Scripted::new(vec![(200, page1.to_string()), (200, page2.to_string())]);
+    let page2 = json!({
+        "publisherModels": [{"name": "publishers/google/models/gemini-9-hydrogen", "launchStage": "GA"}],
+        "nextPageToken": "t3"
+    });
+    let page3 = json!({"publisherModels": [{"name": "publishers/google/models/gemini-9-neon-lite", "launchStage": "PRIVATE_PREVIEW"}]});
+    let http = Arc::new(PublisherEndpoint {
+        max_page_size: 300,
+        pages: vec![(None, page1), (Some("t2"), page2), (Some("t3"), page3)],
+        sent: Mutex::default(),
+    });
     let adapter = vertex_adapter(http.clone(), VertexPlace::express(), Arc::new(ApiKeyAuth::new("k")));
     let records = adapter.models().expect("lists models").list_models().await.expect("listed");
     let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
-    // A model absent from the table is discovered; no launch stage hides one.
-    assert_eq!(&ids[ids.len() - 2..], ["gemini-9-neon", "gemini-9-neon-lite"]);
-    assert_eq!(ids.len(), 54);
+    // A model absent from the table is discovered across pages; no launch stage hides one.
+    assert_eq!(&ids[ids.len() - 3..], ["gemini-9-neon", "gemini-9-hydrogen", "gemini-9-neon-lite"]);
+    assert_eq!(ids.len(), 55);
     // Non-chat models and a dated snapshot beside its alias are the sanitizer's to drop.
     for gone in ["gemini-2.5-flash-preview-tts", "gemini-live-2.5-flash", "gemini-9-neon-20260101", "gemini-embedding-001", "gemma-3"] {
         assert!(!ids.contains(&gone), "{gone}");
@@ -312,13 +357,48 @@ async fn vertex_express_adds_discovered_gemini_models_to_the_table() {
     let neon = records.iter().find(|r| r.id == "gemini-9-neon").unwrap();
     assert!(neon.picker.model_parameter_options.is_empty() && neon.picker.reasoning_options.is_empty());
     assert!(neon.raw.is_none());
-    // Express: one publisher, paged by token.
-    let sent = http.sent();
-    assert_eq!(sent.len(), 2);
-    assert!(sent[0].url.starts_with("https://aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=1000"));
-    assert!(sent[1].url.ends_with("pageToken=t2"));
+    // Express: one publisher, default API page size, paged by token to the end.
+    let sent = http.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0].url, "https://aiplatform.googleapis.com/v1beta1/publishers/google/models");
+    assert_eq!(sent[1].url, "https://aiplatform.googleapis.com/v1beta1/publishers/google/models?pageToken=t2");
+    assert_eq!(sent[2].url, "https://aiplatform.googleapis.com/v1beta1/publishers/google/models?pageToken=t3");
+    assert!(sent.iter().all(|req| !req.url.contains("pageSize")));
     // A table row keeps its hand-written facts.
     assert!(records.iter().any(|r| r.id == "xai/grok-4.7"));
+}
+
+#[tokio::test]
+async fn a_failed_vertex_publisher_listing_logs_status_and_message_and_keeps_prior_models() {
+    use super::super::serving::VertexPlace;
+    let ok_page = json!({"publisherModels": [{"name": "publishers/google/models/gemini-9-neon", "launchStage": "GA"}]}).to_string();
+    let err_body = serde_json::to_string_pretty(&json!({
+        "error": {
+            "code": 400,
+            "message": "Page size should be non-negative and the maximum size is 300.",
+            "status": "INVALID_ARGUMENT"
+        }
+    }))
+    .unwrap();
+    let http = Scripted::new(vec![(200, ok_page), (400, err_body)]);
+    let adapter = vertex_adapter(http, VertexPlace::express(), Arc::new(ApiKeyAuth::new("k")));
+
+    let first = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(first.provenance, Provenance::Fetched);
+    assert!(first.rows.iter().any(|r| r.id == "gemini-9-neon"));
+
+    let (lines, _capture) = mixdog_rt::node_log::capture();
+    let second = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(second.provenance, Provenance::Seed);
+    assert!(second.rows.iter().any(|r| r.id == "gemini-9-neon"), "previous fetched list is kept");
+
+    let logged: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    let matching: Vec<&String> = logged.iter().filter(|l| l.contains("[vertex-ai] publisher google model listing failed")).collect();
+    assert_eq!(matching.len(), 1, "expected one failure log line, got {logged:?}");
+    let line = matching[0];
+    assert!(!line.contains('\n') && !line.contains('\r'), "must be one line: {line:?}");
+    assert!(line.contains("400"), "missing HTTP status: {line}");
+    assert!(line.contains("Page size should be non-negative and the maximum size is 300."), "missing API message: {line}");
 }
 
 #[tokio::test]
@@ -406,6 +486,53 @@ async fn a_slow_publisher_listing_answers_the_table_inside_the_catalog_budget() 
     let listed = adapter.models().unwrap().list_roster().await.unwrap();
     assert_eq!((listed.rows.len(), listed.provenance), (52, Provenance::Seed));
     assert!(began.elapsed() < crate::catalog::LIST_DEADLINE, "answered after {:?}", began.elapsed());
+}
+
+#[tokio::test]
+async fn a_partial_publisher_listing_keeps_fetched_pages_and_marks_for_retry() {
+    use super::super::serving::VertexPlace;
+    struct SlowLaterPage {
+        pages: Mutex<Vec<String>>,
+    }
+    #[async_trait]
+    impl HttpSend for SlowLaterPage {
+        async fn send(&self, _: WireRequest, _: crate::transport::Exchange) -> Result<HttpResponse, ProviderError> {
+            let next = self.pages.lock().unwrap().pop();
+            match next {
+                Some(body) => Ok(HttpResponse { status: 200, headers: vec![], body: Box::new(Once(Some(Bytes::from(body)))) }),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    let page1 = json!({
+        "publisherModels": [{"name": "publishers/google/models/gemini-9-neon", "launchStage": "GA"}],
+        "nextPageToken": "t2"
+    })
+    .to_string();
+    let page2 = json!({
+        "publisherModels": [{"name": "publishers/google/models/gemini-9-hydrogen", "launchStage": "GA"}],
+        "nextPageToken": "t3"
+    })
+    .to_string();
+    let http = Arc::new(SlowLaterPage { pages: Mutex::new(vec![page2, page1]) });
+    tokio::time::pause();
+    let adapter = vertex_adapter(http, VertexPlace::express(), Arc::new(ApiKeyAuth::new("k")));
+
+    let (lines, _capture) = mixdog_rt::node_log::capture();
+    let began = tokio::time::Instant::now();
+    let listed = adapter.models().unwrap().list_roster().await.unwrap();
+
+    assert_eq!(listed.provenance, Provenance::Seed, "incomplete listing stays marked for retry");
+    let ids: Vec<&str> = listed.rows.iter().map(|r| r.id.as_str()).collect();
+    assert!(ids.contains(&"gemini-9-neon") && ids.contains(&"gemini-9-hydrogen"), "fetched pages must be kept: {ids:?}");
+    assert_eq!(listed.rows.len(), 54);
+    assert!(began.elapsed() < crate::catalog::LIST_DEADLINE, "answered after {:?}", began.elapsed());
+
+    let logged: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    let matching: Vec<&String> = logged.iter().filter(|l| l.contains("[vertex-ai] publisher google model listing timed out")).collect();
+    assert_eq!(matching.len(), 1, "expected one timeout log line, got {logged:?}");
+    assert!(matching[0].contains("2 pages") && matching[0].contains("2 models"), "missing counts in log line: {}", matching[0]);
 }
 
 #[tokio::test]
