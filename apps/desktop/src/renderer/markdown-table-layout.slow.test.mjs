@@ -218,11 +218,14 @@ test('a few-column table with a long token scrolls sideways inside its frame on 
     await page.touchscreen.touchStart(box.x, box.y + 20);
     for (let step = 1; step <= 6; step += 1) await page.touchscreen.touchMove(box.x, box.y + 20 - step * 20);
     await page.touchscreen.touchEnd();
-    await settle(page);
-    const vertical = await page.evaluate(() => ({
-      transcript: document.getElementById('viewport').scrollTop,
-      table: document.querySelector('.markdown-table').scrollLeft,
-    }));
+    // The swipe's scroll lands within a few frames, as the key's does.
+    const vertical = await page.evaluate(async () => {
+      const viewport = document.getElementById('viewport');
+      for (let frame = 0; frame < 30 && viewport.scrollTop === 0; frame += 1) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+      return { transcript: viewport.scrollTop, table: document.querySelector('.markdown-table').scrollLeft };
+    });
     assert.ok(vertical.transcript > 0 && vertical.table === 0, `${width}px: ${JSON.stringify(vertical)}`);
   }
 });
