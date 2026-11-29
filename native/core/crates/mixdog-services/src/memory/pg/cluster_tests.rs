@@ -326,3 +326,306 @@ async fn pg_ctl_start_is_spawned_below_normal_priority() {
     assert!(crate::memory::tests::fakes::below_normal(pid));
     awaiting_for(Duration::from_secs(30), "the stand-in pg_ctl to end", run).await.unwrap().unwrap();
 }
+
+/// Minimal fake `ProcessManager` for `PgCluster::ensure_inner` tests: handles `initdb` (creating
+/// `PG_VERSION` and a minimal `postgresql.conf`, asserting `.metadata_never_index` is absent when
+/// `initdb` runs) and records `pg_ctl reload` calls.
+struct FakePgProcesses {
+    profile: PathBuf,
+    invocations: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+    initdb_saw_marker: AtomicBool,
+    receivers: std::sync::Mutex<HashMap<mixdog_protocol::ProcessHandle, tokio::sync::mpsc::UnboundedReceiver<mixdog_core_api::domain::process::ProcessEvent>>>,
+}
+
+impl FakePgProcesses {
+    fn new(profile: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            profile: profile.to_owned(),
+            invocations: std::sync::Mutex::new(Vec::new()),
+            initdb_saw_marker: AtomicBool::new(false),
+            receivers: std::sync::Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn reload_count(&self) -> usize {
+        self.invocations
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(prog, args)| prog.contains("pg_ctl") && args.first().map(String::as_str) == Some("reload"))
+            .count()
+    }
+}
+
+struct FakePgEvents(tokio::sync::mpsc::UnboundedReceiver<mixdog_core_api::domain::process::ProcessEvent>);
+
+#[async_trait::async_trait]
+impl mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent> for FakePgEvents {
+    async fn next(&mut self) -> Option<mixdog_core_api::domain::process::ProcessEvent> {
+        self.0.recv().await
+    }
+}
+
+#[async_trait::async_trait]
+impl mixdog_core_api::domain::process::ProcessManager for FakePgProcesses {
+    async fn spawn(
+        &self,
+        request: mixdog_core_api::domain::process::SpawnRequest,
+    ) -> std::result::Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
+        use mixdog_core_api::domain::process::{CommandSpec, ExitStatus, ProcessEvent, ProcessExit, SpawnedProcess};
+        let (program, args) = match &request.command {
+            CommandSpec::Argv { program, args } => (program.clone(), args.clone()),
+            CommandSpec::Shell { script, .. } => (script.clone(), Vec::new()),
+        };
+        let stem = Path::new(&program).file_stem().and_then(|s| s.to_str()).unwrap_or(&program).to_owned();
+        self.invocations.lock().unwrap().push((stem.clone(), args.clone()));
+        let code = if stem == "initdb" {
+            let dir_idx = args.iter().position(|a| a == "-D").expect("initdb -D");
+            let target = PathBuf::from(&args[dir_idx + 1]);
+            if target.join(".metadata_never_index").exists() || self.profile.join("pgdata").join(".metadata_never_index").exists() {
+                self.initdb_saw_marker.store(true, Ordering::SeqCst);
+            }
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::write(target.join("PG_VERSION"), "17\n").unwrap();
+            std::fs::write(target.join("postgresql.conf"), INITDB_CONF).unwrap();
+            0
+        } else if stem == "pg_ctl" && args.first().map(String::as_str) == Some("reload") {
+            0
+        } else {
+            1
+        };
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let _ = tx.send(ProcessEvent::Exited { seq: 0, exit: ProcessExit { status: ExitStatus::Code(code), killed: None } });
+        self.receivers.lock().unwrap().insert(request.handle.clone(), rx);
+        Ok(SpawnedProcess { handle: request.handle, pid: 4242 })
+    }
+
+    fn subscribe(
+        &self,
+        handle: &mixdog_protocol::ProcessHandle,
+        _from_seq: Option<u64>,
+    ) -> std::result::Result<Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>, mixdog_core_api::domain::process::ProcessError> {
+        let rx = self.receivers.lock().unwrap().remove(handle).ok_or(mixdog_core_api::domain::process::ProcessError::UnknownHandle)?;
+        Ok(Box::new(FakePgEvents(rx)))
+    }
+
+    fn subscribe_holding(
+        &self,
+        handle: &mixdog_protocol::ProcessHandle,
+        from_seq: Option<u64>,
+    ) -> std::result::Result<Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>, mixdog_core_api::domain::process::ProcessError> {
+        self.subscribe(handle, from_seq)
+    }
+
+    async fn write_stdin(&self, _: &mixdog_protocol::ProcessHandle, _: Vec<u8>) -> std::result::Result<(), mixdog_core_api::domain::process::ProcessError> {
+        Ok(())
+    }
+
+    fn close_stdin(&self, _: &mixdog_protocol::ProcessHandle) -> std::result::Result<(), mixdog_core_api::domain::process::ProcessError> {
+        Ok(())
+    }
+
+    fn resize_pty(
+        &self,
+        _: &mixdog_protocol::ProcessHandle,
+        _: mixdog_core_api::domain::process::PtySize,
+    ) -> std::result::Result<(), mixdog_core_api::domain::process::ProcessError> {
+        Err(mixdog_core_api::domain::process::ProcessError::NotPty)
+    }
+
+    fn kill(&self, _: &mixdog_protocol::ProcessHandle) -> std::result::Result<(), mixdog_core_api::domain::process::ProcessError> {
+        Ok(())
+    }
+
+    fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
+        Vec::new()
+    }
+}
+
+/// 1.4.5's override blocks as `buildV2Block`, `buildV3Block` and `buildV4Block` wrote them (`process.mjs:123-168` at `v1.4.5`).
+const V2_145: &str = "\n# mixdog overrides v2 — bgwriter / checkpoint distribution\ncheckpoint_completion_target = 0.9\nbgwriter_lru_maxpages = 1000\nbgwriter_delay = 50ms\n";
+const V2_145_LINUX: &str = "\n# mixdog overrides v2 — bgwriter / checkpoint distribution\ncheckpoint_completion_target = 0.9\nbgwriter_lru_maxpages = 1000\nbgwriter_delay = 50ms\neffective_io_concurrency = 32\n";
+const V3_145: &str = "\n# mixdog overrides v3 — bounded local-app resources\nmax_connections = 32\njit = off\n";
+const V4_145: &str = "\n# mixdog overrides v4 — resident-memory bounds\nshared_buffers = 32MB\nwal_buffers = 1MB\nwork_mem = 4MB\nmaintenance_work_mem = 64MB\n";
+/// The block `freshClusterConfAppend` wrote ahead of them (`process.mjs:272-290` at `v1.4.5`).
+const BASE_145: &str = "\n# mixdog overrides — appended by pg-process.mjs\ndefault_transaction_isolation = 'read committed'\nlisten_addresses = '127.0.0.1'\nlog_min_messages = warning\nlog_line_prefix = '%t [%p]: '\n\n# Defender/AV latency mitigations\nsynchronous_commit = off\ncheckpoint_timeout = 15min\nmax_wal_size = 2GB\nwal_compression = on\nwal_init_zero = off\nwal_recycle = off\n";
+/// 1.5.0's `CLUSTER_CONF` and `SCRUB_CONF` (`cluster.rs` at `v1.5.0`): V2-V4's values without their markers, then V5.
+const CLUSTER_CONF_150: &str = "\n# mixdog overrides\ndefault_transaction_isolation = 'read committed'\nlisten_addresses = '127.0.0.1'\nlog_min_messages = warning\nlog_line_prefix = '%t [%p]: '\nsynchronous_commit = off\ncheckpoint_timeout = 15min\nmax_wal_size = 2GB\nwal_compression = on\nwal_init_zero = off\nwal_recycle = off\ncheckpoint_completion_target = 0.9\nbgwriter_lru_maxpages = 1000\nbgwriter_delay = 50ms\nmax_connections = 32\njit = off\nshared_buffers = 32MB\nwal_buffers = 1MB\nwork_mem = 4MB\nmaintenance_work_mem = 64MB\n";
+const V5_150: &str = "\n# mixdog overrides v5 — no WAL segment reuse\nwal_recycle = off\n";
+/// What the fake `initdb` leaves in `postgresql.conf`.
+const INITDB_CONF: &str = "max_connections = 100\nshared_buffers = 128MB\n";
+
+/// One `PgCluster::ensure_inner` over the profile `dir`, its children run by `fake`: with `up` the probe answers, so the
+/// postmaster `pid_file` recorded is attached to; without it the start goes on to a `pg_ctl` that does not exist.
+async fn ensure_with(dir: &Path, fake: &Arc<FakePgProcesses>, up: bool, linux: bool, macos: bool) -> Result<PgCluster> {
+    let lane = mixdog_rt::testing::tokens().durability_io;
+    let runtime_dir = dir.join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let (probe, _seen) = Probe::new();
+    probe.up.store(up, Ordering::SeqCst);
+    let start = Start { health: probe, recovery_wait: RECOVERY_WAIT, lock_wait: SPAWN_LOCK_WAIT, before_spawn: None };
+    let processes = Processes::new(fake.clone(), lane);
+    PgCluster::ensure_inner(PgRuntime::new(&runtime_dir), dir, 55_910, lane, processes, &CancellationToken::new(), &start, &|| true, linux, macos).await
+}
+
+/// A `postgresql.conf` a crash left holding only NULs and whitespace (`holdsNoData`, JS `\s`: U+FEFF is whitespace, U+0085 is
+/// not) is rewritten to the blocks 1.4.5 appended to an empty file (`process.mjs:181-204`), then V5, and a file taken for damaged
+/// never replaces the last good `.bak`; a healthy file is not written.
+#[tokio::test]
+async fn a_crash_damaged_postgresql_conf_is_rewritten_cleanly() {
+    let lane = mixdog_rt::testing::tokens().durability_io;
+    for (linux, v2) in [(false, V2_145), (true, V2_145_LINUX)] {
+        let expected = format!("{v2}{V3_145}{V4_145}{V5_150}");
+        let dir = tempfile::tempdir().unwrap();
+        let data = pgdata(dir.path());
+        let conf = data.join("postgresql.conf");
+        let bak = data.join("postgresql.conf.bak");
+
+        std::fs::write(&conf, vec![0u8; 64]).unwrap();
+        std::fs::write(&bak, "good backup\n").unwrap();
+        assert!(ensure_conf(lane, &data, linux).await.unwrap(), "damaged conf is rewritten");
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), expected);
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "good backup\n", "damaged conf must not overwrite .bak");
+
+        std::fs::write(&conf, "\u{feff} \t\r\n\0\u{feff}  ").unwrap();
+        assert!(ensure_conf(lane, &data, linux).await.unwrap());
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), expected);
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "good backup\n", "a BOM-led damaged conf must not overwrite .bak");
+
+        std::fs::remove_file(&bak).unwrap();
+        assert!(!ensure_conf(lane, &data, linux).await.unwrap(), "healthy conf must not be rewritten");
+        assert!(!bak.exists(), "healthy conf must not attempt a backup write");
+    }
+    assert_eq!(reconcile_conf_text("\u{0085}", false), Some(format!("\u{0085}{V2_145}{V3_145}{V4_145}{V5_150}")), "U+0085 is data");
+}
+
+/// An attach to a live server after this start repaired the conf rewrites it once and does not reload it: the server started from
+/// the intact file, and a conf repaired from damage has no base block to reload. A healthy conf is neither written nor reloaded.
+#[tokio::test]
+async fn an_attach_after_a_repair_leaves_the_running_server_unreloaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = pgdata(dir.path());
+    std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
+    pid_file(&data, std::process::id(), 55_910);
+    let conf = data.join("postgresql.conf");
+    let bak = data.join("postgresql.conf.bak");
+    let fake = FakePgProcesses::new(dir.path());
+
+    std::fs::write(&conf, vec![0u8; 64]).unwrap();
+    assert_eq!(ensure_with(dir.path(), &fake, true, false, false).await.expect("attaches").port(), 55_910);
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), format!("{V2_145}{V3_145}{V4_145}{V5_150}"));
+
+    let found = format!("effective_io_concurrency = 32\neffective_io_concurrency = 16\n{INITDB_CONF}{V5_150}");
+    std::fs::write(&conf, &found).unwrap();
+    ensure_with(dir.path(), &fake, true, false, false).await.expect("attaches");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), format!("{INITDB_CONF}{V5_150}"));
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), found, "one rewrite: the backup is the file the start found");
+
+    std::fs::remove_file(&bak).unwrap();
+    ensure_with(dir.path(), &fake, true, false, false).await.expect("attaches");
+    assert!(!bak.exists(), "a healthy conf is not written");
+    assert_eq!(fake.reload_count(), 0, "no attach reloads the running server");
+}
+
+/// A conf that cannot be reconciled (here not UTF-8, so it cannot be read as text) does not fail an attach to a live server:
+/// it is logged and the attach goes on, as 1.4.5's supervisor did (`supervisor.mjs:488-500`). A cold start still fails on it.
+#[tokio::test]
+async fn a_conf_that_cannot_be_reconciled_fails_a_cold_start_but_not_an_attach() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = pgdata(dir.path());
+    std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
+    let conf = data.join("postgresql.conf");
+    std::fs::write(&conf, b"shared_buffers = 32MB # \xff\n").unwrap();
+    let fake = FakePgProcesses::new(dir.path());
+
+    let failed = ensure_with(dir.path(), &fake, false, false, false).await.err().expect("a cold start fails");
+    assert!(failed.message().contains("valid UTF-8"), "the conf's error fails the start: {}", failed.message());
+
+    pid_file(&data, std::process::id(), 55_910);
+    assert_eq!(ensure_with(dir.path(), &fake, true, false, false).await.expect("attaches").port(), 55_910);
+    assert_eq!(std::fs::read(&conf).unwrap(), b"shared_buffers = 32MB # \xff\n");
+}
+
+/// A conf the released Rust core made or started a server on (it carries 1.5.0's V5 marker) keeps every setting through a start,
+/// a user's lines after the overrides included: 1.5.0 made its conf with V2-V4's values unmarked, and blocks appended now would
+/// override those lines. A conf no Rust core has started gets what 1.4.5 appended to it (`process.mjs:189-200`), then V5.
+#[tokio::test]
+async fn a_conf_the_rust_core_made_or_started_keeps_its_settings() {
+    let made_by_150 = format!("{INITDB_CONF}{CLUSTER_CONF_150}{V5_150}");
+    let edited_after_150 = format!("{made_by_150}work_mem = 16MB\n");
+    // A Node conf without v3 and v4, a user's line after its v2, and the V5 block 1.5.0 appended at its first start.
+    let older_started_by_150 = format!("{INITDB_CONF}{BASE_145}{V2_145}work_mem = 16MB\n{V5_150}");
+    for linux in [false, true] {
+        for kept in [&made_by_150, &edited_after_150, &older_started_by_150] {
+            let dir = tempfile::tempdir().unwrap();
+            let data = pgdata(dir.path());
+            std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
+            std::fs::write(data.join("postgresql.conf"), kept).unwrap();
+            let failed = ensure_with(dir.path(), &FakePgProcesses::new(dir.path()), false, linux, false).await.err().expect("no pg_ctl to start");
+            assert!(failed.message().contains("pg_ctl start failed"), "the start got past the reconcile: {}", failed.message());
+            assert_eq!(&std::fs::read_to_string(data.join("postgresql.conf")).unwrap(), kept, "linux={linux}");
+            assert!(!data.join("postgresql.conf.bak").exists(), "linux={linux}: not rewritten");
+        }
+    }
+
+    let made_by_145 = format!("{INITDB_CONF}{BASE_145}{V2_145_LINUX}{V3_145}{V4_145}");
+    assert_eq!(reconcile_conf_text(&made_by_145, true), Some(format!("{made_by_145}{V5_150}")));
+    let older = format!("{INITDB_CONF}{BASE_145}{V2_145}work_mem = 16MB\n");
+    assert_eq!(reconcile_conf_text(&older, false), Some(format!("{older}{V3_145}{V4_145}{V5_150}")));
+}
+
+/// A cold start off Linux removes every `effective_io_concurrency` assignment in one rewrite before the server starts, so `.bak`
+/// holds the file as the start found it.
+#[tokio::test]
+async fn a_cold_start_reconciles_the_conf_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = pgdata(dir.path());
+    std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
+    let found = format!("effective_io_concurrency = 32\neffective_io_concurrency = 16\nmax_connections = 100\neffective_io_concurrency = 8\nshared_buffers = 128MB\n{V5_150}");
+    std::fs::write(data.join("postgresql.conf"), &found).unwrap();
+    let failed = ensure_with(dir.path(), &FakePgProcesses::new(dir.path()), false, false, false).await.err().expect("no pg_ctl to start");
+    assert!(failed.message().contains("pg_ctl start failed"), "{}", failed.message());
+    assert_eq!(std::fs::read_to_string(data.join("postgresql.conf")).unwrap(), format!("{INITDB_CONF}{V5_150}"));
+    assert_eq!(std::fs::read_to_string(data.join("postgresql.conf.bak")).unwrap(), found);
+}
+
+/// macOS compatibility (`process.mjs:176-178`, `:489-497`): off Linux every match of
+/// `/^effective_io_concurrency\s*=\s*\d+\s*\r?\n/m` is removed (its `^` after any JS line terminator, ASCII digits, a newline
+/// required), and on macOS the empty `.metadata_never_index` is written at the final `pgdata` after `initdb`, whose conf holds
+/// 1.4.5's `freshClusterConfAppend` and V5.
+#[tokio::test]
+async fn macos_postgres_strips_effective_io_concurrency_and_writes_spotlight_opt_out() {
+    let duplicate = format!("#effective_io_concurrency = 1\neffective_io_concurrency = 32\neffective_io_concurrency = 16\n{V5_150}");
+    // The trailing `\s*` is greedy, so the last match also takes the blank line that opens V5.
+    assert_eq!(reconcile_conf_text(&duplicate, false), Some(format!("#effective_io_concurrency = 1\n{}", &V5_150[1..])));
+    assert_eq!(reconcile_conf_text(&duplicate, true), None, "Linux keeps it");
+    let after_mid_line = format!("b = 2 effective_io_concurrency = 32\neffective_io_concurrency = 4\nb = 3\n{V5_150}");
+    assert_eq!(reconcile_conf_text(&after_mid_line, false), Some(format!("b = 2 effective_io_concurrency = 32\nb = 3\n{V5_150}")));
+    for before in ["", "a = 1\n", "a = 1\r\n", "a = 1\r", "a = 1\u{2028}", "a = 1\u{2029}"] {
+        let text = format!("{before}effective_io_concurrency\t=\u{a0}8 \r\nb = 2\n{V5_150}");
+        assert_eq!(reconcile_conf_text(&text, false), Some(format!("{before}b = 2\n{V5_150}")), "after {before:?}");
+    }
+    for kept in [
+        format!("b = 2\n{V5_150}effective_io_concurrency = 32"),
+        format!("effective_io_concurrency = \u{663}\u{662}\n{V5_150}"),
+        format!("b = 2 effective_io_concurrency = 32\n{V5_150}"),
+    ] {
+        assert_eq!(reconcile_conf_text(&kept, false), None, "{kept:?}");
+    }
+
+    for (linux, macos, v2) in [(false, true, V2_145), (true, false, V2_145_LINUX)] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakePgProcesses::new(dir.path());
+        let err = ensure_with(dir.path(), &fake, false, linux, macos).await.err().expect("fails at pg_ctl start without a real binary");
+        assert!(err.message().contains("pg_ctl start failed"), "initialisation reached pg_ctl start: {}", err.message());
+        assert!(!fake.initdb_saw_marker.load(Ordering::SeqCst), "Spotlight marker must not exist during initdb");
+        let data = dir.path().join("pgdata");
+        let marker = data.join(".metadata_never_index");
+        if macos {
+            assert_eq!(std::fs::read(&marker).unwrap(), b"", "macOS writes .metadata_never_index at the final pgdata");
+        } else {
+            assert!(!marker.exists(), "non-macOS initialisation must not write .metadata_never_index");
+        }
+        assert_eq!(std::fs::read_to_string(data.join("postgresql.conf")).unwrap(), format!("{INITDB_CONF}{BASE_145}{v2}{V3_145}{V4_145}{V5_150}"));
+    }
+}

@@ -128,26 +128,46 @@ pub struct PgCluster {
     processes: Processes,
 }
 
-/// Settings every cluster created here starts with. A single-user local
-/// store: small shared buffers, no JIT, relaxed commit durability (the stored
-/// history is rebuilt from the session store after a crash).
-const CLUSTER_CONF: &str = "
-# mixdog overrides
+/// Base settings every cluster created here starts with (`freshClusterConfAppend`,
+/// `process.mjs:273-294`), followed by the versioned override blocks V2, V3, V4, and V5.
+const FRESH_CLUSTER_CONF_BASE: &str = "
+# mixdog overrides — appended by pg-process.mjs
 default_transaction_isolation = 'read committed'
 listen_addresses = '127.0.0.1'
 log_min_messages = warning
 log_line_prefix = '%t [%p]: '
+
+# Defender/AV latency mitigations
 synchronous_commit = off
 checkpoint_timeout = 15min
 max_wal_size = 2GB
 wal_compression = on
 wal_init_zero = off
 wal_recycle = off
-checkpoint_completion_target = 0.9
-bgwriter_lru_maxpages = 1000
-bgwriter_delay = 50ms
+";
+
+const CONF_V2_MARKER: &str = "# mixdog overrides v2 — bgwriter / checkpoint distribution";
+const CONF_V3_MARKER: &str = "# mixdog overrides v3 — bounded local-app resources";
+const CONF_V4_MARKER: &str = "# mixdog overrides v4 — resident-memory bounds";
+
+fn build_v2_block(linux: bool) -> String {
+    let mut block = format!(
+        "\n{CONF_V2_MARKER}\ncheckpoint_completion_target = 0.9\nbgwriter_lru_maxpages = 1000\nbgwriter_delay = 50ms\n"
+    );
+    if linux {
+        block.push_str("effective_io_concurrency = 32\n");
+    }
+    block
+}
+
+const CONF_V3_BLOCK: &str = "
+# mixdog overrides v3 — bounded local-app resources
 max_connections = 32
 jit = off
+";
+
+const CONF_V4_BLOCK: &str = "
+# mixdog overrides v4 — resident-memory bounds
 shared_buffers = 32MB
 wal_buffers = 1MB
 work_mem = 4MB
@@ -156,27 +176,113 @@ maintenance_work_mem = 64MB
 
 /// The setting a sensitive scrub relies on (`session_search/db.rs` `scrub`): a WAL segment past
 /// the redo point is deleted, never renamed for reuse with its old bytes. Appended once to the
-/// configuration of a cluster made before it; a cluster made here has it from `CLUSTER_CONF` and `init`.
+/// configuration of a cluster made before it; a cluster made here has it from `init`.
 const SCRUB_CONF_MARKER: &str = "# mixdog overrides v5 — no WAL segment reuse";
 const SCRUB_CONF: &str = "
 # mixdog overrides v5 — no WAL segment reuse
 wal_recycle = off
 ";
 
-/// Appends `SCRUB_CONF` to `postgresql.conf` when it lacks it (before the postmaster reads it).
-async fn ensure_scrub_conf(lane: DurabilityIo, data_dir: &Path) -> Result<()> {
+fn fresh_cluster_conf_append(linux: bool) -> String {
+    let v2 = build_v2_block(linux);
+    let mut out = String::with_capacity(FRESH_CLUSTER_CONF_BASE.len() + v2.len() + CONF_V3_BLOCK.len() + CONF_V4_BLOCK.len() + SCRUB_CONF.len());
+    out.push_str(FRESH_CLUSTER_CONF_BASE);
+    out.push_str(&v2);
+    out.push_str(CONF_V3_BLOCK);
+    out.push_str(CONF_V4_BLOCK);
+    out.push_str(SCRUB_CONF);
+    out
+}
+
+/// `holdsNoData` of the conf as text (`atomic-file.mjs:330`): JS `/^[\0\s]*$/` (ECMAScript `\s`, where U+0085 is not whitespace
+/// and U+FEFF is). It also decides the backup, so a conf taken for damaged never replaces a good `.bak`.
+fn conf_holds_no_data(content: &[u8]) -> bool {
+    String::from_utf8_lossy(content).chars().all(|c| c == '\0' || mixdog_js::is_js_space(c))
+}
+
+/// Migration (`process.mjs:176-178`): an earlier v2 emitted `effective_io_concurrency` on every POSIX platform. Off Linux every
+/// match of JS `/^effective_io_concurrency\s*=\s*\d+\s*\r?\n/m` goes in one pass: `^` at the start or after a JS line terminator,
+/// `\s` JS whitespace, `\d` ASCII digits.
+fn strip_platform_invalid_lines(conf: &str, linux: bool) -> String {
+    if linux {
+        return conf.to_owned();
+    }
+    static INVALID_IO_CONCURRENCY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        const JS_WS: &str = r"[ \t\n\x0b\x0c\r\u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}]";
+        regex::Regex::new(&format!(r"effective_io_concurrency{JS_WS}*={JS_WS}*[0-9]+{JS_WS}*\r?\n")).expect("static regex")
+    });
+    let mut kept = String::with_capacity(conf.len());
+    let mut from = 0;
+    // A match holds no `e` past its name, so one that does not start a line never hides one that does.
+    for found in INVALID_IO_CONCURRENCY.find_iter(conf) {
+        if conf[..found.start()].chars().next_back().is_none_or(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')) {
+            kept.push_str(&conf[from..found.start()]);
+            from = found.end();
+        }
+    }
+    kept.push_str(&conf[from..]);
+    kept
+}
+
+/// Reconciles `postgresql.conf` (`process.mjs:181-204`): a crash-damaged file (`holdsNoData`) is taken as empty, off Linux every
+/// `effective_io_concurrency` line goes, and a conf without V5 gets the V2-V4 blocks it lacks, then V5. V5 only ever came
+/// from a Rust core, which made its conf with V2-V4's values unmarked and started an older one as it was: a block appended to
+/// a conf with V5 would override the user's lines after the core's own. `None` when nothing changes, so no write occurs.
+fn reconcile_conf_text(text: &str, linux: bool) -> Option<String> {
+    let original = if conf_holds_no_data(text.as_bytes()) { "" } else { text };
+    let mut conf = strip_platform_invalid_lines(original, linux);
+    if !conf.contains(SCRUB_CONF_MARKER) {
+        if !conf.contains(CONF_V2_MARKER) {
+            conf.push_str(&build_v2_block(linux));
+        }
+        if !conf.contains(CONF_V3_MARKER) {
+            conf.push_str(CONF_V3_BLOCK);
+        }
+        if !conf.contains(CONF_V4_MARKER) {
+            conf.push_str(CONF_V4_BLOCK);
+        }
+        conf.push_str(SCRUB_CONF);
+    }
+    (conf != text).then_some(conf)
+}
+
+/// Spotlight opt-out (`process.mjs:493-497`): created only after `initdb` (which requires an empty
+/// target directory); best-effort, never fails startup.
+async fn write_spotlight_opt_out(lane: DurabilityIo, data_dir: &Path, macos: bool) {
+    if !macos {
+        return;
+    }
+    let _ = fsio::write(lane, &data_dir.join(".metadata_never_index"), Vec::new()).await;
+}
+
+/// Reconciles `postgresql.conf` in place (`ensureConfV2`, `process.mjs:181-204`). Returns `true`
+/// when the file was rewritten.
+async fn ensure_conf(lane: DurabilityIo, data_dir: &Path, linux: bool) -> Result<bool> {
     let conf = data_dir.join("postgresql.conf");
-    // No configuration file: nothing to append to, the postmaster's own start reports it.
+    // No configuration file: nothing to repair or append to, the postmaster's own start reports it.
     if !fsio::exists(lane, &conf).await? {
-        return Ok(());
+        return Ok(false);
     }
-    let mut text = fsio::read_to_string(lane, &conf).await?;
-    if text.contains(SCRUB_CONF_MARKER) {
-        return Ok(());
+    let text = fsio::read_to_string(lane, &conf).await?;
+    let Some(updated) = reconcile_conf_text(&text, linux) else {
+        return Ok(false);
+    };
+    let opts = mixdog_statefile::Opts { backup: true, backup_accepts: Some(|previous| !conf_holds_no_data(previous)), ..Default::default() };
+    let bytes = updated.into_bytes();
+    let written = lane
+        .submit_wait(&CancellationToken::new(), move |proof| mixdog_statefile::write_file(proof, &conf, &bytes, &opts))
+        .await
+        .map_err(std::io::Error::other)?;
+    let _ = written.await.map_err(std::io::Error::other)?.map_err(std::io::Error::other)?;
+    Ok(true)
+}
+
+/// An attach to a live server goes on when its conf could not be reconciled, which is logged (`supervisor.mjs:488-500`). A rewritten
+/// conf is not reloaded: the server started from the intact file, and a conf repaired from damage has no base block.
+fn log_unreconciled(reconciled: &Result<bool>) {
+    if let Err(error) = reconciled {
+        mixdog_rt::memory_stderr!("[supervisor-pg] reconcileConfV2 error (non-fatal): {}", error.message());
     }
-    text.push_str(SCRUB_CONF);
-    fsio::write(lane, &conf, text.into_bytes()).await?;
-    Ok(())
 }
 
 /// The port line (fourth) of `postmaster.pid`, when a postmaster recorded one.
@@ -753,10 +859,28 @@ impl PgCluster {
         start: &Start,
         launch: &(dyn Launch + Send + Sync),
     ) -> Result<Self> {
+        Self::ensure_inner(runtime, profile, preferred_port, lane, processes, cancel, start, launch, cfg!(target_os = "linux"), cfg!(target_os = "macos")).await
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "Keep the cluster lifecycle boundary explicit, including admission, cancellation and process ownership")]
+    async fn ensure_inner(
+        runtime: PgRuntime,
+        profile: &Path,
+        preferred_port: u16,
+        lane: DurabilityIo,
+        processes: Processes,
+        cancel: &CancellationToken,
+        start: &Start,
+        launch: &(dyn Launch + Send + Sync),
+        linux: bool,
+        macos: bool,
+    ) -> Result<Self> {
         let data_dir = profile.join("pgdata");
         // `pgdata` itself is made only by `init`, whole.
         fsio::create_dir_all(lane, profile).await?;
+        let reconciled = ensure_conf(lane, &data_dir, linux).await;
         if let Some(port) = healthy_postmaster_port(lane, &data_dir, start).await {
+            log_unreconciled(&reconciled);
             // A test's hold of this poll between the attach and its record (a thread preempted there), which no revocation can cut.
             #[cfg(test)]
             crate::memory::lifecycle::fences::hold("pg-attached");
@@ -766,6 +890,7 @@ impl PgCluster {
             Ok(hold) => hold,
             Err(LockWait::Timeout(error)) => {
                 if let Some(port) = healthy_postmaster_port(lane, &data_dir, start).await {
+                    log_unreconciled(&reconciled);
                     return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
                 }
                 mixdog_rt::memory_stderr!("[supervisor-pg] spawn-lock wait ended: {error}");
@@ -774,17 +899,20 @@ impl PgCluster {
             Err(LockWait::Failed(message)) => return Err(MemoryError::Runtime(message)),
         };
         if let Some(port) = healthy_postmaster_port(lane, &data_dir, start).await {
+            log_unreconciled(&reconciled);
             return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
         }
         if let Some(port) = settle_leftover_postmaster(lane, &processes, &data_dir, start, cancel).await? {
+            log_unreconciled(&reconciled);
             return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
         }
+        reconciled?;
         let log = profile.join("pg.log");
         rotate_log_if_needed(lane, &log).await;
         if !fsio::exists(lane, &data_dir.join("PG_VERSION")).await? {
-            Self::init(lane, &processes, &runtime, &data_dir, cancel).await?;
+            Self::init(lane, &processes, &runtime, &data_dir, cancel, linux).await?;
         }
-        ensure_scrub_conf(lane, &data_dir).await?;
+        write_spotlight_opt_out(lane, &data_dir, macos).await;
         // A port that was free when `free_port` looked can be taken by another process before the postmaster binds it (another
         // cluster starting on this machine): the start then fails with a bind error in the log and goes on from the next port.
         let mut from = preferred_port;
@@ -906,7 +1034,7 @@ impl PgCluster {
     /// half made (`PG_VERSION`, no `postgres` database) would be taken for a cluster by every later start.
     /// So the cluster is made in `pgdata.init` and becomes `pgdata` in one rename once both steps are done: an init that is ended leaves no `pgdata`,
     /// and the next start makes the cluster again.
-    async fn init(lane: DurabilityIo, processes: &Processes, runtime: &PgRuntime, data_dir: &Path, cancel: &CancellationToken) -> Result<()> {
+    async fn init(lane: DurabilityIo, processes: &Processes, runtime: &PgRuntime, data_dir: &Path, cancel: &CancellationToken, linux: bool) -> Result<()> {
         let staging = data_dir.with_extension("init");
         // `data_dir` holds no cluster here (no `PG_VERSION`): an empty one, which earlier builds made before `initdb`, is removed, and one that holds
         // anything is renamed aside (kept, never deleted) and told to the user, where Node's `initdb` refuses it for good (a deliberate difference).
@@ -921,8 +1049,7 @@ impl PgCluster {
         result?;
         let conf = staging.join("postgresql.conf");
         let mut text = fsio::read_to_string(lane, &conf).await?;
-        text.push_str(CLUSTER_CONF);
-        text.push_str(SCRUB_CONF);
+        text.push_str(&fresh_cluster_conf_append(linux));
         fsio::write(lane, &conf, text.into_bytes()).await?;
         // Retried while Windows still holds a file of the new tree (a scanner, an indexer).
         let target = data_dir.to_owned();
