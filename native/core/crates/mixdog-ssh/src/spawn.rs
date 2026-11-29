@@ -142,7 +142,9 @@ impl<L: LaneToken> ProcessSpawner<L> {
 fn process_error(error: &ProcessError, program: &str) -> io::Error {
     match error {
         ProcessError::ProgramNotFound { .. } => io::Error::new(io::ErrorKind::NotFound, format!("{program}: program not found")),
-        ProcessError::PermissionDenied => io::Error::new(io::ErrorKind::PermissionDenied, format!("{program}: permission denied")),
+        ProcessError::PermissionDenied { os_code, .. } => {
+            io::Error::new(io::ErrorKind::PermissionDenied, format!("{program}: {}", mixdog_core_api::domain::process::refusal_reason(*os_code)))
+        }
         other => io::Error::other(format!("{program}: could not start ({other:?})")),
     }
 }

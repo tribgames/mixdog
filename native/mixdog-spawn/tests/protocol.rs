@@ -78,6 +78,36 @@ fn serve_spawn_echoes_and_exits() {
     assert!(output.to_ascii_lowercase().contains("spawn-ok"), "{output}");
 }
 
+/// A start the system refuses is answered with the program and the system's error: a directory on Windows
+/// (`ERROR_ACCESS_DENIED`), a file without an execute bit elsewhere (`EACCES`).
+#[test]
+fn a_refused_start_names_the_program_and_the_system_error() {
+    let dir = std::env::temp_dir().join(format!("mixdog-spawn-protocol-refused-{}", std::process::id()));
+    let refused = dir.join(if cfg!(windows) { "refused.exe" } else { "refused" });
+    #[cfg(windows)]
+    let os_code = {
+        std::fs::create_dir_all(&refused).unwrap();
+        5
+    };
+    #[cfg(unix)]
+    let os_code = {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&refused, b"#!/bin/sh\n").unwrap();
+        libc::EACCES
+    };
+    let program = refused.to_string_lossy().into_owned();
+    let (mut child, mut stdout, mut stdin) = start_server();
+    assert_eq!(read_message(&mut stdout)["ready"], true);
+    writeln!(stdin, "{}", serde_json::json!({"id": 1, "program": program})).unwrap();
+    let message = read_message(&mut stdout);
+    drop(stdin);
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(message["event"], "error", "{message}");
+    assert_eq!(message["code"], "EACCES", "{message}");
+    assert_eq!(message["message"], format!("{program}: {}", std::io::Error::from_raw_os_error(os_code)), "{message}");
+}
+
 #[test]
 fn foreground_job_is_tracked_before_promotion() {
     let (mut child, mut stdout, mut stdin) = start_server();

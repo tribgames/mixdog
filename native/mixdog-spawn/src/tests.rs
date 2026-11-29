@@ -149,6 +149,7 @@ mod contained {
         let program = format!("{root}\\System32\\PING.EXE");
         let member = winspawn::spawn(
             control.handle,
+            winspawn::Join::BeforeRun,
             &winspawn::Spawn {
                 program: &program,
                 command_line: &format!("{program} -n {pings} 127.0.0.1"),

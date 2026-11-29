@@ -431,7 +431,13 @@ async fn resolve_cwd(ctx: &ToolContext, requested: Option<String>) -> Result<Abs
 
 fn spawn_failure(error: ProcessError) -> ToolError {
     let (code, detail) = match error {
-        ProcessError::PermissionDenied => (ToolErrorCode::PermissionDenied, "permission denied".to_owned()),
+        ProcessError::PermissionDenied { program, os_code } => (
+            ToolErrorCode::PermissionDenied,
+            format!("the system refused to start {program}: {}", mixdog_core_api::domain::process::refusal_reason(os_code)),
+        ),
+        ProcessError::StartUnended { program, pid, error, ending } => {
+            (ToolErrorCode::Io { os_code: None }, mixdog_core_api::domain::process::unended_start(&program, pid, &error, &ending))
+        }
         ProcessError::LimitReached { limit } => (
             ToolErrorCode::Unavailable { capability: "shell".into(), reason: format!("process limit {limit} reached") },
             format!("too many running processes (limit {limit}); wait for one to finish"),
@@ -1151,6 +1157,9 @@ async fn run_queued_shell(q: QueuedShell) {
                     let remaining = q.job.remaining_time_limit_ms(q.runtime.now_ms());
                     let _ = q.processes.arm_time_limit(&q.job.handle, Duration::from_millis(remaining));
                 }
+                if process_env(mixdog_spawn::priority::BG_PRIORITY_ENV).as_deref() != Some("0") {
+                    let _ = q.processes.lower_priority(&q.job.handle);
+                }
             }
         }
     } else {
@@ -1434,7 +1443,7 @@ impl ShellTool {
             }
         };
 
-        let SpawnPlan { spec, env, tee_path, fed_script } = prepare_shell_spawn(
+        let SpawnPlan { spec, env: spawn_env, tee_path, fed_script } = prepare_shell_spawn(
             runtime,
             &ctx.processes,
             &ctx.cancel,
@@ -1453,7 +1462,7 @@ impl ShellTool {
             handle: ProcessHandle(task_id.clone()),
             command: spec,
             cwd,
-            env,
+            env: spawn_env,
             pty: None,
             stdin_piped: fed_script.is_some(),
             output: OutputMode::Separate,
@@ -1600,6 +1609,9 @@ impl ShellTool {
                 let _ = ctx.processes.arm_time_limit(&job.handle, Duration::from_millis(remaining));
             }
             runtime.promote(&job.id);
+            if env(mixdog_spawn::priority::BG_PRIORITY_ENV).as_deref() != Some("0") {
+                let _ = ctx.processes.lower_priority(&job.handle);
+            }
             // A promoted command's tee file is consumed (deleted) when it settles.
             if let Some(tee) = tee_path.clone() {
                 runtime.remove_when_settled(&job, tee).await;

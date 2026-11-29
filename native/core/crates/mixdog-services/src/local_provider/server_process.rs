@@ -525,7 +525,7 @@ impl Launcher for SystemLauncher {
         };
         let (spawned, mut events) = self.0.spawn_subscribed(request).await.map_err(|e| match e {
             ProcessError::ProgramNotFound { .. } => format!("{program}: program not found"),
-            ProcessError::PermissionDenied => format!("{program}: permission denied"),
+            ProcessError::PermissionDenied { os_code, .. } => format!("{program}: {}", mixdog_core_api::domain::process::refusal_reason(os_code)),
             other => format!("{program}: could not start ({other:?})"),
         })?;
         let (tx, rx) = tokio::sync::watch::channel(None);

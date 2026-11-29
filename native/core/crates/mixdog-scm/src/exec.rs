@@ -249,9 +249,13 @@ pub(crate) fn command_label(program: &str, args: &[String]) -> String {
     std::iter::once(program).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")
 }
 
-/// The message Node's `child_process` gives a start the system refused: `spawn <file> <code>`, the file as it was given.
-pub fn spawn_message(program: &str, code: &str) -> String {
-    format!("spawn {program} {code}")
+/// The message Node's `child_process` gives a start the system refused, `spawn <file> <code>` with the file as it was given,
+/// then the system's own words for its error when it has one (`: Access is denied. (os error 5)`).
+pub fn spawn_message(program: &str, code: &str, os_code: Option<i32>) -> String {
+    match os_code {
+        Some(os_code) => format!("spawn {program} {code}: {}", std::io::Error::from_raw_os_error(os_code)),
+        None => format!("spawn {program} {code}"),
+    }
 }
 
 fn spawn_failure(error: ProcessError, program: &str, timing: SpawnTiming) -> ScmFailure {
@@ -259,10 +263,17 @@ fn spawn_failure(error: ProcessError, program: &str, timing: SpawnTiming) -> Scm
         ProcessError::ProgramNotFound { .. } => ScmFailure::Unavailable { capability: program.to_owned() },
         // Node rejects a start the operating system refused with `spawn <code>`, the code libuv names the OS error with: a file
         // the loader cannot run is EFTYPE (ERROR_BAD_EXE_FORMAT) or UNKNOWN (ERROR_EXE_MACHINE_TYPE_MISMATCH), an executable that
-        // needs elevation EACCES. Each caller words it as its Node counterpart does.
-        ProcessError::Io { os_code: Some(code) } => ScmFailure::Spawn { code: mixdog_js::uv_error::os_name(code), timing },
-        // The manager folds the access-denied OS error into its own variant: libuv names it EPERM on Windows, EACCES elsewhere.
-        ProcessError::PermissionDenied => ScmFailure::Spawn { code: if cfg!(windows) { "EPERM" } else { "EACCES" }, timing },
+        // needs elevation EACCES. Each caller words it as its Node counterpart does, with the program and the OS error.
+        ProcessError::Io { os_code: Some(code) } => {
+            ScmFailure::Spawn { program: program.to_owned(), code: mixdog_js::uv_error::os_name(code), os_code: Some(code), timing }
+        }
+        // Without its OS error, a refusal is libuv's access-denied name: EPERM on Windows, EACCES elsewhere.
+        ProcessError::PermissionDenied { os_code, .. } => ScmFailure::Spawn {
+            program: program.to_owned(),
+            code: os_code.map_or(if cfg!(windows) { "EPERM" } else { "EACCES" }, mixdog_js::uv_error::os_name),
+            os_code,
+            timing,
+        },
         ProcessError::Io { os_code: None } => ScmFailure::Io { os_code: None, message: format!("could not start {program}") },
         other => ScmFailure::Io { os_code: None, message: format!("could not start {program}: {other:?}") },
     }

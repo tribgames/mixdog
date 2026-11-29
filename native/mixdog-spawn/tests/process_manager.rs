@@ -119,6 +119,51 @@ async fn three_megabytes_arrive_intact() {
     assert!(bytes == data.as_bytes(), "output differs from the file");
 }
 
+/// A start the OS refuses names the program and the OS error: a directory on Windows (`ERROR_ACCESS_DENIED`), a file
+/// without an execute bit elsewhere (`EACCES`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_start_names_the_program_and_the_os_error() {
+    let refused = scratch_dir("refused").join(if cfg!(windows) { "refused.exe" } else { "refused" });
+    #[cfg(windows)]
+    let os_code = {
+        std::fs::create_dir_all(&refused).unwrap();
+        5
+    };
+    #[cfg(unix)]
+    let os_code = {
+        std::fs::write(&refused, b"#!/bin/sh\n").unwrap();
+        libc::EACCES
+    };
+    let program = refused.to_string_lossy().into_owned();
+    let started = manager().spawn(request(&handle("refused"), CommandSpec::Argv { program: program.clone(), args: vec![] })).await;
+    assert_eq!(started.err(), Some(ProcessError::PermissionDenied { program, os_code: Some(os_code) }));
+}
+
+/// A PowerShell start the system refuses is tried again, but one whose child the system created and that could neither be put
+/// in its job nor then ended is not: that child's end is unconfirmed. The caller gets the child and both errors.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_whose_child_could_not_be_ended_is_reported_and_not_tried_again() {
+    use mixdog_spawn::testing::StartFailure;
+    use mixdog_spawn::testing::fail_starts;
+    use std::sync::atomic::Ordering;
+    let pwsh = || CommandSpec::Argv { program: "pwsh.exe".to_owned(), args: vec![] };
+    let m = manager();
+    let refused = handle("refused-pwsh");
+    let tried = fail_starts(refused.clone(), StartFailure::Refused);
+    let started = m.spawn(request(&refused, pwsh())).await;
+    assert_eq!(started.err(), Some(ProcessError::PermissionDenied { program: "pwsh.exe".to_owned(), os_code: Some(5) }));
+    assert_eq!(tried.load(Ordering::SeqCst), 4, "a refused PowerShell start is tried three more times");
+
+    let unended = handle("unended-pwsh");
+    let tried = fail_starts(unended.clone(), StartFailure::Unended { pid: 4242 });
+    let started = m.spawn(request(&unended, pwsh())).await;
+    let error = std::io::Error::from_raw_os_error(5).to_string();
+    let ending = std::io::Error::from_raw_os_error(6).to_string();
+    assert_eq!(started.err(), Some(ProcessError::StartUnended { program: "pwsh.exe".to_owned(), pid: 4242, error, ending }));
+    assert_eq!(tried.load(Ordering::SeqCst), 1, "the start of a child left unended is not tried again");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn handles_limits_and_errors() {
     let m = manager_with(ProcessConfig { max_processes: 2, input_queue_bytes: 10, ..ProcessConfig::default() });

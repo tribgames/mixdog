@@ -9807,6 +9807,24 @@
     },
     {
       "id": [
+        "rust",
+        "native/mixdog-spawn/Cargo.toml",
+        "test",
+        "atomic_job",
+        "a_packaged_program_starts_beside_another_of_its_package_in_a_job_of_its_own"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs App Installer's app execution alias WindowsPackageManagerMCPServer.exe, which the windows-2022 runner does not have",
+      "replacement": {
+        "kind": "none",
+        "reason": "manual before release: a Windows 11 desktop with App Installer (--run-ignored only)"
+      }
+    },
+    {
+      "id": [
         "node",
         "scripts/rust-core/process-tree.test.mjs",
         "a helper killed after endTree found it alive, before it finished ending the tree, makes endTree fail"

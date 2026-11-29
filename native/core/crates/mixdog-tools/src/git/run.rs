@@ -270,15 +270,21 @@ mod tests {
         assert!(capped.text.starts_with("aaaa\n[output capped at 7 chars; 2 more lines (10 chars) omitted;"));
     }
 
-    /// A process manager whose every start the system refuses for access (libuv's EPERM on Windows, EACCES elsewhere).
-    struct Refused;
+    /// A process manager whose every start the system refuses for access (`ERROR_ACCESS_DENIED` on Windows, EACCES elsewhere),
+    /// noting the program it was asked for.
+    #[derive(Default)]
+    struct Refused(std::sync::Mutex<Option<String>>);
+
+    const REFUSAL: i32 = if cfg!(windows) { 5 } else { 13 };
 
     use mixdog_core_api::domain::process as p;
 
     #[async_trait::async_trait]
     impl p::ProcessManager for Refused {
-        async fn spawn(&self, _request: p::SpawnRequest) -> Result<p::SpawnedProcess, p::ProcessError> {
-            Err(p::ProcessError::PermissionDenied)
+        async fn spawn(&self, request: p::SpawnRequest) -> Result<p::SpawnedProcess, p::ProcessError> {
+            let p::CommandSpec::Argv { program, .. } = request.command else { panic!("git starts as a program and its arguments") };
+            *self.0.lock().unwrap() = Some(program.clone());
+            Err(p::ProcessError::PermissionDenied { program, os_code: Some(REFUSAL) })
         }
         fn subscribe_holding(
             &self,
@@ -318,16 +324,19 @@ mod tests {
         assert_eq!(append_text("a", ""), "a");
     }
 
-    /// `runGit`'s `result.error.code || result.error.message`: the git tool names a refused start by its code alone,
-    /// `git process failed (EPERM)`.
+    /// The git tool names a refused start by the program it started, libuv's code and the system's words for the error.
     #[tokio::test]
-    async fn a_refused_git_start_is_named_by_its_code_alone() {
-        let exec = Exec::new(std::sync::Arc::new(Refused));
+    async fn a_refused_git_start_names_the_program_and_the_os_error() {
+        let refused = std::sync::Arc::new(Refused::default());
+        let exec = Exec::new(std::sync::Arc::clone(&refused) as std::sync::Arc<dyn p::ProcessManager>);
         let cancel = CancellationToken::new();
         let runner = Runner { exec: &exec, cancel: &cancel, lane: mixdog_rt::testing::tokens().maintenance_io };
-        let run = runner.run_in(&std::env::temp_dir(), &[], &["status".to_owned()], true).await;
+        let plan = Plan { command: "status".to_owned(), cwd: std::env::temp_dir(), global_args: vec![], operation: "status".to_owned(), args: vec![] };
+        let run = runner.run(&plan, &["status".to_owned()], true).await;
+        let program = refused.0.lock().unwrap().clone().expect("git was asked to start");
         let code = if cfg!(windows) { "EPERM" } else { "EACCES" };
-        assert!(matches!(&run.error, Some(RunError::Spawn(text)) if text == code), "the start is named {code}");
+        let os = std::io::Error::from_raw_os_error(REFUSAL);
+        assert_eq!(failure_reason(&plan, &run), format!("git process failed (spawn {program} {code}: {os})"));
     }
 }
 
@@ -372,9 +381,8 @@ impl Runner<'_> {
             Err(ScmFailure::Cancelled) => GitRun::failed(RunError::Aborted),
             Err(ScmFailure::TimedOut { .. }) => GitRun::failed(RunError::TimedOut),
             Err(ScmFailure::OutputTooLarge { .. }) => GitRun::failed(RunError::Overflow),
-            // `result.error.code || result.error.message`: a refused start is named by its code alone.
             Err(ScmFailure::Spawn { code: "ENOENT", .. }) => GitRun::failed(RunError::NotFound),
-            Err(ScmFailure::Spawn { code, .. }) => GitRun::failed(RunError::Spawn(code.to_owned())),
+            // A refused start names the program, its code and the OS error.
             Err(other) => GitRun::failed(RunError::Spawn(other.to_string())),
         }
     }

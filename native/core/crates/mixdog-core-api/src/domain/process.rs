@@ -188,7 +188,19 @@ pub enum ProcessError {
     ProgramNotFound {
         program: String,
     },
-    PermissionDenied,
+    /// The OS refused to start `program` (as the request named it); `os_code` is its error.
+    PermissionDenied {
+        program: String,
+        os_code: Option<i32>,
+    },
+    /// The OS created `program`'s process `pid`, its start then failed (`error`), and ending it failed too (`ending`): it may
+    /// still exist, suspended. Never retried, since its end is unconfirmed.
+    StartUnended {
+        program: String,
+        pid: u32,
+        error: String,
+        ending: String,
+    },
     /// An explicitly configured live-process cap (`ProcessConfig::max_processes > 0`) was reached.
     LimitReached {
         limit: u32,
@@ -213,6 +225,17 @@ pub enum ProcessError {
     Io {
         os_code: Option<i32>,
     },
+}
+
+/// The OS's words for the error of a refused start, with its code (`Access is denied. (os error 5)`); `permission denied`
+/// when there is no code.
+pub fn refusal_reason(os_code: Option<i32>) -> String {
+    os_code.map_or_else(|| "permission denied".to_owned(), |code| std::io::Error::from_raw_os_error(code).to_string())
+}
+
+/// What a [`ProcessError::StartUnended`] tells: the program, why its start failed, and its process that may be left.
+pub fn unended_start(program: &str, pid: u32, error: &str, ending: &str) -> String {
+    format!("{program} could not be started: {error}; its suspended process {pid} could not be ended either ({ending}) and may still exist")
 }
 
 /// The full queue of [`ProcessError::Overloaded`]. Callers act differently: a full spawn
@@ -314,6 +337,12 @@ pub trait ProcessManager: Send + Sync {
     fn arm_time_limit(&self, handle: &ProcessHandle, limit: Duration) -> Result<(), ProcessError> {
         let _ = (handle, limit);
         Err(ProcessError::UnknownHandle)
+    }
+    /// Lowers the root process of `handle` to below-normal scheduling priority (never raises an
+    /// already-lower process, best-effort). Default is a no-op for fake/scripted managers.
+    fn lower_priority(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+        let _ = handle;
+        Ok(())
     }
 }
 

@@ -70,7 +70,9 @@ pub struct Processes(Arc<dyn ProcessManager>, DurabilityIo);
 fn spawn_failure(error: ProcessError, program: &str) -> ProcessResult {
     let (message, kind) = match error {
         ProcessError::ProgramNotFound { .. } => (format!("{program}: program not found"), "NotFound"),
-        ProcessError::PermissionDenied => (format!("{program}: permission denied"), "PermissionDenied"),
+        ProcessError::PermissionDenied { os_code, .. } => {
+            (format!("{program}: {}", mixdog_core_api::domain::process::refusal_reason(os_code)), "PermissionDenied")
+        }
         other => (format!("{program}: could not start ({other:?})"), "Other"),
     };
     ProcessResult { code: -1, error: message, error_code: kind.to_owned(), ..Default::default() }

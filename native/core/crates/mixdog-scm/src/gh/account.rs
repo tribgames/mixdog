@@ -96,7 +96,7 @@ mod tests {
         async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
             match self.0 {
                 Start::Missing => Err(ProcessError::ProgramNotFound { program: format!("{:?}", request.command) }),
-                Start::Refused => Err(ProcessError::PermissionDenied),
+                Start::Refused => Err(ProcessError::PermissionDenied { program: "gh".to_owned(), os_code: None }),
                 Start::Exits { .. } => Ok(SpawnedProcess { handle: request.handle, pid: 1 }),
             }
         }
@@ -374,9 +374,10 @@ impl Scm {
                 Err(ScmFailure::refused("INSTALL_UNAVAILABLE", format!("{manager} is unavailable. Install {label} from {homepage} and try again.")))
             }
             // `run` (`cli-run.ts`) answers any other refused start with execFile's message as stderr, its last line the detail.
-            Err(ScmFailure::Spawn { code, .. }) => {
-                Err(ScmFailure::refused("INSTALL_FAILED", format!("{program} could not install {label}: {}", crate::exec::spawn_message(program, code))))
-            }
+            Err(ScmFailure::Spawn { code, os_code, .. }) => Err(ScmFailure::refused(
+                "INSTALL_FAILED",
+                format!("{program} could not install {label}: {}", crate::exec::spawn_message(program, code, os_code)),
+            )),
             Err(other) => Err(other),
         }
     }

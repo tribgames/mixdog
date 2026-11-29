@@ -154,10 +154,10 @@ pub enum ScmFailure {
     /// kind and never from text.
     #[error("{capability} is not available")]
     Unavailable { capability: String },
-    /// The operating system refused to start the program for a reason other than its absence; Node threw `spawn <CODE>` with that
-    /// libuv code (`UNKNOWN` for a file the loader cannot run).
-    #[error("spawn {code}")]
-    Spawn { code: &'static str, timing: crate::exec::SpawnTiming },
+    /// The operating system refused to start `program` for a reason other than its absence; Node threw `spawn <CODE>` with the
+    /// libuv code of `os_code` (`UNKNOWN` for a file the loader cannot run). Its text names the program and the OS error.
+    #[error("{}", crate::exec::spawn_message(.program, .code, *.os_code))]
+    Spawn { program: String, code: &'static str, os_code: Option<i32>, timing: crate::exec::SpawnTiming },
     #[error("{command} timed out after {millis}ms")]
     TimedOut { command: String, millis: u64 },
     #[error("{command} exceeded {limit} output bytes")]
@@ -258,9 +258,12 @@ impl From<ScmFailure> for CoreError {
                 CoreError::DomainError { domain: domain.into(), code: Some(CODE_COMMAND_FAILED.into()), message: Some(text.into()), detail: None }
             }
             ScmFailure::Unavailable { capability } => CoreError::CapabilityUnavailable { capability: capability.into(), detail: Arc::from("") },
-            ScmFailure::Spawn { code, .. } => {
-                CoreError::DomainError { domain: GIT_DOMAIN.into(), code: Some(code.into()), message: Some(format!("spawn {code}").into()), detail: None }
-            }
+            ScmFailure::Spawn { program, code, os_code, .. } => CoreError::DomainError {
+                domain: GIT_DOMAIN.into(),
+                code: Some(code.into()),
+                message: Some(crate::exec::spawn_message(&program, code, os_code).into()),
+                detail: None,
+            },
             ScmFailure::TimedOut { command, millis } => CoreError::DomainError {
                 domain: GIT_DOMAIN.into(),
                 code: Some(CODE_TIMED_OUT.into()),

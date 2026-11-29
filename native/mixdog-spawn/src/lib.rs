@@ -20,6 +20,7 @@ pub mod manager;
 mod osproc;
 pub mod owned;
 pub mod ports;
+pub mod priority;
 mod pty;
 pub mod service;
 pub mod survivors;
@@ -118,6 +119,7 @@ pub mod testing {
     static LAUNCH_WINDOW: Seam = Seam::new();
     static ANSWER_WINDOW: Seam = Seam::new();
     static CREATED_WINDOW: Seam = Seam::new();
+    static JOINED_WINDOW: Seam = Seam::new();
 
     static WAITER_FAILURE: std::sync::Mutex<Option<(mixdog_protocol::ProcessHandle, tokio::sync::oneshot::Sender<u32>)>> = std::sync::Mutex::new(None);
 
@@ -137,9 +139,8 @@ pub mod testing {
         Ok(())
     }
 
-    /// The next Windows spawn parks on its launch thread right after the OS created its child,
-    /// until [`release_created_window`]: the moment the helper dying used to leave a suspended
-    /// child outside the job.
+    /// The next Windows spawn parks on its launch thread right after the system created its child,
+    /// in its job or not, until [`release_created_window`].
     pub fn arm_created_window() {
         CREATED_WINDOW.arm();
     }
@@ -153,9 +154,63 @@ pub mod testing {
         CREATED_WINDOW.release();
     }
 
+    /// The next Windows spawn parks on its launch thread once its child is in its job, until
+    /// [`release_joined_window`]: an owned worker's right after its creation, any other child's
+    /// after its assignment, before it runs.
+    pub fn arm_joined_window() {
+        JOINED_WINDOW.arm();
+    }
+
+    /// Blocks until a spawn is parked in the window.
+    pub fn wait_joined_window_entered() {
+        JOINED_WINDOW.wait_entered();
+    }
+
+    pub fn release_joined_window() {
+        JOINED_WINDOW.release();
+    }
+
     #[cfg(windows)]
-    pub(crate) fn created_window() {
-        CREATED_WINDOW.pass();
+    pub(crate) fn spawn_window(stage: crate::winspawn::Stage) {
+        match stage {
+            crate::winspawn::Stage::Created => CREATED_WINDOW.pass(),
+            crate::winspawn::Stage::Joined => JOINED_WINDOW.pass(),
+        }
+    }
+
+    /// How [`fail_starts`] fails a start.
+    #[cfg(windows)]
+    pub enum StartFailure {
+        /// The system refuses it (`ERROR_ACCESS_DENIED`).
+        Refused,
+        /// The system created the child `pid`, assigning it to its job failed (`ERROR_ACCESS_DENIED`), and ending it failed
+        /// too (`ERROR_INVALID_HANDLE`).
+        Unended { pid: u32 },
+    }
+
+    #[cfg(windows)]
+    static START_FAILURES: std::sync::Mutex<Vec<(mixdog_protocol::ProcessHandle, StartFailure, std::sync::Arc<std::sync::atomic::AtomicUsize>)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Every piped start of `handle` fails with `failure`, creating nothing; the count is of the starts tried.
+    #[cfg(windows)]
+    pub fn fail_starts(handle: mixdog_protocol::ProcessHandle, failure: StartFailure) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        let tried = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        START_FAILURES.lock().unwrap().push((handle, failure, std::sync::Arc::clone(&tried)));
+        tried
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn start_failure(handle: &mixdog_protocol::ProcessHandle) -> Option<std::io::Error> {
+        let failures = START_FAILURES.lock().unwrap();
+        let (_, failure, tried) = failures.iter().find(|(failing, ..)| failing == handle)?;
+        tried.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(match failure {
+            StartFailure::Refused => std::io::Error::from_raw_os_error(5),
+            StartFailure::Unended { pid } => {
+                crate::winspawn::Unended { pid: *pid, error: std::io::Error::from_raw_os_error(5), ending: std::io::Error::from_raw_os_error(6) }.into_error()
+            }
+        })
     }
 
     /// The next spawn parks on its launch thread before it creates its child, until

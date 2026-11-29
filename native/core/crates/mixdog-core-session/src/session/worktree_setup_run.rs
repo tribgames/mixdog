@@ -275,11 +275,25 @@ mod tests {
         assert_eq!(end_status(false, None, Some(0)), SetupStatus::Completed);
         assert_eq!(end_status(false, None, Some(2)), SetupStatus::Failed);
     }
+
+    /// A command the system refused to start says so in its output with the program and the system's error.
+    #[test]
+    fn a_refused_start_names_the_program_and_the_system_error() {
+        let refused = ProcessError::PermissionDenied { program: "npm.exe".to_owned(), os_code: Some(5) };
+        let system = std::io::Error::from_raw_os_error(5);
+        assert_eq!(spawn_message(&refused, "npm"), format!("the system refused to start npm.exe: {system}\n"));
+    }
 }
 
 fn spawn_message(error: &ProcessError, file: &str) -> String {
     match error {
         ProcessError::ProgramNotFound { program } => format!("spawn {program} ENOENT\n"),
+        ProcessError::PermissionDenied { program, os_code } => {
+            format!("the system refused to start {program}: {}\n", mixdog_core_api::domain::process::refusal_reason(*os_code))
+        }
+        ProcessError::StartUnended { program, pid, error, ending } => {
+            format!("{}\n", mixdog_core_api::domain::process::unended_start(program, *pid, error, ending))
+        }
         other => format!("spawn {file} failed: {other:?}\n"),
     }
 }

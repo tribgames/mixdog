@@ -62,7 +62,7 @@ fn domain_error(domain: &str, code: &str) -> CoreError {
 }
 
 /// A process failure as the core's error: a missing program is a missing capability, a full queue
-/// is `queueFull`, everything else a coded domain failure.
+/// is `queueFull`, everything else a coded domain failure; a refused start's message names the program and the system's error.
 fn process_failure(error: ProcessError) -> CoreError {
     match error {
         ProcessError::ProgramNotFound { program } => CoreError::CapabilityUnavailable { capability: program.into(), detail: "".into() },
@@ -75,7 +75,18 @@ fn process_failure(error: ProcessError) -> CoreError {
         },
         ProcessError::UnknownHandle => domain_error("process", "UNKNOWN_HANDLE"),
         ProcessError::HandleInUse => domain_error("process", "HANDLE_IN_USE"),
-        ProcessError::PermissionDenied => domain_error("process", "PERMISSION_DENIED"),
+        ProcessError::PermissionDenied { program, os_code } => CoreError::DomainError {
+            domain: "process".into(),
+            code: Some("PERMISSION_DENIED".into()),
+            message: Some(format!("the system refused to start {program}: {}", mixdog_core_api::domain::process::refusal_reason(os_code)).into()),
+            detail: None,
+        },
+        ProcessError::StartUnended { program, pid, error, ending } => CoreError::DomainError {
+            domain: "process".into(),
+            code: Some("START_UNENDED".into()),
+            message: Some(mixdog_core_api::domain::process::unended_start(&program, pid, &error, &ending).into()),
+            detail: None,
+        },
         // A wire owner never names a scope, so only an in-process computer helper is refused this way; it is a refusal to start.
         ProcessError::Revoked => domain_error("process", "PERMISSION_DENIED"),
         ProcessError::CleanupIncomplete => domain_error("process", "CLEANUP_INCOMPLETE"),

@@ -3080,3 +3080,213 @@ fn local_shell_admission_reads_max_concurrent_shells_from_env() {
     let invalid = LocalShellAdmission::from_env(&|k| (k == "MIXDOG_MAX_CONCURRENT_SHELLS").then(|| "0".to_owned()));
     assert_eq!(invalid.max_shells(), 64);
 }
+
+#[cfg(windows)]
+type PriorityRaw = Option<u32>;
+#[cfg(unix)]
+type PriorityRaw = Option<i32>;
+
+/// A child's priority as the shell tool got it, before promotion.
+#[derive(Clone, Copy)]
+struct Launched {
+    raw: PriorityRaw,
+    /// At or below below-normal already, which a demotion leaves as it is.
+    low: bool,
+}
+
+/// Wraps a real `LocalProcessManager`: every spawned child is moved to normal scheduling priority where the OS allows it, its launch
+/// priority is kept for the assertions, and an optional hook runs right after spawn (before promotion) to test live opt-out evaluation.
+struct NormalPriorityProcesses {
+    inner: Arc<mixdog_spawn::LocalProcessManager>,
+    launched: Mutex<HashMap<u32, Launched>>,
+    on_spawn: Mutex<Option<Box<dyn FnMut(u32) + Send>>>,
+}
+
+impl NormalPriorityProcesses {
+    fn new(inner: Arc<mixdog_spawn::LocalProcessManager>) -> Self {
+        Self { inner, launched: Mutex::new(HashMap::new()), on_spawn: Mutex::new(None) }
+    }
+
+    fn prepare_spawned(&self, pid: u32) {
+        use mixdog_spawn::priority::inspect;
+        // An unprivileged Unix child cannot be raised above the positive nice it inherits from the runner.
+        let _ = inspect::set_normal(pid);
+        let launched = Launched { raw: inspect::priority_raw(pid), low: inspect::is_below_normal(pid) || inspect::is_lower_than_below_normal(pid) };
+        self.launched.lock().unwrap().insert(pid, launched);
+        if let Some(hook) = self.on_spawn.lock().unwrap().as_mut() {
+            hook(pid);
+        }
+    }
+
+    fn launched(&self, pid: u32) -> Launched {
+        *self.launched.lock().unwrap().get(&pid).expect("the job's child was spawned through this manager")
+    }
+}
+
+#[async_trait]
+impl ProcessManager for NormalPriorityProcesses {
+    async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+        let spawned = self.inner.spawn(request).await?;
+        self.prepare_spawned(spawned.pid);
+        Ok(spawned)
+    }
+
+    async fn spawn_subscribed(&self, request: SpawnRequest) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
+        let (spawned, events) = self.inner.spawn_subscribed(request).await?;
+        self.prepare_spawned(spawned.pid);
+        Ok((spawned, events))
+    }
+
+    async fn spawn_subscribed_cancellable(
+        &self,
+        request: SpawnRequest,
+        cancel: CancellationToken,
+    ) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
+        let (spawned, events) = self.inner.spawn_subscribed_cancellable(request, cancel).await?;
+        self.prepare_spawned(spawned.pid);
+        Ok((spawned, events))
+    }
+
+    fn subscribe(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+        self.inner.subscribe(handle, from_seq)
+    }
+
+    fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+        self.inner.subscribe_holding(handle, from_seq)
+    }
+
+    async fn write_stdin(&self, handle: &ProcessHandle, bytes: Vec<u8>) -> Result<(), ProcessError> {
+        self.inner.write_stdin(handle, bytes).await
+    }
+
+    async fn write_stdin_whole(&self, handle: &ProcessHandle, bytes: Vec<u8>) -> Result<(), ProcessError> {
+        self.inner.write_stdin_whole(handle, bytes).await
+    }
+
+    fn close_stdin(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+        self.inner.close_stdin(handle)
+    }
+
+    fn resize_pty(&self, handle: &ProcessHandle, size: PtySize) -> Result<(), ProcessError> {
+        self.inner.resize_pty(handle, size)
+    }
+
+    fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+        self.inner.kill(handle)
+    }
+
+    fn terminate(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+        self.inner.terminate(handle)
+    }
+
+    fn list(&self) -> Vec<ProcessInfo> {
+        self.inner.list()
+    }
+
+    fn claim(&self, handle: &ProcessHandle, owner: ProcessOwner, time_limit: Option<std::time::Duration>) -> Result<(), ProcessError> {
+        self.inner.claim(handle, owner, time_limit)
+    }
+
+    fn arm_time_limit(&self, handle: &ProcessHandle, limit: std::time::Duration) -> Result<(), ProcessError> {
+        self.inner.arm_time_limit(handle, limit)
+    }
+
+    fn lower_priority(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+        self.inner.lower_priority(handle)
+    }
+}
+
+/// Promoted background shell jobs run below normal priority (`shell-jobs.mjs:122-128`, `:626`)
+/// via the process manager's owned root, honour `MIXDOG_BG_PRIORITY=0` evaluated live at promotion,
+/// never raise a process already below normal, and ignore exited processes safely. Each expectation
+/// follows the priority the job launched at, which on Unix is at least the runner's nice.
+#[tokio::test]
+async fn promoted_background_shell_runs_below_normal_priority_unless_opted_out() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    use mixdog_spawn::priority;
+
+    let mut rig = rig();
+    let local_pm = Arc::new(mixdog_spawn::LocalProcessManager::new(rig.tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
+    let normal_pm = Arc::new(NormalPriorityProcesses::new(local_pm));
+    rig.manager = normal_pm.clone();
+    let owner = ThreadId::from("t");
+
+    // 1. A job launched above below-normal is below normal after promotion; one launched at or below it is not raised.
+    let started = body(
+        rig.shell
+            .run(&ctx(&rig, "bg-prio-default"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &|_| None)
+            .await,
+    );
+    assert!(started.starts_with("background task\n"), "{started}");
+    let job = rig.runtime.get(&owner, "task-bg-prio-default").expect("promoted job exists");
+    assert!(job.pid > 0, "real child has a pid");
+    let launched = normal_pm.launched(job.pid);
+    if launched.low {
+        assert_eq!(priority::inspect::priority_raw(job.pid), launched.raw, "a job launched at or below below-normal keeps its priority");
+    } else {
+        assert!(
+            priority::inspect::is_below_normal(job.pid),
+            "promoted job pid {} launched at {:?} should be below normal (raw={:?})",
+            job.pid,
+            launched.raw,
+            priority::inspect::priority_raw(job.pid),
+        );
+    }
+
+    // 2. Lowering a process already strictly below below-normal through the manager must never raise it.
+    if !priority::inspect::is_lower_than_below_normal(job.pid) {
+        assert!(priority::inspect::lower_to_idle(job.pid), "test process can lower its child below below-normal");
+    }
+    assert!(priority::inspect::is_lower_than_below_normal(job.pid));
+    let lowered = priority::inspect::priority_raw(job.pid);
+    rig.manager.lower_priority(&job.handle).expect("lowering live handle succeeds");
+    assert_eq!(priority::inspect::priority_raw(job.pid), lowered, "demotion must never raise an already-lower process");
+
+    // 3. After exit, lowering through the manager refuses with AlreadyExited instead of touching a reused PID.
+    rig.task.call(&ctx(&rig, "cancel-bg-prio-default"), serde_json::json!({"action": "cancel", "task_id": "task-bg-prio-default"})).await.unwrap();
+    job.settled().await;
+    assert!(matches!(rig.manager.lower_priority(&job.handle), Err(ProcessError::AlreadyExited | ProcessError::UnknownHandle)));
+
+    // 4. MIXDOG_BG_PRIORITY=0 leaves a job at the priority it launched at.
+    let opt_out = |key: &str| (key == priority::BG_PRIORITY_ENV).then(|| "0".to_owned());
+    let started = body(
+        rig.shell
+            .run(&ctx(&rig, "bg-prio-optout"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &opt_out)
+            .await,
+    );
+    assert!(started.starts_with("background task\n"), "{started}");
+    let optout_job = rig.runtime.get(&owner, "task-bg-prio-optout").expect("opt-out job exists");
+    assert_eq!(
+        priority::inspect::priority_raw(optout_job.pid),
+        normal_pm.launched(optout_job.pid).raw,
+        "MIXDOG_BG_PRIORITY=0 must leave the promoted job at its launch priority",
+    );
+    rig.task.call(&ctx(&rig, "cancel-bg-prio-optout"), serde_json::json!({"action": "cancel", "task_id": "task-bg-prio-optout"})).await.unwrap();
+    optout_job.settled().await;
+
+    // 5. Opt-out is read live at promotion (not snapshotted when ShellTool::run begins):
+    // flipping the env to MIXDOG_BG_PRIORITY=0 after spawn but before promotion prevents demotion.
+    let live_opt_out = Arc::new(AtomicBool::new(false));
+    let flip = live_opt_out.clone();
+    *normal_pm.on_spawn.lock().unwrap() = Some(Box::new(move |_| {
+        flip.store(true, Ordering::SeqCst);
+    }));
+    let live_env = |key: &str| (key == priority::BG_PRIORITY_ENV && live_opt_out.load(Ordering::SeqCst)).then(|| "0".to_owned());
+    let started = body(
+        rig.shell
+            .run(&ctx(&rig, "bg-prio-live-optout"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &live_env)
+            .await,
+    );
+    *normal_pm.on_spawn.lock().unwrap() = None;
+    assert!(started.starts_with("background task\n"), "{started}");
+    let live_job = rig.runtime.get(&owner, "task-bg-prio-live-optout").expect("live opt-out job exists");
+    assert_eq!(
+        priority::inspect::priority_raw(live_job.pid),
+        normal_pm.launched(live_job.pid).raw,
+        "MIXDOG_BG_PRIORITY=0 set before promotion must take effect live",
+    );
+    rig.task.call(&ctx(&rig, "cancel-bg-prio-live-optout"), serde_json::json!({"action": "cancel", "task_id": "task-bg-prio-live-optout"})).await.unwrap();
+    live_job.settled().await;
+}

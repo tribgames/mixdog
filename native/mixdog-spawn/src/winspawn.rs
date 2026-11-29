@@ -1,10 +1,19 @@
 //! Starting a Windows child. Shared by the stdio helper binary and the core library, which each
 //! compile this file.
 //!
-//! The child is created inside its job object (`PROC_THREAD_ATTRIBUTE_JOB_LIST`), already
-//! running: there is no instant at which it exists outside the job, and nothing is left suspended
-//! when this process dies at any point. It inherits exactly the handles meant for it
-//! (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), never the pipe ends of another child this process runs.
+//! A child is in its job object before it runs, so it starts nothing outside the job, and it
+//! inherits exactly the handles meant for it (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), never the pipe
+//! ends of another child this process runs. It joins the job in one of two ways ([`Join`]):
+//! - Mixdog's own workers are created in it (`PROC_THREAD_ATTRIBUTE_JOB_LIST`): there is no instant
+//!   at which they exist outside it, whenever this process dies.
+//! - Any other program is created suspended, assigned to the job, then let run. Created with its
+//!   job in the attribute list, a program of an MSIX package was refused (`ERROR_ACCESS_DENIED`)
+//!   while another process of its package ran (App Installer's aliases, Windows 11 build 26300);
+//!   assigned after its creation, it started. This process ending between the creation and the
+//!   assignment leaves the child suspended outside the job, holding its image and its copies of the
+//!   pipe ends. Only a job this process runs in, kills on close and did not let the child leave ends
+//!   it then: the `mixdog` launcher's does (`mixdog-entry` `handoff.rs`); the desktop app's lets the
+//!   core's children leave it silently, and nothing does.
 #![allow(dead_code)]
 
 use std::ffi::OsString;
@@ -26,7 +35,9 @@ use windows_sys::Win32::Foundation::DuplicateHandle;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 use windows_sys::Win32::System::Threading::CREATE_UNICODE_ENVIRONMENT;
 use windows_sys::Win32::System::Threading::CreateProcessW;
 use windows_sys::Win32::System::Threading::DeleteProcThreadAttributeList;
@@ -39,6 +50,7 @@ use windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_HANDLE_LIST;
 use windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_JOB_LIST;
 use windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE;
 use windows_sys::Win32::System::Threading::PROCESS_INFORMATION;
+use windows_sys::Win32::System::Threading::ResumeThread;
 use windows_sys::Win32::System::Threading::STARTF_USESTDHANDLES;
 use windows_sys::Win32::System::Threading::STARTUPINFOEXW;
 use windows_sys::Win32::System::Threading::TerminateProcess;
@@ -308,13 +320,61 @@ impl Drop for AttributeList {
     }
 }
 
-/// Starts `spec` inside `job`.
-pub(crate) fn spawn(job: HANDLE, spec: &Spawn<'_>) -> io::Result<WinProcess> {
-    spawn_observed(job, spec, || {})
+/// How a child joins its job.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Join {
+    /// Created in it. For Mixdog's own programs only: a program of an MSIX package can be refused so.
+    AtCreation,
+    /// Created suspended, then assigned to it and resumed.
+    BeforeRun,
 }
 
-/// [`spawn`], running `observe` at the first instant the OS has the child, before this returns.
-pub(crate) fn spawn_observed(job: HANDLE, spec: &Spawn<'_>, observe: impl FnOnce()) -> io::Result<WinProcess> {
+/// A point of a start that [`spawn_observed`] reports.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Stage {
+    /// The system has created the child: already in its job with [`Join::AtCreation`], not yet with [`Join::BeforeRun`].
+    Created,
+    /// The child is in its job: the same instant with [`Join::AtCreation`], before it runs with [`Join::BeforeRun`].
+    Joined,
+}
+
+/// A start that failed once the system had created its child, which could not then be ended: it may still exist, suspended.
+/// [`spawn`] returns it inside an [`io::Error`] of the start's error's kind.
+#[derive(Debug)]
+pub(crate) struct Unended {
+    pub(crate) pid: u32,
+    /// Why the start failed.
+    pub(crate) error: io::Error,
+    /// Why the child could not be ended or waited for.
+    pub(crate) ending: io::Error,
+}
+
+impl Unended {
+    pub(crate) fn into_error(self) -> io::Error {
+        io::Error::new(self.error.kind(), self)
+    }
+
+    /// The one `error` carries.
+    pub(crate) fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
+impl std::fmt::Display for Unended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}; the suspended child {} could not be ended: {}", self.error, self.pid, self.ending)
+    }
+}
+
+impl std::error::Error for Unended {}
+
+/// Starts `spec` inside `job`.
+pub(crate) fn spawn(job: HANDLE, join: Join, spec: &Spawn<'_>) -> io::Result<WinProcess> {
+    spawn_observed(job, join, spec, |_| {})
+}
+
+/// [`spawn`], running `observe` at each [`Stage`] of the start, in order, before this returns.
+pub(crate) fn spawn_observed(job: HANDLE, join: Join, spec: &Spawn<'_>, mut observe: impl FnMut(Stage)) -> io::Result<WinProcess> {
     ensure_spec_has_no_nuls(spec)?;
     let application = resolve_program(spec.program, spec.env)?;
     let null_device;
@@ -332,9 +392,12 @@ pub(crate) fn spawn_observed(job: HANDLE, spec: &Spawn<'_>, observe: impl FnOnce
         Stdio::Console(_) => (0, 0, None),
     };
 
-    let mut list = AttributeList::new(2)?;
+    let at_creation = join == Join::AtCreation;
+    let mut list = AttributeList::new(1 + u32::from(at_creation))?;
     let job_list = [job];
-    list.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, job_list.as_ptr().cast(), std::mem::size_of::<HANDLE>())?;
+    if at_creation {
+        list.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, job_list.as_ptr().cast(), std::mem::size_of::<HANDLE>())?;
+    }
     let handle_list = duplicates.as_ref().map(|d| [d[0].0, d[1].0, d[2].0]);
     match (&spec.stdio, &handle_list) {
         (Stdio::Handles { .. }, Some(handles)) => {
@@ -363,6 +426,7 @@ pub(crate) fn spawn_observed(job: HANDLE, spec: &Spawn<'_>, observe: impl FnOnce
     let environment = spec.env.map(environment_block);
     let directory = spec.cwd.map(wide);
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let suspended = if at_creation { 0 } else { CREATE_SUSPENDED };
     let created = unsafe {
         CreateProcessW(
             application.as_ptr(),
@@ -370,7 +434,7 @@ pub(crate) fn spawn_observed(job: HANDLE, spec: &Spawn<'_>, observe: impl FnOnce
             std::ptr::null(),
             std::ptr::null(),
             inherit,
-            flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            flags | suspended | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
             environment.as_ref().map_or(std::ptr::null(), |e| e.as_ptr().cast()),
             directory.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
             &startup.StartupInfo,
@@ -380,9 +444,25 @@ pub(crate) fn spawn_observed(job: HANDLE, spec: &Spawn<'_>, observe: impl FnOnce
     if created == 0 {
         return Err(io::Error::last_os_error());
     }
-    unsafe { CloseHandle(info.hThread) };
     let process = WinProcess { pid: info.dwProcessId, handle: info.hProcess };
-    observe();
+    observe(Stage::Created);
+    let started = if at_creation {
+        observe(Stage::Joined);
+        Ok(())
+    } else if unsafe { AssignProcessToJobObject(job, info.hProcess) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        observe(Stage::Joined);
+        if unsafe { ResumeThread(info.hThread) } == u32::MAX { Err(io::Error::last_os_error()) } else { Ok(()) }
+    };
+    unsafe { CloseHandle(info.hThread) };
+    if let Err(error) = started {
+        // Ended and waited for before the error is answered: the suspended child then holds nothing of this process's.
+        if let Err(ending) = process.terminate(1).and_then(|()| process.wait()) {
+            return Err(Unended { pid: process.pid, error, ending }.into_error());
+        }
+        return Err(error);
+    }
     Ok(process)
 }
 
@@ -406,7 +486,7 @@ mod tests {
     fn refusal(program: &str, command_line: &str, env: Option<&[(OsString, OsString)]>) -> io::ErrorKind {
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         assert!(!job.is_null());
-        let started = spawn(job, &Spawn { program, command_line, cwd: None, env, stdio: Stdio::Handles { stdin: None, stdout: None, stderr: None } });
+        let started = spawn(job, Join::BeforeRun, &Spawn { program, command_line, cwd: None, env, stdio: Stdio::Handles { stdin: None, stdout: None, stderr: None } });
         let kind = match started {
             Ok(process) => {
                 let _ = process.terminate(1);
@@ -451,6 +531,7 @@ mod tests {
         assert!(!job.is_null());
         let started = spawn(
             job,
+            Join::AtCreation,
             &Spawn { program: &exe, command_line: &line, cwd: Some(&dir), env: Some(&env), stdio: Stdio::Handles { stdin: None, stdout: None, stderr: None } },
         );
         let outcome = match &started {

@@ -116,13 +116,16 @@ pub(crate) const RESPONSE_MARKER: &str = "@@MIXCU@@";
 /// is, with no `Error:` line and no recovery.
 pub(crate) const REPORTED_CODE: &str = "computer_reported";
 /// The helper-start failure in Node's words, which ride the bridge reply as is: ENOENT, EACCES, EAGAIN, EMFILE and ENFILE read
-/// `computer host failed to start: spawn <path> <CODE>`; any other code reads `spawn <CODE>`. Windows error 193 is libuv's EFTYPE,
-/// any other unnamed OS code UNKNOWN. `None` for a refusal that is not an OS spawn failure (a full queue, the process limit).
+/// `computer host failed to start: spawn <path> <CODE>`, a refusal followed by the OS error; any other code reads `spawn <CODE>`.
+/// Windows error 193 is libuv's EFTYPE, any other unnamed OS code UNKNOWN. `None` for a refusal that is not an OS spawn failure (a
+/// full queue, the process limit).
 fn node_spawn_message(binary: &Path, error: &ProcessError) -> Option<String> {
     let path = binary.display();
     match error {
         ProcessError::ProgramNotFound { .. } => Some(format!("computer host failed to start: spawn {path} ENOENT")),
-        ProcessError::PermissionDenied => Some(format!("computer host failed to start: spawn {path} EACCES")),
+        ProcessError::PermissionDenied { os_code, .. } => {
+            Some(format!("computer host failed to start: {}", mixdog_scm::exec::spawn_message(&path.to_string(), "EACCES", *os_code)))
+        }
         ProcessError::Io { os_code } => {
             let code = if cfg!(windows) && *os_code == Some(193) { "EFTYPE" } else { "UNKNOWN" };
             Some(format!("spawn {code}"))
@@ -1812,7 +1815,11 @@ done
         }
         // Node words an EACCES start like ENOENT (also asynchronous, with the path); a refusal
         // that is not an OS failure keeps the backend's own wording.
-        assert_eq!(node_spawn_message(Path::new("/x/h"), &ProcessError::PermissionDenied).as_deref(), Some("computer host failed to start: spawn /x/h EACCES"));
+        let refused = ProcessError::PermissionDenied { program: "/x/h".to_owned(), os_code: None };
+        assert_eq!(node_spawn_message(Path::new("/x/h"), &refused).as_deref(), Some("computer host failed to start: spawn /x/h EACCES"));
+        let refused = ProcessError::PermissionDenied { program: "/x/h".to_owned(), os_code: Some(5) };
+        let os = std::io::Error::from_raw_os_error(5);
+        assert_eq!(node_spawn_message(Path::new("/x/h"), &refused), Some(format!("computer host failed to start: spawn /x/h EACCES: {os}")));
         assert_eq!(node_spawn_message(Path::new("/x/h"), &ProcessError::LimitReached { limit: 1 }), None);
     }
 }

@@ -376,8 +376,9 @@ mod imp {
             }
         }
 
-        /// The job a child is created in (`crate::winspawn::spawn`): it is a member from its first
-        /// instruction, so it can neither start anything outside the job nor outlive it suspended.
+        /// The job a child joins before it runs (`crate::winspawn::spawn`): it is a member from its first
+        /// instruction, so it starts nothing outside the job. A child created suspended is outside it until its
+        /// assignment ([`crate::winspawn::Join`]).
         pub(crate) fn job(&self) -> HANDLE {
             *self.handle()
         }

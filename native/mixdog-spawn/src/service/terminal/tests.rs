@@ -686,6 +686,35 @@ fn a_tab_no_client_attached_leaves_no_feed_once_the_tab_layer_disposes_it() {
     });
 }
 
+/// A tab whose shell the system refuses to start (a directory named as a program: `ERROR_ACCESS_DENIED`) is answered with the
+/// refusal's code and a message naming the program and the system's words for the error.
+#[cfg(windows)]
+#[test]
+fn a_refused_shell_names_the_program_and_the_os_error() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default());
+        let scoped = Arc::new(MockScopedFeeds::new(MockLimits::default()));
+        let feeds = ProcessFeeds::new(manager.clone(), Arc::clone(&scoped) as Arc<dyn ScopedFeeds>);
+        let publisher: Arc<dyn StatePublisher> = Arc::new(Ordered::default());
+        let service = TerminalService::new(manager, feeds, publisher, TerminalServiceConfig::default());
+        let dir = std::env::temp_dir().join(format!("mixdog-refused-shell-{}", std::process::id()));
+        let program = dir.join("refused.exe");
+        std::fs::create_dir_all(&program).unwrap();
+        let path = program.to_string_lossy().into_owned();
+        let profile = SpawnProfile { path: path.clone(), ..SpawnProfile::default() };
+        let ensured = within("the tab was answered", service.tabs.ensure(Some("term_refused"), EnsureRequest { profile: Some(profile), ..EnsureRequest::default() })).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let os = std::io::Error::from_raw_os_error(5);
+        match ensured.err().map(terminal_failure) {
+            Some(CoreError::DomainError { code: Some(code), message: Some(message), .. }) => {
+                assert_eq!((&*code, &*message), ("PERMISSION_DENIED", format!("the system refused to start {path}: {os}").as_str()));
+            }
+            other => panic!("a refused shell was answered as {other:?}"),
+        }
+    });
+}
+
 /// Polls `future` once: whether it is still pending.
 #[cfg(windows)]
 async fn still_pending<F: std::future::Future + ?Sized>(mut future: std::pin::Pin<&mut F>) -> bool {

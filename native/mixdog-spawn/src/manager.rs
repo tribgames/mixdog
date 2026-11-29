@@ -469,6 +469,30 @@ impl Proc {
         Ok(())
     }
 
+    fn lower_priority(&self) -> Result<(), ProcessError> {
+        let life = self.life();
+        if !life.running || life.finalized {
+            return Err(ProcessError::AlreadyExited);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            let Some(root) = life.win_root.clone() else {
+                return Err(ProcessError::AlreadyExited);
+            };
+            drop(life);
+            crate::priority::demote_windows_handle(root.as_raw_handle());
+        }
+        #[cfg(unix)]
+        {
+            if life.group_pinned && self.pid > 0 {
+                crate::priority::demote_unix_pid(self.pid);
+            }
+            drop(life);
+        }
+        Ok(())
+    }
+
     fn request_shutdown(&self) {
         let life = self.life();
         if life.running {
@@ -850,9 +874,13 @@ impl Deadlines {
 }
 
 fn spawn_error(program: &str, error: &std::io::Error) -> ProcessError {
+    #[cfg(windows)]
+    if let Some(unended) = crate::winspawn::Unended::of(error) {
+        return ProcessError::StartUnended { program: program.to_owned(), pid: unended.pid, error: unended.error.to_string(), ending: unended.ending.to_string() };
+    }
     match error.kind() {
         std::io::ErrorKind::NotFound => ProcessError::ProgramNotFound { program: program.to_owned() },
-        std::io::ErrorKind::PermissionDenied => ProcessError::PermissionDenied,
+        std::io::ErrorKind::PermissionDenied => ProcessError::PermissionDenied { program: program.to_owned(), os_code: error.raw_os_error() },
         _ => ProcessError::Io { os_code: error.raw_os_error() },
     }
 }
@@ -860,11 +888,11 @@ fn spawn_error(program: &str, error: &std::io::Error) -> ProcessError {
 /// How long to wait before starting a Windows PowerShell again after the system refused it (`spawnShellWithRetry`,
 /// `shell-spawn-retry.mjs`): a refused start (EPERM) is retried after 100, 300 and 700 ms, then reported. `None` for any other
 /// program, platform or error, and once the three retries are spent.
-fn denied_spawn_delay(program: &str, error: &std::io::Error, attempt: usize) -> Option<Duration> {
+fn denied_spawn_delay(program: &str, error: &ProcessError, attempt: usize) -> Option<Duration> {
     const DELAYS_MS: [u64; 3] = [100, 300, 700];
     let name = program.to_ascii_lowercase();
     let powershell = name.contains("pwsh") || name.contains("powershell");
-    let denied = error.kind() == std::io::ErrorKind::PermissionDenied;
+    let denied = matches!(error, ProcessError::PermissionDenied { .. });
     (cfg!(windows) && powershell && denied).then(|| DELAYS_MS.get(attempt).copied()).flatten().map(Duration::from_millis)
 }
 
@@ -887,6 +915,10 @@ fn start_piped(
     containment: &Containment,
 ) -> std::io::Result<Started> {
     use std::os::windows::io::AsHandle;
+    #[cfg(feature = "core-test")]
+    if let Some(error) = crate::testing::start_failure(&request.handle) {
+        return Err(error);
+    }
     let stdin = if request.stdin_piped { Some(std::io::pipe()?) } else { None };
     let (out_read, out_write) = std::io::pipe()?;
     let mut readers: Vec<(OutputStream, Box<dyn Read + Send>)> = Vec::new();
@@ -900,11 +932,12 @@ fn start_piped(
         }
     };
     #[cfg(feature = "core-test")]
-    let created = crate::testing::created_window;
+    let observe = crate::testing::spawn_window;
     #[cfg(not(feature = "core-test"))]
-    let created = || {};
+    let observe = |_: crate::winspawn::Stage| {};
     let process = crate::winspawn::spawn_observed(
         containment.job(),
+        crate::winspawn::Join::BeforeRun,
         &crate::winspawn::Spawn {
             program: launch.program(),
             command_line: &launch.command_line(),
@@ -916,7 +949,7 @@ fn start_piped(
                 stderr: Some(err_write.as_ref().unwrap_or(&out_write).as_handle()),
             },
         },
-        created,
+        observe,
     )?;
     // The ends the child owns close here; the readers see the end of the stream when the tree is
     // gone.
@@ -1339,14 +1372,14 @@ fn start_under_scope<'a>(
             }),
             None => start_piped(launch, request, env, containment),
         };
-        match result {
+        match result.map_err(|error| spawn_error(launch.program(), &error)) {
             Err(error) => match denied_spawn_delay(launch.program(), &error, attempt) {
                 Some(delay) => {
                     drop(commit);
                     attempt += 1;
                     thread::sleep(delay);
                 }
-                None => return Err(spawn_error(launch.program(), &error)),
+                None => return Err(error),
             },
             Ok(started) => return Ok((started, commit)),
         }
@@ -1904,6 +1937,10 @@ impl ProcessManager for LocalProcessManager {
         self.inner.deadlines().add(Instant::now() + limit, &proc);
         Ok(())
     }
+
+    fn lower_priority(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+        self.inner.lookup(handle)?.lower_priority()
+    }
 }
 
 #[cfg(test)]
@@ -1952,8 +1989,8 @@ mod tests {
     /// `spawnShellWithRetry`: a refused PowerShell start waits 100, 300 and 700 ms and is then reported; nothing else is retried.
     #[test]
     fn a_refused_powershell_start_is_retried_three_times_on_windows_only() {
-        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let denied = super::ProcessError::PermissionDenied { program: "pwsh.exe".to_owned(), os_code: Some(5) };
+        let missing = super::ProcessError::ProgramNotFound { program: "pwsh.exe".to_owned() };
         let delays: Vec<_> = (0..4).map(|n| denied_spawn_delay("pwsh.exe", &denied, n).map(|d| d.as_millis())).collect();
         if cfg!(windows) {
             assert_eq!(delays, [Some(100), Some(300), Some(700), None]);

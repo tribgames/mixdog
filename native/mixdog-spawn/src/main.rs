@@ -150,6 +150,7 @@ fn start_child(req: &SpawnRequest, capture_files: Option<(File, File)>, control:
     let cwd = req.cwd.as_deref().filter(|cwd| !cwd.is_empty()).map(std::path::Path::new);
     let process = winspawn::spawn(
         control.handle,
+        winspawn::Join::BeforeRun,
         &winspawn::Spawn {
             program: &req.program,
             command_line: &command_line,
@@ -317,7 +318,7 @@ fn run_spawn(req: SpawnRequest, manager: Arc<Manager>) {
     let control = match ProcessControl::create(contained) {
         Ok(control) => control,
         Err(error) => {
-            spawn_io_error(id, error);
+            spawn_io_error(id, &req.program, error);
             return;
         }
     };
@@ -329,7 +330,7 @@ fn run_spawn(req: SpawnRequest, manager: Arc<Manager>) {
     let StartedChild { process: mut child, stdin: stdin_handle, stdout: child_stdout, stderr: child_stderr } = match started {
         Ok(started) => started,
         Err(error) => {
-            spawn_io_error(id, error);
+            spawn_io_error(id, &req.program, error);
             return;
         }
     };

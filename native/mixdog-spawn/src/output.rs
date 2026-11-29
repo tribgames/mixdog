@@ -201,7 +201,8 @@ pub(crate) fn spawn_error(id: u64, error: impl std::fmt::Display) {
     }));
 }
 
-pub(crate) fn spawn_io_error(id: u64, error: std::io::Error) {
+/// `program` could not be started.
+pub(crate) fn spawn_io_error(id: u64, program: &str, error: std::io::Error) {
     let code = match error.kind() {
         std::io::ErrorKind::NotFound => "ENOENT",
         std::io::ErrorKind::PermissionDenied => "EACCES",
@@ -216,7 +217,7 @@ pub(crate) fn spawn_io_error(id: u64, error: std::io::Error) {
         "id": id,
         "event": "error",
         "code": code,
-        "message": error.to_string(),
+        "message": format!("{program}: {error}"),
     }));
 }
 

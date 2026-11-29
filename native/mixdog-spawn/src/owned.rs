@@ -346,8 +346,13 @@ mod sys {
         let (output, child_output) = std::io::pipe()?;
         let (errors, child_errors) = std::io::pipe()?;
         let containment = Containment::create(false)?;
-        let process = winspawn::spawn(
+        #[cfg(feature = "core-test")]
+        let observe = crate::testing::spawn_window;
+        #[cfg(not(feature = "core-test"))]
+        let observe = |_: winspawn::Stage| {};
+        let process = winspawn::spawn_observed(
             containment.job(),
+            winspawn::Join::AtCreation,
             &winspawn::Spawn {
                 program,
                 command_line: &line,
@@ -359,6 +364,7 @@ mod sys {
                     stderr: Some(child_errors.as_handle()),
                 },
             },
+            observe,
         )?;
         drop((child_input, child_output, child_errors));
         let pid = process.id();

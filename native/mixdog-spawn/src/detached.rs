@@ -142,6 +142,7 @@ mod tests {
         env.push((OsString::from(PID_FILE), file.clone().into_os_string()));
         let starter = winspawn::spawn(
             job,
+            winspawn::Join::AtCreation,
             &winspawn::Spawn {
                 program: &exe,
                 command_line: &line,

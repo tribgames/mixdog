@@ -206,9 +206,10 @@ impl GhRunner for ProcessGh {
             Ok(output) => Ok(GhOutput { code: output.code, stdout: output.stdout_text(), stderr: output.stderr_text() }),
             Err(ScmFailure::Unavailable { .. } | ScmFailure::Spawn { code: "ENOENT", .. }) => Err(ScmFailure::Unavailable { capability: "gh".into() }),
             // `runGithubProcess`: a refused start has no stderr, so execFile's message is the text, a write's with its notice.
-            Err(ScmFailure::Spawn { code, .. }) => {
-                Err(ScmFailure::Command { domain: GITHUB_DOMAIN, text: format!("{}{uncertain}", bounded(&crate::exec::spawn_message(&program, code))) })
-            }
+            Err(ScmFailure::Spawn { code, os_code, .. }) => Err(ScmFailure::Command {
+                domain: GITHUB_DOMAIN,
+                text: format!("{}{uncertain}", bounded(&crate::exec::spawn_message(&program, code, os_code))),
+            }),
             Err(ScmFailure::TimedOut { .. }) => Err(ScmFailure::Command {
                 domain: GITHUB_DOMAIN,
                 text: format!("GitHub CLI did not answer within {} seconds.{uncertain}", RUN_LIMIT.as_secs()),
@@ -314,7 +315,7 @@ mod tests {
             &self,
             _request: mixdog_core_api::domain::process::SpawnRequest,
         ) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
-            Err(mixdog_core_api::domain::process::ProcessError::PermissionDenied)
+            Err(mixdog_core_api::domain::process::ProcessError::PermissionDenied { program: "gh".to_owned(), os_code: None })
         }
         fn subscribe_holding(
             &self,

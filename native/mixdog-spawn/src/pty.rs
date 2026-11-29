@@ -205,11 +205,12 @@ mod windows {
             let writer = File::from_raw_handle(in_write as RawHandle);
 
             #[cfg(feature = "core-test")]
-            let created = crate::testing::created_window;
+            let observe = crate::testing::spawn_window;
             #[cfg(not(feature = "core-test"))]
-            let created = || {};
+            let observe = |_: winspawn::Stage| {};
             let process = winspawn::spawn_observed(
                 containment.job(),
+                winspawn::Join::BeforeRun,
                 &winspawn::Spawn {
                     program: launch.program(),
                     command_line: &launch.command_line(),
@@ -217,7 +218,7 @@ mod windows {
                     env: Some(env),
                     stdio: winspawn::Stdio::Console(console),
                 },
-                created,
+                observe,
             )?;
             Ok(PtyParts { root: Root::Win(std::sync::Arc::new(process)), pty, reader: Box::new(reader), writer: Box::new(writer) })
         }
