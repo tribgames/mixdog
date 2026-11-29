@@ -1026,6 +1026,248 @@ test('resolveLocalCore reports each call as one attempt and rethrows what the la
   assert.match(second.message, /no manifest/);
   assert.equal(second.coreLaunchFailed.exitCode, 2);
 });
+// A core that served and crashed a moment later was started again at once each time: serving clears the latch, and each outage
+// restarts the window's redial ladder at its first step. 1.4.5 waited 250 ms doubling to 5 s, from 0 again after 30 s of service.
+/** A launcher over fake cores: `ensure` launches, then the core it started serves (or `outcome` says otherwise). The clock moves only
+ *  by the waits it is asked for (or `hold` keeps each wait until `release`). */
+function launcherWorld({ reports, hold = false, ...options } = {}) {
+  const world = { clock: 0, waits: [], children: [], spawnedAt: [], outcome: 'serve', servingPid: null, release: null, onWait: null };
+  const exit = (child, code) => {
+    child.exitCode = code;
+    child.emit('exit', code, null);
+  };
+  world.resolve = resolveLocalCore({
+    runtimeRoot: 'unused',
+    bin: 'mixdogd',
+    environmentReady: async () => {},
+    reports,
+    now: () => world.clock,
+    sleep: (ms) => {
+      world.waits.push(ms);
+      world.onWait?.();
+      if (hold) return new Promise((done) => (world.release = done));
+      world.clock += ms;
+      return Promise.resolve();
+    },
+    beginCapture: () => ({ stderrStdio: 'ignore', track() {}, noteSpawnError() {} }),
+    spawnImpl: () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: world.children.length + 1,
+        exitCode: null,
+        signalCode: null,
+        unref() {},
+      });
+      world.children.push(child);
+      world.spawnedAt.push(world.clock);
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    },
+    ensure: (ensureOptions) => world.ensure(ensureOptions),
+    ...options,
+  });
+  world.ensure = async ({ launch }) => {
+    if (world.outcome === 'blocked') {
+      throw Object.assign(new Error('core is not ready: the data directory is held by an earlier process (pid 41)'), {
+        coreDiscovery: { state: 'blocked' },
+        coreBlocked: { pid: 41, kind: 'waitExit', image: null, commandLine: null, releasable: false, legacy: false, retire: null },
+        coreBlockedAccess: { core: null, legacy: null },
+      });
+    }
+    await launch({ log() {} });
+    if (world.outcome === 'serve') return { state: 'serving', rpcPort: 1, pid: world.servingPid ?? world.children.at(-1).pid };
+    exit(world.children.at(-1), 3);
+    throw Object.assign(new Error('core is not ready: the core ended before serving (exited with code 3)'), {
+      coreExit: { code: 3, signal: null, reason: 'exited with code 3', stderrPath: `p${world.children.length}` },
+    });
+  };
+  // Only the discovery read after the core is seen serving fails here ('unused' has none).
+  world.served = () => world.resolve().catch(() => {});
+  world.crash = (afterMs) => {
+    world.clock += afterMs;
+    exit(world.children.at(-1), 1);
+  };
+  return world;
+}
+
+test("a core that ends soon after it serves is started again after 250 ms doubling to 5 s; one that served 30 s, or the user's Try again, starts the count again", async () => {
+  const reports = new BootReports();
+  const world = launcherWorld({ reports });
+  const { waits, children, served, crash, resolve } = world;
+  await served();
+  assert.deepEqual(waits, [], 'the first start is not delayed');
+  for (let i = 0; i < 7; i += 1) {
+    crash(2_000);
+    await served();
+  }
+  assert.deepEqual(waits, [250, 500, 1_000, 2_000, 4_000, 5_000, 5_000]);
+  assert.equal(children.length, 8, 'each one is started');
+  crash(30_000);
+  await served();
+  assert.equal(waits.at(-1), 250, 'a core that served 30 s starts the count again');
+
+  waits.length = 0;
+  world.outcome = 'end';
+  crash(1_000);
+  await resolve().catch(() => {});
+  const stopped = await resolve().catch((error) => error);
+  assert.ok(stopped.coreLaunchFailed, 'the same exit twice stops the launches');
+  assert.deepEqual(waits, [500, 1_000]);
+  const before = children.length;
+  reports.retry();
+  await resolve().catch(() => {});
+  assert.equal(children.length, before + 1, 'Try again starts the core');
+  assert.deepEqual(waits, [500, 1_000], 'at once');
+});
+
+// The quit stops the core it finds running; a relaunch that was waiting out its delay started one after that, which nothing stopped.
+test('a quit drops a relaunch still waiting out its delay: two dials that share the wait start no core', async () => {
+  let quitting = false;
+  const world = launcherWorld({ hold: true, quitting: () => quitting });
+  await world.served();
+  world.crash(1_000);
+  const first = world.resolve().catch((error) => error);
+  const second = world.resolve().catch((error) => error);
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(world.waits, [250], 'both dials wait on the one delayed launch');
+  quitting = true;
+  world.release();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(world.children.length, 1, 'no core is started once the quit is under way');
+  assert.match(a.message, /quitting/);
+  assert.match(b.message, /quitting/);
+});
+
+// Service was credited to this app's child although another process was the one serving.
+test('only the process that serves is credited with service', async () => {
+  const world = launcherWorld();
+  await world.served();
+  world.crash(2_000);
+  world.servingPid = 999;
+  await world.served();
+  assert.equal(world.children.length, 2);
+  world.crash(30_000);
+  world.servingPid = null;
+  await world.served();
+  assert.deepEqual(world.waits, [250, 500], 'the child did not serve: its 30 s are not service');
+});
+
+// The file is judged at the end of the wait, by the attach-or-start itself: a core another launcher brought up meanwhile is attached
+// to, and one that ends before serving is followed by a start (a launch judged before the wait and skipped after it was lost, and
+// every dial sat out the ready limit into "Could not start").
+test('a relaunch reads the file after its delay: a core that came up meanwhile is attached to, one that ends first is followed by a start', async () => {
+  const world = launcherWorld({ readDiscovery: () => readDiscovery() });
+  await world.served();
+  const absent = () => Object.assign(new Error('no core is running'), { name: 'CoreDiscoveryError', code: 'absent' });
+  let foreign = null;
+  const readDiscovery = async () => {
+    if (foreign) {
+      foreign.reads += 1;
+      const shown = { state: foreign.state, rpcPort: foreign.state === 'serving' ? 2 : null, pid: 999 };
+      // A draining core that another launcher started goes away while this one waits on it.
+      if (foreign.state === 'draining' && foreign.reads >= 2) foreign = null;
+      return shown;
+    }
+    const ours = world.children.at(-1);
+    if (ours && ours.exitCode === null) return { state: 'serving', rpcPort: 1, pid: ours.pid };
+    throw absent();
+  };
+  world.ensure = (options) =>
+    ensureCore({
+      ...options,
+      readyTimeoutMs: 1_000,
+      now: () => world.clock,
+      sleep: async (ms) => {
+        world.clock += ms;
+      },
+      runs: (pid) => (pid === 999 ? foreign !== null : world.children.some((child) => child.pid === pid && !child.exitCode)),
+    });
+  world.crash(2_000);
+  world.onWait = () => {
+    foreign = { state: 'draining', reads: 0 };
+  };
+  const ended = await world.resolve().catch((error) => error);
+  assert.doesNotMatch(String(ended?.message), /core is not ready/, 'the start is not lost');
+  assert.equal(world.children.length, 2, 'started once the other core had gone');
+  world.crash(1_000);
+  world.onWait = () => {
+    foreign = { state: 'serving', reads: 0 };
+  };
+  await world.served();
+  assert.deepEqual(world.waits, [250, 500]);
+  assert.equal(world.children.length, 2, 'the core that serves after the wait is attached to, not contended');
+});
+
+// The delay was judged once, before the attach-or-start read the file: a dial whose read was in flight when the core ended started
+// the replacement on that read, 0 ms after the exit.
+test('a dial whose read spans the exit waits out the delay and reads the file again before it starts a core', async () => {
+  const absent = () => Object.assign(new Error('no core is running'), { name: 'CoreDiscoveryError', code: 'absent' });
+  let gate = null;
+  const world = launcherWorld({
+    readDiscovery: async () => {
+      if (gate) await gate.held;
+      const ours = world.children.at(-1);
+      if (ours && ours.exitCode === null) return { state: 'serving', rpcPort: 1, pid: ours.pid };
+      throw absent();
+    },
+  });
+  world.ensure = (options) =>
+    ensureCore({
+      ...options,
+      readyTimeoutMs: 1_000,
+      now: () => world.clock,
+      sleep: async (ms) => {
+        world.clock += ms;
+      },
+      runs: (pid) => world.children.some((child) => child.pid === pid && !child.exitCode),
+    });
+  await world.served();
+  gate = {};
+  gate.held = new Promise((done) => (gate.open = done));
+  const second = world.served();
+  await new Promise((done) => setImmediate(done));
+  world.crash(2_000);
+  const exitedAt = world.clock;
+  const open = gate.open;
+  gate = null;
+  open();
+  await second;
+  assert.equal(world.children.length, 2);
+  assert.equal(world.spawnedAt[1] - exitedAt, 250, 'the replacement starts 250 ms after the exit');
+});
+
+// Try again past a block counted as a choice the next launch followed. The blocked core went on serving by itself, so no launch
+// followed it, and the launch after that core's later crash took the old choice and started its replacement at once.
+test("Try again past a block clears the exits before it, never a later core's", async () => {
+  const reports = new BootReports({ resolveBlock: async () => {} });
+  const world = launcherWorld({ reports });
+  await world.served();
+  world.outcome = 'blocked';
+  await world.resolve().catch(() => {});
+  assert.ok(reports.confirmed()?.blocked);
+  reports.retry();
+  reports.recovered();
+  world.outcome = 'serve';
+  world.crash(1_000);
+  await world.served();
+  assert.deepEqual(world.waits, [250]);
+  assert.equal(world.spawnedAt[1], 1_250);
+});
+
+// A failure that ended by itself (the blocking process went, the core served) is not the person's Try again: its next crash waits.
+test('a block that clears by itself does not skip the relaunch delay', async () => {
+  const reports = new BootReports();
+  const world = launcherWorld({ reports });
+  await world.served();
+  world.outcome = 'blocked';
+  const blocked = await world.resolve().catch((error) => error);
+  assert.ok(blocked.coreLaunchFailed?.blocked);
+  reports.recovered();
+  world.outcome = 'serve';
+  world.crash(1_000);
+  await world.served();
+  assert.deepEqual(world.waits, [250]);
+  assert.equal(world.children.length, 2);
+});
 test("the discovery file's rebuild counts are read only when they count something", async () => {
   const root = mkdtempSync(join(tmpdir(), 'mixdog-core-state-'));
   try {

@@ -435,11 +435,14 @@ function BlockedStartCard({ blocked, message }: { blocked: BootBlockView; messag
 }
 
 /** The first screen of a window whose core cannot be started, never served, or ends at boot the same way each time: what happened in plain words, the
- *  cause on request, and a way to try again (the window loads again, which asks main to start the core once more). */
+ *  cause on request, and a way to try again (the window loads again, which asks main to start the core once more). A window that
+ *  has loaded keeps its page (`reload: false`): its open waits on the failure and asks again once main withdraws it. */
 export function DesktopBootFailure({
   failure,
+  reload = true,
 }: {
   failure: { message: string; stderrPath: string | null; blocked?: BootBlockView | null };
+  reload?: boolean;
 }) {
   if (failure.blocked) return <BlockedStartCard blocked={failure.blocked} message={failure.message} />;
   const detail = [failure.message, failure.stderrPath].filter(Boolean).join('\n');
@@ -458,7 +461,8 @@ export function DesktopBootFailure({
           onClick={() => {
             // Main launches the core again only once told to; then the window loads again and asks for it.
             const bridge = (window as { mixdogCorePort?: { retry?: () => Promise<void> } }).mixdogCorePort;
-            void Promise.resolve(bridge?.retry?.()).finally(() => window.location.reload());
+            const retried = Promise.resolve(bridge?.retry?.());
+            void (reload ? retried.finally(() => window.location.reload()) : retried);
           }}
         >
           {t('Try again')}

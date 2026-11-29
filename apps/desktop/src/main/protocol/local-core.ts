@@ -199,6 +199,21 @@ export async function readCoreState(runtimeRoot: string): Promise<CoreState> {
  *  leaves the app without a core. MIXDOG_DAEMON_READY_TIMEOUT_MS still overrides it. */
 export const DESKTOP_CORE_READY_TIMEOUT_MS = 120_000;
 
+/** A core this app started that ends is started again after a delay that doubles from 250 ms to 5 s with each core in a row
+ *  that ended, counted again from one that served 30 s (1.4.5's restart backoff): a core that crashes soon after it serves is
+ *  not started again at once, again and again. */
+export const CORE_RELAUNCH_BASE_DELAY_MS = 250;
+export const CORE_RELAUNCH_MAX_DELAY_MS = 5_000;
+export const CORE_RELAUNCH_STABLE_MS = 30_000;
+
+/** A launch asked for before the relaunch delay has run: the attach-or-start is made again once it has. */
+class RelaunchDeferred extends Error {}
+
+/** The wait after the `exits`-th core in a row ended before the next one starts. */
+export function coreRelaunchDelayMs(exits: number): number {
+  return Math.min(CORE_RELAUNCH_MAX_DELAY_MS, CORE_RELAUNCH_BASE_DELAY_MS * 2 ** Math.min(exits - 1, 10));
+}
+
 /** What `coreExit` reads of a child process. */
 export interface CoreProcess {
   readonly pid?: number;
@@ -524,6 +539,10 @@ export function resolveLocalCore({
   beginCapture,
   launches,
   retireLegacy,
+  quitting = () => false,
+  readDiscovery = () => readCoreState(runtimeRoot),
+  now = Date.now,
+  sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
 }: {
   runtimeRoot: string;
   /** The binary to start, or how to choose it at each launch ([`coreLaunchPath`]): chosen once at the app's start, a
@@ -540,7 +559,7 @@ export function resolveLocalCore({
   onLaunched?: (child: ChildProcess) => void;
   desktopConfirmationPipe?: boolean;
   /** What this call reports while it waits for the core, as one launch attempt: the rebuild's progress, and how it ended. */
-  reports?: { attempt(): LaunchAttempt; confirmed(): BootFailure | null };
+  reports?: { attempt(): LaunchAttempt; confirmed(): BootFailure | null; retries?(): number };
   /** The spawn of a launch; tests pass their own. */
   spawnImpl?: typeof spawn;
   /** Where a launch keeps the core's stderr and exit record (`<data>/daemon-crash`); tests pass their own. */
@@ -549,19 +568,75 @@ export function resolveLocalCore({
   launches?: { assertOpen(): void };
   /** Asks the earlier version's daemon the file names to step aside ([`retireLegacyDaemon`]). */
   retireLegacy?: (discovery: CoreState) => Promise<LegacyAnswer>;
+  /** A quit is under way: no core is started from then on, by an attempt that waited out the relaunch delay included. */
+  quitting?: () => boolean;
+  /** The discovery file; tests pass their own. */
+  readDiscovery?: () => Promise<CoreState>;
+  /** The clock and the wait of the relaunch delay; tests pass their own. */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<unknown>;
 }): () => Promise<WsEndpoint> {
-  /** The core this app started last: every attempt that would start one while it still runs (the main link's and each window's,
-   *  concurrent at a start) waits on it instead. A second process would only find the first one's lock and yield. */
-  let live: { child: ChildProcess; capture: ReturnType<typeof launchCore> } | null = null;
-  const launch = (): ReturnType<typeof launchCore> => {
-    // A child that never started (no pid) is not one to wait on.
-    if (live?.child.pid !== undefined && live.child.exitCode === null && live.child.signalCode === null)
-      return live.capture;
-    // A start that is confirmed not to succeed is not tried again until the user asks, for an attempt already waiting on the core too:
-    // it attaches to a core that serves (or is booting), and never starts one.
+  /** The core this app started last, and when an attempt first saw it serve: every attempt that would start one while it still runs
+   *  (the main link's and each window's, concurrent at a start) waits on it instead. A second process would only find the first
+   *  one's lock and yield. */
+  let live: { child: ChildProcess; capture: ReturnType<typeof launchCore>; servedAt: number | null } | null = null;
+  /** The cores of this app that ended in a row (counted again from one that served CORE_RELAUNCH_STABLE_MS), and when the next may start. */
+  let exits = 0;
+  let nextLaunchAt = 0;
+  /** The wait for `nextLaunchAt`: every attempt that would start a core meanwhile shares it, and once it has run its deadline is met. */
+  let pause: { until: number; over: boolean; done: Promise<unknown> } | null = null;
+  /** The person's Try again choices already followed. */
+  let retriesSeen = reports?.retries?.() ?? 0;
+  /** A Try again belongs to the recovery it asked for (the launch it allows, or the blocked core that goes on): it clears the exits
+   *  counted before it, never one that comes after. */
+  const followRetries = (): void => {
+    const retries = reports?.retries?.() ?? 0;
+    if (retries === retriesSeen) return;
+    retriesSeen = retries;
+    exits = 0;
+    nextLaunchAt = 0;
+  };
+  // A child that never started (no pid) is not one to wait on.
+  const running = (child: ChildProcess): boolean =>
+    child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+  const ended = (child: ChildProcess): void => {
+    followRetries();
+    const servedAt = live?.child === child ? live.servedAt : null;
+    const at = now();
+    exits = servedAt !== null && at - servedAt >= CORE_RELAUNCH_STABLE_MS ? 1 : exits + 1;
+    nextLaunchAt = at + coreRelaunchDelayMs(exits);
+  };
+  // A start that is confirmed not to succeed is not tried again until the user asks, for an attempt already waiting on the core too:
+  // it attaches to a core that serves (or is booting), and never starts one.
+  const refuseConfirmed = (): void => {
     const confirmedNow = reports?.confirmed();
     if (confirmedNow) throw Object.assign(new Error(confirmedNow.message), { coreLaunchFailed: confirmedNow });
+  };
+  /** What an attempt waits out before it reads the file, after a core of this app ended (null when nothing): the attach-or-start
+   *  that follows then judges what the file names at the end of the wait, a core another launcher brought up meanwhile included. */
+  const relaunchPause = (): Promise<unknown> | null => {
+    if ((live && running(live.child)) || reports?.confirmed()) return null;
+    followRetries();
+    const wait = nextLaunchAt - now();
+    if (wait <= 0) return null;
+    if (pause?.until !== nextLaunchAt) {
+      const own = { until: nextLaunchAt, over: false, done: Promise.resolve() as Promise<unknown> };
+      own.done = sleep(wait).then(() => {
+        own.over = true;
+      });
+      pause = own;
+    }
+    return pause.over ? null : pause.done;
+  };
+  const launch = (): ReturnType<typeof launchCore> => {
+    if (live && running(live.child)) return live.capture;
+    // The quit stops the core it finds running: one started after that would outlive the app's wait for it.
+    if (quitting()) throw new Error('The app is quitting: no core is started.');
+    refuseConfirmed();
     launches?.assertOpen();
+    // A read made before a core of this app ended (another attempt's, in flight across the exit) is not one to start a core on:
+    // the attempt waits out the delay and reads the file again.
+    if (relaunchPause()) throw new RelaunchDeferred();
     let started = null as ChildProcess | null;
     // The app owns its core: an ordinary child, so the core ends when the app does and Windows lists it under the app.
     const capture = launchCore({
@@ -573,13 +648,14 @@ export function resolveLocalCore({
       spawnImpl: ((...args: Parameters<typeof spawn>) => {
         const child = spawnImpl(...args);
         started = child;
+        child.once('exit', () => ended(child));
         onLaunched?.(child);
         return child;
       }) as typeof spawn,
       ...(beginCapture ? { beginCapture } : {}),
     });
     // The spawn runs inside the launch's promise executor, so the child is known here.
-    if (started) live = { child: started, capture };
+    if (started) live = { child: started, capture, servedAt: null };
     return capture;
   };
   // One fact for every attempt (the main link's and each window's): the earlier daemon is asked once, and an attempt that sees only
@@ -588,17 +664,28 @@ export function resolveLocalCore({
   return async () => {
     await environmentReady();
     const attempt = reports?.attempt();
+    let served: { pid?: number | null };
     try {
-      await ensure({
-        readDiscovery: () => readCoreState(runtimeRoot),
-        launch,
-        readyTimeoutMs: Number(process.env.MIXDOG_DAEMON_READY_TIMEOUT_MS) || DESKTOP_CORE_READY_TIMEOUT_MS,
-        ...(attempt ? { onProgress: attempt.progress } : {}),
-        retirement,
-      });
+      for (;;) {
+        await relaunchPause();
+        try {
+          served = await ensure({
+            readDiscovery,
+            launch,
+            readyTimeoutMs: Number(process.env.MIXDOG_DAEMON_READY_TIMEOUT_MS) || DESKTOP_CORE_READY_TIMEOUT_MS,
+            ...(attempt ? { onProgress: attempt.progress } : {}),
+            retirement,
+          });
+          break;
+        } catch (error) {
+          if (!(error instanceof RelaunchDeferred)) throw error;
+        }
+      }
     } catch (error) {
       throw attempt ? attempt.failed(error) : error;
     }
+    // Service is credited to the core this app started only when it is the process that serves.
+    if (live && running(live.child) && served.pid === live.child.pid) live.servedAt ??= now();
     attempt?.succeeded();
     return readLocalDiscovery(runtimeRoot);
   };

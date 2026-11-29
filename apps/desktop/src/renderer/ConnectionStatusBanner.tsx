@@ -7,6 +7,7 @@ import type {
   DesktopServerRestoreProgress,
 } from '../shared/contract';
 import type { DesktopCoreLink } from '../shared/contract-sections';
+import { useBootFailure } from './boot-progress';
 import { reconnectCore, useCoreLink } from './core-link-store';
 import {
   isConnectionDown,
@@ -150,12 +151,14 @@ export function coreClosedDetail(closed: NonNullable<DesktopCoreLink['closed']>)
  *  connection says why and offers Reconnect. */
 function CoreLinkStatus() {
   const { view, down } = useCoreLink();
+  const launchFailed = useBootFailure() !== null;
   const [trying, setTrying] = useState(false);
   useComposerBlocked(down);
   useEffect(() => {
     if (view.status !== 'closed') setTrying(false);
   }, [view.status]);
-  if (!down) return null;
+  // Main launches no core until the person acts: the boot gate's failure card says why and offers Try again.
+  if (!down || launchFailed) return null;
   const closed = view.link.closed;
   return createPortal(
     <div className="conn-link-stack" data-modal-background>

@@ -113,8 +113,14 @@ export class BootReports implements BootReportSource {
   private lastExit: string | null = null;
   private readonly counted = new Set<string>();
   private told: BootReport = { progress: null, failure: null, updating: false };
+  private retried = 0;
 
   constructor(private readonly options: BootReportsOptions = {}) {}
+
+  /** How many times the person chose Try again (a failure that ends by itself is not one). */
+  retries(): number {
+    return this.retried;
+  }
 
   current(): BootReport {
     const shown = this.reporting.size > 0 && this.bootNow !== undefined ? this.highs.get(this.bootNow) : undefined;
@@ -214,6 +220,7 @@ export class BootReports implements BootReportSource {
     const failure = this.failure;
     if (start && failure?.blocked && this.options.resolveBlock) {
       if (failure.blocked.resolving) return;
+      this.retried += 1;
       this.failure = { ...failure, blocked: { ...failure.blocked, resolving: true, resolveError: null } };
       this.emit();
       const resolving = this.failure;
@@ -225,6 +232,7 @@ export class BootReports implements BootReportSource {
       });
       return;
     }
+    this.retried += 1;
     this.failure = null;
     this.blockedStart = null;
     this.emit();

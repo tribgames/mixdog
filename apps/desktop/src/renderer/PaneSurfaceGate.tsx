@@ -8,6 +8,7 @@ import {
   onFirstConversationPaint,
 } from './boot-metrics';
 import { useBootFailure, useBootProgress, useBootUpdating } from './boot-progress';
+import { isSshConnectionWindow } from './desktop-connection';
 import { useLocalCoreLink, useLocalCoreLinkFailure } from './local-core-link';
 import { ownScrollWrites } from './own-scroll-writes';
 import { DesktopBootFailure, DesktopLoadingSurface } from './RendererRecovery';
@@ -342,8 +343,13 @@ export function DesktopBootGate({
     };
   }, [handoffComplete, brandSettled]);
   const brandHandoff = enabled ? 'desktop' : 'browser';
+  // A launch main stopped after the window opened (the core ended the same way twice, or is blocked) has no reconnect to wait for.
+  // The report is of this PC's core: a server window's link is to its server's core, which the report says nothing of.
+  const failedAfterLoad = handoffComplete && bootFailure !== null && coreLink !== 'open' && !isSshConnectionWindow();
   let bootCoverBody: ReactNode = null;
-  if (!handoffComplete) {
+  if (failedAfterLoad) {
+    bootCoverBody = <DesktopBootFailure failure={bootFailure} reload={false} />;
+  } else if (!handoffComplete) {
     if (bootUpdating && coreLink !== 'open') {
       bootCoverBody = (
         <DesktopLoadingSurface label={t('Installing the update…')} brand caption={t('Installing the update…')} />
@@ -368,13 +374,13 @@ export function DesktopBootGate({
     >
       <div
         className="desktop-boot-gate-content"
-        inert={!handoffComplete ? true : undefined}
-        aria-hidden={!handoffComplete ? true : undefined}
+        inert={!handoffComplete || failedAfterLoad ? true : undefined}
+        aria-hidden={!handoffComplete || failedAfterLoad ? true : undefined}
       >
         {children}
       </div>
-      {!handoffComplete && (
-        <div className="desktop-boot-cover" data-leaving={coverLeaving ? 'true' : undefined}>
+      {(!handoffComplete || failedAfterLoad) && (
+        <div className="desktop-boot-cover" data-leaving={coverLeaving && !failedAfterLoad ? 'true' : undefined}>
           {/* Every start ends in the workspace or here: the update's quit, a start that failed (main's confirmed failure, or this
               window's own first open that gave up) with why and a way out, or the wait with what the core is doing. */}
           {bootCoverBody}

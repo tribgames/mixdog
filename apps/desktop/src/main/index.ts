@@ -514,6 +514,7 @@ const connectionDependencies: DesktopConnectionDependencies = {
             desktopConfirmationPipe: true,
             // An update shuts it before it stops the core and keeps it shut through the installer: a reconnecting link starts no core then.
             launches: coreLaunches,
+            quitting: () => quitApproved || quitAfterDispose,
             retireLegacy: (discovery) => retireLegacyDaemon(discovery, { version: app.getVersion() }),
             onLaunched: (child) => {
               localCoreProcess = child;
