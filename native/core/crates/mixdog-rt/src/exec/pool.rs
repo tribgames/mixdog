@@ -38,6 +38,7 @@ use super::hist::HistSummary;
 use super::hist::Histogram;
 use super::priority::Priority;
 use super::priority::set_current_thread;
+use super::priority::start_thread;
 use crate::JobRun;
 use crate::LaneFull;
 use crate::LaneKind;
@@ -51,12 +52,21 @@ use crate::lanes::TicketEnd;
 /// Applies an OS priority to the calling thread; a seam so tests can make it fail.
 type ApplyPriority = fn(Priority) -> io::Result<()>;
 
-/// Starts a thread-per-job lane's thread; a seam so tests can make it fail. The body names the
+/// Starts a thread-per-job lane's thread of the given name; a seam so tests can make it fail. The body names the
 /// lane's startup handoff by key; it never owns the job, so a refused start loses nothing.
-type SpawnThread = fn(std::thread::Builder, Box<dyn FnOnce() + Send>) -> io::Result<()>;
+type SpawnThread = fn(String, Box<dyn FnOnce() + Send>) -> io::Result<()>;
 
-fn spawn_thread(builder: std::thread::Builder, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
-    builder.spawn(body).map(drop)
+fn spawn_thread(name: String, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    start_thread(name, Some(LANE_STACK), body).map(drop)
+}
+
+/// Starts the thread of a pooled lane's worker `id`; a seam so tests can hold or refuse the start.
+type StartWorker = fn(&Arc<Watch>, usize, Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()>;
+
+fn start_worker(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
+    let watch = watch.clone();
+    let name = format!("mixdog-{}-{id}", watch.kind.name());
+    start_thread(name, Some(LANE_STACK), move || worker(&watch, id, ready.as_ref())).map(drop)
 }
 
 /// The stack of every lane thread: Rust's default for spawned threads (2 MiB), the deepest jobs being serde decodes of session
@@ -181,7 +191,7 @@ impl LaneExec {
         idle_after: Duration,
         priority_failures: &Arc<AtomicU64>,
     ) -> io::Result<Self> {
-        Self::elastic_with(kind, priority, threads, max_threads, room, queue, lease, idle_after, priority_failures, set_current_thread)
+        Self::elastic_with(kind, priority, threads, max_threads, room, queue, lease, idle_after, priority_failures, set_current_thread, start_worker)
     }
 
     /// A fixed lane: `threads` workers, never more.
@@ -197,7 +207,7 @@ impl LaneExec {
         priority_failures: &Arc<AtomicU64>,
         apply: ApplyPriority,
     ) -> io::Result<Self> {
-        Self::elastic_with(kind, priority, threads, threads, room, queue, lease, Duration::MAX, priority_failures, apply)
+        Self::elastic_with(kind, priority, threads, threads, room, queue, lease, Duration::MAX, priority_failures, apply, start_worker)
     }
 
     #[allow(clippy::too_many_arguments, reason = "the lane's sizing, one value each")]
@@ -212,6 +222,7 @@ impl LaneExec {
         idle_after: Duration,
         priority_failures: &Arc<AtomicU64>,
         apply: ApplyPriority,
+        start: StartWorker,
     ) -> io::Result<Self> {
         if threads == 0 || room == 0 || queue < room || max_threads < threads {
             return Err(io::Error::new(
@@ -236,12 +247,14 @@ impl LaneExec {
                     queue: Queue::new(room, queue, owner, stats.clone()),
                     idle: HashMap::new(),
                     retiring: HashSet::new(),
+                    starting: 0,
                     closed: false,
                 }),
                 available: Condvar::new(),
                 stats: stats.clone(),
                 priority,
                 apply,
+                start,
                 failures: priority_failures.clone(),
                 next_id: AtomicUsize::new(0),
                 running: Mutex::new(HashMap::new()),
@@ -253,8 +266,9 @@ impl LaneExec {
         let closing = CloseOnError(Some(watch.clone()));
         let (ready_tx, ready_rx) = mpsc::channel();
         for _ in 0..threads {
-            let _pending = lock(&watch.pending);
-            watch.spawn_worker(Some(ready_tx.clone()))?;
+            // Below every cap at boot: always counted.
+            let _ = watch.reserve(&mut lock(&watch.pending), false);
+            watch.launch(Some(ready_tx.clone()))?;
         }
         drop(ready_tx);
         for _ in 0..threads {
@@ -980,8 +994,7 @@ impl PerJobLane {
     /// Starts the thread of handoff `start`; it runs that job, then serves the queue until it is empty.
     fn start(self: &Arc<Self>, start: u64) {
         let lane = self.clone();
-        let builder = std::thread::Builder::new().name(format!("mixdog-{}", self.kind.name())).stack_size(LANE_STACK);
-        if (self.spawn)(builder, Box::new(move || lane.serve(start))).is_err() {
+        if (self.spawn)(format!("mixdog-{}", self.kind.name()), Box::new(move || lane.serve(start))).is_err() {
             self.start_failed(start);
         }
     }
@@ -1132,7 +1145,7 @@ struct Watch {
     /// Most healthy workers: `threads` for a fixed lane.
     max_threads: usize,
     /// Most threads alive, wedged ones included: `max_threads + threads`. Only
-    /// [`Watch::start_worker`] starts a thread past boot, under the queue's lock.
+    /// [`Watch::reserve`] counts a thread, under the queue's lock, before it is started.
     limit: usize,
     lease: Duration,
     /// How long a worker above the warm count may stay idle.
@@ -1143,6 +1156,7 @@ struct Watch {
     stats: Arc<LaneStats>,
     priority: Priority,
     apply: ApplyPriority,
+    start: StartWorker,
     failures: Arc<AtomicU64>,
     next_id: AtomicUsize,
     running: Mutex<HashMap<usize, Running>>,
@@ -1157,6 +1171,8 @@ struct Pending {
     idle: HashMap<usize, Instant>,
     /// Idle workers above the warm count told to end.
     retiring: HashSet<usize>,
+    /// Workers counted in `live` that have not yet started and taken the lane's priority.
+    starting: usize,
     /// The lane was dropped: workers end once the queue is empty.
     closed: bool,
 }
@@ -1171,34 +1187,57 @@ struct Running {
 }
 
 impl Watch {
-    /// Read under `pending`, where every change to the counts is made.
+    /// Workers not wedged, starts still in flight included: what the caps and the lane's health weigh. Read under `pending`,
+    /// where every change to the counts is made.
     fn healthy(&self) -> usize {
         self.stats.live.load(Relaxed).saturating_sub(self.stats.wedged.load(Relaxed))
     }
 
-    /// Starts one worker past boot under the queue's lock (`_pending`), so no two starts take the last slot. `grow`: a worker for
-    /// waiting work; otherwise a replacement for a wedged one. The lane never holds more than `limit` threads.
-    fn start_worker(self: &Arc<Self>, _pending: &MutexGuard<'_, Pending>, grow: bool) -> bool {
+    /// Of the healthy workers, those that started and took the lane's priority: only these let another worker retire.
+    fn serving(&self, pending: &Pending) -> usize {
+        self.healthy().saturating_sub(pending.starting)
+    }
+
+    /// Counts one more worker under the queue's lock, so no two starts take the last slot; [`Watch::launch`] starts it once the
+    /// lock is released. `grow`: a worker for waiting work; otherwise a replacement for a wedged one. The lane never holds more
+    /// than `limit` threads.
+    fn reserve(&self, pending: &mut Pending, grow: bool) -> bool {
         if self.stats.live.load(Relaxed) >= self.limit || (grow && self.healthy() >= self.max_threads) {
             return false;
         }
-        self.spawn_worker(None).is_ok()
+        self.stats.live.fetch_add(1, Relaxed);
+        pending.starting += 1;
+        true
     }
 
-    /// Starts one worker (called with the queue's lock held). `ready` reports the priority result
-    /// of a lane's first workers.
-    fn spawn_worker(self: &Arc<Self>, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
+    /// Starts the worker [`Watch::reserve`] counted, with no lane lock held: the start can wait for the priority creator. A
+    /// refused start gives its slot back. `ready` reports the priority result of a lane's first workers.
+    fn launch(self: &Arc<Self>, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
         let id = self.next_id.fetch_add(1, Relaxed);
-        self.stats.live.fetch_add(1, Relaxed);
-        let watch = self.clone();
-        std::thread::Builder::new()
-            .name(format!("mixdog-{}-{id}", self.kind.name()))
-            .stack_size(LANE_STACK)
-            .spawn(move || worker(&watch, id, ready.as_ref()))
-            .map(drop)
-            .inspect_err(|_| {
-                self.stats.live.fetch_sub(1, Relaxed);
-            })
+        (self.start)(self, id, ready).inspect_err(|_| self.lose_worker())
+    }
+
+    /// A counted worker took the lane's priority. `false` when the lane already has `max_threads` serving workers (the one it
+    /// replaced came back while it started): it ends without serving.
+    fn begin_serving(&self) -> bool {
+        let mut pending = lock(&self.pending);
+        pending.starting -= 1;
+        if self.serving(&pending) <= self.max_threads {
+            return true;
+        }
+        self.stats.live.fetch_sub(1, Relaxed);
+        false
+    }
+
+    /// A counted worker will never serve: if it was the lane's last hope, the lane has no healthy worker now.
+    fn lose_worker(&self) {
+        let mut answers = Answers::default();
+        let mut pending = lock(&self.pending);
+        pending.starting -= 1;
+        self.stats.live.fetch_sub(1, Relaxed);
+        self.wedge_if_unhealthy(&mut pending, &mut answers);
+        drop(pending);
+        drop(answers);
     }
 
     /// With no healthy worker left (and none started), nothing will run what the lane holds: it is answered `Wedged` in the
@@ -1227,8 +1266,8 @@ impl Watch {
         }
         // Lock order: `running`, then `pending` (nothing takes them the other way).
         let pending = lock(&self.pending);
-        let wedged = self.stats.wedged.fetch_sub(1, Relaxed) - 1;
-        let surplus = self.stats.live.load(Relaxed) - wedged > self.max_threads;
+        self.stats.wedged.fetch_sub(1, Relaxed);
+        let surplus = self.serving(&pending) > self.max_threads;
         if surplus {
             self.stats.live.fetch_sub(1, Relaxed);
         }
@@ -1255,18 +1294,21 @@ impl Watch {
             entry.wedged = true;
             tripped += 1;
         }
+        let mut replacements = 0;
         if tripped > 0 {
             // Lock order: `running`, then `pending` (nothing takes them the other way).
             let mut pending = lock(&self.pending);
             for _ in 0..tripped {
-                // Started before the wedge is counted. A failed start leaves the lane short of workers, which `healthy`
-                // then reports.
-                let _ = self.start_worker(&pending, false);
+                // Counted before the wedge is. A refused start leaves the lane short of workers, which `healthy` then reports.
+                replacements += usize::from(self.reserve(&mut pending, false));
                 self.stats.wedged.fetch_add(1, Relaxed);
             }
             self.wedge_if_unhealthy(&mut pending, &mut answers);
         }
         drop(running);
+        for _ in 0..replacements {
+            let _ = self.launch(None);
+        }
         drop(answers);
         if tripped > 0 {
             // Parked fallback `submit_wait` callers re-check the lane.
@@ -1278,7 +1320,7 @@ impl Watch {
     /// Tells the workers above the warm count that have been idle for `idle_after` at `now` to end.
     fn retire_idle(&self, now: Instant) {
         let mut pending = lock(&self.pending);
-        let surplus = self.healthy().saturating_sub(self.threads + pending.retiring.len());
+        let surplus = self.serving(&pending).saturating_sub(self.threads + pending.retiring.len());
         let expired: Vec<usize> = pending
             .idle
             .iter()
@@ -1301,6 +1343,7 @@ impl Watch {
         let refused = Entered::Refused(LaneFull { lane: self.kind });
         let mut answers = Answers::default();
         let mut unqueued = None;
+        let mut grow = false;
         let mut pending = lock(&self.pending);
         if pending.closed {
             drop(pending);
@@ -1320,10 +1363,7 @@ impl Watch {
         } else {
             match pending.queue.push(job, mode == Mode::Wait, &mut answers) {
                 Ok(ticket) => {
-                    if wants_thread {
-                        // A failed start leaves the job queued for the workers there are.
-                        let _ = self.start_worker(&pending, true);
-                    }
+                    grow = wants_thread && self.reserve(&mut pending, true);
                     ticket.map_or(Entered::Admitted, Entered::Waiting)
                 }
                 Err(job) => {
@@ -1333,6 +1373,10 @@ impl Watch {
             }
         };
         drop(pending);
+        if grow {
+            // A refused start leaves the job queued for the workers there are.
+            let _ = self.launch(None);
+        }
         drop(answers);
         drop(unqueued);
         self.available.notify_one();
@@ -1398,27 +1442,22 @@ fn worker(watch: &Arc<Watch>, id: usize, ready: Option<&mpsc::Sender<io::Result<
             Some(ready) => {
                 let _ = ready.send(Err(e));
             }
-            // A worker started past boot that cannot take the priority never serves: if it was the lane's last hope, the
-            // lane has no healthy worker now.
-            None => {
-                let mut answers = Answers::default();
-                let mut pending = lock(&watch.pending);
-                watch.stats.live.fetch_sub(1, Relaxed);
-                watch.wedge_if_unhealthy(&mut pending, &mut answers);
-                drop(pending);
-                drop(answers);
-            }
+            // A worker started past boot that cannot take the priority never serves.
+            None => watch.lose_worker(),
         }
         return;
     }
+    let serves = watch.begin_serving();
     if let Some(ready) = ready {
         let _ = ready.send(Ok(()));
     }
-    while let Some(job) = watch.next_job(id) {
-        watch.begin(id);
-        run_job(&watch.stats, job);
-        if watch.end(id) {
-            return;
+    if serves {
+        while let Some(job) = watch.next_job(id) {
+            watch.begin(id);
+            run_job(&watch.stats, job);
+            if watch.end(id) {
+                return;
+            }
         }
     }
     watch.stats.freed.notify_waiters();

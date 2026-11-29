@@ -252,7 +252,7 @@ pub trait ThreadToken: sealed::Sealed + Copy + Send + Sync + 'static {
         F: FnOnce(&OnThread<Self>) -> T + Send + 'static,
         T: Send + 'static,
     {
-        std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+        crate::exec::start_thread(name.to_owned(), None, move || {
             crate::backend().enter_thread(Self::KIND);
             body(&OnThread::<Self>::new())
         })

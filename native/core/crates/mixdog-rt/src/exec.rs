@@ -3,7 +3,7 @@
 //! Every lane has one FIFO queue in arrival order. The room is how many queued jobs a `submit_wait` caller lets ahead of its own
 //! before it is admitted; the far bound counts every job the lane holds, admitted or waiting, and only there is a submission
 //! refused ("overloaded: <lane>"). A pooled lane's most threads alive is `max_threads + threads`, decided in `pool.rs`
-//! `Watch::start_worker`.
+//! `Watch::reserve`.
 //!
 //! [`boot`] builds the executors, installs them and returns the process's tokens.
 
@@ -44,6 +44,7 @@ pub use tasks::TaskSnapshot;
 
 use pool::LaneExec;
 use pool::apply_priority;
+pub(crate) use priority::start_thread;
 use tasks::TaskRegistry;
 
 const LANES: [LaneKind; 7] =
@@ -211,6 +212,7 @@ pub struct Executors {
 
 impl Executors {
     pub fn start(config: RtConfig) -> io::Result<Self> {
+        priority::init()?;
         let priority_failures = Arc::new(AtomicU64::new(0));
         #[cfg(feature = "virtual-clock")]
         let virtual_runtimes = if crate::virtual_clock::requested() {

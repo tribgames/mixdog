@@ -201,7 +201,7 @@ fn wedged_workers_are_replaced_then_the_lane_refuses_and_drops_its_queue() {
 #[test]
 fn an_elastic_lanes_wedged_worker_is_replaced_and_the_lane_keeps_serving() {
     let failures = Arc::new(AtomicU64::new(0));
-    let lane = LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 2, 4, 4, LEASE, Duration::MAX, &failures, take).unwrap();
+    let lane = LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 2, 4, 4, LEASE, Duration::MAX, &failures, take, start_worker).unwrap();
     let (started_tx, started_rx) = mpsc::channel();
     let (release, gate) = mpsc::channel::<()>();
     let (stuck, stuck_done) = blocking_job(started_tx, gate);
@@ -658,6 +658,48 @@ fn a_lane_that_loses_its_last_healthy_worker_answers_what_it_holds_and_never_run
     }
 }
 
+static REPLACEMENT_STARTS: AtomicUsize = AtomicUsize::new(0);
+static REPLACEMENT_GATE: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
+
+/// The boot worker starts; the next start (the watchdog's replacement) holds until the test has let the job it replaces
+/// return, then the OS refuses it.
+fn replacement_held_then_refused(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
+    if REPLACEMENT_STARTS.fetch_add(1, SeqCst) == 1 {
+        let gate = REPLACEMENT_GATE.get_or_init(|| std::sync::Barrier::new(2));
+        gate.wait();
+        gate.wait();
+        return Err(io::Error::from(io::ErrorKind::OutOfMemory));
+    }
+    start_worker(watch, id, ready)
+}
+
+/// The replacement for a fixed lane's only worker is still starting when the job it replaces returns, and the OS then refuses
+/// it: the worker that came back is not retired for a start that never served, and the lane runs later work.
+#[test]
+fn a_replacement_refused_after_its_worker_came_back_leaves_that_worker_serving() {
+    let failures = Arc::new(AtomicU64::new(0));
+    let lane = Arc::new(
+        LaneExec::elastic_with(LaneKind::CpuBulk, Priority::Normal, 1, 1, 1, 2, LEASE, Duration::MAX, &failures, take, replacement_held_then_refused)
+            .unwrap(),
+    );
+    let gate = REPLACEMENT_GATE.get_or_init(|| std::sync::Barrier::new(2));
+    let (release, held_done) = hold(&lane);
+    let sweeping = {
+        let lane = lane.clone();
+        std::thread::spawn(move || lane.sweep(after_lease()))
+    };
+    gate.wait();
+    drop(release);
+    assert_eq!(held_done.recv_timeout(TEST_WAIT), Ok(()));
+    // The worker that came back has settled whether it stays.
+    until(&lane, |lane| lane.snapshot().wedged == 0);
+    gate.wait();
+    sweeping.join().unwrap();
+    let (later, later_answer) = answering_job(LaneKind::CpuBulk);
+    assert_eq!(lane.submit(later), Ok(()));
+    assert_eq!(answered(&later_answer), Answer::Run);
+}
+
 /// A cancellation the lane has not acted on yet (listener off) and a close: whichever came first
 /// names the outcome, for an admitted job and a waiter.
 #[test]
@@ -691,14 +733,14 @@ static FIRST_START: AtomicBool = AtomicBool::new(true);
 static FIRST_GATE: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
 
 /// The first thread start holds until the test has queued behind it, then fails; later starts succeed.
-fn first_held_then_refused(builder: std::thread::Builder, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+fn first_held_then_refused(name: String, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
     if FIRST_START.swap(false, SeqCst) {
         let gate = FIRST_GATE.get_or_init(|| std::sync::Barrier::new(2));
         gate.wait();
         gate.wait();
         return Err(io::Error::from(io::ErrorKind::OutOfMemory));
     }
-    spawn_thread(builder, body)
+    spawn_thread(name, body)
 }
 
 /// The thread-per-job lane cannot start the thread that would serve its queue: the job given to
@@ -737,14 +779,14 @@ static SECOND_STARTS: AtomicUsize = AtomicUsize::new(0);
 static SECOND_GATE: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
 
 /// The second thread start holds until the test has queued behind it, then fails; the others succeed.
-fn second_held_then_refused(builder: std::thread::Builder, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+fn second_held_then_refused(name: String, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
     if SECOND_STARTS.fetch_add(1, SeqCst) == 1 {
         let gate = SECOND_GATE.get_or_init(|| std::sync::Barrier::new(2));
         gate.wait();
         gate.wait();
         return Err(io::Error::from(io::ErrorKind::OutOfMemory));
     }
-    spawn_thread(builder, body)
+    spawn_thread(name, body)
 }
 
 /// With another thread alive, a failed start answers only its own job (`NotStarted`); the queue is
@@ -780,13 +822,13 @@ static CLOSE_STARTS: AtomicBool = AtomicBool::new(true);
 static CLOSE_GATE: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
 
 /// The first thread start holds until the test has closed the lane, then succeeds.
-fn first_held_then_started(builder: std::thread::Builder, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+fn first_held_then_started(name: String, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
     if CLOSE_STARTS.swap(false, SeqCst) {
         let gate = CLOSE_GATE.get_or_init(|| std::sync::Barrier::new(2));
         gate.wait();
         gate.wait();
     }
-    spawn_thread(builder, body)
+    spawn_thread(name, body)
 }
 
 /// The lane closes while a thread for a job is being started: close answers the job `ShutDown`,
