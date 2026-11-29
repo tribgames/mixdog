@@ -281,7 +281,8 @@ const PUBLISHER_ORIGIN: &str = "https://aiplatform.googleapis.com";
 /// the adapter's.
 pub fn publisher_request(publisher: &str, page_token: Option<&str>) -> WireRequest {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query.append_pair("pageSize", "1000");
+    // The service's maximum: a larger page is refused with 400 INVALID_ARGUMENT.
+    query.append_pair("pageSize", "300");
     if let Some(token) = page_token {
         query.append_pair("pageToken", token);
     }

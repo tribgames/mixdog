@@ -31,7 +31,7 @@ use crate::providers::compat::schema::report_exclusion;
 /// A synthetic signature Google documents as the escape hatch for a history
 /// that has no real one for the active turn's first call.
 const SIGNATURE_SENTINEL: &str = "skip_thought_signature_validator";
-const THINKING_LEVELS: [&str; 4] = ["minimal", "low", "medium", "high"];
+const THINKING_LEVELS: [&str; 5] = ["minimal", "low", "medium", "high", "xhigh"];
 
 /// What differs between the three Gemini-shaped endpoints.
 #[derive(Clone, Debug)]
