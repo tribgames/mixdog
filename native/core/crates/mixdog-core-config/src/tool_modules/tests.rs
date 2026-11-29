@@ -279,7 +279,12 @@ async fn a_profile_keeps_the_acp_agents_on_only_where_it_used_them_while_they_ra
     let presets = json!([{ "id": "main", "name": "main", "provider": "acp-antigravity-cli", "model": "gemini-3-pro" }]);
     let cases = [
         ("a preset on an agent", json!({ "presets": presets, "default": "main" }), false, true),
-        ("a role's route on an agent", json!({ "agents": { "worker": { "provider": "acp-antigravity", "model": "default" } }, "builtins": { "tidy": { "installed": true } } }), false, true),
+        (
+            "a role's route on an agent",
+            json!({ "agents": { "worker": { "provider": "acp-antigravity", "model": "default" } }, "builtins": { "tidy": { "installed": true } } }),
+            false,
+            true,
+        ),
         ("switched on", json!({ "modules": { "acpAgents": { "enabled": true } } }), false, true),
         ("a use the agents kept", json!({ "presets": [] }), true, true),
         ("no use", json!({ "presets": [{ "id": "main", "name": "main", "provider": "openai", "model": "gpt-5" }] }), false, false),

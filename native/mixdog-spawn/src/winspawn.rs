@@ -486,7 +486,8 @@ mod tests {
     fn refusal(program: &str, command_line: &str, env: Option<&[(OsString, OsString)]>) -> io::ErrorKind {
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         assert!(!job.is_null());
-        let started = spawn(job, Join::BeforeRun, &Spawn { program, command_line, cwd: None, env, stdio: Stdio::Handles { stdin: None, stdout: None, stderr: None } });
+        let started =
+            spawn(job, Join::BeforeRun, &Spawn { program, command_line, cwd: None, env, stdio: Stdio::Handles { stdin: None, stdout: None, stderr: None } });
         let kind = match started {
             Ok(process) => {
                 let _ = process.terminate(1);

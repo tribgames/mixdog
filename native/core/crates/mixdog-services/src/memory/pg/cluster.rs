@@ -151,9 +151,7 @@ const CONF_V3_MARKER: &str = "# mixdog overrides v3 — bounded local-app resour
 const CONF_V4_MARKER: &str = "# mixdog overrides v4 — resident-memory bounds";
 
 fn build_v2_block(linux: bool) -> String {
-    let mut block = format!(
-        "\n{CONF_V2_MARKER}\ncheckpoint_completion_target = 0.9\nbgwriter_lru_maxpages = 1000\nbgwriter_delay = 50ms\n"
-    );
+    let mut block = format!("\n{CONF_V2_MARKER}\ncheckpoint_completion_target = 0.9\nbgwriter_lru_maxpages = 1000\nbgwriter_delay = 50ms\n");
     if linux {
         block.push_str("effective_io_concurrency = 32\n");
     }

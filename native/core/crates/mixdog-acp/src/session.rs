@@ -1230,8 +1230,7 @@ impl AgentSession {
             routing.quiet = false;
         }
         let waiting = std::mem::take(&mut routing.waiting);
-        let owed =
-            routing.owed.iter().copied().filter(|(sequence, _)| !waiting.iter().any(|queued| report_sequence(queued) == Some(*sequence))).collect();
+        let owed = routing.owed.iter().copied().filter(|(sequence, _)| !waiting.iter().any(|queued| report_sequence(queued) == Some(*sequence))).collect();
         (waiting, rx, owed)
     }
 

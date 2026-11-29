@@ -133,7 +133,8 @@ fn a_cut_request_lowers_to_the_same_anthropic_body_after_the_proxy() {
     let codec = AnthropicCodec::new(Flavor::ApiKey, AnthropicConfig::new(Arc::new(|_: &str| None)));
     let encoded = |request: &p::ModelRequest| -> Value { serde_json::from_slice(&codec.encode(request).expect("encodes").body).expect("JSON") };
     for tail in [vec![stop, prompt("next")], vec![prompt("?"), prompt("이거 먼저"), steered]] {
-        let sent = p::ModelRequest { model: "claude-sonnet-4-6".into(), messages: [cut.clone(), tail].concat(), tools: Vec::new(), options: Default::default() };
+        let sent =
+            p::ModelRequest { model: "claude-sonnet-4-6".into(), messages: [cut.clone(), tail].concat(), tools: Vec::new(), options: Default::default() };
         let text = serde_json::to_string(&request_out(&sent)).unwrap();
         let home = encoded(&sent);
         assert_eq!(encoded(&request_in(serde_json::from_str(&text).unwrap()).unwrap()), home, "the PC sends what home would");

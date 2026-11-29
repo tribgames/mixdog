@@ -282,7 +282,8 @@ async fn a_declared_ladder_is_shared_by_picker_and_request_check() {
     let traits = service.traits(PROVIDER.into());
     let all = strings(&["low", "medium", "high", "xhigh"]);
     let offered = |meta: Option<serde_json::Map<String, Value>>| {
-        meta.and_then(|meta| meta["reasoningOptions"][0]["values"].as_array().cloned()).map(|values| values.iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>())
+        meta.and_then(|meta| meta["reasoningOptions"][0]["values"].as_array().cloned())
+            .map(|values| values.iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>())
     };
     assert_eq!(traits.thinking("gemini-9-neon"), Thinking::Levels(all.clone()), "the own entry checks a first send");
     assert_eq!(offered(service.sync_meta("gemini-9-neon", PROVIDER)), Some(all.clone()), "and the picker offers it");

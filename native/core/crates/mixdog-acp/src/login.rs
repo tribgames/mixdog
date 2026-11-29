@@ -491,7 +491,8 @@ impl Agents {
                 remove_folder(files.as_ref(), temp.folder, "the sign-in's temporary folder").await;
                 return Err("ACP agents were turned off before the sign-in started.".to_owned());
             }
-            let (connection, _incoming) = Connection::start_in(self.parts.processes.clone(), launch(preset, &program, cwd), Some(temp)).await.map_err(not_started)?;
+            let (connection, _incoming) =
+                Connection::start_in(self.parts.processes.clone(), launch(preset, &program, cwd), Some(temp)).await.map_err(not_started)?;
             Ok(connection)
         }
         .await;
@@ -544,7 +545,9 @@ impl Agents {
             Box::pin(async move {
                 agents.sign_in_answered(&preset).await;
                 match agents.look(&preset).await {
-                    Some(ready @ Readiness::Ready { .. }) if !crate::upkeep::step_done(&preset, &ready) => Err(crate::agents::Refusal::NotReady(ready).message(&preset)),
+                    Some(ready @ Readiness::Ready { .. }) if !crate::upkeep::step_done(&preset, &ready) => {
+                        Err(crate::agents::Refusal::NotReady(ready).message(&preset))
+                    }
                     // The account the user signed in with is not the one the agent refused.
                     Some(Readiness::Ready { .. }) => {
                         agents.answered(&preset).await;

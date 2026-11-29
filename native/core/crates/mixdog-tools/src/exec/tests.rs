@@ -3214,11 +3214,7 @@ async fn promoted_background_shell_runs_below_normal_priority_unless_opted_out()
     let owner = ThreadId::from("t");
 
     // 1. A job launched above below-normal is below normal after promotion; one launched at or below it is not raised.
-    let started = body(
-        rig.shell
-            .run(&ctx(&rig, "bg-prio-default"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &|_| None)
-            .await,
-    );
+    let started = body(rig.shell.run(&ctx(&rig, "bg-prio-default"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &|_| None).await);
     assert!(started.starts_with("background task\n"), "{started}");
     let job = rig.runtime.get(&owner, "task-bg-prio-default").expect("promoted job exists");
     assert!(job.pid > 0, "real child has a pid");
@@ -3251,11 +3247,7 @@ async fn promoted_background_shell_runs_below_normal_priority_unless_opted_out()
 
     // 4. MIXDOG_BG_PRIORITY=0 leaves a job at the priority it launched at.
     let opt_out = |key: &str| (key == priority::BG_PRIORITY_ENV).then(|| "0".to_owned());
-    let started = body(
-        rig.shell
-            .run(&ctx(&rig, "bg-prio-optout"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &opt_out)
-            .await,
-    );
+    let started = body(rig.shell.run(&ctx(&rig, "bg-prio-optout"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &opt_out).await);
     assert!(started.starts_with("background task\n"), "{started}");
     let optout_job = rig.runtime.get(&owner, "task-bg-prio-optout").expect("opt-out job exists");
     assert_eq!(
@@ -3274,11 +3266,8 @@ async fn promoted_background_shell_runs_below_normal_priority_unless_opted_out()
         flip.store(true, Ordering::SeqCst);
     }));
     let live_env = |key: &str| (key == priority::BG_PRIORITY_ENV && live_opt_out.load(Ordering::SeqCst)).then(|| "0".to_owned());
-    let started = body(
-        rig.shell
-            .run(&ctx(&rig, "bg-prio-live-optout"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &live_env)
-            .await,
-    );
+    let started =
+        body(rig.shell.run(&ctx(&rig, "bg-prio-live-optout"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &live_env).await);
     *normal_pm.on_spawn.lock().unwrap() = None;
     assert!(started.starts_with("background task\n"), "{started}");
     let live_job = rig.runtime.get(&owner, "task-bg-prio-live-optout").expect("live opt-out job exists");

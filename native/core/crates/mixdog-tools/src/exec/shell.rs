@@ -431,10 +431,9 @@ async fn resolve_cwd(ctx: &ToolContext, requested: Option<String>) -> Result<Abs
 
 fn spawn_failure(error: ProcessError) -> ToolError {
     let (code, detail) = match error {
-        ProcessError::PermissionDenied { program, os_code } => (
-            ToolErrorCode::PermissionDenied,
-            format!("the system refused to start {program}: {}", mixdog_core_api::domain::process::refusal_reason(os_code)),
-        ),
+        ProcessError::PermissionDenied { program, os_code } => {
+            (ToolErrorCode::PermissionDenied, format!("the system refused to start {program}: {}", mixdog_core_api::domain::process::refusal_reason(os_code)))
+        }
         ProcessError::StartUnended { program, pid, error, ending } => {
             (ToolErrorCode::Io { os_code: None }, mixdog_core_api::domain::process::unended_start(&program, pid, &error, &ending))
         }

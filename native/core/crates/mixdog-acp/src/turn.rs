@@ -3354,7 +3354,9 @@ mod tests {
         .expect("connection");
         let session = AgentSession::test_session_for(connection);
         // Queue an open tool call so `reply.close` invokes `surface.commit` (which sleeps > RefuseBudget::LIMIT).
-        session.take(agent_says(json!({ "sessionUpdate": "tool_call", "toolCallId": "tc-slow", "title": "Slow close", "kind": "execute", "status": "in_progress" })));
+        session.take(agent_says(
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "tc-slow", "title": "Slow close", "kind": "execute", "status": "in_progress" }),
+        ));
         session.take(permission_request(10, "p-first"));
 
         let cancel = CancellationToken::new();
@@ -3544,9 +3546,7 @@ mod tests {
 
     /// A [`RecordingSurface`] that answers each context report with `then` and records, at each it takes, how many deltas it was
     /// told before it and the tokens it says the context holds.
-    fn telling_surface(
-        then: impl Fn() -> Result<(), RunError> + Send + Sync + 'static,
-    ) -> (Arc<dyn TurnSurface>, Arc<std::sync::Mutex<Vec<(usize, u64)>>>) {
+    fn telling_surface(then: impl Fn() -> Result<(), RunError> + Send + Sync + 'static) -> (Arc<dyn TurnSurface>, Arc<std::sync::Mutex<Vec<(usize, u64)>>>) {
         let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
         let told = Arc::new(std::sync::Mutex::new(Vec::new()));
         let on_context_update: Arc<dyn Fn(&TurnUsage) -> Result<(), RunError> + Send + Sync> = {
@@ -3710,13 +3710,21 @@ mod tests {
         let cancel = CancellationToken::new();
         let stop = stopping(&cancel);
         let usages = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let surface =
-            Arc::new(RecordingSurface { deltas: Arc::default(), marks: Arc::default(), usages: usages.clone(), on_context_update: Arc::new(move |_: &TurnUsage| stop()) });
+        let surface = Arc::new(RecordingSurface {
+            deltas: Arc::default(),
+            marks: Arc::default(),
+            usages: usages.clone(),
+            on_context_update: Arc::new(move |_: &TurnUsage| stop()),
+        });
         let end = run(&gated.session, surface, hi(), test_context(cancel)).await;
         feeder.await.expect("feeder");
         assert_eq!(end, TurnEnd::Interrupted);
         let usage = usages.lock().unwrap().last().cloned().expect("the stopped turn's usage");
-        assert_eq!((usage.context, usage.cost), (Some(ContextUse { used: 10, size: 1000 }), UsdTicks::from_usd(0.5)), "the reading it told, and the cost it read");
+        assert_eq!(
+            (usage.context, usage.cost),
+            (Some(ContextUse { used: 10, size: 1000 }), UsdTicks::from_usd(0.5)),
+            "the reading it told, and the cost it read"
+        );
         gated.session.take(prompt_ends(1, "cancelled"));
 
         assert_eq!(next_turn_told(&gated, 2).await, [(0, 20)], "the reading the stopped turn read after the stop");
@@ -3782,7 +3790,12 @@ mod tests {
             });
             let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
             let marks = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface { deltas: deltas.clone(), marks: marks.clone(), usages: Arc::default(), on_context_update: Arc::new(|_: &TurnUsage| taking()) });
+            let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface {
+                deltas: deltas.clone(),
+                marks: marks.clone(),
+                usages: Arc::default(),
+                on_context_update: Arc::new(|_: &TurnUsage| taking()),
+            });
             let mut prog = RunProgress::default();
             prog.ask_start(1_000);
             let (progress_tx, progress_rx) = watch::channel(prog);
@@ -3816,11 +3829,15 @@ mod tests {
             let cancel_on_usage = cancel.clone();
             let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
             let marks = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let surface: Arc<dyn TurnSurface> =
-                Arc::new(RecordingSurface { deltas: deltas.clone(), marks: marks.clone(), usages: Arc::default(), on_context_update: Arc::new(move |_: &TurnUsage| {
-                cancel_on_usage.cancel();
-                Ok(())
-            }) });
+            let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface {
+                deltas: deltas.clone(),
+                marks: marks.clone(),
+                usages: Arc::default(),
+                on_context_update: Arc::new(move |_: &TurnUsage| {
+                    cancel_on_usage.cancel();
+                    Ok(())
+                }),
+            });
             let mut prog = RunProgress::default();
             prog.ask_start(1_000);
             let (progress_tx, progress_rx) = watch::channel(prog);
@@ -3853,7 +3870,12 @@ mod tests {
             });
             let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
             let marks = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface { deltas: deltas.clone(), marks: marks.clone(), usages: Arc::default(), on_context_update: Arc::new(|_: &TurnUsage| taking()) });
+            let surface: Arc<dyn TurnSurface> = Arc::new(RecordingSurface {
+                deltas: deltas.clone(),
+                marks: marks.clone(),
+                usages: Arc::default(),
+                on_context_update: Arc::new(|_: &TurnUsage| taking()),
+            });
             let mut prog = RunProgress::default();
             prog.ask_start(1_000);
             let (progress_tx, progress_rx) = watch::channel(prog);

@@ -1706,8 +1706,12 @@ fn messages_sent_while_a_batch_was_on_the_wire_reach_each_wire_as_the_users_own_
     const SECOND: &str = "그거 말고 이거 먼저";
     for (provider, model, codec) in wire_families() {
         let body = |messages: &[AgentMessage]| -> JsonValue {
-            let request =
-                ModelRequest { model: model.into(), messages: mixdog_agent::project::project_for_wire(messages), tools: Vec::new(), options: RequestOptions::default() };
+            let request = ModelRequest {
+                model: model.into(),
+                messages: mixdog_agent::project::project_for_wire(messages),
+                tools: Vec::new(),
+                options: RequestOptions::default(),
+            };
             serde_json::from_slice(&codec.encode(&request).expect("the request encodes").body).expect("a JSON body")
         };
         for skill in [true, false] {
@@ -1830,8 +1834,12 @@ fn a_v1_5_0_history_is_sent_as_v1_5_0_sent_it_before_a_typed_message() {
     let mut messages: Vec<AgentMessage> =
         rows.as_array().expect("rows").iter().map(|row| mixdog_agent::message_row::message_of(row).expect("the row decodes")).collect();
     messages.push(typed(TYPED));
-    let request =
-        ModelRequest { model: "claude-sonnet-4-5".into(), messages: mixdog_agent::project::project_for_wire(&messages), tools: Vec::new(), options: RequestOptions::default() };
+    let request = ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        messages: mixdog_agent::project::project_for_wire(&messages),
+        tools: Vec::new(),
+        options: RequestOptions::default(),
+    };
     let codec = AnthropicCodec::new(Flavor::ApiKey, AnthropicConfig::new(Arc::new(|_: &str| None)));
     let body: JsonValue = serde_json::from_slice(&codec.encode(&request).expect("the request encodes").body).expect("a JSON body");
     let now = body["messages"].as_array().expect("the messages");

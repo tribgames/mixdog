@@ -501,11 +501,7 @@ impl GoogleAdapter {
         let results = futures::future::join_all(publishers.iter().map(|&publisher| async move {
             let mut items = Vec::new();
             let mut pages = 0usize;
-            let listed = crate::transport::deadlines::bounded(
-                VERTEX_DISCOVERY_BUDGET,
-                self.publisher_models(publisher, &mut items, &mut pages),
-            )
-            .await;
+            let listed = crate::transport::deadlines::bounded(VERTEX_DISCOVERY_BUDGET, self.publisher_models(publisher, &mut items, &mut pages)).await;
             let outcome = match listed {
                 Some(Ok(PublisherEnd::Complete)) => Outcome::Complete(items),
                 Some(Ok(PublisherEnd::RepeatedToken)) => {

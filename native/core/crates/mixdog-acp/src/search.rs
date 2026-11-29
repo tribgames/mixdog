@@ -2130,7 +2130,8 @@ mod tests {
         let _ = mixdog_rt::testing::tokens();
         let (_event_tx, event_rx) = mpsc::unbounded_channel();
         let (written_tx, _written_rx) = mpsc::unbounded_channel();
-        let manager = Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: Arc::default() });
+        let manager =
+            Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: Arc::default() });
         let launch = Launch {
             program: "fake-agent".into(),
             args: Vec::new(),

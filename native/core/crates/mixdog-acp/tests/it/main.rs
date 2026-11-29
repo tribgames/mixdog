@@ -378,7 +378,8 @@ impl Surface {
 
     /// Until the turn has told the agent's report that its context holds `used` tokens.
     async fn until_context(&self, used: u64) {
-        let told = |events: &[Event]| events.iter().any(|event| matches!(event, Event::Context(usage) if usage.context.is_some_and(|context| context.used == used)));
+        let told =
+            |events: &[Event]| events.iter().any(|event| matches!(event, Event::Context(usage) if usage.context.is_some_and(|context| context.used == used)));
         within("the turn's telling of the agent's context report", self.until(told)).await;
     }
 }
@@ -687,10 +688,8 @@ fn probe_cache(dir: &std::path::Path) -> std::path::PathBuf {
 #[allow(clippy::disallowed_methods, reason = "a test keeps what the server told of itself")]
 fn keep_answers(dir: &std::path::Path, id: &str, settings: &[(&str, &str)]) {
     let setting = |name: &str| settings.iter().find(|(key, _)| *key == name).map(|(_, value)| *value);
-    let listed: Value = setting("FAKE_AGENT_MODELS").map_or_else(
-        || json!([{ "modelId": "gemini-a", "name": "Gemini A" }]),
-        |models| serde_json::from_str(models).expect("JSON"),
-    );
+    let listed: Value = setting("FAKE_AGENT_MODELS")
+        .map_or_else(|| json!([{ "modelId": "gemini-a", "name": "Gemini A" }]), |models| serde_json::from_str(models).expect("JSON"));
     let available: Vec<Value> = listed.as_array().into_iter().flatten().map(|model| json!({ "id": model["modelId"], "name": model["name"] })).collect();
     let mut kept = serde_json::Map::new();
     kept.insert(

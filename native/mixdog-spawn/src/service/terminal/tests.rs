@@ -703,7 +703,9 @@ fn a_refused_shell_names_the_program_and_the_os_error() {
         std::fs::create_dir_all(&program).unwrap();
         let path = program.to_string_lossy().into_owned();
         let profile = SpawnProfile { path: path.clone(), ..SpawnProfile::default() };
-        let ensured = within("the tab was answered", service.tabs.ensure(Some("term_refused"), EnsureRequest { profile: Some(profile), ..EnsureRequest::default() })).await;
+        let ensured =
+            within("the tab was answered", service.tabs.ensure(Some("term_refused"), EnsureRequest { profile: Some(profile), ..EnsureRequest::default() }))
+                .await;
         let _ = std::fs::remove_dir_all(&dir);
         let os = std::io::Error::from_raw_os_error(5);
         match ensured.err().map(terminal_failure) {

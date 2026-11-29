@@ -679,8 +679,7 @@ fn replacement_held_then_refused(watch: &Arc<Watch>, id: usize, ready: Option<mp
 fn a_replacement_refused_after_its_worker_came_back_leaves_that_worker_serving() {
     let failures = Arc::new(AtomicU64::new(0));
     let lane = Arc::new(
-        LaneExec::elastic_with(LaneKind::CpuBulk, Priority::Normal, 1, 1, 1, 2, LEASE, Duration::MAX, &failures, take, replacement_held_then_refused)
-            .unwrap(),
+        LaneExec::elastic_with(LaneKind::CpuBulk, Priority::Normal, 1, 1, 1, 2, LEASE, Duration::MAX, &failures, take, replacement_held_then_refused).unwrap(),
     );
     let gate = REPLACEMENT_GATE.get_or_init(|| std::sync::Barrier::new(2));
     let (release, held_done) = hold(&lane);

@@ -146,8 +146,7 @@ impl AutoRetentionHost for Fake {
         state.listings += 1;
         // The listing reads the archive stamps of its sessions and of their sub-sessions at once, as the session runtime does.
         let mut agent_rows = state.agent_rows.clone();
-        agent_rows.stamps =
-            state.children.values().flatten().filter_map(|(child, _)| Some((child.clone(), *state.stamps.get(child)?))).collect();
+        agent_rows.stamps = state.children.values().flatten().filter_map(|(child, _)| Some((child.clone(), *state.stamps.get(child)?))).collect();
         Ok(Listing { sessions: state.sessions.iter().map(|s| as_read(&state, s)).collect(), agent_rows })
     }
     async fn session(&self, id: &str) -> Result<Option<Session>, String> {

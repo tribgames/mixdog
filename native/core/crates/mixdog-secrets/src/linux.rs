@@ -479,13 +479,8 @@ async fn unlock() -> Result<(), SecretError> {
 #[async_trait]
 impl SecretStore for SecretServiceStore {
     async fn probe_keychain(&self, interactive: bool) -> Result<(), SecretError> {
-        let check = async {
-            if interactive {
-                unlock().await
-            } else {
-                call("check", Kind::Read, |service| async move { default_unlocked(&service).await }).await
-            }
-        };
+        let check =
+            async { if interactive { unlock().await } else { call("check", Kind::Read, |service| async move { default_unlocked(&service).await }).await } };
         if interactive {
             bounded("unlock", check).await
         } else {

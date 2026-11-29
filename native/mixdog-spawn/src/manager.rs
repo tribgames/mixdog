@@ -876,7 +876,12 @@ impl Deadlines {
 fn spawn_error(program: &str, error: &std::io::Error) -> ProcessError {
     #[cfg(windows)]
     if let Some(unended) = crate::winspawn::Unended::of(error) {
-        return ProcessError::StartUnended { program: program.to_owned(), pid: unended.pid, error: unended.error.to_string(), ending: unended.ending.to_string() };
+        return ProcessError::StartUnended {
+            program: program.to_owned(),
+            pid: unended.pid,
+            error: unended.error.to_string(),
+            ending: unended.ending.to_string(),
+        };
     }
     match error.kind() {
         std::io::ErrorKind::NotFound => ProcessError::ProgramNotFound { program: program.to_owned() },

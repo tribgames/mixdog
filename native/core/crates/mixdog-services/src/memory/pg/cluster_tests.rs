@@ -348,12 +348,7 @@ impl FakePgProcesses {
     }
 
     fn reload_count(&self) -> usize {
-        self.invocations
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(prog, args)| prog.contains("pg_ctl") && args.first().map(String::as_str) == Some("reload"))
-            .count()
+        self.invocations.lock().unwrap().iter().filter(|(prog, args)| prog.contains("pg_ctl") && args.first().map(String::as_str) == Some("reload")).count()
     }
 }
 
@@ -404,7 +399,10 @@ impl mixdog_core_api::domain::process::ProcessManager for FakePgProcesses {
         &self,
         handle: &mixdog_protocol::ProcessHandle,
         _from_seq: Option<u64>,
-    ) -> std::result::Result<Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>, mixdog_core_api::domain::process::ProcessError> {
+    ) -> std::result::Result<
+        Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+        mixdog_core_api::domain::process::ProcessError,
+    > {
         let rx = self.receivers.lock().unwrap().remove(handle).ok_or(mixdog_core_api::domain::process::ProcessError::UnknownHandle)?;
         Ok(Box::new(FakePgEvents(rx)))
     }
@@ -413,7 +411,10 @@ impl mixdog_core_api::domain::process::ProcessManager for FakePgProcesses {
         &self,
         handle: &mixdog_protocol::ProcessHandle,
         from_seq: Option<u64>,
-    ) -> std::result::Result<Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>, mixdog_core_api::domain::process::ProcessError> {
+    ) -> std::result::Result<
+        Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+        mixdog_core_api::domain::process::ProcessError,
+    > {
         self.subscribe(handle, from_seq)
     }
 
@@ -443,10 +444,12 @@ impl mixdog_core_api::domain::process::ProcessManager for FakePgProcesses {
 }
 
 /// 1.4.5's override blocks as `buildV2Block`, `buildV3Block` and `buildV4Block` wrote them (`process.mjs:123-168` at `v1.4.5`).
-const V2_145: &str = "\n# mixdog overrides v2 — bgwriter / checkpoint distribution\ncheckpoint_completion_target = 0.9\nbgwriter_lru_maxpages = 1000\nbgwriter_delay = 50ms\n";
+const V2_145: &str =
+    "\n# mixdog overrides v2 — bgwriter / checkpoint distribution\ncheckpoint_completion_target = 0.9\nbgwriter_lru_maxpages = 1000\nbgwriter_delay = 50ms\n";
 const V2_145_LINUX: &str = "\n# mixdog overrides v2 — bgwriter / checkpoint distribution\ncheckpoint_completion_target = 0.9\nbgwriter_lru_maxpages = 1000\nbgwriter_delay = 50ms\neffective_io_concurrency = 32\n";
 const V3_145: &str = "\n# mixdog overrides v3 — bounded local-app resources\nmax_connections = 32\njit = off\n";
-const V4_145: &str = "\n# mixdog overrides v4 — resident-memory bounds\nshared_buffers = 32MB\nwal_buffers = 1MB\nwork_mem = 4MB\nmaintenance_work_mem = 64MB\n";
+const V4_145: &str =
+    "\n# mixdog overrides v4 — resident-memory bounds\nshared_buffers = 32MB\nwal_buffers = 1MB\nwork_mem = 4MB\nmaintenance_work_mem = 64MB\n";
 /// The block `freshClusterConfAppend` wrote ahead of them (`process.mjs:272-290` at `v1.4.5`).
 const BASE_145: &str = "\n# mixdog overrides — appended by pg-process.mjs\ndefault_transaction_isolation = 'read committed'\nlisten_addresses = '127.0.0.1'\nlog_min_messages = warning\nlog_line_prefix = '%t [%p]: '\n\n# Defender/AV latency mitigations\nsynchronous_commit = off\ncheckpoint_timeout = 15min\nmax_wal_size = 2GB\nwal_compression = on\nwal_init_zero = off\nwal_recycle = off\n";
 /// 1.5.0's `CLUSTER_CONF` and `SCRUB_CONF` (`cluster.rs` at `v1.5.0`): V2-V4's values without their markers, then V5.
@@ -581,7 +584,9 @@ async fn a_cold_start_reconciles_the_conf_once() {
     let dir = tempfile::tempdir().unwrap();
     let data = pgdata(dir.path());
     std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
-    let found = format!("effective_io_concurrency = 32\neffective_io_concurrency = 16\nmax_connections = 100\neffective_io_concurrency = 8\nshared_buffers = 128MB\n{V5_150}");
+    let found = format!(
+        "effective_io_concurrency = 32\neffective_io_concurrency = 16\nmax_connections = 100\neffective_io_concurrency = 8\nshared_buffers = 128MB\n{V5_150}"
+    );
     std::fs::write(data.join("postgresql.conf"), &found).unwrap();
     let failed = ensure_with(dir.path(), &FakePgProcesses::new(dir.path()), false, false, false).await.err().expect("no pg_ctl to start");
     assert!(failed.message().contains("pg_ctl start failed"), "{}", failed.message());

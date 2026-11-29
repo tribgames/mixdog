@@ -315,13 +315,7 @@ pub fn publisher_request(publisher: &str, page_token: Option<&str>) -> WireReque
         }
         None => base,
     };
-    WireRequest {
-        transport: TransportKind::Http1,
-        method: "GET".into(),
-        url,
-        headers: Vec::new(),
-        body: Vec::new(),
-    }
+    WireRequest { transport: TransportKind::Http1, method: "GET".into(), url, headers: Vec::new(), body: Vec::new() }
 }
 
 /// A page's `publisherModels[]` and its `nextPageToken` (absent or empty ends the listing).

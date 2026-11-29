@@ -317,11 +317,7 @@ pub fn build_lead_role_content(files: &dyn PromptFiles, plugin_root: &Path, incl
     if matches!(part, LeadPart::Coding | LeadPart::Agent) {
         let agent_mode = part == LeadPart::Agent;
         let bullets: Vec<String> = [
-            if agent_mode {
-                Some(AGENT_MODE_PROGRESS.to_owned())
-            } else {
-                progress.as_ref().map(|p| format!("- {}", p.get(1).unwrap_or_default()))
-            },
+            if agent_mode { Some(AGENT_MODE_PROGRESS.to_owned()) } else { progress.as_ref().map(|p| format!("- {}", p.get(1).unwrap_or_default())) },
             report.as_ref().map(|r| if agent_mode { AGENT_MODE_REPORT.to_owned() } else { format!("- {}", r.get(1).unwrap_or_default()) }),
         ]
         .into_iter()
@@ -525,13 +521,8 @@ mod tests {
         assert!(agent.contains(AGENT_MODE_PROGRESS), "bot part must still receive AGENT_MODE_PROGRESS: {agent}");
         assert_eq!(agent, agent_again);
 
-        let warnings: Vec<String> = lines
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, _, line)| line.clone())
-            .filter(|line| line.contains("LEAD_PROGRESS_PASSAGE"))
-            .collect();
+        let warnings: Vec<String> =
+            lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).filter(|line| line.contains("LEAD_PROGRESS_PASSAGE")).collect();
         assert_eq!(warnings.len(), 1, "expected one warning logged once, got {warnings:?}");
     }
 }

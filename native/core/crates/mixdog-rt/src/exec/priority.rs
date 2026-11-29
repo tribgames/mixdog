@@ -331,11 +331,7 @@ mod tests {
     /// Runs `test` in a child of this test binary started at `nice`, where no thread can raise its priority whatever the runner's
     /// privileges: RLIMIT_NICE 0, no ambient capabilities, and CAP_SYS_NICE out of the bounding set a root exec takes its own from.
     /// Skipped, with the reason printed, only where the OS allows no such child: a runner above `nice` without CAP_SYS_NICE.
-    #[allow(
-        clippy::disallowed_methods,
-        clippy::disallowed_types,
-        reason = "test setup: starts this test binary at a chosen nice without changing the runner"
-    )]
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: starts this test binary at a chosen nice without changing the runner")]
     fn run_child(test: &str, nice: libc::c_int) {
         use std::os::unix::process::CommandExt;
         use std::process::Command;
@@ -590,11 +586,7 @@ mod tests {
             super::init().expect("the creator starts");
             let direct = super::start_thread("priority\0test".to_owned(), None, || ()).map(drop).expect_err("a NUL in a name is refused");
             // Refused before its thread would reach a backend, so none is installed.
-            let token = crate::LaneTokens::mint()
-                .control_thread
-                .spawn_thread("priority\0token", |_| ())
-                .map(drop)
-                .expect_err("a NUL in a name is refused");
+            let token = crate::LaneTokens::mint().control_thread.spawn_thread("priority\0token", |_| ()).map(drop).expect_err("a NUL in a name is refused");
             let after = super::start_thread("priority-test-after".to_owned(), None, thread_name)
                 .expect("the creator starts the next thread")
                 .join()

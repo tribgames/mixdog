@@ -162,9 +162,11 @@ fn stated_entry(meta: &Obj) -> Option<Value> {
 /// `meta` with its lent effort entry replaced by `stated`, the topmost one the provider states: a lent or unmarked
 /// ladder never displaces a stated one, which picker and request check then share.
 fn with_stated(mut meta: Option<Obj>, stated: Option<Value>) -> Option<Obj> {
-    let entry = meta.as_mut()?.get_mut("reasoningOptions").and_then(Value::as_array_mut).and_then(|options| {
-        options.iter_mut().find(|o| o.get("type").and_then(Value::as_str) == Some("effort") && o.get(LENT).is_some())
-    });
+    let entry = meta
+        .as_mut()?
+        .get_mut("reasoningOptions")
+        .and_then(Value::as_array_mut)
+        .and_then(|options| options.iter_mut().find(|o| o.get("type").and_then(Value::as_str) == Some("effort") && o.get(LENT).is_some()));
     if let (Some(entry), Some(stated)) = (entry, stated) {
         *entry = stated;
     }

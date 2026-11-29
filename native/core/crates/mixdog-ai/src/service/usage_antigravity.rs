@@ -130,7 +130,10 @@ pub fn quota_windows(summary: &Value) -> Vec<Value> {
         })
         .collect();
     let never_used = |third_party: bool| {
-        known.iter().filter(|(of, _)| *of == third_party).all(|(_, row)| row.get("resetAt").is_none() && row.get("usedPct").and_then(Value::as_f64) == Some(0.0))
+        known
+            .iter()
+            .filter(|(of, _)| *of == third_party)
+            .all(|(_, row)| row.get("resetAt").is_none() && row.get("usedPct").and_then(Value::as_f64) == Some(0.0))
     };
     let unused = [never_used(false), never_used(true)];
     known.sort_by_key(|(third_party, _)| unused[usize::from(*third_party)]);

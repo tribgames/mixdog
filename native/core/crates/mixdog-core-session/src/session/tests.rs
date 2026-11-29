@@ -3640,7 +3640,15 @@ async fn a_typed_message_taken_with_a_completion_is_stored_as_the_persons_words(
     eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
     assert_eq!(*lock(&taken), [SteerMode::Prompt, SteerMode::TaskNotification], "one boundary takes both");
 
-    let rows: Vec<_> = rig.store.records(&handle.id).into_iter().filter_map(|(_, record)| match record { Record::Item(item) => Some(item), _ => None }).collect();
+    let rows: Vec<_> = rig
+        .store
+        .records(&handle.id)
+        .into_iter()
+        .filter_map(|(_, record)| match record {
+            Record::Item(item) => Some(item),
+            _ => None,
+        })
+        .collect();
     let body = |item: &mixdog_store::schema::record::ItemRecord| match &item.body {
         Slot::Inline(body) => body.clone(),
         _ => Value::Null,
@@ -3667,8 +3675,12 @@ async fn a_typed_message_taken_with_a_completion_is_stored_as_the_persons_words(
     let prompt = json!({ "role": "user", "content": "ping four times", "meta": { "transcript": { "typed": true } } });
     let messages: Vec<_> =
         [prompt, call, result, body(row), notice].iter().map(|row| mixdog_agent::message_row::message_of(row).expect("the row decodes")).collect();
-    let request =
-        ModelRequest { model: "claude-sonnet-4-5".into(), messages: mixdog_agent::project::project_for_wire(&messages), tools: Vec::new(), options: RequestOptions::default() };
+    let request = ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        messages: mixdog_agent::project::project_for_wire(&messages),
+        tools: Vec::new(),
+        options: RequestOptions::default(),
+    };
     let codec = AnthropicCodec::new(Flavor::ApiKey, AnthropicConfig::new(Arc::new(|_: &str| None)));
     let wire: Value = serde_json::from_slice(&codec.encode(&request).expect("the request encodes").body).expect("a JSON body");
     assert_eq!(wire["messages"][2]["content"], json!([{ "type": "tool_result", "tool_use_id": "call_1", "content": RESULT }]), "{wire}");

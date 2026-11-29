@@ -346,11 +346,7 @@ fn command_report(ran: Result<Ran, Fault>) -> Result<Value, String> {
 
 /// Runs `launch` to its exit within `limit`. One still running then is ended (the dropped run kills its process) and
 /// fails the step, saying so.
-async fn run_within(
-    processes: &Arc<dyn mixdog_core_api::domain::process::ProcessManager>,
-    launch: Launch,
-    limit: std::time::Duration,
-) -> Result<Ran, Fault> {
+async fn run_within(processes: &Arc<dyn mixdog_core_api::domain::process::ProcessManager>, launch: Launch, limit: std::time::Duration) -> Result<Ran, Fault> {
     let run = std::iter::once(&launch.program).chain(&launch.args).map(String::as_str).collect::<Vec<_>>().join(" ");
     mixdog_rt::time::timeout(limit, run_to_exit(processes, launch))
         .await
@@ -767,7 +763,8 @@ impl Agents {
     /// whose answer is to come. A kept answer that lists no model the preset runs stands for nothing.
     async fn standing(&self, preset: &AgentPreset) -> Standing {
         let _held = self.probe_writes.acquire().await.expect("the probe file gate is never closed");
-        let kept = self.read_probe_file().await.get(&preset.id).and_then(Probed::read).filter(|kept| !crate::tiers::offered(&kept.models, &preset.quirks).is_empty());
+        let kept =
+            self.read_probe_file().await.get(&preset.id).and_then(Probed::read).filter(|kept| !crate::tiers::offered(&kept.models, &preset.quirks).is_empty());
         let mut slots = lock(&self.slots);
         let slot = slots.get_mut(&preset.id);
         let signed_in = slot.as_ref().is_some_and(|slot| slot.signed_in.is_some());

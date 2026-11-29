@@ -461,8 +461,7 @@ async fn each_google_provider_checks_thinking_against_its_own_catalog_ladder() {
     let catalog = Arc::new(ProviderCatalog::new(snapshot));
     let dir = tempfile::tempdir().unwrap();
     let mut b = builder(&dir);
-    b.env.route_traits =
-        Arc::new(move |id: &str| Some(Arc::new(CatalogTraits::new(catalog.clone(), id.into())) as Arc<dyn crate::catalog::ModelTraits>));
+    b.env.route_traits = Arc::new(move |id: &str| Some(Arc::new(CatalogTraits::new(catalog.clone(), id.into())) as Arc<dyn crate::catalog::ModelTraits>));
     let gemini = b.build("gemini", &json!({"apiKey": "k"})).await.unwrap();
     let vertex = b.build("vertex-ai", &json!({"authMode": "api-key", "apiKey": "k"})).await.unwrap();
     let sent = |adapter: &dyn ProviderAdapter, model: &str, effort: &str| {
@@ -493,8 +492,7 @@ async fn a_first_vertex_send_before_any_catalog_listing_reads_the_documented_lad
     let catalog = Arc::new(ProviderCatalog::new(CatalogSnapshot::default()));
     let dir = tempfile::tempdir().unwrap();
     let mut b = builder(&dir);
-    b.env.route_traits =
-        Arc::new(move |id: &str| Some(Arc::new(CatalogTraits::new(catalog.clone(), id.into())) as Arc<dyn crate::catalog::ModelTraits>));
+    b.env.route_traits = Arc::new(move |id: &str| Some(Arc::new(CatalogTraits::new(catalog.clone(), id.into())) as Arc<dyn crate::catalog::ModelTraits>));
     let vertex = b.build("vertex-ai", &json!({"authMode": "api-key", "apiKey": "k"})).await.unwrap();
     let sent = |model: &str, effort: &str| {
         let request = custom_turn(model, RequestOptions { effort: Some(effort.into()), ..RequestOptions::default() });

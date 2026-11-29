@@ -306,13 +306,7 @@ async fn vertex_express_adds_discovered_gemini_models_to_the_table() {
                 .to_string();
                 return Ok(HttpResponse { status: 400, headers: vec![], body: Box::new(Once(Some(Bytes::from(body)))) });
             }
-            let body = self
-                .pages
-                .iter()
-                .find(|(token, _)| *token == page_token.as_deref())
-                .expect("a scripted page for the token")
-                .1
-                .to_string();
+            let body = self.pages.iter().find(|(token, _)| *token == page_token.as_deref()).expect("a scripted page for the token").1.to_string();
             Ok(HttpResponse { status: 200, headers: vec![], body: Box::new(Once(Some(Bytes::from(body)))) })
         }
     }
@@ -334,11 +328,7 @@ async fn vertex_express_adds_discovered_gemini_models_to_the_table() {
         "nextPageToken": "t3"
     });
     let page3 = json!({"publisherModels": [{"name": "publishers/google/models/gemini-9-neon-lite", "launchStage": "PRIVATE_PREVIEW"}]});
-    let http = Arc::new(PublisherEndpoint {
-        max_page_size: 300,
-        pages: vec![(None, page1), (Some("t2"), page2), (Some("t3"), page3)],
-        sent: Mutex::default(),
-    });
+    let http = Arc::new(PublisherEndpoint { max_page_size: 300, pages: vec![(None, page1), (Some("t2"), page2), (Some("t3"), page3)], sent: Mutex::default() });
     let adapter = vertex_adapter(http.clone(), VertexPlace::express(), Arc::new(ApiKeyAuth::new("k")));
     let records = adapter.models().expect("lists models").list_models().await.expect("listed");
     let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
@@ -372,7 +362,8 @@ async fn vertex_express_adds_discovered_gemini_models_to_the_table() {
 /// `xhigh` (PR #369: HTTP 200), Argon's does not (HTTP 400); a model the table does not name declares none of its own.
 #[test]
 fn a_documented_vertex_model_carries_its_ladder_without_a_catalog() {
-    let found = [("google", json!({"name": "publishers/google/models/gemini-4-hydrogen"})), ("google", json!({"name": "publishers/google/models/gemini-4-neon"}))];
+    let found =
+        [("google", json!({"name": "publishers/google/models/gemini-4-hydrogen"})), ("google", json!({"name": "publishers/google/models/gemini-4-neon"}))];
     let table = vertex_table();
     let added = vertex_discovered(&found, &table);
     let ladder = |records: &[ModelRecord], id: &str| -> Vec<Vec<String>> {
@@ -468,7 +459,13 @@ async fn a_first_send_before_any_listing_takes_an_own_xhigh_and_refuses_a_borrow
         "google": {"models": {"gemini-9-neon": {"id": "gemini-9-neon", "reasoning": true, "reasoning_options": [{"type": "effort", "values": ["low", "medium", "high", "xhigh"]}]}}},
     }));
     let http = Scripted::new(vec![(400, json!({"error": {"code": 400}}).to_string())]);
-    let gemini = GoogleAdapter::new(GoogleCodec::gemini(GEMINI_ORIGIN, unlisted_traits("gemini", &lookup)), policy::gemini(), http.clone(), Arc::new(ApiKeyAuth::new("k")), String::new());
+    let gemini = GoogleAdapter::new(
+        GoogleCodec::gemini(GEMINI_ORIGIN, unlisted_traits("gemini", &lookup)),
+        policy::gemini(),
+        http.clone(),
+        Arc::new(ApiKeyAuth::new("k")),
+        String::new(),
+    );
     let _ = gemini.attempt(Arc::new(request("gemini-9-neon", "xhigh", None))).await;
     let body: Value = serde_json::from_slice(&http.sent()[0].body).unwrap();
     assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "xhigh");
@@ -793,14 +790,7 @@ async fn a_repeated_publisher_page_token_ends_incomplete_without_replacing_kept_
     let self_p1 = json!({"publisherModels": [], "nextPageToken": "tLoop"}).to_string();
     let self_p2 = json!({"publisherModels": [], "nextPageToken": "tLoop"}).to_string();
 
-    let http = Scripted::new(vec![
-        (200, initial),
-        (200, cycle_p1),
-        (200, cycle_p2),
-        (200, cycle_p3),
-        (200, self_p1),
-        (200, self_p2),
-    ]);
+    let http = Scripted::new(vec![(200, initial), (200, cycle_p1), (200, cycle_p2), (200, cycle_p3), (200, self_p1), (200, self_p2)]);
     let adapter = vertex_adapter(http.clone(), VertexPlace::express(), Arc::new(ApiKeyAuth::new("k")));
 
     let first = adapter.models().unwrap().list_roster().await.unwrap();
