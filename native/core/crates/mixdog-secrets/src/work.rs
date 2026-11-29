@@ -17,3 +17,15 @@ pub(crate) fn secret_read() {
 pub fn secret_reads() -> u64 {
     SECRET_READS.load(Ordering::Relaxed)
 }
+
+static SECRET_SERVICE_CONNECTS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+pub(crate) fn secret_service_connect() {
+    SECRET_SERVICE_CONNECTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Secret Service connections, each with its own encrypted session, the Linux store has opened since the process started.
+pub fn secret_service_connects() -> u64 {
+    SECRET_SERVICE_CONNECTS.load(Ordering::Relaxed)
+}

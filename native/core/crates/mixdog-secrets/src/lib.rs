@@ -13,6 +13,7 @@
 //! calls run on the durability lane.
 
 mod fallback;
+mod held;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
