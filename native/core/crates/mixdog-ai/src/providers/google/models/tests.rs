@@ -368,6 +368,189 @@ async fn vertex_express_adds_discovered_gemini_models_to_the_table() {
     assert!(records.iter().any(|r| r.id == "xai/grok-4.7"));
 }
 
+/// A Vertex model the documented table names carries its ladder into the picker with no catalog loaded: Hydrogen's takes
+/// `xhigh` (PR #369: HTTP 200), Argon's does not (HTTP 400); a model the table does not name declares none of its own.
+#[test]
+fn a_documented_vertex_model_carries_its_ladder_without_a_catalog() {
+    let found = [("google", json!({"name": "publishers/google/models/gemini-4-hydrogen"})), ("google", json!({"name": "publishers/google/models/gemini-4-neon"}))];
+    let table = vertex_table();
+    let added = vertex_discovered(&found, &table);
+    let ladder = |records: &[ModelRecord], id: &str| -> Vec<Vec<String>> {
+        records.iter().find(|r| r.id == id).expect(id).picker.reasoning_options.iter().map(|o| o.values.clone()).collect()
+    };
+    assert_eq!(ladder(&added, "gemini-4-hydrogen"), [["low", "medium", "high", "xhigh"]]);
+    assert_eq!(ladder(&table, "gemini-4-argon"), [["low", "medium", "high"]]);
+    assert!(ladder(&added, "gemini-4-neon").is_empty());
+    let stated = |records: &[ModelRecord], id: &str| records.iter().find(|r| r.id == id).expect(id).efforts_stated;
+    assert!(stated(&added, "gemini-4-hydrogen") && stated(&table, "gemini-4-argon"), "a documented ladder is stated");
+    assert!(!stated(&added, "gemini-4-neon"));
+}
+
+/// The Gemini-wire traits of `provider` over a catalog holding `rows`, its listing, as the catalog records them.
+fn provider_traits(provider: &str, rows: Vec<ModelRecord>) -> Arc<dyn ModelTraits> {
+    let id = mixdog_protocol::ProviderId::from(provider);
+    let mut snapshot = crate::catalog::CatalogSnapshot::default();
+    snapshot.models.insert(id.clone(), rows.into_iter().map(|row| crate::catalog::catalog_record(&id, row)).collect());
+    let catalog = Arc::new(crate::catalog::ProviderCatalog::new(snapshot));
+    let traits: Arc<dyn crate::catalog::ModelTraits> = Arc::new(crate::catalog::CatalogTraits::new(catalog, id));
+    Arc::new(super::super::traits::CatalogGoogleTraits(vec![traits]))
+}
+
+/// A bare Antigravity row the gateway flags only `supportsThinking` is offered the client's default ladder, which the
+/// provider never stated: its effort goes out as v1.5.0 sent it, `minimal` included, and the wire's four levels still
+/// keep `xhigh` from being sent.
+#[tokio::test]
+async fn a_bare_antigravity_rows_default_ladder_checks_nothing() {
+    let raw = json!({"models": {"gemini-3-flash": {"displayName": "Gemini 3 Flash", "maxTokens": 10, "supportsThinking": true}}});
+    let records = antigravity_records(raw.to_string().as_bytes(), &Levels(ThinkingControl::Unspecified)).expect("listed");
+    assert_eq!(records[0].reasoning_levels, ["low", "medium", "high"], "the picker is offered the client's default");
+    let traits = provider_traits("antigravity-oauth", records.clone());
+    for (effort, sent) in [("minimal", true), ("high", true), ("xhigh", false)] {
+        let http = Scripted::new(vec![(400, json!({"error": {"code": 400}}).to_string())]);
+        let adapter = antigravity_adapter(http.clone(), "p", traits.clone()).with_roster(&records);
+        let _ = adapter.attempt(Arc::new(request("gemini-3-flash", effort, None))).await;
+        match http.sent().first() {
+            Some(wire) => {
+                assert!(sent, "{effort} was sent");
+                let body: Value = serde_json::from_slice(&wire.body).unwrap();
+                assert_eq!(body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], effort);
+            }
+            None => assert!(!sent, "{effort} was refused before sending"),
+        }
+    }
+}
+
+/// A ladder a serving vendor lends a relay's row is offered but checks nothing: OpenCode Go sends what v1.5.0 sent. A
+/// ladder the provider's own catalog entry declares is checked: the Gemini API sends its `xhigh` and refuses the
+/// `minimal` it leaves out, and OpenCode Go refuses `minimal` for a Gemini model its own entry declares.
+#[test]
+fn a_lent_ladder_is_offered_and_a_stated_one_is_checked() {
+    let effort = |values: &[&str]| json!([{"type": "effort", "values": values}]);
+    let lookup = crate::catalog::ListingLookup::with_models_dev(&json!({
+        "google": {"models": {"gemini-9-x": {"id": "gemini-9-x", "reasoning": true, "reasoning_options": effort(&["low", "medium", "high", "xhigh"])}}},
+        "opencode-go": {"models": {"gemini-9-y": {
+            "id": "gemini-9-y", "reasoning": true, "provider": {"npm": "@ai-sdk/google"}, "reasoning_options": effort(&["low", "medium", "high"]),
+        }}},
+    }));
+    let listed = |provider: &str, ids: &[&str]| lookup.enrich_listed(provider, ids.iter().map(|id| ModelRecord::new(*id)).collect());
+    let gemini = listed("gemini", &["gemini-9-x"]);
+    let opencode = listed("opencode-go-oauth", &["gemini-9-x", "gemini-9-y"]);
+    let lent = opencode.iter().find(|r| r.id == "gemini-9-x").unwrap();
+    assert_eq!(lent.picker.reasoning_options[0].values, ["low", "medium", "high", "xhigh"], "the lent ladder is still offered");
+    assert_eq!(lent.enriched.0.as_ref().unwrap()["reasoningOptions"], effort(&["low", "medium", "high", "xhigh"]), "the stored row is unmarked");
+    let level = |traits: &Arc<dyn ModelTraits>, model: &str, effort: &str| {
+        let inner = GoogleCodec::gemini(GEMINI_ORIGIN, traits.clone()).build_inner(&request(model, effort, None)).map_err(|e| e.kind)?;
+        Ok::<_, ErrorKind>(inner["generationConfig"]["thinkingConfig"]["thinkingLevel"].clone())
+    };
+    let gemini = provider_traits("gemini", gemini);
+    assert_eq!(level(&gemini, "gemini-9-x", "xhigh"), Ok(json!("xhigh")));
+    assert_eq!(level(&gemini, "gemini-9-x", "minimal"), Err(ErrorKind::InvalidRequest));
+    let opencode = provider_traits("opencode-go-oauth", opencode);
+    assert_eq!(level(&opencode, "gemini-9-x", "minimal"), Ok(json!("minimal")));
+    assert_eq!(level(&opencode, "gemini-9-x", "xhigh"), Err(ErrorKind::InvalidRequest));
+    assert_eq!(level(&opencode, "gemini-9-y", "high"), Ok(json!("high")));
+    assert_eq!(level(&opencode, "gemini-9-y", "minimal"), Err(ErrorKind::InvalidRequest));
+}
+
+/// The Gemini-wire traits of `provider` over an empty catalog (no listing has answered) reading `lookup`'s resident tables.
+fn unlisted_traits(provider: &str, lookup: &crate::catalog::ListingLookup) -> Arc<dyn ModelTraits> {
+    let catalog = Arc::new(crate::catalog::ProviderCatalog::new(crate::catalog::CatalogSnapshot::default()));
+    let traits: Arc<dyn crate::catalog::ModelTraits> = Arc::new(crate::catalog::CatalogTraits::new(catalog, provider.into()).with_listing(lookup.clone()));
+    Arc::new(super::super::traits::CatalogGoogleTraits(vec![traits]))
+}
+
+/// A first send before any listing, with none running, keeps to the ladder the provider's own resident catalog entry
+/// declares: the Gemini API sends the `xhigh` its entry declares. Antigravity's picker is lent the same ladder by the
+/// serving vendor, which it never states, so its `xhigh` is refused before sending while a gateway level goes out.
+#[tokio::test]
+async fn a_first_send_before_any_listing_takes_an_own_xhigh_and_refuses_a_borrowed_one() {
+    let lookup = crate::catalog::ListingLookup::with_models_dev(&json!({
+        "google": {"models": {"gemini-9-neon": {"id": "gemini-9-neon", "reasoning": true, "reasoning_options": [{"type": "effort", "values": ["low", "medium", "high", "xhigh"]}]}}},
+    }));
+    let http = Scripted::new(vec![(400, json!({"error": {"code": 400}}).to_string())]);
+    let gemini = GoogleAdapter::new(GoogleCodec::gemini(GEMINI_ORIGIN, unlisted_traits("gemini", &lookup)), policy::gemini(), http.clone(), Arc::new(ApiKeyAuth::new("k")), String::new());
+    let _ = gemini.attempt(Arc::new(request("gemini-9-neon", "xhigh", None))).await;
+    let body: Value = serde_json::from_slice(&http.sent()[0].body).unwrap();
+    assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "xhigh");
+
+    let offered = lookup.enrich_listed("antigravity-oauth", vec![ModelRecord::new("gemini-9-neon")]);
+    assert_eq!(offered[0].picker.reasoning_options[0].values, ["low", "medium", "high", "xhigh"], "the picker offers the vendor's ladder");
+    let traits = unlisted_traits("antigravity-oauth", &lookup);
+    for (effort, sent) in [("high", true), ("xhigh", false)] {
+        let http = Scripted::new(vec![(400, json!({"error": {"code": 400}}).to_string())]);
+        let _ = antigravity_adapter(http.clone(), "p", traits.clone()).attempt(Arc::new(request("gemini-9-neon", effort, None))).await;
+        assert_eq!(!http.sent().is_empty(), sent, "{effort}");
+    }
+}
+
+/// Vertex AI's table rows keep the documented table's ladder, listed or not, as v1.5.0 offered it: Argon's is offered and
+/// checked. A Gemini row it documents none for (Carbon) is offered no effort whatever Vertex AI's catalog entry declares,
+/// so the route's effort is dropped and its send carries no `thinkingLevel`; a level asked of it directly keeps the wire's
+/// four.
+#[tokio::test]
+async fn vertex_table_rows_keep_the_documented_ladder_only() {
+    use super::super::serving::VertexPlace;
+    let lookup = crate::catalog::ListingLookup::with_models_dev(&json!({
+        "google-vertex": {"models": {"gemini-4-carbon": {"id": "gemini-4-carbon", "reasoning": true, "reasoning_options": [{"type": "effort", "values": ["low", "medium", "high"]}]}}},
+    }));
+    let http = Scripted::new(vec![(200, json!({"publisherModels": []}).to_string())]);
+    let listed = vertex_adapter(http, VertexPlace::express(), Arc::new(ApiKeyAuth::new("k"))).with_listing_lookup(lookup.clone()).list_models().await.unwrap();
+    let picker_row = |id: &str| {
+        let record = crate::catalog::catalog_record(&"vertex-ai".into(), listed.iter().find(|r| r.id == id).expect(id).clone());
+        Value::Object(crate::service::admin_models::provider_model_cache_row("vertex-ai", &crate::service::model_listing::listing_value(&record), false))
+    };
+    let offered = |id: &str| crate::effort::effort_options_for("vertex-ai", &picker_row(id), None);
+    assert_eq!(offered("gemini-4-argon"), ["low", "medium", "high"]);
+    assert!(offered("gemini-4-carbon").is_empty(), "Carbon is offered no effort");
+    let routed = crate::effort::coerce_effort_for("vertex-ai", &picker_row("gemini-4-carbon"), "minimal", None);
+    assert_eq!(routed, None, "the route's effort is dropped");
+    let vertex = |rows: Vec<ModelRecord>| {
+        let id = mixdog_protocol::ProviderId::from("vertex-ai");
+        let mut snapshot = crate::catalog::CatalogSnapshot::default();
+        snapshot.models.insert(id.clone(), rows.into_iter().map(|row| crate::catalog::catalog_record(&id, row)).collect());
+        let catalog = crate::catalog::CatalogTraits::new(Arc::new(crate::catalog::ProviderCatalog::new(snapshot)), id).with_listing(lookup.clone());
+        Arc::new(super::super::traits::provider_traits("vertex-ai", Arc::new(catalog))) as Arc<dyn ModelTraits>
+    };
+    let level = |traits: &Arc<dyn ModelTraits>, request: &ModelRequest| {
+        let inner = GoogleCodec::vertex(VertexPlace::express(), traits.clone()).build_inner(request).map_err(|e| e.kind)?;
+        Ok::<_, ErrorKind>(inner["generationConfig"]["thinkingConfig"]["thinkingLevel"].clone())
+    };
+    for (traits, when) in [(vertex(listed.clone()), "listed"), (vertex(Vec::new()), "unlisted")] {
+        assert_eq!(traits.thinking("gemini-4-argon"), ThinkingControl::Levels(offered("gemini-4-argon")), "{when}");
+        let mut send = request("gemini-4-carbon", "minimal", None);
+        send.options.effort = routed.clone();
+        assert_eq!(level(&traits, &send), Ok(Value::Null), "{when}: no thinkingLevel");
+        assert_eq!(level(&traits, &request("gemini-4-carbon", "minimal", None)), Ok(json!("minimal")), "{when}");
+        assert_eq!(level(&traits, &request("gemini-4-carbon", "xhigh", None)), Err(ErrorKind::InvalidRequest), "{when}");
+    }
+}
+
+/// A send that asks for no thinking level reads no ladder: the model's traits are never asked, so no catalog entry or
+/// roster is read for it; a send that asks for one is checked.
+#[test]
+fn a_send_without_effort_reads_no_ladder() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Counted(AtomicUsize);
+    impl ModelTraits for Counted {
+        fn is_gemini_family(&self, model: &str) -> bool {
+            model.starts_with("gemini-")
+        }
+        fn thinking(&self, _: &str) -> ThinkingControl {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            ThinkingControl::Unspecified
+        }
+    }
+    let counted = Arc::new(Counted(AtomicUsize::new(0)));
+    let codec = GoogleCodec::gemini(GEMINI_ORIGIN, counted.clone());
+    let mut plain = request("gemini-9-x", "high", None);
+    plain.options.effort = None;
+    let inner = codec.build_inner(&plain).unwrap();
+    assert!(inner["generationConfig"]["thinkingConfig"].get("thinkingLevel").is_none());
+    assert_eq!(counted.0.load(Ordering::SeqCst), 0, "no ladder is read");
+    assert_eq!(codec.build_inner(&request("gemini-9-x", "high", None)).unwrap()["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high");
+    assert_eq!(counted.0.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn a_failed_vertex_publisher_listing_logs_status_and_message_and_keeps_prior_models() {
     use super::super::serving::VertexPlace;

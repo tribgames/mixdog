@@ -72,7 +72,18 @@ fn budget_spec(model: &str) -> Option<BudgetSpec> {
     })
 }
 
+/// The traits of the requests one provider sends: a model's thinking levels are the ladder that provider states for it,
+/// as its picker offers it, read from the first of its catalogs that states one; a ladder the picker only suggests checks
+/// nothing.
 pub struct CatalogGoogleTraits(pub Vec<std::sync::Arc<dyn crate::catalog::ModelTraits>>);
+
+/// The traits `provider`'s Gemini-wire requests are checked against, over its own catalog's (`catalog`): Vertex AI's table
+/// rows keep its documented table.
+pub fn provider_traits(provider: &str, catalog: std::sync::Arc<dyn crate::catalog::ModelTraits>) -> CatalogGoogleTraits {
+    let catalog: std::sync::Arc<dyn crate::catalog::ModelTraits> =
+        if provider == "vertex-ai" { std::sync::Arc::new(super::models::VertexLadders(catalog)) } else { catalog };
+    CatalogGoogleTraits(vec![catalog])
+}
 
 impl ModelTraits for CatalogGoogleTraits {
     fn is_gemini_family(&self, model: &str) -> bool {

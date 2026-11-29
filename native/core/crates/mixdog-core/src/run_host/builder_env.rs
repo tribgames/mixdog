@@ -229,11 +229,8 @@ pub fn builder_env_shared(p: &ProcessServices) -> (BuilderEnv, BuilderShared) {
         keys: ApiKeyStore::new(p.vault.clone(), p.env.clone(), client),
         accounts: AccountStore::new(p.plugin_data.clone(), io).remote_client(client).with_env(p.env.clone()),
         anthropic_caps: CatalogCaps::new(p.catalog.clone(), &*p.env).lookup(),
-        google_traits: Arc::new(CatalogGoogleTraits(
-            ["gemini", "vertex-ai", "antigravity-oauth"]
-                .map(|id| Arc::new(p.catalog.traits(ProviderId::from(id))) as Arc<dyn mixdog_ai::catalog::ModelTraits>)
-                .to_vec(),
-        )),
+        // Each Gemini-wire provider reads its own catalog through `route_traits`, which covers every provider here.
+        google_traits: Arc::new(CatalogGoogleTraits(Vec::new())),
         route_traits: {
             let catalog = p.catalog.clone();
             Arc::new(move |id| Some(Arc::new(catalog.traits(ProviderId::from(id))) as Arc<dyn mixdog_ai::catalog::ModelTraits>))

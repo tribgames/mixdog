@@ -251,10 +251,36 @@ const VERTEX_MODELS: [(&str, &str, Option<u64>, Option<&str>); 52] = [
 ];
 
 /// `geminiDocumentedThinkingLevels`: models whose ladder differs from the
-/// generic wire vocabulary.
+/// generic wire vocabulary. On Vertex AI `streamGenerateContent` (PR #369) `gemini-4-hydrogen` answered
+/// `thinkingLevel: xhigh` with HTTP 200 and `gemini-4-argon` refused it (HTTP 400 `Thinking level is unsupported:
+/// THINKING_LEVEL_XHIGH`).
 fn documented_levels(id: &str) -> Option<Vec<String>> {
     let bare = id.strip_prefix("models/").unwrap_or(id).to_lowercase();
-    matches!(bare.as_str(), "gemini-4-argon" | "gemini-3.8-flash").then(|| ["low", "medium", "high"].map(str::to_owned).to_vec())
+    let levels: &[&str] = match bare.as_str() {
+        "gemini-4-argon" | "gemini-3.8-flash" => &["low", "medium", "high"],
+        "gemini-4-hydrogen" => &["low", "medium", "high", "xhigh"],
+        _ => return None,
+    };
+    Some(levels.iter().map(|level| (*level).to_owned()).collect())
+}
+
+/// Vertex AI's ladders over its own catalog's (`.0`), listed or not: a model the documented table names takes its ladder,
+/// another row of [`VERTEX_MODELS`] none, as [`vertex_record`] gives the listed row; a discovered model the catalog's.
+pub struct VertexLadders(pub std::sync::Arc<dyn crate::catalog::ModelTraits>);
+
+impl crate::catalog::ModelTraits for VertexLadders {
+    fn family(&self, model: &str) -> Option<String> {
+        self.0.family(model)
+    }
+
+    fn thinking(&self, model: &str) -> crate::catalog::Thinking {
+        let bare = model.strip_prefix("models/").unwrap_or(model).to_lowercase();
+        match documented_levels(&bare) {
+            Some(levels) => crate::catalog::Thinking::Levels(levels),
+            None if VERTEX_MODELS.iter().any(|(id, ..)| *id == bare) => crate::catalog::Thinking::Unspecified,
+            None => self.0.thinking(model),
+        }
+    }
 }
 
 /// `vertexTierOption`: the service-tier parameter a listed model offers.
@@ -352,6 +378,7 @@ fn vertex_record(id: &str, name: &str, context_window: Option<u64>, family: Opti
     // are keyed by id, so a discovered model gets them only when the tables name it.
     if let Some(levels) = documented_levels(id) {
         record.supports_reasoning = Some(true);
+        record.efforts_stated = true;
         record.picker.reasoning_options = vec![ReasoningOption { kind: "effort".into(), values: levels }];
     }
     if let Some(option) = tier_option(id) {

@@ -305,10 +305,24 @@ impl CatalogService {
         self.catalog.clone()
     }
 
-    /// The traits of `provider`'s models: its catalog rows, and the models.dev
-    /// layer for what a row does not state.
+    /// The traits of `provider`'s models: its catalog rows, the models.dev
+    /// layer for what a row does not state, and the resident listing tables
+    /// for the ladder its own catalog entry declares.
     pub fn traits(&self, provider: ProviderId) -> CatalogTraits {
-        CatalogTraits::new(self.catalog.clone(), provider).with_models_dev(self.metadata.clone())
+        CatalogTraits::new(self.catalog.clone(), provider).with_models_dev(self.metadata.clone()).with_listing(self.listing.clone())
+    }
+
+    /// The effort ladder `provider`'s Gemini-wire sends of `model` are checked against, as its picker offers it: `None` off
+    /// the Gemini wire, for a budget-only model, or where the provider states none.
+    pub fn gemini_ladder(&self, provider: &str, model: &str) -> Option<Vec<String>> {
+        use crate::providers::google::traits::{ModelTraits as _, ThinkingControl, provider_traits};
+        if !self.listing.gemini_wire(provider, model) {
+            return None;
+        }
+        match provider_traits(provider, Arc::new(self.traits(ProviderId::from(provider)))).thinking(model) {
+            ThinkingControl::Levels(levels) => Some(levels),
+            _ => None,
+        }
     }
 
     /// `getCachedModelInfo(model) ?? getModelMetadataSync(model, provider)` marks prompt caching:

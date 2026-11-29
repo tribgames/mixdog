@@ -209,6 +209,70 @@ async fn a_cold_placeholder_schedules_the_load_that_replaces_it() {
     assert_eq!(row["display"], "mock-model", "the load's row replaced the placeholder: {row}");
 }
 
+/// The cold quick picker offers a Gemini-wire row the ladder its sends are checked against over the older unmarked one a
+/// saved row holds: OpenCode Go's saved `minimal` for a Gemini model its catalog declares `low`..`xhigh` for is not
+/// offered. Its saved Claude model keeps the saved ladder over the catalog's, as v1.5.0 offered it.
+#[tokio::test]
+async fn the_quick_picker_offers_a_gemini_rows_declared_ladder_over_its_saved_one() {
+    use mixdog_ai::catalog::{MODELS_DEV_CACHE_FILE, OauthModelCache, account_fingerprint, roster_key};
+    use mixdog_core_api::domain::provider::{ModelListing, ModelRecord, ReasoningOption, RosterIdentity};
+
+    const PROVIDER: &str = "opencode-go-oauth";
+    struct Saved(Vec<ModelRecord>, RosterIdentity);
+    #[async_trait]
+    impl ModelListing for Saved {
+        async fn roster_identity(&self) -> RosterIdentity {
+            self.1.clone()
+        }
+        async fn list_models(&self) -> Result<Vec<ModelRecord>, ProviderError> {
+            Ok(self.0.clone())
+        }
+    }
+    let levels = |values: &[&str]| values.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+    let saved = |id: &str, values: &[&str]| {
+        let mut record = ModelRecord::new(id);
+        record.picker.reasoning_options = vec![ReasoningOption { kind: "effort".into(), values: levels(values) }];
+        record
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let declared = json!({ "opencode-go": { "models": {
+        "gemini-9-neon": { "id": "gemini-9-neon", "reasoning": true, "provider": { "npm": "@ai-sdk/google" },
+            "reasoning_options": [{ "type": "effort", "values": ["low", "medium", "high", "xhigh"] }] },
+        "claude-9-x": { "id": "claude-9-x", "reasoning": true, "provider": { "npm": "@ai-sdk/anthropic" },
+            "reasoning_options": [{ "type": "effort", "values": ["low", "medium", "high", "xhigh", "max"] }] },
+    } } });
+    std::fs::write(dir.path().join(MODELS_DEV_CACHE_FILE), format!("{{\"fetchedAt\":{now},\"data\":{declared}}}\n")).unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+    let me = RosterIdentity { account: Some(account_fingerprint(&["acct-a"])), ..Default::default() };
+    let rows = vec![saved("gemini-9-neon", &["minimal", "low", "high"]), saved("claude-9-x", &["low", "high"])];
+    let saving = ModelSource::new(PROVIDER.into(), Arc::new(Saved(rows, me.clone()))).with_oauth_cache(OauthModelCache::new(dir.path().to_path_buf(), io));
+    saving.list().await.unwrap();
+    let catalog = Arc::new(CatalogService::composed(CatalogSnapshot::default(), Vec::new(), Arc::new(Offline), dir.path().to_path_buf(), io).await);
+    catalog.sign_in_roster(PROVIDER, &roster_key(&me).unwrap());
+    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let path = dir.path().join("mixdog-config.json");
+    std::fs::write(&path, serde_json::to_vec(&json!({ "agent": {} })).unwrap()).unwrap();
+    let (config, _) = Config::open(path, Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
+    let service = ModelListService {
+        catalog: catalog.clone(),
+        config,
+        primary_provider: Arc::new(|| PROVIDER.to_owned()),
+        unsupported: Arc::new(UnsupportedEfforts::default()),
+        host: None,
+    };
+    let mut providers = serde_json::Map::new();
+    providers.insert(PROVIDER.into(), json!({ "enabled": true }));
+    let quick = service.quick_rows(&catalog.snapshot(), &providers, &Obj::new(), &Obj::new());
+    let offered = |id: &str| {
+        let row = quick.iter().find(|row| row["provider"] == PROVIDER && row["id"] == id).unwrap_or_else(|| panic!("{id} in {quick:?}"));
+        row["effortOptions"].as_array().unwrap().iter().map(|item| item["value"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(offered("gemini-9-neon"), levels(&["low", "medium", "high", "xhigh"]));
+    assert_eq!(offered("claude-9-x"), levels(&["low", "high"]));
+}
+
 #[tokio::test]
 async fn model_list_serves_fresh_disk_catalogs_without_downloading_and_refreshes_stale_or_missing() {
     use mixdog_ai::catalog::{LITELLM_CACHE_FILE, ListingLookup, MODELS_DEV_CACHE_FILE, REFRESH_AFTER};

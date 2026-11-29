@@ -545,7 +545,7 @@ fn proxy_stale(provenance: Provenance) -> Option<String> {
 
 /// An adapter's listed record as a catalog record: what the provider states,
 /// before metadata enrichment.
-pub(super) fn catalog_record(provider: &ProviderId, listed: mixdog_core_api::domain::provider::ModelRecord) -> ModelRecord {
+pub(crate) fn catalog_record(provider: &ProviderId, listed: mixdog_core_api::domain::provider::ModelRecord) -> ModelRecord {
     catalog_record_row(provider, listed).0
 }
 /// [`catalog_record`], and the row the provider's listing completed and stores (`getCachedModelInfo`), which the typed

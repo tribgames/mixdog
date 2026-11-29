@@ -255,10 +255,17 @@ impl Quick<'_> {
         for key in ["supportsReasoning", "supportsFunctionCalling", "supportsPromptCaching"] {
             row.insert(key.into(), flag(key));
         }
-        let options = match model.get("reasoningOptions") {
+        let mut options = match model.get("reasoningOptions") {
             Some(Value::Array(own)) if !own.is_empty() => Value::Array(own.clone()),
             _ => truthy(meta.get("reasoningOptions")).cloned().unwrap_or_else(|| json!([])),
         };
+        // A Gemini-wire row offers the ladder its sends are checked against wherever one is declared.
+        if let Some(levels) = self.list.catalog.gemini_ladder(provider, &id) {
+            let mut kept: Vec<Value> =
+                options.as_array().into_iter().flatten().filter(|option| option.get("type").and_then(Value::as_str) != Some("effort")).cloned().collect();
+            kept.push(json!({ "type": "effort", "values": levels }));
+            options = Value::Array(kept);
+        }
         row.insert("reasoningOptions".into(), options);
         row.insert("reasoningContentField".into(), either("reasoningContentField"));
         row.insert("mode".into(), truthy(model.get("mode")).or_else(|| truthy(meta.get("mode"))).cloned().unwrap_or_else(|| json!("chat")));

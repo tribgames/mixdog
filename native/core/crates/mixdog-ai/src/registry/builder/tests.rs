@@ -438,6 +438,75 @@ async fn each_family_builds_under_its_own_id() {
     assert_eq!(id_of(&b, "custom-abc", custom).await, "custom-abc");
 }
 
+/// A Gemini-wire provider checks a thinking level against the ladder it states for the model, as its picker offers it:
+/// a stated `xhigh` is sent, a level off the ladder is refused before sending, another provider's ladder for the same id
+/// does not count, and a model with no stated ladder (none, or one the picker only suggests) keeps the wire's four levels.
+#[tokio::test]
+async fn each_google_provider_checks_thinking_against_its_own_catalog_ladder() {
+    use mixdog_core_api::domain::provider::{ErrorKind, ReasoningOption, RequestOptions};
+
+    use crate::catalog::{CatalogSnapshot, CatalogTraits, ProviderCatalog};
+    let row = |provider: &str, id: &str, stated: bool, levels: &[&str]| {
+        let mut record = crate::catalog::ModelRecord::new(provider.into(), id);
+        record.efforts_stated = stated;
+        record.picker.reasoning_options = vec![ReasoningOption { kind: "effort".into(), values: levels.iter().map(|l| (*l).to_owned()).collect() }];
+        record
+    };
+    let mut snapshot = CatalogSnapshot::default();
+    snapshot.models.insert(
+        "gemini".into(),
+        vec![row("gemini", "gemini-9-x", true, &["low", "medium", "high", "xhigh"]), row("gemini", "gemini-9-lent", false, &["low", "high"])],
+    );
+    snapshot.models.insert("vertex-ai".into(), vec![row("vertex-ai", "gemini-9-x", true, &["low", "medium", "high"])]);
+    let catalog = Arc::new(ProviderCatalog::new(snapshot));
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = builder(&dir);
+    b.env.route_traits =
+        Arc::new(move |id: &str| Some(Arc::new(CatalogTraits::new(catalog.clone(), id.into())) as Arc<dyn crate::catalog::ModelTraits>));
+    let gemini = b.build("gemini", &json!({"apiKey": "k"})).await.unwrap();
+    let vertex = b.build("vertex-ai", &json!({"authMode": "api-key", "apiKey": "k"})).await.unwrap();
+    let sent = |adapter: &dyn ProviderAdapter, model: &str, effort: &str| {
+        let request = custom_turn(model, RequestOptions { effort: Some(effort.into()), ..RequestOptions::default() });
+        let wire = adapter.codec().encode(&request).map_err(|e| e.kind)?;
+        Ok::<_, ErrorKind>(serde_json::from_slice::<Value>(&wire.body).unwrap()["generationConfig"]["thinkingConfig"]["thinkingLevel"].clone())
+    };
+    for level in ["low", "medium", "high", "xhigh"] {
+        assert_eq!(sent(gemini.as_ref(), "gemini-9-x", level), Ok(json!(level)), "{level}");
+    }
+    assert_eq!(sent(gemini.as_ref(), "gemini-9-x", "minimal"), Err(ErrorKind::InvalidRequest));
+    assert_eq!(sent(vertex.as_ref(), "gemini-9-x", "high"), Ok(json!("high")));
+    assert_eq!(sent(vertex.as_ref(), "gemini-9-x", "xhigh"), Err(ErrorKind::InvalidRequest));
+    for model in ["gemini-9-unlisted", "gemini-9-lent"] {
+        assert_eq!(sent(gemini.as_ref(), model, "minimal"), Ok(json!("minimal")), "{model}");
+        assert_eq!(sent(gemini.as_ref(), model, "xhigh"), Err(ErrorKind::InvalidRequest), "{model}");
+    }
+}
+
+/// A first Vertex AI send before any listing has answered keeps to the ladder documented for the exact model: Hydrogen
+/// sends `xhigh` (PR #369: HTTP 200), Argon refuses it before sending (HTTP 400), and a model the table does not name
+/// keeps the wire's four levels.
+#[tokio::test]
+async fn a_first_vertex_send_before_any_catalog_listing_reads_the_documented_ladder() {
+    use mixdog_core_api::domain::provider::{ErrorKind, RequestOptions};
+
+    use crate::catalog::{CatalogSnapshot, CatalogTraits, ProviderCatalog};
+    let catalog = Arc::new(ProviderCatalog::new(CatalogSnapshot::default()));
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = builder(&dir);
+    b.env.route_traits =
+        Arc::new(move |id: &str| Some(Arc::new(CatalogTraits::new(catalog.clone(), id.into())) as Arc<dyn crate::catalog::ModelTraits>));
+    let vertex = b.build("vertex-ai", &json!({"authMode": "api-key", "apiKey": "k"})).await.unwrap();
+    let sent = |model: &str, effort: &str| {
+        let request = custom_turn(model, RequestOptions { effort: Some(effort.into()), ..RequestOptions::default() });
+        let wire = vertex.codec().encode(&request).map_err(|e| e.kind)?;
+        Ok::<_, ErrorKind>(serde_json::from_slice::<Value>(&wire.body).unwrap()["generationConfig"]["thinkingConfig"]["thinkingLevel"].clone())
+    };
+    assert_eq!(sent("gemini-4-hydrogen", "xhigh"), Ok(json!("xhigh")));
+    assert_eq!(sent("gemini-4-argon", "xhigh"), Err(ErrorKind::InvalidRequest));
+    assert_eq!(sent("gemini-4-neon", "minimal"), Ok(json!("minimal")));
+    assert_eq!(sent("gemini-4-neon", "xhigh"), Err(ErrorKind::InvalidRequest));
+}
+
 #[tokio::test]
 async fn public_openai_store_respects_either_opt_out_without_affecting_oauth() {
     struct StoreEnv(Option<&'static str>);

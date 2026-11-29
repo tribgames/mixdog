@@ -492,6 +492,7 @@ fn console_record(id: &str, model: &Map<String, Value>, provider_package: &str) 
             _ => Vec::new(),
         };
         if !levels.is_empty() {
+            record.efforts_stated = true;
             record.picker.reasoning_options = effort_options(&levels);
             record.reasoning_levels = levels;
         }

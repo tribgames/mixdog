@@ -116,7 +116,9 @@ pub struct ModelRecord {
     /// `thinkingTypes.enabled` the listed row declares.
     #[serde(default)]
     pub thinking_enabled: Option<bool>,
-    /// The row states its effort ladder, possibly empty (`Array.isArray(reasoningOptions)`).
+    /// The provider states the row's effort ladder, possibly empty: its listing does (`Array.isArray(reasoningOptions)`),
+    /// or the catalog's entry for the provider declares it. A client default or a serving vendor's lent ladder is only
+    /// offered, never stated.
     #[serde(default)]
     pub efforts_stated: bool,
     /// The body field the model's thinking is returned and replayed under.

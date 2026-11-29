@@ -1,5 +1,5 @@
 //! Composed catalog table loading: a disk copy's age decides whether a refresh fetches. The merge order of the layers
-//! is replayed by the lookup goldens and `model_list_node_tests`.
+//! is tested by the lookup's own tests (`catalog/lookup/layers_tests.rs`).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -230,4 +230,73 @@ async fn only_the_settled_startup_refresh_tells_the_registered_waker() {
     assert!(service.refresh_in_flight());
     service.settle_startup_refresh(1);
     assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A declared ladder of a Gemini-wire model (OpenCode Go's catalog names the Google SDK for it) is resolved from what is
+/// resident, and picker and request check read the same one. Before any
+/// listing, with none running, the provider's own catalog entry decides. Once the listing answers with rows that state no
+/// effort, an older roster's unmarked ladder no longer displaces that declaration, the saved dated row the listing loads
+/// states its own ladder though its undated alias comes first, and an undated row's statement never authorises a dated id
+/// with no row of its own.
+#[tokio::test]
+async fn a_declared_ladder_is_shared_by_picker_and_request_check() {
+    use mixdog_core_api::domain::provider::{ModelListing, ModelRecord, ReasoningOption, RosterIdentity};
+
+    use super::{ModelSource, ModelTraits, OauthModelCache, Thinking};
+    const PROVIDER: &str = "opencode-go-oauth";
+    struct Listed(Vec<ModelRecord>, RosterIdentity);
+    #[async_trait]
+    impl ModelListing for Listed {
+        async fn roster_identity(&self) -> RosterIdentity {
+            self.1.clone()
+        }
+        async fn list_models(&self) -> Result<Vec<ModelRecord>, ProviderError> {
+            Ok(self.0.clone())
+        }
+    }
+    let strings = |levels: &[&str]| levels.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+    let effort = |levels: &[&str]| vec![ReasoningOption { kind: "effort".into(), values: strings(levels) }];
+    let dir = tempfile::tempdir().unwrap();
+    let gemini = |id: &str| serde_json::json!({"id": id, "reasoning": true, "provider": {"npm": "@ai-sdk/google"}});
+    let mut neon = gemini("gemini-9-neon");
+    neon["reasoning_options"] = serde_json::json!([{"type": "effort", "values": ["low", "medium", "high", "xhigh"]}]);
+    let declared = serde_json::json!({"opencode-go": {"models": {
+        "gemini-9-neon": neon, "gemini-9-argon-20260501": gemini("gemini-9-argon-20260501"), "gemini-9-argon-20260601": gemini("gemini-9-argon-20260601"),
+    }}});
+    put(dir.path().join(MODELS_DEV_CACHE_FILE), format!("{{\"fetchedAt\":{},\"data\":{declared}}}\n", now_ms())).await;
+    let me = RosterIdentity { account: Some(super::account_fingerprint(&["acct-a"])), ..Default::default() };
+    let mut unmarked = ModelRecord::new("gemini-9-neon");
+    unmarked.picker.reasoning_options = effort(&["low", "high"]);
+    let stated = |id: &str, levels: &[&str]| {
+        let mut row = ModelRecord::new(id);
+        row.efforts_stated = true;
+        row.picker.reasoning_options = effort(levels);
+        row
+    };
+    let saved = vec![unmarked, stated("gemini-9-argon", &["low", "medium", "high", "xhigh"]), stated("gemini-9-argon-20260501", &["low", "medium", "high"])];
+    let saving = ModelSource::new(PROVIDER.into(), Arc::new(Listed(saved, me.clone()))).with_oauth_cache(OauthModelCache::new(dir.path().to_path_buf(), io()));
+    saving.list().await.unwrap();
+
+    let http = Arc::new(Tables { asked: Mutex::new(Vec::new()), failing: true });
+    let service = CatalogService::composed(CatalogSnapshot::default(), Vec::new(), http, dir.path().to_path_buf(), io()).await;
+    let traits = service.traits(PROVIDER.into());
+    let all = strings(&["low", "medium", "high", "xhigh"]);
+    let offered = |meta: Option<serde_json::Map<String, Value>>| {
+        meta.and_then(|meta| meta["reasoningOptions"][0]["values"].as_array().cloned()).map(|values| values.iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>())
+    };
+    assert_eq!(traits.thinking("gemini-9-neon"), Thinking::Levels(all.clone()), "the own entry checks a first send");
+    assert_eq!(offered(service.sync_meta("gemini-9-neon", PROVIDER)), Some(all.clone()), "and the picker offers it");
+
+    service.sign_in_roster(PROVIDER, &super::roster_key(&me).unwrap());
+    let ids = ["gemini-9-neon", "gemini-9-argon-20260501", "gemini-9-argon-20260601"];
+    let answered = service.listing_lookup().enrich_listed(PROVIDER, ids.iter().map(|id| ModelRecord::new(*id)).collect());
+    service.set_sources(vec![ModelSource::new(PROVIDER.into(), Arc::new(Listed(answered.clone(), me)))]);
+    service.refresh_providers(&service.sources()).await;
+    let shown = |id: &str| answered.iter().find(|r| r.id == id).unwrap().picker.reasoning_options[0].values.clone();
+    for (id, ladder) in [("gemini-9-neon", all.clone()), ("gemini-9-argon-20260501", strings(&["low", "medium", "high"]))] {
+        assert_eq!(shown(id), ladder, "{id} is offered its declared ladder");
+        assert_eq!(traits.thinking(id), Thinking::Levels(ladder), "{id} is checked against the same one");
+    }
+    assert_eq!(shown("gemini-9-argon-20260601"), all, "an undated row's ladder is only offered to a dated id");
+    assert_eq!(traits.thinking("gemini-9-argon-20260601"), Thinking::Unspecified);
 }

@@ -22,6 +22,9 @@ use super::rates::models_dev_pricing;
 use super::registry;
 use super::registry::Entry;
 use crate::catalog::rosters::Rosters;
+use crate::catalog::rosters::states_efforts_of;
+use crate::providers::compat::profile::Wire;
+use crate::providers::compat::wire_route::wire_of_package;
 use crate::service::admin_route::jnum;
 use crate::service::admin_route::number;
 use crate::service::admin_route::truthy;
@@ -141,6 +144,48 @@ fn effort_entry(options: Option<&Value>) -> Option<Value> {
     options?.as_array()?.iter().find(|o| o.get("type").and_then(Value::as_str) == Some("effort")).cloned()
 }
 
+/// Marks an effort entry the provider does not state: a serving vendor's lent ladder, or one a roster row holds without
+/// stating it for its own id. The mark travels with the entry through the merges and never leaves the lookup ([`unmarked`]).
+const LENT: &str = "lent";
+
+fn lend(entry: &mut Value) {
+    if let Some(entry) = entry.as_object_mut().filter(|e| e.get("type").and_then(Value::as_str) == Some("effort")) {
+        entry.insert(LENT.into(), Value::Bool(true));
+    }
+}
+
+/// The effort entry of `meta` its provider states: one with levels and no [`LENT`] mark.
+fn stated_entry(meta: &Obj) -> Option<Value> {
+    effort_entry(meta.get("reasoningOptions")).filter(|entry| entry.get(LENT).is_none() && is_array_nonempty(entry.get("values")))
+}
+
+/// `meta` with its lent effort entry replaced by `stated`, the topmost one the provider states: a lent or unmarked
+/// ladder never displaces a stated one, which picker and request check then share.
+fn with_stated(mut meta: Option<Obj>, stated: Option<Value>) -> Option<Obj> {
+    let entry = meta.as_mut()?.get_mut("reasoningOptions").and_then(Value::as_array_mut).and_then(|options| {
+        options.iter_mut().find(|o| o.get("type").and_then(Value::as_str) == Some("effort") && o.get(LENT).is_some())
+    });
+    if let (Some(entry), Some(stated)) = (entry, stated) {
+        *entry = stated;
+    }
+    meta
+}
+
+/// `meta` with every effort entry [`LENT`]: off the Gemini wire no ladder a lookup resolves is a statement.
+fn all_lent(mut meta: Obj) -> Obj {
+    meta.get_mut("reasoningOptions").and_then(Value::as_array_mut).into_iter().flatten().for_each(lend);
+    meta
+}
+
+fn unmarked(mut meta: Obj) -> Obj {
+    for option in meta.get_mut("reasoningOptions").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(option) = option.as_object_mut() {
+            option.shift_remove(LENT);
+        }
+    }
+    meta
+}
+
 fn merged_reasoning_options(base: &Obj, overlay: &Obj) -> Value {
     if is_array_nonempty(overlay.get("reasoningOptions")) {
         return overlay["reasoningOptions"].clone();
@@ -216,6 +261,8 @@ fn with_vendor_guess(meta: Option<Obj>, guess: Option<&Obj>, ladder: bool, relay
         && effort_entry(out.get("reasoningOptions")).is_none()
     {
         let mut options = out.get("reasoningOptions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut effort = effort;
+        lend(&mut effort);
         options.push(effort);
         out.insert("reasoningOptions".into(), Value::Array(options));
     }
@@ -332,8 +379,8 @@ fn models_dev_metadata(row: &Value) -> Obj {
     out
 }
 
-/// What a roster row states (`rosterRowMetadata`).
-pub fn roster_row_metadata(provider: &str, row: &Value) -> Obj {
+/// What a roster row states (`rosterRowMetadata`); its effort ladder is the provider's statement only when `stated`.
+pub fn roster_row_metadata(provider: &str, row: &Value, stated: bool) -> Obj {
     let p = mixdog_js::js_trim(provider).to_lowercase();
     let num = |v: Option<&Value>| {
         let n = number(v);
@@ -360,7 +407,11 @@ pub fn roster_row_metadata(provider: &str, row: &Value) -> Obj {
     put(&mut m, "supportsWebSearch", flag("supportsWebSearch"));
     put(&mut m, "supportsPromptCaching", flag("supportsPromptCaching"));
     put(&mut m, "supportsReasoning", flag("supportsReasoning"));
-    m.insert("reasoningOptions".into(), roster_reasoning_options(row));
+    let mut options = roster_reasoning_options(row);
+    if !stated {
+        options.as_array_mut().into_iter().flatten().for_each(lend);
+    }
+    m.insert("reasoningOptions".into(), options);
     m.insert("reasoningContentField".into(), or_null(first_truthy(&[row.get("reasoningContentField")])));
     m.insert("mode".into(), or_null(first_truthy(&[row.get("mode")])));
     m.insert("displayName".into(), or_null(first_truthy(&[row.get("displayName"), row.get("display"), row.get("name")])));
@@ -550,6 +601,32 @@ impl Lookup<'_> {
 
     /// `lookupModelMetadata(originalId, provider, catalog, modelsDevCatalog, listedRow)`.
     pub fn lookup(&self, original_id: &str, provider: &str, listed: Option<&Value>) -> Option<Obj> {
+        self.lookup_marked(original_id, provider, listed.map(|row| (row, false))).map(unmarked)
+    }
+
+    /// The effort entry `provider` itself states for exactly `original_id` with no listed row: its own catalog entry's
+    /// (its rows, a verified correction), else its seed's. Never a serving vendor's lent ladder or a roster row's, and
+    /// none off the Gemini wire.
+    pub fn stated_effort(&self, original_id: &str, provider: &str) -> Option<Value> {
+        self.lookup_marked(original_id, provider, None).as_ref().and_then(stated_entry)
+    }
+
+    /// Whether `provider` sends `model` over the Gemini wire, whose sends are checked against the ladder it states: every
+    /// model of the Gemini API, Vertex AI and Antigravity, and an OpenCode Go model its catalog row names the Google SDK
+    /// package for.
+    pub fn gemini_wire(&self, provider: &str, model: &str) -> bool {
+        match provider {
+            "gemini" | "vertex-ai" | "antigravity-oauth" => true,
+            "opencode-go-oauth" => registry::provider_catalog_entry(provider)
+                .and_then(|entry| self.models_dev.model(&entry.models_dev, model))
+                .is_some_and(|row| wire_of_package(row.get("npm").and_then(Value::as_str)) == Some(Wire::Gemini)),
+            _ => false,
+        }
+    }
+
+    /// [`Self::lookup`] with each effort entry the provider does not state still marked [`LENT`]; `listed` carries whether
+    /// the listing states its row's ladder.
+    fn lookup_marked(&self, original_id: &str, provider: &str, listed: Option<(&Value, bool)>) -> Option<Obj> {
         let custom = is_custom(provider);
         let id = self.pricing_model(provider, original_id);
         let source: Option<Entry> = if provider.is_empty() { None } else { registry::provider_catalog_entry(provider) };
@@ -585,12 +662,22 @@ impl Lookup<'_> {
         let source_provider = source.as_ref().map_or("", |s| s.provider.as_str());
         meta = self.with_variant_rates(meta, provider, source_provider, &id);
         meta = with_cursor_pricing(meta, source_provider, &id);
-        let cached = if provider.is_empty() { None } else { self.rosters.row(source_provider, original_id).map(|row| roster_row_metadata(provider, &row)) };
+        // On the Gemini wire a ladder the provider states outranks one it does not, and a saved row of the exact id outranks
+        // its undated alias's; elsewhere the lookup resolves as v1.5.0 did and states no ladder.
+        let gemini = self.gemini_wire(provider, &id);
+        let cached = if provider.is_empty() {
+            None
+        } else {
+            let row = if gemini { self.rosters.exact_row(source_provider, original_id) } else { self.rosters.row(source_provider, original_id) };
+            // A saved row states its ladder only for a listing of its own id, the one that loads it with the roster.
+            row.map(|row| roster_row_metadata(provider, &row, listed.is_some() && states_efforts_of(&row, original_id)))
+        };
         let seed = source.as_ref().and_then(|s| registry::seed_row(s, original_id));
         if meta.is_none() && cached.is_none() && seed.is_none() && guess.is_none() {
             return None;
         }
-        let listed_meta = listed.map(|row| roster_row_metadata(provider, row));
+        let listed_meta = listed.map(|(row, stated)| roster_row_metadata(provider, row, stated));
+        let listed = listed.map(|(row, _)| row);
         if custom && meta.is_none() && cached.is_none() {
             let with = with_vendor_guess(listed_meta, guess.as_ref(), true, false).unwrap_or_default();
             let guess = guess.unwrap_or_default();
@@ -599,6 +686,11 @@ impl Lookup<'_> {
             out.insert("reasoningContentField".into(), or_null(first_truthy(&[with.get("reasoningContentField"), guess.get("reasoningContentField")])));
             return Some(out);
         }
+        let seed_stated = seed.as_ref().and_then(Value::as_object).and_then(stated_entry);
+        let stated = [listed_meta.as_ref().and_then(stated_entry), cached.as_ref().and_then(stated_entry), meta.as_ref().and_then(stated_entry), seed_stated]
+            .into_iter()
+            .flatten()
+            .next();
         for roster in [cached.clone(), listed_meta].into_iter().flatten() {
             let authoritative = source.as_ref().is_some_and(|s| s.roster_limits_authoritative);
             meta = merge_metadata(meta, Some(roster), true, !authoritative);
@@ -610,7 +702,7 @@ impl Lookup<'_> {
             .any(|row| row.get("reasoningLevels").is_some_and(Value::is_array) || row.get("reasoningOptions").is_some_and(Value::is_array));
         let ladder_final = source.as_ref().is_some_and(|s| s.roster_ladder_final) && ladders;
         meta = with_vendor_guess(meta, guess.as_ref(), !ladder_final, relay_guess.is_some());
-        let mut meta = meta?;
+        let mut meta = if gemini { with_stated(meta, stated) } else { meta.map(all_lent) }?;
         meta.insert("pricingModel".into(), json!(id));
         let pricing_provider = match first_truthy(&[meta.get("pricingProvider")]) {
             Some(v) => v.clone(),
@@ -701,10 +793,20 @@ fn dots_to_hyphens(id: &str) -> String {
 /// `enrichModels` for one listed row: the catalog's facts layered under the
 /// row's own (provider-native limits stay authoritative).
 pub fn enrich_model(lookup: &Lookup<'_>, listed: &Value) -> Value {
+    enrich_model_stating(lookup, listed, false).0
+}
+
+/// [`enrich_model`] of a row whose listing states its effort ladder or not (`stated`), and whether the provider states
+/// the ladder the enriched row carries: on the Gemini wire the listing's own, the catalog's under the provider's own id, or
+/// that of a roster row of the same id that stated it; never a serving vendor's lent ladder, and never off the Gemini wire.
+/// A row the catalog does not know keeps `stated`.
+pub fn enrich_model_stating(lookup: &Lookup<'_>, listed: &Value, stated: bool) -> (Value, bool) {
     let id = first_truthy(&[listed.get("id"), listed.get("name")]).and_then(Value::as_str);
-    let Some(id) = id else { return listed.clone() };
+    let Some(id) = id else { return (listed.clone(), stated) };
     let provider = listed.get("provider").and_then(Value::as_str).unwrap_or("");
-    let Some(meta) = lookup.lookup(id, provider, Some(listed)) else { return listed.clone() };
+    let Some(meta) = lookup.lookup_marked(id, provider, Some((listed, stated))) else { return (listed.clone(), stated) };
+    let stated = effort_entry(meta.get("reasoningOptions")).is_some_and(|entry| entry.get(LENT).is_none());
+    let meta = unmarked(meta);
     let mut out = listed.as_object().cloned().unwrap_or_default();
     if truthy(meta.get("displayName")) && !truthy(listed.get("display")) {
         out.insert("display".into(), meta["displayName"].clone());
@@ -736,5 +838,5 @@ pub fn enrich_model(lookup: &Lookup<'_>, listed: &Value) -> Value {
     out.insert("reasoningOptions".into(), first_truthy(&[meta.get("reasoningOptions")]).cloned().unwrap_or_else(|| json!([])));
     out.insert("reasoningContentField".into(), or_null(first_truthy(&[meta.get("reasoningContentField"), listed.get("reasoningContentField")])));
     out.insert("mode".into(), or_null(first_truthy(&[meta.get("mode"), listed.get("mode")])));
-    Value::Object(out)
+    (Value::Object(out), stated)
 }

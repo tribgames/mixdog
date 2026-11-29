@@ -95,6 +95,8 @@ pub use sources::ProviderEntry;
 pub use sources::SourceFactory;
 pub use sources::SourceListing;
 pub use sources::build_sources;
+#[cfg(test)]
+pub(crate) use sources::catalog_record;
 pub use sources::listed_row_of;
 pub use sources::stored_row;
 pub use store::Ask;

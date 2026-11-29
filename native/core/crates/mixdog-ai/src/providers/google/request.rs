@@ -617,10 +617,11 @@ fn thinking_config(request: &ModelRequest, traits: &dyn ModelTraits, include_tho
         None => None,
         Some(v) => Some(v.as_i64().filter(|b| *b >= -1).ok_or_else(|| invalid("thinkingBudget must be -1 (dynamic), 0, or a positive integer."))?),
     };
-    let control = traits.thinking(model);
     let norm = |s: &str| s.trim().to_lowercase();
     let explicit = param(options, "thinkingLevel").and_then(Value::as_str).map(norm).filter(|s| !s.is_empty());
     let level = explicit.clone().or_else(|| if budget.is_none() { options.effort.as_deref().map(norm) } else { None }).filter(|s| !s.is_empty());
+    // Only a level or a budget is checked against the model's ladder.
+    let control = if level.is_some() || budget.is_some() { traits.thinking(model) } else { ThinkingControl::Unspecified };
     let mut config = Map::new();
     let thoughts = param(options, "includeThoughts").and_then(Value::as_bool).or(include_thoughts);
     if let Some(thoughts) = thoughts {

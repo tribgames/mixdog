@@ -99,6 +99,34 @@ fn a_subscription_route_is_priced_from_the_catalog_but_sized_by_its_own_roster()
     assert!(close(&meta["inputCostPerM"], 5.0) && close(&meta["outputCostPerM"], 20.0), "the price is the catalog's");
 }
 
+/// Off the Gemini wire a lookup resolves as v1.5.0 did: an Anthropic roster row's ladder overlays the catalog's
+/// (`mergeModelMetadata`: a roster's non-empty `reasoningOptions` wins) though only the catalog states its own, and a dated
+/// id reads the first row of its aliases (`getProviderCachedModelSync`) though its own row comes later.
+#[test]
+fn an_anthropic_roster_ladder_resolves_as_v1_5_0() {
+    let effort = |values: &[&str]| json!([{ "type": "effort", "values": values }]);
+    let tables = Tables {
+        litellm: Overlay::from_projected_litellm(&project_litellm(&json!({}))),
+        models_dev: Overlay::from_projected_models_dev(&project_models_dev(&json!({ "anthropic": { "models": {
+            "claude-x": { "reasoning": true, "reasoning_options": effort(&["low", "medium", "high", "xhigh", "max"]) }
+        } } }))),
+        rosters: Rosters::from_rows([(
+            "anthropic-oauth-models.json".to_owned(),
+            vec![
+                json!({ "id": "claude-x", "reasoningOptions": effort(&["low", "high"]) }),
+                json!({ "id": "claude-x-20260101", "reasoningOptions": effort(&["low", "medium"]), "effortsStated": true }),
+            ],
+        )]),
+    };
+    let lookup = tables.lookup();
+    for provider in ["anthropic", "anthropic-oauth"] {
+        for model in ["claude-x", "claude-x-20260101"] {
+            let meta = lookup.lookup(model, provider, None).expect(model);
+            assert_eq!(meta["reasoningOptions"], effort(&["low", "high"]), "{provider} {model}");
+        }
+    }
+}
+
 #[test]
 fn enrichment_adds_the_catalogs_facts_to_a_listed_row_and_keeps_the_rows_own_limits() {
     let tables = Tables::new(litellm_table(), models_dev_table(), Vec::new());

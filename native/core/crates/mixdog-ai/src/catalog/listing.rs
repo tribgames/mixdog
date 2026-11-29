@@ -23,7 +23,7 @@ use serde_json::json;
 use super::ModelsDev;
 use super::ModelsDevSource;
 use super::lookup::Lookup;
-use super::lookup::enrich_model;
+use super::lookup::enrich_model_stating;
 use super::lookup::models_dev_provider_id;
 use super::rosters::Rosters;
 use super::sanitize::Context;
@@ -308,13 +308,18 @@ impl ListingLookup {
     }
 
     fn with<R>(&self, read: impl FnOnce(&Lookup<'_>, Option<&super::Overlay>) -> R) -> R {
+        self.with_rosters(None, read)
+    }
+
+    /// [`Self::with`] reading `rosters` in place of the roster files, when given.
+    fn with_rosters<R>(&self, rosters: Option<&Rosters>, read: impl FnOnce(&Lookup<'_>, Option<&super::Overlay>) -> R) -> R {
         let layers = self.0.load();
         let models_dev = layers.models_dev.as_deref().map(ModelsDev::projected);
         read(
             &Lookup {
                 litellm: layers.litellm.as_deref().map_or(super::Overlay::empty(), ModelsDev::projected),
                 models_dev: models_dev.unwrap_or(super::Overlay::empty()),
-                rosters: &layers.rosters,
+                rosters: rosters.unwrap_or(&layers.rosters),
             },
             models_dev,
         )
@@ -323,6 +328,17 @@ impl ListingLookup {
     /// `enrichModels(rows)` for `provider`'s rows.
     pub fn enrich_listed(&self, provider: &str, rows: Vec<ModelRecord>) -> Vec<ModelRecord> {
         self.with(|lookup, _| enrich_listed(lookup, provider, rows))
+    }
+
+    /// The effort entry `provider`'s own resident catalog entry declares for exactly `model` (its rows, a verified
+    /// correction, its seed), read without any roster file.
+    pub fn declared_effort(&self, provider: &str, model: &str) -> Option<Value> {
+        self.with_rosters(Some(&Rosters::default()), |lookup, _| lookup.stated_effort(model, provider))
+    }
+
+    /// Whether `provider` sends `model` over the Gemini wire ([`Lookup::gemini_wire`]).
+    pub fn gemini_wire(&self, provider: &str, model: &str) -> bool {
+        self.with(|lookup, _| lookup.gemini_wire(provider, model))
     }
 
     /// `getModelsDevProviderModelsSync(provider)` (`model-catalog.mjs:438`): the resident models.dev
@@ -359,11 +375,14 @@ impl ListingLookup {
     }
 }
 /// `enrichModels`: the catalog's facts layered under each row; what the row
-/// states stays (limits and display name are gap-filled only).
+/// states stays (limits and display name are gap-filled only). On the Gemini
+/// wire a ladder the provider's own catalog entry declares marks the row's
+/// efforts stated; a ladder a serving vendor lends does not.
 pub fn enrich_listed(lookup: &Lookup<'_>, provider: &str, rows: Vec<ModelRecord>) -> Vec<ModelRecord> {
     rows.into_iter()
         .map(|mut record| {
-            let out = enrich_model(lookup, &row_of(provider, &record));
+            let (out, stated) = enrich_model_stating(lookup, &row_of(provider, &record), record.efforts_stated);
+            record.efforts_stated |= stated;
             if record.display_name.is_none() {
                 record.display_name = out.get("display").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
             }

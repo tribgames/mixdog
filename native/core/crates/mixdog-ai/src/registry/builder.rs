@@ -129,7 +129,7 @@ pub struct BuilderEnv {
     pub accounts: AccountStore,
     /// Model capabilities from the Anthropic `/v1/models` catalog.
     pub anthropic_caps: CapsLookup,
-    /// Gemini/Vertex model traits.
+    /// The Gemini-wire model traits of a provider [`Self::route_traits`] has no catalog for.
     pub google_traits: Arc<dyn ModelTraits>,
     /// The catalog traits of a gateway's models (`getModelsDevRowSync`: the SDK package that names a model's wire), by
     /// provider id; `None` where the host has no catalog for it.
@@ -1179,7 +1179,7 @@ impl DefaultProviderBuilder {
                     Arc::new(anthropic_http()),
                     &untuned,
                 );
-                let gemini = self.opencode_go_gemini(&chat_base, identifying.clone(), key.clone());
+                let gemini = self.opencode_go_gemini(name, &chat_base, identifying.clone(), key.clone());
                 let engines: Vec<(Wire, Arc<dyn ProviderAdapter>)> =
                     vec![(Wire::Responses, responses()), (Wire::Messages, Arc::new(messages)), (Wire::Gemini, gemini)];
                 (engines, WirePick::Routed, true)
@@ -1203,9 +1203,19 @@ impl DefaultProviderBuilder {
         })
     }
 
+    /// The Gemini-wire traits of `provider`'s requests: the thinking ladder its own catalog declares, which its picker
+    /// offers, so another provider's ladder for the same model never decides; Vertex AI's table rows keep its documented
+    /// table, as its listed rows carry it.
+    fn google_traits(&self, provider: &str) -> Arc<dyn ModelTraits> {
+        match (self.env.route_traits)(provider) {
+            Some(catalog) => Arc::new(google::traits::provider_traits(provider, catalog)),
+            None => self.env.google_traits.clone(),
+        }
+    }
+
     /// The generateContent routes live under `.../go/v1`, not the organization's chat base
     /// (`opencode-go.mjs` `_geminiEngine`); the Gemini codec writes `/v1beta`.
-    fn opencode_go_gemini(&self, chat_base: &str, identifying: Vec<(String, String)>, key: Arc<dyn ApiKeySource>) -> Arc<dyn ProviderAdapter> {
+    fn opencode_go_gemini(&self, name: &str, chat_base: &str, identifying: Vec<(String, String)>, key: Arc<dyn ApiKeySource>) -> Arc<dyn ProviderAdapter> {
         let origin = chat_base.strip_suffix("/openai/v1").unwrap_or(chat_base).to_owned();
         let http: Arc<dyn crate::transport::HttpSend> = Arc::new(
             GatewayHttp::new(self.env.http.clone())
@@ -1216,7 +1226,7 @@ impl DefaultProviderBuilder {
                 .refusing_redirects_as("opencode-go"),
         );
         Arc::new(google::adapter::GoogleAdapter::new(
-            google::codec::GoogleCodec::gemini(origin, self.env.google_traits.clone()).with_error_label("OpenCode Go Gemini streamGenerateContent"),
+            google::codec::GoogleCodec::gemini(origin, self.google_traits(name)).with_error_label("OpenCode Go Gemini streamGenerateContent"),
             google::policy::gemini(),
             http,
             Arc::new(GoBearerAuth(key)),
@@ -1228,7 +1238,7 @@ impl DefaultProviderBuilder {
         // A key that cannot be read fails the build; the key itself is read at each request and again after a 401.
         self.env.keys.resolve(name, &key_config(cfg)).await.map_err(|e| unread_key(name, &e))?;
         Ok(adapter(
-            google::gemini_keyed(self.key_source(name, cfg), self.env.http.clone(), self.env.google_traits.clone())
+            google::gemini_keyed(self.key_source(name, cfg), self.env.http.clone(), self.google_traits(name))
                 .with_listing_lookup(self.env.listing.clone())
                 .with_settings({
                     let env = self.env.env.clone();
@@ -1354,7 +1364,7 @@ impl DefaultProviderBuilder {
     }
     async fn build_vertex(&self, name: &str, cfg: &Value) -> Result<Arc<dyn ProviderAdapter>, String> {
         let http = self.env.http.clone();
-        let traits = self.env.google_traits.clone();
+        let traits = self.google_traits(name);
         let mode = text(cfg, "authMode");
         if mode == Some("api-key") {
             let key = self.env.keys.resolve(name, &key_config(cfg)).await.map_err(|e| unread_key(name, &e))?;
@@ -1423,7 +1433,7 @@ impl DefaultProviderBuilder {
 
     fn project_vertex(&self, place: VertexPlace, auth: Arc<dyn RequestAuth>, identity: String) -> Arc<dyn ProviderAdapter> {
         adapter(
-            google::vertex(place, auth, identity, self.env.http.clone(), self.env.google_traits.clone(), self.env.anthropic_caps.clone())
+            google::vertex(place, auth, identity, self.env.http.clone(), self.google_traits("vertex-ai"), self.env.anthropic_caps.clone())
                 .with_vertex_environment(self.env.env.clone())
                 .with_listing_lookup(self.env.listing.clone())
                 .with_images(self.fitter()),
@@ -1436,7 +1446,7 @@ impl DefaultProviderBuilder {
             store,
             self.env.antigravity_client_version.clone(),
             self.env.http.clone(),
-            self.env.google_traits.clone(),
+            self.google_traits(name),
             self.env.env.clone(),
             Box::new(now_ms_u64),
             self.env.env.var("MIXDOG_ANTIGRAVITY_FC_MODE").as_deref(),

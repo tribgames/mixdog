@@ -20,3 +20,4 @@ pub use registry::seed_display_name;
 pub use registry::seed_roster;
 pub use resolve::Lookup;
 pub use resolve::enrich_model;
+pub use resolve::enrich_model_stating;

@@ -4,18 +4,25 @@
 use std::sync::Arc;
 
 use mixdog_protocol::ProviderId;
+use serde_json::Value;
+use serde_json::json;
 
+use super::listing::ListingLookup;
 use super::modelsdev_source::ModelsDevSource;
 use super::record::ModelRecord;
 use super::record::Thinking;
 use super::store::ProviderCatalog;
+use crate::effort::effort_options_for;
 use crate::providers::compat::profile::Wire;
 use crate::providers::compat::wire_route::wire_of_package;
+use crate::service::admin_models::provider_model_cache_row;
+use crate::service::model_listing::listing_value;
 
 pub trait ModelTraits: Send + Sync {
     /// The wire family of `model`; `None` when the catalog does not state it.
     fn family(&self, model: &str) -> Option<String>;
-    /// Unknown models are [`Thinking::Unspecified`].
+    /// The effort ladder the provider states for `model`, as its picker offers it; [`Thinking::Unspecified`] when it
+    /// states none, whatever the picker suggests.
     fn thinking(&self, model: &str) -> Thinking;
     /// The wire models.dev assigns the model through its SDK package: the
     /// `catalog_wire` input of `resolve_wire`. `None` when the catalog has
@@ -40,17 +47,34 @@ pub struct CatalogTraits {
     catalog: Arc<ProviderCatalog>,
     provider: ProviderId,
     models_dev: Option<Arc<ModelsDevSource>>,
+    /// The resident tables the provider's own catalog entry is read from for a model whose row states no ladder.
+    listing: Option<ListingLookup>,
 }
 
 impl CatalogTraits {
     pub fn new(catalog: Arc<ProviderCatalog>, provider: ProviderId) -> Self {
-        Self { catalog, provider, models_dev: None }
+        Self { catalog, provider, models_dev: None, listing: None }
     }
 
     /// Reads what the provider's row leaves unstated from `source`'s resident layer.
     pub fn with_models_dev(mut self, source: Arc<ModelsDevSource>) -> Self {
         self.models_dev = Some(source);
         self
+    }
+
+    /// Reads the provider's own catalog entry from `listing`'s resident tables for a model whose row states no ladder.
+    pub fn with_listing(mut self, listing: ListingLookup) -> Self {
+        self.listing = Some(listing);
+        self
+    }
+
+    /// `effortOptionsFor` over `row` as the picker reads it.
+    fn ladder(&self, row: &Value) -> Thinking {
+        let row = Value::Object(provider_model_cache_row(self.provider.as_str(), row, false));
+        match effort_options_for(self.provider.as_str(), &row, None) {
+            levels if levels.is_empty() => Thinking::Unspecified,
+            levels => Thinking::Levels(levels),
+        }
     }
 }
 
@@ -79,8 +103,18 @@ impl ModelTraits for CatalogTraits {
         self.stated(model, |r| r.family.clone())
     }
 
+    /// `effortOptionsFor` over the picker row of the provider's own record when it states its ladder (its listing did, or
+    /// the listing settled it from the catalog entry or an exact saved statement); else over the ladder the provider's own
+    /// resident catalog entry declares, before any listing as well. A lent or unmarked ladder checks nothing.
     fn thinking(&self, model: &str) -> Thinking {
-        self.stated(model, |r| (r.thinking != Thinking::Unspecified).then(|| r.thinking.clone())).unwrap_or_default()
+        let snapshot = self.catalog.snapshot();
+        if let Some(record) = snapshot.models_of(&self.provider).iter().find(|record| record.id == model && record.efforts_stated) {
+            return self.ladder(&listing_value(record));
+        }
+        match self.listing.as_ref().and_then(|listing| listing.declared_effort(self.provider.as_str(), model)) {
+            Some(entry) => self.ladder(&json!({ "id": model, "reasoningOptions": [entry] })),
+            None => Thinking::Unspecified,
+        }
     }
 }
 
@@ -89,17 +123,30 @@ mod tests {
     use super::*;
     use crate::catalog::CatalogSnapshot;
     use crate::catalog::ModelRecord;
+    use crate::catalog::record::ReasoningOption;
 
+    /// A stated ladder is the one the picker offers for the row (the effort option, else the listed levels); a ladder the
+    /// provider does not state is no ladder.
     #[test]
     fn traits_come_from_the_catalog_record() {
+        let ladder = vec![ReasoningOption { kind: "effort".into(), values: vec!["Low".into(), "high".into(), "xhigh".into()] }];
         let mut record = ModelRecord::new("g".into(), "gemini-x");
         record.family = Some("gemini".into());
-        record.thinking = Thinking::Levels(vec!["low".into(), "high".into()]);
+        record.efforts_stated = true;
+        record.picker.reasoning_options = ladder.clone();
+        let mut listed = ModelRecord::new("g".into(), "gemini-y");
+        listed.efforts_stated = true;
+        listed.reasoning_efforts = vec!["low".into(), "medium".into()];
+        let mut suggested = ModelRecord::new("g".into(), "gemini-s");
+        suggested.picker.reasoning_options = ladder;
         let mut snapshot = CatalogSnapshot::default();
-        snapshot.models.insert("g".into(), vec![record]);
+        snapshot.models.insert("g".into(), vec![record, listed, suggested, ModelRecord::new("g".into(), "gemini-z")]);
         let traits = CatalogTraits::new(Arc::new(ProviderCatalog::new(snapshot)), "g".into());
         assert_eq!(traits.family("gemini-x").as_deref(), Some("gemini"));
-        assert_eq!(traits.thinking("gemini-x"), Thinking::Levels(vec!["low".into(), "high".into()]));
+        assert_eq!(traits.thinking("gemini-x"), Thinking::Levels(vec!["low".into(), "high".into(), "xhigh".into()]));
+        assert_eq!(traits.thinking("gemini-y"), Thinking::Levels(vec!["low".into(), "medium".into()]));
+        assert_eq!(traits.thinking("gemini-s"), Thinking::Unspecified);
+        assert_eq!(traits.thinking("gemini-z"), Thinking::Unspecified);
         assert_eq!(traits.family("unknown"), None);
         assert_eq!(traits.catalog_wire("gemini-x"), None);
         assert!(traits.outputs_text("unknown"));

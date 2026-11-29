@@ -90,6 +90,12 @@ fn row_id(row: &Value) -> String {
     String::new()
 }
 
+/// Whether `row`, read for `model`, is the provider's statement of that model's efforts: its own id is the model, not a
+/// date-less alias of it, and the listing that saved it stated them (`effortsStated`).
+pub(crate) fn states_efforts_of(row: &Value, model: &str) -> bool {
+    row.get("effortsStated") == Some(&Value::Bool(true)) && row_id(row) == mixdog_js::js_trim(model)
+}
+
 fn all_digits(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_digit())
 }
@@ -186,6 +192,17 @@ impl Rosters {
                 !id.is_empty() && aliases.contains(&id)
             })
         })
+    }
+
+    /// [`Self::row`] that takes the row whose id is the model ahead of a
+    /// date-less alias's, wherever it sits.
+    pub fn exact_row(&self, provider: &str, model: &str) -> Option<Value> {
+        let files = roster_files(provider);
+        if files.is_empty() || model.is_empty() {
+            return None;
+        }
+        let rows: Vec<Value> = files.iter().flat_map(|file| self.rows(file)).collect();
+        model_aliases(model).iter().find_map(|alias| rows.iter().find(|row| row_id(row) == *alias).cloned())
     }
 
     /// `providerCachedModelsSync`: the provider's rows, each id once, the id
