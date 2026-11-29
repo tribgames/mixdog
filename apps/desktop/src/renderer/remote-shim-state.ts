@@ -41,6 +41,7 @@ import { createRemotePageCache, type RemotePageCache } from './remote-page-cache
 import { createRemoteTransportMediaClient, type RemoteTransportMediaClient } from './remote-transport-media-client';
 import { createRemoteSessionInbox } from './remote-session-inbox';
 import type { RemoteTransportPeer } from './remote-transport-peer';
+import type { SendAttempt, SendLink } from './remote-shim-call-watch';
 import { createRelayPayloadLimits, showRemoteToast, type PendingCall } from './remote-shim-payload-limit';
 import type { TerminalSizeOwnerEvent } from '../shared/terminal-size-owner';
 import type { TerminalActivityEvent } from '../shared/terminal-activity';
@@ -261,7 +262,8 @@ export interface RemoteShimServices {
   /** Resolves once the client is up. */
   connect: () => Promise<unknown>;
   invoke: <T = unknown>(method: string, params?: unknown[]) => Promise<T>;
-  call: <T = unknown>(method: string, params?: unknown[]) => Promise<T>;
+  /** `attempt`: the call is one attempt of a send (remote-shim-protocol.ts `call`). */
+  call: <T = unknown>(method: string, params?: unknown[], attempt?: SendAttempt) => Promise<T>;
   readCatalog: <T>(
     catalog: ReturnType<typeof createRemoteCatalog<T>>,
     method: 'listSessions' | 'listAgentPool'
@@ -280,6 +282,8 @@ export interface PhoneLink {
   recycle(): void;
   /** Starts the app's mount-time reads beside the first view sync (Node's prefetchBootReads). */
   prefetchBootReads(reads: ReadonlyArray<readonly [string, unknown[]]>): void;
+  /** What a send made now waits for its answer over (phone-boot.ts `sendLink`). */
+  sendLink?(): SendLink;
 }
 export type RemoteShimContext = RemoteShimState & RemoteShimCollaborators & RemoteShimServices;
 

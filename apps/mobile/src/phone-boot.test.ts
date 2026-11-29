@@ -126,7 +126,7 @@ function makeCtx(identity: Identity): RemoteShimContext {
 /** A plain-relay socket whose far end answers E2EE, `initialize`, and `app/subscribe`, and counts cleartext pings. Its core
  *  can fall silent (`holdCore`) while the relay still answers pings, and its desktop leg can go and come back on the same socket
  *  (`park`, `rechallenge`). */
-function readyRelaySocket(identity: Identity, options: { autoPong?: boolean } = {}) {
+function readyRelaySocket(identity: Identity, options: { autoPong?: boolean; refuseVersion?: boolean } = {}) {
   let server: RelayE2EEChannel | undefined;
   let challenge = createRelayE2EEChallenge();
   let pings = 0;
@@ -157,7 +157,16 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean } = 
   const methods: string[] = [];
   const askers: Array<{ method: string; resolve(): void }> = [];
   const answer = async (msg: { id?: unknown; method?: string }) => {
-    if (msg.method === 'initialize') {
+    if (msg.method === 'initialize' && options.refuseVersion) {
+      await toPhone({
+        id: msg.id,
+        error: {
+          code: -32600,
+          message: 'Version refused',
+          data: { reason: 'clientOutdated', clientVersion: conformanceOptions.clientInfo.version, serverVersion: '99.0.0' },
+        },
+      });
+    } else if (msg.method === 'initialize') {
       await toPhone({ id: msg.id, result: conformanceOptions.initializeResult });
     } else if (msg.method === 'app/subscribe') {
       await toPhone({
@@ -1288,6 +1297,112 @@ test('a recorder that throws at every call stops nothing: registration, the dial
     await secondDial;
     await boot.synced();
     assert.equal(doc.documentElement.dataset.mixdogRemoteConnection, 'connected', 'the return connected again');
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test("a send's link is present in front, live on its pairing's ready link, and says each change", async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  const dialWaiters: Array<{ n: number; resolve(): void }> = [];
+  const dialed = (n: number) =>
+    new Promise<void>((resolve) => (sockets.length >= n ? resolve() : dialWaiters.push({ n, resolve })));
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity, { autoPong: true });
+      sockets.push(far);
+      for (const waiter of dialWaiters.filter((w) => w.n <= sockets.length)) {
+        dialWaiters.splice(dialWaiters.indexOf(waiter), 1);
+        waiter.resolve();
+      }
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => true,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    updateRequired() {},
+  });
+  try {
+    await boot.synced();
+    const link = boot.sendLink();
+    let told = 0;
+    link.onChange(() => (told += 1));
+    const wasTold = (): boolean => {
+      const any = told > 0;
+      told = 0;
+      return any;
+    };
+    assert.deepEqual([link.present(), link.live()], [true, true], 'in front, on a ready link');
+    doc.visibilityState = 'hidden';
+    emit(documentListeners, 'visibilitychange');
+    assert.equal(wasTold(), true);
+    assert.deepEqual([link.present(), link.live()], [false, false], 'hidden, its socket still up');
+    doc.visibilityState = 'visible';
+    emit(documentListeners, 'visibilitychange');
+    assert.equal(wasTold(), true);
+    assert.deepEqual([link.present(), link.live()], [true, true]);
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    assert.equal(wasTold(), true);
+    assert.deepEqual([link.present(), link.live()], [false, false], 'suspended by the native app');
+    emit(windowListeners, NATIVE_FOREGROUND_EVENT);
+    assert.equal(wasTold(), true);
+    assert.equal(link.present(), true, 'in front again, whatever its link');
+    await dialed(2);
+    await boot.synced();
+    assert.equal(link.live(), true, "the same pairing's link is ready again");
+    emit(documentListeners, 'freeze');
+    assert.equal(wasTold(), true);
+    assert.deepEqual([link.present(), link.live()], [false, false], 'frozen');
+    emit(documentListeners, 'resume');
+    assert.equal(wasTold(), true);
+    assert.equal(link.present(), true, 'resumed');
+    await dialed(3);
+    await boot.synced();
+    assert.equal(link.live(), true);
+    assert.equal(link.ended(), false);
+    boot.resetPairing();
+    assert.equal(wasTold(), true);
+    assert.equal(link.ended(), true, 'a pairing change ends it');
+    assert.equal(link.live(), false);
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test("a send's link taken before the first connection ends when the PC refuses this app's version", async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const refusals: unknown[] = [];
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity, { refuseVersion: true });
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => false,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    updateRequired: (reason) => refusals.push(reason),
+  });
+  const link = boot.sendLink();
+  let told = 0;
+  link.onChange(() => (told += 1));
+  try {
+    assert.equal(link.ended(), false, 'no connection yet: it may still become live');
+    await assert.rejects(boot.start());
+    assert.equal(refusals.length, 1, 'the PC refused this version');
+    assert.equal(link.ended(), true, 'the link can never become live');
+    assert.equal(link.live(), false);
+    assert.ok(told > 0, 'and its send was told');
   } finally {
     boot.resetPairing();
     resetPage();

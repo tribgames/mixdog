@@ -57,6 +57,7 @@ export function createPhoneApi(
       refreshScreen: boot.refreshScreen,
       recycle: () => boot.link?.wake(),
       prefetchBootReads: router.prefetch,
+      sendLink: boot.sendLink,
     },
     fanOut,
     dispatchState: (snapshot: SessionSnapshot) => fanOut(ctx.stateListeners, snapshot),

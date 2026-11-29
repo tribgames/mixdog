@@ -18,6 +18,7 @@ import { connectionTimeline, type ConnectionTimeline } from '../../desktop/src/r
 import { setRemoteHostName, setRemoteHostOpenAccess } from '../../desktop/src/renderer/remote-host-access-state.ts';
 import { publishMediaKey, revokeMediaKey } from '../../desktop/src/renderer/remote-media-lane.ts';
 import { currentDeviceId, savePcName } from '../../desktop/src/renderer/remote-saved-pcs.ts';
+import type { SendLink } from '../../desktop/src/renderer/remote-shim-call-watch.ts';
 import {
   NATIVE_BACKGROUND_EVENT,
   NATIVE_FOREGROUND_EVENT,
@@ -85,6 +86,9 @@ export interface PhoneBoot {
   wakeProbe(): void;
   /** Nothing has arrived since `since` and no probe is out. */
   silentSince(since: number): boolean;
+  /** What a send made now waits for its answer over: the page in front (visible, not frozen, not suspended) and this pairing's
+   *  link ready. A pairing change, the end of this pairing's client, or a refusal of this app's version ends it. */
+  sendLink(): SendLink;
 }
 
 const REGISTRATION_REFUSED = new Set([401, 403, 409]);
@@ -254,6 +258,12 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   let dial: AbortController | undefined;
   let versionRefused = false;
   const gate = createForegroundGate(() => ctx.backgroundSuspended);
+  // Told whenever what a send's answer needs changes (`sendLink`): the page's visibility, freezing and suspension, the link, the
+  // pairing, a refused version.
+  const sendLinkListeners = new Set<() => void>();
+  const sendLinkChanged = (): void => {
+    for (const listener of [...sendLinkListeners]) listener();
+  };
   const clearMedia = (): void => {
     if (ctx.mediaSid) revokeMediaKey(ctx.mediaSid);
     ctx.mediaSid = null;
@@ -273,6 +283,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     const retired = phone;
     phone = undefined;
     for (const listener of pairingResetListeners) listener();
+    sendLinkChanged();
     void retired?.client.close();
   };
   let background = false;
@@ -323,6 +334,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         ctx.connectionReady = false;
         versionRefused = true;
         note((t) => t.end('update required'));
+        sendLinkChanged();
         env.updateRequired(next.reason);
         return;
       case 'closed':
@@ -478,6 +490,10 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     connected.client.on((event) => {
       if (event.type === 'status' && event.status.state === 'ready') applyFlags();
     });
+    connected.client.on((event) => {
+      if (event.type === 'status') sendLinkChanged();
+    });
+    sendLinkChanged();
     view = createViewManager(connected.client, {
       restored: ctx.restoredVisibleSessionIds,
       // What the last visit left is only restored; the page's own selection survives the replacement of its client (a re-pairing).
@@ -538,6 +554,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     setRemoteConnectionState('connecting');
     note((t) => t.released());
     currentLink()?.suspend();
+    sendLinkChanged();
   };
   const enterBackground = (immediate: boolean): void => {
     wasHidden = true;
@@ -608,6 +625,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     }
     if (ctx.backgroundSuspended) beginRemoteConnectionTimeline('wake');
     ctx.backgroundSuspended = false;
+    sendLinkChanged();
     const force = event?.type === 'online' || event?.type === REMOTE_WAKE_EVENT;
     if (credentialed()) {
       if (wasAway) note((t) => t.begin('return'));
@@ -634,9 +652,12 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     wasFrozen = true;
     resyncOnWake = true;
     note((t) => t.away('frozen'));
+    sendLinkChanged();
   });
   document.addEventListener('visibilitychange', wake);
+  document.addEventListener('visibilitychange', sendLinkChanged);
   document.addEventListener('resume', wake);
+  document.addEventListener('resume', sendLinkChanged);
   window.addEventListener('online', wake);
   window.addEventListener('focus', wake);
   window.addEventListener('pageshow', wake);
@@ -651,6 +672,20 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     start,
     wakeProbe: () => probe(),
     silentSince: (since: number): boolean => phone?.link.silentSince(since) ?? false,
+    sendLink: () => {
+      const generation = pairingGeneration;
+      const present = (): boolean => !gate.hidden() && !frozen && !ctx.backgroundSuspended;
+      return {
+        present,
+        live: () => present() && generation === pairingGeneration && phone?.client.status.state === 'ready',
+        ended: () =>
+          generation !== pairingGeneration || versionRefused || phone?.client.status.state === 'closed',
+        onChange: (listener) => {
+          sendLinkListeners.add(listener);
+          return () => void sendLinkListeners.delete(listener);
+        },
+      };
+    },
     client: () => phone?.client,
     onClient: (listener) => {
       clientListeners.add(listener);

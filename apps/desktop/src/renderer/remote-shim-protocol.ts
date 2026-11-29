@@ -1,5 +1,6 @@
-import type { ProtocolClient, SessionFold } from '../../../../packages/protocol-client/src/index.ts';
-import { armCallWatch } from './remote-shim-call-watch';
+import type { CallOptions, ProtocolClient, SessionFold } from '../../../../packages/protocol-client/src/index.ts';
+import { methodInfo } from '../../../../packages/protocol-client/src/method-table.ts';
+import { armCallWatch, liveClock, type SendAttempt } from './remote-shim-call-watch';
 import { firstFrame, scopeClient } from '../../../mobile/src/phone-send-scope';
 import { remoteConnectionInterruptedError } from './remote-connection-state';
 import { replacesAttach, runQueued } from './remote-protocol-queue';
@@ -56,7 +57,8 @@ const UNGATED_CALLS = new Set([
 const APP_GATED_CALLS = new Set(['listSessions']);
 
 export interface ProtocolRouter {
-  call<T = unknown>(method: string, params: unknown[]): Promise<T>;
+  /** `attempt`: the call is one attempt of a send (`SendAttempt`). */
+  call<T = unknown>(method: string, params: unknown[], attempt?: SendAttempt): Promise<T>;
   /** Starts the reads the app makes as it mounts, once the client is usable; the app's first identical read takes each answer. */
   prefetch(reads: ReadonlyArray<readonly [string, unknown[]]>): void;
   fire(method: string, params: unknown[]): void;
@@ -101,6 +103,46 @@ const relayed = (params: unknown[]): unknown[] => JSON.parse(JSON.stringify(para
 const SYNC_ORDERED_BOOT_READS = new Set(['getSnapshot', 'listProjects']);
 /** Whatever the app has not asked for when this window closes is dropped, so no later read is ever served from boot. */
 const BOOT_READ_WINDOW_MS = 10_000;
+
+/** The client an attempt of a send writes through. The client writes a call on a ready link at once, so each mutation is checked
+ *  there, after any wait for the link to come back: one the send gave up on (`abandoned`) is never written, and one written marks
+ *  the send as one the core may have. */
+function attemptClient(
+  client: ProtocolClient<SessionFold>,
+  attempt: SendAttempt,
+  abandoned: () => boolean
+): ProtocolClient<SessionFold> {
+  const linkBack = (): Promise<void> =>
+    new Promise((resolve) => {
+      if (client.status.state !== 'reconnecting' || attempt.over.aborted) return resolve();
+      const done = (): void => {
+        off();
+        attempt.over.removeEventListener('abort', done);
+        resolve();
+      };
+      const off = client.on((event) => {
+        if (event.type === 'status' && event.status.state !== 'reconnecting') done();
+      });
+      attempt.over.addEventListener('abort', done);
+    });
+  const write = async (method: string, params: unknown, options?: CallOptions): Promise<unknown> => {
+    await linkBack();
+    if (abandoned()) throw remoteConnectionInterruptedError();
+    attempt.written();
+    return client.call(method as never, params as never, options);
+  };
+  return new Proxy(client, {
+    get(target, key) {
+      if (key === 'call')
+        return (method: string, params: unknown, options?: CallOptions) =>
+          methodInfo(method)?.mutation
+            ? write(method, params, options)
+            : target.call(method as never, params as never, options);
+      const value = Reflect.get(target, key, target) as unknown;
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
 
 /** A name claimed by two adapters is a defect: it throws here, at start, naming both. */
 export function createProtocolRouter(
@@ -160,7 +202,13 @@ export function createProtocolRouter(
     return kind === 'connectionLost' || kind === 'clientClosed' ? remoteConnectionInterruptedError() : error;
   };
 
-  const dispatch = <T>(method: string, params: unknown[], gated: boolean, onGate?: () => void): Promise<T> => {
+  const dispatch = <T>(
+    method: string,
+    params: unknown[],
+    gated: boolean,
+    onGate?: () => void,
+    attempt?: SendAttempt
+  ): Promise<T> => {
     const handler = handlerOf(method, params);
     if (!handler) return Promise.reject(new UnclaimedNodeMethodError(method));
     return new Promise<T>((resolve, reject) => {
@@ -179,10 +227,13 @@ export function createProtocolRouter(
         onGate?.();
         const id = nextId++;
         waiting.set(id, true);
+        const send = attempt?.link;
+        const clock = send ? liveClock(send.live, send.onChange) : undefined;
         // The deadline of this call alone; an overdue call first probes the connection.
-        const watch = armCallWatch(waiting, id, reject, link.probe, link.silentSince);
+        const watch = armCallWatch(waiting, id, reject, link.probe, link.silentSince, clock, clock?.now);
         settle = (): void => {
           watch.cancel();
+          clock?.stop();
           waiting.delete(id);
         };
         // Node restarts the deadline and starts measuring silence when this call's own frame has left, not when the call began (:258-268):
@@ -192,12 +243,21 @@ export function createProtocolRouter(
           if (!waiting.has(id)) throw remoteConnectionInterruptedError();
           watch.progressed();
         };
+        // An attempt given up on (its prompt may be back in the composer, its pairing replaced) is not sent: not when its slot
+        // opens, so the client it would take then is never that of a pairing it was not made for, and no mutation of it after.
+        const abandoned = (): boolean => attempt !== undefined && (attempt.withdrawn() || !waiting.has(id));
         const host: PhoneProtocolHost = {
           ...link.host,
-          client: () => scopeClient(link.host.client(), claim, transferProgress),
+          client: () => {
+            const current = link.host.client();
+            return scopeClient(attempt ? attemptClient(current, attempt, abandoned) : current, claim, transferProgress);
+          },
           transferProgress,
         };
-        return runQueued(link.host.ctx, method, args, () => handler(args, host));
+        return runQueued(link.host.ctx, method, args, () => {
+          if (abandoned()) throw remoteConnectionInterruptedError();
+          return handler(args, host);
+        });
       })().then(
         (value) => {
           settle();
@@ -225,9 +285,9 @@ export function createProtocolRouter(
 
   return {
     // The first identical read takes a prefetched answer before any gate: one use, and a failed read was never kept.
-    call<T>(method: string, params: unknown[]): Promise<T> {
+    call<T>(method: string, params: unknown[], attempt?: SendAttempt): Promise<T> {
       const key = coalescedReadKey(method, params);
-      if (!key) return dispatch<T>(method, params, true);
+      if (!key) return dispatch<T>(method, params, true, undefined, attempt);
       const booted = bootReads.get(key);
       if (booted) {
         bootReads.delete(key);
