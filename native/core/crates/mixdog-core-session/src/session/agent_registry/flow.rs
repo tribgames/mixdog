@@ -1517,10 +1517,10 @@ mod tests {
     /// already hold 1.5.0 vault verdicts and when legacy images still need migration; an unreadable image still refuses.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn follow_up_agent_send_starts_after_unload_when_session_holds_images() {
-        use base64::Engine as _;
-        use base64::engine::general_purpose::STANDARD;
         use crate::eventually_on;
         use crate::session::tests::{request, settled_idle, start_thread};
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
         use mixdog_agent::agent_tool::flow::seams::TurnKind;
         use mixdog_core_base::support::on_lane_wait;
         use mixdog_image_egress::admission::Cancel;
@@ -1538,10 +1538,7 @@ mod tests {
         }
 
         async fn unload(directory: &SessionDirectory, handle: &crate::session::SessionHandle) {
-            eventually_on!(&[&handle.cell.stepped], || {
-                (settled_idle(handle) && !handle.cell.goal_pending.load(Ordering::SeqCst)).then_some(())
-            })
-            .await;
+            eventually_on!(&[&handle.cell.stepped], || { (settled_idle(handle) && !handle.cell.goal_pending.load(Ordering::SeqCst)).then_some(()) }).await;
             handle.inbox.send(crate::session::actor::Inbox::IdleDue).await.expect("send idle due");
             mixdog_rt::time::timeout(
                 Duration::from_secs(5),
