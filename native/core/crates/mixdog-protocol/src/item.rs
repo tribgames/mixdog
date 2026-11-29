@@ -370,6 +370,10 @@ pub struct UserRowDetails {
     /// Delivered into the running turn (steering): the row's read mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steered: Option<bool>,
+    /// A person typed it, as its submission recorded (`meta.transcript.typed`): its text is shown as it is. A row without it may
+    /// be runtime text, which a client hides by its look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<bool>,
     /// Every submission a merged queued batch delivered as this turn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub submission_ids: Vec<String>,

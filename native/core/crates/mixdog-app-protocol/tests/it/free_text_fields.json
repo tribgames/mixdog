@@ -3849,6 +3849,7 @@
     "notification model/proxy/heartbeat /requestIds/*",
     "notification modelProxy/cancel /runId",
     "notification process/input /processHandle",
+    "notification setup/declined /id",
     "notification terminal/input /tabId",
     "notification terminal/resize /tabId",
     "notification ui/newTab/created /openRequestId",

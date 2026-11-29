@@ -12631,6 +12631,11 @@
       "delivery": null,
       "method": "remote/connectionTimeline",
       "params": "RemoteConnectionTimelineParams"
+    },
+    {
+      "delivery": null,
+      "method": "setup/declined",
+      "params": "SetupDeclinedParams"
     }
   ],
   "serverNotifications": [
@@ -12918,6 +12923,11 @@
       "delivery": "connection",
       "method": "connections/signIn",
       "params": "ConnectionsSignInParams"
+    },
+    {
+      "delivery": "connection",
+      "method": "setup/hostRequest",
+      "params": "SetupHostRequestParams"
     },
     {
       "delivery": "app",

@@ -3198,6 +3198,11 @@
             }
           ]
         },
+        "prompt": {
+          "default": false,
+          "description": "The user's words that open a turn. `source` then says `steering`, all a peer that predates this field reads: steering keeps the words out of a tool result as well.",
+          "type": "boolean"
+        },
         "providerReplay": {
           "items": {
             "$ref": "#/definitions/ProxyReplay"
@@ -3206,6 +3211,11 @@
         },
         "role": {
           "$ref": "#/definitions/ProxyRole"
+        },
+        "sentRequestTail": {
+          "default": false,
+          "description": "The message a cut request ended with (`meta.sentRequestTail`): an Anthropic wire keeps what follows it out of it. A peer that predates this field reads none.",
+          "type": "boolean"
         },
         "source": {
           "anyOf": [
@@ -3235,6 +3245,11 @@
             "string",
             "null"
           ]
+        },
+        "typed": {
+          "default": false,
+          "description": "A person typed this message, as its submission recorded (`meta.transcript.typed`). A peer that predates this field reads none.",
+          "type": "boolean"
         }
       },
       "required": [

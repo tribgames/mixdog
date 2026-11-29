@@ -17,6 +17,7 @@ use mixdog_core_api::call::WindowRole;
 use mixdog_core_api::call::WindowScope;
 use mixdog_core_api::feed::Window;
 use mixdog_core_api::ids::ConnectionId;
+use mixdog_core_api::ids::FeedId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::ids::ServerRequestId;
 use mixdog_core_api::ids::ThreadId;
@@ -157,6 +158,121 @@ async fn terminal_reveal_counts_renderer_windows_not_the_main_desktop_host() {
     drop(window);
     assert!(rig.outgoing.desktop_attached());
     assert!(rig.outgoing.app_feed_audience().iter().all(|entry| !entry.2), "host and phone cannot show a pane");
+}
+
+async fn ready_phone(rig: &Rig, id: u64) -> Client {
+    let phone = rig.connect(id, mixdog_protocol::Origin::Relay);
+    phone.request(
+        0,
+        "initialize",
+        json!({
+            "clientInfo": {"name":"phone","title":"Phone","version":super::VERSION,"kind":"phone"},
+            "capabilities":{}
+        }),
+    );
+    phone.response(0).await;
+    phone
+}
+
+/// A setup change goes only to a Desktop window that holds its conversation: the core tells one from a phone, the
+/// desktop host connection and a window holding another conversation. A window holds a thread from the moment its
+/// subscription is registered, before the attach answer makes it live (a pane re-attaching keeps the request).
+#[tokio::test(start_paused = true)]
+async fn a_window_holds_a_thread_from_the_moment_its_subscription_is_registered() {
+    let (rig, _) = rig();
+    let mut feeds = Vec::new();
+    for id in ["t1", "t2"] {
+        let thread = rig.core.mock.directory().insert(ThreadId::from(id));
+        let feed: Arc<dyn FeedSource> = thread.feed().clone();
+        feeds.push(feed.clone());
+        thread.set_handler(Arc::new(move |_| {
+            Ok::<Reply, CoreError>(Reply::Subscribe(Subscribe { result: json!({}), feed: feed.clone(), window: Window::LastItems(10), resume_from: None }))
+        }));
+    }
+    let main = rig.ready(1, json!({}));
+    let phone = ready_phone(&rig, 4).await;
+    watch(&main, "t2").await;
+    watch(&phone, "t2").await;
+    assert!(rig.outgoing.desktop_windows_on(&ThreadId::from("t2")).is_empty(), "the host connection and a phone are no window");
+
+    // The window's subscription as `finish_subscribe` registers it, before the attach answer makes it live.
+    let window = rig.ready(2, json!({}));
+    let conn = rig.outgoing.connection(ConnectionId(2)).expect("the window is connected");
+    let sub = crate::connection::Sub { id: conn.next_subscription_id(), feed: feeds[0].clone(), live: false };
+    assert!(matches!(conn.register_subscription(FeedId::from("t1"), sub), crate::connection::Registered::Replaced(None)));
+    assert!(!conn.is_live_on(&FeedId::from("t1")));
+    assert_eq!(rig.outgoing.desktop_windows_on(&ThreadId::from("t1")), [ConnectionId(2)], "the window holds the thread while its subscription attaches");
+    assert!(rig.outgoing.desktop_windows_on(&ThreadId::from("t2")).is_empty());
+    drop(window);
+    assert!(rig.outgoing.desktop_windows_on(&ThreadId::from("t1")).is_empty(), "a closed window holds nothing");
+}
+
+#[derive(Default)]
+struct Live(std::sync::Mutex<Vec<ConnectionId>>);
+
+impl crate::WindowHook for Live {
+    fn window_live(&self, connection: ConnectionId) {
+        self.0.lock().unwrap().push(connection);
+    }
+}
+
+/// A setup status read any window may answer is told to the renderer windows' own sockets that follow the app feed: never to
+/// a paired phone, the desktop host connection, or a window socket off the app feed (a server window's link to this PC,
+/// which listens for no such read here). A window's socket joining the app feed is reported, so it is told the reads still
+/// open to a claim.
+#[tokio::test(start_paused = true)]
+async fn a_setup_status_request_is_told_to_the_renderer_windows_that_follow_the_app_feed() {
+    let (rig, _) = rig();
+    let live = Arc::new(Live::default());
+    assert!(rig.outgoing.set_window_hook(live.clone()).is_ok());
+    let notice = json!({ "id": "req-1" });
+    let main = rig.ready(1, json!({}));
+    subscribe_app(&main).await;
+    let phone = ready_phone(&rig, 4).await;
+    subscribe_app(&phone).await;
+    let link = rig.ready(3, json!({}));
+    assert!(rig.outgoing.notify_desktop_windows(Method("setup/hostRequest"), &notice).is_empty(), "no window follows the app feed");
+    assert!(live.0.lock().unwrap().is_empty(), "the host connection and a phone joining the app feed are no window");
+
+    let window = rig.ready(2, json!({}));
+    subscribe_app(&window).await;
+    assert_eq!(*live.0.lock().unwrap(), [ConnectionId(2)]);
+    for client in [&main, &phone, &link, &window] {
+        client.drain();
+    }
+    assert_eq!(rig.outgoing.notify_desktop_windows(Method("setup/hostRequest"), &notice), [ConnectionId(2)]);
+    let told = window.drain();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((&told[0].body["method"], &told[0].body["params"]), (&json!("setup/hostRequest"), &notice), "{told:?}");
+    assert!(phone.drain().is_empty(), "a phone is never told");
+    assert!(main.drain().is_empty(), "the host connection is not told");
+    assert!(link.drain().is_empty(), "a window socket off the app feed is not told");
+}
+
+/// A window's `setup/declined` reaches the setup requests' service with the window's connection, which the broker matches
+/// against the windows it told.
+#[tokio::test(start_paused = true)]
+async fn a_window_declining_a_setup_change_reaches_its_service_with_its_connection() {
+    struct Declines(std::sync::Mutex<Vec<(ConnectionId, serde_json::Value)>>);
+    #[async_trait::async_trait]
+    impl mixdog_core_api::DomainService for Declines {
+        fn methods(&self) -> &'static [&'static str] {
+            &["setup/declined"]
+        }
+        async fn call(&self, _: mixdog_core_api::CoreRequest) -> Result<Reply, CoreError> {
+            unreachable!()
+        }
+        fn notify(&self, _: Method, params: serde_json::Value, from: ConnectionId) -> mixdog_core_api::service::Admit {
+            self.0.lock().unwrap().push((from, params));
+            mixdog_core_api::service::Admit::Accepted
+        }
+    }
+    let (rig, _) = rig();
+    let declines = Arc::new(Declines(std::sync::Mutex::new(Vec::new())));
+    rig.core.serve(declines.clone());
+    let window = rig.ready(2, json!({}));
+    window.send(json!({"method":"setup/declined","params":{"id":"req-1"}}));
+    assert_eq!(*declines.0.lock().unwrap(), vec![(ConnectionId(2), json!({ "id": "req-1" }))]);
 }
 
 #[tokio::test(start_paused = true)]

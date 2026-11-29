@@ -130,6 +130,8 @@ fn message_out(m: &p::Message) -> w::ProxyMessage {
         native_tool_search: m.native_tool_search.clone(),
         source: m.source.map(|s| match s {
             p::MessageSource::Steering => w::ProxyMessageSource::Steering,
+            // The alias a peer that predates `prompt` reads; one that knows the field reads the prompt back from it.
+            p::MessageSource::Prompt => w::ProxyMessageSource::Steering,
             p::MessageSource::StreamCutRecovery => w::ProxyMessageSource::StreamCutRecovery,
             p::MessageSource::TailReminder => w::ProxyMessageSource::TailReminder,
         }),
@@ -140,6 +142,9 @@ fn message_out(m: &p::Message) -> w::ProxyMessage {
             account_id: r.account_id.clone(),
             session_account_id: r.session_account_id.clone(),
         }),
+        prompt: m.source == Some(p::MessageSource::Prompt),
+        sent_request_tail: m.sent_request_tail,
+        typed: m.typed,
     }
 }
 
@@ -283,10 +288,13 @@ fn message_in(m: w::ProxyMessage) -> Result<p::Message, Invalid> {
     out.assistant_blocks = m.assistant_blocks.map(plain_json).transpose()?;
     out.native_tool_search = m.native_tool_search.map(plain_json).transpose()?;
     out.source = m.source.map(|s| match s {
+        w::ProxyMessageSource::Steering if m.prompt => p::MessageSource::Prompt,
         w::ProxyMessageSource::Steering => p::MessageSource::Steering,
         w::ProxyMessageSource::StreamCutRecovery => p::MessageSource::StreamCutRecovery,
         w::ProxyMessageSource::TailReminder => p::MessageSource::TailReminder,
     });
+    out.sent_request_tail = m.sent_request_tail;
+    out.typed = m.typed;
     out.turn_reminder = m.turn_reminder;
     out.account_routing =
         m.account_routing.map(|r| p::AccountRouting { provider: r.provider, account_id: r.account_id, session_account_id: r.session_account_id });

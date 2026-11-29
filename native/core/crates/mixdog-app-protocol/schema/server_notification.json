@@ -3766,6 +3766,18 @@
       ],
       "type": "string"
     },
+    "SetupHostRequestParams": {
+      "description": "`setup/hostRequest`, to each Desktop window's own socket and never to a paired phone: a setup `status` read of the Desktop host's own state, which any of those windows may claim (`config/claimSetupRequest`) until its claim window ends.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "SetupUiRequest": {
       "description": "The setup tool's desktop request waiting for a window to claim it (Node's session store `setupUiRequest`): its id, and when the thread took it.",
       "properties": {
@@ -7083,6 +7095,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "typed": {
+          "description": "A person typed it, as its submission recorded (`meta.transcript.typed`): its text is shown as it is. A row without it may be runtime text, which a client hides by its look.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -8226,6 +8245,25 @@
         },
         "params": {
           "$ref": "#/definitions/ConnectionsSignInParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "To each Desktop window, never a paired phone: a setup status read any of them may claim.",
+      "properties": {
+        "method": {
+          "enum": [
+            "setup/hostRequest"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/SetupHostRequestParams"
         }
       },
       "required": [

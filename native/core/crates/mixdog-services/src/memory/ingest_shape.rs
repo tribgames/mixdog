@@ -211,7 +211,27 @@ pub fn should_exclude_ingest_message(message: &Value) -> bool {
         role,
         first_text: &first_text,
         meta_source: &meta_source,
-        skill_body: meta.and_then(Value::as_str) == Some("skill"),
+        skill_body: mixdog_protocol::message_class::meta_source(message) == Some("skill"),
         has_tool_calls: message.get("toolCalls").is_some_and(Value::is_array),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::should_exclude_ingest_message;
+
+    /// A skill body never reaches memory as the user's words, whichever form its `meta` takes (the bare source, or the
+    /// object a sent-tail stamp makes of it) and whatever its text says.
+    #[test]
+    fn a_skill_body_is_kept_out_of_memory_in_either_meta_form() {
+        for meta in [json!("skill"), json!({ "source": "skill", "sentRequestTail": true })] {
+            for content in ["<skill>\n<name>demo</name>\nSteps.\n</skill>", "Steps."] {
+                let row = json!({ "role": "user", "content": content, "meta": meta });
+                assert!(should_exclude_ingest_message(&row), "{row}");
+            }
+        }
+        assert!(!should_exclude_ingest_message(&json!({ "role": "user", "content": "Steps." })));
+    }
 }

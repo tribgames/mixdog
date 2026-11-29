@@ -12,7 +12,7 @@
 //! envelope), `toolCalls`, `toolCallId`, `isError`, `toolKind`, `toolTiming` (all five marks), `stopReason`, `turnReminder`,
 //! `cacheTier`, `providerReplay`, `providerMetadata`, `nativeToolSearch`, `scopedCacheSource`, `thinkingBlocks`,
 //! `assistantBlocks`, `uiDiff`, and from `meta`: `source` (a string `meta` is a bare source),
-//! `attempt`, `submissionIds`, `transcript.messageId`, `effortConfiguration`.
+//! `attempt`, `submissionIds`, `transcript.messageId`, `transcript.typed`, `effortConfiguration`.
 
 use std::sync::Arc;
 
@@ -25,6 +25,8 @@ use mixdog_protocol::ProviderId;
 use serde_json::{Map, Value, json};
 
 type Row = Map<String, Value>;
+
+pub use mixdog_protocol::message_class::TYPED;
 
 const SOURCES: [(&str, Source); 27] = [
     ("steering", Source::Steering),
@@ -404,6 +406,7 @@ fn typed_fields(row: &Map<String, Value>, held: Option<&mixdog_protocol::SharedT
                 meta.get("submissionIds").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
             message.message_id = meta.pointer("/transcript/messageId").and_then(Value::as_str).map(str::to_owned);
             message.originals_missing = meta.pointer("/transcript/originalImagesMissing").and_then(Value::as_u64).map_or(0, |n| n as u32);
+            message.typed = meta.get("transcript").and_then(|transcript| transcript.get(TYPED)) == Some(&Value::Bool(true));
             message.effort = meta.get("effortConfiguration").and_then(EffortSnapshot::from_value);
         }
         _ => {}
@@ -489,7 +492,8 @@ fn meta_row(m: &AgentMessage, base: Option<&Value>, was: Option<&AgentMessage>) 
     if changed(&|w| w.submission_ids == m.submission_ids) {
         set_or_remove(&mut meta, "submissionIds", (!m.submission_ids.is_empty()).then(|| json!(m.submission_ids)));
     }
-    if changed(&|w| w.message_id == m.message_id && w.originals_missing == m.originals_missing && w.transcript_meta == m.transcript_meta) {
+    if changed(&|w| w.message_id == m.message_id && w.originals_missing == m.originals_missing && w.transcript_meta == m.transcript_meta && w.typed == m.typed)
+    {
         let mut transcript = meta.get("transcript").and_then(Value::as_object).cloned().unwrap_or_default();
         match &m.message_id {
             Some(id) => {
@@ -509,6 +513,11 @@ fn meta_row(m: &AgentMessage, base: Option<&Value>, was: Option<&AgentMessage>) 
         }
         for (key, value) in m.transcript_meta.as_ref().and_then(Value::as_object).into_iter().flatten() {
             transcript.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        if m.typed {
+            transcript.insert(TYPED.into(), json!(true));
+        } else {
+            transcript.shift_remove(TYPED);
         }
         set_or_remove(&mut meta, "transcript", (!transcript.is_empty()).then(|| Value::Object(transcript)));
     }

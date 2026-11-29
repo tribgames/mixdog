@@ -267,28 +267,23 @@ export function useSetupDesktopRequest(
 ) {
   const owner = useRef<string | null>(null);
   const seen = useRef(new Set<string>());
-  const handle = useRef<(request: SetupUiRequest, sessionId: string | null | undefined) => void>(() => {});
-  handle.current = (request, sessionId) => {
+  const claim = useRef<(requestId: string, sessionId: string | undefined) => void>(() => {});
+  claim.current = (requestId, sessionId) => {
     // This method exists only on the local Desktop API, never the web shim.
-    if (!api.getRemoteAccessInfo || !request?.id || !sessionId || seen.current.has(request.id)) return;
-    seen.current.add(request.id);
-    if (seen.current.size > 128) {
-      const [oldest] = seen.current;
-      seen.current.delete(oldest);
-    }
+    if (!api.getRemoteAccessInfo) return;
     owner.current ||= crypto.randomUUID();
     const ownerId = owner.current;
     void (async () => {
       const claimed = await api.invokeCapability<{ args: Record<string, unknown> } | null>({
         capability: 'claimSetupRequest',
-        args: [request.id, ownerId],
+        args: [requestId, ownerId],
         sessionId,
       });
       if (!claimed.value) return;
       const assertActive = async () => {
         const active = await api.invokeCapability<boolean>({
           capability: 'isSetupRequestActive',
-          args: [request.id, ownerId],
+          args: [requestId, ownerId],
           sessionId,
         });
         if (!active.value) throw new Error('Setup request was cancelled or expired; no further changes will be made.');
@@ -310,10 +305,21 @@ export function useSetupDesktopRequest(
       }
       await api.invokeCapability({
         capability: 'completeSetupRequest',
-        args: [request.id, ownerId, receipt],
+        args: [requestId, ownerId, receipt],
         sessionId,
       });
     })().catch((error) => console.error('Desktop setup receipt failed', error));
+  };
+  const handle = useRef<(request: SetupUiRequest, sessionId: string | null | undefined) => void>(() => {});
+  handle.current = (request, sessionId) => {
+    // A conversation's request stays in each frame of it until settled: it is claimed once.
+    if (!request?.id || !sessionId || seen.current.has(request.id)) return;
+    seen.current.add(request.id);
+    if (seen.current.size > 128) {
+      const [oldest] = seen.current;
+      seen.current.delete(oldest);
+    }
+    claim.current(request.id, sessionId);
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: api is a re-run trigger (a new host connection re-handles the request); handle reads it through the ref
   useEffect(() => handle.current(request, sessionId), [api, request, sessionId]);
@@ -324,4 +330,7 @@ export function useSetupDesktopRequest(
       ),
     [subscribeSessionLanes]
   );
+  // A status read of the host's own state is told to every window, whatever conversation it shows. Each telling is an offer:
+  // the core offers a read again when the window that claimed it closed.
+  useEffect(() => api.subscribeSetupHostRequests?.((requestId) => claim.current(requestId, undefined)), [api]);
 }

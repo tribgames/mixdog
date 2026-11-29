@@ -125,7 +125,26 @@ fn prompt_meta(entry: &Value) -> Option<Value> {
         // The submission the entry was sent with wins over one its `transcriptMeta` already names.
         fields.insert("clientSubmissionId".into(), Value::String(submission.to_owned()));
     }
+    // Whether a person typed it is the entry's own fact, never one its `transcriptMeta` claims.
+    if let Some(fields) = meta.as_mut().and_then(Value::as_object_mut) {
+        fields.shift_remove(mixdog_agent::message_row::TYPED);
+    }
+    if typed_entry(entry) {
+        let fields = meta.get_or_insert_with(|| Value::Object(Default::default())).as_object_mut().expect("an object");
+        fields.insert(mixdog_agent::message_row::TYPED.into(), Value::Bool(true));
+    }
     meta
+}
+
+/// A queued prompt a person typed, as its admission recorded on the entry (`typed`).
+pub(crate) fn typed_entry(entry: &Value) -> bool {
+    entry.get(mixdog_agent::message_row::TYPED) == Some(&Value::Bool(true))
+}
+
+/// Records on a prompt's row that a person typed it (`meta.transcript.typed`): the model projection reads that, never the
+/// row's text, to tell the user's words from the runtime's.
+pub(crate) fn record_typed(body: &mut Value) {
+    body["meta"]["transcript"][mixdog_agent::message_row::TYPED] = Value::Bool(true);
 }
 
 /// The client submission an entry was sent with (`options.clientSubmissionId`), as the queue entry publishes it.
@@ -463,18 +482,19 @@ mod tests {
     }
 
     /// A steered prompt's stored row carries the submission it was sent with in `meta.transcript.clientSubmissionId`, so
-    /// its row and item show under that id; a queue id never stands in for one, and a notification does not take one.
+    /// its row and item show under that id, and the record its admission made that a person typed it in
+    /// `meta.transcript.typed`; a queue id never stands in for a submission, and a notification takes neither.
     #[test]
     fn a_steered_prompt_row_carries_its_client_submission() {
-        let named = json!({ "message": "a", "options": { "clientSubmissionId": "sub-1" }, "transcriptMeta": { "device": "Desktop" } });
+        let named = json!({ "message": "a", "options": { "clientSubmissionId": "sub-1" }, "transcriptMeta": { "device": "Desktop" }, "typed": true });
         let bare = json!({ "message": "b" });
         let note = json!({ "message": "done", "mode": "task-notification", "options": { "clientSubmissionId": "sub-2" } });
         let meta = |input: &SteerInput| input.transcript_meta.clone();
         let steered_named = steered(id("q1"), &named);
-        assert_eq!(meta(&steered_named), Some(json!({ "device": "Desktop", "clientSubmissionId": "sub-1" })));
+        assert_eq!(meta(&steered_named), Some(json!({ "device": "Desktop", "clientSubmissionId": "sub-1", "typed": true })));
         assert_eq!(meta(&steered(id("q2"), &bare)), None);
         let inputs = groups(&[(id("q1"), named), (id("q2"), bare), (id("q3"), note)]);
-        assert_eq!(meta(&inputs[0]), Some(json!({ "device": "Desktop", "clientSubmissionId": "sub-1" })));
+        assert_eq!(meta(&inputs[0]), Some(json!({ "device": "Desktop", "clientSubmissionId": "sub-1", "typed": true })));
         assert_eq!((meta(&inputs[1]), meta(&inputs[2])), (None, None));
         // Only a prompt the user typed takes it: not a pending resume, a Goal entry or a meta entry.
         for other in [json!({ "mode": "pending-resume" }), json!({ "mode": super::super::goal_lane::CONTINUATION_MODE }), json!({ "isMeta": true })] {
@@ -483,6 +503,9 @@ mod tests {
             assert_eq!(meta(&steered(id("q4"), &entry)), None, "{entry}");
             assert_eq!(meta(&groups(&[(id("q4"), entry)])[0]), None);
         }
+        // A `transcriptMeta` that claims the entry was typed (a sender's own meta) claims nothing: only the admission records it.
+        let claimed = json!({ "message": "x", "transcriptMeta": { "typed": true, "hop": 1 } });
+        assert_eq!(meta(&groups(&[(id("q6"), claimed)])[0]), Some(json!({ "hop": 1 })));
         // The id is stored as the entry and the delivery name it, untrimmed; the entry's own submission wins over a stale one.
         let spaced = json!({ "message": "a", "options": { "clientSubmissionId": " sub-4 " }, "transcriptMeta": { "clientSubmissionId": "stale" } });
         let input = steered(id("q5"), &spaced);

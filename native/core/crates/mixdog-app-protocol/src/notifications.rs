@@ -214,6 +214,8 @@ crate::notification_definitions! {
     ConnectionsNotice => "connections/notice" (ConnectionsNoticeParams) @connection,
     /// To the main window's subscribers: a server window needs the user's connect attempt.
     ConnectionsSignIn => "connections/signIn" (ConnectionsSignInParams) @connection,
+    /// To each Desktop window, never a paired phone: a setup status read any of them may claim.
+    SetupHostRequest => "setup/hostRequest" (SetupHostRequestParams) @connection,
     // ---- app feed (P §6.2, DS §2.4)
     AppSnapshot => "app/snapshot" (AppSnapshotParams) @app,
     ThreadStarted => "thread/started" (ThreadStartedParams) @app,
@@ -433,6 +435,10 @@ pub enum ClientNotification {
     #[serde(rename = "remote/connectionTimeline")]
     #[cfg_attr(feature = "codegen", ts(rename = "remote/connectionTimeline"))]
     RemoteConnectionTimeline(crate::v2::host::RemoteConnectionTimelineParams),
+    /// A Desktop window does not show the conversation of a setup change it was told: it will not claim it.
+    #[serde(rename = "setup/declined")]
+    #[cfg_attr(feature = "codegen", ts(rename = "setup/declined"))]
+    SetupDeclined(crate::v2::thread::SetupDeclinedParams),
 }
 
 pub static CLIENT_NOTIFICATIONS: &[crate::common::NotificationSpec] = &[
@@ -464,6 +470,7 @@ pub static CLIENT_NOTIFICATIONS: &[crate::common::NotificationSpec] = &[
     crate::common::NotificationSpec { method: "ui/terminalRun/claimed", params: "UiTerminalRunClaimedParams", delivery: None },
     crate::common::NotificationSpec { method: "ui/screenSessions/changed", params: "UiScreenSessionsChangedParams", delivery: None },
     crate::common::NotificationSpec { method: "remote/connectionTimeline", params: "RemoteConnectionTimelineParams", delivery: None },
+    crate::common::NotificationSpec { method: "setup/declined", params: "SetupDeclinedParams", delivery: None },
 ];
 
 impl ClientNotification {

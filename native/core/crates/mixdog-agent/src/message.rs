@@ -165,6 +165,9 @@ pub struct AgentMessage {
     /// A message a drain took in: the entry's `transcriptMeta`, written into `meta.transcript` when the row is first
     /// made (a row read back keeps what it stored).
     pub transcript_meta: Option<mixdog_protocol::JsonValue>,
+    /// User messages: a person typed it, as its submission recorded (`meta.transcript.typed`). A row from before the
+    /// record carries none, and only such a row is classified by its text.
+    pub typed: bool,
     /// Tool messages only.
     pub tool_kind: Option<ToolKind>,
     /// Tool messages only: when the call ran (Node `toolTiming`); `None` for a call that did not run.
@@ -209,6 +212,7 @@ impl AgentMessage {
             message_id: None,
             originals_missing: 0,
             transcript_meta: None,
+            typed: false,
             tool_kind: None,
             tool_timing: None,
             stop_reason: None,
@@ -287,6 +291,7 @@ impl AgentMessage {
         message.gemini_metadata = self.provider_metadata.as_ref().and_then(|m| m.get("gemini")).cloned();
         message.sent_request_tail =
             self.stored.as_ref().and_then(|row| row.get("meta")).and_then(|meta| meta.get("sentRequestTail")) == Some(&mixdog_protocol::JsonValue::Bool(true));
+        message.typed = self.typed && self.message.role == Role::User;
         message
     }
 

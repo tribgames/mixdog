@@ -149,6 +149,18 @@ pub struct ProxyMessage {
     /// The account that served this answer, as the server kept it from the run's `accountRouting` event (Node
     /// `providerMetadata.accountRouting`): the PC's pool reads it back from the history to keep the conversation on that account.
     pub account_routing: Option<ProxyAccountRouting>,
+    /// The user's words that open a turn. `source` then says `steering`, all a peer that predates this field reads: steering
+    /// keeps the words out of a tool result as well.
+    #[serde(default)]
+    pub prompt: bool,
+    /// The message a cut request ended with (`meta.sentRequestTail`): an Anthropic wire keeps what follows it out of it.
+    /// A peer that predates this field reads none.
+    #[serde(default)]
+    pub sent_request_tail: bool,
+    /// A person typed this message, as its submission recorded (`meta.transcript.typed`). A peer that predates this field
+    /// reads none.
+    #[serde(default)]
+    pub typed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

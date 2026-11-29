@@ -1546,6 +1546,319 @@ fn an_open_call_is_the_same_bytes_on_each_wire_before_and_after_the_repair_store
     }
 }
 
+/// A prompt a person typed, read back from the row its submission stored (`meta.transcript.typed`).
+fn typed(text: &str) -> AgentMessage {
+    mixdog_agent::message_row::message_of(&json!({ "role": "user", "content": text, "meta": { "transcript": { "typed": true } } })).expect("the row decodes")
+}
+
+/// The history of a request sent after a batch of `todo`, `Skill`, `grep` and `shell` (with the skill body the `Skill` result
+/// delivered when `skill`), and the rows a stop for `reason` cut while it was on the wire leaves of that turn, closed as the
+/// session closes it: rows written, and the row the request ended with stamped as its sent tail.
+fn cut_after_batch(skill: bool, reason: mixdog_agent::interrupt::AbortReason) -> (Vec<AgentMessage>, Vec<AgentMessage>) {
+    use mixdog_agent::interrupt::{Interrupted, Phase, finalize_interrupted_turn, mark_sent_request_tail};
+    let names = ["todo", "Skill", "grep", "shell"];
+    let calls = names.iter().enumerate().map(|(i, name)| ToolCall { id: format!("call_{i}"), name: (*name).into(), arguments: json!({}), native_type: None });
+    let mut sent = vec![typed("go"), AgentMessage::assistant("", calls.collect())];
+    sent.extend(names.iter().enumerate().map(|(i, name)| AgentMessage::tool_text(format!("call_{i}"), format!("{name} done"), ToolKind::Normal)));
+    if skill {
+        sent.push(AgentMessage::sourced(Source::Skill, "<skill>\n<name>demo</name>\nFollow the steps.\n</skill>"));
+    }
+    let finalized = finalize_interrupted_turn(Interrupted {
+        transcript: sent.clone(),
+        current_user_text: "go".into(),
+        response_started: true,
+        partial_assistant: String::new(),
+        partial_reasoning: String::new(),
+        observed_tool_calls: Vec::new(),
+        observed_tool_results: Vec::new(),
+        phase: Phase::Streaming,
+        reason,
+    });
+    let rows = finalized
+        .transcript
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            let mut row = mixdog_agent::message_row::row_of(message);
+            if finalized.sent_request_tail == Some(index) {
+                mark_sent_request_tail(&mut row);
+            }
+            mixdog_agent::message_row::message_of(&row).expect("the row decodes")
+        })
+        .collect();
+    (sent, rows)
+}
+
+/// What the model reads after the last call of a `provider` request body: the text of each tool output, and the user
+/// side's text, one entry per message (Anthropic reads its consecutive user messages and their text blocks as one run).
+fn read_after_calls(provider: &str, body: &JsonValue) -> (Vec<String>, Vec<String>) {
+    let joined = |value: &JsonValue| -> String {
+        match value {
+            JsonValue::String(text) => text.clone(),
+            JsonValue::Array(parts) => parts.iter().filter_map(|part| part["text"].as_str()).collect(),
+            _ => String::new(),
+        }
+    };
+    let after = |items: &JsonValue, last_call: &dyn Fn(&JsonValue) -> bool| -> Vec<JsonValue> {
+        let items = items.as_array().expect("the body's items");
+        items[items.iter().rposition(last_call).map_or(0, |at| at + 1)..].to_vec()
+    };
+    let (mut outputs, mut users) = (Vec::new(), Vec::new());
+    match provider {
+        "anthropic" => {
+            let mut run = String::new();
+            for message in after(&body["messages"], &|m| m["role"] == "assistant") {
+                match &message["content"] {
+                    JsonValue::Array(blocks) => {
+                        for block in blocks {
+                            match block["type"].as_str() {
+                                Some("tool_result") => outputs.push(joined(&block["content"])),
+                                Some("text") => run.push_str(block["text"].as_str().unwrap_or_default()),
+                                _ => {}
+                            }
+                        }
+                    }
+                    content => run.push_str(&joined(content)),
+                }
+            }
+            users.push(run);
+        }
+        "openai" => {
+            for item in after(&body["input"], &|i| i["type"] == "function_call" || i["role"] == "assistant") {
+                if item["type"] == "function_call_output" {
+                    outputs.push(joined(&item["output"]));
+                } else if item["role"] == "user" {
+                    users.push(joined(&item["content"]));
+                }
+            }
+        }
+        "gemini" => {
+            for content in after(&body["contents"], &|c| c["role"] == "model") {
+                let parts = content["parts"].as_array().cloned().unwrap_or_default();
+                for part in parts.iter().filter_map(|p| p.get("functionResponse")) {
+                    outputs.push(joined(part["response"].get("result").or(part["response"].get("error")).unwrap_or(&JsonValue::Null)));
+                }
+                let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+                if !text.is_empty() {
+                    users.push(text);
+                }
+            }
+        }
+        _ => {
+            for message in after(&body["messages"], &|m| m["role"] == "assistant") {
+                match message["role"].as_str() {
+                    Some("tool") => outputs.push(joined(&message["content"])),
+                    Some("user") => users.push(joined(&message["content"])),
+                    _ => {}
+                }
+            }
+        }
+    }
+    (outputs, users)
+}
+
+/// `next` opens with every message, and every content block of the last one, that `cut` sent, each serialized to the same
+/// bytes. Only a cache breakpoint may move: each request marks its own last block, and the provider matches the cached prefix
+/// by its content. Anthropic carries what follows a cut tool result in that result's message, after its blocks.
+fn resends_as_sent(provider: &str, cut: &JsonValue, next: &JsonValue) -> bool {
+    fn unmarked(value: &JsonValue) -> JsonValue {
+        match value {
+            JsonValue::Object(map) => JsonValue::Object(map.iter().filter(|(key, _)| *key != "cache_control").map(|(k, v)| (k.clone(), unmarked(v))).collect()),
+            JsonValue::Array(items) => JsonValue::Array(items.iter().map(unmarked).collect()),
+            other => other.clone(),
+        }
+    }
+    let bytes = |value: &JsonValue| serde_json::to_string(&unmarked(value)).expect("serializes");
+    let key = match provider {
+        "openai" => "input",
+        "gemini" => "contents",
+        _ => "messages",
+    };
+    let (Some(cut), Some(next)) = (cut[key].as_array(), next[key].as_array()) else { return false };
+    let Some((last, before)) = cut.split_last() else { return true };
+    let Some(now) = next.get(before.len()) else { return false };
+    if before.iter().zip(next).any(|(was, now)| bytes(was) != bytes(now)) {
+        return false;
+    }
+    if bytes(now) == bytes(last) {
+        return true;
+    }
+    let (Some(was_blocks), Some(now_blocks)) = (last["content"].as_array(), now["content"].as_array()) else { return false };
+    let without_content = |message: &JsonValue| {
+        let mut message = message.clone();
+        message["content"] = JsonValue::Null;
+        bytes(&message)
+    };
+    without_content(last) == without_content(now)
+        && was_blocks.len() <= now_blocks.len()
+        && was_blocks.iter().zip(now_blocks).all(|(was, now)| bytes(was) == bytes(now))
+}
+
+/// Regression (#417). Two messages a user sends while a batch is on its way to the model each take the turn over: the first
+/// turn's prompt is left unanswered and the next turn opens on the second. Each reaches every wire as the user's own words,
+/// outside every tool output (the first sat inside the last one, after the `Skill` result's body, when the batch had one)
+/// and apart from each other (Anthropic ran the two together). A Stop instead closes the turn with its line, and the next
+/// prompt opens apart from that line. Either way the cut request is sent again as it was, its stamped tail row a skill body
+/// or not, so the cache it wrote is read.
+#[test]
+fn messages_sent_while_a_batch_was_on_the_wire_reach_each_wire_as_the_users_own_words() {
+    use mixdog_agent::interrupt::{AbortReason, Interrupted, Phase, finalize_interrupted_turn};
+    const SECOND: &str = "그거 말고 이거 먼저";
+    for (provider, model, codec) in wire_families() {
+        let body = |messages: &[AgentMessage]| -> JsonValue {
+            let request =
+                ModelRequest { model: model.into(), messages: mixdog_agent::project::project_for_wire(messages), tools: Vec::new(), options: RequestOptions::default() };
+            serde_json::from_slice(&codec.encode(&request).expect("the request encodes").body).expect("a JSON body")
+        };
+        for skill in [true, false] {
+            let (sent, mut taken_over) = cut_after_batch(skill, AbortReason::Interrupt);
+            taken_over.push(typed("?"));
+            let mut next = finalize_interrupted_turn(Interrupted {
+                transcript: taken_over,
+                current_user_text: "?".into(),
+                response_started: false,
+                partial_assistant: String::new(),
+                partial_reasoning: String::new(),
+                observed_tool_calls: Vec::new(),
+                observed_tool_results: Vec::new(),
+                phase: Phase::Streaming,
+                reason: AbortReason::Interrupt,
+            })
+            .transcript;
+            next.push(typed(SECOND));
+            let next = body(&next);
+            let (outputs, users) = read_after_calls(provider, &next);
+            assert!(outputs.iter().all(|output| !output.contains('?') && !output.contains(SECOND)), "{provider}, skill {skill}: {outputs:?}");
+            let own: Vec<String> = if provider == "anthropic" { vec![format!("?\n\n{SECOND}")] } else { vec!["?".into(), SECOND.into()] };
+            assert!(users.ends_with(&own), "{provider}, skill {skill}: {users:?}");
+            assert!(resends_as_sent(provider, &body(&sent), &next), "{provider}, skill {skill}: {next}");
+
+            let (sent, mut stopped) = cut_after_batch(skill, AbortReason::UserCancel);
+            stopped.push(typed("next"));
+            let next = body(&stopped);
+            let (outputs, users) = read_after_calls(provider, &next);
+            assert!(outputs.iter().all(|output| !output.contains("interrupted") && !output.contains("next")), "{provider}, skill {skill}: {outputs:?}");
+            // The line is the runtime's, in its envelope; the prompt after it is a paragraph of its own (Anthropic) or a
+            // message of its own (every other wire).
+            let line = "<mixdog-runtime kind=\"runtime-control\">\n[Request interrupted by user]\n</mixdog-runtime>";
+            let own: Vec<String> = if provider == "anthropic" { vec![format!("{line}\n\nnext")] } else { vec![line.into(), "next".into()] };
+            assert!(users.ends_with(&own), "{provider}, skill {skill}: {users:?}");
+            assert!(resends_as_sent(provider, &body(&sent), &next), "{provider}, skill {skill}: {next}");
+        }
+    }
+}
+
+/// Regression (#417 review): text a person typed is the user's words by its submission's record, whatever it looks like;
+/// the same text written by the runtime (a skill body, a reference listing) is runtime context. Typed after a tool batch, as
+/// a prompt or steered into the turn, it reaches every wire verbatim and outside every tool output; written by the runtime it
+/// goes as wrapped context.
+#[test]
+fn text_a_person_typed_is_their_words_whatever_it_looks_like() {
+    use mixdog_agent::interrupt::AbortReason;
+    let steered = |text: &str| {
+        let entry = SteerEntry {
+            content: Content::Text(text.into()),
+            text: None,
+            ids: vec!["q1".into()],
+            submitted_at: None,
+            message_id: None,
+            originals_missing: 0,
+            transcript_meta: Some(json!({ "typed": true })),
+            mode: SteerMode::Prompt,
+            execution: None,
+        };
+        let (message, _) = mixdog_agent::steer::inject(mixdog_agent::steer::normalize(&entry).expect("a prompt"), DrainStage::PreSend, 0, || "m1".into());
+        mixdog_agent::message_row::message_of(&mixdog_agent::message_row::row_of(&message)).expect("the row decodes")
+    };
+    // After a batch the next request carries as the provider has not seen it yet, and after one a cut request already carried.
+    let (unsent, cut) = cut_after_batch(false, AbortReason::Interrupt);
+    for (provider, model, codec) in wire_families() {
+        for history in [&unsent, &cut] {
+            let read = |last: AgentMessage| {
+                let messages = mixdog_agent::project::project_for_wire(&[history.clone(), vec![last]].concat());
+                let request = ModelRequest { model: model.into(), messages, tools: Vec::new(), options: RequestOptions::default() };
+                read_after_calls(provider, &serde_json::from_slice(&codec.encode(&request).expect("the request encodes").body).expect("a JSON body"))
+            };
+            for text in ["<skill>\n<name>demo</name>\nSteps.\n</skill>", "Reference files: notes.md"] {
+                for person in [typed(text), steered(text)] {
+                    let (outputs, users) = read(person);
+                    assert!(outputs.iter().all(|output| !output.contains(text)), "{provider}: {outputs:?}");
+                    assert_eq!(users.last().map(String::as_str), Some(text), "{provider}");
+                }
+                let wrapped = format!("<mixdog-runtime kind=\"context-attachment\">\n{text}\n</mixdog-runtime>");
+                for runtime in [AgentMessage::user(text), AgentMessage::sourced(Source::Skill, text)] {
+                    let (outputs, users) = read(runtime);
+                    assert!(!users.iter().any(|user| user == text), "{provider}: {users:?}");
+                    assert!(outputs.iter().chain(&users).any(|shown| shown.contains(&wrapped)), "{provider}: {outputs:?} {users:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Rows of a transcript v1.5.0 stored, none with the `typed` record: a first prompt that reads as runtime context, two
+/// prompts in a row, a prompt after a tool result its request had not carried, a prompt and a steered message, and two
+/// prompts after a tool result a cut request had carried.
+const V1_5_0_ROWS: &str = r#"[
+  { "role": "user", "content": "Reference files: notes.md" },
+  { "role": "user", "content": "look at the build" },
+  { "role": "assistant", "content": "", "toolCalls": [{ "id": "call_1", "name": "grep", "arguments": {} }], "stopReason": "tool_use" },
+  { "role": "tool", "content": "grep done", "toolCallId": "call_1", "toolKind": "normal" },
+  { "role": "user", "content": "and the tests" },
+  { "role": "assistant", "content": "Both pass." },
+  { "role": "user", "content": "ship it" },
+  { "role": "user", "content": "after lunch", "meta": { "source": "steering" } },
+  { "role": "assistant", "content": "", "toolCalls": [{ "id": "call_2", "name": "shell", "arguments": {} }], "stopReason": "tool_use" },
+  { "role": "tool", "content": "built", "toolCallId": "call_2", "toolKind": "normal", "meta": { "sentRequestTail": true } },
+  { "role": "user", "content": "?" },
+  { "role": "user", "content": "wait" },
+  { "role": "assistant", "content": "Okay." }
+]"#;
+
+/// The Anthropic `messages` the `v1.5.0` tag's encoder sent for [`V1_5_0_ROWS`] (its `message_of`, `project_for_wire` and
+/// `AnthropicCodec`, `claude-sonnet-4-5`, no tools), byte for byte.
+const V1_5_0_MESSAGES: &str = r#"[{"role":"user","content":"<mixdog-runtime kind=\"context-attachment\">\nReference files: notes.md\n</mixdog-runtime>"},{"role":"user","content":"look at the build"},{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"grep","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"grep done\n\nand the tests"}]},{"role":"assistant","content":"Both pass."},{"role":"user","content":"ship it"},{"role":"user","content":"after lunch"},{"role":"assistant","content":[{"type":"tool_use","id":"call_2","name":"shell","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_2","content":"built"},{"type":"text","text":"?"},{"type":"text","text":"wait"}]},{"role":"assistant","content":[{"type":"text","text":"Okay.","cache_control":{"type":"ephemeral"}}]}]"#;
+
+/// Regression (#417 review): a history v1.5.0 stored goes to Anthropic byte for byte as v1.5.0 sent it when a message a
+/// person typed follows it, so the cache that request wrote is read: only the breakpoint moves to the new message, the one
+/// it leaves going as the text it holds. The typed message is a turn of its own.
+#[test]
+fn a_v1_5_0_history_is_sent_as_v1_5_0_sent_it_before_a_typed_message() {
+    use mixdog_ai::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor};
+    const TYPED: &str = "그거 말고 이거 먼저";
+    let rows: JsonValue = serde_json::from_str(V1_5_0_ROWS).expect("the rows");
+    let mut messages: Vec<AgentMessage> =
+        rows.as_array().expect("rows").iter().map(|row| mixdog_agent::message_row::message_of(row).expect("the row decodes")).collect();
+    messages.push(typed(TYPED));
+    let request =
+        ModelRequest { model: "claude-sonnet-4-5".into(), messages: mixdog_agent::project::project_for_wire(&messages), tools: Vec::new(), options: RequestOptions::default() };
+    let codec = AnthropicCodec::new(Flavor::ApiKey, AnthropicConfig::new(Arc::new(|_: &str| None)));
+    let body: JsonValue = serde_json::from_slice(&codec.encode(&request).expect("the request encodes").body).expect("a JSON body");
+    let now = body["messages"].as_array().expect("the messages");
+    let bytes = |value: &JsonValue| serde_json::to_string(value).expect("serializes");
+    let was: Vec<JsonValue> = serde_json::from_str(V1_5_0_MESSAGES).expect("the v1.5.0 messages");
+    assert_eq!(bytes(&JsonValue::Array(was.clone())), V1_5_0_MESSAGES, "a message's bytes are its value's");
+    // A request marks its last block (`cache_control`), which gives a text message the block form: unmarked, it is its text.
+    let unmarked = |message: &JsonValue| {
+        let mut message = message.clone();
+        let text = match message["content"].as_array().map(Vec::as_slice) {
+            Some([block]) if block["type"] == "text" && block.get("cache_control").is_some() => Some(block["text"].clone()),
+            _ => None,
+        };
+        if let Some(text) = text {
+            message["content"] = text;
+        }
+        bytes(&message)
+    };
+    assert_eq!(now.len(), was.len() + 1, "{body}");
+    let (marked, before) = was.split_last().expect("messages");
+    for (index, (was, now)) in before.iter().zip(now).enumerate() {
+        assert_eq!(bytes(now), bytes(was), "message {index}");
+    }
+    assert_eq!(bytes(&now[before.len()]), unmarked(marked));
+    assert_eq!(unmarked(&now[was.len()]), bytes(&json!({ "role": "user", "content": TYPED })));
+}
+
 #[tokio::test]
 async fn a_smaller_drop_of_the_cache_read_and_a_provider_that_is_not_anthropic_trace_no_miss() {
     // Half of the held prefix is still read (the ratio) / the drop is under 4096 tokens: not a miss.

@@ -364,6 +364,36 @@ fn sibling_blocks(content: WireContent) -> Vec<Value> {
     blocks.into_iter().filter(|b| !(block_type(b) == Some("text") && b.get("text").and_then(Value::as_str).is_some_and(is_blank))).collect()
 }
 
+/// Whether `content` ends with text.
+fn ends_with_text(content: &WireContent) -> bool {
+    match content {
+        WireContent::Text(text) => !is_blank(text),
+        WireContent::Blocks(blocks) => blocks.last().is_some_and(|b| block_type(b) == Some("text")),
+    }
+}
+
+/// Opens the first block with a paragraph break when it is text: Anthropic joins the text blocks of one user turn
+/// (consecutive user messages are one turn) with nothing between them.
+fn break_before(blocks: &mut [Value]) {
+    if let Some(first) = blocks.first_mut()
+        && block_type(first) == Some("text")
+        && let Some(text) = first.get("text").and_then(Value::as_str)
+    {
+        first["text"] = Value::String(format!("\n\n{text}"));
+    }
+}
+
+/// [`break_before`] for a message's content.
+fn after_paragraph_break(content: WireContent) -> WireContent {
+    match content {
+        WireContent::Text(text) => WireContent::Text(format!("\n\n{text}")),
+        WireContent::Blocks(mut blocks) => {
+            break_before(&mut blocks);
+            WireContent::Blocks(blocks)
+        }
+    }
+}
+
 // Lowering
 
 pub(crate) struct LowerContext<'a> {
@@ -405,8 +435,8 @@ fn push_tool_result(result: &mut Vec<WireMessage>, message: &Message, cx: &Lower
 }
 
 pub(crate) fn lower_messages(messages: &[Message], cx: &LowerContext<'_>) -> Vec<WireMessage> {
-    // An open call is closed as a message, before the lowering: the text that follows folds into its result exactly as
-    // it does once the repair has stored that result's row.
+    // An open call is closed as a message, before the lowering: the text that follows meets its result exactly as it
+    // does once the repair has stored that result's row.
     let messages = &*mixdog_core_api::domain::provider::close_open_calls(messages);
     let ids = wire_id_map(messages);
     let wire_id = |id: &str| ids.get(id).cloned().unwrap_or_else(|| id.to_owned());
@@ -414,6 +444,8 @@ pub(crate) fn lower_messages(messages: &[Message], cx: &LowerContext<'_>) -> Vec
     // Indices of tool-result user messages a request already carried.
     let mut sent: HashSet<usize> = HashSet::new();
     let mut after_dropped_final = false;
+    // The lowered messages end with text the next user message of the same turn runs into.
+    let mut text_tail = false;
     for message in messages {
         if message.role == Role::System {
             continue;
@@ -424,6 +456,7 @@ pub(crate) fn lower_messages(messages: &[Message], cx: &LowerContext<'_>) -> Vec
             && let Some(blocks) = assistant_blocks(message, cx, &wire_id)
         {
             result.push(WireMessage::assistant(message, WireContent::Blocks(blocks)));
+            text_tail = false;
             continue;
         }
         if message.role == Role::Tool {
@@ -431,31 +464,43 @@ pub(crate) fn lower_messages(messages: &[Message], cx: &LowerContext<'_>) -> Vec
             if already_sent(message) {
                 sent.insert(result.len() - 1);
             }
+            text_tail = false;
             continue;
         }
         let is_user = matches!(message.role, Role::User | Role::Developer);
         let steering = message.source == Some(MessageSource::Steering);
+        let users_words = is_user && (message.typed || steering || message.source == Some(MessageSource::Prompt));
+        // Words a person typed open apart from the text before them in their turn. A message without that record (one stored
+        // before it existed, or the runtime's) keeps the bytes it was first sent with.
+        let opens_apart = message.typed && text_tail;
         // Text after a tool result a request already carried joins that user
         // message as sibling blocks: folding would rewrite a cached block.
         if is_user
             && !steering
-            && let Some(tail) = result.len().checked_sub(1)
-            && sent.contains(&tail)
+            && let Some(last) = result.len().checked_sub(1)
+            && sent.contains(&last)
         {
-            let siblings = sibling_blocks(normalize_content(&message.content));
-            if let Some(blocks) = result[tail].user_blocks_mut() {
+            let mut siblings = sibling_blocks(normalize_content(&message.content));
+            if opens_apart {
+                break_before(&mut siblings);
+            }
+            if let Some(end) = siblings.last() {
+                text_tail = block_type(end) == Some("text");
+            }
+            if let Some(blocks) = result[last].user_blocks_mut() {
                 blocks.extend(siblings);
             }
             continue;
         }
-        // Text right after a tool result belongs to it (steering keeps its
-        // own turn so provenance survives).
-        if is_user && !steering && !turn_boundary {
+        // Text right after a tool result belongs to it, except words a record
+        // names the user's own: folded, they read as tool output.
+        if is_user && !users_words && !turn_boundary {
             let content = normalize_content(&message.content);
             if fold_user_text_into_tool_result_tail(&mut result, &content) {
                 if already_sent(message) {
                     sent.insert(result.len() - 1);
                 }
+                text_tail = false;
                 continue;
             }
         }
@@ -463,11 +508,17 @@ pub(crate) fn lower_messages(messages: &[Message], cx: &LowerContext<'_>) -> Vec
             after_dropped_final = true;
             continue;
         }
-        result.push(if message.role == Role::Assistant {
-            WireMessage::assistant(message, normalize_content(&message.content))
-        } else {
-            WireMessage::new("user", normalize_content(&message.content))
-        });
+        if message.role == Role::Assistant {
+            result.push(WireMessage::assistant(message, normalize_content(&message.content)));
+            text_tail = false;
+            continue;
+        }
+        let mut content = normalize_content(&message.content);
+        if opens_apart {
+            content = after_paragraph_break(content);
+        }
+        text_tail = ends_with_text(&content);
+        result.push(WireMessage::new("user", content));
     }
     sanitize_content_pairs(result)
 }

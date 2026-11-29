@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::Message;
+use mixdog_core_api::domain::provider::MessageSource;
 use mixdog_core_api::domain::provider::Role;
 use regex::Regex;
 
@@ -243,6 +244,7 @@ pub(crate) fn stripped_content(content: &Content, prefix: &str, suffix: &str) ->
 pub fn is_summary_message(m: &AgentMessage) -> bool {
     m.role() == Role::User
         && !is_imported(m)
+        && !m.typed
         && (m.source == Some(Source::CompactSummary) || string_content(m).is_some_and(|c| c.starts_with(SUMMARY_PREFIX_ANCHOR) && SUMMARY_HEADER.is_match(c)))
 }
 
@@ -253,7 +255,7 @@ pub fn is_protected_context_user(m: &AgentMessage) -> bool {
     let Some(text) = string_content(m) else {
         return false;
     };
-    if m.role() != Role::User || is_imported(m) {
+    if m.role() != Role::User || is_imported(m) || m.typed {
         return false;
     }
     let mut content = mixdog_js::js_trim(text);
@@ -273,7 +275,7 @@ pub fn is_protected_context_user(m: &AgentMessage) -> bool {
 }
 
 pub fn is_injected_skill_body(m: &AgentMessage) -> bool {
-    if m.role() != Role::User || is_imported(m) {
+    if m.role() != Role::User || is_imported(m) || m.typed {
         return false;
     }
     m.source == Some(Source::Skill) || string_content(m).is_some_and(|c| mixdog_js::js_trim_start(c).starts_with("<skill>"))
@@ -298,12 +300,16 @@ fn is_synthetic_source(source: Option<Source>) -> bool {
 }
 
 /// The human's own instruction, as opposed to summaries and runtime-injected
-/// turns.
+/// turns. A row its submission recorded as typed is one by that record; only a
+/// row without the record is judged by its text.
 pub fn is_actual_user_instruction(m: &AgentMessage) -> bool {
     if m.role() != Role::User || is_summary_message(m) || is_protected_context_user(m) || is_injected_skill_body(m) {
         return false;
     }
     let text = user_text(m);
+    if m.typed {
+        return !mixdog_js::js_trim(&text).is_empty() || matches!(&m.message.content, Content::Parts(p) if !p.is_empty());
+    }
     if is_imported(m) {
         return !mixdog_js::js_trim(&text).is_empty();
     }
@@ -336,9 +342,9 @@ impl SyntheticKind {
     }
 }
 
-/// `None` for a real user instruction (or nothing to wrap).
+/// `None` for a real user instruction (or nothing to wrap): a typed row always.
 pub fn classify_synthetic_user(m: &AgentMessage) -> Option<SyntheticKind> {
-    if m.role() != Role::User || is_imported(m) {
+    if m.role() != Role::User || is_imported(m) || m.typed {
         return None;
     }
     let text = user_text(m);
@@ -403,23 +409,28 @@ fn envelope_content(content: &Content, kind: SyntheticKind) -> Content {
     }
 }
 
-/// The wire messages of a transcript: synthetic user rows wrapped, the rest
-/// lowered unchanged.
+/// The wire messages of a transcript: synthetic user rows wrapped, the
+/// prompts a person typed named as such, the rest lowered unchanged (a row
+/// without the record as it was before it existed).
 pub fn project_for_wire(messages: &[AgentMessage]) -> Vec<Message> {
     messages
         .iter()
         .map(|m| {
             let mut wire = m.wire();
-            if let Some(kind) = classify_synthetic_user(m) {
-                let restart = mixdog_js::js_trim(&user_text(m)) == PROCESS_RESTART_MARKER;
-                let restart_text;
-                let source = if restart {
-                    restart_text = Content::Text(PROCESS_RESTART_WIRE_TEXT.to_owned().into());
-                    &restart_text
-                } else {
-                    &m.message.content
-                };
-                wire.content = envelope_content(source, kind);
+            match classify_synthetic_user(m) {
+                Some(kind) => {
+                    let restart = mixdog_js::js_trim(&user_text(m)) == PROCESS_RESTART_MARKER;
+                    let restart_text;
+                    let source = if restart {
+                        restart_text = Content::Text(PROCESS_RESTART_WIRE_TEXT.to_owned().into());
+                        &restart_text
+                    } else {
+                        &m.message.content
+                    };
+                    wire.content = envelope_content(source, kind);
+                }
+                None if wire.typed && wire.source.is_none() => wire.source = Some(MessageSource::Prompt),
+                None => {}
             }
             wire
         })

@@ -224,7 +224,7 @@ fn transcript_row_facts_round_trip() {
         json!({"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "hi"}],
             "displayText": "hi", "countsForPromptHistory": true,
             "details": {"source": "routine-trigger", "routineTrigger": {"kind": "webhook", "name": "w", "event": "e"},
-                "sender": "lead", "fromAgent": "bot", "steered": true, "submissionIds": ["s1"],
+                "sender": "lead", "fromAgent": "bot", "steered": true, "typed": true, "submissionIds": ["s1"],
                 "attachments": [{"id": hash, "attachmentRef": hash, "kind": "image", "name": "a.png",
                     "mimeType": "image/png", "size": 3, "original": {"attachmentRef": hash, "mimeType": "image/jpeg"}}],
                 "images": [{"id": null, "name": "a", "mimeType": "image/png", "bytes": 3}],

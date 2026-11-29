@@ -507,8 +507,8 @@ impl SessionActor {
         self.retry_provenance = Some(retry.provenance);
         self.retry_prior = retry.prior;
         // A retry is no new acceptance: a hidden one runs the visible message again and shows no row, a visible one is a
-        // fresh text prompt; neither records a missing original.
-        self.start_run(retry.input, 0, None, None, None);
+        // fresh text prompt; neither records a missing original, and neither was typed for this turn.
+        self.start_run(retry.input, 0, None, None, None, false);
     }
 
     /// The rest of `retryFailedTurn`: the claim, then either the retry turn starts at once (and

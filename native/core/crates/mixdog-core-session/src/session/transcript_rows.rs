@@ -807,7 +807,7 @@ fn last_image_metadata_line(text: &str) -> String {
 /// a cut turn (`meta.turnEnd`) is its end only in a turn whose end is recorded on a message.
 fn user_rows(record: &ItemRecord, message: &Value, own_end: bool, ids: &mut Ids<'_>, out: &mut Vec<Restored>) {
     let meta = message.get("meta");
-    if matches!(meta, Some(Value::String(kind)) if kind == "skill" || kind == "hook") {
+    if matches!(mixdog_protocol::message_class::meta_source(message), Some("skill" | "hook")) {
         return;
     }
     let source = text_field_at(message, "source");
@@ -1155,6 +1155,24 @@ mod tests {
             Some(Restored::Row { row, .. }) => row,
             _ => panic!("one row expected"),
         }
+    }
+
+    /// A skill body or a hook row is restored as no row whichever form its `meta` takes (the bare source, or the object a
+    /// sent-tail stamp makes of it), even under a prompt; the same record without such a source is a user row.
+    #[test]
+    fn a_skill_or_hook_row_restores_no_row_in_either_meta_form() {
+        let record: ItemRecord = serde_json::from_value(json!({
+            "iid": "itm_u", "form": "message", "model": true, "visible": true,
+            "refs": [], "body": { "inline": {} }, "prompt": { "inline": "Steps." },
+        }))
+        .expect("record shape");
+        for source in ["skill", "hook"] {
+            for meta in [json!(source), json!({ "source": source, "sentRequestTail": true })] {
+                let message = json!({ "role": "user", "content": "Steps.", "meta": meta });
+                assert!(restore(&record, &message).is_empty(), "{message}");
+            }
+        }
+        assert_eq!(restore(&record, &json!({ "role": "user", "content": "Steps." })).len(), 1);
     }
 
     #[test]

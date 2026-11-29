@@ -1545,6 +1545,25 @@ pub struct SetupUiRequest {
     pub at: i64,
 }
 
+/// `setup/hostRequest`, to each Desktop window's own socket and never to a paired phone: a setup `status` read of the
+/// Desktop host's own state, which any of those windows may claim (`config/claimSetupRequest`) until its claim window ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SetupHostRequestParams {
+    pub id: String,
+}
+
+/// `setup/declined`, from a Desktop window: it was told the setup change `id` (its conversation's `setupUiRequest`) but does
+/// not show that conversation, so it will not claim it. The core answers the change once every window it told has declined
+/// or closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SetupDeclinedParams {
+    pub id: String,
+}
+
 /// A group room's log as its views see it while the room runs (Node `agent-room-views.ts`
 /// `decorateRoomSnapshot`, pushed with the room's session state): the client lays it over the
 /// room log thread's own fields. Absent when the room has no exchange state and no handed-off

@@ -1897,6 +1897,18 @@
       ],
       "type": "object"
     },
+    "SetupDeclinedParams": {
+      "description": "`setup/declined`, from a Desktop window: it was told the setup change `id` (its conversation's `setupUiRequest`) but does not show that conversation, so it will not claim it. The core answers the change once every window it told has declined or closed.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "TerminalInputParams": {
       "properties": {
         "data": {
@@ -2527,6 +2539,25 @@
         },
         "params": {
           "$ref": "#/definitions/RemoteConnectionTimelineParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A Desktop window does not show the conversation of a setup change it was told: it will not claim it.",
+      "properties": {
+        "method": {
+          "enum": [
+            "setup/declined"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/SetupDeclinedParams"
         }
       },
       "required": [

@@ -65,17 +65,34 @@ fn source(message: &Value) -> Option<&str> {
     message.get("meta").and_then(|meta| str_of(meta, "source"))
 }
 
+/// The source a row's `meta` names, in either of its stored forms: the bare name (`"meta": "skill"`) or `meta.source`
+/// (the form a row takes once anything else is recorded beside its source).
+pub fn meta_source(message: &Value) -> Option<&str> {
+    match message.get("meta") {
+        Some(Value::String(name)) => Some(name.as_str()),
+        _ => source(message),
+    }
+}
+
+/// `meta.transcript` key of a user row a person typed: its submission recorded it, and the row is read by that record,
+/// never by its text.
+pub const TYPED: &str = "typed";
+
+/// Whether a person typed `message`, as its submission recorded (`meta.transcript.typed`).
+pub fn is_typed(message: &Value) -> bool {
+    message.get("meta").and_then(|meta| meta.get("transcript")).and_then(|transcript| transcript.get(TYPED)) == Some(&Value::Bool(true))
+}
+
 /// `isRoomRowMessage(message)`.
 pub fn is_room_row(message: &Value) -> bool {
     source(message) == Some("agent-room") && truthy(message.get("meta").and_then(|m| m.get("room")).and_then(|r| r.get("kind")))
 }
 
-/// `restoredUserTranscriptItems(message, …, userText)`.
+/// `restoredUserTranscriptItems(message, …, userText)`. A message a person typed ([`is_typed`]) is their bubble whatever its
+/// text looks like.
 pub fn user_row(message: &Value, text: &mut UserText<'_>) -> Shown {
     let meta = message.get("meta");
-    if let Some(Value::String(kind)) = meta
-        && (kind == "skill" || kind == "hook")
-    {
+    if matches!(meta_source(message), Some("skill" | "hook")) {
         return Shown::Nothing;
     }
     let source = source(message);
@@ -93,6 +110,9 @@ pub fn user_row(message: &Value, text: &mut UserText<'_>) -> Shown {
         return if text.is_empty() { Shown::Nothing } else { Shown::User(text.to_owned()) };
     }
     let text = js_trim(&text.text(message.get("content"))).to_owned();
+    if is_typed(message) {
+        return if text.is_empty() { Shown::Nothing } else { Shown::User(text) };
+    }
     let completion = if source == Some("task-notification") {
         completion_card_from_execution(meta.and_then(|m| m.get("execution")), &text)
     } else {
@@ -212,4 +232,38 @@ pub fn room_prompt(message: &Value) -> Option<String> {
     }
     let text = message.get("content").and_then(Value::as_str).unwrap_or("");
     counts(text).then(|| text.to_owned())
+}
+
+#[cfg(test)]
+mod skill_row_tests {
+    use serde_json::json;
+
+    use super::row_facts;
+    use super::user_text::Blobs;
+    use super::user_text::ReadError;
+    use super::user_text::UserText;
+
+    struct NoBlobs;
+
+    impl Blobs for NoBlobs {
+        fn text_within(&self, _hex: &str, _max_bytes: u64) -> Result<Option<String>, ReadError> {
+            Ok(None)
+        }
+    }
+
+    /// A skill body or a hook row shows nothing whichever form its `meta` takes (the bare source, or the object a sent-tail
+    /// stamp makes of it) and whatever its text says; the same text with no such source is a user bubble.
+    #[test]
+    fn a_skill_or_hook_row_shows_nothing_in_either_meta_form() {
+        for source in ["skill", "hook"] {
+            for meta in [json!(source), json!({ "source": source, "sentRequestTail": true })] {
+                for content in ["<skill>\n<name>demo</name>\nSteps.\n</skill>", "Steps."] {
+                    let mut row = json!({ "role": "user", "content": content, "meta": meta });
+                    assert_eq!(row_facts(&mut row, &mut UserText::new(&NoBlobs)).map(|facts| facts.visible), Some(false), "{row}");
+                }
+            }
+        }
+        let mut typed = json!({ "role": "user", "content": "Steps." });
+        assert_eq!(row_facts(&mut typed, &mut UserText::new(&NoBlobs)).map(|facts| facts.visible), Some(true));
+    }
 }

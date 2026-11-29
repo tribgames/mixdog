@@ -69,6 +69,13 @@ impl ConnectionOwner for DeviceRegistry {
     }
 }
 
+impl ConnectionOwner for mixdog_core_agents::setup::SetupRequests {
+    /// The setup requests the connection's window was told of or claimed.
+    fn connection_closed(&self, connection: ConnectionId) {
+        mixdog_core_agents::setup::SetupRequests::connection_closed(self, connection);
+    }
+}
+
 impl ConnectionOwner for mixdog_remote::access::runtime::RemoteRuntime {
     /// The pairing views the connection held the pair code for.
     fn connection_closed(&self, connection: ConnectionId) {

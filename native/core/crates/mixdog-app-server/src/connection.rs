@@ -213,6 +213,11 @@ impl Connection {
         lock(&self.subs).as_ref().and_then(|subs| subs.get(feed)).is_some_and(|sub| sub.live)
     }
 
+    /// Whether a subscription to `feed` is registered here, live or still attaching.
+    pub(crate) fn is_subscribed_to(&self, feed: &FeedId) -> bool {
+        lock(&self.subs).as_ref().is_some_and(|subs| subs.contains_key(feed))
+    }
+
     /// The desktop: `initialize` declared kind `desktop` on the desktop's own connection (not a window's socket,
     /// [`Session::view`]), and the app feed is live on it. Closing a window therefore never changes this.
     pub(crate) fn is_desktop_on(&self, feed: &FeedId) -> bool {

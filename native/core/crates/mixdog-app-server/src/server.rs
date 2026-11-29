@@ -1123,8 +1123,11 @@ impl Shared {
         if conn.send_attach_response(&feed_id, &sub_id, || conn.sink.send_control_release(frame, release)).is_err() {
             return false;
         }
-        if feed_id == FeedId::from(mixdog_app_protocol::v2::feed::APP_FEED_ID) && conn.is_desktop_on(&feed_id) {
-            self.outgoing.desktop_ready();
+        if feed_id == FeedId::from(mixdog_app_protocol::v2::feed::APP_FEED_ID) {
+            if conn.is_desktop_on(&feed_id) {
+                self.outgoing.desktop_ready();
+            }
+            self.outgoing.app_feed_live(conn);
         }
         self.outgoing.redeliver(conn);
         true

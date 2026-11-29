@@ -728,6 +728,46 @@ test('a resync after the fold changed delivers what the window last showed, and 
   assert.equal(seen[3].snapshot.items.length, 2);
 });
 
+// Issue #418 review: a window keeps a session's subscription a while after its pane closed, so the core told it that session's
+// setup change; the window dropped the frame unseen and the change waited out its claim window. The window declines, once, a
+// change the page cannot claim: of a session whose frames do not reach the page, which no frame brought. A conversation mounted
+// behind the shown one reaches the page, which claims it as in v1.5.0; a change told before the window registered what it
+// shows is decided when it does.
+test('a setup change of a session the window does not hold is declined once, and one mounted behind the shown one is not', async () => {
+  const { client, api } = await opened();
+  const S3 = 'session_3';
+  const notes = [];
+  const seen = [];
+  api.subscribeSessionState((update) => seen.push(update));
+  client.notify = (method, params) => {
+    if (method === 'setup/declined') notes.push([method, params]);
+  };
+  const asking = (id, requestId) => {
+    const initial = sessionReducer.initial({ thread: { id }, items: [] });
+    const fields = { ...initial.fields, setupUiRequest: { id: requestId, at: 1 } };
+    client.folds.set(id, { feed: { id, epoch: 'e1', seq: 2 }, order: 1, state: { ...initial, fields } });
+    client.emitStore({ type: 'thread', threadId: id });
+  };
+  asking(S3, 'req-early');
+  assert.deepEqual(notes, [], 'a window that has not registered what it shows declines nothing');
+  // B is shown, A mounted behind it.
+  await api.setVisibleSessions([S2, S1]);
+  await tick();
+  assert.deepEqual(notes, [['setup/declined', { id: 'req-early' }]], 'decided once the window registers what it shows');
+  asking(S1, 'req-a');
+  assert.equal(notes.length, 1, 'A, mounted behind B, is not declined');
+  assert.ok(
+    seen.some((update) => update.sessionId === S1 && update.snapshot?.setupUiRequest?.id === 'req-a'),
+    "A's change reaches the page, which claims it"
+  );
+  asking(S3, 'req-3');
+  asking(S3, 'req-3');
+  assert.deepEqual(notes.slice(1), [['setup/declined', { id: 'req-3' }]], 'a conversation the window does not hold');
+  // A leaves the window before its change is settled: the page had it and may have claimed it, so it is not declined.
+  await api.setVisibleSessions([S2]);
+  assert.equal(notes.length, 2);
+});
+
 test('a favorite is sent for the trimmed session id with the boolean as given', async () => {
   const { client, api } = await opened();
   await api.setSessionFavorite(` ${S1} `, false);

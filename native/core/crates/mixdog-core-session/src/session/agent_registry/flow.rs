@@ -607,6 +607,122 @@ mod tests {
             "the agent unload is an unload: the warm chain stays"
         );
     }
+    /// Regression (#417 review): the same runtime-looking text is the person's own words only when a person sent it from a
+    /// client; a schedule's routine, a `session` tool's send and a worker's turn store no `typed` record, so the model reads
+    /// their text as runtime context, both when the turn starts at once and when it waited in the queue (a worker's turn
+    /// never waits there: a busy worker refuses it).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_persons_own_submission_is_stored_as_typed() {
+        use crate::eventually_on;
+        use crate::session::SessionHandle;
+        use crate::session::tests::{request, settled_idle, start_thread, turn};
+        use mixdog_rt::CancellationToken;
+        use mixdog_services::bots::{RoutineKind, RoutineTrigger, RoutineTurn, TurnSettle};
+        use mixdog_store::schema::blob::Slot;
+        use mixdog_store::schema::record::Record;
+        const TEXT: &str = "Reference files: notes.md";
+
+        async fn person(handle: &SessionHandle, submission: &str) -> Value {
+            let params = json!({ "threadId": handle.id, "opId": submission, "input": { "prompt": TEXT, "options": { "clientSubmissionId": submission } } });
+            let Reply::Value(value) = handle.request(request("turn/start", params, submission)).await.expect("turn/start") else {
+                panic!("turn/start answers a value");
+            };
+            value
+        }
+        // The step that ends the last turn's settlement: until then the session holds it (a run, its start, its settlement), and
+        // a worker's turn asked of it meanwhile is refused as busy.
+        async fn settled(handle: &SessionHandle) {
+            eventually_on!(&[&handle.cell.stepped], || (settled_idle(handle) && handle.cell.queued.load().is_empty()).then_some(())).await;
+        }
+
+        let rig = crate::session::testing::Rig::new();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let held = gate.clone();
+        rig.set_script(Arc::new(move |run| {
+            let held = held.clone();
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                if run.input_body["content"] == "hold" {
+                    held.notified().await;
+                }
+                crate::session::RunOutcome::Completed(Box::default())
+            })
+        }));
+        // The queue rows a client is sent, as the daemon builds them.
+        let mut parts = rig.deps_parts(rig.store.clone());
+        parts.transcript = Arc::new(crate::session::testing::RecordTranscript::new());
+        let directory = Arc::new(SessionDirectory::new(Arc::new(parts)));
+        let handle = start_thread(&directory).await;
+        let turns = SessionTurns::new(directory.clone(), Arc::new(Released(Mutex::default())));
+        let routine = |id: &str| RoutineTurn {
+            id: id.into(),
+            session_id: handle.id.as_str().into(),
+            agent_id: "lead".into(),
+            kind: RoutineKind::Schedule,
+            name: "daily".into(),
+            content: json!(TEXT),
+            skill_selection: TEXT.into(),
+            trigger: RoutineTrigger { kind: RoutineKind::Schedule, name: "daily".into(), event: None },
+        };
+
+        // Each starts at once on the idle thread.
+        assert_eq!(person(&handle, "person-1").await["kind"], "started");
+        settled(&handle).await;
+        let fired = directory.run_routine_turn(routine("routine-1"), Box::new(|| {}), CancellationToken::new()).await;
+        assert_eq!(fired, TurnSettle::Done { result: String::new() });
+        assert!(directory.submit_session_message(&handle.id, &json!(TEXT), "send-1", 0, &[], None).await);
+        settled(&handle).await;
+        turns.run_turn(worker_request(&handle.id, TEXT, "worker-1", None)).await.expect("the worker's turn");
+        settled(&handle).await;
+
+        // Each waits in the queue behind a running turn.
+        assert_eq!(turn(&handle, "hold", "op-hold").await["kind"], "started");
+        assert_eq!(person(&handle, "person-2").await["kind"], "queued");
+        let fire = {
+            let (directory, routine) = (directory.clone(), routine("routine-2"));
+            tokio::spawn(async move { directory.run_routine_turn(routine, Box::new(|| {}), CancellationToken::new()).await })
+        };
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.queued.load().len() == 2).then_some(())).await;
+        assert!(directory.submit_session_message(&handle.id, &json!(TEXT), "send-2", 0, &[], None).await);
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.queued.load().len() == 3).then_some(())).await;
+        // The queue a client shows as waiting bubbles: the same text, recorded as typed for the person's entry alone.
+        let shown: Vec<Value> = handle.cell.queue.load().iter().map(|queued| queued.display.clone()).collect();
+        assert!(shown.iter().all(|row| row["text"] == TEXT), "{shown:?}");
+        let typed: Vec<&Value> = shown.iter().filter(|row| row.get("typed") == Some(&json!(true))).map(|row| &row["clientSubmissionId"]).collect();
+        assert_eq!((shown.len(), typed), (3, vec![&json!("person-2")]), "{shown:?}");
+        gate.notify_one();
+        assert_eq!(fire.await.expect("the fire"), TurnSettle::Done { result: String::new() });
+        settled(&handle).await;
+
+        let row = |submission: &str| {
+            rig.store
+                .records(&handle.id)
+                .into_iter()
+                .find_map(|(_, record)| match record {
+                    Record::Item(item) => match item.body {
+                        Slot::Inline(body) if body["meta"]["transcript"]["clientSubmissionId"] == submission => Some(body),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{submission}'s row"))
+        };
+        let read = |body: &Value| {
+            let message = mixdog_agent::message_row::message_of(body).expect("the row decodes");
+            mixdog_agent::message::content_text(&mixdog_agent::project::project_for_wire(&[message])[0].content)
+        };
+        for submission in ["person-1", "person-2"] {
+            let body = row(submission);
+            assert_eq!(body["meta"]["transcript"]["typed"], json!(true), "{body}");
+            assert_eq!(read(&body), TEXT, "{body}");
+        }
+        for submission in ["routine-1", "send-1", "worker-1", "routine-2", "send-2"] {
+            let body = row(submission);
+            assert_eq!(body["meta"]["transcript"].get("typed"), None, "{body}");
+            let read = read(&body);
+            assert!(read.starts_with("<mixdog-runtime kind=") && read.contains(TEXT), "{submission}: {read}");
+        }
+    }
     /// A worker's report leaves the worker: a value it marked sensitive is the marker in the result its owner gets, in the
     /// terminal hook's copy and in the rows a stopped turn's handoff is read from; carried, the value is the owner's too.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

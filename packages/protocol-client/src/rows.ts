@@ -1288,6 +1288,7 @@ function userRow(item: Obj, m: Obj): Obj {
     // `persistedUserTranscriptMetadata`: who sent a bot's message.
     ...present('sender', details.sender),
     ...present('fromAgent', details.fromAgent),
+    ...(details.typed === true ? { typed: true } : {}),
     ...routineTriggerField(details.routineTrigger),
     ...reactionsField(details.reactions),
     ...attachmentsField([...attachments, ...stored]),

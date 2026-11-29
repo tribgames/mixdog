@@ -125,10 +125,15 @@ pub struct ProviderReplay {
 }
 
 /// Why a user message entered the history (affects folding into a preceding
-/// tool result on Anthropic wires).
+/// tool result on Anthropic wires). A user message with no source lowers as
+/// runtime-written text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MessageSource {
+    /// The user's words delivered into a running turn.
     Steering,
+    /// The user's words that open a turn: a prompt, a queued message or one
+    /// that took a turn over.
+    Prompt,
     StreamCutRecovery,
     /// The tail reminder: a user message built for one request, always the
     /// last message, never stored in the history. Every wire sends it; how:
@@ -747,6 +752,9 @@ pub struct Message {
     /// or cancel cut it. An Anthropic wire keeps later user text beside it as sibling blocks instead of folding it
     /// in, so the cached prefix that request wrote is sent unchanged.
     pub sent_request_tail: bool,
+    /// User only: a person typed this message, as its submission recorded. An Anthropic wire opens it apart from any text
+    /// before it in its turn; a message without the record (one stored before it existed) is lowered as it was then.
+    pub typed: bool,
     /// The stable id of the stored row this message was read from, when it has one. Never part of any wire body: it lets an
     /// image in this message be named, and recovered, by the same id after a restart.
     pub message_id: Option<String>,
@@ -850,6 +858,7 @@ impl Message {
             replay_account: None,
             gemini_metadata: None,
             sent_request_tail: false,
+            typed: false,
             message_id: None,
             stored_parts: Vec::new(),
             provider_replay: Vec::new(),

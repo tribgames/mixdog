@@ -832,8 +832,9 @@ struct Plan {
 
 #[allow(clippy::large_enum_variant, reason = "Retain the existing run-plan state by value without boxing each TurnInput")]
 enum PlanKind {
-    /// The input as the message is built from it, how many of its images went without their original, and the op.
-    StartRun(TurnInput, u32, Option<OpRef>),
+    /// The input as the message is built from it, how many of its images went without their original, the op, and whether a
+    /// person typed it.
+    StartRun(TurnInput, u32, Option<OpRef>, bool),
     /// A worker's wake: the queued completions its turn takes as its input, the op, and the wake's submission.
     StartWake(Vec<super::state::Queued>, Option<OpRef>, String),
     /// Records with their class, display and accept-time notes, then view-only changes.
@@ -5745,8 +5746,11 @@ impl SessionActor {
 
     /// The run's input row and `run{started}` (appended after it, so it is durable only after
     /// its input, FORMAT.md §5.2), then the run task.
-    fn start_run(&mut self, input: TurnInput, originals_missing: u32, op_ref: Option<OpRef>, reply: Option<Effect>, prompt: Option<String>) {
-        let body = self.deps.transcript.user_message(&input, originals_missing);
+    fn start_run(&mut self, input: TurnInput, originals_missing: u32, op_ref: Option<OpRef>, reply: Option<Effect>, prompt: Option<String>, typed: bool) {
+        let mut body = self.deps.transcript.user_message(&input, originals_missing);
+        if typed {
+            pending::record_typed(&mut body);
+        }
         // A direct start's identity is allocated here, at its admission, not when its input row is read.
         let submissions = submission_id(&input).map(str::to_owned).into_iter().collect();
         let work = self.work_of(new_id(), Vec::new(), submissions, &input, false);
@@ -6025,6 +6029,9 @@ impl SessionActor {
             body["meta"]["transcript"]["previousCompletions"] = Value::Array(prior.completions);
             for (key, value) in prior.reminders {
                 body["meta"][key.as_str()] = value;
+            }
+            if prior.typed {
+                pending::record_typed(body);
             }
         }
     }

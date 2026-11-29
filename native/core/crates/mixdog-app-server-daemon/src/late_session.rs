@@ -6,6 +6,7 @@ use mixdog_core::run_host::compose_parts::LateDirectory;
 use mixdog_core::run_host::late::Bound;
 use mixdog_core_agents::setup::SetupUiSurface;
 use mixdog_core_api::CoreError;
+use mixdog_core_api::ids::ConnectionId;
 use mixdog_protocol::ThreadId;
 use serde_json::{Map, Value};
 
@@ -25,6 +26,10 @@ impl LateSetupUi {
 
 #[async_trait]
 impl SetupUiSurface for LateSetupUi {
+    fn holders(&self, thread: &ThreadId) -> Vec<ConnectionId> {
+        self.0.get().map_or_else(Vec::new, |surface| surface.holders(thread))
+    }
+
     async fn notify(&self, thread: &ThreadId, request_id: &str, window: Duration) -> bool {
         match self.0.get() {
             Some(surface) => surface.notify(thread, request_id, window).await,
@@ -37,6 +42,14 @@ impl SetupUiSurface for LateSetupUi {
         if let Some(surface) = self.0.get() {
             surface.settled(thread, request_id).await;
         }
+    }
+
+    fn notify_desktop(&self, request_id: &str) -> Vec<ConnectionId> {
+        self.0.get().map_or_else(Vec::new, |surface| surface.notify_desktop(request_id))
+    }
+
+    fn notify_window(&self, window: ConnectionId, request_id: &str) -> bool {
+        self.0.get().is_some_and(|surface| surface.notify_window(window, request_id))
     }
 }
 
@@ -528,6 +541,10 @@ mod tests {
 
     #[async_trait]
     impl SetupUiSurface for Counting {
+        fn holders(&self, _: &ThreadId) -> Vec<ConnectionId> {
+            vec![ConnectionId(2)]
+        }
+
         async fn notify(&self, _: &ThreadId, _: &str, _: Duration) -> bool {
             self.0.fetch_add(1, Ordering::SeqCst);
             true
@@ -536,6 +553,14 @@ mod tests {
         async fn settled(&self, _: &ThreadId, _: &str) {
             self.1.fetch_add(1, Ordering::SeqCst);
         }
+
+        fn notify_desktop(&self, _: &str) -> Vec<ConnectionId> {
+            vec![ConnectionId(2)]
+        }
+
+        fn notify_window(&self, _: ConnectionId, _: &str) -> bool {
+            true
+        }
     }
 
     #[tokio::test]
@@ -543,10 +568,16 @@ mod tests {
         let late = LateSetupUi::default();
         let thread = ThreadId::from("t");
         let window = Duration::from_secs(15);
+        assert!(late.holders(&thread).is_empty());
         assert!(!late.notify(&thread, "r1", window).await);
+        assert!(late.notify_desktop("r0").is_empty());
+        assert!(!late.notify_window(ConnectionId(2), "r0"));
         late.settled(&thread, "r1").await;
         let counting = Arc::new(Counting(AtomicUsize::new(0), AtomicUsize::new(0)));
         assert!(late.bind(counting.clone()).is_ok());
+        assert_eq!(late.holders(&thread), [ConnectionId(2)]);
+        assert_eq!(late.notify_desktop("r0"), [ConnectionId(2)], "a request any Desktop window may claim reaches the bound surface");
+        assert!(late.notify_window(ConnectionId(2), "r0"));
         assert!(late.notify(&thread, "r1", window).await);
         late.settled(&thread, "r1").await;
         assert_eq!(counting.0.load(Ordering::SeqCst), 1);

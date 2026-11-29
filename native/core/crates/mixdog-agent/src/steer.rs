@@ -91,6 +91,7 @@ pub fn inject(merged: Merged, stage: DrainStage, injected_at: i64, fresh_message
     message.submission_ids = merged.ids.clone();
     message.message_id = Some(message_id.clone());
     message.originals_missing = merged.originals_missing;
+    message.typed = merged.transcript_meta.as_ref().and_then(|meta| meta.get(crate::message_row::TYPED)) == Some(&JsonValue::Bool(true));
     message.transcript_meta = merged.transcript_meta.clone();
     let event = SteerInjected {
         text,

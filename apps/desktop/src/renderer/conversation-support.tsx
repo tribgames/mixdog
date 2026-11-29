@@ -155,6 +155,7 @@ function optimisticPromptFor(
     id,
     kind: 'user',
     text: desktopPromptDisplayText(content, options),
+    typed: true,
     pending: true,
     accepted: false,
     submittedAt: trackedSubmittedAt,

@@ -59,6 +59,18 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
 
   const events = createSettingsEvents(ctx);
 
+  // The core tells a window's socket the open status reads as soon as it joins the app feed, which can be before the page
+  // subscribes: the reads told while nobody listened go to the first subscriber.
+  const hostRequestListeners = new Set<(requestId: string) => void>();
+  const unheardHostRequests: string[] = [];
+  connection.onEvent((event) => {
+    if (event.type !== 'notification') return;
+    const { method, params } = (event as { notification: { method: string; params?: { id?: unknown } } }).notification;
+    if (method !== 'setup/hostRequest' || typeof params?.id !== 'string' || !params.id) return;
+    if (hostRequestListeners.size === 0) unheardHostRequests.push(params.id);
+    for (const listener of [...hostRequestListeners]) listener(params.id);
+  });
+
   const access = async (name: string, args: unknown[] = []) => remoteAccessInfoFromDescriptor(await op(name, args));
 
   return {
@@ -137,6 +149,11 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
       (await op('remoteAccessResolveClaim', [claimId, approved])) === true,
     getRemotePairCode: (action) => op('remoteAccessPairCode', [action]),
     getRemoteAccessInfo: (options) => access('remoteAccessInfo', [options?.activate !== false]),
+    subscribeSetupHostRequests: (listener) => {
+      hostRequestListeners.add(listener);
+      for (const requestId of unheardHostRequests.splice(0)) listener(requestId);
+      return () => void hostRequestListeners.delete(listener);
+    },
     getRemoteConnectionState: () =>
       withDirectErrors(ctx.call('remoteAccess/state', {}) as Promise<DesktopRemoteConnectionState>),
     subscribeRemoteClientClaim: events.remoteClaims,

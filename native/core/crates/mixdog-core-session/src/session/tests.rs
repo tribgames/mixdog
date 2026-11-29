@@ -3588,6 +3588,93 @@ async fn queued_prompts_are_taken_one_by_one_at_the_next_boundary() {
     assert!(handle.cell.view.load_full().state.queued.as_ref().is_some_and(Vec::is_empty));
 }
 
+/// Regression (#417 live check): a message a person sent while a turn ran, whose text reads like runtime context, is taken at
+/// the next boundary together with a completion and is stored as their own bubble, listed among their prompts: the record that
+/// they typed it decides, never its text. The model reads it as their words, after the tool result before it, not inside it.
+#[tokio::test(start_paused = true)]
+async fn a_typed_message_taken_with_a_completion_is_stored_as_the_persons_words() {
+    use mixdog_ai::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor};
+    use mixdog_core_api::domain::provider::{ModelRequest, RequestOptions, WireCodec};
+    use mixdog_store::schema::blob::Slot;
+    use mixdog_store::schema::record::Record;
+    use mixdog_tools::exec::TaskNotifier;
+    const TEXT: &str = "Reference files: notes.md";
+    const RESULT: &str = "Not waiting: a user message is waiting and must be answered first.";
+    let rig = Rig::new();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let taken: Arc<Mutex<Vec<SteerMode>>> = Arc::default();
+    let (open, out) = (gate.clone(), taken.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (open, out) = (open.clone(), out.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            open.notified().await;
+            // The live loop's boundary: what is due is looked at, then claimed and written as rows by the session.
+            let request = drain(DrainStage::PreSend);
+            let due = run.port.peek_steers(request).await.expect("peek");
+            let qids: Vec<mixdog_core_api::ids::QueuedId> = due.into_iter().flat_map(|input| input.queued_ids).collect();
+            let steers = run.port.consume_steers(request, qids, 1_000).await.expect("consume");
+            lock(&out).extend(steers.iter().map(|input| input.mode));
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    // The stored records' own rows, as the daemon shows them live and in a page read after a reload.
+    let stored_rows = || {
+        let mut parts = rig.deps_parts(rig.store.clone());
+        parts.transcript = Arc::new(crate::session::testing::RecordTranscript::new());
+        SessionDirectory::new(Arc::new(parts))
+    };
+    let directory = stored_rows();
+    let handle = start_thread(&directory).await;
+    turn(&handle, "ping four times", "op-1").await;
+    assert_eq!(turn(&handle, TEXT, "op-2").await["kind"], "queued");
+    directory.finished(&handle.id, "shell", "job-7", "completed", "job-7 finished.".into()).await;
+    eventually_on!(&[&handle.cell.stepped], || {
+        let queued = rig.store.records(&handle.id).into_iter().filter(|(_, record)| matches!(record, Record::Queue(_)));
+        (queued.count() == 2).then_some(())
+    })
+    .await;
+    let waiting = handle.cell.queue.load().iter().find(|queued| queued.display["text"] == TEXT).map(|queued| queued.display.clone());
+    assert_eq!(waiting.as_ref().map(|row| &row["typed"]), Some(&json!(true)), "the waiting bubble's row: {waiting:?}");
+    gate.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
+    assert_eq!(*lock(&taken), [SteerMode::Prompt, SteerMode::TaskNotification], "one boundary takes both");
+
+    let rows: Vec<_> = rig.store.records(&handle.id).into_iter().filter_map(|(_, record)| match record { Record::Item(item) => Some(item), _ => None }).collect();
+    let body = |item: &mixdog_store::schema::record::ItemRecord| match &item.body {
+        Slot::Inline(body) => body.clone(),
+        _ => Value::Null,
+    };
+    let row = rows.iter().find(|item| body(item)["content"] == TEXT).expect("the taken message's row");
+    assert_eq!((row.visible, row.prompt_text()), (true, Some(TEXT)), "{}", body(row));
+    let notice = rows.iter().map(body).find(|body| body.pointer("/meta/source") == Some(&json!("task-notification"))).expect("the completion's row");
+    // What a client is sent of it, live and in a page read after a reload: the person's steered prompt, recorded as typed.
+    let live = handle.cell.view.load_full();
+    let typed = live.items.iter().find_map(|item| match item.as_ref() {
+        ThreadItem::UserMessage { display_text, details, .. } if display_text == TEXT => Some(details.typed),
+        _ => None,
+    });
+    assert_eq!(typed, Some(Some(true)), "{:?}", live.items);
+    let Reply::Value(page) = stored_rows().request(request("thread/items/list", json!({ "threadId": handle.id }), "page")).await.expect("a page") else {
+        panic!("a value")
+    };
+    let shown = page["data"].as_array().expect("items").iter().find(|item| item["type"] == "userMessage" && item["content"][0]["text"] == TEXT);
+    assert_eq!(shown.map(|item| (&item["details"]["source"], &item["details"]["typed"])), Some((&json!("steering"), &json!(true))), "{page}");
+
+    // Delivered right after a tool result, as the live turn took it.
+    let call = json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "call_1", "name": "task", "arguments": {} }], "stopReason": "tool_use" });
+    let result = json!({ "role": "tool", "content": RESULT, "toolCallId": "call_1", "toolKind": "normal" });
+    let prompt = json!({ "role": "user", "content": "ping four times", "meta": { "transcript": { "typed": true } } });
+    let messages: Vec<_> =
+        [prompt, call, result, body(row), notice].iter().map(|row| mixdog_agent::message_row::message_of(row).expect("the row decodes")).collect();
+    let request =
+        ModelRequest { model: "claude-sonnet-4-5".into(), messages: mixdog_agent::project::project_for_wire(&messages), tools: Vec::new(), options: RequestOptions::default() };
+    let codec = AnthropicCodec::new(Flavor::ApiKey, AnthropicConfig::new(Arc::new(|_: &str| None)));
+    let wire: Value = serde_json::from_slice(&codec.encode(&request).expect("the request encodes").body).expect("a JSON body");
+    assert_eq!(wire["messages"][2]["content"], json!([{ "type": "tool_result", "tool_use_id": "call_1", "content": RESULT }]), "{wire}");
+    assert_eq!(wire["messages"][3], json!({ "role": "user", "content": TEXT }), "{wire}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_steered_prompt_shows_under_its_client_submission_beside_the_starters() {
     let data = tempfile::tempdir().expect("data dir");

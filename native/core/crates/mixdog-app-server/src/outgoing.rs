@@ -84,8 +84,16 @@ pub struct Outgoing {
     claim_hook: OnceLock<Arc<dyn ClaimHook>>,
     /// Who is told of the clients that register and of the desktop becoming ready (see [`ClientHook`]); set once at start.
     client_hook: OnceLock<Arc<dyn ClientHook>>,
+    /// Who is told of a desktop window joining the app feed's audience (see [`WindowHook`]); set once at start.
+    window_hook: OnceLock<Arc<dyn WindowHook>>,
     /// Changes whenever the set of model-proxy claimants does ([mixdog_core_api::ClientEpoch]).
     epoch: tokio::sync::watch::Sender<u64>,
+}
+
+/// What the composition root runs when a desktop window's socket (as [`Outgoing::app_feed_audience`] counts one) goes live on
+/// the app feed: from then on it is told what the app feed's windows are told. Returns at once.
+pub trait WindowHook: Send + Sync {
+    fn window_live(&self, connection: ConnectionId);
 }
 
 /// What the composition root runs when clients arrive: the daemon's boot coordinator
@@ -137,6 +145,11 @@ struct Claim {
     _attached: Option<Box<dyn Any + Send>>,
 }
 
+/// A desktop window's own socket: a desktop view not reached through the relay, never the desktop host connection.
+fn is_desktop_window(session: &crate::connection::Session) -> bool {
+    session.view && session.client.kind == mixdog_protocol::ConnectionKind::Desktop && session.origin != mixdog_protocol::Origin::Relay
+}
+
 /// The routed capabilities a desktop declared in `capabilities.host`.
 fn serves(declared: &HostCapabilities) -> Vec<HostCapability> {
     [
@@ -180,6 +193,7 @@ impl Outgoing {
             next_claim: AtomicU64::new(1),
             claim_hook: OnceLock::new(),
             client_hook: OnceLock::new(),
+            window_hook: OnceLock::new(),
             epoch: tokio::sync::watch::channel(0).0,
         })
     }
@@ -200,6 +214,20 @@ impl Outgoing {
     pub(crate) fn desktop_ready(&self) {
         if let Some(hook) = self.client_hook.get() {
             hook.desktop_ready();
+        }
+    }
+
+    /// Sets the window hook; a second set is refused.
+    pub fn set_window_hook(&self, hook: Arc<dyn WindowHook>) -> Result<(), Arc<dyn WindowHook>> {
+        self.window_hook.set(hook)
+    }
+
+    /// `conn`'s `app/subscribe` was answered: a desktop window's socket is now in the app feed's audience.
+    pub(crate) fn app_feed_live(&self, conn: &Connection) {
+        if conn.session().is_some_and(is_desktop_window)
+            && let Some(hook) = self.window_hook.get()
+        {
+            hook.window_live(conn.id);
         }
     }
 
@@ -253,9 +281,26 @@ impl Outgoing {
             .filter_map(|conn| {
                 let session = conn.session()?;
                 let relay = session.origin == mixdog_protocol::Origin::Relay;
-                let window = session.view && session.client.kind == mixdog_protocol::ConnectionKind::Desktop && !relay;
-                Some((conn.id, relay, window))
+                Some((conn.id, relay, is_desktop_window(session)))
             })
+            .collect()
+    }
+
+    /// The desktop windows (as [`Self::app_feed_audience`] counts one) that hold `thread`: each socket has a subscription to
+    /// the thread's feed, live or still attaching, so it is or will be told the thread's sections.
+    pub fn desktop_windows_on(&self, thread: &ThreadId) -> Vec<ConnectionId> {
+        let feed = FeedId::from(thread.as_str());
+        self.all_connections().iter().filter(|conn| conn.session().is_some_and(is_desktop_window) && conn.is_subscribed_to(&feed)).map(|conn| conn.id).collect()
+    }
+
+    /// Sends a connection-scoped notification to every desktop window live on the app feed (the audience's windows: never a
+    /// paired phone, the desktop host connection or a window socket that does not follow the app feed); the windows that
+    /// took it.
+    pub fn notify_desktop_windows(&self, method: Method, params: &Value) -> Vec<ConnectionId> {
+        self.app_feed_audience()
+            .into_iter()
+            .filter(|(id, _, window)| *window && ConnectionNotifier::notify(self, *id, method, params.clone()).is_ok())
+            .map(|(id, _, _)| id)
             .collect()
     }
 

@@ -111,6 +111,37 @@ impl mixdog_core_session::session::terminal_host::AppFeedAudience for OutgoingAu
     }
 }
 
+/// The connection table as the setup requests' view of the Desktop windows.
+struct OutgoingWindows(Arc<mixdog_app_server::Outgoing>);
+
+fn setup_host_request(request_id: &str) -> serde_json::Value {
+    let params = mixdog_app_protocol::v2::thread::SetupHostRequestParams { id: request_id.to_owned() };
+    serde_json::to_value(params).expect("setup request params serialize")
+}
+
+const SETUP_HOST_REQUEST: mixdog_core_api::ids::Method = mixdog_core_api::ids::Method("setup/hostRequest");
+
+impl mixdog_core_session::session::setup_ui::DesktopWindows for OutgoingWindows {
+    fn tell(&self, request_id: &str) -> Vec<mixdog_core_api::ids::ConnectionId> {
+        self.0.notify_desktop_windows(SETUP_HOST_REQUEST, &setup_host_request(request_id))
+    }
+    fn tell_one(&self, window: mixdog_core_api::ids::ConnectionId, request_id: &str) -> bool {
+        mixdog_core_api::ConnectionNotifier::notify(&*self.0, window, SETUP_HOST_REQUEST, setup_host_request(request_id)).is_ok()
+    }
+    fn holders(&self, thread: &mixdog_protocol::ThreadId) -> Vec<mixdog_core_api::ids::ConnectionId> {
+        self.0.desktop_windows_on(thread)
+    }
+}
+
+/// The setup requests told of each desktop window that joins the app feed's audience.
+struct SetupWindowHook(Arc<mixdog_core_agents::setup::SetupRequests>);
+
+impl mixdog_app_server::WindowHook for SetupWindowHook {
+    fn window_live(&self, connection: mixdog_core_api::ids::ConnectionId) {
+        self.0.window_opened(connection);
+    }
+}
+
 /// The host's catalog for the grants and downloads a paired phone holds: whether a session is still in it (`SqliteStore::summary`: a
 /// deleted session, or one whose log has no readable frame, has no row), the row of one, and the file the media store has for an asset.
 struct CatalogSessions {
@@ -4138,8 +4169,9 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         b.log.line_log(),
     ));
     late_setup_ui
-        .bind(Arc::new(mixdog_core_session::session::setup_ui::SessionSetupUi::new(directory.clone())))
+        .bind(Arc::new(mixdog_core_session::session::setup_ui::SessionSetupUi::new(directory.clone(), Arc::new(OutgoingWindows(b.outgoing.clone())))))
         .map_err(|_| ComposeError::AlreadyBound("setup ui"))?;
+    b.outgoing.set_window_hook(Arc::new(SetupWindowHook(pre.setup_requests.clone()))).map_err(|_| ComposeError::AlreadyBound("window hook"))?;
     warmup_schedulers.schedule_provider_warmup(); // the boot's scheduleProviderWarmup() (session.mjs:121)
     warmup_schedulers.schedule_provider_model_warmup(); // the boot's scheduleProviderModelWarmup() (session.mjs:122): after the model list, the gates and the wakes exist
     // The boot's scheduleAutomationAutostart() (session.mjs:126) without its 1.5 s timer: the compose has finished, so probe once and start enabled automation now.
@@ -5769,7 +5801,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             .with_owner(connections.service().clone())
             .with_owner(built_remote.runtime.clone())
             .with_owner(computer.scope_reports.clone())
-            .with_owner(composed.host.clone()),
+            .with_owner(composed.host.clone())
+            .with_owner(composed.setup_requests.clone()),
         )
         .map_err(|_| ComposeError::AlreadyBound("connection owners"))?;
     crate::compose::verify_bound(&[

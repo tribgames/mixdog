@@ -489,8 +489,8 @@ impl SessionActor {
             Answered::Stored => Effect::Stored { op, tx: Some(tx), value: plan.value },
         };
         match plan.kind {
-            PlanKind::StartRun(input, originals_missing, op_ref) => {
-                self.start_run(input, originals_missing, op_ref, Some(reply), plan.prompt);
+            PlanKind::StartRun(input, originals_missing, op_ref, typed) => {
+                self.start_run(input, originals_missing, op_ref, Some(reply), plan.prompt, typed);
             }
             PlanKind::StartWake(batch, op_ref, submission) => self.start_completion(batch, op_ref, Some(reply), Some(submission)),
             PlanKind::Records(records, extra) => {
@@ -558,6 +558,9 @@ impl SessionActor {
             }),
             _ => None,
         };
+        // A person's own submission, from a client's composer: no sender inside the core (a room, a `session` tool, a schedule,
+        // a worker), and no runtime's kickoff a client sends.
+        let typed = matches!(req.ctx.caller, Caller::Connection(_)) && params.input.options.as_ref().and_then(|options| options.kickoff) != Some(true);
         if user_prompt.is_some() {
             // `cancelQuotaResumeOnUserInput`: new user input supersedes the stopped turn.
             self.supersede_quota_resume();
@@ -593,7 +596,7 @@ impl SessionActor {
             let op_ref = self.op_ref(req, None)?;
             self.submitter = submitter;
             let originals_missing = super::super::staged_originals::drop_missing(&mut params.input, &missing);
-            return Ok(Plan { kind: PlanKind::StartRun(params.input, originals_missing, op_ref), value, after: None, prompt: user_prompt });
+            return Ok(Plan { kind: PlanKind::StartRun(params.input, originals_missing, op_ref, typed), value, after: None, prompt: user_prompt });
         }
         let qid = new_id();
         let value = json!({ "kind": "queued", "queuedId": qid });
@@ -625,6 +628,9 @@ impl SessionActor {
         super::super::staged_originals::record_missing(&mut entry, &missing);
         if let Some(submitter) = &submitter {
             with_submitter(&mut entry, submitter);
+        }
+        if typed {
+            entry[mixdog_agent::message_row::TYPED] = json!(true);
         }
         let record = Record::Queue(QueueRecord {
             qid: id(&qid),

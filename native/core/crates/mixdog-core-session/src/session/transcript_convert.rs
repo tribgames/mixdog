@@ -171,7 +171,10 @@ fn user_item(mut row: Row, ctx: &Ctx<'_>) -> ThreadItem {
         reactions: take_as::<Vec<MessageReaction>>(&mut row, "reactions").unwrap_or_default(),
         ..Default::default()
     };
+    // A display row's own key claims nothing: only the stored message's record says a person typed it.
+    row.shift_remove(mixdog_protocol::message_class::TYPED);
     if let Some(message) = ctx.message {
+        details.typed = mixdog_protocol::message_class::is_typed(message).then_some(true);
         let (submission_ids, consumed, hop, bot_chain, room_row) = stored_details(message);
         details.submission_ids = submission_ids;
         details.consumed_execution_ids = consumed;
@@ -651,6 +654,33 @@ mod tests {
         assert_eq!(ext_of(json!(2)), Some(json!(2)));
         assert_eq!(ext_of(json!(0)), None);
         assert_eq!(ext_of(json!("2")), None);
+    }
+
+    /// Regression (#417): an item says a person typed its row only when the stored message records it. A prompt 1.5.0 stored
+    /// (its row and `prompt` written then, with no record), an import and a display archive's row that names `typed` itself
+    /// say nothing, so a client judges their text as 1.5.0 did.
+    #[test]
+    fn only_the_stored_typed_record_marks_an_item_typed() {
+        const TEXT: &str = "Reference files: notes.md";
+        let typed_of = |item: &ThreadItem| match item {
+            ThreadItem::UserMessage { details, meta, .. } => (details.typed, meta.ext.get("typed").cloned()),
+            other => panic!("a user message: {other:?}"),
+        };
+        let stored = |meta: Value| {
+            let mut state = SessionState::new(16);
+            let shown = commit(&mut state, "u1", json!({ "role": "user", "content": TEXT, "meta": meta }));
+            let [Shown::Item(item)] = shown.as_slice() else { panic!("one row of {}", shown.len()) };
+            typed_of(item)
+        };
+        assert_eq!(stored(json!({ "source": "steering", "transcript": { "messageId": "m1", "typed": true } })), (Some(true), None));
+        assert_eq!(stored(json!({ "source": "steering", "transcript": { "messageId": "m1", "clientSubmissionId": "sub-1" } })), (None, None));
+        assert_eq!(stored(json!({ "source": "import" })), (None, None));
+        let record: ItemRecord = serde_json::from_value(json!({
+            "iid": "d1", "form": "display", "model": false, "visible": true, "refs": [], "body": { "inline": {} },
+        }))
+        .expect("record shape");
+        let archived = json!({ "kind": "user", "id": "u9", "text": TEXT, "typed": true });
+        assert_eq!(typed_of(&display_item(&record, &archived).expect("a row")), (None, None));
     }
 
     /// A prompt stored with the read mark of one that waited in the queue carries it on its item, live and restored alike.

@@ -44,34 +44,37 @@ enum Status {
     Exit(u8),
     /// Reads its stdin (held open by the runner) until it is killed.
     Hang,
+    /// Says a server runs, which its `stop` stops.
+    Running,
 }
 
-/// A `pg_ctl` stand-in in `dir`: `status` does `status`; `stop` fails, saying the test's pg_ctl refuses to stop.
+/// A `pg_ctl` stand-in in `dir`: `status` does `status`; `stop` fails, saying the test's pg_ctl refuses to stop, unless the server is
+/// [`Status::Running`].
 #[allow(clippy::disallowed_methods, reason = "test: writes the stand-in")]
 fn fake_pg_ctl(dir: &Path, status: Status) -> Option<(PathBuf, PathBuf)> {
     #[cfg(windows)]
     let path = {
-        let body = match status {
-            Status::Exit(code) => format!("exit /b {code}"),
-            Status::Hang => "set /p line=\r\nexit /b 3".to_owned(),
+        const REFUSE: &str = "echo the test's pg_ctl refuses to stop 1>&2\r\nexit /b 1";
+        let (body, stop) = match status {
+            Status::Exit(code) => (format!("exit /b {code}"), REFUSE),
+            Status::Hang => ("set /p line=\r\nexit /b 3".to_owned(), REFUSE),
+            Status::Running => ("exit /b 0".to_owned(), "exit /b 0"),
         };
         let path = dir.join("pg_ctl.cmd");
-        std::fs::write(
-            &path,
-            format!("@echo off\r\nif \"%1\"==\"status\" goto status\r\necho the test's pg_ctl refuses to stop 1>&2\r\nexit /b 1\r\n:status\r\n{body}\r\n"),
-        )
-        .unwrap();
+        std::fs::write(&path, format!("@echo off\r\nif \"%1\"==\"status\" goto status\r\n{stop}\r\n:status\r\n{body}\r\n")).unwrap();
         path
     };
     #[cfg(unix)]
     let path = {
         use std::os::unix::fs::PermissionsExt as _;
-        let body = match status {
-            Status::Exit(code) => format!("exit {code}"),
-            Status::Hang => "read line; exit 3".to_owned(),
+        const REFUSE: &str = "echo \"the test's pg_ctl refuses to stop\" >&2\nexit 1";
+        let (body, stop) = match status {
+            Status::Exit(code) => (format!("exit {code}"), REFUSE),
+            Status::Hang => ("read line; exit 3".to_owned(), REFUSE),
+            Status::Running => ("exit 0".to_owned(), "exit 0"),
         };
         let path = dir.join("pg_ctl");
-        std::fs::write(&path, format!("#!/bin/sh\nif [ \"$1\" = status ]; then {body}; fi\necho \"the test's pg_ctl refuses to stop\" >&2\nexit 1\n")).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\nif [ \"$1\" = status ]; then {body}; fi\n{stop}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     };
@@ -119,6 +122,25 @@ fn a_stop_that_fails_keeps_the_directory_and_names_it() {
     );
     assert!(kept && !report.removed, "{shown}");
     assert!(report.left.iter().any(|left| left.contains(&pgdata.display().to_string())), "{shown}");
+}
+
+/// A cluster the child's stop asked to shut down (its `postmaster.pid` says `stopping`) that still runs once the child has ended is waited
+/// for, as the core's stop waits for the postmaster only until its cutoff: no problem is reported, and the directory is removed.
+#[test]
+fn a_cluster_still_in_the_shutdown_its_stop_asked_for_is_waited_for() {
+    const NAME: &str = "a_cluster_still_in_the_shutdown_its_stop_asked_for_is_waited_for";
+    if child_side(current_thread(), |dir| async move {
+        let pgdata = pgdata_at(&dir, &["data", "pgdata"]);
+        let pid_file = format!("4242\n{}\n1700000000\n5432\n/tmp\nlocalhost\n  5432001         1\nstopping\n", pgdata.display());
+        std::fs::write(pgdata.join("postmaster.pid"), pid_file).unwrap();
+    }) {
+        return;
+    }
+    let fake = tempfile::tempdir().unwrap();
+    let report = run(&this(NAME), &setup(AMPLE, fake_pg_ctl(fake.path(), Status::Running), None));
+    let shown = report.to_string();
+    clean(&report);
+    assert!(report.failures.is_empty() && report.removed, "{shown}");
 }
 
 /// A data directory at any depth is examined even without a `postmaster.pid`, and one whose state cannot be decided is kept.

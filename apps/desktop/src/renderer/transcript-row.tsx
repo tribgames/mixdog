@@ -265,9 +265,9 @@ function readsVisible(item: TranscriptItem): boolean {
     metadataRecord?.internal === true ||
     metadataRecord?.hidden === true ||
     metadataRecord?.synthetic === true ||
-    // TUI parity: the loose completion-wrapper shape hides RUNTIME-injected
-    // rows only. A prompt the user typed or pasted stays visible.
-    isInternalTranscriptDisplayText(text, { lenientWrapper: false })
+    // A row a person typed shows whatever its text. Any other row is judged by its look, as 1.5.0 judged it; TUI parity: the
+    // loose completion-wrapper shape hides RUNTIME-injected rows only.
+    (item.typed !== true && isInternalTranscriptDisplayText(text, { lenientWrapper: false }))
   );
 }
 

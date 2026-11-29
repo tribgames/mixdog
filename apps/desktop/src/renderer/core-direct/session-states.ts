@@ -28,6 +28,8 @@ export function createSessionStates(connection: DirectContext['connection'], lan
   const readTraces = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout> }>();
   const recoveries = new Map<string, ReturnType<typeof setTimeout>>();
   const latest = new Map<string, Omit<DesktopSessionStateUpdate, 'readTraceId'>>();
+  /** Per session, the setup change a frame published to the page carried. */
+  const delivered = new Map<string, string>();
   const stateListeners = new Set<StateListener>();
   let visibleVersion = 0;
 
@@ -82,6 +84,8 @@ export function createSessionStates(connection: DirectContext['connection'], lan
     }
     const { readTraceId, ...baseline } = update;
     latest.set(sessionId, baseline);
+    const setupRequest = (update.snapshot as { setupUiRequest?: { id?: unknown } } | undefined)?.setupUiRequest?.id;
+    if (typeof setupRequest === 'string' && setupRequest) delivered.set(sessionId, setupRequest);
     reportTranscriptRead(sessionId, readTraceId, 'ipc-send', {}, emitReadDiagnostic);
     emit(update);
   };
@@ -94,13 +98,42 @@ export function createSessionStates(connection: DirectContext['connection'], lan
       session.requestSessionStateResync(id);
     }
   });
-  session.setInterest(
-    (sessionId) =>
-      visible.has(sessionId) ||
-      reads.has(sessionId) ||
-      recoveries.has(sessionId) ||
-      [...readTraces.values()].some((pending) => pending.sessionId === sessionId)
-  );
+  /** Whether the session's frames reach the page. */
+  const interested = (sessionId: string): boolean =>
+    visible.has(sessionId) ||
+    reads.has(sessionId) ||
+    recoveries.has(sessionId) ||
+    [...readTraces.values()].some((pending) => pending.sessionId === sessionId);
+  session.setInterest(interested);
+  // The page claims a setup change only from a frame of its session. A change the core told this window of, for a session
+  // whose frames do not reach the page (a subscription kept a while after its pane closed), and that no frame brought, is one
+  // the page cannot claim: declined once, so the core answers it instead of waiting for a claim that will not come. A change
+  // told before the window has registered what it shows is decided when it does, and again at each registration after.
+  let shownKnown = false;
+  const asked = new Map<string, string>();
+  const declined = new Map<string, string>();
+  const decide = (sessionId: string, requestId: string): void => {
+    if (!shownKnown || interested(sessionId) || delivered.get(sessionId) === requestId) return;
+    if (declined.get(sessionId) === requestId) return;
+    declined.set(sessionId, requestId);
+    connection.notify('setup/declined', { id: requestId });
+  };
+  connection.onStoreChange((change) => {
+    const sessionId = change.type === 'thread' ? change.threadId : undefined;
+    if (!sessionId) return;
+    const fields = connection.protocolClient()?.store.thread(sessionId)?.state.fields as
+      | { setupUiRequest?: { id?: unknown } }
+      | undefined;
+    const requestId = fields?.setupUiRequest?.id;
+    if (typeof requestId !== 'string' || !requestId) {
+      asked.delete(sessionId);
+      declined.delete(sessionId);
+      delivered.delete(sessionId);
+      return;
+    }
+    asked.set(sessionId, requestId);
+    decide(sessionId, requestId);
+  });
 
   return {
     subscribe(listener: StateListener): () => void {
@@ -116,6 +149,8 @@ export function createSessionStates(connection: DirectContext['connection'], lan
       const ids = requiredSessionIds(sessionIds);
       visible.clear();
       for (const id of ids) visible.add(id);
+      shownKnown = true;
+      for (const [sessionId, requestId] of asked) decide(sessionId, requestId);
       const released = releaseHiddenSessionStateEntries(visible, [latest], (sessionId) =>
         emit({ sessionId, snapshot: null } as unknown as DesktopSessionStateUpdate)
       );

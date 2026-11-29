@@ -100,6 +100,65 @@ fn a_request_survives_the_wire() {
     assert_eq!(request_in(*request).unwrap(), sent);
 }
 
+/// A request cut after a batch whose last row is a skill body (stamped as the cut request's tail), then closed by a Stop or
+/// taken over by two of the user's messages, is the same Anthropic body on the PC as at home: the stamp, the prompt and the
+/// typed record cross the wire, so neither the Stop's line nor the user's words fold into the already-sent result. A peer that
+/// predates those fields reads the prompt's `source` alias, which keeps the words out of the result as well.
+#[test]
+fn a_cut_request_lowers_to_the_same_anthropic_body_after_the_proxy() {
+    use mixdog_ai::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor};
+    use mixdog_core_api::domain::provider::WireCodec;
+    let user = |text: &str, source: Option<p::MessageSource>, typed: bool| {
+        let mut message = p::Message::new(p::Role::User, p::Content::Text(text.into()));
+        message.source = source;
+        message.typed = typed;
+        message
+    };
+    let prompt = |text: &str| user(text, Some(p::MessageSource::Prompt), true);
+    let mut asked = p::Message::new(p::Role::Assistant, p::Content::Text("".into()));
+    for (id, name) in [("toolu_1", "Skill"), ("toolu_2", "shell")] {
+        asked.tool_calls.push(p::ToolCall { id: id.into(), name: name.into(), arguments: json!({}), native_type: None });
+    }
+    let result = |id: &str, text: &str| {
+        let mut message = p::Message::new(p::Role::Tool, p::Content::Text(text.into()));
+        message.tool_call_id = Some(id.into());
+        message
+    };
+    const SKILL: &str = "<mixdog-runtime kind=\"context-attachment\">\n<skill>\n<name>demo</name>\nSteps.\n</skill>\n</mixdog-runtime>";
+    let mut skill = user(SKILL, None, false);
+    skill.sent_request_tail = true;
+    let cut = vec![prompt("go"), asked, result("toolu_1", "Loaded skill: demo"), result("toolu_2", "built"), skill];
+    let stop = user("<mixdog-runtime kind=\"runtime-control\">\n[Request interrupted by user]\n</mixdog-runtime>", None, false);
+    let steered = user("and this", Some(p::MessageSource::Steering), true);
+    let codec = AnthropicCodec::new(Flavor::ApiKey, AnthropicConfig::new(Arc::new(|_: &str| None)));
+    let encoded = |request: &p::ModelRequest| -> Value { serde_json::from_slice(&codec.encode(request).expect("encodes").body).expect("JSON") };
+    for tail in [vec![stop, prompt("next")], vec![prompt("?"), prompt("이거 먼저"), steered]] {
+        let sent = p::ModelRequest { model: "claude-sonnet-4-6".into(), messages: [cut.clone(), tail].concat(), tools: Vec::new(), options: Default::default() };
+        let text = serde_json::to_string(&request_out(&sent)).unwrap();
+        let home = encoded(&sent);
+        assert_eq!(encoded(&request_in(serde_json::from_str(&text).unwrap()).unwrap()), home, "the PC sends what home would");
+        // The cut request's last result, as it sent it: the skill body folded in, nothing after it.
+        assert_eq!(home["messages"][2]["content"][1]["content"], json!(format!("built\n\n{SKILL}")), "{home}");
+        // What a peer that predates the fields reads: the alias, no stamp, no record.
+        let mut old: Value = serde_json::from_str(&text).unwrap();
+        for message in old["messages"].as_array_mut().unwrap() {
+            for key in ["prompt", "sentRequestTail", "typed"] {
+                message.as_object_mut().unwrap().shift_remove(key);
+            }
+        }
+        let old = encoded(&request_in(serde_json::from_value(old).unwrap()).unwrap());
+        let outputs: String = old["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+            .filter(|block| block["type"] == "tool_result")
+            .map(|block| block["content"].to_string())
+            .collect();
+        assert!(!outputs.contains("next") && !outputs.contains("이거 먼저") && !outputs.contains("and this"), "{old}");
+    }
+}
+
 #[test]
 fn proxied_text_blocks_keep_cache_markers_at_their_original_positions() {
     use mixdog_ai::providers::compat::{CompatChatCodec, CompatConfig, CompatProfile};

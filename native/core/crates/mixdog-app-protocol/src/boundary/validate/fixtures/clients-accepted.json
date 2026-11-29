@@ -2705,6 +2705,15 @@
   },
   {
     "client": "desktop",
+    "method": "setup/declined",
+    "params": {
+      "id": "id-1"
+    },
+    "source": "apps/desktop/src/renderer/core-direct/session-states.ts:setup/declined",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
     "method": "git/watch",
     "params": {
       "cwd": "cwd-1"

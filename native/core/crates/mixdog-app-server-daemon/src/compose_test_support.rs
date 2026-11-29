@@ -10,8 +10,9 @@
 //! so only the end of the process that held them makes removing the directory possible on Windows.
 //!
 //! The contract:
-//! - Normal end (the child exits by itself, its test passed or failed): the core's own stop has ended its cluster. The parent verifies that every process
-//!   the child started has ended and that no cluster runs in any data directory under the test's directory, then removes the directory.
+//! - Normal end (the child exits by itself, its test passed or failed): the core's own stop has ended its cluster, or asked it for the fast shutdown it
+//!   waits for only until its cutoff. The parent verifies that every process the child started has ended and that no cluster runs in any data directory
+//!   under the test's directory, waiting for the end of one in that shutdown, then removes the directory.
 //! - Abnormal end (the child ran over its limit or never reached its gate, a process of it outlived it, a cluster still ran, a stop failed): the parent
 //!   ends what it can establish it owns (the child's process tree, a cluster by its data directory) and FAILS the test with one report naming every problem
 //!   found and what may be left (pids, process groups, directories). It never removes a directory holding a data directory it could not prove stopped and
@@ -35,7 +36,8 @@
 //! 4. clusters, only when step 3 proved the tree ended (otherwise nothing is examined: the failure says "not examined: the tree was not proven
 //!    ended", the directory is kept and what is known to be alive is listed). Every data directory under the test's directory (a directory holding
 //!    `PG_VERSION`, at any depth; the walk does not descend into a data directory it found, whose contents belong to that cluster) is examined with
-//!    `pg_ctl status`, by that directory; a running one is a failure and is stopped (`pg_ctl stop -m fast`); one whose state cannot be decided, whose
+//!    `pg_ctl status`, by that directory; a running one is stopped (`pg_ctl stop -m fast`), and is a failure unless its `postmaster.pid` said it was
+//!    already in its shutdown (`stopping`) before the status, so the stop only waits for its end; one whose state cannot be decided, whose
 //!    stop failed or that the step's time left unexamined is "not proven stopped". An entry the walk cannot read and a link or junction (never followed)
 //!    are each listed as unexamined, which keeps the directory, and the walk goes on with their siblings.
 //! 5. descendants (Linux), only when the tree was proven ended: every process descended from the test has ended (see below).
@@ -839,6 +841,8 @@ fn examine_clusters(dir: &Path, setup: &Setup, deadline: Instant, trust_not_runn
             proven = false;
             continue;
         }
+        // Read before the status: a postmaster in its shutdown never leaves it, so one that says so and then runs is still ending.
+        let stopping = shutting_down(&pgdata);
         let status = pg(&["status"]);
         report.left.extend(status.left);
         let stopped = match status.output {
@@ -847,15 +851,29 @@ fn examine_clusters(dir: &Path, setup: &Setup, deadline: Instant, trust_not_runn
                 Err("pg_ctl status says no server runs, which does not prove it after this end (a postmaster may still be starting)".to_owned())
             }
             Ok(output) if output.status.success() => {
-                report
-                    .failures
-                    .push(format!("the clusters step: a cluster was still running in {shown} after the child ended; it is stopped by its data directory"));
+                // The core's stop asks for a fast shutdown and waits for the postmaster's exit only until its cutoff
+                // (`MemoryStack::stop`): one it reached may still be ending when the child has, and is waited for here.
+                if !stopping {
+                    report
+                        .failures
+                        .push(format!("the clusters step: a cluster was still running in {shown} after the child ended; it is stopped by its data directory"));
+                }
                 if time_left() {
                     let seconds = deadline.saturating_duration_since(Instant::now()).saturating_sub(KILL_GRACE).as_secs().max(1).to_string();
                     let stop = pg(&["stop", "-m", "fast", "-w", "-t", &seconds]);
                     report.left.extend(stop.left);
                     match stop.output {
                         Ok(stopped) if stopped.status.success() => Ok(()),
+                        // A shutdown under way may end between the status and the stop, which then finds no server.
+                        Ok(_)
+                            if stopping && time_left() && {
+                                let again = pg(&["status"]);
+                                report.left.extend(again.left);
+                                again.output.is_ok_and(|output| output.status.code() == Some(3))
+                            } =>
+                        {
+                            Ok(())
+                        }
                         Ok(stopped) => Err(format!("pg_ctl stop failed: {} {}", stopped.status, String::from_utf8_lossy(&stopped.stderr).trim())),
                         Err(failure) => Err(failure),
                     }
@@ -873,6 +891,13 @@ fn examine_clusters(dir: &Path, setup: &Setup, deadline: Instant, trust_not_runn
         }
     }
     proven
+}
+
+/// Whether the postmaster of `pgdata` is in its shutdown: the status line of its `postmaster.pid` (the eighth) says `stopping`, which
+/// PostgreSQL writes once a shutdown request has reached it.
+#[allow(clippy::disallowed_methods, reason = "test harness: reads the pid file of the test's own data directory")]
+fn shutting_down(pgdata: &Path) -> bool {
+    std::fs::read_to_string(pgdata.join("postmaster.pid")).is_ok_and(|pid_file| pid_file.lines().nth(7).is_some_and(|status| status.trim() == "stopping"))
 }
 
 /// The data directories under `dir`: every directory holding `PG_VERSION`, at any depth, not descending into one it found. An entry that cannot be

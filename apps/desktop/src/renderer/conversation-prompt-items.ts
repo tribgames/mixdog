@@ -170,6 +170,7 @@ export function steerPromptItems(sessionQueue: readonly unknown[], pending: read
       // The projection already carries the entry's sender/device/sending bot
       // as row fields; a queued bot message wears its tag like a delivered one.
       ...transcriptSourceFields(record),
+      ...(record.typed === true ? { typed: true } : {}),
       ...(images?.length ? { images: images as NonNullable<TranscriptItem['images']> } : {}),
     });
   }

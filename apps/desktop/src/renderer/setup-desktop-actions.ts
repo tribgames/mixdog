@@ -346,7 +346,7 @@ function createSetupActionContext(
   args: Values,
   api: DesktopApi,
   preferences: SetupPreferences,
-  sessionId: string,
+  sessionId: string | undefined,
   assertActive: () => Promise<void>
 ): SetupActionContext {
   const projects = () => api.listProjects();
@@ -380,12 +380,14 @@ function createSetupActionContext(
 }
 
 /** Uses the same Desktop API as the settings panels. Only the local Desktop
- * claimant runs it; the web shim must never apply host appearance to a phone. */
+ * claimant runs it; the web shim must never apply host appearance to a phone.
+ * `sessionId` is the conversation the request came from; a status read any
+ * window answers names none. */
 export async function executeSetupDesktopAction(
   args: Values,
   api: DesktopApi,
   preferences: SetupPreferences,
-  sessionId: string,
+  sessionId: string | undefined,
   assertActive: () => Promise<void> = async () => {}
 ): Promise<Values> {
   const context = createSetupActionContext(args, api, preferences, sessionId, assertActive);

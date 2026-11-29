@@ -515,8 +515,8 @@ impl Transcript for RecordTranscript {
         }
     }
 
-    /// `{id, text, enqueuedAt?, clientSubmissionId?}`: the entry's display text as the composer showed it, and the submission it
-    /// answers (a client matches its pending bubble by that id).
+    /// `{id, text, enqueuedAt?, clientSubmissionId?, typed?}`: the entry's display text as the composer showed it, the submission
+    /// it answers (a client matches its pending bubble by that id), and whether its admission recorded that a person typed it.
     fn queued(&self, qid: &str, entry: &Value) -> Value {
         let shown = entry.pointer("/options/displayText").and_then(Value::as_str).filter(|text| !js_trim(text).is_empty());
         let text = match shown {
@@ -555,6 +555,9 @@ impl Transcript for RecordTranscript {
         }
         if let Some(submission) = entry.pointer("/options/clientSubmissionId").and_then(Value::as_str).filter(|id| !id.is_empty()) {
             row["clientSubmissionId"] = json!(submission);
+        }
+        if super::pending::typed_entry(entry) {
+            row[mixdog_protocol::message_class::TYPED] = json!(true);
         }
         row
     }

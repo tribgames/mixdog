@@ -128,13 +128,8 @@ pub(super) async fn close_cancelled(
                 tracing::warn!("[session] interrupted turn row save failed: {error:?}");
             }
         }
-        if finalized.sent_request_tail == Some(index)
-            && let Some(object) = body.as_object_mut()
-        {
-            let meta = object.entry("meta").or_insert_with(|| json!({}));
-            if let Some(meta) = meta.as_object_mut() {
-                meta.insert("sentRequestTail".into(), Value::Bool(true));
-            }
+        if finalized.sent_request_tail == Some(index) {
+            mixdog_agent::interrupt::mark_sent_request_tail(&mut body);
         }
         replacement.push((iid, body));
     }
@@ -279,13 +274,8 @@ pub(super) fn crashed_rows(run: mixdog_core_session::session::CrashedRun) -> mix
                 (iid, body)
             }
         };
-        if finalized.sent_request_tail == Some(index)
-            && let Some(object) = body.as_object_mut()
-        {
-            let meta = object.entry("meta").or_insert_with(|| json!({}));
-            if let Some(meta) = meta.as_object_mut() {
-                meta.insert("sentRequestTail".into(), Value::Bool(true));
-            }
+        if finalized.sent_request_tail == Some(index) {
+            mixdog_agent::interrupt::mark_sent_request_tail(&mut body);
         }
         replacement.push((iid, body));
     }

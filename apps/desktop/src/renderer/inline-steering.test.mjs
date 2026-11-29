@@ -1531,3 +1531,114 @@ test('/compact sent mid-turn is held by the session and shows inline until the t
   assert.deepEqual(capabilities, ['compact'], 'the session keeps its own turn-end hold');
   assert.deepEqual(held, ['/compact']);
 });
+
+test('a typed message that reads like runtime text, taken with a completion after a tool result, is a bubble', async (t) => {
+  const { rowsOf } = await import('../../../../packages/protocol-client/src/rows.ts');
+  const { mountTranscriptPane } = await import('./test-support/transcript-pane.mjs');
+  const typed = 'Reference files: notes.md';
+  // The turn's items as the core sends them, live or in a page read after a reload (its steered row is `user_rows`' prompt).
+  const items = [
+    {
+      type: 'userMessage',
+      id: 'itm_prompt',
+      content: [{ type: 'text', text: 'ping four times' }],
+      clientSubmissionId: 'sub-prompt',
+      displayText: 'ping four times',
+      countsForPromptHistory: true,
+      meta: { turnId: 't1', at: 1 },
+    },
+    {
+      type: 'toolCall',
+      id: 'itm_wait',
+      name: 'task',
+      input: { action: 'wait' },
+      callId: 'call_1',
+      meta: { status: 'completed', turnId: 't1', at: 2 },
+      run: { result: 'Not waiting: a user message is waiting and must be answered first.', count: 1 },
+    },
+    {
+      type: 'userMessage',
+      id: 'itm_typed',
+      content: [{ type: 'text', text: typed }],
+      device: 'Web app',
+      clientSubmissionId: 'sub-typed',
+      displayText: typed,
+      countsForPromptHistory: true,
+      details: { source: 'steering', typed: true, submissionIds: ['sub-typed'] },
+      meta: { turnId: 't1', at: 3, messageId: 'msg_typed' },
+    },
+    {
+      type: 'toolCall',
+      id: 'itm_card',
+      name: 'shell',
+      input: { type: 'result', status: 'completed', task_id: 'task-1', surface: 'shell' },
+      meta: { status: 'completed', turnId: 't1', at: 3 },
+      run: { result: 'exit code: 0', count: 1, completedCount: 1 },
+    },
+    { type: 'agentMessage', id: 'itm_reply', text: 'notes.md stays as a reference.', meta: { turnId: 't1', at: 4 } },
+  ];
+  const view = await mountTranscriptPane(t);
+  await view.render({ items: items.flatMap(rowsOf) });
+  const frame = view.frame();
+  const bubble = frame.findIndex((row) => row.tag === 'UserMessage' && row.text.includes(typed));
+  assert.notEqual(bubble, -1, JSON.stringify(frame));
+  assert.ok(
+    bubble < frame.findIndex((row) => row.tag === 'AssistantPart'),
+    JSON.stringify(frame)
+  );
+});
+
+test('the same runtime-looking text is a bubble for the person and hidden for a routine or a 1.5.0 row, as 1.5.0 hid it', async (t) => {
+  const { rowsOf } = await import('../../../../packages/protocol-client/src/rows.ts');
+  const { mountTranscriptPane } = await import('./test-support/transcript-pane.mjs');
+  const typed = 'Reference files: notes.md';
+  // The person sends it from this pane behind a running turn: the bubble before the core's queue states it.
+  const pane = await mountSendPane(t, { queuedAtSubmit: true });
+  await pane.show({ settledItems: [prompt], busy: true, liveItem: streaming });
+  let sending;
+  await act(async () => {
+    sending = pane.view.actions.composerSubmit(typed, { id: 'sub-typed', submittedAt: 10 });
+  });
+  await act(async () => {
+    pane.host.reply(true);
+    await sending;
+  });
+  const own = pane.bubble('sub-typed').item;
+  // The queue as the core states it (transcript.rs `queued`, session-state `queueOf`): the person's entry, and a schedule's
+  // routine with the same text.
+  const entry = { text: typed, displayText: typed, mode: 'prompt', priority: 'next' };
+  await pane.show({
+    settledItems: [prompt],
+    busy: true,
+    queued: [
+      { id: 'sub-typed', submittedAt: 10, typed: true, ...entry },
+      { id: 'q-routine', submittedAt: 11, ...entry },
+    ],
+    liveItem: streaming,
+  });
+  const waiting = [pane.bubble('sub-typed').item, pane.bubble('q-routine').item];
+  // Rows read back from history: the person's delivered row, and one 1.5.0 stored or a display archive replays.
+  const user = (id, details) => ({
+    type: 'userMessage',
+    id,
+    content: [{ type: 'text', text: typed }],
+    displayText: typed,
+    countsForPromptHistory: true,
+    ...(details ? { details } : {}),
+    meta: { turnId: 't1', at: 1 },
+  });
+  const history = [user('itm_legacy'), user('itm_typed', { source: 'steering', typed: true })].flatMap(rowsOf);
+
+  const view = await mountTranscriptPane(t);
+  const shown = () =>
+    view
+      .frame()
+      .filter((row) => row.text.includes(typed))
+      .map((row) => row.key);
+  await view.render({ items: [prompt], busy: true, steerItems: [own] });
+  assert.deepEqual(shown(), ['s1:sub-typed'], JSON.stringify(view.frame()));
+  await view.render({ items: [prompt], busy: true, steerItems: waiting });
+  assert.deepEqual(shown(), ['s1:sub-typed'], JSON.stringify(view.frame()));
+  await view.render({ items: history });
+  assert.deepEqual(shown(), ['s1:itm_typed'], JSON.stringify(view.frame()));
+});

@@ -325,6 +325,36 @@ test('announcements_reach_their_own_subscribers_and_stop_after_the_removal', () 
   assert.equal(settings.length, 1);
 });
 
+// Issue #418: the core tells this window's own socket of a setup status read any Desktop window may claim.
+test('setup_host_requests_reach_the_window_by_id_until_the_removal', () => {
+  const { api, notify } = world();
+  const ids = [];
+  const off = api.subscribeSetupHostRequests((id) => ids.push(id));
+  notify('setup/hostRequest', { id: 'req-1' });
+  notify('setup/hostRequest', {});
+  notify('ui/settings/changed', { scope: 'desktop' });
+  assert.deepEqual(ids, ['req-1']);
+  off();
+  notify('setup/hostRequest', { id: 'req-2' });
+  assert.deepEqual(ids, ['req-1']);
+});
+
+// Issue #418 review: the core tells a window's socket the open status reads when it joins the app feed, before the page has
+// mounted its listener; such a read reached nobody and the window never claimed it.
+test('setup_host_requests_told_before_the_page_listens_reach_its_first_listener_once', () => {
+  const { api, notify } = world();
+  notify('setup/hostRequest', { id: 'req-early' });
+  const first = [];
+  const off = api.subscribeSetupHostRequests((id) => first.push(id));
+  assert.deepEqual(first, ['req-early']);
+  const second = [];
+  api.subscribeSetupHostRequests((id) => second.push(id));
+  notify('setup/hostRequest', { id: 'req-late' });
+  assert.deepEqual(first, ['req-early', 'req-late']);
+  assert.deepEqual(second, ['req-late'], 'a read is handed to the page once');
+  off();
+});
+
 test('rail_pins_orchestration_and_turn_review_follow_the_held_sections', () => {
   const { api, set, listeners } = world({
     entries: [

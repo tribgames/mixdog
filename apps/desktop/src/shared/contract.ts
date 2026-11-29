@@ -572,6 +572,10 @@ export interface DesktopApi {
   /** `activate: false` only reads: it never starts the relay or activates
    *  remote access on an install that has not used it yet. Default true. */
   getRemoteAccessInfo?(options?: { activate?: boolean }): Promise<DesktopRemoteAccessInfo | null>;
+  /** The setup status reads any window of this Desktop answers (`setup/hostRequest`, sent to a Desktop window's own
+   *  socket, never a phone): the request id to claim, once per offer (a read is offered again when the window that claimed
+   *  it closed). Reads told before the first subscription are handed to it. Desktop windows only. */
+  subscribeSetupHostRequests?(listener: (requestId: string) => void): () => void;
   /** Reads the Connection state when the app feed sends a stub instead of an inline roster. Never activates. */
   getRemoteConnectionState?(): Promise<DesktopRemoteConnectionState>;
   /** Settings → Connection: revoke every paired phone by minting a new

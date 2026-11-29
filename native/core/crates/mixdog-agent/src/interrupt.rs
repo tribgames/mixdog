@@ -173,13 +173,22 @@ pub fn without_recovery_mark(row: &mut serde_json::Value) {
     }
 }
 
+/// A row whose `meta` is a bare source name (a skill body, a hook row) keeps that source in the object the mark needs.
 fn set_meta_mark(body: &mut serde_json::Value, key: &str) {
     if let Some(object) = body.as_object_mut() {
         let meta = object.entry("meta").or_insert_with(|| serde_json::json!({}));
+        if let serde_json::Value::String(source) = meta {
+            *meta = serde_json::json!({ "source": source.clone() });
+        }
         if let Some(meta) = meta.as_object_mut() {
             meta.insert(key.into(), serde_json::Value::Bool(true));
         }
     }
+}
+
+/// Stamps `meta.sentRequestTail` on the stored row a cut request ended with ([`Finalized::sent_request_tail`]).
+pub fn mark_sent_request_tail(body: &mut serde_json::Value) {
+    set_meta_mark(body, "sentRequestTail");
 }
 
 /// One row of a turn recovered after the process died in it.
