@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::LazyLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use mixdog_core_prompt::prompt::source_files::LiveFiles;
 use mixdog_core_prompt::prompt::source_files::PromptFiles;
@@ -23,7 +25,8 @@ static KEY_VALUE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^([
 static QUOTE_EDGES: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r#"^['"]|['"]$"#, "g"));
 static LEAD_IDENTITY_LINE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^- (You are Mixdog, a coding agent\.)\n", "m"));
 static LEAD_PROGRESS_PASSAGE: LazyLock<JsRegex> =
-    LazyLock::new(|| JsRegex::new_static(r" (Before your first tool call, briefly state[\s\S]*?narration or plan repeats\.)", ""));
+    LazyLock::new(|| JsRegex::new_static(r" (Before\s+your\s+first\s+tool\s+call,[\s\S]*?narration\s+or\s+plan\s+repeats\.)", ""));
+static LEAD_PROGRESS_MISSING_WARNED: AtomicBool = AtomicBool::new(false);
 static LEAD_REPORT_PASSAGE: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r" (On\s+an\s+agent\s+report[\s\S]*?never\s+report\s+it\s+as\s+done\.)", ""));
 
@@ -304,11 +307,21 @@ pub fn build_lead_role_content(files: &dyn PromptFiles, plugin_root: &Path, incl
         return LEAD_IDENTITY_LINE.captures(&lead).and_then(|c| c.get(1)).unwrap_or_default().to_owned();
     }
     let progress = LEAD_PROGRESS_PASSAGE.captures(&lead);
+    if progress.is_none() && !LEAD_PROGRESS_MISSING_WARNED.swap(true, Ordering::Relaxed) {
+        mixdog_rt::node_stderr!(
+            "[rules] {} did not match LEAD_PROGRESS_PASSAGE; keeping Common intact and injecting AGENT_MODE_PROGRESS for bot sessions",
+            lead_role_file(plugin_root).display()
+        );
+    }
     let report = LEAD_REPORT_PASSAGE.captures(&lead);
     if matches!(part, LeadPart::Coding | LeadPart::Agent) {
         let agent_mode = part == LeadPart::Agent;
         let bullets: Vec<String> = [
-            progress.as_ref().map(|p| if agent_mode { AGENT_MODE_PROGRESS.to_owned() } else { format!("- {}", p.get(1).unwrap_or_default()) }),
+            if agent_mode {
+                Some(AGENT_MODE_PROGRESS.to_owned())
+            } else {
+                progress.as_ref().map(|p| format!("- {}", p.get(1).unwrap_or_default()))
+            },
             report.as_ref().map(|r| if agent_mode { AGENT_MODE_REPORT.to_owned() } else { format!("- {}", r.get(1).unwrap_or_default()) }),
         ]
         .into_iter()
@@ -448,5 +461,77 @@ mod tests {
         assert!(ConfigRulesPolicy.hidden_agent(Some(&listed)));
         assert!(!ConfigRulesPolicy.hidden_agent(Some("no-such-agent")));
         assert!(!ConfigRulesPolicy.hidden_agent(None));
+    }
+
+    #[test]
+    fn bundled_lead_splits_progress_between_coding_and_agent_modes() {
+        let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        for include_lead_brief in [true, false] {
+            let common = build_lead_role_content(&LiveFiles, &plugin_root, include_lead_brief, LeadPart::Common);
+            let coding = build_lead_role_content(&LiveFiles, &plugin_root, include_lead_brief, LeadPart::Coding);
+            let agent = build_lead_role_content(&LiveFiles, &plugin_root, include_lead_brief, LeadPart::Agent);
+
+            assert!(!common.is_empty(), "bundled LEAD.md was not read");
+            assert!(!common.contains("Before your first tool call"), "coding progress stayed in common (include_lead_brief={include_lead_brief}): {common}");
+            assert!(!common.contains("narration or plan repeats."), "coding progress tail stayed in common: {common}");
+            assert!(!common.contains(AGENT_MODE_PROGRESS));
+
+            assert!(coding.contains("Before your first tool call"), "coding progress missing from coding part: {coding}");
+            assert!(coding.contains("Never files read, per-call narration or plan repeats."), "coding progress tail missing from coding part: {coding}");
+            assert!(!coding.contains(AGENT_MODE_PROGRESS));
+
+            assert!(agent.contains(AGENT_MODE_PROGRESS), "bot replacement missing from agent part: {agent}");
+            assert!(!agent.contains("Before your first tool call"), "coding progress leaked into agent part: {agent}");
+            assert!(!agent.contains("narration or plan repeats."));
+        }
+    }
+
+    #[test]
+    fn missing_lead_progress_paragraph_falls_back_with_one_warning() {
+        use mixdog_core_prompt::prompt::source_files::{Entry, InstructionHead, RepositoryRoot};
+
+        struct StubLead(&'static str);
+        impl PromptFiles for StubLead {
+            fn read(&self, _: &Path) -> Option<Vec<u8>> {
+                Some(self.0.as_bytes().to_vec())
+            }
+            fn exists(&self, _: &Path) -> bool {
+                true
+            }
+            fn entries(&self, _: &Path) -> Option<Vec<Entry>> {
+                None
+            }
+            fn repository_root(&self, _: &str) -> RepositoryRoot {
+                None
+            }
+            fn instruction_head(&self, _: &Path, _: Option<&Path>) -> InstructionHead {
+                InstructionHead::NotAFile
+            }
+        }
+
+        const BODY: &str = "- Custom progress wording that does not match.";
+        const RAW: &str = "# Lead\n\n- You are Mixdog, a coding agent.\n- Custom progress wording that does not match.\n";
+        let files = StubLead(RAW);
+        LEAD_PROGRESS_MISSING_WARNED.store(false, Ordering::Relaxed);
+        let (lines, _capture) = mixdog_rt::node_log::capture();
+
+        let common = build_lead_role_content(&files, Path::new("/plugin"), false, LeadPart::Common);
+        let coding = build_lead_role_content(&files, Path::new("/plugin"), false, LeadPart::Coding);
+        let agent = build_lead_role_content(&files, Path::new("/plugin"), false, LeadPart::Agent);
+        let agent_again = build_lead_role_content(&files, Path::new("/plugin"), false, LeadPart::Agent);
+
+        assert!(common.contains(BODY), "unmatched paragraph must remain intact in common: {common}");
+        assert!(coding.is_empty(), "coding part must not invent a progress bullet when unmatched: {coding}");
+        assert!(agent.contains(AGENT_MODE_PROGRESS), "bot part must still receive AGENT_MODE_PROGRESS: {agent}");
+        assert_eq!(agent, agent_again);
+
+        let warnings: Vec<String> = lines
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, _, line)| line.clone())
+            .filter(|line| line.contains("LEAD_PROGRESS_PASSAGE"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "expected one warning logged once, got {warnings:?}");
     }
 }
