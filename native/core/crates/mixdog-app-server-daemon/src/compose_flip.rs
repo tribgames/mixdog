@@ -658,6 +658,8 @@ pub struct Real {
     pub archive_stamps: Arc<mixdog_core_session::session::thread_settings::ArchiveStamps>,
     /// The archive of a session with its sub-agent sessions, shared by `thread/archive` and the session auto-retention.
     pub archive_trees: Arc<mixdog_core_session::session::archive_trees::ArchiveTrees>,
+    /// This PC's idle time as the desktop host reports it: the session auto-retention runs its passes only while it is idle.
+    pub system_idle: Arc<dyn mixdog_core_session::session::auto_retention::SystemIdle>,
     /// The writer of `<data>/gateway-usage.local.jsonl`, the sessions' too.
     pub gateway_usage: mixdog_core_session::session::gateway_usage::GatewayUsage,
     /// The agent index's writer: `workers_step` drains it at the stop.
@@ -865,7 +867,7 @@ impl Real {
                 .persisted(self.core_state.clone()),
             );
             let now: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(mixdog_core_session::session::sub_agent_retention::now_ms);
-            // Settings → General → Sessions (`startSessionRetentionSchedule`, desktop-service.ts:1141): its own record over the same config; one pass now and one per option change.
+            // Settings → General → Sessions (`startSessionRetentionSchedule`, desktop-service.ts:1128): its own record over the same config; a pass every interval while this PC is idle.
             let record = Arc::new(mixdog_core_session::session::thread_settings::ConfigArchiveRetention::new(
                 self.config.clone(),
                 Arc::new(|| mixdog_rt::utc_now!().timestamp_millis()),
@@ -880,7 +882,7 @@ impl Real {
                 self.archive_trees.clone(),
                 log,
             );
-            *running = Some(crate::session_retention::start(host, now.clone()).with_auto(auto, now, self.config.changes()));
+            *running = Some(crate::session_retention::start(host, now.clone()).with_auto(auto, self.system_idle.clone(), now));
         }
     }
 
@@ -5884,6 +5886,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         sub_agent_retention: Arc::default(),
         archive_stamps,
         archive_trees,
+        system_idle: Arc::new(crate::session_retention::HostIdle(b.host.clone())),
         core_state: b.core_state.clone(),
         skip_memory,
         gateway_usage,
