@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 
@@ -707,6 +707,130 @@ test('release-gate.yml: the build is a clean checkout and no tracked script read
   // core-tests runs the archive of core-build on every system, a pull request's subset included: the whole workspace is
   // selected by the full gate (scope all), which is what the release gate runs, and by a change to a core input outside the crates
   assert.match(read('scripts/ci/core-select.mjs'), /if \(whole\) \{\s*scope = 'all'/);
+});
+// A machine that keeps its build folder hands on, from a build whose fingerprint survived, the program another build wrote over it
+// (run 46204864593: mixdog 1.5.1 beside mixdogd 1.5.0; cargo names an MSVC program without its build's hash).
+//
+// Scope: every job of every workflow whose build folder outlives the run (its checkout keeps ignored files, `clean` not true, or
+// CARGO_TARGET_DIR names a folder) and whose steps start cargo build, test, run, nextest run or nextest archive, on their own line
+// or through a script or composite action of the repository they run. Each such build must follow the removal of the programs
+// (scripts/ci/forget-kept-programs.mjs) for exactly the manifest it builds (its --manifest-path, else the Cargo.toml cargo finds
+// from the step's working directory and `cd`). The removal clears every profile folder of that manifest's target folder, so the
+// profile and the target a build selects are not read here; what would move its output from the target folder the removal reads
+// is refused: --target-dir, --artifact-dir, --config or -Z on the build, CARGO_TARGET_DIR, CARGO_BUILD_TARGET_DIR,
+// CARGO_BUILD_BUILD_DIR or CARGO_HOME in the build step's own env or written to $GITHUB_ENV after the removal. A build that runs
+// on Linux alone is named below and exempt: cargo names every program there by its build's hash.
+const LINUX_ONLY_BUILDS = {
+  'mixdogd-build.yml#build step "Build the programs (glibc 2.28)"': 'the Linux legs, in their container (matrix.image)',
+  'linux-arm-push.yml#core': 'the Linux arm64 machine',
+};
+const CARGO_BUILD = /\bcargo\s+(?:\+\S+\s+)?(?:build|test|run|nextest\s+(?:run|archive))\b/;
+const SCRIPT_BUILD = new RegExp(`${CARGO_BUILD.source}|['"]cargo['"]\\s*,\\s*\\[\\s*['"](?:build|test|run|nextest)['"]`);
+const SCRIPT_PATH = /(?:^|[\s"'/=])((?:apps|scripts|bin|native|\.github)\/[\w./-]+\.(?:sh|mjs|cjs|js|ps1|py))\b/g;
+const unquote = (word) => word.replace(/^["']|["']$/g, '');
+// `${{ matrix.target }}` as one word, written alike wherever it stands
+const compact = (text) => String(text ?? '').replace(/\$\{\{\s*([^}]*?)\s*\}\}/g, (_, inner) => `\${{${inner.replace(/\s+/g, '')}}}`);
+const exists = (path) => existsSync(new URL(path, ROOT));
+/** The Cargo.toml cargo reads from `dir` of the repository: the first one up from it. */
+function manifestFrom(dir) {
+  for (let at = posix.normalize(dir); ; at = posix.dirname(at)) {
+    const manifest = at === '.' ? 'Cargo.toml' : `${at}/Cargo.toml`;
+    if (exists(manifest)) return manifest;
+    if (at === '.' || at === '/') return null;
+  }
+}
+/** The manifests of the cargo builds a run starts, from `dir` and its `cd`s. */
+function cargoBuilds(run, dir) {
+  const builds = [];
+  for (const line of compact(run).replace(/\\\r?\n\s*/g, ' ').split(/\r?\n/))
+    for (const command of line.split(/&&|;|\|\|/)) {
+      const words = command.trim().split(/\s+/).map(unquote);
+      if (words[0] === 'cd' && words[1]) dir = posix.normalize(posix.join(dir, words[1]));
+      if (!CARGO_BUILD.test(command)) continue;
+      const moving = words.find((word) => /^(?:--target-dir|--artifact-dir|--config)(?:=|$)|^-Z/.test(word));
+      assert.equal(moving, undefined, `${command.trim()}: ${moving} moves what it builds from the target folder the removal clears`);
+      const option = (name) => (words.includes(name) ? words[words.indexOf(name) + 1] : undefined);
+      builds.push(option('--manifest-path') ? posix.normalize(posix.join(dir, option('--manifest-path'))) : manifestFrom(dir));
+    }
+  return builds;
+}
+const MOVING_ENV = /\b(CARGO_TARGET_DIR|CARGO_BUILD_TARGET_DIR|CARGO_BUILD_BUILD_DIR|CARGO_HOME)\b/;
+/** The run texts of a step and of the composite actions it uses. */
+function runsOf(step, seen = []) {
+  const own = [String(step.run ?? '')];
+  if (!step.uses?.startsWith('./') || seen.includes(step.uses)) return own;
+  return [...own, ...(parse(read(`${step.uses.slice(2)}/action.yml`)).runs?.steps ?? []).flatMap((inner) => runsOf(inner, [...seen, step.uses]))];
+}
+/** The scripts of the repository a step runs, and those of the composite actions it uses, that start a cargo build. */
+function scriptBuilds(step, seen = []) {
+  // the script's code: its comment lines say what it does in words, which may name a build it does not start
+  const code = (path) =>
+    read(path)
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(?:\/\/|#|\*|\/\*)/.test(line))
+      .join('\n');
+  const found = [...String(step.run ?? '').matchAll(SCRIPT_PATH)].map((match) => match[1]).filter((path) => exists(path) && SCRIPT_BUILD.test(code(path)));
+  if (step.uses?.startsWith('./') && !seen.includes(step.uses))
+    for (const inner of parse(read(`${step.uses.slice(2)}/action.yml`)).runs?.steps ?? []) {
+      if (CARGO_BUILD.test(inner.run ?? '')) found.push(`${step.uses} (its own step)`);
+      found.push(...scriptBuilds(inner, [...seen, step.uses]));
+    }
+  return found;
+}
+/** The manifests the removal names. */
+function removedManifests(run) {
+  const words = compact(run).split(/\s+/).map(unquote);
+  return new Set(words.flatMap((word, at) => (word === '--manifest-path' ? [posix.normalize(words[at + 1])] : [])));
+}
+test('every workflow: a build in a kept build folder is preceded by the removal of the programs an earlier build left', () => {
+  const kept = [];
+  for (const file of readdirSync(new URL('.github/workflows/', ROOT)).filter((name) => name.endsWith('.yml'))) {
+    const workflow = parse(read(`.github/workflows/${file}`));
+    for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
+      const steps = stepsOf(job);
+      const checkout = steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+      const targetDir = [workflow.env, job.env, ...steps.map((step) => step.env)].some((env) => env?.CARGO_TARGET_DIR !== undefined);
+      if (!targetDir && (checkout?.with?.clean === undefined || checkout.with.clean === true)) continue;
+      const ref = `${file}#${name}`;
+      const base = job.defaults?.run?.['working-directory'] ?? workflow.defaults?.run?.['working-directory'] ?? '.';
+      let starts = false;
+      const builds = steps.flatMap((step, at) => {
+        const label = `${ref} step ${JSON.stringify(step.name ?? step.uses ?? String(at + 1))}`;
+        const own = cargoBuilds(step.run, step['working-directory'] ?? base);
+        const scripts = scriptBuilds(step);
+        if (!own.length && !scripts.length) return [];
+        starts = true;
+        if (Object.hasOwn(LINUX_ONLY_BUILDS, ref) || Object.hasOwn(LINUX_ONLY_BUILDS, label)) return [];
+        assert.deepEqual(scripts, [], `${label} builds through ${scripts.join(', ')}: what it builds cannot be read here`);
+        const moved = Object.keys(step.env ?? {}).find((name) => MOVING_ENV.test(name));
+        assert.equal(moved, undefined, `${label} sets ${moved}, which moves what it builds from the target folder the removal clears`);
+        return own.map((manifest) => ({ manifest, at, label }));
+      });
+      if (!starts) continue;
+      kept.push(ref);
+      if (!builds.length) continue;
+      const stamp = steps.findIndex((step) => /\.build-stamp/.test(step.run ?? ''));
+      const forget = steps.findIndex((step) => /node scripts\/ci\/forget-kept-programs\.mjs\b/.test(step.run ?? ''));
+      assert.ok(forget >= 0, `${ref} builds in a kept folder without removing the programs an earlier build left`);
+      assert.ok(stamp >= 0 && stamp < forget && builds.every(({ at }) => forget < at), `${ref}: the removal comes after the folder's stamp and before every build`);
+      assert.equal(steps[forget].if, steps[stamp].if, `${ref}: the removal runs wherever the folder is kept`);
+      const last = Math.max(...builds.map(({ at }) => at));
+      for (const [offset, step] of steps.slice(forget + 1, last).entries()) {
+        const written = runsOf(step).find((run) => /\bGITHUB_ENV\b/.test(run) && MOVING_ENV.test(run));
+        assert.equal(written, undefined, `${ref} step ${forget + 2 + offset} writes ${MOVING_ENV.exec(written ?? '')?.[1]} to $GITHUB_ENV between the removal and a build`);
+      }
+      const removed = removedManifests(steps[forget].run);
+      for (const { manifest, label } of builds)
+        assert.ok(removed.has(manifest), `${label} builds ${manifest} in the kept folder, and the removal does not name it`);
+    }
+  }
+  assert.deepEqual(kept.sort(), [
+    'linux-arm-push.yml#core',
+    'mixdogd-build.yml#build',
+    'release-gate.yml#core-build-linux',
+    'release-gate.yml#core-build-macos',
+    'release-gate.yml#core-build-windows',
+  ]);
 });
 
 // The `paths` step of `changes`, run as a pull request over a two-commit repository: which selector outputs a change turns on.

@@ -113,7 +113,9 @@ concurrency:
 env:
   # The tag the hidden draft is made and read under. A rehearsal's is its run's own (scripts/ci/release-state.mjs
   # REHEARSAL_TAG_PREFIX): no release has it, so its draft is never resumed by a release, never stops one, and is never published.
-  DRAFT_TAG: ${{ inputs.rehearsal && format('rehearsal-{0}-{1}', github.run_id, inputs.tag) || inputs.tag }}
+  # Jobs and steps take the expression itself (*draft-tag), not env.DRAFT_TAG, whose value a step may replace through $GITHUB_ENV
+  # for the steps after it.
+  DRAFT_TAG: &draft-tag ${{ inputs.rehearsal && format('rehearsal-{0}-{1}', github.run_id, inputs.tag) || inputs.tag }}
 
 jobs:
   # Only immutable identity gates expensive package work. Bundled-asset,
@@ -436,7 +438,7 @@ jobs:
       contents: write
     outputs:
       release_id: ${{ steps.draft.outputs.id }}
-      tag: ${{ env.DRAFT_TAG }}
+      tag: *draft-tag
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -452,7 +454,7 @@ jobs:
         id: draft
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_TAG: *draft-tag
           RELEASE_REF: ${{ inputs.ref }}
         run: node scripts/ci/release-state.mjs
 
@@ -524,7 +526,7 @@ jobs:
       - name: Upload the bundles to the hidden draft
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_TAG: *draft-tag
           RELEASE_ID: ${{ needs.prepare-github-release.outputs.release_id }}
           RELEASE_REF: ${{ inputs.ref }}
         run: bash .github/scripts/upload-release-assets.sh server-cores-in/mixdog-server-*.tgz
@@ -567,7 +569,7 @@ jobs:
       - name: Write the runtime archives and the files of the package that point at them
         env:
           BUILD_ID: ${{ inputs.ref }}
-          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_TAG: *draft-tag
         run: >-
           node scripts/npm-runtime-assets.mjs --artifacts native-artifacts --out npm-runtime --package .
           --build-id "$BUILD_ID" --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
@@ -580,7 +582,7 @@ jobs:
       - name: Check the package and the archives, and start the launcher from an install of them
         env:
           BUILD_ID: ${{ inputs.ref }}
-          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_TAG: *draft-tag
         run: >-
           node scripts/check-npm-packages.mjs --dir npm-tarballs --runtime npm-runtime --build-id "$BUILD_ID"
           --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --run
@@ -840,7 +842,7 @@ jobs:
       - name: Merge and upload macOS update feed
         id: merged-feed
         env:
-          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_TAG: *draft-tag
           RELEASE_VERSION: ${{ needs.identity.outputs.version }}
           RELEASE_REF: ${{ inputs.ref }}
           RELEASE_ID: ${{ needs.prepare-github-release.outputs.release_id }}
@@ -855,7 +857,7 @@ jobs:
       # The package and the archives are what pack-npm checked; nothing else may be in the folders.
       - name: Verify the staged npm package and the runtime archives
         env:
-          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_TAG: *draft-tag
           RELEASE_REF: ${{ inputs.ref }}
         run: >-
           node scripts/check-npm-packages.mjs --dir staged-npm/npm-tarballs --runtime staged-npm/npm-runtime
@@ -865,7 +867,7 @@ jobs:
       # this job) are part of the asset set the draft is verified and published with.
       - name: Upload the runtime archives to the hidden draft
         env:
-          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_TAG: *draft-tag
           RELEASE_REF: ${{ inputs.ref }}
           RELEASE_ID: ${{ needs.prepare-github-release.outputs.release_id }}
           GH_TOKEN: ${{ github.token }}
@@ -885,7 +887,7 @@ jobs:
 
       - name: Verify complete hidden release
         env: &desktop-release
-          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_TAG: *draft-tag
           RELEASE_VERSION: ${{ needs.identity.outputs.version }}
           RELEASE_REF: ${{ inputs.ref }}
           RELEASE_ID: ${{ needs.prepare-github-release.outputs.release_id }}
@@ -1143,7 +1145,9 @@ jobs:
           grep -qF "href=\"$ANDROID_URL\"" <<<"$app_page"
 
   # A rehearsal leaves no release behind, however it ended: every draft under its DRAFT_TAG is deleted with its assets (found by
-  # the tag, so a draft whose job did not report its id goes too), and the run fails if a tag of that name exists.
+  # the tag, so a draft whose job did not report its id goes too), and the run fails if a tag of that name exists. A rehearsal
+  # this job could not finish (force-cancelled, its checkout failed) is cleaned by the next one: the drafts and candidate refs of
+  # every finished rehearsal run go too (release-state.mjs rehearsalLeftovers).
   remove-rehearsal-draft:
     name: remove-rehearsal-draft
     needs: [prepare-github-release, server-bundle-assets, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, publish]
@@ -1151,7 +1155,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
-      contents: write # deletes the rehearsal's own draft
+      contents: write # deletes the rehearsal's own draft, and the drafts and candidate refs of finished rehearsals
+      actions: read # whether the run a leftover names is a finished rehearsal
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -1161,5 +1166,5 @@ jobs:
       - name: Delete the rehearsal's draft
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_TAG: *draft-tag
         run: node scripts/ci/release-state.mjs remove-rehearsal

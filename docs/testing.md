@@ -251,12 +251,18 @@ unenforced replacement, and each way of switching off the verdict or moving a re
 
 ## Release rehearsal
 
-A rehearsal is Deploy itself, dispatched with `rehearsal` on any branch:
+A rehearsal is Deploy itself, dispatched with `rehearsal` on a branch:
 
 ```sh
 gh workflow run deploy.yml --ref <branch> -f rehearsal=true            # the other inputs as for a release
 gh run list --workflow deploy.yml --limit 1                            # its run is named "Release rehearsal on <branch>"
 ```
+
+It is an operation on a branch the maintainers trust, dispatched by someone with write access. It runs the branch's own scripts
+with tokens that can write (`deploy.yml` native-commit and prepare-app push candidate refs, `release.yml` prepare-github-release
+makes the draft) and beside the signing credentials (the desktop packages, `mobile-android.yml`'s keystore). What follows is
+proven of the workflows as checked in on that branch: a branch that rewrites the scripts those jobs run is outside it, and nothing
+here claims that a rehearsal of any branch cannot publish.
 
 It runs the same `deploy.yml`, `release.yml` and called workflows a release runs, so a defect of their wiring (a called workflow
 asking for more access than its caller, a version bump that misses a lock file the gate checks) fails it the way it would fail a
@@ -269,31 +275,61 @@ notes, `npm publish --dry-run` after the registry lookup of the version (`publis
 signed Android APK. Signing keys reach the same GitHub-hosted runners a release uses.
 
 What it cannot do, proven on every gate run by `scripts/ci/coverage/rehearsal.mjs` (part of `cli.mjs wiring`, plan.json
-`rehearsal`): with the input true and every other value unknown, each condition is evaluated in three-valued logic, and every job or
+`rehearsal`): with the input true and every other value unknown, each condition is evaluated in three-valued logic by GitHub's
+rules (two strings compared as strings without regard to case, ordered only where both are ASCII; a job output and an env value
+as strings, so a "false" output is true and a value known only to be falsy is of unknown truth; a composite action's input default
+evaluated as an expression; after a step that may run, the job's and the workflow's env values unknown, since a step may replace
+them through `$GITHUB_ENV`; what it cannot evaluate exactly is unknown, and a job or step behind it may run), and every job or
 step that pushes a ref outside `refs/mixdog-candidates/` (`git push` with any options before it, every refspec of the line counted)
 or writes one through `gh api` to `git/refs`, makes a release public, publishes to npm, holds the npm token, the relay's SSH key or
-the iOS distribution certificate (followed through a calling job's `secrets:` under any name), attaches the APK to a release,
+the iOS distribution certificate (in its own, its job's or its workflow's environment, read by its name in any case, dotted or
+indexed, or through any other access to `secrets`, and followed through a calling job's `secrets:` under any name), attaches the
+APK to a release,
 uploads to TestFlight or calls a native release worker (`build-runtime.yml`, `build-voice-runtime.yml`, `graph-release.yml`) must
 come out "does not run". A new way of publishing is caught only once it is listed in plan.json `rehearsal.forbidden`; the check
 does not read commands built from variables or `actions/github-script`. Every release sink a rehearsal runs is reviewed in
-`rehearsal.runs`. Every draft write names the rehearsal's own tag, `DRAFT_TAG` = `rehearsal-<run id>-vX.Y.Z` (a `RELEASE_TAG` an
-earlier step writes to `$GITHUB_ENV` counts as unknown): no release has that tag, so a rehearsal's draft is never resumed by a
-release nor stops one (`release-state.mjs` lists by exact tag), and `release-assets.mjs publish-desktop` refuses any tag that is
+`rehearsal.runs`. Every draft write, a composite action's step included, names the rehearsal's own tag, `DRAFT_TAG` = `rehearsal-<run id>-vX.Y.Z`,
+which each job and step of `release.yml` takes as the expression itself (the YAML alias `*draft-tag`), not as `env.DRAFT_TAG`,
+whose value an earlier step could replace: no release has that tag, so a rehearsal's draft is not resumed by a release nor stops
+one (`release-state.mjs` lists by exact tag), and `release-assets.mjs publish-desktop` refuses any tag that is
 not `vX.Y.Z` (the runtime release, which publishes `runtime-vX.Y.Z` through the same `publishDraft`, is not affected).
 `push-release-refs` checks out without a credential in a rehearsal; the Android build does in a release too, since it writes
 through the API and reads its tag with an anonymous `git ls-remote`. Every concurrency group a rehearsal enters holds its run id: a
 run queued in a group cancels the one queued before it, which could otherwise be a release's.
 
+The limit of that proof: `rehearsal.mjs` verifies the workflows in this repository as they are written, and does not guarantee
+every notation an expression or a workflow can use. Four forms are known that it reads otherwise than GitHub does, so a change
+written in one of them can pass the check while a rehearsal runs or leaves what the check says it does not; a review of such a
+change has to catch it:
+
+- a step's own `env` applied as if it were set before the step's `if` is evaluated, which it is not;
+- a job output of a job that is skipped, credited with the value its `outputs` expression would have had;
+- an expression with `}}` inside a quoted string, read as ending at that `}}`;
+- a draft writer's tag shaped `rehearsal-0-<run id>-…`, accepted as the rehearsal's own although the leftover cleanup reads the
+  run id from the digits right after `rehearsal-`.
+
 What it leaves: nothing a release reads. `remove-rehearsal-draft` deletes its draft and the draft's assets, and `candidate-cleanup`
-its `refs/mixdog-candidates/<run>/` refs, both however the rehearsal ended (cancelled too); the first needs every job that may
-write the draft and fails the run if a tag of the draft's name exists. Every artifact it uploads is kept one day, the least GitHub
+its `refs/mixdog-candidates/<run>/` refs, both jobs of the same run that run however it ended once it gets that far: the first
+needs every job that may write the draft and fails the run if a tag of the draft's name exists. A force-cancel, or a failure of
+one of those jobs itself (its checkout, the API), leaves the draft, with its signed assets for as long as it stays, and the refs;
+the next rehearsal's `remove-rehearsal-draft` removes them. What it deletes it chooses from a listing of the releases and one of
+the candidate refs, taken when it runs: the releases that are drafts there under its own tag (by exact name), and those under a
+`rehearsal-<run id>-` tag and the refs under `refs/mixdog-candidates/<run id>/` whose run the Actions API shows as a completed
+`deploy.yml` run titled "Release rehearsal" other than its own (`release-state.mjs rehearsalLeftovers`); it deletes each draft by
+its release id and each ref by its name, and deletes no tag. A release of such a tag that the listing shows public fails the job
+before it deletes what that listing found. The choice holds for the listing: a draft made public after it would still be deleted
+by its id, and nothing in the repository publishes a release under a rehearsal tag (`publish-desktop` refuses it). A Deploy titled
+otherwise (a release) and a rehearsal still running are not touched. Until a rehearsal runs again they stay: a draft is visible to
+the maintainers alone, the refs are listed with the repository's. Every artifact it uploads is kept one day, the least GitHub
 allows, because a rehearsal signs and packages code no one merged and its run reads its artifacts only while it runs:
 `retention-days` is 1 when `inputs.rehearsal` is true, or in a workflow without that input when `github.event.inputs.rehearsal`
 is (a called workflow sees the dispatch of the Deploy that called it); a release keeps its retention. `rehearsal.mjs` requires it
 of every upload a rehearsal may run, composite actions included. Its artifacts are scoped to its run, as every reader of an
-artifact is (the reconciliation trusts only its own run). The timing report of a release takes the last release as its baseline,
-however many rehearsals succeeded since. Its caches are keyed by content, as a release's are. A rehearsal is re-run by dispatching it again, not by re-running failed jobs: its refs and draft are
-gone by then.
+artifact is (the reconciliation trusts only its own run). The timing report of a release takes the last successful release as its
+baseline, however many rehearsals ran since: it pages through the unfiltered run list (a `status` filter would make it a search,
+which ends at 1,000 runs). Its caches are keyed by content, as a release's are; the build folders the project's own machines keep
+are shared with releases, and are made safe for that by the removal described under "Kept build folders". A rehearsal is re-run by
+dispatching it again, not by re-running failed jobs: its refs and draft are gone by then.
 
 What a rehearsal does not cover, and why:
 
@@ -314,6 +350,57 @@ What a rehearsal does not cover, and why:
 
 The rehearsal's npm package names `DRAFT_TAG` where a release's names `vX.Y.Z`; the rest of what it builds is what a release of
 the same commit builds.
+
+## Kept build folders
+
+The project's own machines keep the Rust build folder between runs (`release-gate.yml` core-build, `mixdogd-build.yml`), emptied
+only when the compiler or the third-party packages change, so a version-only commit compiles the workspace's crates and none of
+the 941 packages. cargo names an MSVC program of the workspace without the hash of its build (`deps/mixdog.exe`), while the
+fingerprint that calls it fresh is kept per build: a build whose fingerprint survived takes whatever another build wrote over that
+file since. Run 46204864593 (1.5.0) archived the `mixdog` its machine had built for 1.5.1 the day before (run 46198890570) beside
+its own `mixdogd`. The collision is MSVC's: on Linux and macOS cargo names every program by its build's hash.
+
+Still, the jobs that keep a folder outside a Linux-only build (`release-gate.yml` core-build on each system, `mixdogd-build.yml`'s
+Windows and macOS legs) run `scripts/ci/forget-kept-programs.mjs` after the folder's stamp and before they build: it removes the
+workspace's programs (the bin and example targets of the members, the MSVC executables and the copies cargo places) from every
+profile folder of the manifest's target folder, and each is built again by that build; the libraries, the test binaries and the
+third-party packages stay. Every profile folder means each that holds cargo's fingerprints, `<target>/<profile>` and
+`<target>/<triple>/<profile>`: which one a build writes is cargo's to decide (a target set by `build.target` or
+`CARGO_BUILD_TARGET`, even the host's own, writes `<triple>/debug` where the archive names none), and a folder without
+fingerprints holds nothing a build calls fresh. It reads nothing over the network, so it fails for no reason the build would not
+meet first: `cargo metadata --no-deps --offline` for the members, and for the path packages outside the workspace (the lock's
+entries without a source: vendored patches, excluded crates) `cargo pkgid --offline` and their own manifests. It fails the job
+instead of leaving a program in place: a target folder other than the one beside the manifest that the later steps read, a
+separate build directory, a dylib or cdylib of a member or a library of such a path package (cargo names those without the hash
+on every platform, and none exists today), a target kind it does not know, a link where it looks for a profile folder (in the
+target folder or a folder of it that is not a profile folder, such as a triple's; never followed), a link where a program is
+written, or a file it cannot remove (on Windows the error names the processes running it). The cost is the programs' own compile and link
+where nothing else of theirs changed (none on a version change, which rebuilds every workspace crate). The Linux release
+container's kept `/tmp/target` (`mixdogd-build.yml`) and `linux-arm-push.yml`'s core keep their folders without it, safe because
+the names there are hashed. A hosted runner never has the case: its checkout is new and the dependency cache holds no workspace
+file (`prune-core-target.mjs`).
+
+`release-gate-wiring.test.mjs` reads every workflow: a job whose build folder outlives the run (a checkout that keeps ignored
+files, or `CARGO_TARGET_DIR`) and whose steps start `cargo build`, `test`, `run`, `nextest run` or `nextest archive` must run the
+removal after the stamp and before each build, naming the manifest each build reads (its `--manifest-path`, else the one cargo
+finds from the step's working directory). It does not read a build's profile or target, which the removal does not depend on;
+it refuses what would move a build's output from the target folder the removal reads: `--target-dir`, `--artifact-dir`,
+`--config` or `-Z` on the build, and `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` or `CARGO_HOME` in the
+build step's own env or written to `$GITHUB_ENV` between the removal and a build. A build started through a script or composite
+action of the repository fails the test, since what it builds cannot be read there, and the two Linux-only builds above are named
+as exempt. It reads commands as written: a build whose command comes from a variable is not seen.
+
+What ships is checked as well. `mixdog` hands a line that names a helper subcommand to the `mixdogd` beside it only when that
+one's `--version` is its own; the run is then that `mixdogd`'s, with `mixdog`'s streams and exit status, and anything else is
+`mixdog`'s refusal (exit 1, a line on stderr, nothing on stdout). `scripts/ci/check-program-pair.mjs` runs `search-worker --help`,
+which `mixdogd`'s argument parser answers on stdout with exit 0 before anything starts, on both programs, and passes the pair only
+when `mixdog`'s exit status and stdout are those of the `mixdogd` beside it run directly: no wording of either program is part of
+the check, and stderr is not read (a container under emulation adds lines there). A `mixdogd` of another version, or none,
+leaves `mixdog`'s refusal and fails it. It runs on the built programs of every leg of `mixdogd-build.yml` (Windows, both macOS
+architectures, both Linux ones; arm64 Linux in its emulated container) and, in `check-npm-packages.mjs`, on the installed npm
+package of Linux x64 (`pack-npm`), Linux arm64, macOS arm64 and Windows x64 (`verify-npm-install`); macOS x64 has the build-side
+check only, its package is listed but not installed and started. `mixdog-askpass` reports no version, so nothing tells which
+build made it; the forced rebuild is what keeps it current.
 
 ## CI coverage
 

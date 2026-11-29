@@ -29,7 +29,7 @@ export const packageNames = (value) => value.split(/\s+/).filter(Boolean);
 // Refuse links/junctions at every level, including ancestors of the target. A
 // deletion plan is fully inspected before its first mutation, and directories
 // are removed empty, never through a recursive remover that might follow a link.
-function checked(path, root) {
+export function checked(path, root) {
   const absolute = resolve(path);
   const rel = relative(root, absolute);
   if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`))

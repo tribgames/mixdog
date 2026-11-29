@@ -1,7 +1,7 @@
 // The state of the GitHub release for a tag, from the list of releases, never from a command's exit status: a listing that fails throws
 // (the run stops), a tag with no release is `none` only when the whole listing is read and shows none, and a draft is told from a public
 // release. Shared by deploy.yml's plan (which version to release) and release.yml's staging (which draft to fill) and its removal of a
-// rehearsal's draft (`remove-rehearsal`).
+// rehearsal's draft, with what finished rehearsals left (`remove-rehearsal`).
 import { appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -60,7 +60,7 @@ export function ensureDraft(repo, tag, ref, releases = listReleases(repo)) {
 /** How a rehearsal's draft tag (release.yml DRAFT_TAG) begins; no release tag does. */
 export const REHEARSAL_TAG_PREFIX = 'rehearsal-';
 
-/** The ids of the drafts a rehearsal left under its tag. Nothing else is ever removed: not another tag's, not a public release. */
+/** The ids of the releases of the listing that are drafts under the rehearsal's own tag; a public one there is refused. */
 export function rehearsalDrafts(releases, tag) {
   if (!tag?.startsWith(REHEARSAL_TAG_PREFIX)) throw new Error(`${tag} is not a rehearsal's tag: nothing is removed`);
   const found = releases.filter((release) => release.tag_name === tag);
@@ -70,11 +70,64 @@ export function rehearsalDrafts(releases, tag) {
   return found.map(({ id }) => id);
 }
 
+/** How deploy.yml names the run of a rehearsal (its run-name); a release's run is named Deploy. */
+export const REHEARSAL_RUN_TITLE = 'Release rehearsal';
+
+/**
+ * What earlier rehearsals left where their own cleanup did not run (a force-cancel, a failed checkout): the drafts under their
+ * tags and their candidate refs, each only once `run` (a run id → its Actions run, null when there is none) shows its run as a
+ * finished rehearsal other than `current`, as the listing `releases` shows them: a release's draft (its tag is vX.Y.Z) and the
+ * candidate refs of a Deploy titled otherwise are not among them; a public release under a rehearsal's tag is a breach, refused.
+ * @returns {{drafts: number[], refs: string[]}}
+ */
+export function rehearsalLeftovers({ releases, refs, run, current }) {
+  const finished = new Map();
+  const leftBy = (id) => {
+    if (!id || id === String(current)) return false;
+    if (!finished.has(id)) {
+      const found = run(id);
+      finished.set(
+        id,
+        found?.status === 'completed' &&
+          found.path === '.github/workflows/deploy.yml' &&
+          String(found.display_title).startsWith(REHEARSAL_RUN_TITLE)
+      );
+    }
+    return finished.get(id);
+  };
+  const drafts = [];
+  for (const release of releases) {
+    if (!leftBy(new RegExp(`^${REHEARSAL_TAG_PREFIX}(\\d+)-`).exec(release.tag_name ?? '')?.[1])) continue;
+    if (!release.draft) throw new Error(`release ${release.id} of ${release.tag_name} is public: a rehearsal publishes none`);
+    drafts.push(release.id);
+  }
+  return { drafts, refs: refs.map(({ ref }) => ref).filter((ref) => leftBy(/^refs\/mixdog-candidates\/(\d+)\//.exec(ref)?.[1])) };
+}
+
+// The jobs that run this file check out scripts/ci alone, so release-guard.mjs isHttp404 is not at hand: an explicit 404 only.
+function readRun(repo, id) {
+  try {
+    return JSON.parse(execFileSync('gh', ['api', `repos/${repo}/actions/runs/${id}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  } catch (error) {
+    if (/\bHTTP 404\b/.test(String(error.stderr ?? ''))) return null;
+    throw error;
+  }
+}
+
 export function removeRehearsalDrafts(repo, tag) {
   for (const id of rehearsalDrafts(listReleases(repo), tag)) gh(['api', '--method', 'DELETE', `repos/${repo}/releases/${id}`]);
   // A draft makes no tag; one of this name is a breach of the rehearsal, reported and never deleted here.
   const refs = JSON.parse(gh(['api', `repos/${repo}/git/matching-refs/tags/${tag}`]));
   if (refs.some(({ ref }) => ref === `refs/tags/${tag}`)) throw new Error(`the tag ${tag} exists, and a rehearsal makes no tag`);
+  const leftovers = rehearsalLeftovers({
+    releases: listReleases(repo),
+    refs: JSON.parse(gh(['api', `repos/${repo}/git/matching-refs/mixdog-candidates/`])),
+    run: (id) => readRun(repo, id),
+    current: new RegExp(`^${REHEARSAL_TAG_PREFIX}(\\d+)-`).exec(tag)[1],
+  });
+  for (const id of leftovers.drafts) gh(['api', '--method', 'DELETE', `repos/${repo}/releases/${id}`]);
+  for (const ref of leftovers.refs) gh(['api', '--method', 'DELETE', `repos/${repo}/git/${ref}`]);
+  console.log(`removed what earlier rehearsals left: ${leftovers.drafts.length} drafts, ${leftovers.refs.length} candidate refs`);
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

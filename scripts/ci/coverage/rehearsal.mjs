@@ -1,14 +1,18 @@
 // The release rehearsal (docs/testing.md, "Release rehearsal"): deploy.yml dispatched with its `rehearsal` input runs the release
 // workflows themselves and must publish nothing. This proves it from the parsed workflows the way GitHub evaluates them. With the
 // rehearsal input true and every other value unknown, an expression is evaluated in three-valued logic: a condition that comes out
-// false is false whatever the unknown values are, so the job or step it guards runs in no rehearsal. Walking deploy.yml and every
-// workflow that a job which may run calls (with the inputs that call binds), it requires that
+// false is false whatever the unknown values are, so the job or step it guards runs in no rehearsal; what this reader cannot
+// evaluate as GitHub does is unknown, never false. A step that may run may write any name to $GITHUB_ENV, which replaces the job's
+// and the workflow's env for the steps after it: there, those env values are unknown. Walking deploy.yml and every workflow that a
+// job which may run calls (with the inputs that call binds), it requires that
 //   - every job of plan.json `sinks` that may run is reviewed in `rehearsal.runs`;
-//   - no step that may run holds a secret, runs a command or uses an action `rehearsal.forbidden` names (composite actions are read
-//     through; a secret a calling job passes on under another name is followed), and no job that may run calls a workflow it names;
+//   - no step that may run holds a secret (in its own, its job's or its workflow's env; by name in any case, dotted or indexed, or
+//     through an access to the secrets context this reader cannot name), runs a command or uses an action `rehearsal.forbidden`
+//     names (composite actions are read through, with the inputs the step passes; a secret a calling job passes on under another
+//     name is followed), and no job that may run calls a workflow it names;
 //   - no command that may run pushes, or writes through `gh api` to git/refs, a ref outside `rehearsal.candidateRefs`;
-//   - every step that may run and writes a release draft names a tag of the rehearsal's own: REHEARSAL_TAG_PREFIX, then the run id
-//     (a RELEASE_TAG an earlier step of the job writes to $GITHUB_ENV is unknown);
+//   - every step that may run and writes a release draft, a composite action's included, names a tag of the rehearsal's own:
+//     REHEARSAL_TAG_PREFIX, then the run id (a RELEASE_TAG of the job's env after a step that may run is unknown);
 //   - every concurrency group a rehearsal enters holds the run id, so a rehearsal never queues in a release's group;
 //   - every job of `rehearsal.cleanup` runs however a rehearsal that entered its workflow ended, and `rehearsal.draftCleanup` needs
 //     every job of its workflow that may write the draft, and no draft is written anywhere else.
@@ -48,18 +52,70 @@ const partsOf = (value) => {
   return [value === null ? '' : String(value)];
 };
 
+const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+/** GitHub's number of a value: a string is a JSON number, 0 when empty, else NaN; undefined for a string a looser parse might read. */
 const toNumber = (value) => {
   if (value === null) return 0;
   if (typeof value === 'boolean') return Number(value);
-  if (typeof value === 'string') return value.trim() === '' ? 0 : Number(value);
-  return value;
+  if (typeof value !== 'string') return value;
+  if (value === '') return 0;
+  if (JSON_NUMBER.test(value)) return Number(value);
+  // white space, a sign, hexadecimal, octal, Infinity: forms whose number this reader cannot state
+  return /\d|infinity|^\s*$/i.test(value) ? undefined : NaN;
 };
 
-/** GitHub's `==`: strings without regard to case, other types of one kind exactly, mixed kinds as numbers. */
+const sign = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
+
+const ASCII = /^[\x00-\x7f]*$/;
+
+/**
+ * Two strings ordered without regard to case, by character code: ASCII only, and only where folding to upper and to lower case
+ * agree. Elsewhere (a letter outside ASCII, a pair of surrogates, a culture's own case) GitHub's order is not stated here: undefined.
+ */
+function stringOrder(left, right) {
+  if (!ASCII.test(left) || !ASCII.test(right)) return undefined;
+  const upper = sign(left.toUpperCase(), right.toUpperCase());
+  return upper === sign(left.toLowerCase(), right.toLowerCase()) ? upper : undefined;
+}
+
+/** GitHub's `==`: two strings without regard to case, other values of one type exactly, mixed types as numbers; undefined if unknown. */
 function same(left, right) {
-  if (typeof left === 'string' && typeof right === 'string') return left.toLowerCase() === right.toLowerCase();
+  if (typeof left === 'string' && typeof right === 'string') {
+    if (left === right) return true;
+    const order = stringOrder(left, right);
+    return order === undefined ? undefined : order === 0;
+  }
   if (typeof left === typeof right) return left === right;
-  return toNumber(left) === toNumber(right);
+  const [l, r] = [toNumber(left), toNumber(right)];
+  return l === undefined || r === undefined ? undefined : l === r;
+}
+
+/** GitHub's order of `<` and the like: two strings as strings, anything else as numbers (NaN orders nothing); undefined if unknown. */
+function order(left, right) {
+  if (typeof left === 'string' && typeof right === 'string') return stringOrder(left, right);
+  const [l, r] = [toNumber(left), toNumber(right)];
+  if (l === undefined || r === undefined) return undefined;
+  return Number.isNaN(l) || Number.isNaN(r) ? NaN : sign(l, r);
+}
+
+/**
+ * A job output and an env value are strings on GitHub: a Boolean is "true" or "false" (and "false" is truthy), null is empty. A
+ * value known only to be falsy may be false, null, 0 or empty, whose strings are "false", "", "0": of no known truth.
+ */
+const unlessFalsy = (value) => (isUnknown(value) && value.truthy !== true ? UNKNOWN : value);
+const asString = (value) => (isPlain(value) ? (value === null ? '' : String(value)) : unlessFalsy(value));
+
+const SECRET_NAMED = /(?<![\w.-])secrets\s*(?:\.\s*([A-Za-z_][\w-]*)|\[\s*'((?:[^']|'')*)'\s*\])/gi;
+const SECRET_ANY = /(?<![\w.-])secrets\b(?!\s*(?:\.\s*[A-Za-z_][\w-]*|\[\s*'(?:[^']|'')*'\s*\]))/i;
+
+/**
+ * The secrets a text reads, by name in upper case (GitHub's context access ignores case, dotted or indexed alike), or null when an
+ * expression in it reads the secrets context in a form this reader cannot name: an index it computes, the whole context.
+ */
+function secretsRead(text) {
+  for (const [, inner] of text.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) if (SECRET_ANY.test(inner)) return null;
+  return new Set([...text.matchAll(SECRET_NAMED)].map(([, dotted, indexed]) => (dotted ?? indexed.replaceAll("''", "'")).toUpperCase()));
 }
 
 const TOKEN = /\s*(?:(\d+(?:\.\d+)?)|'((?:[^']|'')*)'|([A-Za-z_][\w-]*)|(&&|\|\||==|!=|<=|>=|[!<>()[\].,*]))/y;
@@ -195,10 +251,14 @@ function evaluateNode(node, scope) {
   }
   const right = evaluateNode(node.right, scope);
   if (!isPlain(left) || !isPlain(right)) return UNKNOWN;
-  if (node.op === '==') return same(left, right);
-  if (node.op === '!=') return !same(left, right);
-  const [l, r] = [toNumber(left), toNumber(right)];
-  return { '<': l < r, '<=': l <= r, '>': l > r, '>=': l >= r }[node.op];
+  if (node.op === '==' || node.op === '!=') {
+    const equal = same(left, right);
+    if (equal === undefined) return UNKNOWN;
+    return node.op === '==' ? equal : !equal;
+  }
+  const ordered = order(left, right);
+  if (ordered === undefined) return UNKNOWN;
+  return { '<': ordered < 0, '<=': ordered <= 0, '>': ordered > 0, '>=': ordered >= 0 }[node.op];
 }
 
 /** What a rehearsal knows of an expression's contexts: its inputs, the env it set, the run id, the jobs proven skipped. */
@@ -207,7 +267,8 @@ function scopeOf({ inputs, dispatch = {}, env = {}, skipped = () => false, outpu
     needSkipped,
     lookup([root, key, ...more]) {
       if (root === 'inputs' && !more.length) return Object.hasOwn(inputs, key) ? inputs[key] : UNKNOWN;
-      if (root === 'env' && !more.length) return Object.hasOwn(env, key) ? env[key] : UNKNOWN;
+      // env null: a step before may have replaced any of it through $GITHUB_ENV
+      if (root === 'env' && !more.length) return env !== null && Object.hasOwn(env, key) ? env[key] : UNKNOWN;
       // the one event that starts a rehearsal; a called workflow sees its caller's
       if (root === 'github' && !more.length) {
         if (key === 'run_id') return { parts: [RUN] };
@@ -437,54 +498,77 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
       }
     }
   };
-  /** Whether a step, or a composite action it uses, writes RELEASE_TAG to $GITHUB_ENV for the steps after it. */
-  const retags = (step, seen = []) =>
-    (/\bGITHUB_ENV\b/.test(step.run ?? '') && /\bRELEASE_TAG\b/.test(step.run ?? '')) ||
-    (typeof step.uses === 'string' &&
-      !seen.includes(step.uses) &&
-      (actions?.[step.uses]?.runs?.steps ?? []).some((inner) => retags(inner, [...seen, step.uses])));
-  const actionProblems = (label, step, seen = []) => {
-    for (const { pattern, operation } of uses)
-      if (pattern.test(step.uses ?? '')) report(`${label} may ${operation} in a rehearsal`);
-    if (!actions || typeof step.uses !== 'string' || !step.uses.startsWith('./.github/actions/') || seen.includes(step.uses))
-      return;
-    const action = actions[step.uses];
-    if (!action) report(`${label} uses ${step.uses}, which does not exist`);
-    for (const inner of action?.runs?.steps ?? []) {
-      const where = `${label} (${step.uses} step ${JSON.stringify(inner.name ?? inner.uses ?? '')})`;
-      commandProblems(where, inner.run);
-      retentionProblems(where, inner, scopeOf({ inputs: {}, dispatch }));
-      actionProblems(where, inner, [...seen, step.uses]);
-    }
-  };
-  const secretPattern = (name) => new RegExp(`\\bsecrets\\.${name}\\b`);
   /** `secrets` names what a workflow receives of the forbidden secrets: its name there → the secret and what it does. */
-  const heldProblems = (label, text, secrets, where = '') => {
-    for (const [name, { secret, operation }] of Object.entries(secrets))
-      if (secretPattern(name).test(text))
-        report(
-          `${label} may run in a rehearsal and holds ${name}${name === secret ? '' : ` (${secret} under another name)`}${where}, which ${operation}`
-        );
+  const held = (text, secrets) => {
+    const read = secretsRead(text);
+    return Object.entries(secrets).filter(([name]) => read === null || read.has(name.toUpperCase()));
   };
-  /** Checks a step that may run; true when it writes a release draft. */
-  const stepProblems = (label, step, scope, { secrets, retagged, inDraftWorkflow }) => {
+  const heldProblems = (label, text, secrets, where = '') => {
+    const named = secretsRead(text) !== null;
+    for (const [name, { secret, operation }] of held(text, secrets))
+      report(
+        `${label} may run in a rehearsal and holds ${name}${name.toUpperCase() === secret.toUpperCase() ? '' : ` (${secret} under another name)`}${where}${named ? '' : ' (it reads the secrets context in a form this check cannot name)'}, which ${operation}`
+      );
+  };
+  /** A scope whose env is the step's own over `scope`'s: the step's `env` wins over every other while it runs. */
+  const withStepEnv = (step, scope) => {
+    const own = Object.fromEntries(Object.entries(step.env ?? {}).map(([key, value]) => [key, asString(interpolate(value, scope))]));
+    return {
+      ...scope,
+      lookup: (path) => (path[0] === 'env' && path.length === 2 && Object.hasOwn(own, path[1]) ? own[path[1]] : scope.lookup(path)),
+    };
+  };
+  /**
+   * Checks a step that may run and, read through, the steps of the composite action it uses (whose inputs are what the step passes,
+   * as strings, and whose environment is the step's): true when one of them writes a release draft. `scope` is what the step's
+   * condition sees; `tag` is the RELEASE_TAG it gets from its job, `replaced` whether a step before it may have replaced that.
+   */
+  const stepProblems = (label, step, outer, { secrets, inDraftWorkflow, tag, replaced, seen = [] }) => {
+    const scope = withStepEnv(step, outer);
     heldProblems(label, `${step.run ?? ''}\n${JSON.stringify(step.env ?? {})}\n${JSON.stringify(step.with ?? {})}`, secrets);
     commandProblems(label, step.run);
     retentionProblems(label, step, scope);
-    actionProblems(label, step);
-    if (!writers.some((pattern) => commandLines(step.run).some((line) => pattern.test(line)))) return false;
-    if (!inDraftWorkflow)
-      report(`${label} writes a release draft in a rehearsal outside ${draftFile}, so ${draftCleanup} cannot wait for it`);
-    const tag = retagged
-      ? UNKNOWN
-      : Object.hasOwn(step.env ?? {}, 'RELEASE_TAG')
-        ? interpolate(step.env.RELEASE_TAG, scope)
-        : scope.lookup(['env', 'RELEASE_TAG']);
-    if (!ownTag(tag))
-      report(
-        `${label} writes a release draft in a rehearsal under the tag ${describe(tag)}${retagged ? ' (an earlier step of its job writes RELEASE_TAG to $GITHUB_ENV)' : ''}, not the rehearsal's own (${REHEARSAL_TAG_PREFIX}, then the run id): it could fill, resume or remove a release's draft`
-      );
-    return true;
+    for (const { pattern, operation } of uses)
+      if (pattern.test(step.uses ?? '')) report(`${label} may ${operation} in a rehearsal`);
+    const ownEnv = Object.hasOwn(step.env ?? {}, 'RELEASE_TAG');
+    const own = ownEnv ? scope.lookup(['env', 'RELEASE_TAG']) : tag;
+    let writes = false;
+    if (writers.some((pattern) => commandLines(step.run).some((line) => pattern.test(line)))) {
+      writes = true;
+      if (!inDraftWorkflow)
+        report(`${label} writes a release draft in a rehearsal outside ${draftFile}, so ${draftCleanup} cannot wait for it`);
+      if (!ownTag(own))
+        report(
+          `${label} writes a release draft in a rehearsal under the tag ${describe(own)}${!ownEnv && replaced ? ' (its job\'s RELEASE_TAG, which a step before it may replace through $GITHUB_ENV)' : ''}, not the rehearsal's own (${REHEARSAL_TAG_PREFIX}, then the run id): it could fill, resume or remove a release's draft`
+        );
+    }
+    if (!actions || typeof step.uses !== 'string' || !step.uses.startsWith('./.github/actions/') || seen.includes(step.uses))
+      return writes;
+    const action = actions[step.uses];
+    if (!action) report(`${label} uses ${step.uses}, which does not exist`);
+    // a default may be an expression: of the run's contexts, not of the step's
+    const defaults = scopeOf({ inputs: {}, dispatch });
+    const inputs = Object.fromEntries(
+      Object.entries(action?.inputs ?? {}).map(([key, spec]) => [
+        key,
+        Object.hasOwn(step.with ?? {}, key)
+          ? asString(interpolate(step.with[key], scope))
+          : Object.hasOwn(spec ?? {}, 'default')
+            ? asString(interpolate(spec.default, defaults))
+            : UNKNOWN,
+      ])
+    );
+    const inner = scopeOf({ inputs, dispatch });
+    let ran = false;
+    for (const innerStep of action?.runs?.steps ?? []) {
+      if (truth(condition(innerStep.if, inner)) === false) continue;
+      const where = `${label} (${step.uses} step ${JSON.stringify(innerStep.name ?? innerStep.uses ?? '')})`;
+      const replacedHere = ran || (replaced && !ownEnv);
+      const context = { secrets, inDraftWorkflow, tag: ran ? UNKNOWN : own, replaced: replacedHere, seen: [...seen, step.uses] };
+      if (stepProblems(where, innerStep, inner, context)) writes = true;
+      ran = true;
+    }
+    return writes;
   };
   const groupProblems = (where, concurrency, scope) => {
     if (concurrency === undefined) return;
@@ -505,7 +589,7 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
     const inDraftWorkflow = file === draftFile || callers.includes(draftFile);
     const writes = new Set();
     const top = scopeOf({ inputs, dispatch });
-    const env = Object.fromEntries(Object.entries(workflow.env ?? {}).map(([key, value]) => [key, interpolate(value, top)]));
+    const env = Object.fromEntries(Object.entries(workflow.env ?? {}).map(([key, value]) => [key, asString(interpolate(value, top))]));
     groupProblems(file, workflow.concurrency, top);
     const jobs = workflow.jobs ?? {};
     const off = new Map();
@@ -516,11 +600,17 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
           inputs,
           dispatch,
           skipped: (dep) => off.get(dep) === true,
+          // evaluated once the job's steps ran, any of which may have replaced its env
           output: (dep, key) =>
-            jobs[dep]?.outputs?.[key] === undefined ? UNKNOWN : interpolate(jobs[dep].outputs[key], scopeOf(settingsOf(dep))),
+            jobs[dep]?.outputs?.[key] === undefined
+              ? UNKNOWN
+              : asString(interpolate(jobs[dep].outputs[key], scopeOf({ ...settingsOf(dep), env: null }))),
           needSkipped: needsOf(jobs[name]).some((dep) => off.get(dep) === true),
         };
-        const own = Object.entries(jobs[name].env ?? {}).map(([key, value]) => [key, interpolate(value, scopeOf({ ...base, env }))]);
+        const own = Object.entries(jobs[name].env ?? {}).map(([key, value]) => [
+          key,
+          asString(interpolate(value, scopeOf({ ...base, env }))),
+        ]);
         settings.set(name, { ...base, env: { ...env, ...Object.fromEntries(own) } });
       }
       return settings.get(name);
@@ -562,32 +652,41 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
             ? secrets
             : Object.fromEntries(
                 Object.entries(job.secrets ?? {}).flatMap(([name, value]) => {
-                  const held = Object.entries(secrets).find(([own]) => secretPattern(own).test(String(value)));
-                  return held ? [[name, held[1]]] : [];
+                  const passes = held(String(value), secrets).map(([, what]) => what);
+                  if (!passes.length) return [];
+                  if (passes.length === 1) return [[name, passes[0]]];
+                  const secret = passes.map((what) => what.secret).join(' or ');
+                  return [[name, { secret, operation: passes.map((what) => what.operation).join('; or ') }]];
                 })
               );
         const declared = workflows[callee]?.on?.workflow_call?.inputs ?? {};
         const bound = Object.fromEntries(
           Object.entries(declared).map(([key, spec]) => [
             key,
-            Object.hasOwn(job.with ?? {}, key)
-              ? interpolate(job.with[key], scope)
-              : Object.hasOwn(spec ?? {}, 'default')
-                ? spec.default
-                : UNKNOWN,
+            unlessFalsy(
+              Object.hasOwn(job.with ?? {}, key)
+                ? interpolate(job.with[key], scope)
+                : Object.hasOwn(spec ?? {}, 'default')
+                  ? interpolate(spec.default, scopeOf({ inputs: {}, dispatch }))
+                  : UNKNOWN
+            ),
           ])
         );
         if (walk(callee, bound, [...callers, file], passed)) writes.add(name);
         continue;
       }
+      heldProblems(ref, JSON.stringify(workflow.env ?? {}), secrets, ' in its workflow environment');
       heldProblems(ref, JSON.stringify(job.env ?? {}), secrets, ' in its environment');
-      const stepScope = scopeOf({ ...settingsOf(name), needSkipped: false });
-      let retagged = false;
+      const first = scopeOf({ ...settingsOf(name), needSkipped: false });
+      const later = scopeOf({ ...settingsOf(name), needSkipped: false, env: null });
+      let ran = false;
       for (const [index, step] of (job.steps ?? []).entries()) {
+        const stepScope = ran ? later : first;
         if (truth(condition(step.if, stepScope)) === false) continue;
         const label = `${ref} step ${JSON.stringify(step.name ?? step.uses ?? String(index + 1))}`;
-        if (stepProblems(label, step, stepScope, { secrets, retagged, inDraftWorkflow })) writes.add(name);
-        retagged ||= retags(step);
+        const tag = stepScope.lookup(['env', 'RELEASE_TAG']);
+        if (stepProblems(label, step, stepScope, { secrets, inDraftWorkflow, tag, replaced: ran })) writes.add(name);
+        ran = true;
       }
     }
     if (file === draftFile && jobs[draftJob]) {

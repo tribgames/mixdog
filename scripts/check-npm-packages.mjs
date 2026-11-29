@@ -3,7 +3,8 @@
 //     [--platforms win32-x64,linux-x64,...] [--build-id <id>] [--repository <owner/name>] [--tag <tag>] [--run [<key>]]
 // The package is the launcher and its manifest of the runtime archives, which are release assets (scripts/npm-platforms.mjs):
 // both are checked against each other, the archives the way the launcher reads them, and with --run the package is
-// installed, the archive of a platform imported into a scratch data folder and every program started through the launcher.
+// installed, the archive of a platform imported into a scratch data folder and every program started through the launcher, and
+// mixdog hands a helper's line to the mixdogd beside it, which it does only to the mixdogd of its own version.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
 import { nativeCandidates } from '../bin/native-layout.mjs';
+import { PAIR_CHECK_ARGS, pairProblem } from './ci/check-program-pair.mjs';
 import { RUNTIME_MANIFEST, extractArchive, manifestProblems, runtimeCacheRoot, runtimeFolder, verifyArchive } from '../bin/runtime.mjs';
 import { LEGACY_ENTRY, LEGACY_ENTRY_SOURCE, runtimeFiles } from './npm-runtime-assets.mjs';
 import { PLATFORMS, platformOf, programFile, runtimeAssetName } from './npm-platforms.mjs';
@@ -212,6 +214,12 @@ export function runInstall({ main, archive, key, version, tmp }) {
   const core = run(join(folder, programFile('mixdogd', platform)), ['--version'], { env });
   const reported = core.status === 0 ? core.stdout.trim().split(/\s+/).pop() : undefined;
   if (reported !== version) problems.push(`mixdogd reports ${reported ?? `exit ${core.status}: ${core.stderr.trim()}`}, the release is ${version}`);
+  // mixdog hands a helper's line over only to a mixdogd of its own version (scripts/ci/check-program-pair.mjs).
+  const pair = pairProblem({
+    mixdog: run(join(folder, programFile('mixdog', platform)), PAIR_CHECK_ARGS, { env, cwd: tmp }),
+    mixdogd: run(join(folder, programFile('mixdogd', platform)), PAIR_CHECK_ARGS, { env, cwd: tmp }),
+  });
+  if (pair) problems.push(pair);
   const { MIXDOG_ASKPASS_ENDPOINT: _endpoint, MIXDOG_ASKPASS_TOKEN: _token, ...askpassEnv } = env;
   const askpass = run(join(folder, programFile('mixdog-askpass', platform)), ['prompt'], { env: askpassEnv });
   if (askpass.status !== 2) problems.push(`mixdog-askpass exited ${askpass.status} with no endpoint, not 2`);

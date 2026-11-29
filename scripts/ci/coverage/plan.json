@@ -1268,6 +1268,12 @@
       "owner": "release-engineering"
     },
     {
+      "glob": "native/core/vendor/secret-service/**",
+      "class": "vendor",
+      "reason": "third-party crate vendored for a [patch]; its upstream suite needs a running Secret Service and is not Mixdog's",
+      "owner": "release-engineering"
+    },
+    {
       "glob": "native/core/vendor/fancy-regex/**",
       "class": "vendor",
       "reason": "third-party crate vendored for a [patch]; its upstream suite is not Mixdog's and no workspace member depends on running it",
@@ -1993,7 +1999,7 @@
     {
       "workflow": "release.yml",
       "job": "remove-rehearsal-draft",
-      "reason": "runs only in a rehearsal and deletes that rehearsal's own draft (a tag no release has, release-state.mjs refuses any other); writes nothing else",
+      "reason": "runs only in a rehearsal; from one listing, deletes by release id the drafts under its own rehearsal tag, and the drafts under a rehearsal tag and the candidate refs of runs the Actions API shows as completed Deploy runs titled Release rehearsal (release-state.mjs rehearsalLeftovers); a public release under such a tag fails it; deletes no tag",
       "owner": "release-engineering"
     },
     {

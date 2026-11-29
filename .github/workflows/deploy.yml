@@ -727,15 +727,16 @@ jobs:
             > /tmp/current-jobs.json
           WORKFLOW_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .workflow_id)
           # The baseline is the last release: a rehearsal (run-name) builds and publishes a different job set. Rehearsals are
-          # dropped before the newest run is taken, page after page, so any number of them in a row still finds the release.
+          # dropped before the newest run is taken, page after page, so any number of them in a row still finds the release. The
+          # list is unfiltered and the outcome read from each run: a `status` filter makes it a search, which ends at 1,000 runs.
           PREVIOUS_ID=""
           page=1
           while [[ -z "$PREVIOUS_ID" ]]; do
             runs=$(gh api \
-              "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?status=success&per_page=100&page=${page}" \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?per_page=100&page=${page}" \
               --jq '.workflow_runs')
             [[ "$(jq length <<<"$runs")" -gt 0 ]] || break
-            PREVIOUS_ID=$(jq -r '[.[] | select(.display_title | startswith("Release rehearsal") | not)][0].id // empty' <<<"$runs")
+            PREVIOUS_ID=$(jq -r '[.[] | select(.conclusion == "success" and (.display_title | startswith("Release rehearsal") | not))][0].id // empty' <<<"$runs")
             page=$((page + 1))
           done
           if [[ -n "$PREVIOUS_ID" ]]; then
