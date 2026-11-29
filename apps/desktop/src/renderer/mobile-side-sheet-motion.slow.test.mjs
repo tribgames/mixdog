@@ -80,13 +80,64 @@ const PROBES = `
     return performance.now();
   };
   // The body mount: a long main-thread task two frames after the open.
-  window.longTaskLater = (ms) => requestAnimationFrame(() => requestAnimationFrame(() => {
-    const end = performance.now() + ms;
-    while (performance.now() < end) {}
-  }));
+  window.__longTaskPending = false;
+  window.longTaskLater = (ms) => {
+    window.__longTaskPending = true;
+    window.__longTask = new Promise((resolve) =>
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          const end = performance.now() + ms;
+          while (performance.now() < end) {}
+          window.__longTaskPending = false;
+          resolve();
+        })
+      )
+    );
+  };
 `;
 
-const wait = (page, ms) => page.evaluate((ms) => new Promise((resolve) => setTimeout(resolve, ms)), ms);
+async function waitForMotion(page, boundMs = 5000) {
+  await page.evaluate(async (boundMs) => {
+    const deadline = performance.now() + boundMs;
+    const nextFrames = async (count) => {
+      for (let i = 0; i < count; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
+    };
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+    for (;;) {
+      if (window.__longTaskPending && window.__longTask) {
+        const remaining = deadline - performance.now();
+        if (remaining > 0) await Promise.race([window.__longTask, pause(remaining)]);
+      }
+      await nextFrames(2);
+      const intent = document.documentElement.getAttribute('data-drawer-intent');
+      const running = document
+        .getAnimations()
+        .filter(
+          (animation) =>
+            animation.effect &&
+            Number.isFinite(animation.effect.getComputedTiming().endTime) &&
+            animation.playState === 'running'
+        );
+      if (!window.__longTaskPending && intent === null && running.length === 0) return;
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        throw new Error(
+          `sheet motion did not settle within ${boundMs}ms: ${JSON.stringify({
+            intent,
+            longTaskPending: window.__longTaskPending,
+            running: running.map((a) => ({
+              property: a.transitionProperty ?? a.animationName ?? '',
+              state: a.playState,
+            })),
+          })}`
+        );
+      }
+      if (running.length > 0) {
+        await Promise.race([Promise.all(running.map((animation) => animation.finished.catch(() => {}))), pause(remaining)]);
+      }
+    }
+  }, boundMs);
+}
 
 async function frame(page, count = 2) {
   await page.evaluate(
@@ -185,8 +236,7 @@ async function launchSheets(t) {
   );
   await page.addStyleTag({ content: styles.outputFiles[0].text });
   await page.addScriptTag({ content: PROBES });
-  await wait(page, 500);
-  await frame(page, 4);
+  await waitForMotion(page);
   t.after(() => assert.deepEqual(errors, []));
   return { page, closed: await page.evaluate(() => window.readSurfaces()) };
 }
@@ -204,7 +254,7 @@ test('the phone sheets and drawer open on the compositor', async (t) => {
   await page.tracing.start({ categories: ['blink.animations', 'devtools.timeline'] });
   for (const trigger of [() => window.setDock(true), () => window.tapDrawer(true)]) {
     await page.evaluate(`(${trigger.toString()})(); window.longTaskLater(120);`);
-    await wait(page, 700);
+    await waitForMotion(page);
   }
   const trace = JSON.parse(Buffer.from(await page.tracing.stop()).toString('utf8'));
   const animations = animationsOf(trace);
@@ -229,13 +279,13 @@ async function readOpenSurfaces(page) {
     window.setDock(true);
     window.tapDrawer(true);
   });
-  await wait(page, 700);
+  await waitForMotion(page);
   const open = await page.evaluate(() => window.readSurfaces());
   await page.evaluate(() => {
     window.setDock(false);
     window.instantDrawer(false);
   });
-  await wait(page, 500);
+  await waitForMotion(page);
   return open;
 }
 
@@ -247,7 +297,7 @@ for (const surface of SURFACES) {
     await page.evaluate(() => window.arm());
     await frame(page);
     const tapAt = await page.evaluate(`(${surface.open.toString()})()`);
-    await wait(page, 500);
+    await waitForMotion(page);
     const opening = (await page.evaluate(() => window.stop())).filter((sample) => sample.now >= tapAt);
     const first = opening.find((sample) => progress(surface, rest, sample) > 0.001);
     assert.ok(first, `${surface.label} moved`);
@@ -275,7 +325,7 @@ for (const surface of SURFACES) {
     await page.evaluate(() => window.arm());
     await frame(page);
     await page.evaluate(`(${surface.close.toString()})()`);
-    await wait(page, 500);
+    await waitForMotion(page);
     const closing = await page.evaluate(() => window.stop());
     const between = closing.filter((sample) => {
       const p = progress(surface, rest, sample);

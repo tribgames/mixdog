@@ -676,7 +676,10 @@ test('in a short pane the island scrolls inside and the composer never leaves th
       document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', width < 500);
       window.mountFixture(`short-${width}`);
     }, width);
-    await settle(page);
+    await page.evaluate(async () => {
+      window.armPainted();
+      await window.paintedUntilSettled();
+    });
     await page.evaluate(() => {
       window.armPainted();
       window.fixture.change({ approval: 640 });

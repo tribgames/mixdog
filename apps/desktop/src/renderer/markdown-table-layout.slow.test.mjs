@@ -121,6 +121,18 @@ async function openMarkdownPage(t) {
 const settle = (page) =>
   page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
+const waitForScroll = (page, selector, axis) =>
+  page.evaluate(
+    async (selector, axis) => {
+      const element = document.querySelector(selector);
+      for (let frame = 0; frame < 60 && element[axis] === 0; frame += 1) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+    },
+    selector,
+    axis
+  );
+
 const centreOf = (page, selector) =>
   page.$eval(selector, (element) => {
     const rect = element.getBoundingClientRect();
@@ -190,14 +202,14 @@ test('a few-column table with a long token scrolls sideways inside its frame on 
     await page.touchscreen.touchStart(box.x, box.y);
     for (let step = 1; step <= 6; step += 1) await page.touchscreen.touchMove(box.x - step * 20, box.y);
     await page.touchscreen.touchEnd();
-    await settle(page);
+    await waitForScroll(page, '.markdown-table', 'scrollLeft');
     const swiped = await tableGeometry(page);
     assert.ok(swiped.scrollLeft > 0, `${width}px: a sideways swipe scrolls the table: ${JSON.stringify(swiped)}`);
 
     await rewind();
     await page.mouse.move(box.x, box.y);
     await page.mouse.wheel({ deltaX: 120 });
-    await settle(page);
+    await waitForScroll(page, '.markdown-table', 'scrollLeft');
     assert.ok((await tableGeometry(page)).scrollLeft > 0, `${width}px: a sideways trackpad scroll moves the table`);
 
     await rewind();
@@ -281,6 +293,7 @@ test('a mouse reaches the hidden columns of a desktop table through its bar, and
   const box = await centreOf(page, '.markdown-table');
   await page.mouse.move(box.x, box.y);
   await page.mouse.wheel({ deltaY: 200 });
+  await waitForScroll(page, '#viewport', 'scrollTop');
   await settle(page);
   const wheeled = await page.evaluate(() => ({
     transcript: document.getElementById('viewport').scrollTop,
@@ -298,7 +311,7 @@ test('a mouse reaches the hidden columns of a desktop table through its bar, and
   await page.mouse.down();
   await page.mouse.move(bar.left + 160, bar.bottom - 4, { steps: 8 });
   await page.mouse.up();
-  await settle(page);
+  await waitForScroll(page, '.markdown-table', 'scrollLeft');
   assert.ok((await tableGeometry(page)).scrollLeft > 0, 'dragging the bar scrolls the table');
 });
 

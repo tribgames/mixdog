@@ -131,8 +131,45 @@ const PROBES = `
       }
     }).observe(panelEl(), { attributes: true });
   };
-  window.settled = async () => {
-    await sleep(700);
+  window.frames = async (count = 2) => {
+    for (let i = 0; i < count; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
+  };
+  window.settled = async (boundMs = 5000) => {
+    const deadline = performance.now() + boundMs;
+    const readRunning = () => {
+      window.probing = true;
+      const list = frameEl()
+        .getAnimations()
+        .filter((a) => a.playState === 'running');
+      window.probing = false;
+      return list;
+    };
+    for (;;) {
+      await window.frames(2);
+      const running = readRunning();
+      const transform = frameEl().style.transform;
+      const intent = document.documentElement.getAttribute('data-drawer-intent');
+      if (running.length === 0 && transform === '' && intent === null) break;
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        throw new Error(
+          'drawer did not settle within ' +
+            boundMs +
+            'ms: ' +
+            JSON.stringify({
+              transform,
+              intent,
+              running: running.map((a) => ({
+                property: a.transitionProperty ?? a.animationName ?? '',
+                state: a.playState,
+              })),
+            })
+        );
+      }
+      if (running.length > 0) {
+        await Promise.race([Promise.all(running.map((a) => a.finished.catch(() => {}))), sleep(remaining)]);
+      }
+    }
     log.length = 0;
     flips.length = 0;
   };
@@ -225,10 +262,11 @@ async function openInstantly(page) {
   await page.evaluate(() => settled());
 }
 
-/** Waits for a transform transitionend and a frame after it, then returns the log. */
+/** Waits for a transform transitionend and the inert flip, then returns the log. */
 async function finish(page) {
-  await page.waitForFunction(() => log.includes('end'), { timeout: 4000 });
-  await page.evaluate(() => sleep(50));
+  await page.waitForFunction(() => log.includes('end') && (log.includes('live') || log.includes('inert')), {
+    timeout: 4000,
+  });
   return page.evaluate(() => [...log]);
 }
 
@@ -312,7 +350,14 @@ test('a mid-travel release flips inert only after its glide, and the hold hand-o
   const page = await launch(t);
   await drag(page, 4, 280);
   await page.waitForFunction(() => log.includes('live'), { timeout: 1500 });
-  await page.evaluate(() => sleep(700));
+  await page.waitForFunction(() => log.includes('clear'), { timeout: 4000 });
+  await page.evaluate(async () => {
+    await window.frames(2);
+    window.probing = true;
+    frameEl().getAnimations();
+    window.probing = false;
+    await window.frames(2);
+  });
   const { log, flips } = await record(page);
   assert.deepEqual(log.slice(0, 3), ['run', 'end', 'live']);
   assert.deepEqual(

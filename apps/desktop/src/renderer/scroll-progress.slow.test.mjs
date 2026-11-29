@@ -44,10 +44,22 @@ const SCROLLERS = ['list', 'panels', 'transcript', 'palette'];
 
 // Everything a fade shows, read from computed style, at the given positions.
 const SAMPLE = `
+  window.waitScrollSync = async (el) => {
+    for (let frame = 0; frame < 60; frame += 1) {
+      const max = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (
+        el.style.getPropertyValue('--mx-scroll-top') === String(el.scrollTop) &&
+        el.style.getPropertyValue('--mx-scroll-max') === String(max)
+      ) {
+        return;
+      }
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  };
   window.sample = async (id, top) => {
     const el = document.getElementById(id);
     el.scrollTop = top;
-    for (let i = 0; i < 4; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
+    await window.waitScrollSync(el);
     const style = (node, pseudo) => getComputedStyle(node, pseudo);
     const fade = (node) => [style(node).getPropertyValue('--sidebar-fade-top'), style(node).getPropertyValue('--sidebar-fade-bottom')];
     const values = {
@@ -225,13 +237,14 @@ test('useScrollProgress writes the scroller position on desktop', async (t) => {
     const host = document.createElement('div');
     document.body.append(host);
     window.mountProbe(host);
-    const frames = async () => {
-      for (let i = 0; i < 3; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
-    };
-    await frames();
-    const el = document.getElementById('hooked');
+    let el = null;
+    for (let frame = 0; frame < 60; frame += 1) {
+      el = document.getElementById('hooked');
+      if (el && el.style.getPropertyValue('--mx-scroll-max') !== '') break;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
     el.scrollTop = 50;
-    await frames();
+    await window.waitScrollSync(el);
     return [el.style.getPropertyValue('--mx-scroll-top'), el.style.getPropertyValue('--mx-scroll-max')];
   });
   assert.deepEqual(hooked, ['50', '400']);
@@ -241,8 +254,9 @@ test('a list that cannot scroll has no fade until it grows scrollable', async (t
   const { page } = await fixture(t);
   const fades = () =>
     page.evaluate(async () => {
-      for (let i = 0; i < 3; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
-      const style = getComputedStyle(document.getElementById('short'));
+      const el = document.getElementById('short');
+      await window.waitScrollSync(el);
+      const style = getComputedStyle(el);
       return [style.getPropertyValue('--sidebar-fade-top'), style.getPropertyValue('--sidebar-fade-bottom')];
     });
   assert.deepEqual(await fades(), ['0px', '0px'], 'a list that cannot scroll has no fade');

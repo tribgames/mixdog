@@ -79,6 +79,18 @@ test('phone composer follows the keyboard-shrunk viewport without a double offse
   };
   const settle = (page) =>
     page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const waitForViewportHeight = (page, height) =>
+    page.evaluate(async (expected) => {
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      for (let count = 0; count < 60; count += 1) {
+        const visible = Math.round(window.visualViewport?.height ?? window.innerHeight);
+        if (visible === expected && document.documentElement.style.getPropertyValue('--vvh') === `${expected}px`) {
+          break;
+        }
+        await frame();
+      }
+      await frame();
+    }, height);
   const measure = (page) =>
     page.evaluate(() => {
       const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
@@ -124,10 +136,10 @@ test('phone composer follows the keyboard-shrunk viewport without a double offse
       hasTouch: true,
       deviceScaleFactor: 1,
     });
-    await settle(page);
+    await waitForViewportHeight(page, FULL - KEYBOARD);
     assertFrame(await measure(page), 0, FULL - KEYBOARD);
     await page.setViewport({ width: WIDTH, height: FULL, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
-    await settle(page);
+    await waitForViewportHeight(page, FULL);
     assert.deepEqual(await measure(page), resting, 'closing the keyboard restores the resting frame');
     await page.close();
   });

@@ -64,6 +64,7 @@ const HARNESS = `
     const viewport = useRef(null), content = useRef(null);
     const scrollToEndRef = useRef(() => {}), setAnchorBottomRef = useRef(() => {});
     const follow = useTranscriptFollow({ viewport, content, sessionKey: 'upward', scrollToEndRef, setAnchorBottomRef });
+    window.isFollowing = () => follow.followingRef.current;
     const [stream, setStream] = useState(live);
     useEffect(() => {
       liveListeners.add(setStream);
@@ -219,7 +220,22 @@ async function openHarness(t) {
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   await page.addScriptTag({ content: PROBES });
   await page.waitForFunction(() => document.querySelectorAll('.transcript-virtual-row').length > 0);
-  await wait(800);
+  await page.evaluate(async () => {
+    const viewport = document.querySelector('.transcript');
+    const deadline = performance.now() + 10_000;
+    let still = 0;
+    let lastTop = -1;
+    let lastHeight = -1;
+    while (still < 6 && performance.now() < deadline) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const top = viewport.scrollTop;
+      const height = viewport.scrollHeight;
+      const atTail = top > 20_000 && height - viewport.clientHeight - top <= 2;
+      still = atTail && top === lastTop && height === lastHeight ? still + 1 : 0;
+      lastTop = top;
+      lastHeight = height;
+    }
+  });
   const cdp = await page.target().createCDPSession();
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
   const top = () => page.evaluate(() => document.querySelector('.transcript').scrollTop);
@@ -285,14 +301,27 @@ test('on Android an upward touch fling from the tail runs its course while a rep
   const harness = await openHarness(t);
   const { page } = harness;
   await page.evaluate(() => window.startStream());
-  await wait(500);
+  await page.waitForFunction(
+    () => (window.streamTicks ?? 0) >= 3 && Boolean(document.querySelector('[data-timeline-key="live"]')),
+    { timeout: 10_000 }
+  );
   const toTail = async () => {
     // Back at the followed tail between flings, as a reader who returned there.
-    await page.evaluate(() => {
+    const startTicks = await page.evaluate(() => {
       const viewport = document.querySelector('.transcript');
       viewport.scrollTop = viewport.scrollHeight;
+      return window.streamTicks ?? 0;
     });
-    await wait(600);
+    await page.waitForFunction(
+      (since) => {
+        const viewport = document.querySelector('.transcript');
+        const live = document.querySelector('[data-timeline-key="live"]');
+        if (!live || window.isFollowing?.() !== true || (window.streamTicks ?? 0) < since + 2) return false;
+        return live.getBoundingClientRect().top < viewport.getBoundingClientRect().bottom;
+      },
+      { timeout: 10_000 },
+      startTicks
+    );
   };
   const ticksBefore = await page.evaluate(() => window.streamTicks);
   const { probe, motion, travel, flinging } = await upwardFlings(harness, 5, toTail);
