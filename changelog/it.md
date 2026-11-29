@@ -4,6 +4,12 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+### Modifiche
+
+- Gli errori ora mostrano un titolo breve e il passo successivo, con il testo originale in «Mostra dettagli»; gli stati transitori non vengono più mostrati come errori.
+- Migliorate nel complesso l'efficienza e la frequenza di errore degli strumenti integrati.
+- Ricerca di file e consultazione della struttura del codice più rapide nelle cartelle grandi.
+
 ### Correzioni di bug
 
 - Risolto il problema per cui i riepiloghi delle conversazioni e la pulizia della memoria non riuscivano quando i provider sono collegati solo tramite accesso; le sessioni di Antigravity si fermavano al primo riepilogo (#429, #431).
@@ -28,6 +34,16 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 - Risolto il problema per cui i server MCP lasciavano attivi i propri processi quando venivano arrestati.
 - Risolto il problema per cui `mixdog exec` terminava con un codice di uscita e una registrazione diversi rispetto alla 1.4.5 quando veniva interrotto.
 - Risolto il problema per cui l'app iOS non è stata aggiornata con 1.5.0; la build TestFlight ora corrisponde all'app Android.
+- Risolto il problema per cui l'elenco dei modelli OpenCode Go risultava vuoto senza motivo; ora vengono elencati i modelli abilitati nella console OpenCode e, quando non ne è disponibile alcuno, l'app indica cosa fare (#436).
+- Risolto il problema per cui la memoria non si avviava sugli account Windows il cui nome utente contiene caratteri non inglesi (#437).
+- Risolto il problema per cui gli altri agenti sullo stesso server venivano disconnessi con «The agent's session was closed.» quando un agente impiegava molto tempo ad aprirsi.
+- Risolto il problema per cui gli agenti Antigravity consumavano sempre più memoria nel corso di una sessione lunga.
+- Risolto il problema per cui gli agenti Antigravity compattavano ripetutamente la conversazione nelle attività lunghe senza mai concluderle.
+- Risolto il problema per cui gli agenti venivano segnalati come completati mentre il loro lavoro era ancora in corso; il report ora indica cosa è ancora in esecuzione.
+- Risolto il problema per cui numeri e parole brevi nelle conversazioni venivano nascosti dopo aver inserito un codice di accesso del dispositivo.
+- Risolto il problema per cui lo strumento memoria poteva eliminare tutte le memorie salvate a fronte di una richiesta malformata.
+- Risolto il problema per cui l'uso della memoria dell'app cresceva bruscamente man mano che la cronologia sullo schermo diventava lunga.
+- Risolto il problema per cui un agente arrestato con «Compact failed.» continuava a fallire ogni volta che veniva avviato con lo stesso tag; ora si avvia in una nuova sessione e l'errore ne indica la causa (#435).
 
 
 ## v1.5.0 - 2026-11-28

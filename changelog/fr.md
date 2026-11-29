@@ -5,6 +5,12 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+### Modifications
+
+- Les erreurs affichent désormais un titre court et la prochaine étape, avec le texte d'origine sous « Afficher les détails » ; les états transitoires ne sont plus affichés comme des erreurs.
+- Amélioration globale de l'efficacité et du taux d'erreur des outils intégrés.
+- Recherche de fichiers et consultation de la structure du code plus rapides dans les dossiers volumineux.
+
 ### Corrections de bugs
 
 - Correction de l'échec des résumés de conversation et du nettoyage de la mémoire lorsque les fournisseurs sont connectés uniquement par connexion au compte ; les sessions Antigravity s'arrêtaient au premier résumé (#429, #431).
@@ -29,6 +35,16 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 - Correction des serveurs MCP qui laissaient leurs processus actifs après leur arrêt.
 - Correction de `mixdog exec` qui se terminait avec un code de sortie et un enregistrement différents de 1.4.5 en cas d'interruption.
 - Correction de l'application iOS qui n'avait pas été mise à jour avec 1.5.0 ; le build TestFlight correspond désormais à l'application Android.
+- Correction de la liste des modèles OpenCode Go qui restait vide sans raison ; les modèles activés dans la console OpenCode sont désormais affichés et, lorsqu'aucun n'est disponible, l'application indique quoi faire (#436).
+- Correction de la mémoire qui ne démarrait pas sur les comptes Windows dont le nom d'utilisateur contient des caractères non anglais (#437).
+- Correction des autres agents du même serveur qui étaient déconnectés avec « The agent's session was closed. » lorsqu'un agent mettait du temps à s'ouvrir.
+- Correction des agents Antigravity dont la consommation de mémoire augmentait continuellement au fil d'une longue session.
+- Correction des agents Antigravity qui compactaient la conversation sans cesse sur les tâches longues sans jamais terminer.
+- Correction des agents signalés comme terminés alors que leur travail était encore en cours ; le rapport indique désormais ce qui est toujours en cours d'exécution.
+- Correction des nombres et mots courts qui étaient masqués dans les conversations après la saisie d'un code de connexion d'appareil.
+- Correction de l'outil mémoire qui pouvait supprimer toutes les mémoires enregistrées en cas de requête mal formée.
+- Correction de l'utilisation mémoire de l'application qui augmentait fortement à mesure que l'historique affiché à l'écran s'allongeait.
+- Correction d'un agent arrêté avec « Compact failed. » qui échouait de nouveau à chaque démarrage sous le même tag ; il démarre désormais dans une nouvelle session et l'échec indique sa cause (#435).
 
 
 ## v1.5.0 - 2026-11-28

@@ -4,6 +4,12 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+### Alterações
+
+- Erros agora exibem um título curto e o próximo passo, com o texto original em "Mostrar detalhes"; estados transitórios não são mais exibidos como erros.
+- Melhoria geral na eficiência e na taxa de erros das ferramentas integradas.
+- Busca de arquivos e consultas à estrutura do código mais rápidas em pastas grandes.
+
 ### Correções de bugs
 
 - Corrigido o problema em que resumos de conversas e a limpeza de memória falhavam quando os provedores estão conectados apenas por login; as sessões do Antigravity paravam no primeiro resumo (#429, #431).
@@ -28,6 +34,16 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 - Corrigido o problema em que servidores MCP deixavam seus processos em execução ao serem interrompidos.
 - Corrigido o problema em que `mixdog exec` terminava com código de saída e registro diferentes dos da 1.4.5 quando interrompido.
 - Corrigido o problema em que o app iOS não foi atualizado com a 1.5.0; o build do TestFlight agora corresponde ao app Android.
+- Corrigido o problema em que a lista de modelos do OpenCode Go ficava vazia sem motivo; os modelos ativados no console do OpenCode agora são listados e, quando nenhum está disponível, o app informa o que fazer (#436).
+- Corrigido o problema em que a memória não iniciava em contas do Windows cujo nome de usuário contém caracteres não ingleses (#437).
+- Corrigido o problema em que os outros agentes no mesmo servidor eram desconectados com "The agent's session was closed." quando um agente demorava para abrir.
+- Corrigido o problema em que agentes Antigravity consumiam cada vez mais memória ao longo de uma sessão longa.
+- Corrigido o problema em que agentes Antigravity compactavam a conversa repetidamente em tarefas longas sem nunca concluir.
+- Corrigido o problema em que agentes eram relatados como concluídos enquanto o trabalho ainda estava em andamento; o relatório agora informa o que continua em execução.
+- Corrigido o problema em que números e palavras curtas nas conversas ficavam ocultos após inserir um código de login de dispositivo.
+- Corrigido o problema em que a ferramenta de memória podia apagar todas as memórias salvas diante de uma solicitação malformada.
+- Corrigido o problema em que o uso de memória do app crescia acentuadamente conforme o histórico na tela ficava longo.
+- Corrigido o problema em que um agente interrompido com "Compact failed." voltava a falhar sempre que era iniciado com a mesma tag; agora ele inicia em uma nova sessão e a falha informa a causa (#435).
 
 
 ## v1.5.0 - 2026-11-28

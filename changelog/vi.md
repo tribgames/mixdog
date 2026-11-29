@@ -4,6 +4,12 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+### Thay đổi
+
+- Lỗi giờ đây hiển thị tiêu đề ngắn gọn cùng bước tiếp theo, còn nội dung gốc nằm trong "Hiện chi tiết"; các trạng thái tạm thời không còn hiển thị như lỗi nữa.
+- Cải thiện tổng thể hiệu quả và giảm tỷ lệ lỗi của các công cụ tích hợp sẵn.
+- Tìm kiếm tệp và tra cứu cấu trúc mã nguồn nhanh hơn trong các thư mục lớn.
+
 ### Sửa lỗi
 
 - Sửa lỗi tóm tắt cuộc trò chuyện và dọn dẹp bộ nhớ bị thất bại khi các nhà cung cấp chỉ được kết nối bằng đăng nhập; các phiên Antigravity bị dừng lại ở bản tóm tắt đầu tiên (#429, #431).
@@ -28,6 +34,16 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 - Sửa lỗi máy chủ MCP để sót tiến trình chạy nền sau khi đã dừng.
 - Sửa lỗi `mixdog exec` kết thúc với mã thoát và bản ghi khác với 1.4.5 khi bị gián đoạn.
 - Sửa lỗi ứng dụng iOS không được cập nhật cùng với 1.5.0; bản dựng TestFlight giờ đây khớp với ứng dụng Android.
+- Sửa lỗi danh sách mô hình OpenCode Go bị trống mà không có lý do; các mô hình đã bật trong bảng điều khiển OpenCode giờ được liệt kê, và khi không có mô hình nào khả dụng, ứng dụng sẽ hướng dẫn cần làm gì (#436).
+- Sửa lỗi bộ nhớ không khởi động trên các tài khoản Windows có tên người dùng chứa ký tự không phải tiếng Anh (#437).
+- Sửa lỗi các agent khác trên cùng máy chủ bị ngắt kết nối với thông báo "The agent's session was closed." khi một agent mở chậm.
+- Sửa lỗi các agent Antigravity ngày càng tiêu tốn nhiều bộ nhớ trong các phiên kéo dài.
+- Sửa lỗi các agent Antigravity liên tục nén cuộc trò chuyện lặp đi lặp lại trong các tác vụ dài và không bao giờ hoàn tất.
+- Sửa lỗi các agent bị báo là đã hoàn tất trong khi công việc vẫn đang chạy; báo cáo giờ đây nêu rõ những gì vẫn đang chạy.
+- Sửa lỗi các số và từ ngắn trong cuộc trò chuyện bị ẩn đi sau khi nhập mã đăng nhập thiết bị.
+- Sửa lỗi công cụ bộ nhớ có thể xóa toàn bộ ký ức đã lưu khi nhận yêu cầu sai định dạng.
+- Sửa lỗi mức sử dụng bộ nhớ của ứng dụng tăng vọt khi lịch sử hiển thị trên màn hình dài ra.
+- Sửa lỗi một agent dừng với thông báo "Compact failed." lại tiếp tục thất bại mỗi khi khởi chạy lại dưới cùng một thẻ; giờ đây agent bắt đầu trong một phiên mới và thông báo lỗi nêu rõ nguyên nhân (#435).
 
 
 ## v1.5.0 - 2026-11-28

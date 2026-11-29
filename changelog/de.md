@@ -4,6 +4,12 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+### Änderungen
+
+- Fehler zeigen nun eine kurze Überschrift und den nächsten Schritt an, während der Originaltext unter „Details anzeigen“ liegt; vorübergehende Zustände werden nicht mehr als Fehler angezeigt.
+- Effizienz und Fehlerrate der integrierten Werkzeuge insgesamt verbessert.
+- Schnellere Dateisuche und Codestruktur-Abfragen in großen Ordnern.
+
 ### Fehlerbehebungen
 
 - Behoben, dass Gesprächszusammenfassungen und die Speicherbereinigung fehlschlugen, wenn Anbieter nur per Anmeldung verbunden sind; Antigravity-Sitzungen blieben bei der ersten Zusammenfassung stehen (#429, #431).
@@ -28,6 +34,16 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 - Behoben, dass MCP-Server beim Beenden ihre Prozesse zurückließen.
 - Behoben, dass `mixdog exec` bei einer Unterbrechung mit einem anderen Exit-Code und Datensatz als 1.4.5 endete.
 - Behoben, dass die iOS-App mit 1.5.0 nicht aktualisiert wurde; der TestFlight-Build entspricht nun der Android-App.
+- Behoben, dass die Modellliste von OpenCode Go ohne Grund leer war; die in der OpenCode-Konsole aktivierten Modelle werden nun aufgelistet, und wenn keines verfügbar ist, zeigt die App an, was zu tun ist (#436).
+- Behoben, dass der Speicher auf Windows-Konten nicht startete, deren Benutzername nicht-englische Zeichen enthält (#437).
+- Behoben, dass die anderen Agenten auf demselben Server mit „The agent's session was closed.“ getrennt wurden, wenn sich ein Agent nur langsam öffnete.
+- Behoben, dass Antigravity-Agenten im Verlauf einer langen Sitzung immer mehr Arbeitsspeicher verbrauchten.
+- Behoben, dass Antigravity-Agenten bei langen Aufgaben die Unterhaltung immer wieder komprimierten und nie fertig wurden.
+- Behoben, dass Agenten als abgeschlossen gemeldet wurden, obwohl ihre Arbeit noch lief; der Bericht nennt nun, was noch läuft.
+- Behoben, dass nach der Eingabe eines Geräte-Anmeldecodes kurze Zahlen und Wörter in Unterhaltungen ausgeblendet wurden.
+- Behoben, dass das Speicher-Werkzeug bei einer fehlerhaften Anfrage alle gespeicherten Erinnerungen löschen konnte.
+- Behoben, dass der Speicherverbrauch der App stark anstieg, sobald der angezeigte Verlauf lang wurde.
+- Behoben, dass ein Agent, der mit „Compact failed.“ gestoppt hatte, bei jedem erneuten Start unter demselben Tag wieder fehlschlug; er startet nun in einer neuen Sitzung, und der Fehler nennt die Ursache (#435).
 
 
 ## v1.5.0 - 2026-11-28

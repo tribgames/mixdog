@@ -5,6 +5,12 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+### Cambios
+
+- Los errores ahora muestran un titular breve y el siguiente paso, con el texto original en «Mostrar detalles»; los estados transitorios ya no se muestran como errores.
+- Se mejoraron la eficiencia y la tasa de errores de las herramientas integradas en general.
+- Búsqueda de archivos y consultas de estructura de código más rápidas en carpetas grandes.
+
 ### Correcciones de errores
 
 - Se corrigió que los resúmenes de conversación y la limpieza de memoria fallaran cuando los proveedores están conectados solo mediante inicio de sesión; las sesiones de Antigravity se detenían en el primer resumen (#429, #431).
@@ -29,6 +35,16 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 - Se corrigió que los servidores MCP dejaran sus procesos en ejecución al detenerse.
 - Se corrigió que `mixdog exec` terminara con un código de salida y un registro distintos a los de 1.4.5 al interrumpirse.
 - Se corrigió que la app de iOS no se actualizara con 1.5.0; la compilación de TestFlight ahora coincide con la app de Android.
+- Se corrigió que la lista de modelos de OpenCode Go apareciera vacía sin motivo; ahora se muestran los modelos habilitados en la consola de OpenCode y, cuando no hay ninguno disponible, la app indica qué hacer (#436).
+- Se corrigió que la memoria no se iniciara en cuentas de Windows cuyo nombre de usuario contiene caracteres no ingleses (#437).
+- Se corrigió que los demás agentes del mismo servidor se desconectaran con «The agent's session was closed.» cuando un agente tardaba en abrirse.
+- Se corrigió que los agentes de Antigravity consumieran cada vez más memoria durante una sesión larga.
+- Se corrigió que los agentes de Antigravity compactaran la conversación una y otra vez en tareas largas sin llegar a terminar.
+- Se corrigió que los agentes aparecieran como finalizados mientras su trabajo seguía en ejecución; ahora el informe indica qué sigue en curso.
+- Se corrigió que se ocultaran números y palabras cortos en las conversaciones después de introducir un código de inicio de sesión de dispositivo.
+- Se corrigió que la herramienta de memoria pudiera eliminar todos los recuerdos guardados ante una solicitud mal formada.
+- Se corrigió que el uso de memoria de la app creciera bruscamente a medida que el historial en pantalla se hacía largo.
+- Se corrigió que un agente detenido con «Compact failed.» volviera a fallar cada vez que se iniciaba con la misma etiqueta; ahora se inicia en una sesión nueva y el fallo indica su causa (#435).
 
 
 ## v1.5.0 - 2026-11-28

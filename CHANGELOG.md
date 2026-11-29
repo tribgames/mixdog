@@ -5,6 +5,12 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+### Changes
+
+- Errors now show a short headline and the next step, with the original text under "Show details"; passing states are no longer shown as errors.
+- Improved the efficiency and error rate of the built-in tools overall.
+- Faster file search and code structure lookups in large folders.
+
 ### Bug fixes
 
 - Fixed conversation summaries and memory cleanup failing when providers are connected by sign-in only; Antigravity sessions stopped at the first summary (#429, #431).
@@ -29,6 +35,16 @@ the Unreleased section is empty, and stamps it with the released version.
 - Fixed MCP servers leaving their processes behind when stopped.
 - Fixed `mixdog exec` ending with a different exit code and record than 1.4.5 when interrupted.
 - Fixed the iOS app not being updated with 1.5.0; the TestFlight build now matches the Android app.
+- Fixed the OpenCode Go model list being empty with no reason; the models enabled in the OpenCode console are listed, and when none is available the app says what to do (#436).
+- Fixed memory not starting on Windows accounts whose user name contains non-English characters (#437).
+- Fixed the other agents on the same server being disconnected with "The agent's session was closed." when one agent was slow to open.
+- Fixed Antigravity agents using more and more memory over a long session.
+- Fixed Antigravity agents compacting the conversation over and over on long tasks and never finishing.
+- Fixed agents being reported as finished while their work was still running; the report now names what is still running.
+- Fixed short numbers and words in conversations being hidden after a device sign-in code was entered.
+- Fixed the memory tool being able to delete every saved memory on a malformed request.
+- Fixed the app's memory use growing sharply as the on-screen history got long.
+- Fixed an agent that stopped with "Compact failed." failing again each time it was started under the same tag; it now starts in a fresh session, and the failure states its cause (#435).
 
 
 ## v1.5.0 - 2026-11-28
