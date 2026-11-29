@@ -408,6 +408,36 @@ test('a healthy wake costs one question to the core and no re-attach', async () 
   assert.equal(await manager.wake(), false, 'the caller must run gap recovery when the core did not confirm');
 });
 
+test("a wake's confirmation is told only for the core's own yes on the connection it asked", async (t) => {
+  const { client, manager, asked, status } = rig();
+  t.after(() => manager.stop());
+  await manager.synced();
+  let told = 0;
+  const confirmed = (): void => void told++;
+  assert.equal(await manager.wake([], confirmed), true);
+  assert.equal(told, 1, 'the core confirmed the feeds');
+  asked.answer = false;
+  assert.equal(await manager.wake([], confirmed), false);
+  assert.equal(told, 1, 'a refusal is no confirmation');
+
+  // The connection the check ran on ends while the core's answer is out: the check is moot, and says so with `true`.
+  let answer!: (value: boolean) => void;
+  let askedNow!: () => void;
+  const checking = new Promise<void>((resolve) => (askedNow = resolve));
+  (client as unknown as { confirmFeeds: () => Promise<boolean> }).confirmFeeds = () =>
+    new Promise<boolean>((resolve) => {
+      answer = resolve;
+      askedNow();
+    });
+  const moot = manager.wake([], confirmed);
+  await checking;
+  status(RECONNECTING);
+  answer(true);
+  assert.equal(await moot, true);
+  assert.equal(await manager.wake([], confirmed), true, 'no connection is up to check');
+  assert.equal(told, 1, 'neither an outlived check nor one with no connection is a confirmation');
+});
+
 test('a wake while a sync is still owed waits for it before asking', async (t) => {
   const { manager, asked, held, resuming } = rig(true);
   t.after(() => manager.stop());

@@ -77,7 +77,7 @@ const CLOSE_CATEGORIES: readonly string[] = [
   'abandoned',
   'client closed',
 ];
-const closeCategory = (reason: string): string =>
+export const closeCategory = (reason: string): string =>
   CLOSE_CATEGORIES.find((c) => reason === c || reason.startsWith(`${c} `) || reason.startsWith(`${c}:`)) ?? 'other';
 /** Keepalive: the relay answers a cleartext `{"ping":1}` with `{"pong":1}`; a socket silent this long is probed, and one
  *  whose probe stays unanswered is recycled. */

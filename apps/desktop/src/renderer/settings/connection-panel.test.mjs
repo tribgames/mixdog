@@ -958,3 +958,49 @@ test('a window that can connect SSH servers shows the button and opens the conne
   await click(button);
   assert.ok(dom.document.querySelector('.conn-dialog'));
 });
+
+// Last in this file: it turns the page's timeline on, which no earlier test's surface has.
+test('a phone’s Connection panel lists its recent connection waits, each copyable as text', async (t) => {
+  const dom = installTestDom(t, { ...DOM, expose: [...DOM.expose, 'navigator'] });
+  const copied = [];
+  Object.defineProperty(dom.window.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text) => void copied.push(text) },
+  });
+  dom.window.mixdogNative = { platform: 'ios', version: '1.5.0' };
+  const { connectionTimeline, installConnectionTimeline } = await import('../remote-connection-timeline.ts');
+  installConnectionTimeline();
+  const timeline = connectionTimeline();
+  const connect = () => {
+    timeline.dialing();
+    timeline.created();
+    timeline.encrypting();
+    timeline.encrypting();
+    timeline.ready();
+    timeline.initialized();
+    timeline.synced();
+  };
+  timeline.coverHidden();
+  timeline.begin('cold');
+  connect();
+  await new Promise((r) => setTimeout(r, 30));
+  timeline.begin('redial', 'network changed');
+  connect();
+  await new Promise((r) => setTimeout(r, 30));
+
+  await act(async () => dom.root.render(React.createElement(ConnectionPanel, { api: {} })));
+  const blocks = [...dom.document.querySelectorAll('.conn-timeline-block')].map((el) => el.textContent);
+  assert.equal(blocks.length, 2);
+  assert.match(
+    blocks[0],
+    /^redial \(network changed\) · \d\d:\d\d:\d\d · total \d+ms\ndial \+\d+ms \(\d+\) · open \+\d+ms \(\d+\) · challenge .* · usable \+\d+ms \(\d+\)$/u
+  );
+  assert.match(blocks[1], /^cold · \d\d:\d\d:\d\d · total \d+ms\npage-load \+\d+ms \(\d+\) · dial \+\d+ms/u);
+
+  const copyButtons = [...dom.document.querySelectorAll('.conn-timeline-item button')];
+  assert.equal(copyButtons.length, 2);
+  await click(copyButtons[0]);
+  await settle();
+  assert.equal(copied.length, 1);
+  assert.equal(copied[0], blocks[0]);
+});

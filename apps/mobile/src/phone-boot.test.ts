@@ -15,7 +15,14 @@ import {
   NATIVE_FOREGROUND_EVENT,
   NATIVE_NETWORK_CHANGE_EVENT,
 } from '../../desktop/src/shared/native-app.ts';
-import { REMOTE_WAKE_EVENT } from '../../desktop/src/renderer/remote-connection-state.ts';
+import {
+  REMOTE_WAKE_EVENT,
+  subscribeRemoteConnectionState,
+} from '../../desktop/src/renderer/remote-connection-state.ts';
+import {
+  createConnectionTimeline,
+  type ConnectionTimeline,
+} from '../../desktop/src/renderer/remote-connection-timeline.ts';
 import type { RemoteShimContext } from '../../desktop/src/renderer/remote-shim-state.ts';
 import type { RelaySocket } from './relay-connector.ts';
 
@@ -95,6 +102,7 @@ function makeCtx(identity: Identity): RemoteShimContext {
     browserId: 'browser-1',
     serverBase: 'https://relay.invalid',
     currentToken: 'tok',
+    token: 'tok',
     e2eePairing: relayE2EEPairingMaterial(identity),
     pairingKeys: { paired: 'paired' },
     everPaired: true,
@@ -115,13 +123,17 @@ function makeCtx(identity: Identity): RemoteShimContext {
   } as unknown as RemoteShimContext;
 }
 
-/** A plain-relay socket whose far end answers E2EE, `initialize`, and `app/subscribe`, and counts cleartext pings. */
+/** A plain-relay socket whose far end answers E2EE, `initialize`, and `app/subscribe`, and counts cleartext pings. Its core
+ *  can fall silent (`holdCore`) while the relay still answers pings, and its desktop leg can go and come back on the same socket
+ *  (`park`, `rechallenge`). */
 function readyRelaySocket(identity: Identity, options: { autoPong?: boolean } = {}) {
   let server: RelayE2EEChannel | undefined;
-  const challenge = createRelayE2EEChallenge();
+  let challenge = createRelayE2EEChallenge();
   let pings = 0;
   const closes: Array<[number, string]> = [];
   let inbound: Promise<void> = Promise.resolve();
+  let coreHeld = false;
+  const heldRequests: Array<{ id?: unknown; method?: string }> = [];
   const toPhone = async (value: unknown) => {
     ws.onmessage!({ data: await server!.encryptJson(value) });
   };
@@ -132,6 +144,19 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean } = 
       return;
     }
     const msg = (await server.decryptJson(JSON.parse(String(data)))) as { id?: unknown; method?: string };
+    if (msg.method) {
+      methods.push(msg.method);
+      for (const waiter of askers.filter((w) => w.method === msg.method)) {
+        askers.splice(askers.indexOf(waiter), 1);
+        waiter.resolve();
+      }
+    }
+    if (coreHeld) heldRequests.push(msg);
+    else await answer(msg);
+  };
+  const methods: string[] = [];
+  const askers: Array<{ method: string; resolve(): void }> = [];
+  const answer = async (msg: { id?: unknown; method?: string }) => {
     if (msg.method === 'initialize') {
       await toPhone({ id: msg.id, result: conformanceOptions.initializeResult });
     } else if (msg.method === 'app/subscribe') {
@@ -170,6 +195,21 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean } = 
   return {
     ws,
     closes,
+    /** Every request and notification the core was sent on this socket, by method. */
+    methods,
+    /** Resolves once the core is sent `method` on this socket (held or not); fails the test if it is not within 2 s. */
+    asked: (method: string) =>
+      new Promise<void>((resolve, reject) => {
+        if (methods.includes(method)) return resolve();
+        const timer = setTimeout(() => reject(new Error(`${method} was never asked`)), 2_000);
+        askers.push({
+          method,
+          resolve: () => {
+            clearTimeout(timer);
+            resolve();
+          },
+        });
+      }),
     start: () =>
       queueMicrotask(() => {
         ws.onopen?.();
@@ -179,6 +219,21 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean } = 
       return pings;
     },
     sendPong: () => ws.onmessage!({ data: JSON.stringify({ pong: 1 }) }),
+    holdCore: () => {
+      coreHeld = true;
+    },
+    releaseCore: () => {
+      coreHeld = false;
+      inbound = inbound.then(async () => {
+        for (const msg of heldRequests.splice(0)) await answer(msg);
+      });
+    },
+    park: () => ws.onmessage!({ data: '{"resync":"desktop-gone"}' }),
+    rechallenge: () => {
+      server = undefined;
+      challenge = createRelayE2EEChallenge();
+      ws.onmessage!({ data: JSON.stringify(challenge) });
+    },
   };
 }
 
@@ -690,6 +745,551 @@ test('new phone dialing with hold=1 against an old relay that ignores it still m
   } finally {
     boot.resetPairing();
     await starting;
+    resetPage();
+  }
+});
+
+const WALL_START = Date.UTC(2026, 0, 1, 9, 0, 0);
+const HANDSHAKE = ['open', 'challenge', 'e2ee-ready', 'initialize', 'synced', 'usable'];
+
+/** A connection timeline on a clock only the test moves (failing from its `failAt`-th read on), whose frames paint when the test says. */
+function timelineRig(options: { coldStart?: boolean; failAt?: number } = {}) {
+  let mono = 1_000;
+  let reads = 0;
+  const frames: Array<() => void> = [];
+  let frameAsked: (() => void) | undefined;
+  const timeline = createConnectionTimeline(
+    {
+      now: () => {
+        reads += 1;
+        if (options.failAt !== undefined && reads >= options.failAt) throw new Error('clock failed');
+        return mono;
+      },
+      wallNow: () => WALL_START + mono,
+      frame: (callback) => {
+        frames.push(callback);
+        frameAsked?.();
+      },
+    },
+    options.coldStart ? { mono: 120, wall: WALL_START } : null
+  );
+  return {
+    timeline,
+    advance: (ms: number) => void (mono += ms),
+    pendingFrames: () => frames.length,
+    /** Resolves once a frame is asked for; fails the test if none is within 2 s. */
+    framed: () =>
+      frames.length > 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('no frame was asked for')), 2_000);
+            frameAsked = () => {
+              clearTimeout(timer);
+              frameAsked = undefined;
+              resolve();
+            };
+          }),
+    paint: () => {
+      for (const frame of frames.splice(0)) frame();
+    },
+    /** Resolves once `count` records exist; fails the test if they do not within 2 s. */
+    recorded: (count: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (timeline.records().length >= count) return resolve();
+        const timer = setTimeout(() => reject(new Error(`record ${count} never came`)), 2_000);
+        const off = timeline.subscribe(() => {
+          if (timeline.records().length < count) return;
+          clearTimeout(timer);
+          off();
+          resolve();
+        });
+      }),
+    summary: () =>
+      timeline.records().map((record) => ({
+        path: record.path,
+        ended: record.endedReason,
+        phases: record.phases.map((entry) => entry.phase),
+      })),
+  };
+}
+
+test('a return that begins before the suspended socket’s background close lands is timed on its own new socket', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  const rig = timelineRig({ coldStart: true });
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity);
+      sockets.push(far);
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => true,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    timeline: rig.timeline,
+    updateRequired() {},
+  });
+  try {
+    await boot.synced();
+    rig.timeline.coverHidden();
+    await rig.framed();
+    rig.paint();
+    assert.deepEqual(rig.summary(), [{ path: 'cold', ended: undefined, phases: ['page-load', 'dial', ...HANDSHAKE] }]);
+
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    emit(windowListeners, NATIVE_FOREGROUND_EVENT);
+    assert.deepEqual(sockets[0].closes, [], 'the foreground came before the suspended socket closed');
+    await rig.framed();
+    rig.paint();
+    assert.deepEqual(sockets[0].closes, [[1000, 'background']], 'its background close landed during the return');
+    assert.equal(sockets.length, 2);
+    assert.deepEqual(rig.summary()[0], { path: 'return', ended: undefined, phases: ['dial', ...HANDSHAKE] });
+    assert.equal(rig.timeline.records()[0].retries, 0, 'the old socket’s close is not a retry of the return');
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test('a probe the relay answers while the core is silent never makes a return usable', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  const rig = timelineRig({ coldStart: true });
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity, { autoPong: true });
+      sockets.push(far);
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => false,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    timeline: rig.timeline,
+    updateRequired() {},
+  });
+  try {
+    await boot.synced();
+    rig.timeline.coverHidden();
+    await rig.framed();
+    rig.paint();
+    sockets[0].holdCore();
+    doc.visibilityState = 'hidden';
+    emit(documentListeners, 'visibilitychange');
+    doc.visibilityState = 'visible';
+    emit(documentListeners, 'visibilitychange');
+    assert.equal(sockets[0].pings, 1, 'the return probed the socket it kept');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(rig.pendingFrames(), 0, 'the relay’s pong alone asks for no frame');
+    assert.equal(rig.timeline.records().length, 1, 'the return still waits for the core');
+
+    sockets[0].releaseCore();
+    await rig.framed();
+    rig.paint();
+    assert.deepEqual(rig.summary()[0], { path: 'return', ended: undefined, phases: ['probe', 'synced', 'usable'] });
+    assert.equal(sockets.length, 1, 'the kept socket served the return');
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test('a clock that fails at a later mark ends its timeline with a reason and changes nothing the connection shows', async () => {
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const win = page.window as { dispatchEvent(event: { type: string }): boolean };
+  const shown = async (timeline?: ConnectionTimeline): Promise<string[]> => {
+    resetPage();
+    const seen: string[] = [];
+    const dispatch = win.dispatchEvent;
+    win.dispatchEvent = (event) => {
+      const data = doc.documentElement.dataset;
+      seen.push(`${event.type} ${data.mixdogRemoteConnection ?? '-'} ${data.mixdogRemotePhase ?? '-'}`);
+      return dispatch(event);
+    };
+    const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+    let secondDial!: () => void;
+    const redialed = new Promise<void>((resolve) => (secondDial = resolve));
+    const boot = bootPhone(makeCtx(identity), {
+      version: conformanceOptions.clientInfo.version,
+      createSocket: () => {
+        const far = readyRelaySocket(identity);
+        sockets.push(far);
+        if (sockets.length === 2) secondDial();
+        far.start();
+        return far.ws;
+      },
+      suspendApplies: () => true,
+      visualizePanels: () => [],
+      random: () => 0.5,
+      ...(timeline ? { timeline } : {}),
+      updateRequired() {},
+    });
+    try {
+      await boot.synced();
+      timeline?.coverHidden();
+      emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+      emit(windowListeners, NATIVE_FOREGROUND_EVENT);
+      await redialed;
+      await boot.synced();
+      return seen;
+    } finally {
+      win.dispatchEvent = dispatch;
+      boot.resetPairing();
+      resetPage();
+    }
+  };
+  const untimed = await shown();
+  // Read 3 is the cold start's challenge; read 10 the return's open, after the cold start ended with the background.
+  for (const [failAt, failed] of [
+    [3, 'cold'],
+    [10, 'return'],
+  ] as const) {
+    const rig = timelineRig({ coldStart: true, failAt });
+    assert.deepEqual(await shown(rig.timeline), untimed, `a clock failing from read ${failAt} on changes nothing shown`);
+    rig.paint();
+    assert.deepEqual(
+      rig.summary().find((record) => record.ended === 'recorder fault')?.path,
+      failed,
+      'the wait running when the clock failed ended with a reason'
+    );
+  }
+});
+
+test('no timeline counts the approval: a network change or retry while the PC is asked starts none', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const ctx = makeCtx(identity);
+  ctx.everPaired = false;
+  ctx.token = '';
+  let approve!: () => void;
+  ctx.waitForCredential = () => new Promise<void>((resolve) => (approve = resolve));
+  const rig = timelineRig({ coldStart: true });
+  const boot = bootPhone(ctx, {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity);
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => false,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    timeline: rig.timeline,
+    updateRequired() {},
+  });
+  try {
+    const starting = boot.start();
+    rig.advance(60_000);
+    emit(windowListeners, NATIVE_NETWORK_CHANGE_EVENT);
+    emit(windowListeners, REMOTE_WAKE_EVENT);
+    approve();
+    await starting;
+    await boot.synced();
+    rig.timeline.coverHidden();
+    await rig.framed();
+    rig.paint();
+    assert.deepEqual(rig.summary(), [{ path: 'pairing', ended: undefined, phases: ['dial', ...HANDSHAKE] }]);
+    const [pairing] = rig.timeline.records();
+    assert.equal(pairing.startedWallMs, WALL_START + 61_000, 'it starts when the credential arrived');
+    assert.equal(pairing.totalMs, 0, 'the clock moved only while the PC was asked');
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test('a parked socket taken over for the PC’s return is timed as a reuse, never as a fresh dial', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  const rig = timelineRig({ coldStart: true });
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity);
+      sockets.push(far);
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => false,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    timeline: rig.timeline,
+    updateRequired() {},
+  });
+  try {
+    await boot.synced();
+    rig.timeline.coverHidden();
+    await rig.framed();
+    rig.paint();
+    sockets[0].park();
+    // The session handles the relay's word on its own turn; the socket waits parked for the desktop's next challenge.
+    await new Promise((r) => setImmediate(r));
+    sockets[0].rechallenge();
+    await rig.framed();
+    rig.paint();
+    assert.equal(sockets.length, 1, 'no socket was dialed');
+    assert.deepEqual(rig.summary()[0], {
+      path: 'redial',
+      ended: undefined,
+      phases: ['reuse', 'challenge', 'e2ee-ready', 'initialize', 'synced', 'usable'],
+    });
+    assert.equal(rig.timeline.records()[0].reason, 'close 1012', 'the desktop leg’s end started it');
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test('a parked socket taken over and left before its challenge is still recorded as a reuse', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  const rig = timelineRig({ coldStart: true });
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity);
+      sockets.push(far);
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => false,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    timeline: rig.timeline,
+    updateRequired() {},
+  });
+  try {
+    await boot.synced();
+    rig.timeline.coverHidden();
+    await rig.framed();
+    rig.paint();
+    // The redial's open states its phase as it starts; the connector selects the parked socket in that same turn.
+    const takeover = new Promise<void>((resolve) => {
+      const off = subscribeRemoteConnectionState(() => {
+        if (doc.documentElement.dataset.mixdogRemotePhase !== 'websocket') return;
+        off();
+        resolve();
+      });
+    });
+    sockets[0].park();
+    await takeover;
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    assert.equal(sockets.length, 1, 'the open took over the parked socket');
+    assert.deepEqual(rig.summary()[0], { path: 'redial', ended: 'background', phases: ['reuse'] });
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test('a return to a socket that connected and synced while the tab was hidden ends with a reason, asking the core nothing', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  let dialed!: () => void;
+  const firstDial = new Promise<void>((resolve) => (dialed = resolve));
+  const rig = timelineRig({ coldStart: true });
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity, { autoPong: true });
+      sockets.push(far);
+      dialed();
+      return far.ws;
+    },
+    suspendApplies: () => false,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    timeline: rig.timeline,
+    updateRequired() {},
+  });
+  try {
+    const starting = boot.start();
+    await firstDial;
+    // A plain tab keeps its socket while hidden: this one finishes its handshake and its first sync there.
+    doc.visibilityState = 'hidden';
+    emit(documentListeners, 'visibilitychange');
+    sockets[0].start();
+    await starting;
+    await boot.synced();
+    doc.visibilityState = 'visible';
+    emit(documentListeners, 'visibilitychange');
+    assert.equal(sockets[0].pings, 1, 'the return probed the socket it kept');
+    await rig.recorded(2);
+    assert.deepEqual(rig.summary(), [
+      { path: 'return', ended: 'no check due', phases: ['probe'] },
+      { path: 'cold', ended: 'background', phases: ['page-load', 'dial'] },
+    ]);
+    assert.equal(sockets[0].methods.includes('feed/heads'), false, 'no feed check was asked of the core');
+    assert.equal(sockets.length, 1);
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test('a return whose feed check is held past a silent call’s probe ends usable, with its whole duration', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  const rig = timelineRig({ coldStart: true });
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity, { autoPong: true });
+      sockets.push(far);
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => false,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    timeline: rig.timeline,
+    updateRequired() {},
+  });
+  try {
+    await boot.synced();
+    rig.timeline.coverHidden();
+    await rig.framed();
+    rig.paint();
+    sockets[0].holdCore();
+    doc.visibilityState = 'hidden';
+    emit(documentListeners, 'visibilitychange');
+    doc.visibilityState = 'visible';
+    emit(documentListeners, 'visibilitychange');
+    // The return's pong starts the feed check, which the core does not answer yet.
+    await sockets[0].asked('feed/heads');
+    rig.advance(6_000);
+    // What a call silent or overdue on the wire does (remote-shim-call-watch.ts): probe the leg, which the relay answers.
+    boot.wakeProbe();
+    assert.equal(sockets[0].pings, 2, 'the silent call probed the socket again');
+    rig.advance(1_500);
+    // The relay's answer to that probe is handled before the core's answer, which arrives after it on the same socket.
+    sockets[0].releaseCore();
+    await rig.framed();
+    rig.paint();
+    const [returned] = rig.timeline.records();
+    assert.deepEqual(
+      [returned.path, returned.endedReason, returned.phases.map(({ phase, atMs }) => [phase, atMs])],
+      [
+        'return',
+        undefined,
+        [
+          ['probe', 0],
+          ['synced', 7_500],
+          ['usable', 7_500],
+        ],
+      ]
+    );
+    assert.equal(returned.totalMs, 7_500);
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test('opens whose socket cannot be made are retries of their wait, leaving no dial behind', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  let refused = 0;
+  let thirdRefusal!: () => void;
+  const refusedThrice = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the third open never came')), 3_000);
+    thirdRefusal = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+  });
+  const rig = timelineRig({ coldStart: true });
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      refused += 1;
+      if (refused === 3) thirdRefusal();
+      throw new SyntaxError('refused socket');
+    },
+    suspendApplies: () => false,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    timeline: rig.timeline,
+    updateRequired() {},
+  });
+  const starting = boot.start().catch(() => undefined);
+  try {
+    await refusedThrice;
+    // The page leaves: the cold start ends with what it holds.
+    doc.visibilityState = 'hidden';
+    emit(documentListeners, 'visibilitychange');
+    const [cold] = rig.timeline.records();
+    assert.deepEqual(
+      [cold.path, cold.endedReason, cold.retries, cold.retryReason, cold.phases.map(({ phase }) => phase)],
+      ['cold', 'background', 2, 'open failed', ['page-load']]
+    );
+  } finally {
+    boot.resetPairing();
+    await starting;
+    resetPage();
+  }
+});
+
+test('a recorder that throws at every call stops nothing: registration, the dial, the sync and a return go on', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const ctx = makeCtx(identity);
+  let registrations = 0;
+  ctx.ensureClientRegistration = async () => void registrations++;
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  let redialed!: () => void;
+  const secondDial = new Promise<void>((resolve) => (redialed = resolve));
+  const failing = new Proxy({} as ConnectionTimeline, {
+    get() {
+      throw new Error('recorder failed');
+    },
+  });
+  const boot = bootPhone(ctx, {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity);
+      sockets.push(far);
+      if (sockets.length === 2) redialed();
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => true,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    timeline: failing,
+    updateRequired() {},
+  });
+  try {
+    await boot.start();
+    await boot.synced();
+    assert.equal(registrations, 1, 'registration ran after the recorder failed to begin');
+    assert.equal(doc.documentElement.dataset.mixdogRemoteConnection, 'connected');
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    emit(windowListeners, NATIVE_FOREGROUND_EVENT);
+    await secondDial;
+    await boot.synced();
+    assert.equal(doc.documentElement.dataset.mixdogRemoteConnection, 'connected', 'the return connected again');
+  } finally {
+    boot.resetPairing();
     resetPage();
   }
 });

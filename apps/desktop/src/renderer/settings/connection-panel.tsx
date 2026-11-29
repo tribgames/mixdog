@@ -1,5 +1,5 @@
 import { ExternalLink, Monitor, Plus, Server, Terminal, Wifi } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   DesktopApi,
   DesktopRemoteAccessInfo,
@@ -41,6 +41,8 @@ import { openSshHost, useSshHosts } from './ssh-hosts';
 import { ReopenServerWindowsToggle } from './reopen-server-windows-toggle';
 import { errorMessage } from '../editor-pane-session-errors';
 import { emptyStateHost } from '../empty-state-host';
+import { connectionTimeline, formatConnectionTimeline, type ConnectionTimeline } from '../remote-connection-timeline';
+import { copyTextToClipboard } from '../text-format';
 
 const CONNECTION_STALL_MS = 10_000;
 const RELAY_CONNECTING_MESSAGE =
@@ -190,6 +192,45 @@ function renderConnectionNote(message: string) {
   return (
     <Group title={nativeAppInfo() ? t('App') : t('Web app')}>
       <p className="settings-connection-note">{message}</p>
+    </Group>
+  );
+}
+
+function ConnectionTimingsGroup({ timeline }: { timeline: ConnectionTimeline }) {
+  const timelines = useSyncExternalStore(timeline.subscribe, timeline.records, timeline.records);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+  useEffect(() => {
+    if (copiedId === null) return undefined;
+    const timer = window.setTimeout(() => setCopiedId(null), 1_500);
+    return () => window.clearTimeout(timer);
+  }, [copiedId]);
+  const copy = (id: number, text: string): void => {
+    void copyTextToClipboard(text)
+      .then(() => setCopiedId(id))
+      .catch(() => setCopiedId(null));
+  };
+  return (
+    <Group
+      title={t('Connection timings')}
+      description={t('Recent startup and reconnect phase timings on this device.')}
+    >
+      {timelines.length === 0 ? (
+        <p className="conn-timelines-empty">{t('No connection timings recorded yet.')}</p>
+      ) : (
+        <div className="conn-timelines">
+          {timelines.map((entry) => {
+            const text = formatConnectionTimeline(entry);
+            return (
+              <div className="conn-timeline-item" key={entry.id}>
+                <pre className="conn-timeline-block">{text}</pre>
+                <ActionButton onClick={() => copy(entry.id, text)}>
+                  {copiedId === entry.id ? t('Copied') : t('Copy')}
+                </ActionButton>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </Group>
   );
 }
@@ -665,22 +706,26 @@ function ActiveConnectionPanel({ api }: { api: ConnectionPanelApi }) {
         : t(RELAY_CONNECTING_MESSAGE)
     );
     const native = nativeAppInfo();
-    if (!native?.call) return note;
+    const timeline = connectionTimeline();
+    if (!native?.call && !timeline) return note;
     // The phone app keeps its list of PCs on its own start screen.
     return (
       <>
         {note}
-        <Group title={t('Switch PC')}>
-          <ResourceRow
-            title={t('Switch or add a PC')}
-            description={t('Pick another PC or add one from the app’s start screen.')}
-            actions={
-              <ActionButton onClick={() => void native.call?.('openHostPicker').catch(() => undefined)}>
-                {t('Switch PC')}
-              </ActionButton>
-            }
-          />
-        </Group>
+        {native?.call && (
+          <Group title={t('Switch PC')}>
+            <ResourceRow
+              title={t('Switch or add a PC')}
+              description={t('Pick another PC or add one from the app’s start screen.')}
+              actions={
+                <ActionButton onClick={() => void native.call?.('openHostPicker').catch(() => undefined)}>
+                  {t('Switch PC')}
+                </ActionButton>
+              }
+            />
+          </Group>
+        )}
+        {timeline && <ConnectionTimingsGroup timeline={timeline} />}
       </>
     );
   }

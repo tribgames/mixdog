@@ -885,6 +885,35 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
   font-size: var(--mx-font-code);
   line-height: var(--mx-line-minor);
 }
+.conn-timelines-empty {
+  margin: 0;
+  padding: 14px 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-code);
+  line-height: var(--mx-line-minor);
+}
+.conn-timelines {
+  display: grid;
+  gap: 8px;
+  padding: 8px 0;
+}
+.conn-timeline-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+.conn-timeline-block {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.12);
+  font: 11px / 1.45 var(--mx-font-mono, ui-monospace, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
 .conn-page {
   min-width: 0;
   display: grid;

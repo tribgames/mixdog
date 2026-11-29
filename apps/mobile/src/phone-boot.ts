@@ -14,6 +14,7 @@ import {
   setRemoteConnectionState,
   setRemoteRedialAt,
 } from '../../desktop/src/renderer/remote-connection-state.ts';
+import { connectionTimeline, type ConnectionTimeline } from '../../desktop/src/renderer/remote-connection-timeline.ts';
 import { setRemoteHostName, setRemoteHostOpenAccess } from '../../desktop/src/renderer/remote-host-access-state.ts';
 import { publishMediaKey, revokeMediaKey } from '../../desktop/src/renderer/remote-media-lane.ts';
 import { currentDeviceId, savePcName } from '../../desktop/src/renderer/remote-saved-pcs.ts';
@@ -31,10 +32,10 @@ import {
 import { connectPhone, type PhoneClient } from './phone-client.ts';
 import { peerFlagsOf } from './phone-capabilities.ts';
 import { createLaneFeeds, type LaneFeeds } from './phone-lanes.ts';
-import type { PhoneConnection, VersionRefusal } from './phone-status.ts';
+import { terminalOfClose, type PhoneConnection, type VersionRefusal } from './phone-status.ts';
 import { createViewManager, type ViewManager } from './phone-view.ts';
-import type { RelaySocket } from './relay-connector.ts';
-import { WAKE_TRAFFIC_PROOF_MS } from './relay-session.ts';
+import type { CloseInfo, RelaySocket } from './relay-connector.ts';
+import { WAKE_TRAFFIC_PROOF_MS, closeCategory } from './relay-session.ts';
 
 /** A plain browser tab keeps its socket across a quick tab switch; installed apps and native background events suspend at once. */
 export const BACKGROUND_GRACE_MS = 30_000;
@@ -56,6 +57,8 @@ export interface PhoneEnv {
   readonly webrtc?: Parameters<typeof connectPhone>[0]['webrtc'];
   readonly random?: () => number;
   readonly now?: () => number;
+  /** Times the connection's waits; the page's own recorder (a phone's, else none) when absent. */
+  readonly timeline?: ConnectionTimeline;
   /** Recover from a core initialize refusal without touching the saved pairing. */
   updateRequired(reason: VersionRefusal): void;
 }
@@ -173,12 +176,21 @@ function applyReadyHello(
   }
 }
 
-/** Deduplicates wake-triggered feed verification checks and triggers leg recovery when the core cannot confirm feeds. */
+/** A socket end as the connection timeline names it: the category of a reason this page gave, else the code (a reason can
+ *  carry feed ids or error text). */
+function closeLabel(code: number, reason: string, info: CloseInfo): string {
+  const category = info.remote ? 'other' : closeCategory(reason);
+  return category === 'other' ? `close ${code}` : category;
+}
+
+/** Deduplicates wake-triggered feed verification checks and triggers leg recovery when the core cannot confirm feeds.
+ *  `checking`: a check is under way (one asked for meanwhile follows it). */
 function createWakeVerifier(
   getView: () => ViewManager | undefined,
   getLanes: () => LaneFeeds | undefined,
-  onRecover: () => void
-): (hint?: boolean) => void {
+  onRecover: () => void,
+  onConfirmed: () => void
+): { wakeView(hint?: boolean): void; checking(): boolean } {
   let wakeCheck: Promise<void> | undefined;
   let hintedDuringCheck = false;
   const wakeView = (hint = false): void => {
@@ -195,7 +207,9 @@ function createWakeVerifier(
       onRecover();
     };
     wakeCheck = waking
-      .wake(getLanes()?.expected())
+      .wake(getLanes()?.expected(), () => {
+        if (getView() === waking) onConfirmed();
+      })
       .then((confirmed) => {
         if (!confirmed) recover();
       }, recover)
@@ -206,11 +220,20 @@ function createWakeVerifier(
         if (again && !recovering) wakeView();
       });
   };
-  return wakeView;
+  return { wakeView, checking: () => wakeCheck !== undefined };
 }
 
 export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   const random = env.random ?? Math.random;
+  // The connection's one fault boundary toward whichever recorder it is given: nothing a recorder does reaches the connection.
+  const note = (event: (timeline: ConnectionTimeline) => void): void => {
+    try {
+      const timeline = env.timeline ?? connectionTimeline();
+      if (timeline) event(timeline);
+    } catch {
+      /* the timing is lost, the connection is not */
+    }
+  };
   let phone: PhoneClient | undefined;
   // The link of a first connection still being dialed: the page lifecycle reaches it before `phone` exists.
   let dialLink: PhoneClient['link'] | undefined;
@@ -223,6 +246,9 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   const clientListeners = new Set<(client: ProtocolClient<SessionFold>) => void>();
   const pairingResetListeners = new Set<() => void>();
   let pairingGeneration = 0;
+  // The pairing whose credential exists with the page in front: no wait is timed before it, so the user's approval never is.
+  let credentialedGeneration = -1;
+  const credentialed = (): boolean => credentialedGeneration === pairingGeneration;
   // The threads the page itself asked for (`setVisibleSessions`), kept across client replacement and apart from what storage restored.
   let explicitSelection: readonly string[] = [];
   let dial: AbortController | undefined;
@@ -234,6 +260,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   };
   const resetPairing = (): void => {
     pairingGeneration++;
+    note((t) => t.end('pairing reset'));
     clearMedia();
     dial?.abort();
     dialLink = undefined;
@@ -265,6 +292,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         setRemoteConnectionState(next.state);
         return;
       case 'connected':
+        note((t) => t.initialized());
         // A new leg is unknown to the PC until the screen reporter tells it; each connection states its visibility once.
         background = gate.hidden();
         resyncOnWake = false;
@@ -288,21 +316,24 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         return;
       case 'pairing-lost':
         ctx.connectionReady = false;
+        note((t) => t.end('pairing lost'));
         ctx.resetApprovalAndAsk(earlyUiT('Your PC disconnected this device.'));
         return;
       case 'update-required':
         ctx.connectionReady = false;
         versionRefused = true;
+        note((t) => t.end('update required'));
         env.updateRequired(next.reason);
         return;
       case 'closed':
         ctx.connectionReady = false;
+        note((t) => t.end('closed'));
     }
   };
 
   let gapGeneration: number | undefined;
   // A relay pong permits the check; only the core's answer can establish that the feeds need no recovery.
-  const wakeView = createWakeVerifier(
+  const { wakeView, checking: feedCheckUnderWay } = createWakeVerifier(
     () => view,
     () => lanes,
     () => {
@@ -310,10 +341,12 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
       // A missed feed is not repaired by reattaching only the app and thread feeds. Replace the leg so every wanted feed
       // is reattached once, with its own cursor, and no late attach can replace the recovered subscription.
       phone?.link.retire();
-    }
+    },
+    () => note((t) => t.synced())
   );
 
   const onSynced = (): void => {
+    note((t) => t.synced());
     ctx.restoredVisibleSessionIds = [];
     setRemoteConnectionState('connected');
     window.dispatchEvent(new Event(REMOTE_CONNECTION_READY_EVENT));
@@ -329,6 +362,10 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     }
   };
 
+  /** A socket that ends now is followed by a redial the user waits in front of. */
+  const redialInFront = (): boolean =>
+    !gate.hidden() && !frozen && !ctx.backgroundSuspended && credentialed() && !versionRefused;
+
   const run = async (): Promise<PhoneClient> => {
     const generation = pairingGeneration;
     const assertCurrent = (): void => {
@@ -336,9 +373,12 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     };
     const controller = new AbortController();
     dial = controller;
+    const held = Boolean(ctx.token && ctx.e2eePairing);
     await ctx.waitForCredential();
     assertCurrent();
     await gate.untilForeground(assertCurrent);
+    credentialedGeneration = generation;
+    note((t) => t.begin(held && ctx.everPaired && !ctx.approvalVerificationInFlight ? 'cold' : 'pairing'));
     await registerClient(ctx, gate, random, assertCurrent);
     assertCurrent();
     // A registration that finished after the background grace opens no socket until the page is back.
@@ -353,7 +393,17 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         return ctx.e2eePairing;
       },
       socketUrl: () => ctx.wsUrl(),
-      createSocket: env.createSocket,
+      // Called only when the connector parked no socket to take over: the open that is starting is a new dial. One that
+      // cannot make its socket has none to report a close: it ends here, and its error goes on as it was.
+      createSocket: (url) => {
+        if (generation === pairingGeneration) note((t) => t.created());
+        try {
+          return env.createSocket(url);
+        } catch (error) {
+          if (generation === pairingGeneration) note((t) => t.closed('open failed', redialInFront()));
+          throw error;
+        }
+      },
       visible: () => !gate.hidden(),
       linked: (link) => {
         if (generation === pairingGeneration) dialLink = link;
@@ -365,25 +415,33 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
       onConnection: (state) => {
         if (generation === pairingGeneration) onConnection(state);
       },
-      onClose: (code, _reason, info) => {
+      onClose: (code, reason, info) => {
         if (generation !== pairingGeneration) return;
         clearMedia();
         resyncOnWake = true;
         resyncAfterProbe = false;
         ctx.limits.resetLearnedCaps();
         if (info.remote && !phone?.link.suspended) reportRemoteConnectionIssue('websocket-closed', undefined, code);
+        note((t) => t.closed(closeLabel(code, reason, info), redialInFront() && !terminalOfClose(code, reason)));
       },
       dialing: () => {
         setRemoteRedialAt(null);
         setRemoteConnectionPhase('websocket');
+        if (generation === pairingGeneration) note((t) => t.dialing());
       },
       redialIn: (ms) => {
         if (generation === pairingGeneration) setRemoteRedialAt(Date.now() + ms);
       },
-      encrypting: () => setRemoteConnectionPhase('encryption'),
+      encrypting: () => {
+        setRemoteConnectionPhase('encryption');
+        if (generation === pairingGeneration) note((t) => t.encrypting());
+      },
       unresponsive: () => reportRemoteConnectionIssue('heartbeat-timeout'),
       probeAnswered: () => {
-        if (generation !== pairingGeneration || !resyncAfterProbe) return;
+        if (generation !== pairingGeneration) return;
+        // A later probe (a silent or overdue call's) answered while the check runs is no end of the wait.
+        note((t) => t.probeAnswered(resyncAfterProbe || feedCheckUnderWay()));
+        if (!resyncAfterProbe) return;
         resyncAfterProbe = false;
         wakeView();
       },
@@ -398,7 +456,9 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         wakeView(true);
       },
       ready: (hello, media) => {
-        if (generation === pairingGeneration) applyReadyHello(ctx, hello, media);
+        if (generation !== pairingGeneration) return;
+        applyReadyHello(ctx, hello, media);
+        note((t) => t.ready());
       },
       screen: {
         active: () => !background,
@@ -476,12 +536,14 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     ctx.backgroundSuspended = true;
     resyncOnWake = true;
     setRemoteConnectionState('connecting');
+    note((t) => t.released());
     currentLink()?.suspend();
   };
   const enterBackground = (immediate: boolean): void => {
     wasHidden = true;
     currentLink()?.hidden();
     resyncOnWake = true;
+    note((t) => t.away('background'));
     if (!env.suspendApplies()) return;
     if (!background) {
       background = true;
@@ -506,6 +568,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   const recycleForNetworkChange = (): void => {
     if (versionRefused || gate.hidden() || frozen || ctx.backgroundSuspended) return;
     resyncOnWake = true;
+    if (credentialed()) note((t) => t.begin('redial', 'network changed'));
     if (!phone) {
       dialLink?.wake({ force: true, recycle: 'network changed' });
       gate.release();
@@ -546,6 +609,11 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     if (ctx.backgroundSuspended) beginRemoteConnectionTimeline('wake');
     ctx.backgroundSuspended = false;
     const force = event?.type === 'online' || event?.type === REMOTE_WAKE_EVENT;
+    if (credentialed()) {
+      if (wasAway) note((t) => t.begin('return'));
+      else if (force && !ctx.connectionReady)
+        note((t) => t.begin('redial', event?.type === REMOTE_WAKE_EVENT ? 'manual retry' : 'online'));
+    }
     const wakeOptions = recycle ? { force, recycle } : { force };
     if (!phone) {
       // Before the first connection the redial wait (up to 60 s) and a suspension are the link's: a wake releases both.
@@ -565,6 +633,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     frozen = true;
     wasFrozen = true;
     resyncOnWake = true;
+    note((t) => t.away('frozen'));
   });
   document.addEventListener('visibilitychange', wake);
   document.addEventListener('resume', wake);

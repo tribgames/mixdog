@@ -14,6 +14,7 @@ import { ownScrollWrites } from './own-scroll-writes';
 import { DesktopBootFailure, DesktopLoadingSurface } from './RendererRecovery';
 import { t } from './i18n';
 import { currentRemoteConnectionState, subscribeRemoteConnectionState } from './remote-connection-state';
+import { connectionTimeline } from './remote-connection-timeline';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { releaseStartupReads } from './startup-reads';
 
@@ -324,6 +325,9 @@ export function DesktopBootGate({
     }
     return onFirstConversationPaint(releaseStartupReads);
   }, [handoffComplete, timedOut]);
+  useEffect(() => {
+    if (remote && handoffComplete) connectionTimeline()?.coverHidden();
+  }, [handoffComplete, remote]);
 
   const gateRef = useRef<HTMLDivElement>(null);
   const [brandSettled, setBrandSettled] = useState(false);

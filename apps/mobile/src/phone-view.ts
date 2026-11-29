@@ -60,8 +60,9 @@ export interface ViewManager {
   set(threadIds: readonly string[]): Promise<boolean>;
   /** Asks the core again for the app feed and every open thread (they resume from where they were): the page doubts the stream, e.g. after a wake. Settles like `set`. */
   resync(): Promise<boolean>;
-  /** Checks continuity in one core request. False means gap recovery is needed. */
-  wake(expectedFeeds?: readonly string[]): Promise<boolean>;
+  /** Checks continuity in one core request. False means gap recovery is needed. `confirmed` (which must not throw) runs only when the
+   *  core itself confirmed the feeds of the connection the check ran on, never for a check that connection outlived. */
+  wake(expectedFeeds?: readonly string[], confirmed?: () => void): Promise<boolean>;
   /** The gate of what needs only the app feed (the conversation list): the connection's app subscription is attached, whatever its
    *  threads are doing. Rejects as interrupted when the connection ends first. */
   appSynced(): Promise<void>;
@@ -401,7 +402,7 @@ export function createViewManager(
       await sync.request();
       return true;
     },
-    async wake(expectedFeeds = []) {
+    async wake(expectedFeeds = [], onConfirmed) {
       if (!live()) return true;
       const mine = connection;
       try {
@@ -409,7 +410,9 @@ export function createViewManager(
         if (mine !== connection) return true;
         // Under the watch of the sync it checks: an unanswered check fails as that watch does, which recovers the leg.
         const confirmed = await underDeadline((c) => c.confirmFeeds([APP_FEED, ...open, ...expectedFeeds]));
-        return mine !== connection || confirmed;
+        if (mine !== connection) return true;
+        if (confirmed) onConfirmed?.();
+        return confirmed;
       } catch (error) {
         if (mine !== connection) return true;
         throw error;

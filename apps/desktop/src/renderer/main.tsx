@@ -1,3 +1,4 @@
+import './remote-bundle-start';
 import './process-shim';
 import { nativeAppInfo } from '../shared/native-app';
 import { installShellUpdateState, recoverShellBootstrap } from './shell-update-state';
