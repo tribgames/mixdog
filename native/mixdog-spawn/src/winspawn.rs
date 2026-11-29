@@ -374,7 +374,19 @@ pub(crate) fn spawn(job: HANDLE, join: Join, spec: &Spawn<'_>) -> io::Result<Win
 }
 
 /// [`spawn`], running `observe` at each [`Stage`] of the start, in order, before this returns.
-pub(crate) fn spawn_observed(job: HANDLE, join: Join, spec: &Spawn<'_>, mut observe: impl FnMut(Stage)) -> io::Result<WinProcess> {
+pub(crate) fn spawn_observed(job: HANDLE, join: Join, spec: &Spawn<'_>, observe: impl FnMut(Stage)) -> io::Result<WinProcess> {
+    spawn_observed_until(job, join, spec, observe, || false)
+}
+
+/// [`spawn_observed`], terminating the suspended child without resuming it when `abandoned` is true
+/// before `ResumeThread` (for [`Join::BeforeRun`]).
+pub(crate) fn spawn_observed_until(
+    job: HANDLE,
+    join: Join,
+    spec: &Spawn<'_>,
+    mut observe: impl FnMut(Stage),
+    abandoned: impl Fn() -> bool,
+) -> io::Result<WinProcess> {
     ensure_spec_has_no_nuls(spec)?;
     let application = resolve_program(spec.program, spec.env)?;
     let null_device;
@@ -453,7 +465,13 @@ pub(crate) fn spawn_observed(job: HANDLE, join: Join, spec: &Spawn<'_>, mut obse
         Err(io::Error::last_os_error())
     } else {
         observe(Stage::Joined);
-        if unsafe { ResumeThread(info.hThread) } == u32::MAX { Err(io::Error::last_os_error()) } else { Ok(()) }
+        if abandoned() {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "spawn abandoned"))
+        } else if unsafe { ResumeThread(info.hThread) } == u32::MAX {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
     };
     unsafe { CloseHandle(info.hThread) };
     if let Err(error) = started {

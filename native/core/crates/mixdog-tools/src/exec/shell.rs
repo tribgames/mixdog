@@ -79,6 +79,7 @@ use super::jobs::ExecRuntime;
 use super::jobs::ExitFacts;
 use super::jobs::Job;
 use super::jobs::ReadOptions;
+use super::jobs::StartError;
 use super::jobs::shown_path;
 use super::jobs::signal_name;
 use super::normalize_string_list_args;
@@ -99,6 +100,9 @@ const SHELL_HOLD_MIN_MS: u64 = 1_000;
 const SHELL_HOLD_MAX_MS: u64 = 600_000;
 /// Default admission-wait ceiling (`SHELL_ADMISSION_WAIT_MS` in `shell-command.mjs`). 0 disables the ceiling.
 const SHELL_ADMISSION_WAIT_DEFAULT_MS: u64 = 30_000;
+/// Maximum time a shell spawn itself may wait for process creation when the call has no shorter
+/// deadline (matches `LaneKind::SpawnIo`'s 30 s lease; replaces v1.4.5 `shell-spawn-retry.mjs`).
+const SHELL_SPAWN_TIMEOUT_MS: u64 = 30_000;
 /// The hold of an explicit background start: long enough for the child to be spawned and
 /// promoted, short enough to return at once.
 const BACKGROUND_START_HOLD_MS: u64 = 1;
@@ -429,11 +433,21 @@ async fn resolve_cwd(ctx: &ToolContext, requested: Option<String>) -> Result<Abs
     }
 }
 
-fn spawn_failure(error: ProcessError) -> ToolError {
+const CHANGE_SHELL_HINT: &str = "you can change the system shell in Settings.";
+
+/// The system shell setting chooses among PowerShell programs on Windows only, so only their starts are hinted.
+fn shell_is_settable(program: &str) -> bool {
+    let stem = std::path::Path::new(program).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_lowercase();
+    cfg!(windows) && matches!(stem.as_str(), "pwsh" | "powershell")
+}
+
+fn spawn_failure(error: ProcessError, program: &str, is_shell: bool) -> ToolError {
+    let suffix = if is_shell && shell_is_settable(program) { format!("; {CHANGE_SHELL_HINT}") } else { String::new() };
     let (code, detail) = match error {
-        ProcessError::PermissionDenied { program, os_code } => {
-            (ToolErrorCode::PermissionDenied, format!("the system refused to start {program}: {}", mixdog_core_api::domain::process::refusal_reason(os_code)))
-        }
+        ProcessError::PermissionDenied { program, os_code } => (
+            ToolErrorCode::PermissionDenied,
+            format!("the system refused to start {program}: {}{suffix}", mixdog_core_api::domain::process::refusal_reason(os_code)),
+        ),
         ProcessError::StartUnended { program, pid, error, ending } => {
             (ToolErrorCode::Io { os_code: None }, mixdog_core_api::domain::process::unended_start(&program, pid, &error, &ending))
         }
@@ -443,12 +457,64 @@ fn spawn_failure(error: ProcessError) -> ToolError {
         ),
         ProcessError::ProgramNotFound { program } => (
             ToolErrorCode::Unavailable { capability: "shell".into(), reason: format!("program not found: {program}") },
-            format!("shell program not found: {program}"),
+            format!("shell program not found: {program}{suffix}"),
         ),
-        ProcessError::Io { os_code } => (ToolErrorCode::Io { os_code }, "failed to start the command".to_owned()),
-        other => (ToolErrorCode::Unavailable { capability: "shell".into(), reason: format!("{other:?}") }, "failed to start the command".to_owned()),
+        ProcessError::Io { os_code } => {
+            let detail = if is_shell {
+                match os_code {
+                    Some(code) => format!("failed to start {program}: {}{suffix}", std::io::Error::from_raw_os_error(code)),
+                    None => format!("failed to start {program}{suffix}"),
+                }
+            } else {
+                "failed to start the command".to_owned()
+            };
+            (ToolErrorCode::Io { os_code }, detail)
+        }
+        other => (
+            ToolErrorCode::Unavailable { capability: "shell".into(), reason: format!("{other:?}") },
+            if is_shell { format!("failed to start {program}{suffix}") } else { "failed to start the command".to_owned() },
+        ),
     };
     failed(code, format!("Error: [shell-tool-failed] [spawn failed]\n\n{detail}"))
+}
+
+pub(super) fn start_failure(error: StartError, fallback_shell: &str) -> ToolError {
+    match error {
+        StartError::Cancelled => failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")),
+        StartError::TimedOut { timeout_ms, program, is_shell } => {
+            let program = program.as_deref().unwrap_or(fallback_shell);
+            let detail = if is_shell && shell_is_settable(program) {
+                format!("starting {program} timed out after {timeout_ms}ms; {CHANGE_SHELL_HINT}")
+            } else {
+                format!("starting {program} timed out after {timeout_ms}ms")
+            };
+            failed(ToolErrorCode::DeadlineExceeded { partial: false }, format!("Error: [shell-tool-failed] [spawn failed]\n\n{detail}"))
+        }
+        StartError::Spawn { error, program, is_shell } => {
+            let program = program.as_deref().unwrap_or(fallback_shell);
+            spawn_failure(error, program, is_shell)
+        }
+    }
+}
+
+/// Bounds process creation by the tightest applicable deadline: the call's own run limit
+/// (`timeout_ms` / rewrite cap, or background limit), the caller's `answer_by` deadline, and
+/// `SHELL_SPAWN_TIMEOUT_MS` so an unresponsive shell binary cannot hang calls without `timeout_ms`.
+pub(super) fn spawn_limit(time_limit: u64, background_limit: u64, answer_by: Option<std::time::Instant>) -> (Duration, u64) {
+    let mut best_ms = SHELL_SPAWN_TIMEOUT_MS;
+    if time_limit > 0 {
+        best_ms = best_ms.min(time_limit);
+    } else if background_limit > 0 {
+        best_ms = best_ms.min(background_limit);
+    }
+    let best = Duration::from_millis(best_ms);
+    if let Some(by) = answer_by {
+        let rem = by.saturating_duration_since(std::time::Instant::now());
+        if rem <= best {
+            return (rem, rem.as_millis() as u64);
+        }
+    }
+    (best, best_ms)
 }
 
 /// The shell was ended by its run limit (the answer is the timeout's, as in Node, whose limit runs from the hand-off).
@@ -943,6 +1009,7 @@ async fn shell_command_spec(
         if std::env::var("MIXDOG_BASH_SNAPSHOT").as_deref() != Ok("off")
             && let (Some(data), Some(dir)) = (runtime.config.data_dir.as_deref(), launcher_dir)
         {
+            // Runs before the call's spawn limit; bounded by `SNAPSHOT_TIMEOUT` (10 s) and `cancel`.
             let snapshot = runtime
                 .snapshots
                 .get(SnapshotRequest {
@@ -1092,6 +1159,7 @@ async fn run_queued_shell(q: QueuedShell) {
             return;
         }
     };
+    let fallback_shell = q.shell_program.clone();
     let SpawnPlan { spec, env, tee_path, fed_script } = prepare_shell_spawn(
         &q.runtime,
         &q.processes,
@@ -1126,12 +1194,17 @@ async fn run_queued_shell(q: QueuedShell) {
         owner: ProcessOwner::Tool { thread_id: q.thread_id, tool_call_id: q.call_id },
         time_limit: (q.time_limit > 0).then(|| Duration::from_millis(q.time_limit)),
     };
-    if let Err(error) = q.runtime.attach_queued(&q.job, &q.processes, request, q.logs, &q.queued_cancel).await {
+    let queued_spawn_limit = Some(spawn_limit(q.time_limit, q.background_limit, None));
+    if let Err(error) = q.runtime.attach_queued(&q.job, &q.processes, request, q.logs, &q.queued_cancel, queued_spawn_limit).await {
         for path in q.hoist_path.iter().chain(tee_path.iter()) {
             q.runtime.remove_unused(path.clone()).await;
         }
         drop(lease);
-        q.runtime.finish_queued_unstarted(&q.job, ExitFacts::failed(Some(spawn_failure(error).message_for_model))).await;
+        let facts = match error {
+            StartError::Cancelled => ExitFacts::cancelled(),
+            other => ExitFacts::failed(Some(start_failure(other, &fallback_shell).message_for_model)),
+        };
+        q.runtime.finish_queued_unstarted(&q.job, facts).await;
         return;
     }
     if let Some(script) = fed_script {
@@ -1442,6 +1515,7 @@ impl ShellTool {
             }
         };
 
+        let fallback_shell = shell_program.clone();
         let SpawnPlan { spec, env: spawn_env, tee_path, fed_script } = prepare_shell_spawn(
             runtime,
             &ctx.processes,
@@ -1456,6 +1530,12 @@ impl ShellTool {
             launcher_dir.as_deref(),
         )
         .await;
+        if ctx.cancel.is_cancelled() {
+            for path in hoist_path.iter().chain(tee_path.iter()) {
+                runtime.remove_unused(path.clone()).await;
+            }
+            return Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")));
+        }
 
         let request = SpawnRequest {
             handle: ProcessHandle(task_id.clone()),
@@ -1478,6 +1558,7 @@ impl ShellTool {
             _ => None,
         };
         let hand_off = super::standby::hand_off_prelude(&request.env, &request.cwd.as_path().to_string_lossy());
+        let start_limit = Some(spawn_limit(time_limit, background_limit, ctx.options.answer_by));
         let started = runtime
             .start(
                 &ctx.processes,
@@ -1489,6 +1570,8 @@ impl ShellTool {
                 time_limit.max(background_limit),
                 ctx.review.clone(),
                 ctx.options.notify.clone(),
+                &ctx.cancel,
+                start_limit,
             )
             .await;
         let job = match started {
@@ -1497,7 +1580,7 @@ impl ShellTool {
                 for path in hoist_path.iter().chain(tee_path.iter()) {
                     runtime.remove_unused(path.clone()).await;
                 }
-                return Err(spawn_failure(error));
+                return Err(start_failure(error, &fallback_shell));
             }
         };
         let input_failed = fed_script.map(|script| feed_script(&ctx.processes, &job, script, &fresh, &hand_off));

@@ -114,6 +114,8 @@ struct State {
 pub struct Standby {
     state: Mutex<State>,
     seq: AtomicU64,
+    /// Cancelled on shutdown so an in-flight standby warmup abandons promptly.
+    cancel: tokio_util::sync::CancellationToken,
     /// Signalled whenever a standby is parked.
     parked_signal: tokio::sync::Notify,
 }
@@ -170,9 +172,14 @@ impl Standby {
             owner: ProcessOwner::Internal,
             time_limit: None,
         };
-        let (standby, processes, shell, env) = (Arc::clone(self), Arc::clone(processes), shell.to_owned(), signature(env));
+        let (standby, processes, shell, env, cancel) = (Arc::clone(self), Arc::clone(processes), shell.to_owned(), signature(env), self.cancel.clone());
         mixdog_rt::spawn("shell-standby", TaskClass::Work, async move {
-            let spawned = processes.spawn(request).await.is_ok();
+            let spawned = tokio::select! {
+                biased;
+                () = cancel.cancelled() => false,
+                () = mixdog_rt::time::sleep(Duration::from_secs(30)) => false,
+                res = processes.spawn(request) => res.is_ok(),
+            };
             let mut state = standby.state();
             state.warming = false;
             if !spawned {
@@ -207,6 +214,7 @@ impl Standby {
 
     /// Shutdown: the parked standby is ended and none is parked after it.
     pub fn end(&self) {
+        self.cancel.cancel();
         let mut state = self.state();
         state.closed = true;
         if let Some(parked) = state.parked.take() {

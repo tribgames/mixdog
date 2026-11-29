@@ -17,6 +17,7 @@ use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
 use mixdog_core_api::domain::common::EventSource;
+use mixdog_core_api::domain::process::CommandSpec;
 use mixdog_core_api::domain::process::ExitStatus;
 use mixdog_core_api::domain::process::KillReason;
 use mixdog_core_api::domain::process::OutputStream;
@@ -2551,7 +2552,24 @@ impl ExecRuntime {
         });
         quietest(silences, silence_warn_ms())
     }
+}
 
+/// Why [`ExecRuntime::start`] or [`ExecRuntime::attach_queued`] did not obtain a running process.
+#[derive(Debug)]
+pub enum StartError {
+    Cancelled,
+    TimedOut { timeout_ms: u64, program: Option<String>, is_shell: bool },
+    Spawn { error: ProcessError, program: Option<String>, is_shell: bool },
+}
+
+fn request_target(command: &CommandSpec) -> (Option<String>, bool) {
+    match command {
+        CommandSpec::Argv { program, .. } => (Some(program.clone()), false),
+        CommandSpec::Shell { shell, .. } => (shell.clone(), true),
+    }
+}
+
+impl ExecRuntime {
     pub fn now_ms(&self) -> u64 {
         (self.config.now_ms)()
     }
@@ -2570,12 +2588,14 @@ impl ExecRuntime {
         time_limit_ms: u64,
         review: Option<Arc<dyn TurnReviewApi>>,
         notify: Option<ToolNotify>,
-    ) -> Result<Arc<Job>, ProcessError> {
+        cancel: &CancellationToken,
+        spawn_limit: Option<(Duration, u64)>,
+    ) -> Result<Arc<Job>, StartError> {
         let cwd = request.cwd.as_path().to_string_lossy().into_owned();
         let [stdout_log, stderr_log] = spill::log_paths(&self.config.spill_dir, &task_id);
         let logs = spill::LogWriter::new(self.config.lanes.pty, &stdout_log, &stderr_log);
         self.ensure_log_sweep();
-        let (handle, source, pid) = Self::spawn_or_claim(processes, request, standby).await?;
+        let (handle, source, pid) = Self::spawn_or_claim(processes, request, standby, cancel, spawn_limit).await?;
         let (settled, _) = watch::channel(false);
         let started_ms = self.now_ms();
         let oem = self.config.oem;
@@ -2687,8 +2707,9 @@ impl ExecRuntime {
         request: SpawnRequest,
         logs: spill::LogWriter,
         cancel: &CancellationToken,
-    ) -> Result<(), ProcessError> {
-        let (handle, source, pid) = Self::spawn_or_claim(processes, request, None).await?;
+        spawn_limit: Option<(Duration, u64)>,
+    ) -> Result<(), StartError> {
+        let (handle, source, pid) = Self::spawn_or_claim(processes, request, None, cancel, spawn_limit).await?;
         let _ = self.config.tasks.attach_process(&job.id, handle.clone());
         let cancelled = {
             let mut state = job.state();
@@ -2755,7 +2776,15 @@ impl ExecRuntime {
         processes: &Arc<dyn ProcessManager>,
         request: SpawnRequest,
         standby: Option<ProcessHandle>,
-    ) -> Result<(ProcessHandle, Box<dyn EventSource<ProcessEvent>>, u32), ProcessError> {
+        cancel: &CancellationToken,
+        spawn_limit: Option<(Duration, u64)>,
+    ) -> Result<(ProcessHandle, Box<dyn EventSource<ProcessEvent>>, u32), StartError> {
+        if cancel.is_cancelled() {
+            if let Some(parked) = standby {
+                let _ = processes.kill(&parked);
+            }
+            return Err(StartError::Cancelled);
+        }
         let handle = request.handle.clone();
         let claimed = standby.filter(|parked| {
             let claimed = processes.claim(parked, request.owner.clone(), request.time_limit).is_ok();
@@ -2764,14 +2793,30 @@ impl ExecRuntime {
             }
             claimed
         });
+        let (program, is_shell) = request_target(&request.command);
         match claimed {
             Some(parked) => {
-                let source = processes.subscribe_holding(&parked, Some(0))?;
+                let source = processes.subscribe_holding(&parked, Some(0)).map_err(|error| StartError::Spawn { error, program, is_shell })?;
                 let pid = processes.list().into_iter().find(|info| info.handle == parked).map_or(0, |info| info.pid);
                 Ok((parked, source, pid))
             }
             None => {
-                let (spawned, source) = processes.spawn_subscribed(request).await?;
+                // Dropping the spawn future abandons the launch (`LocalProcessManager::Abandon`):
+                // queued starts drop unrun and late-returning children are killed without running.
+                let spawn = processes.spawn_subscribed(request);
+                let (spawned, source) = match spawn_limit {
+                    Some((dur, reported_ms)) => tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(StartError::Cancelled),
+                        () = mixdog_rt::time::sleep(dur) => return Err(StartError::TimedOut { timeout_ms: reported_ms, program, is_shell }),
+                        res = spawn => res.map_err(|error| StartError::Spawn { error, program, is_shell })?,
+                    },
+                    None => tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(StartError::Cancelled),
+                        res = spawn => res.map_err(|error| StartError::Spawn { error, program, is_shell })?,
+                    },
+                };
                 Ok((handle, source, spawned.pid))
             }
         }

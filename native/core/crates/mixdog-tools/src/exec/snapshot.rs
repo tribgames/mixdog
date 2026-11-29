@@ -212,9 +212,13 @@ impl Snapshots {
             time_limit: Some(SNAPSHOT_TIMEOUT),
         };
         let mut finished_ok = false;
-        if request.processes.spawn(spawn).await.is_ok()
-            && let Ok(mut source) = request.processes.subscribe(&handle, Some(0))
-        {
+        let spawned = tokio::select! {
+            biased;
+            () = request.cancel.cancelled() => false,
+            () = mixdog_rt::time::sleep(SNAPSHOT_TIMEOUT) => false,
+            res = request.processes.spawn(spawn) => res.is_ok(),
+        };
+        if spawned && let Ok(mut source) = request.processes.subscribe(&handle, Some(0)) {
             let mut stopped = false;
             loop {
                 let event = tokio::select! {

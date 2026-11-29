@@ -84,6 +84,38 @@ async fn run_limit_ends_with_time_limit_and_reports_124() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn delayed_start_still_gets_its_full_time_limit_after_launch() {
+    struct ReleaseWindow;
+    impl Drop for ReleaseWindow {
+        fn drop(&mut self) {
+            mixdog_spawn::testing::release_launch_window();
+        }
+    }
+
+    let m = manager();
+    let h = handle("delayed-time-limit");
+    let mut req = request(&h, long_sleep());
+    let limit = Duration::from_millis(500);
+    req.time_limit = Some(limit);
+
+    mixdog_spawn::testing::arm_launch_window();
+    let guard = ReleaseWindow;
+    let spawn_manager = m.clone();
+    let spawn_task = tokio::spawn(async move { spawn_manager.spawn(req).await });
+    tokio::task::spawn_blocking(mixdog_spawn::testing::wait_launch_window_entered).await.unwrap();
+    // Delay the start longer than `time_limit`: the run limit begins after launch, not at queue.
+    mixdog_rt::time::sleep(Duration::from_millis(650)).await;
+    drop(guard);
+
+    spawn_task.await.unwrap().unwrap();
+    let after_start = Instant::now();
+    let (_, exit) = collect(&m, &h).await;
+    let ran = after_start.elapsed();
+    assert_eq!(exit.killed, Some(KillReason::TimeLimit));
+    assert!(ran >= Duration::from_millis(300), "child lost its post-start time_limit to start delay: ran only {ran:?} of {limit:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stdin_reaches_the_process_and_closing_ends_it() {
     let m = manager();
     let h = handle("stdin");

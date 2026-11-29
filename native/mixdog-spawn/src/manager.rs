@@ -918,6 +918,7 @@ fn start_piped(
     request: &SpawnRequest,
     env: &[(std::ffi::OsString, std::ffi::OsString)],
     containment: &Containment,
+    abandoned: &(dyn Fn() -> bool + Sync),
 ) -> std::io::Result<Started> {
     use std::os::windows::io::AsHandle;
     #[cfg(feature = "core-test")]
@@ -940,7 +941,7 @@ fn start_piped(
     let observe = crate::testing::spawn_window;
     #[cfg(not(feature = "core-test"))]
     let observe = |_: crate::winspawn::Stage| {};
-    let process = crate::winspawn::spawn_observed(
+    let process = crate::winspawn::spawn_observed_until(
         containment.job(),
         crate::winspawn::Join::BeforeRun,
         &crate::winspawn::Spawn {
@@ -955,6 +956,7 @@ fn start_piped(
             },
         },
         observe,
+        abandoned,
     )?;
     // The ends the child owns close here; the readers see the end of the stream when the tree is
     // gone.
@@ -970,6 +972,9 @@ fn start_piped(
     request: &SpawnRequest,
     env: &[(std::ffi::OsString, std::ffi::OsString)],
     containment: &Containment,
+    // Unix `cmd.spawn()` cannot be abandoned mid-call; a child whose exec unblocks late runs
+    // until the worker sees `LaunchTarget::Cancelled` in `launch_with_cancel` and kills it.
+    _abandoned: &(dyn Fn() -> bool + Sync),
 ) -> std::io::Result<Started> {
     use std::process::Stdio;
     let mut cmd = launch.command(request.cwd.as_path(), env);
@@ -1229,12 +1234,15 @@ async fn node_pty_end(proc: &Proc, drain: &Drain) {
 }
 
 /// Creates the process and its threads; runs on io-spawn.
+#[allow(clippy::too_many_arguments, reason = "Internal launch path threading cancellation state without extra allocation.")]
 fn launch_process(
     inner: &Arc<Inner>,
     mut admission: Admission,
     request: SpawnRequest,
     options: SpawnOptions,
     subscribe: bool,
+    gone: &CancellationToken,
+    abandoned: &(dyn Fn() -> bool + Sync),
 ) -> Result<(SpawnedProcess, Arc<Proc>, Arc<Feed>, Option<crate::feed::Subscription>), ProcessError> {
     let launch = Launch::of(&request.command, &inner.config.default_shell);
     let env = environment(&request.env);
@@ -1246,7 +1254,7 @@ fn launch_process(
         ProcessOwner::ComputerHelper { scope: Some(scope) } => Some(Arc::clone(&scope.0)),
         _ => None,
     };
-    let (started, mut commit) = start_under_scope(inner, &launch, &request, &env, &containment, scope.as_deref())?;
+    let (started, mut commit) = start_under_scope(inner, &launch, &request, &env, &containment, scope.as_deref(), gone, abandoned)?;
 
     let Started { root, pty, readers, writer } = started;
     let pid = root.pid();
@@ -1351,6 +1359,7 @@ fn launch_process(
     Ok((SpawnedProcess { handle, pid }, proc, feed, first))
 }
 
+#[allow(clippy::too_many_arguments, reason = "Internal launch helper threading cancellation state across retries.")]
 fn start_under_scope<'a>(
     inner: &Inner,
     launch: &Launch,
@@ -1358,34 +1367,48 @@ fn start_under_scope<'a>(
     env: &[(std::ffi::OsString, std::ffi::OsString)],
     containment: &Containment,
     scope: Option<&'a dyn LaunchAuthority>,
+    gone: &CancellationToken,
+    abandoned: &(dyn Fn() -> bool + Sync),
 ) -> Result<(Started, Option<Box<dyn LaunchCommit + 'a>>), ProcessError> {
     let mut attempt = 0;
     loop {
+        if abandoned() {
+            return Err(ProcessError::Revoked);
+        }
         let commit = match scope {
             Some(scope) => Some(scope.begin().ok_or(ProcessError::Revoked)?),
             None => None,
         };
-        if inner.table().stopping {
+        if inner.table().stopping || abandoned() {
             return Err(ProcessError::Revoked);
         }
         let result = match request.pty {
-            Some(size) => pty::spawn(launch, request.cwd.as_path(), env, size, containment).map(|parts| Started {
+            Some(size) => pty::spawn(launch, request.cwd.as_path(), env, size, containment, abandoned).map(|parts| Started {
                 root: parts.root,
                 pty: Some(parts.pty),
                 readers: vec![(OutputStream::Pty, parts.reader)],
                 writer: Some(parts.writer),
             }),
-            None => start_piped(launch, request, env, containment),
+            None => start_piped(launch, request, env, containment, abandoned),
         };
         match result.map_err(|error| spawn_error(launch.program(), &error)) {
-            Err(error) => match denied_spawn_delay(launch.program(), &error, attempt) {
-                Some(delay) => {
-                    drop(commit);
-                    attempt += 1;
-                    thread::sleep(delay);
+            Err(error) => {
+                if abandoned() {
+                    return Err(ProcessError::Revoked);
                 }
-                None => return Err(error),
-            },
+                match denied_spawn_delay(launch.program(), &error, attempt) {
+                    Some(delay) if !gone.is_cancelled() => {
+                        drop(commit);
+                        attempt += 1;
+                        thread::sleep(delay);
+                        if gone.is_cancelled() || abandoned() {
+                            return Err(ProcessError::Revoked);
+                        }
+                    }
+                    Some(_) => return Err(ProcessError::Revoked),
+                    None => return Err(error),
+                }
+            }
             Ok(started) => return Ok((started, commit)),
         }
     }
@@ -1590,7 +1613,11 @@ impl LocalProcessManager {
             .submit(&abandon.gone, move |_lane| {
                 #[cfg(feature = "core-test")]
                 crate::testing::launch_window();
-                let (spawned, proc, feed, first) = launch_process(&inner, admission, request, options, subscribe)?;
+                let abandoned = || matches!(*worker_target.lock().unwrap_or_else(|e| e.into_inner()), LaunchTarget::Cancelled);
+                if abandoned() {
+                    return Err(ProcessError::Revoked);
+                }
+                let (spawned, proc, feed, first) = launch_process(&inner, admission, request, options, subscribe, &gone, &abandoned)?;
                 // Bind abandonment/cancellation to this launched `Proc` incarnation,
                 // never looking up by handle (which a later launch may reuse).
                 let cancelled = {

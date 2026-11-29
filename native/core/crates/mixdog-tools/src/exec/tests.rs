@@ -3279,3 +3279,146 @@ async fn promoted_background_shell_runs_below_normal_priority_unless_opted_out()
     rig.task.call(&ctx(&rig, "cancel-bg-prio-live-optout"), serde_json::json!({"action": "cancel", "task_id": "task-bg-prio-live-optout"})).await.unwrap();
     live_job.settled().await;
 }
+
+/// Regression for #428: a shell spawn stalled before the child runs (`Stage::Joined` before
+/// `ResumeThread` on Windows; pre-`cmd.spawn()` `launch_window` on Unix — Unix `cmd.spawn()`
+/// itself cannot be abandoned mid-call) must honour `timeout_ms`, name the chosen shell and the
+/// Settings option in the error, release its foreground admission slot, and leave no process
+/// behind when the stall unblocks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stalled_spawn_honours_timeout_before_child_runs() {
+    struct ReleaseWindow(fn());
+    impl Drop for ReleaseWindow {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+
+    let (_executors, tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(4)).expect("the executors");
+    let mut rig = rig_on(tokens, Arc::new(OsPromptElevation), None);
+    let local_pm = Arc::new(mixdog_spawn::LocalProcessManager::new(rig.tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
+    rig.manager = local_pm.clone();
+    let pool = Arc::new(LocalShellAdmission::new(2, 16));
+    rig.runtime.set_admission(pool.clone());
+
+    let marker = rig.dir.path().join("late-child-ran.txt");
+    let command = if cfg!(windows) { format!("echo ran > \"{}\"", marker.display()) } else { format!("echo ran > '{}'", marker.display()) };
+
+    #[cfg(windows)]
+    let (arm, wait_entered, release): (fn(), fn(), fn()) =
+        (mixdog_spawn::testing::arm_joined_window, mixdog_spawn::testing::wait_joined_window_entered, mixdog_spawn::testing::release_joined_window);
+    #[cfg(not(windows))]
+    let (arm, wait_entered, release): (fn(), fn(), fn()) =
+        (mixdog_spawn::testing::arm_launch_window, mixdog_spawn::testing::wait_launch_window_entered, mixdog_spawn::testing::release_launch_window);
+
+    arm();
+    let guard = ReleaseWindow(release);
+    let c = ctx(&rig, "hang-timeout");
+    let shell = ShellTool::new(rig.runtime.clone());
+    let call = tokio::spawn(async move { shell.call(&c, serde_json::json!({"command": command, "timeout_ms": 200})).await });
+
+    tokio::task::spawn_blocking(wait_entered).await.unwrap();
+    let err = tokio::time::timeout(std::time::Duration::from_secs(3), call)
+        .await
+        .expect("hanging spawn must honour timeout_ms instead of blocking indefinitely")
+        .expect("shell task joined")
+        .expect_err("timed-out spawn must return an error");
+    assert!(matches!(err.code, ToolErrorCode::DeadlineExceeded { partial: false }), "unexpected error code: {:?}", err.code);
+    assert!(err.message_for_model.contains("[spawn failed]"), "{}", err.message_for_model);
+    assert!(err.message_for_model.contains("/bin/sh"), "{}", err.message_for_model);
+    assert!(err.message_for_model.contains("200ms"), "{}", err.message_for_model);
+    assert!(!err.message_for_model.contains("system shell in Settings"), "the setting does not choose /bin/sh: {}", err.message_for_model);
+    assert_eq!(pool.active(), 0, "foreground shell slot must be released on spawn timeout");
+
+    // Simulate the stalled start finally unblocking after the caller already timed out.
+    drop(guard);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while local_pm.live() > 0 {
+        assert!(tokio::time::Instant::now() < deadline, "late-returning child was left alive after spawn timeout");
+        mixdog_rt::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), local_pm.shutdown()).await.expect("shutdown settled");
+    if cfg!(windows) {
+        assert_eq!(outcome, mixdog_spawn::ShutdownOutcome::Clean);
+    }
+    assert!(!marker.exists(), "an abandoned child must not run after its spawn timed out");
+}
+
+#[test]
+fn shell_spawn_errors_name_program_and_settings_option() {
+    let alias = r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\pwsh.EXE";
+    let timed_out =
+        super::shell::start_failure(super::jobs::StartError::TimedOut { timeout_ms: 5_000, program: Some(alias.to_owned()), is_shell: true }, alias);
+    assert!(timed_out.message_for_model.contains(alias), "{}", timed_out.message_for_model);
+    assert!(timed_out.message_for_model.contains("5000ms"), "{}", timed_out.message_for_model);
+    // The setting chooses the PowerShell program on Windows only.
+    let hinted = |message: &str| message.contains("system shell in Settings") == cfg!(windows);
+    assert!(hinted(&timed_out.message_for_model), "{}", timed_out.message_for_model);
+
+    let refused = super::shell::start_failure(
+        super::jobs::StartError::Spawn {
+            error: ProcessError::PermissionDenied { program: alias.to_owned(), os_code: Some(5) },
+            program: Some(alias.to_owned()),
+            is_shell: true,
+        },
+        alias,
+    );
+    assert!(refused.message_for_model.contains(alias), "{}", refused.message_for_model);
+    assert!(hinted(&refused.message_for_model), "{}", refused.message_for_model);
+
+    let io_failed = super::shell::start_failure(
+        super::jobs::StartError::Spawn { error: ProcessError::Io { os_code: Some(1920) }, program: Some(alias.to_owned()), is_shell: true },
+        alias,
+    );
+    assert!(io_failed.message_for_model.contains(alias), "{}", io_failed.message_for_model);
+    assert!(hinted(&io_failed.message_for_model), "{}", io_failed.message_for_model);
+}
+
+/// Regression for #428: a user stop (`ctx.cancel`) must end a shell spawn that does not return
+/// and kill the child if it already started on the spawn worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hanging_spawn_honours_user_cancel_and_leaves_no_process_behind() {
+    struct ReleaseWindow(fn());
+    impl Drop for ReleaseWindow {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+
+    let (_executors, tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(4)).expect("the executors");
+    let mut rig = rig_on(tokens, Arc::new(OsPromptElevation), None);
+    let local_pm = Arc::new(mixdog_spawn::LocalProcessManager::new(rig.tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
+    rig.manager = local_pm.clone();
+    let pool = Arc::new(LocalShellAdmission::new(2, 16));
+    rig.runtime.set_admission(pool.clone());
+
+    mixdog_spawn::testing::arm_answer_window();
+    let guard = ReleaseWindow(mixdog_spawn::testing::release_answer_window);
+    let c = ctx(&rig, "hang-cancel");
+    let cancel = c.cancel.clone();
+    let shell = ShellTool::new(rig.runtime.clone());
+    let call = tokio::spawn(async move { shell.call(&c, serde_json::json!({"command": LONG_SLEEP})).await });
+
+    tokio::task::spawn_blocking(mixdog_spawn::testing::wait_answer_window_entered).await.unwrap();
+    cancel.cancel();
+
+    let err = tokio::time::timeout(std::time::Duration::from_secs(3), call)
+        .await
+        .expect("hanging spawn must honour user cancellation instead of blocking indefinitely")
+        .expect("shell task joined")
+        .expect_err("cancelled spawn must return an error");
+    assert_eq!(err.code, ToolErrorCode::Cancelled);
+    assert_eq!(pool.active(), 0, "foreground shell slot must be released on spawn cancel");
+
+    // Release the spawn worker; the already-started child must be killed and reaped.
+    drop(guard);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while local_pm.live() > 0 {
+        assert!(tokio::time::Instant::now() < deadline, "started child was left alive after spawn cancellation");
+        mixdog_rt::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), local_pm.shutdown()).await.expect("shutdown settled");
+    if cfg!(windows) {
+        assert_eq!(outcome, mixdog_spawn::ShutdownOutcome::Clean);
+    }
+}
