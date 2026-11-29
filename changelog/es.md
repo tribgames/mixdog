@@ -12,6 +12,7 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 - Se corrigió que los comandos de shell retuvieran una sesión durante decenas de minutos en Windows cuando PowerShell no se iniciaba; ahora el límite de tiempo de la llamada cubre también el inicio y se prefiere un PowerShell 7 instalado frente a la versión de la Store (#428).
 - Se corrigió que el interruptor de Git y GitHub indicara que faltaba Git en Windows aunque el panel de Git lo hubiera encontrado; el interruptor, la lista de herramientas y el panel ahora buscan Git de la misma manera (#424).
 - Se corrigió que las instrucciones de seguimiento a un agente que había visto imágenes se rechazaran con «0 of N images in this conversation are checked»; las imágenes ya comprobadas no se vuelven a contar y la instrucción de un agente espera a que termine la comprobación (#432, #434).
+- Se corrigió que la lista de modelos del perfil del bot no mostrara los modelos de Antigravity después de conectar Antigravity; la lista ahora sigue al agente cuando queda listo o se desconecta (#433).
 - Se corrigió que el motor no se iniciara tras la actualización cuando la carpeta de datos contiene un punto de unión (junction) o un enlace simbólico; ahora los elementos enlazados se dejan intactos (#416).
 - Se corrigió que los mensajes enviados mientras se ejecuta una tarea aparecieran fuera de lugar o no aparecieran en absoluto (#417).
 - Se corrigió que las solicitudes de configuración desde una conversación no llegaran a la app de escritorio o esperaran mucho tiempo sin respuesta (#418).

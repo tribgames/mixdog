@@ -11,6 +11,7 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 - Behoben, dass Shell-Befehle unter Windows eine Sitzung Dutzende Minuten lang blockierten, wenn PowerShell nicht startete; das Zeitlimit des Aufrufs gilt nun auch für den Start, und ein installiertes PowerShell 7 wird der Store-Version vorgezogen (#428).
 - Behoben, dass der Schalter „Git & GitHub“ unter Windows Git als fehlend meldete, obwohl das Git-Panel es gefunden hatte; Schalter, Werkzeugliste und Panel suchen Git nun auf dieselbe Weise (#424).
 - Behoben, dass Folgeanweisungen an einen Agenten, der Bilder angesehen hatte, mit „0 of N images in this conversation are checked“ abgelehnt wurden; bereits geprüfte Bilder werden nicht erneut gezählt, und die Anweisung eines Agenten wartet, bis die Prüfung abgeschlossen ist (#432, #434).
+- Behoben, dass die Modellliste im Bot-Profil nach dem Verbinden von Antigravity keine Antigravity-Modelle anzeigte; die Liste folgt nun dem Bereitwerden oder Entfernen des Agenten (#433).
 - Behoben, dass die Engine nach dem Update nicht startete, wenn der Datenordner eine Junction oder einen Symlink enthält; verknüpfte Einträge bleiben nun unverändert (#416).
 - Behoben, dass Nachrichten, die während einer laufenden Aufgabe gesendet wurden, an der falschen Stelle oder gar nicht erschienen (#417).
 - Behoben, dass Einrichtungsanfragen aus einer Unterhaltung die Desktop-App nicht erreichten oder lange ohne Antwort warteten (#418).

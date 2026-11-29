@@ -836,6 +836,91 @@ test('the bot profile model picker names a custom provider by its setup name, li
   assert.doesNotMatch(catalog, /custom-a367/, 'never the generated provider id');
 });
 
+test('the bot profile model picker gains an ACP agent’s models once the core reports the agent ready', async (t) => {
+  const render = harness(t);
+  const agentModel = {
+    provider: 'acp-antigravity',
+    model: 'gemini-3.8-flash',
+    display: 'Antigravity ACP · Gemini 3.8 Flash',
+    runner: 'acp',
+    agent: 'antigravity',
+    effortOptions: [],
+  };
+  const antigravity = (state, agentModels) => ({
+    acpAgents: {
+      enabled: true,
+      agents: [
+        {
+          id: 'antigravity',
+          label: 'Antigravity',
+          provider: 'acp-antigravity',
+          state,
+          models: agentModels,
+          contextWindows: { 'gemini-3.8-flash': 1_000_000, 'gpt-oss-120b': 131_072 },
+        },
+      ],
+    },
+  });
+  const core = toolModulesSource();
+  core.publishSection('providerSetup', { api: [{ id: 'openai', name: 'OpenAI', authenticated: true }] });
+  core.publish(antigravity('signedOut', []));
+  // The core lists an agent's models only while it can run them.
+  let catalog = [models[0]];
+  let reads = 0;
+  const { api: base } = fakeApi(WATCHER);
+  const listProviderModels = async () => {
+    reads += 1;
+    return catalog;
+  };
+  const api = { ...base, sections: core.sections, listProviderModels };
+  await render(React.createElement(AgentProfilePane, { sessionId: 'sess_home_github-watcher', active: true, api }));
+  await settle();
+  await settle();
+  const trigger = () => document.querySelector('.agent-profile .model-trigger');
+  const listed = async () => {
+    await act(async () => trigger().click());
+    await act(async () => new Promise((resolve) => dom.window.requestAnimationFrame(resolve)));
+    await act(async () => document.querySelector('.route-sheet .route-sheet-row').click());
+    const text = openCatalog().textContent;
+    if (trigger().getAttribute('aria-expanded') === 'true') await act(async () => trigger().click());
+    return text;
+  };
+  const before = await listed();
+  assert.match(before, /Test model/);
+  assert.doesNotMatch(before, /Gemini 3\.8 Flash/);
+
+  catalog = [models[0], agentModel];
+  await act(async () => core.publish(antigravity('ready', [{ id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }])));
+  await settle();
+  await settle();
+  assert.match(await listed(), /Gemini 3\.8 Flash/, 'the agent’s models join the list without a reload');
+
+  // Another module's change republishes the settings value, the same agents rebuilt in another key order.
+  const readsBefore = reads;
+  await act(async () =>
+    core.publish({
+      git: { enabled: true },
+      acpAgents: {
+        agents: [
+          {
+            contextWindows: { 'gpt-oss-120b': 131_072, 'gemini-3.8-flash': 1_000_000 },
+            models: [{ name: 'Gemini 3.8 Flash', id: 'gemini-3.8-flash' }],
+            state: 'ready',
+            provider: 'acp-antigravity',
+            label: 'Antigravity',
+            id: 'antigravity',
+          },
+        ],
+        enabled: true,
+      },
+    })
+  );
+  await settle();
+  await settle();
+  assert.match(await listed(), /Gemini 3\.8 Flash/);
+  assert.equal(reads, readsBefore, 'the same agents in another key order read no models again');
+});
+
 test('the profile model row opens the shared picker as a dropdown under its chip; the pick lands in that entry', async (t) => {
   const render = harness(t);
   const tuned = models.map((entry) => ({

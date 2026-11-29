@@ -12,6 +12,7 @@ the Unreleased section is empty, and stamps it with the released version.
 - Fixed shell commands holding a session for tens of minutes on Windows when PowerShell did not start; the call's time limit now covers the start, and an installed PowerShell 7 is preferred over the Store version (#428).
 - Fixed the Git & GitHub switch reporting Git as missing on Windows while the Git panel had found it; the switch, the tool list and the panel now look for Git the same way (#424).
 - Fixed follow-up instructions to an agent that had viewed images being refused with "0 of N images in this conversation are checked"; images already checked are no longer counted again, and an agent's instruction waits for the check to finish (#432, #434).
+- Fixed the bot profile's model list not showing Antigravity models after Antigravity was connected; the list now follows the agent becoming ready or leaving (#433).
 - Fixed the engine not starting after the update when the data folder contains a junction or symlink; linked entries are now left in place (#416).
 - Fixed messages sent while a task is running appearing out of place or not at all (#417).
 - Fixed setup requests from a conversation not reaching the Desktop app or waiting a long time without an answer (#418).

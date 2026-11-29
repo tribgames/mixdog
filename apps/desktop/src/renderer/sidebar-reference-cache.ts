@@ -209,6 +209,17 @@ function followPushedSections(api: SidebarReferenceApi | undefined): void {
   const stops = Object.entries(SECTION_OF).map(([key, section]) =>
     store.subscribe(section as string, () => invalidateKeys([key as SidebarReferenceKey], false))
   );
+  // An external agent's models come and go with its readiness, which the core announces only in the settings value.
+  let heldAcpAgents: string | undefined;
+  const followAcpAgents = () => {
+    const value = store.get('toolModules', null)?.value;
+    if (value === undefined) return;
+    const next = canonicalJson(record(value).acpAgents ?? null);
+    if (heldAcpAgents !== undefined && next !== heldAcpAgents) invalidateKeys(['quickProviderModels'], false);
+    heldAcpAgents = next;
+  };
+  followAcpAgents();
+  stops.push(store.subscribe('toolModules', followAcpAgents));
   followedSections = () => {
     for (const stop of stops) stop();
   };
