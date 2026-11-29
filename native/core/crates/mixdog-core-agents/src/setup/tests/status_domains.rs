@@ -177,6 +177,7 @@ fn features_of(table: &Arc<Table>, config: Config, active: &'static [&'static st
 fn feature_table() -> Arc<Table> {
     Table::of(json!({
         "config/getToolModuleSettings": {
+            "git": { "enabled": true, "installed": true, "localGitAvailable": false, "localGitUnavailableCode": "notFound", "localGitUnavailableReason": "Git executable was not found on PATH; the local git tool is unavailable." },
             "memory": { "enabled": true, "installed": true, "secret": "x" },
             "autoEffort": { "enabled": true, "installed": true, "supported": true, "ready": false, "installing": true, "note": "n" },
             "instructionFiles": "agents",
@@ -189,6 +190,10 @@ fn feature_table() -> Arc<Table> {
 async fn features_status_keeps_the_switches_the_bridges_the_heartbeat_reactions_and_voice() {
     let table = feature_table();
     let shown = read(&table, "features", |service, table, config| service.with_status(features_of(&table, config, &["browser", "terminal"]))).await;
+    assert_eq!(
+        shown["git"],
+        json!({ "enabled": true, "installed": true, "localGitAvailable": false, "localGitUnavailableCode": "notFound", "localGitUnavailableReason": "Git executable was not found on PATH; the local git tool is unavailable." })
+    );
     assert_eq!(shown["memory"], json!({ "enabled": true, "installed": true }), "only the switches show");
     assert_eq!(shown["autoEffort"], json!({ "enabled": true, "installed": true, "supported": true, "ready": false, "installing": true }));
     assert_eq!(shown["instructionFiles"], "agents", "a scalar setting passes through");

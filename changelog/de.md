@@ -9,6 +9,7 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 - Behoben, dass Gesprächszusammenfassungen und die Speicherbereinigung fehlschlugen, wenn Anbieter nur per Anmeldung verbunden sind; Antigravity-Sitzungen blieben bei der ersten Zusammenfassung stehen (#429, #431).
 - Behoben, dass Shift+Enter während der koreanischen Eingabe das letzte Zeichen in die nächste Zeile verschob und eine zusätzliche Leerzeile einfügte (#425).
 - Behoben, dass Shell-Befehle unter Windows eine Sitzung Dutzende Minuten lang blockierten, wenn PowerShell nicht startete; das Zeitlimit des Aufrufs gilt nun auch für den Start, und ein installiertes PowerShell 7 wird der Store-Version vorgezogen (#428).
+- Behoben, dass der Schalter „Git & GitHub“ unter Windows Git als fehlend meldete, obwohl das Git-Panel es gefunden hatte; Schalter, Werkzeugliste und Panel suchen Git nun auf dieselbe Weise (#424).
 - Behoben, dass die Engine nach dem Update nicht startete, wenn der Datenordner eine Junction oder einen Symlink enthält; verknüpfte Einträge bleiben nun unverändert (#416).
 - Behoben, dass Nachrichten, die während einer laufenden Aufgabe gesendet wurden, an der falschen Stelle oder gar nicht erschienen (#417).
 - Behoben, dass Einrichtungsanfragen aus einer Unterhaltung die Desktop-App nicht erreichten oder lange ohne Antwort warteten (#418).

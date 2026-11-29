@@ -10,6 +10,7 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 - Correction de l'échec des résumés de conversation et du nettoyage de la mémoire lorsque les fournisseurs sont connectés uniquement par connexion au compte ; les sessions Antigravity s'arrêtaient au premier résumé (#429, #431).
 - Correction de Shift+Enter pendant la saisie en coréen qui déplaçait le dernier caractère à la ligne suivante et ajoutait une ligne vide supplémentaire (#425).
 - Correction des commandes shell qui bloquaient une session pendant des dizaines de minutes sous Windows lorsque PowerShell ne démarrait pas ; le délai limite de l'appel couvre désormais aussi le démarrage, et un PowerShell 7 installé est privilégié par rapport à la version du Store (#428).
+- Correction de l'interrupteur Git et GitHub qui signalait Git comme absent sous Windows alors que le panneau Git l'avait trouvé ; l'interrupteur, la liste des outils et le panneau recherchent désormais Git de la même manière (#424).
 - Correction du moteur qui ne démarrait pas après la mise à jour lorsque le dossier de données contient une jonction ou un lien symbolique ; les entrées liées sont désormais laissées en place (#416).
 - Correction des messages envoyés pendant l'exécution d'une tâche qui apparaissaient au mauvais endroit ou pas du tout (#417).
 - Correction des demandes de configuration issues d'une conversation qui n'atteignaient pas l'application de bureau ou attendaient longtemps sans réponse (#418).

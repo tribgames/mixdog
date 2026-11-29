@@ -9,6 +9,7 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 - Sửa lỗi tóm tắt cuộc trò chuyện và dọn dẹp bộ nhớ bị thất bại khi các nhà cung cấp chỉ được kết nối bằng đăng nhập; các phiên Antigravity bị dừng lại ở bản tóm tắt đầu tiên (#429, #431).
 - Sửa lỗi nhấn Shift+Enter khi đang nhập tiếng Hàn làm chuyển ký tự cuối xuống dòng tiếp theo và thêm một dòng trống thừa (#425).
 - Sửa lỗi các lệnh shell giữ phiên trong hàng chục phút trên Windows khi PowerShell không khởi động; giới hạn thời gian của lệnh gọi giờ đây áp dụng cho cả bước khởi động, và bản PowerShell 7 đã cài đặt được ưu tiên hơn bản Store (#428).
+- Sửa lỗi công tắc Git và GitHub báo thiếu Git trên Windows dù bảng Git đã tìm thấy; giờ đây công tắc, danh sách công cụ và bảng Git tìm Git theo cùng một cách (#424).
 - Sửa lỗi bộ máy không khởi động được sau khi cập nhật khi thư mục dữ liệu chứa junction hoặc symlink; các mục được liên kết giờ đây được giữ nguyên tại chỗ (#416).
 - Sửa lỗi tin nhắn gửi trong lúc tác vụ đang chạy xuất hiện sai vị trí hoặc không hiển thị (#417).
 - Sửa lỗi các yêu cầu thiết lập từ cuộc trò chuyện không đến được ứng dụng Desktop hoặc chờ rất lâu mà không có phản hồi (#418).

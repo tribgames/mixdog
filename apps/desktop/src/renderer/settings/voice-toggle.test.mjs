@@ -255,7 +255,15 @@ test('missing Git dependency installs inline and enables the tool on completion'
   const calls = [];
   const run = async (capability, args) => {
     calls.push([capability, args]);
-    return { git: { enabled: true } };
+    const next = { git: { enabled: true, installed: true } };
+    modules.publish({
+      webSearch: { enabled: true },
+      memory: { enabled: true, installed: true },
+      office: { enabled: true, installed: true },
+      tidy: { enabled: true, installed: true },
+      ...next,
+    });
+    return next;
   };
 
   try {
@@ -265,6 +273,7 @@ test('missing Git dependency installs inline and enables the tool on completion'
           category: 'builtins',
           context: context({
             run,
+            toolModules: { git: { enabled: false, installed: false } },
             api: {
               gitCliStatus: async () => ({ installed: false }),
               installGitCli: async () => dependency.promise,
@@ -293,6 +302,79 @@ test('missing Git dependency installs inline and enables the tool on completion'
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+test('an installed Git & GitHub keeps its switch, offers Install Git CLI while the executable is missing, and reads local Git again after it', async () => {
+  const missing = 'Git was not found on PATH. Local Git tools are unavailable; GitHub tools remain available.';
+  const gitModule = (localGitAvailable) => ({
+    enabled: true,
+    installed: true,
+    localGitAvailable,
+    ...(!localGitAvailable && {
+      localGitUnavailableCode: 'notFound',
+      localGitUnavailableReason: 'Git executable was not found on PATH; the local git tool is unavailable.',
+    }),
+  });
+  const installGitCli = () =>
+    [...document.querySelectorAll('[data-feature-id="git"] button')].find(
+      (button) => button.textContent === 'Install Git CLI'
+    ) ?? null;
+  const dialogText = () => document.querySelector('[data-feature-id="git"]').textContent;
+
+  // The live section (the core republishes when the install completes) and a host without it (the read's answer).
+  for (const feed of [true, false]) {
+    const host = document.createElement('main');
+    document.body.append(host);
+    const root = createRoot(host);
+    const dependency = Promise.withResolvers();
+    const calls = [];
+    const run = async (capability, args) => {
+      calls.push([capability, args]);
+      return {};
+    };
+    let refreshed;
+    const panel = context({
+      run,
+      feed,
+      toolModules: { git: gitModule(false) },
+      api: {
+        gitCliStatus: async () => ({ installed: false }),
+        installGitCli: async () => {
+          calls.push(['installGitCli']);
+          const installed = await dependency.promise;
+          if (feed) modules.publish(refreshed);
+          return installed;
+        },
+      },
+    });
+    refreshed = { ...panel.data.toolModules, git: gitModule(true) };
+    const read = panel.api.invokeCapability;
+    panel.api.invokeCapability = async (request) => {
+      if (request.capability !== 'getToolModuleSettings') return read(request);
+      calls.push(['getToolModuleSettings']);
+      return { value: refreshed };
+    };
+
+    try {
+      await act(async () => {
+        root.render(React.createElement(CategoryPanel, { category: 'builtins', context: panel }));
+      });
+      await openFeature('git');
+      assert.equal(labelled('git', 'input', 'Git & GitHub').checked, true);
+      assert.ok(dialogText().includes(missing), `feed=${feed}`);
+      const install = installGitCli();
+      assert.ok(install, 'a missing Git CLI stays installable from the card');
+      await act(async () => install.click());
+      await act(async () => dependency.resolve({ installed: true, version: '2.50.1' }));
+      assert.deepEqual(calls, [['installGitCli'], ['getToolModuleSettings']], `feed=${feed}`);
+      assert.equal(installGitCli(), null);
+      assert.ok(!dialogText().includes(missing), `the note follows the local Git read again (feed=${feed})`);
+      assert.equal(labelled('git', 'input', 'Git & GitHub').checked, true);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   }
 });
 

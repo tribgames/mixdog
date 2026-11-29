@@ -5451,6 +5451,42 @@
       ],
       "type": "object"
     },
+    "GitModule": {
+      "description": "The `git` built-in module: install/enable preference plus local `git` CLI availability.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "localGitAvailable": {
+          "type": "boolean"
+        },
+        "localGitUnavailableCode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LocalGitUnavailableCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "localGitUnavailableReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "installed",
+        "localGitAvailable"
+      ],
+      "type": "object"
+    },
     "GitPullParams": {
       "description": "Params of `git/pull`.",
       "properties": {
@@ -7135,7 +7171,7 @@
       "type": "object"
     },
     "InstallableModule": {
-      "description": "A module with a separate install step (`git`, `office`, `tidy`, `visualize`, `media`).",
+      "description": "A module with a separate install step (`office`, `tidy`, `visualize`, `media`).",
       "properties": {
         "enabled": {
           "type": "boolean"
@@ -7524,6 +7560,25 @@
         }
       },
       "type": "object"
+    },
+    "LocalGitUnavailableCode": {
+      "description": "Machine-readable reason why the local `git` tool is unavailable.",
+      "oneOf": [
+        {
+          "description": "No `git` executable was found on PATH.",
+          "enum": [
+            "notFound"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`MIXDOG_FEATURE_GIT` disabled the Git feature.",
+          "enum": [
+            "envDisabled"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "LocalGpu": {
       "description": "One GPU. An Apple GPU reports its name and shared memory only.",
@@ -21634,7 +21689,7 @@
           "$ref": "#/definitions/AutoEffortBase"
         },
         "git": {
-          "$ref": "#/definitions/InstallableModule"
+          "$ref": "#/definitions/GitModule"
         },
         "instructionFiles": {
           "$ref": "#/definitions/InstructionFilesMode"

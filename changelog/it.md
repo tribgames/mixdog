@@ -9,6 +9,7 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 - Risolto il problema per cui i riepiloghi delle conversazioni e la pulizia della memoria non riuscivano quando i provider sono collegati solo tramite accesso; le sessioni di Antigravity si fermavano al primo riepilogo (#429, #431).
 - Risolto il problema per cui Shift+Enter durante l'immissione in coreano spostava l'ultimo carattere alla riga successiva e aggiungeva una riga vuota in più (#425).
 - Risolto il problema per cui i comandi della shell bloccavano una sessione per decine di minuti su Windows quando PowerShell non si avviava; ora il limite di tempo della chiamata copre anche l'avvio e una versione installata di PowerShell 7 ha la precedenza rispetto alla versione dello Store (#428).
+- Risolto il problema per cui l'interruttore Git e GitHub segnalava Git come mancante su Windows anche se il pannello Git lo aveva trovato; ora l'interruttore, l'elenco degli strumenti e il pannello cercano Git allo stesso modo (#424).
 - Risolto il problema per cui il motore non si avviava dopo l'aggiornamento quando la cartella dati contiene una giunzione o un collegamento simbolico; le voci collegate ora vengono lasciate al loro posto (#416).
 - Risolto il problema per cui i messaggi inviati mentre un'attività è in esecuzione comparivano fuori posto o non comparivano affatto (#417).
 - Risolto il problema per cui le richieste di configurazione da una conversazione non raggiungevano l'app desktop o restavano a lungo in attesa senza risposta (#418).

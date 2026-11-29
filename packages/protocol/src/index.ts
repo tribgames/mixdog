@@ -1915,6 +1915,11 @@ export type GitIgnoreParams = { opId: OpId, cwd: string, path: string, scope?: s
 export type GitLogParams = { cwd: string, query?: string, skip?: number, limit?: number, };
 
 /**
+ * The `git` built-in module: install/enable preference plus local `git` CLI availability.
+ */
+export type GitModule = { enabled: boolean, installed: boolean, localGitAvailable: boolean, localGitUnavailableCode?: LocalGitUnavailableCode, localGitUnavailableReason?: string, };
+
+/**
  * Params of `git/pull`.
  */
 export type GitPullParams = { opId: OpId, cwd: string, };
@@ -3391,7 +3396,7 @@ serverInstanceId: string, coreState: CoreState, limits: Limits, capabilities: Se
 export type InputStep = { "op": "type" } & BrowserTypeStep | { "op": "insertText" } & BrowserInsertTextStep | { "op": "press" } & BrowserPressStep | { "op": "pointer" } & BrowserPointerStep;
 
 /**
- * A module with a separate install step (`git`, `office`, `tidy`, `visualize`, `media`).
+ * A module with a separate install step (`office`, `tidy`, `visualize`, `media`).
  */
 export type InstallableModule = { enabled: boolean, installed: boolean, };
 
@@ -3563,6 +3568,11 @@ terminalInputBufferBytes: number, };
 export type LiveControlKind = "resize" | "videoLimit";
 
 export type LocalDisk = { availableBytes: number | null, };
+
+/**
+ * Machine-readable reason why the local `git` tool is unavailable.
+ */
+export type LocalGitUnavailableCode = "notFound" | "envDisabled";
 
 /**
  * One GPU. An Apple GPU reports its name and shared memory only.
@@ -7344,7 +7354,7 @@ export type ToolMeta = { code: string, missing: Array<string>, ownerSessionId?: 
 /**
  * Value of the `toolModules` section.
  */
-export type ToolModuleSettings = { instructionFiles: InstructionFilesMode, autoEffortBase: AutoEffortBase, webSearch: EnabledModule, memory: MemoryModule, git: InstallableModule, office: InstallableModule, tidy: InstallableModule, visualize: InstallableModule, media: InstallableModule, localProvider: LocalProviderModule, autoEffort: AutoEffortModule, };
+export type ToolModuleSettings = { instructionFiles: InstructionFilesMode, autoEffortBase: AutoEffortBase, webSearch: EnabledModule, memory: MemoryModule, git: GitModule, office: InstallableModule, tidy: InstallableModule, visualize: InstallableModule, media: InstallableModule, localProvider: LocalProviderModule, autoEffort: AutoEffortModule, };
 
 /**
  * The size a client shows a tool's output at: its first lines lines, at most chars characters.

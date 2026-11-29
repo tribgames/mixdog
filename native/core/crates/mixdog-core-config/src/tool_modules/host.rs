@@ -25,7 +25,7 @@ use mixdog_services::memory::embed::provider::EmbeddingProvider;
 use mixdog_services::tidy::InstallJob;
 use mixdog_services::tidy::core_install::CoreInstall;
 use mixdog_services::tidy::core_install::run_core_install;
-use mixdog_services::tidy::process::{Processes, which};
+use mixdog_services::tidy::process::Processes;
 use mixdog_services::tool_state::JudgeStatus;
 use mixdog_services::tool_state::StateTick;
 use mixdog_services::tool_state::onnx_runtime_supported;
@@ -144,7 +144,7 @@ impl ToolModulesHost for ServicesToolModulesHost {
                     |embedder| embedder.info(),
                 ),
                 judge.status(),
-                which("git", None, None).is_some(),
+                mixdog_scm::git_launch::git_on_path(None),
             )
         });
         // A full or stopped lane reads as nothing installed; the next tick reads again.

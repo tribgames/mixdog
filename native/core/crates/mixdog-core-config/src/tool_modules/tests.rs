@@ -306,3 +306,59 @@ async fn a_profile_keeps_the_acp_agents_on_only_where_it_used_them_while_they_ra
         cancel.cancel();
     }
 }
+
+#[tokio::test]
+async fn enabling_git_without_local_git_saves_preference_and_reports_availability_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let stored = json!({
+        "presets": [],
+        "builtins": { "git": { "installed": true } },
+        "modules": { "git": { "enabled": false } },
+    });
+    let no_git = External { git_available: false, ..plain_external() };
+    let (modules, _, _, config, cancel) = service(&dir, Some(&stored), no_git.clone(), Arc::new(|_| None)).await;
+
+    // On a gh-only machine (no local git executable), enabling saves the preference so GitHub stays usable,
+    // while reporting local Git availability, code, and reason separately.
+    let on = modules.set_builtin_tool_enabled("git", true).await.unwrap();
+    let typed_on: mixdog_protocol::GitModule = serde_json::from_value(on["git"].clone()).unwrap();
+    assert!(typed_on.enabled && typed_on.installed && !typed_on.local_git_available);
+    assert_eq!(typed_on.local_git_unavailable_code, Some(mixdog_protocol::LocalGitUnavailableCode::NotFound));
+    assert_eq!(typed_on.local_git_unavailable_reason.as_deref(), Some(GIT_UNAVAILABLE));
+    assert_eq!(config.agent()["modules"]["git"]["enabled"], true);
+    assert!(builtin_feature_active(&config.agent(), "git", &|_| None, true));
+
+    let off = modules.set_builtin_tool_enabled("git", false).await.unwrap();
+    assert_eq!(off["git"]["enabled"], false);
+    assert_eq!(config.agent()["modules"]["git"]["enabled"], false);
+
+    let installed = modules.install_builtin_feature("git", None).await.unwrap();
+    assert_eq!(installed["git"]["installed"], true);
+    assert_eq!(installed["git"]["enabled"], true);
+    assert_eq!(installed["git"]["localGitAvailable"], false);
+    assert_eq!(installed["git"]["localGitUnavailableCode"], "notFound");
+    assert_eq!(installed["git"]["localGitUnavailableReason"], GIT_UNAVAILABLE);
+    cancel.cancel();
+
+    // Explicit MIXDOG_FEATURE_GIT=1 forces local git available with no unavailable reason.
+    let dir2 = tempfile::tempdir().unwrap();
+    let env: FeatureEnv = Arc::new(|name| (name == "MIXDOG_FEATURE_GIT").then(|| "1".to_owned()));
+    let (modules2, _, _, _, cancel2) = service(&dir2, Some(&stored), no_git.clone(), env).await;
+    let forced = modules2.set_builtin_tool_enabled("git", true).await.unwrap();
+    let typed_forced: mixdog_protocol::GitModule = serde_json::from_value(forced["git"].clone()).unwrap();
+    assert!(typed_forced.enabled && typed_forced.local_git_available);
+    assert_eq!(typed_forced.local_git_unavailable_code, None);
+    assert_eq!(typed_forced.local_git_unavailable_reason, None);
+    cancel2.cancel();
+
+    // Explicit MIXDOG_FEATURE_GIT=0 keeps enabled false and explains the env override.
+    let dir3 = tempfile::tempdir().unwrap();
+    let env_off: FeatureEnv = Arc::new(|name| (name == "MIXDOG_FEATURE_GIT").then(|| "0".to_owned()));
+    let (modules3, _, _, _, cancel3) = service(&dir3, Some(&stored), no_git, env_off).await;
+    let blocked = modules3.set_builtin_tool_enabled("git", true).await.unwrap();
+    let typed_blocked: mixdog_protocol::GitModule = serde_json::from_value(blocked["git"].clone()).unwrap();
+    assert!(!typed_blocked.enabled && !typed_blocked.local_git_available);
+    assert_eq!(typed_blocked.local_git_unavailable_code, Some(mixdog_protocol::LocalGitUnavailableCode::EnvDisabled));
+    assert!(typed_blocked.local_git_unavailable_reason.as_deref().unwrap().contains("MIXDOG_FEATURE_GIT"));
+    cancel3.cancel();
+}

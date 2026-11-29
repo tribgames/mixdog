@@ -44,12 +44,38 @@ pub struct EnabledModule {
     pub enabled: bool,
 }
 
-/// A module with a separate install step (`git`, `office`, `tidy`, `visualize`, `media`).
+/// A module with a separate install step (`office`, `tidy`, `visualize`, `media`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct InstallableModule {
     pub enabled: bool,
     pub installed: bool,
+}
+
+/// Machine-readable reason why the local `git` tool is unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum LocalGitUnavailableCode {
+    /// No `git` executable was found on PATH.
+    NotFound,
+    /// `MIXDOG_FEATURE_GIT` disabled the Git feature.
+    EnvDisabled,
+}
+
+/// The `git` built-in module: install/enable preference plus local `git` CLI availability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct GitModule {
+    pub enabled: bool,
+    pub installed: bool,
+    pub local_git_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_git_unavailable_code: Option<LocalGitUnavailableCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_git_unavailable_reason: Option<String>,
 }
 
 /// The embedding model behind the memory module (`getEmbeddingInfo`).
@@ -403,7 +429,7 @@ pub struct ToolModuleSettings {
     pub auto_effort_base: AutoEffortBase,
     pub web_search: EnabledModule,
     pub memory: MemoryModule,
-    pub git: InstallableModule,
+    pub git: GitModule,
     pub office: InstallableModule,
     pub tidy: InstallableModule,
     pub visualize: InstallableModule,

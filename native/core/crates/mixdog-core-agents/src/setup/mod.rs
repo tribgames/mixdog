@@ -298,6 +298,60 @@ fn from_modules(error: ToolModulesError) -> PortError {
     }
 }
 
+fn ensure_feature_state(
+    name: &str,
+    mut result: Value,
+    expected_enabled: bool,
+    require_installed: bool,
+    env_override: Option<(&'static str, bool)>,
+) -> Result<Value, PortError> {
+    let (enabled_ok, installed_ok, git_unavailable_reason) = {
+        let entry = result.get(name).and_then(Value::as_object);
+        let enabled_ok = entry.and_then(|map| map.get("enabled")).and_then(Value::as_bool) == Some(expected_enabled);
+        let installed_ok = !require_installed || entry.and_then(|map| map.get("installed")).and_then(Value::as_bool) == Some(true);
+        let reason = if name == "git" && expected_enabled && entry.and_then(|map| map.get("localGitAvailable")) == Some(&Value::Bool(false)) {
+            Some(
+                entry
+                    .and_then(|map| map.get("localGitUnavailableReason"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(mixdog_core_config::tool_modules::GIT_UNAVAILABLE)
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        (enabled_ok, installed_ok, reason)
+    };
+    if enabled_ok && installed_ok {
+        if let Some(reason) = git_unavailable_reason
+            && let Some(obj) = result.as_object_mut()
+        {
+            obj.insert("note".into(), Value::String(format!("Preference saved (GitHub tool enabled), but {reason}")));
+        }
+        return Ok(result);
+    }
+    if installed_ok
+        && let Some((var, overridden)) = env_override
+        && overridden != expected_enabled
+    {
+        if let Some(obj) = result.as_object_mut() {
+            let effective = if overridden { "enabled" } else { "disabled" };
+            obj.insert("note".into(), Value::String(format!("Preference saved, but {var} overrides \"{name}\" to {effective} in this environment.")));
+        }
+        return Ok(result);
+    }
+    let state = match (expected_enabled, require_installed) {
+        (true, true) => "installed and enabled",
+        (true, false) => "enabled",
+        (false, _) => "disabled",
+    };
+    let detail = match mixdog_core_config::tool_modules::feature_env_var(name) {
+        Some(var) => format!(" (check whether {var} overrides it in the environment)"),
+        None => String::new(),
+    };
+    Err(PortError::Failed { capability: "setup".into(), message: format!("Built-in feature \"{name}\" did not reach the requested {state} state{detail}") })
+}
+
 pub struct SetupService {
     tool_modules: Arc<ToolModules>,
     config: Config,
@@ -469,9 +523,17 @@ impl SetupService {
         let args = call.args;
         let modules = &self.tool_modules;
         match call.action {
-            "set_memory_enabled" => modules.set_memory_tools_enabled(require_boolean(args, "enabled")?).await.map_err(from_modules),
+            "set_memory_enabled" => {
+                let enabled = require_boolean(args, "enabled")?;
+                let result = modules.set_memory_tools_enabled(enabled).await.map_err(from_modules)?;
+                ensure_feature_state("memory", result, enabled, false, modules.feature_env_override("memory"))
+            }
             "set_recap_enabled" => modules.set_recap_enabled(require_boolean(args, "enabled")?).await.map_err(from_modules),
-            "set_web_search_enabled" => modules.set_web_search_enabled(require_boolean(args, "enabled")?).await.map_err(from_modules),
+            "set_web_search_enabled" => {
+                let enabled = require_boolean(args, "enabled")?;
+                let result = modules.set_web_search_enabled(enabled).await.map_err(from_modules)?;
+                ensure_feature_state("webSearch", result, enabled, false, modules.feature_env_override("webSearch"))
+            }
             "set_instruction_files" => {
                 modules.set_instruction_files(require_enum(args, "instructionFiles", &INSTRUCTION_FILES_MODES)?).await.map_err(from_modules)
             }
@@ -481,10 +543,12 @@ impl SetupService {
                 if DESKTOP_HOSTED.contains(&name) {
                     return self.hosted(call).await;
                 }
+                let enabled = require_boolean(args, "enabled")?;
                 if name == "voice" {
-                    return self.set_voice(require_boolean(args, "enabled")?).await;
+                    return self.set_voice(enabled).await;
                 }
-                modules.set_builtin_tool_enabled(name, require_boolean(args, "enabled")?).await.map_err(from_modules)
+                let result = modules.set_builtin_tool_enabled(name, enabled).await.map_err(from_modules)?;
+                ensure_feature_state(name, result, enabled, false, modules.feature_env_override(name))
             }
             "install_builtin" => {
                 let name = require_enum(args, "name", &INSTALLABLE_FEATURES)?;
@@ -499,7 +563,8 @@ impl SetupService {
                 {
                     return Ok(done);
                 }
-                modules.install_builtin_feature(name, None).await.map_err(from_modules)
+                let result = modules.install_builtin_feature(name, None).await.map_err(from_modules)?;
+                ensure_feature_state(name, result, true, true, modules.feature_env_override(name))
             }
             "set_worktree_settings" => {
                 let patch = args.get("worktree").cloned().unwrap_or(Value::Null);

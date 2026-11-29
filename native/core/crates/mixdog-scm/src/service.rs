@@ -251,6 +251,8 @@ pub struct ScmService {
     opening: Mutex<HashMap<String, (RepoRef, bool)>>,
     /// Where each `git/watch` follows its work tree; unbound, a watch publishes its snapshot only.
     folders: OnceLock<Arc<FolderWatcher>>,
+    /// Told when `git/cli/install` leaves Git installed: where Git is on PATH has no change signal of its own.
+    git_installed: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     /// The review listener's unsubscribe: the service's `stopTurnReviewPush`.
     stop_review_push: ReviewUnsubscribe,
 }
@@ -505,6 +507,7 @@ impl ScmService {
             watch_seq: AtomicU64::new(0),
             opening: Mutex::new(HashMap::new()),
             folders: OnceLock::new(),
+            git_installed: OnceLock::new(),
             stop_review_push,
         })
     }
@@ -517,6 +520,11 @@ impl ScmService {
     pub fn watch_folders(self: &Arc<Self>, folders: Arc<FolderWatcher>, sink: &GitWatchSink) {
         let _ = sink.0.set(Arc::downgrade(self));
         let _ = self.folders.set(folders);
+    }
+
+    /// Binds what is told when `git/cli/install` leaves Git installed.
+    pub fn on_git_installed(&self, signal: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.git_installed.set(signal);
     }
 
     /// A recursive watch of the work tree, which also follows its git dirs outside it: Node's desktop `folderWatch` of the
@@ -933,7 +941,13 @@ impl ScmService {
                 );
                 saved
             }
-            "git/cli/install" => scm.git_cli_install(cancel).await?,
+            "git/cli/install" => {
+                let installed = scm.git_cli_install(cancel).await?;
+                if let Some(signal) = self.git_installed.get() {
+                    signal();
+                }
+                installed
+            }
             // Node's phone call took no arguments (remote-methods.ts:562): a refresh is the desktop's.
             "github/status" => {
                 scm.gh_status(cancel, req.ctx.origin != mixdog_protocol::Origin::Relay && req.params.get("refresh") == Some(&Value::Bool(true))).await?

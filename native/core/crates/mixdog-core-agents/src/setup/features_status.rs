@@ -19,6 +19,7 @@ use super::status::StatusReader;
 /// `FEATURE_STATUS_KEYS` and `FEATURE_EXTRA_STATUS_KEYS`.
 const KEYS: [&str; 2] = ["enabled", "installed"];
 const AUTO_EFFORT_KEYS: [&str; 3] = ["supported", "ready", "installing"];
+const GIT_KEYS: [&str; 3] = ["localGitAvailable", "localGitUnavailableCode", "localGitUnavailableReason"];
 
 /// `builtinFeatureActive(config, id)` for the bridge-gated tools (`browser`, `computer`,
 /// `terminal`): the desktop's bridge is up (for `computer`, the user switch `desktop.computerControl` is on and a desktop claimed
@@ -53,7 +54,11 @@ impl FeatureStatus {
                 out.insert(name.clone(), settings.clone());
                 continue;
             };
-            let extra: &[&str] = if name == "autoEffort" { &AUTO_EFFORT_KEYS } else { &[] };
+            let extra: &[&str] = match name.as_str() {
+                "autoEffort" => &AUTO_EFFORT_KEYS,
+                "git" => &GIT_KEYS,
+                _ => &[],
+            };
             let kept: Map<String, Value> =
                 fields.iter().filter(|(key, _)| KEYS.contains(&key.as_str()) || extra.contains(&key.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
             out.insert(name.clone(), Value::Object(kept));

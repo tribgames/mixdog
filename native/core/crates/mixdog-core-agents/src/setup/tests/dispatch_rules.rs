@@ -365,3 +365,74 @@ async fn the_desktop_domains_of_status_are_read_by_the_window() {
         assert_eq!(shown["window"], json!({ "action": "status", "domain": domain }));
     }
 }
+
+struct MissingGitHost(watch::Sender<u64>);
+
+#[async_trait]
+impl ToolModulesHost for MissingGitHost {
+    async fn external(&self) -> External {
+        External {
+            embedding_info: json!({ "model": "m" }),
+            onnx_supported: true,
+            git_available: false,
+            local_provider: json!({ "runtime": { "installed": true } }),
+            installation_command_error: None,
+            effort_judge: EffortJudgeState { available: true, installing: false, ready: false, last_error: json!(""), info: json!({}) },
+        }
+    }
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.0.subscribe()
+    }
+    async fn prepare_builtin_feature(&self, _: &str, _: Option<&[String]>) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
+    async fn stop_local_provider_server(&self) {}
+    async fn sync_local_provider_registry(&self, _: bool) {}
+    async fn shutdown_effort_judge(&self) {}
+    fn invalidate_context_status_cache(&self) {}
+    fn invalidate_pre_session_tool_surface(&self) {}
+}
+
+#[tokio::test]
+async fn builtin_toggle_reports_git_missing_note_and_errors_on_overridden_toggles() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = Arc::new(World::default());
+    as_caller(&world, "human");
+    let tokens = mixdog_rt::testing::tokens();
+    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let publisher = Arc::new(MockStatePublisher::default());
+    let (config, _) = Config::open(dir.path().join("git-missing.json"), publisher.clone(), lanes).await.unwrap();
+    let cancel = CancellationToken::new();
+    let modules = ToolModules::with_env(
+        config.clone(),
+        Arc::new(MissingGitHost(watch::channel(0).0)),
+        publisher.clone(),
+        cancel.clone(),
+        Arc::new(|name| (name == "MIXDOG_FEATURE_OFFICE").then(|| "0".to_owned())),
+    );
+    let service = SetupService::new(config.clone(), modules, Arc::new(Callers(world.clone())), Arc::new(Desktop), Arc::new(Voice(world)));
+
+    // Without local git (gh-only machine), setup saves the preference and returns a receipt that states
+    // both that it was saved and that Git was not found (no bare `saved:true`, no error).
+    let git_receipt = settings_call(&service, &json!({ "action": "set_builtin_enabled", "name": "git", "enabled": true })).await.unwrap();
+    assert_eq!(git_receipt["saved"], true);
+    assert_eq!(git_receipt["git"]["enabled"], true);
+    assert_eq!(git_receipt["git"]["installed"], true);
+    assert_eq!(git_receipt["git"]["localGitAvailable"], false);
+    assert_eq!(git_receipt["git"]["localGitUnavailableCode"], "notFound");
+    assert!(git_receipt["git"]["localGitUnavailableReason"].as_str().unwrap().contains("Git"));
+    let note = git_receipt["note"].as_str().expect("receipt must explain local git is missing");
+    assert!(note.contains("saved") || note.contains("Saved"), "expected saved wording, got: {note}");
+    assert!(note.contains("Git") && note.contains("not found"), "expected git-not-found wording, got: {note}");
+    assert_eq!(config.agent()["modules"]["git"]["enabled"], true);
+
+    // An env-overridden feature saves the preference and answers truthfully that the named variable overrides it.
+    let office_receipt = settings_call(&service, &json!({ "action": "set_builtin_enabled", "name": "office", "enabled": true })).await.unwrap();
+    assert_eq!(office_receipt["saved"], true);
+    assert_eq!(office_receipt["office"]["enabled"], false);
+    assert_eq!(config.agent()["modules"]["office"]["enabled"], true);
+    let office_note = office_receipt["note"].as_str().expect("receipt must explain the env override");
+    assert!(office_note.contains("saved") || office_note.contains("Saved"), "expected saved wording, got: {office_note}");
+    assert!(office_note.contains("MIXDOG_FEATURE_OFFICE") && office_note.contains("office"), "expected env override wording, got: {office_note}");
+    cancel.cancel();
+}

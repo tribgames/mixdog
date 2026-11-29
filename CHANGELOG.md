@@ -10,6 +10,7 @@ the Unreleased section is empty, and stamps it with the released version.
 - Fixed conversation summaries and memory cleanup failing when providers are connected by sign-in only; Antigravity sessions stopped at the first summary (#429, #431).
 - Fixed Shift+Enter during Korean input moving the last character to the next line and adding an extra empty line (#425).
 - Fixed shell commands holding a session for tens of minutes on Windows when PowerShell did not start; the call's time limit now covers the start, and an installed PowerShell 7 is preferred over the Store version (#428).
+- Fixed the Git & GitHub switch reporting Git as missing on Windows while the Git panel had found it; the switch, the tool list and the panel now look for Git the same way (#424).
 - Fixed the engine not starting after the update when the data folder contains a junction or symlink; linked entries are now left in place (#416).
 - Fixed messages sent while a task is running appearing out of place or not at all (#417).
 - Fixed setup requests from a conversation not reaching the Desktop app or waiting a long time without an answer (#418).

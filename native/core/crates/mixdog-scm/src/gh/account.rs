@@ -128,6 +128,94 @@ mod tests {
         }
     }
 
+    /// Every start runs and ends with `exit`; the programs started are kept.
+    struct Ends {
+        exit: ProcessExit,
+        started: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl ProcessManager for Ends {
+        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+            let program = match &request.command {
+                mixdog_core_api::domain::process::CommandSpec::Argv { program, .. } => program.clone(),
+                mixdog_core_api::domain::process::CommandSpec::Shell { .. } => "shell".to_owned(),
+            };
+            self.started.lock().unwrap().push(program);
+            Ok(SpawnedProcess { handle: request.handle, pid: 1 })
+        }
+        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.subscribe(handle, from_seq)
+        }
+        fn subscribe(&self, _handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            Ok(Box::new(VecSource::new([
+                ProcessEvent::Output { seq: 0, stream: OutputStream::Stderr, bytes: b"fatal: bad config line 1\n".to_vec() },
+                ProcessEvent::Exited { seq: 1, exit: self.exit },
+            ])))
+        }
+        async fn write_stdin(&self, _handle: &ProcessHandle, _bytes: Vec<u8>) -> Result<(), ProcessError> {
+            Ok(())
+        }
+        fn close_stdin(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
+            Ok(())
+        }
+        fn resize_pty(&self, _handle: &ProcessHandle, _size: PtySize) -> Result<(), ProcessError> {
+            Err(ProcessError::NotPty)
+        }
+        fn kill(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
+            Ok(())
+        }
+        fn list(&self) -> Vec<ProcessInfo> {
+            Vec::new()
+        }
+    }
+
+    /// An install request where `git --version` exits non-zero or runs out of time stops with that failure, as Node's
+    /// `installGitCli` does: only an absent Git is installed, since the package manager would upgrade the one present.
+    #[tokio::test]
+    async fn an_install_over_a_git_whose_probe_failed_stops_with_the_probe_failure() {
+        let cancel = CancellationToken::new();
+        let install = |exit: ProcessExit| {
+            let cancel = cancel.clone();
+            async move {
+                let processes = Arc::new(Ends { exit, started: Default::default() });
+                let scm = Scm::new(processes.clone(), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir());
+                let failure = scm.git_cli_install(&cancel).await.unwrap_err();
+                let started = processes.started.lock().unwrap().len();
+                (failure, started)
+            }
+        };
+        let (failed, started) = install(ProcessExit { status: ExitStatus::Code(128), killed: None }).await;
+        assert!(matches!(&failed, ScmFailure::Command { text, .. } if text.contains("fatal: bad config line 1")), "{failed:?}");
+        assert_eq!(started, 1, "only the probe ran");
+        let (timed_out, started) =
+            install(ProcessExit { status: ExitStatus::Code(1), killed: Some(mixdog_core_api::domain::process::KillReason::TimeLimit) }).await;
+        assert!(matches!(timed_out, ScmFailure::TimedOut { .. }), "{timed_out:?}");
+        assert_eq!(started, 1, "only the probe ran");
+    }
+
+    /// A `git/cli/install` that leaves Git installed tells what follows Git on PATH (`toolModules.git`), which has no change
+    /// signal of its own; one that fails tells nothing.
+    #[tokio::test]
+    async fn a_completed_git_install_is_signalled_and_a_failed_one_is_not() {
+        use mixdog_core_api::DomainService;
+        let install = |code: i32| async move {
+            let processes = Arc::new(Ends { exit: ProcessExit { status: ExitStatus::Code(code), killed: None }, started: Default::default() });
+            let handle = crate::review_dispatch_tests::service_over(processes, Default::default());
+            let signalled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = signalled.clone();
+            handle.0.on_git_installed(Arc::new(move || {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }));
+            let ctx = mixdog_core_api::call::CallContext::connection(mixdog_core_api::ids::ConnectionId(1), mixdog_protocol::Origin::Local, Default::default());
+            let request = mixdog_core_api::CoreRequest { method: mixdog_core_api::ids::Method("git/cli/install"), params: json!({}), op: None, ctx };
+            let answered = handle.call(request).await.is_ok();
+            (answered, signalled.load(std::sync::atomic::Ordering::SeqCst))
+        };
+        assert_eq!(install(0).await, (true, 1), "an installed Git is signalled once");
+        assert_eq!(install(128).await, (false, 0), "a failed install has nothing to signal");
+    }
+
     fn text(failure: ScmFailure) -> String {
         match failure {
             ScmFailure::Refused { message, .. } => message,

@@ -11,6 +11,7 @@ pub(super) type Doc = Map<String, Value>;
 pub const INSTRUCTION_FILES_MODES: [&str; 4] = ["all", "agents", "claude", "off"];
 pub const AUTO_EFFORT_BASES: [&str; 3] = ["low", "medium", "high"];
 pub const LOCAL_PROVIDER_ID: &str = "mixdog-local";
+pub const GIT_UNAVAILABLE: &str = "Git executable was not found on PATH; the local git tool is unavailable.";
 
 /// What the config cannot tell: the runtime state the host reads (on its own lanes).
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +43,22 @@ pub struct EffortJudgeState {
 
 /// `MIXDOG_FEATURE_*` lookups; the process environment in production.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The `MIXDOG_FEATURE_*` environment variable that overrides `name`, if any.
+pub fn feature_env_var(name: &str) -> Option<&'static str> {
+    match name {
+        "webSearch" => Some("MIXDOG_FEATURE_WEB_SEARCH"),
+        "memory" => Some("MIXDOG_FEATURE_MEMORY"),
+        "git" => Some("MIXDOG_FEATURE_GIT"),
+        "office" => Some("MIXDOG_FEATURE_OFFICE"),
+        "tidy" => Some("MIXDOG_FEATURE_TIDY"),
+        "autoEffort" => Some("MIXDOG_FEATURE_AUTO_EFFORT"),
+        "visualize" => Some("MIXDOG_FEATURE_VISUALIZE"),
+        "media" => Some("MIXDOG_FEATURE_MEDIA"),
+        "acpAgents" => Some(ACP_AGENTS_ENV),
+        _ => None,
+    }
+}
 
 /// `featureEnvOverride`: unset or empty = no override.
 pub fn feature_env_override(env: Env<'_>, name: &str) -> Option<bool> {
@@ -211,7 +228,23 @@ pub fn tool_module_settings(doc: &Doc, external: &External, env: Env<'_>) -> Val
     let installed = |id: &str| builtin_installed(doc, id);
     let local = external.local_provider.as_object().cloned().unwrap_or_default();
     let runtime_installed = local.get("runtime").and_then(|runtime| runtime.get("installed")).is_some_and(|v| *v == Value::Bool(true));
-    let git_enabled = feature_env_override(env, "MIXDOG_FEATURE_GIT").unwrap_or_else(|| module_enabled(doc, "git") && external.git_available);
+    let git_override = feature_env_override(env, "MIXDOG_FEATURE_GIT");
+    let git_enabled = git_override.unwrap_or_else(|| module_enabled(doc, "git"));
+    let local_git_available = git_override.unwrap_or(external.git_available);
+    let mut git = json!({
+        "enabled": git_enabled,
+        "installed": installed("git"),
+        "localGitAvailable": local_git_available,
+    });
+    if !local_git_available {
+        let (code, reason) = if git_override == Some(false) {
+            (mixdog_protocol::LocalGitUnavailableCode::EnvDisabled, "Disabled by MIXDOG_FEATURE_GIT.")
+        } else {
+            (mixdog_protocol::LocalGitUnavailableCode::NotFound, GIT_UNAVAILABLE)
+        };
+        git["localGitUnavailableCode"] = serde_json::to_value(code).expect("enum serializes");
+        git["localGitUnavailableReason"] = Value::String(reason.to_owned());
+    }
     let always_on = |name: &str, var: &str| {
         json!({
             "enabled": feature_env_override(env, var).unwrap_or_else(|| module_enabled(doc, name)),
@@ -234,7 +267,7 @@ pub fn tool_module_settings(doc: &Doc, external: &External, env: Env<'_>) -> Val
             "info": external.embedding_info,
             "semanticSearchSupported": onnx,
         },
-        "git": { "enabled": git_enabled, "installed": installed("git") },
+        "git": git,
         "office": { "enabled": active("office"), "installed": installed("office") },
         "tidy": { "enabled": active("tidy"), "installed": installed("tidy") },
         "visualize": always_on("visualize", "MIXDOG_FEATURE_VISUALIZE"),

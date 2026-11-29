@@ -5088,6 +5088,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         Arc::new(crate::compose_domains::HeaderCwds(late_headers.clone())),
     );
     scm_service.watch_folders(core_watcher.clone(), &git_watch_sink); // each `git/watch` follows its work tree on the core's one watcher
+    // A completed Git install is the change signal of `toolModules.git`'s local Git: the host tick has the section read it again.
+    scm_service.on_git_installed({
+        let tick = b.models.tick.clone();
+        Arc::new(move || tick.bump())
+    });
     builder.register(Arc::new(mixdog_scm::service::ScmHandle(scm_service.clone())))?;
     // PC access: the one secure-desktop installer over the bridge executable (Node: `secureDesktopExePath`: `native-tools/` of the package, else the crate's release build).
     let secure_desktop_exe = {

@@ -71,6 +71,20 @@ type FeatureAction = {
 const reason = (error: unknown): string =>
   String((error as Error)?.message || error || '') || t('Something went wrong');
 
+function localGitUnavailableMessage(code: unknown, fallbackReason: unknown, enabled: boolean): string {
+  switch (code) {
+    case 'notFound':
+      // The GitHub tools follow the switch: a card that is off has none to offer.
+      return enabled
+        ? t('Git was not found on PATH. Local Git tools are unavailable; GitHub tools remain available.')
+        : '';
+    case 'envDisabled':
+      return t('Disabled by {{name}}.', { name: 'MIXDOG_FEATURE_GIT' });
+    default:
+      return typeof fallbackReason === 'string' ? fallbackReason : '';
+  }
+}
+
 function voiceProgress(snapshot: unknown): { text: string; percent: number | null } {
   const hint = record(record(snapshot).progressHint);
   const text = String(hint.text || '');
@@ -255,7 +269,7 @@ function FeatureDetailDialog({
   api,
   gitStatus,
   officeDependency,
-  onRepairOfficeDependency,
+  onRepairDependency,
   tidyStatus,
   tidyStatusUnavailable,
   tidyInstallStatus,
@@ -269,7 +283,7 @@ function FeatureDetailDialog({
   computerReadiness: ReturnType<typeof useComputerReadiness>;
   gitStatus: DesktopGitCliStatus | null;
   officeDependency: DesktopLibreOfficeStatus | null;
-  onRepairOfficeDependency(): void;
+  onRepairDependency(): void;
   tidyStatus: TidyEngineSnapshot | null;
   tidyStatusUnavailable: boolean;
   tidyInstallStatus: TidyInstallProgress | null;
@@ -280,7 +294,24 @@ function FeatureDetailDialog({
   localActions: LocalProviderActions;
 }) {
   const { feature, action, ready, installed } = state;
-  const repairingOffice = feature.id === 'office' && action?.status === 'repairing';
+  const repairing = action?.status === 'repairing';
+  // A program the installed feature runs on, installed on its own while the feature's switch stays as it is.
+  const dependency =
+    feature.id === 'git'
+      ? {
+          name: 'Git CLI',
+          status: gitStatus,
+          installable: Boolean(api.installGitCli),
+          unavailable: t('Git installation is unavailable on this host.'),
+        }
+      : feature.id === 'office'
+        ? {
+            name: 'LibreOffice',
+            status: officeDependency,
+            installable: Boolean(api.installLibreOffice),
+            unavailable: t('LibreOffice installation is unavailable on this host.'),
+          }
+        : null;
   const title = t(feature.title);
   const requirement = featureRequirement(feature.id);
   return (
@@ -298,6 +329,16 @@ function FeatureDetailDialog({
       {ready && feature.id === 'autoEffort' && !state.supported ? (
         <ExtensionNote>{t('Auto effort is not supported on Intel Macs.')}</ExtensionNote>
       ) : null}
+      {ready && feature.id === 'git' && state.info.localGitAvailable === false
+        ? (() => {
+            const message = localGitUnavailableMessage(
+              state.info.localGitUnavailableCode,
+              state.info.localGitUnavailableReason,
+              state.enabled
+            );
+            return message ? <ExtensionNote>{message}</ExtensionNote> : null;
+          })()
+        : null}
       {ready && feature.id === 'memory' && state.info.supported === false ? (
         <ExtensionNote>
           {t('Semantic search is unavailable on Intel Macs. Memory uses keyword search only.')}
@@ -320,25 +361,25 @@ function FeatureDetailDialog({
           feature.id === 'localProvider' ? record(state.localProvider.hardware).error : '',
         ]}
       />
-      {feature.id === 'git' && <GitPanel api={api} />}
-      {ready && installed && feature.id === 'office' && (officeDependency?.installed === false || repairingOffice) && (
+      {ready && installed && dependency && (dependency.status?.installed === false || repairing) && (
         <ExtensionSection
-          title="LibreOffice"
+          title={dependency.name}
           action={
-            api.installLibreOffice && !repairingOffice ? (
-              <ExtensionAction disabled={state.busy} onClick={onRepairOfficeDependency}>
-                {t('Install {{name}}', { name: 'LibreOffice' })}
+            dependency.installable && !repairing ? (
+              <ExtensionAction disabled={state.busy} onClick={onRepairDependency}>
+                {t('Install {{name}}', { name: dependency.name })}
               </ExtensionAction>
             ) : null
           }
         >
-          {repairingOffice ? (
-            <ExtensionNote role="status">{t('Installing {{name}}…', { name: 'LibreOffice' })}</ExtensionNote>
-          ) : !api.installLibreOffice ? (
-            <ExtensionNote>{t('LibreOffice installation is unavailable on this host.')}</ExtensionNote>
+          {repairing ? (
+            <ExtensionNote role="status">{t('Installing {{name}}…', { name: dependency.name })}</ExtensionNote>
+          ) : !dependency.installable ? (
+            <ExtensionNote>{dependency.unavailable}</ExtensionNote>
           ) : null}
         </ExtensionSection>
       )}
+      {feature.id === 'git' && <GitPanel api={api} />}
       {feature.id === 'localProvider' && <LocalProviderModels status={state.localProvider} actions={localActions} />}
       {feature.id === 'tidy' && tidyStatusUnavailable && (
         <ExtensionNote>{t('Code Tidy engine status is unavailable on this host.')}</ExtensionNote>
@@ -477,7 +518,7 @@ export function BuiltInFeaturesPanel({
 
   const installed = useMemo<Record<BuiltInFeatureId, boolean>>(
     () => ({
-      git: gitStatus?.installed === true && record(toolModules.git).installed === true,
+      git: record(toolModules.git).installed === true,
       memory: record(toolModules.memory).installed === true,
       browser: settings?.browserInstalled === true,
       computer: settings?.computerInstalled === true,
@@ -491,7 +532,7 @@ export function BuiltInFeaturesPanel({
       visualize: true,
       voice: voice.installed === true,
     }),
-    [gitStatus?.installed, settings, toolModules, localProvider, autoEffort, voice.installed]
+    [settings, toolModules, localProvider, autoEffort, voice.installed]
   );
   const enabled = useMemo<Record<BuiltInFeatureId, boolean>>(
     () => ({
@@ -527,6 +568,13 @@ export function BuiltInFeaturesPanel({
   const rememberModuleAnswer = (answer: RecordValue) =>
     setLegacyModules((current) => ({ ...requestedModules, ...current, ...answer }));
 
+  // Local Git is read again after a Git install: the live section republishes on the install itself, a host without it only
+  // answers the read.
+  const readModuleAnswer = async () => {
+    const response = await api.invokeCapability?.<RecordValue>({ capability: 'getToolModuleSettings', args: [] });
+    if (response?.value) rememberModuleAnswer(response.value);
+  };
+
   const adoptVoiceAnswer = (answer: RecordValue) => {
     setVoiceAnswer(answer);
     window.dispatchEvent(new CustomEvent('mixdog:voice-runtime-changed', { detail: answer }));
@@ -536,7 +584,7 @@ export function BuiltInFeaturesPanel({
     if (id === 'browser') return updateDesktopSetting('browserControl', next);
     if (id === 'computer') return updateDesktopSetting('computerControl', next);
     if (id === 'memory') {
-      const result = record(await run('setMemoryToolsEnabled', [next], `built-in-${id}`));
+      const result = record(await run('setMemoryToolsEnabled', [next], `built-in-${id}`, true, false, 'throw'));
       if (result.memory) rememberModuleAnswer(result);
       return record(result.memory).enabled === next;
     }
@@ -549,10 +597,19 @@ export function BuiltInFeaturesPanel({
       id === 'autoEffort' ||
       id === 'visualize'
     ) {
-      const result = record(await run('setBuiltinToolEnabled', [id, next], `built-in-${id}`));
+      const result = record(await run('setBuiltinToolEnabled', [id, next], `built-in-${id}`, true, false, 'throw'));
       if (result[id]) rememberModuleAnswer(result);
       if (id === 'autoEffort') publishAutoEffort(result);
-      return record(result[id]).enabled === next;
+      const entry = record(result[id]);
+      if (entry.enabled !== next) {
+        const message = localGitUnavailableMessage(
+          entry.localGitUnavailableCode,
+          entry.localGitUnavailableReason,
+          entry.enabled === true
+        );
+        if (message) throw new Error(message);
+      }
+      return entry.enabled === next;
     }
     // Voice OFF preserves the managed runtime, so the authoritative installed
     // status keeps the card in its toggle state for an instant re-enable.
@@ -573,6 +630,11 @@ export function BuiltInFeaturesPanel({
       .catch((error: unknown) => setAction({ id, status: 'failed', message: reason(error) }))
       .finally(() => setOptimistic(null));
   };
+  const installGitDependency = async () => {
+    const next = await api.installGitCli?.();
+    if (!next?.installed) throw new Error(t('Git installation did not complete.'));
+    setGitStatus(recordDesktopStatus(api, 'gitCli', next));
+  };
   const installOfficeDependency = async () => {
     const dependency = await api.installLibreOffice?.();
     if (dependency) setOfficeDependency(recordDesktopStatus(api, 'libreOffice', dependency));
@@ -588,11 +650,7 @@ export function BuiltInFeaturesPanel({
     const name = t(BUILT_IN_FEATURES.find((feature) => feature.id === id)?.title ?? id);
     void (async () => {
       if (id === 'git') {
-        if (!gitStatus?.installed) {
-          const next = await api.installGitCli?.();
-          if (!next?.installed) throw new Error(t('Git installation did not complete.'));
-          setGitStatus(recordDesktopStatus(api, 'gitCli', next));
-        }
+        if (!gitStatus?.installed) await installGitDependency();
         if (!(await setEnabled('git', true))) throw new Error(t('Git could not be enabled.'));
       } else if (id === 'voice') {
         const result = record(await run('toggleVoice', [true], `built-in-${id}`));
@@ -648,16 +706,19 @@ export function BuiltInFeaturesPanel({
       .catch((error: unknown) => setAction({ id: 'tidy', status: 'failed', message: reason(error) }));
   };
   const busy = Boolean(pending) || (action !== null && action.status !== 'failed') || localJobActive;
-  const repairOfficeDependency = () => {
-    if (busy || !installed.office || officeDependency?.installed !== false || !api.installLibreOffice) return;
-    // The feature is already installed; repairing LibreOffice must not enable it.
-    setAction({ id: 'office', status: 'repairing' });
-    void installOfficeDependency().then(
+  const repairDependency = (id: 'git' | 'office') => {
+    const git = id === 'git';
+    const dependency = git ? gitStatus : officeDependency;
+    const installer = git ? api.installGitCli : api.installLibreOffice;
+    if (busy || !installed[id] || dependency?.installed !== false || !installer) return;
+    // The feature is already installed; repairing its dependency must not enable it.
+    setAction({ id, status: 'repairing' });
+    void (git ? installGitDependency().then(readModuleAnswer) : installOfficeDependency()).then(
       () => {
         setAction(null);
-        showDesktopToast(t('{{name}} installed.', { name: 'LibreOffice' }), 'success');
+        showDesktopToast(t('{{name}} installed.', { name: git ? 'Git CLI' : 'LibreOffice' }), 'success');
       },
-      (error: unknown) => setAction({ id: 'office', status: 'failed', message: reason(error) })
+      (error: unknown) => setAction({ id, status: 'failed', message: reason(error) })
     );
   };
   const stateOf = (feature: BuiltInFeatureDefinition): FeatureState => {
@@ -738,9 +799,16 @@ export function BuiltInFeaturesPanel({
       info:
         feature.id === 'media'
           ? { generators: mediaGeneratorNames(media.lanes) }
-          : feature.id === 'memory'
-            ? { ...record(module.info), supported: module.semanticSearchSupported ?? record(module.info).supported }
-            : record(feature.id === 'voice' ? voice.info : module.info),
+          : feature.id === 'git'
+            ? {
+                ...record(module.info),
+                localGitAvailable: module.localGitAvailable,
+                localGitUnavailableCode: module.localGitUnavailableCode,
+                localGitUnavailableReason: module.localGitUnavailableReason,
+              }
+            : feature.id === 'memory'
+              ? { ...record(module.info), supported: module.semanticSearchSupported ?? record(module.info).supported }
+              : record(feature.id === 'voice' ? voice.info : module.info),
       readinessBlocking: feature.id === 'computer' && computerReadinessBlocking(computerReadiness.rows),
       enginesMissing:
         feature.id === 'tidy' &&
@@ -756,7 +824,9 @@ export function BuiltInFeaturesPanel({
       localActions={localActions}
       gitStatus={gitStatus}
       officeDependency={officeDependency}
-      onRepairOfficeDependency={repairOfficeDependency}
+      onRepairDependency={() => {
+        if (open.id === 'git' || open.id === 'office') repairDependency(open.id);
+      }}
       tidyStatus={tidy.status}
       tidyStatusUnavailable={tidy.unavailable}
       tidyInstallStatus={tidy.installStatus}

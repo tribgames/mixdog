@@ -303,6 +303,12 @@ pub fn forget_missing(program: &str) -> bool {
     true
 }
 
+/// Whether PATH (`env`'s, else this process's) holds the file a bare `git` child is started from, found without starting it:
+/// the spawner starts an extensionless name as `<name>.exe` on Windows whatever `PATHEXT` lists. Blocking: call it from a lane job.
+pub fn git_on_path(env: Option<&HashMap<String, String>>) -> bool {
+    mixdog_core_api::domain::command::which(if cfg!(windows) { "git.exe" } else { "git" }, env, None).is_some()
+}
+
 #[cfg(test)]
 mod launch_tests {
     use super::*;

@@ -40,11 +40,13 @@ use mixdog_core_base::state::change_of;
 pub use value::AUTO_EFFORT_BASES;
 pub use value::EffortJudgeState;
 pub use value::External;
+pub use value::GIT_UNAVAILABLE;
 pub use value::INSTRUCTION_FILES_MODES;
 pub use value::Origin;
 pub use value::adopt;
 pub use value::adopted_stored_agent;
 pub use value::builtin_feature_active;
+pub use value::feature_env_var;
 
 /// `EFFORT_JUDGE_UNSUPPORTED`.
 pub const EFFORT_JUDGE_UNSUPPORTED: &str = "Auto effort is unsupported on darwin-x64 (no onnxruntime-node binding)";
@@ -212,6 +214,12 @@ impl ToolModules {
             settings["acpAgents"] = agents;
         }
         settings
+    }
+
+    /// Returns `(env_var_name, effective_bool)` when a `MIXDOG_FEATURE_*` environment variable overrides `name`.
+    pub fn feature_env_override(&self, name: &str) -> Option<(&'static str, bool)> {
+        let var = value::feature_env_var(name)?;
+        value::feature_env_override(&*self.env, var).map(|value| (var, value))
     }
 
     /// Has the publishing task recompute and publish if the value changed; answers the
