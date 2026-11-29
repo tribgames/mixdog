@@ -1,7 +1,8 @@
 //! Provider readiness, as Node's `createProviderReadiness`
 //! (`session-runtime/provider-readiness.mjs`) runs it: provider initialization
 //! is a single flight per set of providers a request asks for, and its
-//! settled result is kept, so a repeat call asking the same starts nothing. A
+//! settled result is kept, so a repeat call asking the same starts nothing
+//! (a sender's request, `provider_ready`, shares a flight only while it runs). A
 //! change of the runtime's providers, or one that invalidates the caches,
 //! clears the flights and supersedes any initialization still running: that
 //! one registers nothing built before the change, and the latest config
@@ -36,6 +37,8 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -53,11 +56,27 @@ use crate::registry::providers::Source;
 
 type Flight = Shared<BoxFuture<'static, Result<(), RegistryError>>>;
 
+/// A flight the gate holds, and whether its task has ended: a flight nobody waited for to its end says so too.
+#[derive(Clone)]
+struct Held {
+    flight: Flight,
+    ended: Arc<AtomicBool>,
+}
+
+/// Marks its flight ended when the flight's task is done with it, however that task ends.
+struct Ended(Arc<AtomicBool>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 #[derive(Default)]
 struct Gate {
     /// The initializations of this generation, by the providers each request's map enabled (sorted); `None` is the
     /// request with no map.
-    flights: HashMap<Option<Vec<String>>, Flight>,
+    flights: HashMap<Option<Vec<String>>, Held>,
     /// Advances whenever the flights are cleared: at a change of `providers` and at an invalidation.
     generation: u64,
     closed: bool,
@@ -487,6 +506,24 @@ mod tests {
         ready.ensure_providers_ready(Some(cfg)).await.unwrap();
         assert_eq!(builder.builds.load(Ordering::SeqCst), 2);
     }
+    /// A sender's initialization that skipped a provider is run again by the next request, where the settled flight of
+    /// the same names would have answered without building anything; one with nothing left to build builds nothing.
+    #[tokio::test]
+    async fn a_provider_a_senders_initialization_skipped_is_built_by_the_next_request() {
+        let (ready, builder) = readiness().await;
+        let custom = "custom-0123abcd-0123-4567-89ab-0123456789ab";
+        ready.ensure_providers_ready(Some(config(json!({"anthropic": {"enabled": true}})))).await.unwrap();
+        let both = config(json!({"anthropic": {"enabled": true}, custom: {"type": "custom", "enabled": true}}));
+        *builder.fail.lock().unwrap() = true;
+        ready.provider_ready(Some(both.clone())).await.unwrap();
+        assert!(ready.registry.registered(custom).is_none(), "the custom provider's build failed and it was skipped");
+        *builder.fail.lock().unwrap() = false;
+        ready.provider_ready(Some(both.clone())).await.unwrap();
+        assert!(ready.registry.registered(custom).is_some(), "the next request built it");
+        let builds = builder.builds.load(Ordering::SeqCst);
+        ready.provider_ready(Some(both)).await.unwrap();
+        assert_eq!(builder.builds.load(Ordering::SeqCst), builds, "every provider is registered: nothing is built again");
+    }
     #[tokio::test]
     async fn invalidation_drops_the_flights_and_close_refuses() {
         let (ready, builder) = readiness().await;
@@ -853,6 +890,34 @@ mod tests {
         another.insert("xai".into(), json!({"enabled": true}));
         ready.ensure_providers_ready(Some(another)).await.unwrap();
         assert!(ready.registry.registered("xai").is_some());
+    }
+    /// A sender's flight fails after its only caller was cancelled, so nobody saw it end. The next sender does not
+    /// take that failure for its answer: its request initializes again.
+    #[tokio::test]
+    async fn a_sender_does_not_inherit_the_failure_of_a_flight_nobody_waited_for() {
+        let builder = Arc::new(HeldKeyIds { held_build: true.into(), fail: true.into(), ..HeldKeyIds::default() });
+        let ready = readiness_over(builder.clone()).await;
+        ready.set_providers(config(json!({"anthropic": {"enabled": true}})));
+        let only = tokio::spawn({
+            let ready = ready.clone();
+            async move { ready.provider_ready(None).await }
+        });
+        builder.entered.notified().await;
+        only.abort();
+        assert!(only.await.unwrap_err().is_cancelled());
+        builder.fail.store(false, Ordering::SeqCst);
+        builder.release.notify_one();
+        let ended = ready.gate().flights[&None].ended.clone();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !ended.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the unwatched flight ends");
+        assert!(ready.registry.registered("anthropic").is_none(), "the unwatched flight failed");
+        ready.provider_ready(None).await.unwrap();
+        assert!(ready.registry.registered("anthropic").is_some());
     }
     /// Interleaving 3: however many reinits arrive while an initialization runs, its caller waits on that one flight,
     /// which builds the record it began with and then the newest; no flight is started for the ones in between.
@@ -1221,18 +1286,26 @@ impl ProviderReadiness {
     /// After the initialization, unless the runtime is closing, the startup catalog refresh of the current epoch is
     /// started or joined, and observed.
     pub async fn ensure_providers_ready(self: &Arc<Self>, providers: Option<Map<String, Value>>) -> Result<(), RegistryError> {
-        self.init(providers).await?;
+        self.init(providers, false).await?;
         if !self.gate().closed {
             self.observe_startup_refresh();
         }
         Ok(())
     }
 
+    /// The initialization a sender asks for before it looks its provider up: the same registry and record as
+    /// [`Self::ensure_providers_ready`], and no catalog refresh. It runs for every request, sharing only an
+    /// initialization still under way: a provider that could not be built, or was not available, is built as soon as
+    /// it can be, and a remote registry reads the PC's set again.
+    pub async fn provider_ready(self: &Arc<Self>, providers: Option<Map<String, Value>>) -> Result<(), RegistryError> {
+        self.init(providers, true).await
+    }
+
     /// One keyed initialization: the flight of this generation that was asked for the same providers, or a new one.
     /// The key is the names alone: a request that names the same providers with other entries joins the flight, and
     /// the entries of the request that started it are the ones a provider the runtime's providers do not hold is
-    /// built from.
-    async fn init(self: &Arc<Self>, providers: Option<Map<String, Value>>) -> Result<(), RegistryError> {
+    /// built from. A flight that failed is dropped; `fresh` takes no settled flight for its answer.
+    async fn init(self: &Arc<Self>, providers: Option<Map<String, Value>>, fresh: bool) -> Result<(), RegistryError> {
         let (key, flight) = {
             let mut gate = self.gate();
             if gate.closed {
@@ -1240,13 +1313,18 @@ impl ProviderReadiness {
             }
             let asked = providers.as_ref().map(asked_providers);
             let key: Option<Vec<String>> = asked.as_ref().map(|asked| asked.iter().map(|(name, _)| name.clone()).collect());
-            let flight = gate.flights.entry(key.clone()).or_insert_with(|| self.start(asked)).clone();
+            // A sender's request is answered by the registry as it is now (a remote one reads the PC's set again): it
+            // joins an initialization under way and never takes a settled one for its answer.
+            if fresh && gate.flights.get(&key).is_some_and(|held| held.ended.load(Ordering::SeqCst)) {
+                gate.flights.remove(&key);
+            }
+            let flight = gate.flights.entry(key.clone()).or_insert_with(|| self.start(asked)).flight.clone();
             (key, flight)
         };
         let result = flight.clone().await;
         if result.is_err() {
             let mut gate = self.gate();
-            if gate.flights.get(&key).is_some_and(|held| held.ptr_eq(&flight)) {
+            if gate.flights.get(&key).is_some_and(|held| held.flight.ptr_eq(&flight)) {
                 gate.flights.remove(&key);
             }
         }
@@ -1255,11 +1333,18 @@ impl ProviderReadiness {
 
     /// Starts the flight of a request (`asked`: what its map enables, `None` for the runtime's providers) as its own
     /// task: it runs to its end, and releases the registry's permit, whether or not any caller still waits for it.
-    fn start(self: &Arc<Self>, asked: Option<Vec<(String, Value)>>) -> Flight {
-        let task = mixdog_rt::spawn("providers.init", mixdog_rt::TaskClass::Work, self.clone().initialize(asked));
-        task.map(|joined| joined.unwrap_or_else(|error| Err(RegistryError { message: format!("provider initialization did not finish: {error}"), code: None })))
+    fn start(self: &Arc<Self>, asked: Option<Vec<(String, Value)>>) -> Held {
+        let ended = Arc::new(AtomicBool::new(false));
+        let (this, flag) = (self.clone(), Ended(ended.clone()));
+        let task = mixdog_rt::spawn("providers.init", mixdog_rt::TaskClass::Work, async move {
+            let _flag = flag;
+            this.initialize(asked).await
+        });
+        let flight = task
+            .map(|joined| joined.unwrap_or_else(|error| Err(RegistryError { message: format!("provider initialization did not finish: {error}"), code: None })))
             .boxed()
-            .shared()
+            .shared();
+        Held { flight, ended }
     }
 
     /// The flight of a request. It ends when the registry is initialized on the runtime's providers with what the
