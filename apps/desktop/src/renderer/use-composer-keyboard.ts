@@ -7,6 +7,7 @@ import type { DesktopSlashCommand } from './slash-commands';
 import { t } from './i18n';
 import { isMobileRemoteSurface } from './mobile-surface';
 import type { SkillMentionResult } from './composer-skill-mentions';
+import type { ComposerImeNewline } from './use-composer-ime';
 import { classifyPromptEscape } from '../../../../src/tui/components/prompt-input/escape-policy.mjs';
 import { paletteOwnsPromptVerticalArrow } from '../../../../src/tui/components/prompt-input/restore-policy.mjs';
 
@@ -102,6 +103,7 @@ interface ComposerKeyboardOptions {
   ime: {
     composing: RefObject<boolean>;
     suppressLineBreak: RefObject<boolean>;
+    newline: RefObject<ComposerImeNewline>;
   };
   actions: {
     send(slashOverride?: string, source?: DesktopRendererComposerActionDiagnostic['source']): Promise<void>;
@@ -457,12 +459,19 @@ export function useComposerKeyboard({
         ime.suppressLineBreak.current = true;
       }
       if (composing && newlineChord && !mobile) {
+        // A break written into the open composition lands before the syllable the IME then commits.
         const element = event.currentTarget;
-        window.setTimeout(() => {
-          const caret = element.selectionStart;
-          if (element.value.slice(Math.max(0, caret - 1), caret) === '\n') return;
-          insertNewline(element);
-        }, 0);
+        const newline = () => insertNewline(element);
+        if (ime.composing.current) {
+          ime.newline.current.pending = newline;
+        } else {
+          ime.newline.current.done = true;
+          newline();
+        }
+        return;
+      }
+      if (newlineChord && ime.newline.current.done && !mobile) {
+        event.preventDefault();
         return;
       }
       if (

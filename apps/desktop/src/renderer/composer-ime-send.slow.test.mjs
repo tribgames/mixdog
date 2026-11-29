@@ -53,7 +53,7 @@ test('a send with an IME composition open leaves the field empty in every frame'
             escapeClearAt: ref(0),
           };
           const r = refs.current;
-          useComposerIme({
+          const imeNewline = useComposerIme({
             textarea,
             composingRef: r.composingRef,
             suppressImeLineBreakRef: r.suppressRef,
@@ -109,7 +109,7 @@ test('a send with an IME composition open leaves the field empty in every frame'
               replaceAttachments: noop,
             },
             runtime: { turnBusy: false, pendingSubmissionId: '', attachments: [], escapeClearAt: r.escapeClearAt, showNotice: noop },
-            ime: { composing: r.composingRef, suppressLineBreak: r.suppressRef },
+            ime: { composing: r.composingRef, suppressLineBreak: r.suppressRef, newline: imeNewline },
             actions: { send, stop, clearAttachments: noop },
           });
           window.__probe = () => ({

@@ -842,6 +842,7 @@ async function mountKeyboardComposer({ mentionMatch = { start: 0, end: 0, query:
     const escapeClearAt = useRef(0);
     const composing = useRef(false);
     const suppressLineBreak = useRef(false);
+    const newline = useRef({ pending: null, done: false });
     current = {
       draft,
       setDraft,
@@ -904,7 +905,7 @@ async function mountKeyboardComposer({ mentionMatch = { start: 0, end: 0, query:
           escapeClearAt,
           showNotice() {},
         },
-        ime: { composing, suppressLineBreak },
+        ime: { composing, suppressLineBreak, newline },
         actions: {
           send: async () => {
             sent.count += 1;

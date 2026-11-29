@@ -65,7 +65,7 @@ import { useComposerFocus } from './use-composer-focus';
 import { restoreDraftHandoff } from './composer-attachment-restore';
 import { useRemoteSendBlocked } from './RemoteConnectionBanner';
 import { useComposerHistory } from './use-composer-history';
-import { useComposerIme } from './use-composer-ime';
+import { type ComposerImeNewline, useComposerIme } from './use-composer-ime';
 import { useComposerMessageSelector } from './use-composer-message-selector';
 import { useComposerNotice } from './use-composer-notice';
 import { useComposerPalettes } from './use-composer-palettes';
@@ -181,6 +181,7 @@ function switchComposerIdentity({
   draftRef,
   composingRef,
   suppressImeLineBreakRef,
+  imeNewlineRef,
   historyNavigation,
   attachmentsRef,
   resetAttachments,
@@ -198,6 +199,7 @@ function switchComposerIdentity({
   draftRef: { current: string };
   composingRef: { current: boolean };
   suppressImeLineBreakRef: { current: boolean };
+  imeNewlineRef: { current: ComposerImeNewline };
   historyNavigation: { current: { index: number; seed: string } };
   attachmentsRef: { current: ComposerAttachment[] };
   resetAttachments(): void;
@@ -236,6 +238,7 @@ function switchComposerIdentity({
   }
   composingRef.current = false;
   suppressImeLineBreakRef.current = false;
+  imeNewlineRef.current = { pending: null, done: false };
   palettes.invalidateSearch();
   setDraft((current) => {
     const next = composerDraftAfterScopeChange({
@@ -714,7 +717,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     disabled: transitioning || agentMode,
   });
   const offSkills = disabledMentionedSkills(draft, skillCatalog);
-  useComposerIme({ textarea, composingRef, suppressImeLineBreakRef, draftRef, setDraft, setCaretOffset });
+  const imeNewlineRef = useComposerIme({
+    textarea,
+    composingRef,
+    suppressImeLineBreakRef,
+    draftRef,
+    setDraft,
+    setCaretOffset,
+  });
   // biome-ignore lint/correctness/useExhaustiveDependencies: must switch only when identityScope changes; the other captures are read at that moment and a re-run on their identity would reset the composer
   useLayoutEffect(() => {
     if (activeIdentityScope.current === identityScope) return;
@@ -727,6 +737,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       draftRef,
       composingRef,
       suppressImeLineBreakRef,
+      imeNewlineRef,
       historyNavigation: history.navigation,
       attachmentsRef,
       resetAttachments,
@@ -979,6 +990,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     ime: {
       composing: composingRef,
       suppressLineBreak: suppressImeLineBreakRef,
+      newline: imeNewlineRef,
     },
     actions: {
       send,

@@ -1,7 +1,7 @@
 // IME composition lifecycle for the composer textarea. Chromium does not
 // report `KeyboardEvent.isComposing` consistently across every IME event
 // ordering, so the explicit composition events are tracked too.
-import { useEffect, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
+import { useEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
 import { isMobileRemoteSurface } from './mobile-surface';
 
 const composingElements = new WeakSet<Element>();
@@ -23,6 +23,13 @@ export function finishComposerComposition(element: HTMLTextAreaElement | null): 
   element.focus({ preventScroll: true });
 }
 
+/** A line break asked for while a composition is open waits for the commit;
+ *  once written, that key press breaks no further line until its keyup. */
+export interface ComposerImeNewline {
+  pending: (() => void) | null;
+  done: boolean;
+}
+
 export function useComposerIme({
   textarea,
   composingRef,
@@ -37,7 +44,8 @@ export function useComposerIme({
   draftRef: MutableRefObject<string>;
   setDraft: Dispatch<SetStateAction<string>>;
   setCaretOffset: (offset: number) => void;
-}) {
+}): RefObject<ComposerImeNewline> {
+  const newlineRef = useRef<ComposerImeNewline>({ pending: null, done: false });
   // biome-ignore lint/correctness/useExhaustiveDependencies: mounts listeners once on the textarea; refs and setters are stable and read at event time
   useEffect(() => {
     const element = textarea.current;
@@ -49,6 +57,10 @@ export function useComposerIme({
     };
     const onBlur = () => {
       composingElements.delete(element);
+      newlineRef.current = { pending: null, done: false };
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === 'Enter' || event.code === 'NumpadEnter') newlineRef.current.done = false;
     };
     const onCompositionEnd = () => {
       composingRef.current = false;
@@ -57,6 +69,11 @@ export function useComposerIme({
       draftRef.current = committed;
       setDraft((current) => (current === committed ? current : committed));
       setCaretOffset(element.selectionStart);
+      const newline = newlineRef.current.pending;
+      if (newline) {
+        newlineRef.current = { pending: null, done: true };
+        newline();
+      }
       window.cancelAnimationFrame(reconcileFrame);
       reconcileFrame = window.requestAnimationFrame(() => {
         if (composingRef.current || textarea.current !== element) return;
@@ -85,13 +102,16 @@ export function useComposerIme({
     element.addEventListener('compositionend', onCompositionEnd);
     element.addEventListener('beforeinput', onBeforeInput);
     element.addEventListener('blur', onBlur);
+    element.addEventListener('keyup', onKeyUp);
     return () => {
       composingElements.delete(element);
       element.removeEventListener('blur', onBlur);
+      element.removeEventListener('keyup', onKeyUp);
       window.cancelAnimationFrame(reconcileFrame);
       element.removeEventListener('compositionstart', onCompositionStart);
       element.removeEventListener('compositionend', onCompositionEnd);
       element.removeEventListener('beforeinput', onBeforeInput);
     };
   }, []);
+  return newlineRef;
 }

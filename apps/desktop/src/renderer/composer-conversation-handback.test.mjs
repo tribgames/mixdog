@@ -278,10 +278,63 @@ test('an Enter the IME takes (Windows: key Process, code Enter) commits without 
   await render();
   input().focus();
   await act(async () => input().dispatchEvent(new window.CompositionEvent('compositionstart', { bubbles: true })));
+  await typeText('안녕');
   await press({ key: 'Process', code: 'Enter', keyCode: 229 });
   await act(async () => input().dispatchEvent(new window.CompositionEvent('compositionend', { bubbles: true })));
   const lineBreak = new window.InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true, cancelable: true });
   await act(async () => input().dispatchEvent(lineBreak));
   assert.equal(lineBreak.defaultPrevented, true, 'no blank line follows the commit');
   assert.deepEqual(sent, []);
+  await press({ key: 'Enter', code: 'Enter', keyCode: 13 });
+  assert.deepEqual(sent, ['안녕'], 'the next Enter sends the committed text');
+});
+
+const nextTask = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+const compose = (type, data) =>
+  act(async () => input().dispatchEvent(new window.CompositionEvent(type, { bubbles: true, data })));
+
+test('Shift+Enter on a composing syllable breaks the line once, after the IME commits it', async (t) => {
+  const render = mount(t, (id) => React.createElement(Composer, { ...baseProps, ...scopeProps(id) }));
+  await render('ime-newline');
+  input().focus();
+  await compose('compositionstart', '');
+  await typeText('안녕하세요');
+  await press({ key: 'Process', code: 'Enter', keyCode: 229, shiftKey: true });
+  // Windows delivers the commit in a later task than the keydown.
+  await nextTask();
+  assert.equal(input().value, '안녕하세요', 'the open composition is left as it is');
+  await compose('compositionend', '요');
+  const lineBreak = new window.InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true, cancelable: true });
+  await act(async () => input().dispatchEvent(lineBreak));
+  await act(async () => input().dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })));
+  await nextTask();
+  assert.equal(lineBreak.defaultPrevented, true, "the IME's own line break is not added");
+  assert.equal(input().value, '안녕하세요\n');
+  assert.equal(input().selectionStart, '안녕하세요\n'.length, 'the caret is on the new line');
+
+  // Chromium's other order: the committing keydown, then the same Enter again once committed.
+  await compose('compositionstart', '');
+  await typeText('안녕하세요\n네');
+  await press({ key: 'Enter', code: 'Enter', isComposing: true, shiftKey: true });
+  await compose('compositionend', '네');
+  await press({ key: 'Enter', code: 'Enter', shiftKey: true });
+  await act(async () => input().dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })));
+  await nextTask();
+  assert.equal(input().value, '안녕하세요\n네\n', 'one press, one line break');
+  await press({ key: 'Enter', code: 'Enter', shiftKey: true });
+  await nextTask();
+  assert.equal(input().value, '안녕하세요\n네\n\n', 'the next press breaks the line again');
+
+  // A switch to another conversation before the commit, the field still focused.
+  await compose('compositionstart', '');
+  await typeText('안녕하세요\n네\n\n다');
+  await press({ key: 'Process', code: 'Enter', keyCode: 229, shiftKey: true });
+  await render('ime-newline-b');
+  assert.equal(document.activeElement, input());
+  assert.equal(input().value, '');
+  await compose('compositionstart', '');
+  await typeText('B');
+  await compose('compositionend', 'B');
+  await nextTask();
+  assert.equal(input().value, 'B', "A's line break does not follow into B");
 });
