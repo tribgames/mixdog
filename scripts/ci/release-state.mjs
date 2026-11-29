@@ -1,6 +1,7 @@
 // The state of the GitHub release for a tag, from the list of releases, never from a command's exit status: a listing that fails throws
 // (the run stops), a tag with no release is `none` only when the whole listing is read and shows none, and a draft is told from a public
-// release. Shared by deploy.yml's plan (which version to release) and release.yml's staging (which draft to fill).
+// release. Shared by deploy.yml's plan (which version to release) and release.yml's staging (which draft to fill) and its removal of a
+// rehearsal's draft (`remove-rehearsal`).
 import { appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -56,8 +57,31 @@ export function ensureDraft(repo, tag, ref, releases = listReleases(repo)) {
       ).id;
 }
 
+/** How a rehearsal's draft tag (release.yml DRAFT_TAG) begins; no release tag does. */
+export const REHEARSAL_TAG_PREFIX = 'rehearsal-';
+
+/** The ids of the drafts a rehearsal left under its tag. Nothing else is ever removed: not another tag's, not a public release. */
+export function rehearsalDrafts(releases, tag) {
+  if (!tag?.startsWith(REHEARSAL_TAG_PREFIX)) throw new Error(`${tag} is not a rehearsal's tag: nothing is removed`);
+  const found = releases.filter((release) => release.tag_name === tag);
+  const published = found.filter((release) => !release.draft);
+  if (published.length)
+    throw new Error(`release ${published.map(({ id }) => id).join(', ')} of ${tag} is public: a rehearsal publishes none`);
+  return found.map(({ id }) => id);
+}
+
+export function removeRehearsalDrafts(repo, tag) {
+  for (const id of rehearsalDrafts(listReleases(repo), tag)) gh(['api', '--method', 'DELETE', `repos/${repo}/releases/${id}`]);
+  // A draft makes no tag; one of this name is a breach of the rehearsal, reported and never deleted here.
+  const refs = JSON.parse(gh(['api', `repos/${repo}/git/matching-refs/tags/${tag}`]));
+  if (refs.some(({ ref }) => ref === `refs/tags/${tag}`)) throw new Error(`the tag ${tag} exists, and a rehearsal makes no tag`);
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const { GITHUB_REPOSITORY: repo, RELEASE_TAG: tag, RELEASE_REF: ref } = process.env;
-  const id = ensureDraft(repo, tag, ref);
-  appendFileSync(process.env.GITHUB_OUTPUT, `id=${id}\n`);
+  if (process.argv[2] === 'remove-rehearsal') removeRehearsalDrafts(repo, tag);
+  else {
+    const id = ensureDraft(repo, tag, ref);
+    appendFileSync(process.env.GITHUB_OUTPUT, `id=${id}\n`);
+  }
 }

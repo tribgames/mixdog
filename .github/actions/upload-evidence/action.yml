@@ -18,4 +18,5 @@ runs:
         path: ${{ runner.temp }}/receipts
         if-no-files-found: error
         include-hidden-files: true
-        retention-days: 14
+        # github.event is the calling Deploy's dispatch: a release rehearsal's artifacts (unmerged code) live one day.
+        retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}

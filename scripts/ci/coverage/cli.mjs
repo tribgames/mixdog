@@ -18,7 +18,7 @@ import { buildInventory, checkoutProblem, headOf, trackedFiles } from './invento
 import { loadPlan } from './plan.mjs';
 import { reconcile, reconcileJoin } from './reconcile.mjs';
 import { readReceipts } from '../receipt.mjs';
-import { loadWorkflows, wiringProblems } from './wiring.mjs';
+import { loadActions, loadWorkflows, wiringProblems } from './wiring.mjs';
 
 function flags(argv) {
   const out = {};
@@ -45,7 +45,7 @@ function receiptFiles(dir) {
 }
 
 function wiringCommand({ root, plan }) {
-  const problems = wiringProblems(loadWorkflows(root), plan);
+  const problems = wiringProblems(loadWorkflows(root), plan, loadActions(root));
   for (const problem of problems) console.error(problem);
   if (problems.length) return 1;
   console.log('wiring: every release sink is reached only through the full gate');

@@ -8,13 +8,13 @@ import { fileURLToPath } from 'node:url';
 
 import { contentHash, makeRecord, integrityProblems, EVIDENCE_VERSION } from './evidence.mjs';
 import { artifactName, artifactTemplate, loadRustLists } from './artifacts.mjs';
-import { releaseState, stageDraft } from '../release-state.mjs';
+import { rehearsalDrafts, releaseState, stageDraft } from '../release-state.mjs';
 import { exceptionProblems } from './exceptions.mjs';
 import { idKey } from './ids.mjs';
 import { buildInventory } from './inventory.mjs';
 import { loadPlan, planProblems } from './plan.mjs';
 import { reconcile, reconcileJoin } from './reconcile.mjs';
-import { loadWorkflows, matrixSize, wiringProblems } from './wiring.mjs';
+import { loadActions, loadWorkflows, matrixSize, wiringProblems } from './wiring.mjs';
 import { packagesByName, parseJunit, targetOfBinaryId, junitRecords } from './adapters.mjs';
 import { invocationRecords, runIgnoredMode } from '../run-nextest.mjs';
 import { shellRecords } from '../run-shell-suite.mjs';
@@ -893,7 +893,7 @@ test('7. a disabled job, a removed needs edge or a tolerated failure fails the p
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const plan = loadPlan();
   const clean = () => structuredClone(loadWorkflows(root));
-  assert.deepEqual(wiringProblems(clean(), plan), []);
+  assert.deepEqual(wiringProblems(clean(), plan, loadActions(root)), []);
   const publishWithoutGate = clean();
   publishWithoutGate['release.yml'].jobs.publish.needs = publishWithoutGate['release.yml'].jobs.publish.needs.filter(
     (name) => name !== 'coverage-gate'
@@ -1346,6 +1346,213 @@ test('release refs: no force, candidates only before the gate, and every sink ch
     mutate(workflows);
     assert.match(wiringProblems(workflows, plan).join('\n'), pattern, label);
   }
+});
+
+test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues with no release and removes what it made: each way of breaking that fails the wiring', () => {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const stepOf = (job, pattern) => job.steps.find((step) => pattern.test(step.run ?? '') || pattern.test(step.name ?? ''));
+  const mutations = [
+    [
+      'the leased ref push runs in a rehearsal',
+      (w) => {
+        delete stepOf(w['release.yml'].jobs['push-release-refs'], /git push/).if;
+      },
+      /release\.yml#push-release-refs step "Move the default branch and create the tag at the verified commit" may push a branch or a tag in a rehearsal/,
+    ],
+    [
+      'a candidate writer also pushes the default branch',
+      (w) => {
+        stepOf(w['deploy.yml'].jobs['native-commit'], /git push/).run += '\ngit push origin "HEAD:refs/heads/main"\n';
+      },
+      /deploy\.yml#native-commit step "Commit the changed native components' versions" may push a branch or a tag in a rehearsal/,
+    ],
+    [
+      'the draft is made public in a rehearsal',
+      (w) => {
+        delete stepOf(w['release.yml'].jobs.publish, /publish-desktop/).if;
+      },
+      /release\.yml#publish step "Publish one complete GitHub release" may make the app release public in a rehearsal/,
+    ],
+    [
+      'npm publishes in a rehearsal',
+      (w) => {
+        delete stepOf(w['release.yml'].jobs.publish, /publish-npm\.mjs publish /).if;
+      },
+      /release\.yml#publish step "Publish the npm package" may run in a rehearsal and holds NPM_TOKEN/,
+    ],
+    [
+      'the relay deploys once publish succeeded, which it does in a rehearsal',
+      (w) => {
+        w['release.yml'].jobs['deploy-relay'].if =
+          "${{ !cancelled() && needs.publish.result == 'success' && needs.stage-relay.result == 'success' && needs.android-link.result == 'success' }}";
+      },
+      /release\.yml#deploy-relay step "Configure pinned production SSH identity" may run in a rehearsal and holds RELAY_SSH_KEY/,
+    ],
+    [
+      'a guard an `||` undoes',
+      (w) => {
+        w['release.yml'].jobs['deploy-relay'].if = "${{ !inputs.rehearsal && needs.publish.result == 'success' || always() }}";
+      },
+      /release\.yml#deploy-relay is a release sink a rehearsal may run/,
+    ],
+    [
+      'a native release worker runs in a rehearsal',
+      (w) => {
+        w['deploy.yml'].jobs.runtime.if = "${{ needs.plan.outputs.runtime_needed == 'true' }}";
+      },
+      /deploy\.yml#runtime may call build-runtime\.yml in a rehearsal, which creates the runtime tag/,
+    ],
+    [
+      'the Android APK is attached to its release in a rehearsal',
+      (w) => {
+        w['mobile-android.yml'].jobs.apk.steps.find((step) => step.name === 'Attach to GitHub Release').if =
+          "steps.version.outputs.publish == 'true'";
+      },
+      /mobile-android\.yml#apk step "Attach to GitHub Release" may create, change or publish a release in a rehearsal/,
+    ],
+    [
+      'the iOS build is uploaded in a rehearsal',
+      (w) => {
+        delete w['mobile-ios.yml'].jobs.testflight.if;
+      },
+      /mobile-ios\.yml#testflight step "Export and upload to TestFlight" may upload to TestFlight in a rehearsal/,
+    ],
+    [
+      'a rehearsal queues in the release group',
+      (w) => {
+        w['release.yml'].concurrency.group = 'release';
+      },
+      /release\.yml: its concurrency group is "release" in a rehearsal/,
+    ],
+    [
+      "a rehearsal's draft is made under the release's tag",
+      (w) => {
+        w['release.yml'].env.DRAFT_TAG = '${{ inputs.tag }}';
+      },
+      /release\.yml#prepare-github-release step "Create or resume one hidden draft" writes a release draft in a rehearsal under the tag an unknown value/,
+    ],
+    [
+      'a desktop package uploads to the draft under the release tag',
+      (w) => {
+        w['release.yml'].jobs['desktop-linux-x64'].with.tag = '${{ inputs.tag }}';
+      },
+      /desktop-package\.yml#package step "Upload verified Linux asset to hidden draft" writes a release draft in a rehearsal/,
+    ],
+    [
+      'a failed rehearsal keeps its candidate refs',
+      (w) => {
+        w['deploy.yml'].jobs['candidate-cleanup'].if = "${{ !cancelled() && needs.release.result == 'success' }}";
+      },
+      /deploy\.yml#candidate-cleanup deletes the run's candidate refs and must run however a rehearsal ended/,
+    ],
+    [
+      "a cancelled rehearsal keeps its draft",
+      (w) => {
+        w['release.yml'].jobs['remove-rehearsal-draft'].if = '${{ !cancelled() && inputs.rehearsal }}';
+      },
+      /release\.yml#remove-rehearsal-draft deletes the rehearsal's draft with its assets and must run however a rehearsal ended/,
+    ],
+    [
+      'a dispatch is a rehearsal unless it says otherwise',
+      (w) => {
+        w['deploy.yml'].on.workflow_dispatch.inputs.rehearsal.default = true;
+      },
+      /deploy\.yml must have the boolean dispatch input rehearsal, false by default/,
+    ],
+    [
+      'git takes a config option before push',
+      (w) => {
+        stepOf(w['deploy.yml'].jobs['native-commit'], /git push/).run +=
+          '\ngit -c http.extraheader="AUTHORIZATION: basic x" push origin "HEAD:refs/heads/main"\n';
+      },
+      /deploy\.yml#native-commit step "Commit the changed native components' versions" may push a branch or a tag in a rehearsal/,
+    ],
+    [
+      'git pushes from another directory',
+      (w) => {
+        stepOf(w['deploy.yml'].jobs['prepare-app'], /git push/).run += '\ngit -C apps/desktop push origin "HEAD:refs/tags/v9.9.9"\n';
+      },
+      /deploy\.yml#prepare-app step ".*" may push a branch or a tag in a rehearsal/,
+    ],
+    [
+      'a candidate push also pushes the default branch',
+      (w) => {
+        const step = stepOf(w['deploy.yml'].jobs['native-commit'], /git push/);
+        step.run = step.run.replace('/native"', '/native" "${SHA}:refs/heads/main"');
+      },
+      /deploy\.yml#native-commit step "Commit the changed native components' versions" may push a branch or a tag in a rehearsal/,
+    ],
+    [
+      'the candidate cleanup deletes a tag through the API',
+      (w) => {
+        const step = stepOf(w['deploy.yml'].jobs['candidate-cleanup'], /--method DELETE/);
+        step.run = step.run.replace('git/refs/mixdog-candidates/${GITHUB_RUN_ID}/${name}', 'git/refs/tags/${name}');
+      },
+      /deploy\.yml#candidate-cleanup step "Delete this run's candidate refs" may create, move or delete a branch or a tag in a rehearsal/,
+    ],
+    [
+      'a step creates a tag through the API, its fields making it a POST',
+      (w) => {
+        stepOf(w['deploy.yml'].jobs['candidate-cleanup'], /--method DELETE/).run +=
+          '\ngh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/v9.9.9" -f sha="$SHA"\n';
+      },
+      /deploy\.yml#candidate-cleanup step "Delete this run's candidate refs" may create, move or delete a branch or a tag in a rehearsal/,
+    ],
+    [
+      'a calling job passes a forbidden secret on under another name',
+      (w) => {
+        w['release.yml'].jobs['mobile-android'].secrets.ANDROID_KEY_PASSWORD = '${{ secrets.NPM_TOKEN }}';
+      },
+      /mobile-android\.yml#apk step "Build signed release APK" may run in a rehearsal and holds ANDROID_KEY_PASSWORD \(NPM_TOKEN under another name\), which publishes to npm/,
+    ],
+    [
+      "an earlier step rewrites the draft writer's RELEASE_TAG through $GITHUB_ENV",
+      (w) => {
+        const job = w['release.yml'].jobs.publish;
+        const at = job.steps.findIndex((step) => /upload-runtime/.test(step.run ?? ''));
+        job.env = { ...job.env, RELEASE_TAG: job.steps[at].env.RELEASE_TAG };
+        delete job.steps[at].env.RELEASE_TAG;
+        job.steps.splice(at, 0, { name: 'Retag', run: 'echo "RELEASE_TAG=${{ inputs.tag }}" >> "$GITHUB_ENV"' });
+      },
+      /release\.yml#publish step "Upload the runtime archives to the hidden draft" writes a release draft in a rehearsal under the tag an unknown value \(an earlier step of its job writes RELEASE_TAG to \$GITHUB_ENV\)/,
+    ],
+    [
+      'the draft is removed before the last job that uploads to it is done',
+      (w) => {
+        const job = w['release.yml'].jobs['remove-rehearsal-draft'];
+        job.needs = job.needs.filter((name) => name !== 'publish');
+      },
+      /release\.yml#remove-rehearsal-draft deletes the rehearsal's draft and must need every job that may write it, .*: it does not need publish/,
+    ],
+    [
+      'a rehearsal keeps a signed package for the default retention',
+      (w) => {
+        delete w['desktop-package.yml'].jobs.package.steps.find((step) => step.name === 'Upload the Linux packages for verification').with[
+          'retention-days'
+        ];
+      },
+      /desktop-package\.yml#package step "Upload the Linux packages for verification" uploads an artifact whose retention-days is an unknown value in a rehearsal, not 1/,
+    ],
+  ];
+  for (const [label, mutate, pattern] of mutations) {
+    const workflows = structuredClone(loadWorkflows(root));
+    mutate(workflows);
+    assert.match(wiringProblems(workflows, loadPlan(), loadActions(root)).join('\n'), pattern, label);
+  }
+  const actions = loadActions(root);
+  actions['./.github/actions/assert-sha'].runs.steps.push({ run: 'git push origin HEAD:refs/heads/main', shell: 'bash' });
+  assert.match(
+    wiringProblems(loadWorkflows(root), loadPlan(), actions).join('\n'),
+    /\(\.\/\.github\/actions\/assert-sha step ""\) may push a branch or a tag in a rehearsal/,
+    'a composite action a rehearsal runs pushes'
+  );
+  const unreviewed = loadPlan();
+  delete unreviewed.rehearsal.runs['release.yml#publish'];
+  assert.match(
+    wiringProblems(loadWorkflows(root), unreviewed, actions).join('\n'),
+    /release\.yml#publish is a release sink a rehearsal may run/,
+    'a sink that runs in a rehearsal is reviewed'
+  );
 });
 
 test('8. a Python skip whose reason holds both quote styles keeps it as data: unlisted fails, an exact tuple passes', () => {
@@ -2130,6 +2337,16 @@ test('a draft release is staged by its listing: a release of another commit is n
   assert.throws(() => stageDraft([draft], 'v1.2.3', 'b'.repeat(40)), /not resumed/);
   assert.deepEqual(stageDraft([{ ...draft, draft: false }], 'v1.2.3', draft.target_commitish), { action: 'resume', id: 7 });
   assert.throws(() => stageDraft([{ ...draft, draft: false }], 'v1.2.3', 'b'.repeat(40)), /public release 7 .* not resumed/);
+});
+
+test("a rehearsal removes only its own drafts: never a release's draft, never a public release", () => {
+  const tag = 'rehearsal-42-v1.2.3';
+  const draft = { id: 7, tag_name: tag, draft: true };
+  const release = { id: 8, tag_name: 'v1.2.3', draft: true };
+  assert.deepEqual(rehearsalDrafts([draft, release, { ...draft, id: 9 }], tag), [7, 9]);
+  assert.deepEqual(rehearsalDrafts([release], tag), []);
+  assert.throws(() => rehearsalDrafts([release], 'v1.2.3'), /v1\.2\.3 is not a rehearsal's tag/);
+  assert.throws(() => rehearsalDrafts([draft, { ...draft, id: 10, draft: false }], tag), /release 10 of rehearsal-42-v1\.2\.3 is public/);
 });
 
 test("receipt identities are validated by producer, family and kind: a case must carry the runner's case component", () => {

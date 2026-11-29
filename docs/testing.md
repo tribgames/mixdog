@@ -148,7 +148,7 @@ path. The handoff downloads the worker's manifest by artifact ID and stages the 
 - **Order of writes.** No release-visible effect (default branch, tags, releases, packages, stores, deploys) happens before evidence; private candidate transport refs are written and cleaned outside it. `deploy.yml`
   `native-commit` and `prepare-app` make their commits locally and push them only to `refs/mixdog-candidates/<run>/...`, a ref
   no workflow, release or feed uses as a publication source (`candidate-cleanup` deletes them after a successful release and retains
-  them after failure for retries). Candidate commits and changelog dates derive from the dispatch commit, not the current clock or branch tip. Those refs are pushed before their
+  them after failure for retries; after a rehearsal it deletes them however it ended). Candidate commits and changelog dates derive from the dispatch commit, not the current clock or branch tip. Those refs are pushed before their
   SHA is gated only because the gate needs a remote ref to check out: they are transport, not release refs. The jobs that
   write any ref (the three candidate writers and the leased push) are not recognised by their commands: the plan pins each whole by
   content digest (`plan.json` `wiring.pinnedJobs`), so what they push is a reviewed change. The native workers (`runtime`, `voice`, `graph`) need the native gate and receive the gated
@@ -248,6 +248,72 @@ skip, an unlaunched child slot, a narrowed Rust filter, a removed matrix leg, a 
 with both quote styles, stale exceptions), each failing closed, and the cases of the reviewed hardening: a child slot credited
 from itself, a sibling or a top-level run, a case reported by the wrong leg, missing or foreign provenance, a dirty checkout, an
 unenforced replacement, and each way of switching off the verdict or moving a release ref before or around the gate.
+
+## Release rehearsal
+
+A rehearsal is Deploy itself, dispatched with `rehearsal` on any branch:
+
+```sh
+gh workflow run deploy.yml --ref <branch> -f rehearsal=true            # the other inputs as for a release
+gh run list --workflow deploy.yml --limit 1                            # its run is named "Release rehearsal on <branch>"
+```
+
+It runs the same `deploy.yml`, `release.yml` and called workflows a release runs, so a defect of their wiring (a called workflow
+asking for more access than its caller, a version bump that misses a lock file the gate checks) fails it the way it would fail a
+release. What it runs: the plan (without the default-branch requirement), the native version commit and its full gate, the Linux
+tools warm-up, the release commit, and in `release.yml` the identity and source checks, the full gate of the release commit and
+its prepared-runtime join, mixdogd, the server bundles signed with the Developer ID, the npm package and its installs, the five
+desktop packages (Windows signed through Artifact Signing, macOS signed and notarized) uploaded to a draft, the Linux
+verification, `push-release-refs` up to its ancestry check, `publish` up to the verification of the complete draft and the release
+notes, `npm publish --dry-run` after the registry lookup of the version (`publish-npm.mjs dry-run`), the relay staging, and the
+signed Android APK. Signing keys reach the same GitHub-hosted runners a release uses.
+
+What it cannot do, proven on every gate run by `scripts/ci/coverage/rehearsal.mjs` (part of `cli.mjs wiring`, plan.json
+`rehearsal`): with the input true and every other value unknown, each condition is evaluated in three-valued logic, and every job or
+step that pushes a ref outside `refs/mixdog-candidates/` (`git push` with any options before it, every refspec of the line counted)
+or writes one through `gh api` to `git/refs`, makes a release public, publishes to npm, holds the npm token, the relay's SSH key or
+the iOS distribution certificate (followed through a calling job's `secrets:` under any name), attaches the APK to a release,
+uploads to TestFlight or calls a native release worker (`build-runtime.yml`, `build-voice-runtime.yml`, `graph-release.yml`) must
+come out "does not run". A new way of publishing is caught only once it is listed in plan.json `rehearsal.forbidden`; the check
+does not read commands built from variables or `actions/github-script`. Every release sink a rehearsal runs is reviewed in
+`rehearsal.runs`. Every draft write names the rehearsal's own tag, `DRAFT_TAG` = `rehearsal-<run id>-vX.Y.Z` (a `RELEASE_TAG` an
+earlier step writes to `$GITHUB_ENV` counts as unknown): no release has that tag, so a rehearsal's draft is never resumed by a
+release nor stops one (`release-state.mjs` lists by exact tag), and `release-assets.mjs publish-desktop` refuses any tag that is
+not `vX.Y.Z` (the runtime release, which publishes `runtime-vX.Y.Z` through the same `publishDraft`, is not affected).
+`push-release-refs` checks out without a credential in a rehearsal; the Android build does in a release too, since it writes
+through the API and reads its tag with an anonymous `git ls-remote`. Every concurrency group a rehearsal enters holds its run id: a
+run queued in a group cancels the one queued before it, which could otherwise be a release's.
+
+What it leaves: nothing a release reads. `remove-rehearsal-draft` deletes its draft and the draft's assets, and `candidate-cleanup`
+its `refs/mixdog-candidates/<run>/` refs, both however the rehearsal ended (cancelled too); the first needs every job that may
+write the draft and fails the run if a tag of the draft's name exists. Every artifact it uploads is kept one day, the least GitHub
+allows, because a rehearsal signs and packages code no one merged and its run reads its artifacts only while it runs:
+`retention-days` is 1 when `inputs.rehearsal` is true, or in a workflow without that input when `github.event.inputs.rehearsal`
+is (a called workflow sees the dispatch of the Deploy that called it); a release keeps its retention. `rehearsal.mjs` requires it
+of every upload a rehearsal may run, composite actions included. Its artifacts are scoped to its run, as every reader of an
+artifact is (the reconciliation trusts only its own run). The timing report of a release takes the last release as its baseline,
+however many rehearsals succeeded since. Its caches are keyed by content, as a release's are. A rehearsal is re-run by dispatching it again, not by re-running failed jobs: its refs and draft are
+gone by then.
+
+What a rehearsal does not cover, and why:
+
+- **The ref push.** Moving the default branch under its lease and creating the app tag is the first write of a release; the
+  rehearsal runs the job without the push.
+- **Publication.** Making the draft public (and with it the Latest pointer and the update feeds), the public download of the
+  runtime archives, the npm publish and everything after it: the registry's delay before it serves an accepted version cannot
+  happen without a publish. The npm token is never in a rehearsal, so its validity is not checked either.
+- **The relay deploy** to production, and the post-release check, which reads what was published.
+- **The Android release**: the APK is built, signed and verified; attaching it to `mobile-vX.Y.Z` and its download check are not run.
+- **iOS** entirely: the signing step reconciles the App Store profiles (deletes and recreates a stale one) under the
+  `mobile-ios-signing` lock a release holds; a rehearsal can neither take that lock nor reconcile beside a release.
+- **The native release workers** (runtime, voice and graph runtimes): each creates a tag and publishes a release. The rehearsal
+  goes on with the manifests already pinned; where the plan would release graph, the macOS and Windows packages carry the
+  pinned graph and `validate` skips its pin check (`skipped_graph_release`), which a rehearsal fails by construction.
+- **A release's serialisation**: a rehearsal runs in groups of its own, so it runs beside a release (and contends with it for the
+  project's own runners) rather than after it.
+
+The rehearsal's npm package names `DRAFT_TAG` where a release's names `vX.Y.Z`; the rest of what it builds is what a release of
+the same commit builds.
 
 ## CI coverage
 

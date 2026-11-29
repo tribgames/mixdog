@@ -29,6 +29,11 @@ on:
         required: false
         type: boolean
         default: false
+      # Deploy's release rehearsal: the signed APK is built and verified, and attached to no release.
+      rehearsal:
+        required: false
+        type: boolean
+        default: false
     secrets:
       ANDROID_KEYSTORE_B64:
         required: false
@@ -44,8 +49,9 @@ on:
 permissions:
   contents: write # release creation + asset upload
 
+# A queued run cancels the run queued before it in its group, so a rehearsal never queues in a release's group.
 concurrency:
-  group: mobile-android-${{ github.ref }}
+  group: ${{ inputs.rehearsal && format('mobile-android-rehearsal-{0}', github.run_id) || format('mobile-android-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:
@@ -64,6 +70,9 @@ jobs:
         with:
           # Empty outside Deploy's call: the triggering tag or branch.
           ref: ${{ inputs.ref }}
+          # npm ci and Gradle run the dependencies' code. The job writes through the API (GH_TOKEN) and reads the tag with an
+          # anonymous git ls-remote of this public repository, so the checkout leaves no git credential behind.
+          persist-credentials: false
 
       - name: Resolve version
         id: version
@@ -163,9 +172,11 @@ jobs:
           name: Mixdog-${{ steps.version.outputs.version }}-apk
           path: ${{ runner.temp }}/Mixdog-${{ steps.version.outputs.version }}.apk
           if-no-files-found: error
+          # A rehearsal's APK is unmerged code.
+          retention-days: ${{ inputs.rehearsal && 1 || '' }}
 
       - name: Attach to GitHub Release
-        if: steps.version.outputs.publish == 'true'
+        if: ${{ steps.version.outputs.publish == 'true' && !inputs.rehearsal }}
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
@@ -206,7 +217,7 @@ jobs:
       # The relay's /app page links the release this run published: it must
       # be public with an APK that actually downloads.
       - name: Verify the published APK downloads
-        if: steps.version.outputs.publish == 'true' && steps.version.outputs.draft != 'true'
+        if: ${{ steps.version.outputs.publish == 'true' && steps.version.outputs.draft != 'true' && !inputs.rehearsal }}
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}

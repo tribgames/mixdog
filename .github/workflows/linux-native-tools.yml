@@ -108,3 +108,5 @@ jobs:
           name: native-tools-glibc228-${{ matrix.arch }}
           path: native-out/
           if-no-files-found: error
+          # github.event is the dispatch of a calling Deploy: a release rehearsal's artifacts (unmerged code) live one day.
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}

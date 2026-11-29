@@ -309,13 +309,13 @@ jobs:
             out/mixdogd${{ matrix.exe }}
             out/mixdog-askpass${{ matrix.exe }}
           if-no-files-found: error
-          retention-days: 2
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 2 }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: mixdog-entry-${{ matrix.target }}
           path: out/mixdog${{ matrix.exe }}
           if-no-files-found: error
-          retention-days: 2
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 2 }}
       # The process-tree helper every smoke of a shipped mixdogd starts its children through (scripts/rust-core/tree-helper);
       # the desktop packagers take it as MIXDOG_TREE_HELPER.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -323,7 +323,7 @@ jobs:
           name: treerun-${{ matrix.target }}
           path: out/treerun${{ matrix.exe }}
           if-no-files-found: error
-          retention-days: 2
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 2 }}
       - name: Record the relay binary's actual source and digest
         if: ${{ matrix.relay }}
         run: node scripts/relay-artifact.mjs record out '${{ matrix.target }}' "$(git rev-parse HEAD)"
@@ -335,4 +335,4 @@ jobs:
             out/mixdog-relay
             out/relay-build.json
           if-no-files-found: error
-          retention-days: 2
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 2 }}

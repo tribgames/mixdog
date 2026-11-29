@@ -1670,7 +1670,7 @@
       "kind": "production-deploy",
       "gate": "coverage-gate",
       "owner": "release-engineering",
-      "if": "${{ !cancelled() && needs.publish.result == 'success' && needs.stage-relay.result == 'success' && needs.android-link.result == 'success' }}"
+      "if": "${{ !inputs.rehearsal && !cancelled() && needs.publish.result == 'success' && needs.stage-relay.result == 'success' && needs.android-link.result == 'success' }}"
     },
     {
       "workflow": "release.yml",
@@ -1735,7 +1735,7 @@
       "gate": "coverage-gate",
       "owner": "release-engineering",
       "refInput": "sha",
-      "if": "${{ needs.plan.outputs.runtime_needed == 'true' }}"
+      "if": "${{ !inputs.rehearsal && needs.plan.outputs.runtime_needed == 'true' }}"
     },
     {
       "workflow": "refresh-runtime-manifest.yml",
@@ -1753,7 +1753,7 @@
       "gate": "coverage-gate",
       "owner": "release-engineering",
       "refInput": "sha",
-      "if": "${{ needs.plan.outputs.voice_runtime_needed == 'true' }}"
+      "if": "${{ !inputs.rehearsal && needs.plan.outputs.voice_runtime_needed == 'true' }}"
     },
     {
       "workflow": "deploy.yml",
@@ -1762,7 +1762,7 @@
       "gate": "coverage-gate",
       "owner": "release-engineering",
       "refInput": "sha",
-      "if": "${{ needs.plan.outputs.graph_build == 'true' }}"
+      "if": "${{ !inputs.rehearsal && needs.plan.outputs.graph_build == 'true' }}"
     },
     {
       "workflow": "deploy.yml",
@@ -1798,7 +1798,7 @@
         "commands": [
           "node scripts/ci/coverage/cli.mjs inventory --root . --sha \"$EXPECTED_SHA\" --out \"$RUNNER_TEMP/coverage/manifest.json\" --report \"$RUNNER_TEMP/coverage/errors.json\""
         ],
-        "digest": "acdae553c4ae30c084cb376e9822244ccccc1b587342207e05b0b728fba49b1a"
+        "digest": "c4da237615c2710953674afab59dbee32a01f22022dad6e8161e06a97c8f0cbb"
       },
       "release-gate.yml#complete": {
         "if": "always()",
@@ -1831,11 +1831,66 @@
     },
     "pinnedJobs": {
       "deploy.yml#native-commit": "e543833393737460666d7178864c12ae951974660d5427920bf4a554ac63342e",
-      "deploy.yml#prepare-app": "4b930c85c118cbfc2184cd8915907512046ba9b896e7a174087c7091b176fac0",
-      "deploy.yml#candidate-cleanup": "7926c2a91d48a0e5eaebd2ec73d0f2d8c1b46fef3d9afef7f9e328e46a8835e3",
-      "release.yml#push-release-refs": "136a19cfb32311cfdcf1de696be07cdf1f13dc59a14b8a8789394adbcc0f8b47",
+      "deploy.yml#prepare-app": "c094b0b6f7c085d14d74b3b868736a4a32715865d8d43bec01502357e5232944",
+      "deploy.yml#candidate-cleanup": "202b50ceaf4963243e682c4642f6d5c64ead9e5dcb609cc649ff8629daff4b78",
+      "release.yml#push-release-refs": "316706dbaaed570a4c6fb9b8258af45c06f77d6274c9ee539b53ff8264dc6035",
       "refresh-runtime-manifest.yml#authorize": "96db9520b2513bbd5c55b2bbc8765896a728ea0a8cebcecbf7f88f8e9533ca94",
       "refresh-runtime-manifest.yml#refresh": "60679ef5d185e19e8aaaf912d5287f7d3b4456499eef525139cbf7eb61c05fd2"
+    }
+  },
+  "rehearsal": {
+    "entry": "deploy.yml",
+    "input": "rehearsal",
+    "forbidden": {
+      "workflows": {
+        "build-runtime.yml": "creates the runtime tag and publishes its release",
+        "build-voice-runtime.yml": "creates the voice runtime's tag and publishes its release",
+        "graph-release.yml": "creates the graph tag and publishes its release"
+      },
+      "secrets": {
+        "NPM_TOKEN": "publishes to npm",
+        "RELAY_SSH_KEY": "deploys the relay",
+        "RELAY_KNOWN_HOSTS": "deploys the relay",
+        "IOS_DIST_P12_BASE64": "signs the iOS build TestFlight receives",
+        "IOS_DIST_P12_PASSWORD": "signs the iOS build TestFlight receives"
+      },
+      "commands": [
+        { "pattern": "release-assets\\.mjs publish-desktop\\b", "operation": "make the app release public" },
+        { "pattern": "\\bnpm publish\\b|publish-npm\\.mjs publish\\b", "operation": "publish to npm" },
+        {
+          "pattern": "\\bgh release (?:create|edit|upload|delete)\\b|publish-asset-release\\.mjs",
+          "operation": "create, change or publish a release"
+        },
+        { "pattern": "draft=false", "operation": "publish a release" },
+        { "pattern": "xcodebuild -exportArchive|testflight-submit\\.py", "operation": "upload to TestFlight" }
+      ],
+      "uses": [{ "pattern": "^softprops/action-gh-release@", "operation": "create or publish a release" }]
+    },
+    "candidateRefs": "refs/mixdog-candidates/",
+    "draftCleanup": "release.yml#remove-rehearsal-draft",
+    "draftWriters": [
+      "node scripts/ci/release-state\\.mjs",
+      "upload-release-assets\\.sh",
+      "release-assets\\.mjs (?:upload|verify-desktop|publish-desktop)\\b",
+      "publish-npm\\.mjs upload-runtime\\b"
+    ],
+    "runs": {
+      "deploy.yml#release": "calls release.yml with rehearsal set, whose jobs this check walks in turn",
+      "deploy.yml#mobile-ios": "calls mobile-ios.yml with rehearsal set, which runs none of its jobs",
+      "release.yml#push-release-refs": "checks that the release commit descends from the deploy's; the push does not run and the checkout keeps no credential",
+      "release.yml#publish": "fills and verifies the rehearsal's own draft, writes the notes and runs npm's dry run without the npm token; publication, the public download check and the npm publish do not run",
+      "release.yml#mobile-android": "builds, signs and verifies the APK; attaching it to a release does not run",
+      "release.yml#prepare-github-release": "creates the rehearsal's own draft (DRAFT_TAG)",
+      "release.yml#server-bundle-assets": "uploads the server bundles to the rehearsal's own draft",
+      "release.yml#desktop-windows": "signs and packages the installer and uploads it to the rehearsal's own draft",
+      "release.yml#desktop-darwin-arm64": "signs, notarizes and packages the app and uploads it to the rehearsal's own draft",
+      "release.yml#desktop-darwin-x64": "signs, notarizes and packages the app and uploads it to the rehearsal's own draft",
+      "release.yml#desktop-linux-x64": "packages the app and uploads it to the rehearsal's own draft",
+      "release.yml#desktop-linux-arm64": "packages the app and uploads it to the rehearsal's own draft"
+    },
+    "cleanup": {
+      "deploy.yml#candidate-cleanup": "deletes the run's candidate refs",
+      "release.yml#remove-rehearsal-draft": "deletes the rehearsal's draft with its assets"
     }
   },
   "gateScopes": [
@@ -1933,6 +1988,12 @@
       "workflow": "release.yml",
       "job": "android-link",
       "reason": "records the Android outcome for deploy-relay; writes nothing",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "remove-rehearsal-draft",
+      "reason": "runs only in a rehearsal and deletes that rehearsal's own draft (a tag no release has, release-state.mjs refuses any other); writes nothing else",
       "owner": "release-engineering"
     },
     {

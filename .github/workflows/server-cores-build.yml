@@ -84,6 +84,8 @@ jobs:
           name: ${{ inputs.sign_darwin && 'server-cores-unsigned' || 'server-cores' }}
           path: apps/desktop/.runtime/server-cores
           if-no-files-found: error
+          # github.event is the dispatch of a calling Deploy: a release rehearsal's artifacts (unmerged code) live one day.
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
   # The Developer ID stays on a GitHub-hosted runner. Each package takes a signed macOS core for its own build of
   # it only when the two are the same program apart from the signature (stage-core.mjs adoptServerCores).
@@ -184,3 +186,4 @@ jobs:
           name: server-cores
           path: ${{ steps.certificate.outputs.signed == 'true' && 'server-cores-signed' || 'server-cores-in' }}
           if-no-files-found: error
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}

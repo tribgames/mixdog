@@ -34,6 +34,13 @@ on:
         required: false
         type: boolean
         default: true
+      # Deploy's release rehearsal runs no job here. The signing step reconciles the App Store profiles (a stale one is deleted
+      # and created again) under the mobile-ios-signing lock a release holds; a rehearsal can neither take that lock (a run queued
+      # behind it cancels the one queued before, which may be a release's) nor reconcile beside a release.
+      rehearsal:
+        required: false
+        type: boolean
+        default: false
     secrets:
       APPLE_API_KEY_P8:
         required: false
@@ -52,11 +59,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: mobile-ios-signing
+  group: ${{ inputs.rehearsal && format('mobile-ios-rehearsal-{0}', github.run_id) || 'mobile-ios-signing' }}
   cancel-in-progress: false
 
 jobs:
   testflight:
+    if: ${{ !inputs.rehearsal }}
     runs-on: macos-15
     timeout-minutes: 120
     outputs:

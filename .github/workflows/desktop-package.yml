@@ -611,6 +611,7 @@ jobs:
         if: inputs.platform == 'linux'
         shell: bash
         run: node scripts/ci/release-assets.mjs record apps/desktop/dist/*.AppImage apps/desktop/dist/*.deb apps/desktop/dist/latest-linux*.yml
+      # github.event is the dispatch of the Deploy that called this: a release rehearsal's artifacts (unmerged code) live one day.
       - name: Upload the Linux packages for verification
         id: linux-package
         if: inputs.platform == 'linux'
@@ -622,6 +623,7 @@ jobs:
             apps/desktop/dist/*.deb
             apps/desktop/dist/latest-linux*.yml
           if-no-files-found: error
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
       - name: Verify macOS signature and notarization
         if: inputs.platform == 'darwin' && steps.unix-package.outputs.signed == 'true'
         shell: bash
@@ -680,7 +682,7 @@ jobs:
           path: ${{ runner.temp }}/join-receipts
           if-no-files-found: error
           include-hidden-files: true
-          retention-days: 14
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}
       # The core this package ships (the file electron-builder packed from
       # .runtime/core) boots on a fresh profile and answers a first call.
       # Its runner (root `ws`) and process-tree helper (MIXDOG_TREE_HELPER) were prepared before the wait above.
@@ -747,6 +749,7 @@ jobs:
           name: desktop-mac-feed-${{ inputs.arch }}-${{ github.run_attempt }}
           path: apps/desktop/dist/latest-mac.yml
           if-no-files-found: error
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
       - name: Upload verified Linux asset to hidden draft
         if: inputs.platform == 'linux'
         timeout-minutes: 7

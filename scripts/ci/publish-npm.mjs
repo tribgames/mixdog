@@ -8,6 +8,8 @@
 //     credential, and requires the manifest's bytes. The package is never published pointing at an asset that is not there.
 //   node scripts/ci/publish-npm.mjs publish <staged> <version>
 //     publishes <staged>/npm-tarballs/mixdog-<version>.tgz; that version already published with these bytes counts as done.
+//   node scripts/ci/publish-npm.mjs dry-run <staged> <version>
+//     a release rehearsal's: the same registry lookup, then `npm publish --dry-run`, which writes nothing (and no provenance).
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, createReadStream, mkdtempSync, rmSync } from 'node:fs';
@@ -103,11 +105,20 @@ async function alreadyPublished({ name, version, integrity }) {
   return true;
 }
 
-function publishNpmPackage(pkg) {
+function publishNpmPackage(pkg, dryRun) {
   return new Promise((resolvePublish, reject) => {
     const child = spawn(
       'npm',
-      ['publish', resolve(pkg.file), '--provenance', '--access', 'public', '--ignore-scripts', '--registry', registry],
+      [
+        'publish',
+        resolve(pkg.file),
+        dryRun ? '--dry-run' : '--provenance',
+        '--access',
+        'public',
+        '--ignore-scripts',
+        '--registry',
+        registry,
+      ],
       { stdio: 'inherit' }
     );
     child.on('error', reject);
@@ -115,7 +126,7 @@ function publishNpmPackage(pkg) {
   });
 }
 
-async function publish(staged, version) {
+async function publish(staged, version, dryRun) {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? '')) throw new Error('Expected the release version');
   const file = join(staged, 'npm-tarballs', `mixdog-${version}.tgz`);
   const pkg = { name: 'mixdog', version, file, integrity: await integrityOf(file) };
@@ -123,8 +134,8 @@ async function publish(staged, version) {
     console.log(`mixdog@${version} already contains the verified bytes`);
     return;
   }
-  await publishNpmPackage(pkg);
-  await untilPublished(() => alreadyPublished(pkg));
+  await publishNpmPackage(pkg, dryRun);
+  if (!dryRun) await untilPublished(() => alreadyPublished(pkg));
 }
 
 /**
@@ -151,9 +162,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     appendFileSync(process.env.GITHUB_ENV, `NPM_RUNTIME_ASSETS=${JSON.stringify(records)}\n`);
   } else if (command === 'verify-public') {
     await verifyPublic({ manifest: stagedManifest(staged) });
-  } else if (command === 'publish') {
-    await publish(staged, version);
+  } else if (command === 'publish' || command === 'dry-run') {
+    await publish(staged, version, command === 'dry-run');
   } else {
-    throw new Error(`Unknown command ${command}: upload-runtime, verify-public or publish`);
+    throw new Error(`Unknown command ${command}: upload-runtime, verify-public, publish or dry-run`);
   }
 }

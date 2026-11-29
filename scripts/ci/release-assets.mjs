@@ -11,6 +11,7 @@ import {
   serverManifestProblems,
 } from '../../apps/desktop/src/main/ssh/server-manifest.mjs';
 import { PLATFORMS, runtimeAssetName } from '../npm-platforms.mjs';
+import { APP_TAG_RE } from '../release-guard.mjs';
 
 const curl = promisify(execFile);
 const sha256 = /^sha256:[a-f0-9]{64}$/;
@@ -242,7 +243,7 @@ const desktopRecords = () => [
     // The runtime archives the npm package names (scripts/ci/publish-npm.mjs upload-runtime).
     'NPM_RUNTIME_ASSETS',
   ].flatMap((key) => JSON.parse(process.env[key])),
-  ...serverBundleRecords(JSON.parse(process.env.SERVER_BUNDLES_MANIFEST || 'null'), tag?.replace(/^v/, '')),
+  ...serverBundleRecords(JSON.parse(process.env.SERVER_BUNDLES_MANIFEST || 'null'), process.env.RELEASE_VERSION),
 ];
 
 function verifyDesktop() {
@@ -290,6 +291,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   } else if (command === 'verify-desktop') {
     verifyDesktop();
   } else if (command === 'publish-desktop') {
+    // A rehearsal's draft (release.yml DRAFT_TAG) is never published.
+    if (!APP_TAG_RE.test(tag ?? '')) throw new Error(`${tag} is not an app release tag: its draft is never published`);
     // Re-read immediately before the visibility change.
     publishDraft({ expected: desktopRecords(), names: DESKTOP_ASSET_NAMES, latest: true, notes: args[0] });
   } else {

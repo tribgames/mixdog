@@ -448,6 +448,7 @@ jobs:
           exit 1
       - name: Build the inventory of the commit
         run: node scripts/ci/coverage/cli.mjs inventory --root . --sha "$EXPECTED_SHA" --out "$RUNNER_TEMP/coverage/manifest.json" --report "$RUNNER_TEMP/coverage/errors.json"
+      # github.event is the dispatch of the Deploy that called the gate: a release rehearsal's artifacts (unmerged code) live one day.
       - name: Upload the manifest
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -455,7 +456,7 @@ jobs:
           overwrite: true
           path: ${{ runner.temp }}/coverage/manifest.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}
       # Diagnostics only: the verdict is the step above.
       - name: Upload the inventory report
         if: always()
@@ -465,7 +466,7 @@ jobs:
           overwrite: true
           path: ${{ runner.temp }}/coverage/errors.json
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}
 
   # The default Node lane (about 160 files, a few minutes on one runner). One job per system:
   # the lane is short beside the Rust core's build, which is the gate's critical path, and each
@@ -2173,7 +2174,7 @@ jobs:
           name: core-timings-${{ env.GATE_KEY }}-${{ matrix.os }}
           overwrite: true
           path: native/core/target/cargo-timings/cargo-timing.html
-          retention-days: 14
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}
           if-no-files-found: error
       # The build writes a report per run beside the latest; none belongs in the dependency cache saved below.
       - name: Remove the timing reports from the build folder
@@ -2614,7 +2615,7 @@ jobs:
           overwrite: true
           path: rust-lists
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}
       # The Windows hand-off (the job that ends mixdogd with mixdog among it, and the execs against the stand-in provider) from the
       # archive this job holds, beside the test legs: leg windows/core-entry/1of1, the Windows variant's `handoff` profile.
       - name: Run the hand-off scenarios (Windows, against the mixdogd of the archive)
@@ -2910,7 +2911,7 @@ jobs:
           overwrite: true
           path: ${{ runner.temp }}/rust-lists
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}
       - name: Unpack the PostgreSQL runtime
         id: pg_runtime
         run: |
@@ -3209,7 +3210,7 @@ jobs:
           name: core-timings-${{ env.GATE_KEY }}-release-${{ matrix.os }}
           overwrite: true
           path: native/core/target/cargo-timings/cargo-timing.html
-          retention-days: 14
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}
           if-no-files-found: error
       # The build writes a report per run beside the latest; none belongs in the release cache saved below.
       - name: Remove the timing reports from the build folder

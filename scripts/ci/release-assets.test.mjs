@@ -107,8 +107,10 @@ export function execFile(command, args, callback) {
 }
 `;
 
-/** Runs release-assets.mjs `args` against a fake GitHub holding `release` and `assets`; the outcome, the calls and the state. */
-function againstGithub(dir, { release, assets, env }, args) {
+const releaseAssets = new URL('./release-assets.mjs', import.meta.url);
+
+/** Runs `script` (release-assets.mjs) `args` against a fake GitHub holding `release` and `assets`; the outcome, the calls and the state. */
+function againstGithub(dir, { release, assets, env }, args, script = fileURLToPath(releaseAssets)) {
   const fake = join(dir, 'fake-github.mjs');
   const hooks = join(dir, 'hooks.mjs');
   const register = join(dir, 'register.mjs');
@@ -126,7 +128,6 @@ function againstGithub(dir, { release, assets, env }, args) {
   writeFileSync(state, JSON.stringify({ repo: 'o/r', release, assets, calls: [] }));
   const output = join(dir, 'output');
   writeFileSync(output, '');
-  const script = fileURLToPath(new URL('./release-assets.mjs', import.meta.url));
   const run = spawnSync(process.execPath, ['--import', pathToFileURL(register).href, script, ...args], {
     encoding: 'utf8',
     env: { ...process.env, ...env, FAKE_GITHUB_STATE: state, GITHUB_OUTPUT: output },
@@ -157,6 +158,7 @@ test('a re-run after the release went public goes on where it holds exactly the 
     GH_TOKEN: 'token',
     GITHUB_REPOSITORY: 'o/r',
     RELEASE_TAG: 'v1.5.0',
+    RELEASE_VERSION: '1.5.0',
     RELEASE_REF: ref,
     RELEASE_ID: '42',
     SERVER_BUNDLES_MANIFEST: JSON.stringify(carried),
@@ -195,6 +197,49 @@ test('a re-run after the release went public goes on where it holds exactly the 
   assert.equal(draft.status, 0, draft.stderr);
   assert.equal(draft.release.draft, false);
   assert.ok(draft.calls.some((call) => call.includes('--method PATCH')));
+
+  // A rehearsal's draft (release.yml DRAFT_TAG), complete as it is, stays a draft.
+  const tag = 'rehearsal-7-v1.5.0';
+  const rehearsal = againstGithub(
+    dir,
+    { ...published, release: { ...release, tag_name: tag, draft: true }, env: { ...env, RELEASE_TAG: tag } },
+    ['publish-desktop', join(dir, 'notes.md')]
+  );
+  assert.notEqual(rehearsal.status, 0);
+  assert.match(rehearsal.stderr, /rehearsal-7-v1\.5\.0 is not an app release tag/);
+  assert.equal(rehearsal.release.draft, true);
+  assert.ok(rehearsal.calls.every((call) => !call.includes('--method')), rehearsal.calls.join('\n'));
+});
+
+test('a runtime release (scripts/generate-runtime-manifest.mjs) is still published through publishDraft', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-assets-runtime-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ref = 'c'.repeat(40);
+  const tag = 'runtime-v0.4.2';
+  const expected = ['mixdog-runtime-linux-x64-pg16.4-pgvector0.8.2.tar.gz', 'runtime-manifest.json'].map((name) => ({
+    name,
+    size: name.length,
+    digest: `sha256:${hex(name)}`,
+  }));
+  const driver = join(dir, 'publish-runtime.mjs');
+  writeFileSync(
+    driver,
+    `import { publishDraft } from ${JSON.stringify(releaseAssets.href)};\n` +
+      `publishDraft(${JSON.stringify({ expected, names: expected.map(({ name }) => name), latest: false })});\n`
+  );
+  const run = againstGithub(
+    dir,
+    {
+      release: { id: 9, tag_name: tag, target_commitish: ref, draft: true, prerelease: false },
+      assets: expected.map((record, id) => ({ ...record, id, state: 'uploaded' })),
+      env: { GH_TOKEN: 'token', GITHUB_REPOSITORY: 'o/r', RELEASE_TAG: tag, RELEASE_REF: ref, RELEASE_ID: '9' },
+    },
+    [],
+    driver
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.release.draft, false);
+  assert.ok(run.calls.some((call) => call.includes('--method PATCH') && call.includes('make_latest=false')), run.calls.join('\n'));
 });
 
 test("no draft is published against a manifest that is missing, of another release or not a release's", () => {

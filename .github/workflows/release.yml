@@ -9,7 +9,9 @@
 # GitHub draft. At publish the archives join the draft, the draft becomes public
 # only after the exact asset set succeeds, and npm publishes the package only
 # once the archives it names download publicly. Deploy is the only release entry
-# point; there is no direct tag-push trigger.
+# point; there is no direct tag-push trigger. Deploy's rehearsal runs this
+# workflow with `rehearsal` and publishes nothing (docs/testing.md, "Release
+# rehearsal"; scripts/ci/coverage/rehearsal.mjs proves it).
 # Requires the NPM_TOKEN repo secret (npm automation token) and the
 # MIXDOG_GOOGLE_OAUTH_CLIENT_ID / MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET repo
 # secrets: Mixdog's Google OAuth desktop client, which every shipped mixdogd
@@ -40,6 +42,16 @@ on:
         required: false
         type: string
         default: ""
+      rehearsal:
+        description: "Deploy's rehearsal: every job up to publication runs against a draft of the run's own, and nothing is pushed, published or deployed"
+        required: false
+        type: boolean
+        default: false
+      skipped_graph_release:
+        description: "A rehearsal whose deploy planned a graph release, which a rehearsal does not publish: the bundled graph pin is knowingly behind its source"
+        required: false
+        type: boolean
+        default: false
     secrets:
       NPM_TOKEN:
         required: true
@@ -93,9 +105,15 @@ on:
 permissions:
   contents: read
 
+# A queued run cancels the run queued before it in its group, so a rehearsal never queues in a release's group.
 concurrency:
-  group: release
+  group: ${{ inputs.rehearsal && format('release-rehearsal-{0}', github.run_id) || 'release' }}
   cancel-in-progress: false
+
+env:
+  # The tag the hidden draft is made and read under. A rehearsal's is its run's own (scripts/ci/release-state.mjs
+  # REHEARSAL_TAG_PREFIX): no release has it, so its draft is never resumed by a release, never stops one, and is never published.
+  DRAFT_TAG: ${{ inputs.rehearsal && format('rehearsal-{0}-{1}', github.run_id, inputs.tag) || inputs.tag }}
 
 jobs:
   # Only immutable identity gates expensive package work. Bundled-asset,
@@ -105,6 +123,8 @@ jobs:
     name: validate-release-identity
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    outputs:
+      version: ${{ steps.release-identity.outputs.version }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -130,11 +150,12 @@ jobs:
           fi
 
       - name: Verify release tag matches package version
+        id: release-identity
         env:
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
           node --input-type=module <<'NODE'
-          import { readFile } from 'node:fs/promises';
+          import { appendFile, readFile } from 'node:fs/promises';
 
           const tag = process.env.RELEASE_TAG || '';
           const { version } = JSON.parse(await readFile('package.json', 'utf8'));
@@ -148,6 +169,7 @@ jobs:
           if (tag !== `v${version}`) {
             throw new Error(`Release tag ${tag} does not match package.json version ${version}`);
           }
+          await appendFile(process.env.GITHUB_OUTPUT, `version=${version}\n`);
           console.log(`Verified release identity ${tag}.`);
           NODE
 
@@ -188,7 +210,10 @@ jobs:
       # Last line of defence for native tools: whatever path led here, the
       # release must not bundle a manifest that pins an older native build than
       # the native source being released (Deploy builds and pins it first).
+      # A rehearsal publishes no graph release, so where its deploy planned one
+      # the pin is behind by construction and the check has nothing to say.
       - name: Verify native sources match the pinned native releases
+        if: ${{ !inputs.rehearsal || !inputs.skipped_graph_release }}
         run: node scripts/native-release-status.mjs --check
 
   # The full-release gate for the exact release commit (release-gate.yml, called with the immutable SHA this run was started for):
@@ -213,7 +238,8 @@ jobs:
   # The first write of the release to the repository, and only once the gate has verified this exact commit: the default branch
   # moves from the deploy's commit (`base`, a lease: if anything else moved it, nothing is pushed) to the release commit, and the app
   # tag is created at it, in one atomic push. A tag that already exists is never moved: the push is refused unless it already names
-  # this commit. Every sink of this run that publishes under the tag needs this job.
+  # this commit. Every sink of this run that publishes under the tag needs this job. A rehearsal runs it without the push, and its
+  # checkout keeps no credential a push could use.
   push-release-refs:
     name: push-verified-release-refs
     needs: [identity, coverage-gate, prepared-runtime-join]
@@ -226,10 +252,17 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
+          persist-credentials: ${{ !inputs.rehearsal }}
       - uses: ./.github/actions/assert-sha
         with:
           expected: ${{ inputs.ref }}
+      - name: Require the release commit to descend from the deploy's commit
+        env:
+          SHA: ${{ inputs.ref }}
+          BASE: ${{ inputs.base }}
+        run: git merge-base --is-ancestor "$BASE" "$SHA"
       - name: Move the default branch and create the tag at the verified commit
+        if: ${{ !inputs.rehearsal }}
         env:
           SHA: ${{ inputs.ref }}
           BASE: ${{ inputs.base }}
@@ -238,7 +271,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$BASE" "$SHA"
           git push --atomic --force-with-lease="refs/heads/${DEFAULT_BRANCH}:${BASE}" origin \
             "${SHA}:refs/heads/${DEFAULT_BRANCH}" "${SHA}:refs/tags/${TAG}"
           test "$(git ls-remote origin "refs/heads/${DEFAULT_BRANCH}" | awk '{ print $1 }')" = "$SHA"
@@ -390,7 +422,7 @@ jobs:
           name: desktop-out
           path: apps/desktop/out
           if-no-files-found: error
-          retention-days: 2
+          retention-days: ${{ inputs.rehearsal && 1 || 2 }}
 
   # Keep partially uploaded platform assets invisible. Every platform writes to
   # this one draft, and the final job publishes it only after the remote asset
@@ -404,6 +436,7 @@ jobs:
       contents: write
     outputs:
       release_id: ${{ steps.draft.outputs.id }}
+      tag: ${{ env.DRAFT_TAG }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -419,7 +452,7 @@ jobs:
         id: draft
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ env.DRAFT_TAG }}
           RELEASE_REF: ${{ inputs.ref }}
         run: node scripts/ci/release-state.mjs
 
@@ -491,7 +524,7 @@ jobs:
       - name: Upload the bundles to the hidden draft
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ env.DRAFT_TAG }}
           RELEASE_ID: ${{ needs.prepare-github-release.outputs.release_id }}
           RELEASE_REF: ${{ inputs.ref }}
         run: bash .github/scripts/upload-release-assets.sh server-cores-in/mixdog-server-*.tgz
@@ -534,7 +567,7 @@ jobs:
       - name: Write the runtime archives and the files of the package that point at them
         env:
           BUILD_ID: ${{ inputs.ref }}
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ env.DRAFT_TAG }}
         run: >-
           node scripts/npm-runtime-assets.mjs --artifacts native-artifacts --out npm-runtime --package .
           --build-id "$BUILD_ID" --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
@@ -547,7 +580,7 @@ jobs:
       - name: Check the package and the archives, and start the launcher from an install of them
         env:
           BUILD_ID: ${{ inputs.ref }}
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ env.DRAFT_TAG }}
         run: >-
           node scripts/check-npm-packages.mjs --dir npm-tarballs --runtime npm-runtime --build-id "$BUILD_ID"
           --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --run
@@ -560,7 +593,7 @@ jobs:
             npm-tarballs/*.tgz
             npm-runtime/*.tar.gz
           if-no-files-found: error
-          retention-days: 2
+          retention-days: ${{ inputs.rehearsal && 1 || 2 }}
 
   # The same install, started on the other operating systems: the package installed, the archive of the platform imported
   # with its own command, the launcher, the manifest it writes and each program. pack-npm did Linux x64 beside the check.
@@ -610,7 +643,7 @@ jobs:
       actions: read
     with:
       ref: ${{ inputs.ref }}
-      tag: ${{ inputs.tag }}
+      tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
       runner: windows-2022
       platform: win32
@@ -630,7 +663,7 @@ jobs:
       actions: read
     with:
       ref: ${{ inputs.ref }}
-      tag: ${{ inputs.tag }}
+      tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
       runner: macos-15
       platform: darwin
@@ -652,7 +685,7 @@ jobs:
       actions: read
     with:
       ref: ${{ inputs.ref }}
-      tag: ${{ inputs.tag }}
+      tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
       runner: macos-15-intel
       platform: darwin
@@ -688,7 +721,7 @@ jobs:
       actions: read
     with:
       ref: ${{ inputs.ref }}
-      tag: ${{ inputs.tag }}
+      tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
       runner: ubuntu-22.04
       platform: linux
@@ -704,7 +737,7 @@ jobs:
       actions: read
     with:
       ref: ${{ inputs.ref }}
-      tag: ${{ inputs.tag }}
+      tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
       runner: ubuntu-22.04-arm
       platform: linux
@@ -750,9 +783,12 @@ jobs:
           test -n "$VERIFIED"
           test "$VERIFIED" = "$RELEASE_SHA"
 
+  # A rehearsal runs this job up to publication: the feed and the runtime archives join its draft, the complete draft is verified and
+  # the release notes are written; the draft is never made public, nothing is fetched publicly, and npm only checks the package
+  # (`dry-run`, without the npm token).
   publish:
     name: publish-staged-release
-    needs: [coverage-gate, push-release-refs, prepared-runtime-join, validate, desktop-build, server-cores, server-bundle-assets, pack-npm, verify-npm-install, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, linux-verify-full, linux-verify-sha-gate]
+    needs: [identity, coverage-gate, push-release-refs, prepared-runtime-join, validate, desktop-build, server-cores, server-bundle-assets, pack-npm, verify-npm-install, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, linux-verify-full, linux-verify-sha-gate]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -804,21 +840,22 @@ jobs:
       - name: Merge and upload macOS update feed
         id: merged-feed
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_VERSION: ${{ needs.identity.outputs.version }}
           RELEASE_REF: ${{ inputs.ref }}
           RELEASE_ID: ${{ needs.prepare-github-release.outputs.release_id }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/merge-mac-update-feed.mjs --version="${RELEASE_TAG#v}" --out=latest-mac.yml \
+          node scripts/merge-mac-update-feed.mjs --version="$RELEASE_VERSION" --out=latest-mac.yml \
             mac-feeds/arm64/latest-mac.yml mac-feeds/x64/latest-mac.yml
           bash .github/scripts/upload-release-assets.sh latest-mac.yml
 
       # The package and the archives are what pack-npm checked; nothing else may be in the folders.
       - name: Verify the staged npm package and the runtime archives
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ env.DRAFT_TAG }}
           RELEASE_REF: ${{ inputs.ref }}
         run: >-
           node scripts/check-npm-packages.mjs --dir staged-npm/npm-tarballs --runtime staged-npm/npm-runtime
@@ -828,15 +865,28 @@ jobs:
       # this job) are part of the asset set the draft is verified and published with.
       - name: Upload the runtime archives to the hidden draft
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ env.DRAFT_TAG }}
           RELEASE_REF: ${{ inputs.ref }}
           RELEASE_ID: ${{ needs.prepare-github-release.outputs.release_id }}
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/publish-npm.mjs upload-runtime staged-npm
 
+      # push-release-refs created the tag at the commit the gate verified; a rehearsal creates none.
+      - name: Require the release tag to name the verified commit
+        if: ${{ !inputs.rehearsal }}
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_REF: ${{ inputs.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --force origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          test "$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")" = "$RELEASE_REF"
+
       - name: Verify complete hidden release
         env: &desktop-release
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+          RELEASE_VERSION: ${{ needs.identity.outputs.version }}
           RELEASE_REF: ${{ inputs.ref }}
           RELEASE_ID: ${{ needs.prepare-github-release.outputs.release_id }}
           GH_TOKEN: ${{ github.token }}
@@ -852,20 +902,14 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$RELEASE_ID"
-          git fetch --force origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
-          test "$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")" = "$RELEASE_REF"
           node scripts/ci/release-assets.mjs verify-desktop
 
-      - name: Publish one complete GitHub release
-        env: *desktop-release
-        shell: bash
+      # Release notes are the CHANGELOG.md section Deploy stamped with this
+      # version, followed by the compare link to the previous version.
+      - name: Write the release notes
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          set -euo pipefail
-          # The tag still names the commit the gate verified (push-release-refs created it there); a moved tag publishes nothing.
-          git fetch --force origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
-          test "$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")" = "$RELEASE_REF"
-          # Release notes are the CHANGELOG.md section Deploy stamped with this
-          # version, followed by the compare link to the previous version.
           node --input-type=module <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs';
           const tag = process.env.RELEASE_TAG;
@@ -885,15 +929,27 @@ jobs:
             : '';
           writeFileSync('/tmp/release-notes.md', `${body}${compare}\n`);
           NODE
+
+      - name: Publish one complete GitHub release
+        if: ${{ !inputs.rehearsal }}
+        env: *desktop-release
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The tag still names the commit the gate verified (push-release-refs created it there); a moved tag publishes nothing.
+          git fetch --force origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          test "$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")" = "$RELEASE_REF"
           node scripts/ci/release-assets.mjs publish-desktop /tmp/release-notes.md
 
       # The package fetches its runtime from the release: each archive must download publicly, with the launcher's own client
       # and no credential, as the package names it before npm has the package.
       - name: Verify the runtime archives download publicly
+        if: ${{ !inputs.rehearsal }}
         run: node scripts/ci/publish-npm.mjs verify-public staged-npm
 
       # Only exact bytes count as already published.
       - name: Publish the npm package
+        if: ${{ !inputs.rehearsal }}
         shell: bash
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -903,6 +959,18 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/ci/publish-npm.mjs publish staged-npm "${RELEASE_TAG#v}"
+
+      # The same publish up to the registry's write: the version is free (or holds these bytes) and npm accepts the package.
+      - name: Check the npm publish without publishing
+        if: ${{ inputs.rehearsal }}
+        shell: bash
+        env:
+          CI: "true"
+          MIXDOG_MODE: "ship"
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          node scripts/ci/publish-npm.mjs dry-run staged-npm "${RELEASE_TAG#v}"
 
   # Renderer staging is deterministic and does not touch production. Do it
   # while native packages build, then leave only the seven-second atomic remote
@@ -959,11 +1027,12 @@ jobs:
             apps/relay/deploy
             apps/relay/renderer
           if-no-files-found: error
-          retention-days: 2
+          retention-days: ${{ inputs.rehearsal && 1 || 2 }}
 
   # The Android APK release ships with the app release when Deploy planned one
   # (scripts/mobile-release.mjs). It runs beside the desktop build and gates
-  # only the relay deploy below, whose /app page links it.
+  # only the relay deploy below, whose /app page links it. A rehearsal builds
+  # and signs the APK and attaches it to no release.
   mobile-android:
     name: release-mobile-android
     needs: [coverage-gate, push-release-refs]
@@ -974,6 +1043,7 @@ jobs:
     with:
       version: ${{ inputs.mobile_version }}
       ref: ${{ inputs.ref }}
+      rehearsal: ${{ inputs.rehearsal }}
     secrets:
       ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -1004,7 +1074,8 @@ jobs:
         id: link
         env:
           GH_TOKEN: ${{ github.token }}
-          MOBILE_VERSION: ${{ inputs.mobile_version }}
+          # A rehearsal publishes no Android release, so it expects none linked.
+          MOBILE_VERSION: ${{ !inputs.rehearsal && inputs.mobile_version || '' }}
           ANDROID_RESULT: ${{ needs.mobile-android.result }}
         shell: bash
         run: |
@@ -1019,8 +1090,9 @@ jobs:
     name: deploy-production-web-relay
     needs: [publish, stage-relay, android-link]
     # android-link follows a possibly skipped Android release; that transitive
-    # skip would fail the implicit success().
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.stage-relay.result == 'success' && needs.android-link.result == 'success' }}
+    # skip would fail the implicit success(). A rehearsal's publish succeeds
+    # without publishing, and it deploys nothing.
+    if: ${{ !inputs.rehearsal && !cancelled() && needs.publish.result == 'success' && needs.stage-relay.result == 'success' && needs.android-link.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     environment: production
@@ -1069,3 +1141,25 @@ jobs:
           curl --fail --silent --show-error "https://$RELAY_DOMAIN/healthz" | grep -q '"status":"ok"'
           app_page="$(curl --fail --silent --show-error "https://$RELAY_DOMAIN/app")"
           grep -qF "href=\"$ANDROID_URL\"" <<<"$app_page"
+
+  # A rehearsal leaves no release behind, however it ended: every draft under its DRAFT_TAG is deleted with its assets (found by
+  # the tag, so a draft whose job did not report its id goes too), and the run fails if a tag of that name exists.
+  remove-rehearsal-draft:
+    name: remove-rehearsal-draft
+    needs: [prepare-github-release, server-bundle-assets, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, publish]
+    if: ${{ always() && inputs.rehearsal }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # deletes the rehearsal's own draft
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.ref }}
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - name: Delete the rehearsal's draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ env.DRAFT_TAG }}
+        run: node scripts/ci/release-state.mjs remove-rehearsal

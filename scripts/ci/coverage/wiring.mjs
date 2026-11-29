@@ -1,13 +1,15 @@
 // The workflow graph against the reviewed plan (docs/testing.md, "Release coverage"). Syntactic wiring is necessary, not sufficient: the
 // artifacts prove execution (reconcile.mjs). This proves what YAML can: every release sink is reachable only through the full gate, the
-// gate is a literal `needs` with default success semantics, no entry point publishes without it, and the declared legs have producers.
-import { readdirSync, readFileSync } from 'node:fs';
+// gate is a literal `needs` with default success semantics, no entry point publishes without it, the declared legs have producers, and a
+// release rehearsal publishes nothing (rehearsal.mjs).
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { parse } from 'yaml';
 
 import { KINDS, artifactTemplate } from './artifacts.mjs';
 import { digestOf, idKey } from './ids.mjs';
+import { rehearsalProblems } from './rehearsal.mjs';
 
 const GATE = './.github/workflows/release-gate.yml';
 const LITERAL_NAME = /^[a-z][a-z0-9-]*$/;
@@ -18,6 +20,21 @@ export function loadWorkflows(root) {
     readdirSync(dir)
       .filter((name) => /\.ya?ml$/.test(name))
       .map((name) => [name, parse(readFileSync(join(dir, name), 'utf8'))])
+  );
+}
+
+/** The repository's composite actions, by the `uses` that names them (./.github/actions/<name>). */
+export function loadActions(root) {
+  const dir = join(root, '.github', 'actions');
+  return Object.fromEntries(
+    readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .flatMap((entry) =>
+        ['action.yml', 'action.yaml']
+          .map((file) => join(dir, entry.name, file))
+          .filter((path) => existsSync(path))
+          .map((path) => [`./.github/actions/${entry.name}`, parse(readFileSync(path, 'utf8'))])
+      )
   );
 }
 
@@ -48,7 +65,8 @@ export function matrixSize(job) {
   return Array.isArray(include) ? include.length : lists.reduce((total, values) => total * values.length, 1);
 }
 
-export function wiringProblems(workflows, plan) {
+/** `actions` (loadActions) lets the rehearsal check read through composite actions; without it they are not read. */
+export function wiringProblems(workflows, plan, actions) {
   const problems = [];
   const fail = (text) => problems.push(text);
 
@@ -59,6 +77,7 @@ export function wiringProblems(workflows, plan) {
   artifactProblems(workflows, fail);
   refProblems(workflows, plan, fail);
   releaseProblems(workflows, fail);
+  rehearsalProblems(workflows, plan, fail, actions);
   return problems;
 }
 

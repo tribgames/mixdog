@@ -271,6 +271,8 @@ jobs:
             root-tests.log
             desktop-tests.log
           if-no-files-found: warn
+          # github.event is the dispatch of a calling Deploy: a release rehearsal's artifacts (unmerged code) live one day.
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
   verify:
     name: linux-${{ matrix.arch }}
@@ -535,6 +537,7 @@ jobs:
             deb-contents.txt
             desktop-entry.txt
           if-no-files-found: warn
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
   # N+1: the same tree packaged with a bumped version, served as the update
   # feed in `update-path`. Packaging only; the verify job owns the test suites.
@@ -656,6 +659,7 @@ jobs:
             apps/desktop/dist/*.deb
             apps/desktop/dist/latest-linux*.yml
           if-no-files-found: error
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
   # Update paths against a local HTTP feed (nothing is published): N detects,
   # downloads and sha512-verifies N+1 as an AppImage and as an installed .deb
@@ -744,6 +748,7 @@ jobs:
           name: update-path-x64
           path: update-out/
           if-no-files-found: warn
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
   # Distro coverage: the packages built on the Ubuntu runner, launched
   # headless in older/other distro containers (glibc baseline, non-Debian).
@@ -831,3 +836,4 @@ jobs:
           name: container-${{ matrix.id }}-${{ matrix.arch }}
           path: out/
           if-no-files-found: warn
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
