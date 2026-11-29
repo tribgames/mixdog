@@ -66,6 +66,8 @@ struct Flow {
     error: Option<String>,
     ending: Ending,
     completing: bool,
+    /// The sign-in itself is done and its settle runs: nothing of it is left to cancel.
+    settling: bool,
     timeout: Option<JoinHandle<()>>,
     settled: Arc<Notify>,
 }
@@ -102,6 +104,7 @@ impl Flow {
             "userCode": user_code,
             "state": self.state.as_str(),
             "completed": self.state == State::Complete,
+            "settling": self.settling && self.state == State::Pending,
             "error": self.error,
             "manualCodeSupported": manual_url.is_some(),
         })
@@ -260,6 +263,7 @@ impl OAuthFlows {
                 error: None,
                 ending: Ending::None,
                 completing: false,
+                settling: false,
                 timeout: None,
                 settled: Arc::new(Notify::new()),
             };
@@ -309,7 +313,18 @@ impl OAuthFlows {
             }
             match state {
                 LoginState::Done { .. } => {
-                    let via_code = self.lock().flows.get(&id).is_some_and(|f| f.completing);
+                    let via_code = {
+                        let mut reg = self.lock();
+                        let Some(flow) = reg.flows.get_mut(&id) else { return };
+                        flow.settling = true;
+                        // Signed in: the login's deadline is past its use, and ends nothing of the settle.
+                        if let Some(timeout) = flow.timeout.take() {
+                            timeout.abort();
+                        }
+                        let via_code = flow.completing;
+                        reg.publish(&id);
+                        via_code
+                    };
                     let Some(settle) = settle.take() else { return };
                     let outcome = settle(via_code).await;
                     let mut reg = self.lock();
@@ -409,10 +424,11 @@ impl OAuthFlows {
         Ok(reg.flows[&key].status())
     }
 
+    /// Ends a pending flow as cancelled; one whose sign-in is done and settling goes on to its end.
     pub async fn cancel(&self, id: &str) -> Result<Value, Failure> {
         let mut reg = self.lock();
         let key = Self::require(&reg, id)?;
-        if reg.finish(&key, State::Cancelled, None, Ending::None) {
+        if !reg.flows[&key].settling && reg.finish(&key, State::Cancelled, None, Ending::None) {
             reg.flows[&key].session.cancel();
         }
         Ok(reg.flows[&key].status())

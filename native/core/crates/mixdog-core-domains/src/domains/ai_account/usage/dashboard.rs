@@ -127,6 +127,11 @@ fn normalise_window(key: &str, entry: &Value, source: &str) -> Value {
     let mut out = Map::new();
     out.insert("label".into(), json!(label));
     out.insert("source".into(), json!(source_text));
+    // The models a window meters, shown beside its label: the label alone keys its history.
+    let group = clean(entry.get("group"));
+    if !group.is_empty() {
+        out.insert("group".into(), json!(group));
+    }
     let mut put = |name: &str, value: Option<f64>, digits: i32| {
         if let Some(v) = value {
             out.insert(name.into(), n(r(v, digits)));

@@ -81,6 +81,11 @@ pub enum Readiness {
         version: Option<String>,
         message: String,
     },
+    /// An earlier step of its agent is not done: the feature's own checks leave the CLI alone until it is. `message`
+    /// says which step and why.
+    Waiting {
+        message: String,
+    },
     Ready {
         version: String,
         models: Models,
@@ -97,6 +102,7 @@ impl Readiness {
             Self::VersionTooOld { .. } => "versionTooOld",
             Self::SignedOut { .. } => "signedOut",
             Self::Failed { .. } => "failed",
+            Self::Waiting { .. } => "waiting",
             Self::Ready { .. } => "ready",
         }
     }
@@ -111,7 +117,7 @@ impl Readiness {
 
     fn message(&self) -> Option<&str> {
         match self {
-            Self::SignedOut { message, .. } | Self::Failed { message, .. } => Some(message),
+            Self::SignedOut { message, .. } | Self::Failed { message, .. } | Self::Waiting { message } => Some(message),
             _ => None,
         }
     }
@@ -149,6 +155,9 @@ impl Refusal {
             Self::NotReady(Readiness::VersionUnknown) => format!("{label}'s version could not be read."),
             Self::NotReady(Readiness::Unsupported) => format!("{label} ({}) does not run on this computer.", preset.provider),
             Self::NotReady(Readiness::Failed { message, .. }) => format!("{label} did not start: {message}"),
+            Self::NotReady(Readiness::Waiting { message }) => message.clone(),
+            // Ready is refused only for listing no model the preset runs.
+            Self::NotReady(Readiness::Ready { .. }) => format!("{label} is signed in, but it reported no models to run."),
             Self::Closed => format!("The session was closed while {label} started."),
             Self::NotReady(_) => format!("{label} is still being checked."),
             Self::Fault(Fault::Rpc(error)) if error.code == AUTH_REQUIRED => format!("{label} is signed out. Sign in to it in Settings."),
@@ -332,6 +341,8 @@ pub struct Agents {
     refused: Mutex<Option<HashMap<String, String>>>,
     /// The running sign-in of each preset.
     pub(crate) logins: Mutex<HashMap<String, CancellationToken>>,
+    /// Told whenever a sign-in's answer stops being one to come ([`Slot::signed_in`] cleared): a settle waits on it.
+    pub(crate) sign_in_answers: tokio::sync::Notify,
     /// Told when the account a preset's CLI is signed in with may no longer be the one a quota was read of, and
     /// when the CLI becomes askable for it.
     pub(crate) account_changed: OnceLock<Arc<AccountTold>>,
@@ -406,6 +417,7 @@ impl Agents {
             grants: Mutex::default(),
             refused: Mutex::default(),
             logins: Mutex::default(),
+            sign_in_answers: tokio::sync::Notify::new(),
             account_changed: OnceLock::new(),
             wake: OnceLock::new(),
             tools: OnceLock::new(),

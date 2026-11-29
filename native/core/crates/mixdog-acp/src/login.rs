@@ -296,24 +296,35 @@ impl Authenticate {
             () = shown => None,
             asked = asked => Some(asked),
         };
-        // The sign-in is told as soon as it is the agent's. What its server, signed in already, tells of the account in a
-        // session it opens in the staging home follows: no other server is started for it. Ending the sign-in's
-        // process (which may take its whole grace) and clearing its staging home and temporary folder come after.
-        let (adopted, told) = match outcome {
+        // Done once the sign-in is the agent's: what its server, signed in already, tells of the account in a session it
+        // opens in the staging home follows, and the sign-in's settle waits for it, so that its look finds the models the
+        // agent runs. No other server is started for it. Ending the sign-in's process (which may take its whole grace) and
+        // clearing its staging home and temporary folder come after.
+        let told = match outcome {
             Some(Ok(capabilities)) => match self.agents.adopt_sign_in(&self.preset, &self.staging).await {
-                Ok(sign_in) => (Ok(LoginState::Done { account: None }), Some((sign_in, capabilities))),
-                Err(message) => (Err(message), None),
+                Ok(sign_in) => {
+                    shared.advance(LoginState::Done { account: None });
+                    Some((sign_in, capabilities))
+                }
+                Err(message) => {
+                    shared.failed(message);
+                    None
+                }
             },
-            Some(Err(message)) => (Err(message), None),
-            None => (Ok(LoginState::Cancelled), None),
+            Some(Err(message)) => {
+                shared.failed(message);
+                None
+            }
+            None => {
+                shared.advance(LoginState::Cancelled);
+                None
+            }
         };
-        match adopted {
-            Ok(state) => shared.advance(state),
-            Err(message) => shared.failed(message),
+        if let Some(((sign_in, epoch), capabilities)) = &told {
+            let probed = self.agents.told_by_sign_in(&self.preset, &connection, capabilities).await;
+            self.agents.sign_in_told(&self.preset, *sign_in, *epoch, probed).await;
         }
-        if let Some(((sign_in, epoch), capabilities)) = told {
-            let told = self.agents.told_by_sign_in(&self.preset, &connection, &capabilities).await;
-            self.agents.sign_in_told(&self.preset, sign_in, epoch, told).await;
+        if told.is_some() {
             connection.close_gracefully(crate::shared::grace(0)).await;
         } else {
             connection.kill();
@@ -402,6 +413,10 @@ impl Agents {
             return Err("ACP agents are turned off in Settings.".to_owned());
         }
         let login = preset.login.as_ref().ok_or_else(|| format!("{} has no sign-in to start from the app.", preset.label))?;
+        // A later step of the agent signs in only once the steps before it are done.
+        if let Some(why) = self.earlier_step_outstanding(&lock(&self.slots), preset) {
+            return Err(why);
+        }
         let cwd = AbsPath::new(self.parts.probe_cwd.clone()).ok_or_else(|| "The sign-in has no folder to start in.".to_owned())?;
         let stop = CancellationToken::new();
         if let Some(prior) = lock(&self.logins).insert(preset.id.clone(), stop.clone()) {
@@ -521,12 +536,15 @@ impl Agents {
         Ok((sign_in, epoch))
     }
 
-    /// What a finished sign-in leaves to do: the CLI is looked at again, and the sign-in held only if it now opens a session.
+    /// What a finished sign-in leaves to do: once what its server tells of the account is in, the CLI is looked at again,
+    /// and the sign-in held only if it now opens a session that lists a model the preset runs.
     pub fn settle_login(self: &Arc<Self>, preset: &AgentPreset) -> Settle {
         let (agents, preset) = (self.clone(), preset.clone());
         Box::new(move |_| {
             Box::pin(async move {
+                agents.sign_in_answered(&preset).await;
                 match agents.look(&preset).await {
+                    Some(ready @ Readiness::Ready { .. }) if !crate::upkeep::step_done(&preset, &ready) => Err(crate::agents::Refusal::NotReady(ready).message(&preset)),
                     // The account the user signed in with is not the one the agent refused.
                     Some(Readiness::Ready { .. }) => {
                         agents.answered(&preset).await;

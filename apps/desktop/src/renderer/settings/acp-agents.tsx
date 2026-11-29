@@ -94,6 +94,15 @@ export function acpAgentWords(agent: AcpAgentStatus): { status: string; tone: Ex
         tone: 'danger',
         description: agent.message || t('{{name}} did not start.', values),
       };
+    // An earlier step of the agent is not done: the core says which, and leaves this one alone until it is.
+    case 'waiting':
+      return { status: t('Waiting…'), tone: 'muted', description: agent.message || t('Waiting…') };
+    case 'noModels':
+      return {
+        status: t('No models'),
+        tone: 'danger',
+        description: t('{{name}} is ready but reported no models to run.', values),
+      };
     case 'checking':
       return {
         status: t('Checking…'),
@@ -138,6 +147,21 @@ function signInStepTitle(member: AcpAgentStatus): string {
   return SIGN_IN_STEP_TITLES[member.provider]?.() ?? t('Sign in to {{name}}', { name: member.label });
 }
 
+/** Each Antigravity preset's state as its step of connecting the agent, the official server's (Gemini) first. */
+const CONNECT_STEPS: Readonly<Record<string, (description: string) => string>> = {
+  'acp-antigravity': (description) => t('Step 1 of 2, Gemini models: {{description}}', { description }),
+  'acp-antigravity-cli': (description) => t('Step 2 of 2, Claude and GPT models: {{description}}', { description }),
+};
+
+/** Why a sign-in step closed before it was done, in the words its flow left; empty for one that completed. */
+function signInEnding(flow: RecordValue | null, error: string): string {
+  const state = String(flow?.state || '');
+  if (state === 'complete') return '';
+  const message = String(flow?.error || '') || error;
+  if (state !== 'failed' && !message) return t('The sign-in was closed before it finished.');
+  return t('Sign-in failed: {{message}}', { message: message || t('No reason was given.') });
+}
+
 /** The one account an agent is signed in with, as a provider's roster: its usage is read from the usage dashboard row
  *  of any of the group's providers (preferring the CLI preset that reports the shared quota), and a refresh asks the
  *  core to read them again. */
@@ -150,6 +174,7 @@ function agentAccountSource(provider: string, usageProviders: string[], plan: st
     const row = usageProviders.map((id) => list.find((entry) => String(entry.id) === id)).find(Boolean);
     const windows = (Array.isArray(row?.windows) ? row.windows.map(record) : []).map((window) => ({
       label: String(window.label || ''),
+      group: String(window.group || ''),
       usedPct: typeof window.usedPct === 'number' ? window.usedPct : null,
       resetAt: typeof window.resetAt === 'number' ? window.resetAt : null,
     }));
@@ -273,6 +298,10 @@ function AcpAgentRow({
   // The one sign-in's steps (the members it walks, in the core's order) and the step under way.
   const [steps, setSteps] = useState<AcpAgentStatus[]>([]);
   const [step, setStep] = useState(0);
+  // Why the last sign-in ended at a step it did not finish, said beside that step until a sign-in starts again.
+  const [signInFault, setSignInFault] = useState<{ id: string; text: string } | null>(null);
+  // The dialog closed while its step settles: the sign-in goes on without it until that step ends.
+  const [hidden, setHidden] = useState(false);
   // Counts sign-ins, so a step's flow the core starts after its sign-in was closed is cancelled rather than shown.
   const walk = useRef(0);
   const login = useOAuthLoginFlow({
@@ -284,7 +313,7 @@ function AcpAgentRow({
     // The core opens no browser for this sign-in: this window opens its page below.
     remote: false,
     // Back closes the whole sign-in, between two steps too.
-    dialog: { open: steps.length > 0, close: closeSignIn },
+    dialog: { open: steps.length > 0 && !hidden, close: closeSignIn },
     // A finished sign-in has the core look at the agent again; the row follows its report, and the account's usage
     // is read again without holding the dialog for it.
     refresh: async () => {
@@ -299,7 +328,7 @@ function AcpAgentRow({
     onDone: () => {
       const next = step + 1;
       if (next >= steps.length) {
-        closeSignIn();
+        endSignIn();
         return;
       }
       setStep(next);
@@ -339,6 +368,12 @@ function AcpAgentRow({
   let dialogFlow = flow;
   if (!dialogFlow && steps.length) dialogFlow = { state: login.error ? 'failed' : 'pending' };
   const signingIn = Boolean(current) && String(dialogFlow?.state || '') === 'pending';
+  // The sign-in itself is done and the core reads what the account runs: nothing is left to do in the browser.
+  const settling = signingIn && dialogFlow?.settling === true;
+  // The step's end brings the dialog back: its failure, or the next step.
+  useEffect(() => {
+    if (!settling) setHidden(false);
+  }, [settling]);
   useEffect(() => {
     onSigningIn(agent.id, signingIn);
     return () => onSigningIn(agent.id, false);
@@ -346,10 +381,14 @@ function AcpAgentRow({
   const signingInWords = {
     status: t('Signing in…'),
     tone: 'muted' as const,
-    description: t('Finish signing in in your browser.'),
+    description: settling ? t('Signed in. Reading the models…') : t('Finish signing in in your browser.'),
   };
   const words = signingIn ? signingInWords : acpAgentWords(agent);
-  const fault = faultLine(agent);
+  // Short of connected, the row names the step it tells: the steps after it wait on it.
+  const stepWords = group.usable.length > 1 && !group.connected && !signingIn && CONNECT_STEPS[group.telling.provider];
+  const description = stepWords ? stepWords(words.description) : words.description;
+  const stepFault = signInFault?.id === group.telling.id ? signInFault.text : '';
+  const fault = stepFault || faultLine(agent);
   const name = { name: agent.label };
   const blocked = busy || installRequested || running(agent);
   // One Sign in walks each member that is signed out as a step of one dialog, in the core's order (the official
@@ -357,17 +396,32 @@ function AcpAgentRow({
   const signIn = (walked = members.filter((member) => member.canSignIn && member.state === agent.state)) => {
     if (!walked.length) return;
     walk.current += 1;
+    setSignInFault(null);
     setSteps(walked);
     setStep(0);
     begin(walked[0], walk.current);
   };
-  // Closed or cancelled, the sign-in ends at its step: the steps already completed stay signed in.
-  function closeSignIn() {
+  function endSignIn() {
     walk.current += 1;
     setSteps([]);
     setStep(0);
     login.close();
   }
+  // Closed, cancelled or failed, the sign-in ends at its step, which says why: the steps already completed stay signed
+  // in, and the steps after it are not begun. Closed while it settles, the step is signed in and the core reads its
+  // models: only the dialog goes, and the walk goes on to the next step once the reading ends.
+  function closeSignIn() {
+    if (settling) {
+      setHidden(true);
+      return;
+    }
+    const ending = signInEnding(flow, login.error);
+    if (current && ending) setSignInFault({ id: current.id, text: ending });
+    endSignIn();
+  }
+  useEffect(() => {
+    if (group.connected) setSignInFault(null);
+  }, [group.connected]);
   // Right after an install, a sign-in it leaves to do opens by itself; any other state it ends in only ends the wait.
   // biome-ignore lint/correctness/useExhaustiveDependencies: it acts when the install's end meets the state the core settles on.
   useEffect(() => {
@@ -418,7 +472,7 @@ function AcpAgentRow({
       </ExtensionAction>
     ) : null;
     // Refused by the agent, the account is still signed in: leaving it is the way to another.
-    if (shown.state === 'failed' && leaveAction) return leaveAction;
+    if (shown.state === 'failed' && group.telling.canSignOut && leaveAction) return leaveAction;
     let primary: ReactNode;
     if (shown.canInstall && shown.state === 'notInstalled') {
       primary = (
@@ -435,14 +489,14 @@ function AcpAgentRow({
     } else if (shown.canSignIn && shown.state === 'signedOut') {
       primary = (
         <ExtensionAction disabled={blocked} ariaLabel={t('Connect {{name}}', own)} onClick={connect}>
-          {t('Connect')}
+          {stepFault ? t('Retry') : t('Connect')}
         </ExtensionAction>
       );
     } else {
-      // A row with no action of its own goes on by the core looking again, as its words say.
+      // A row with no action of its own goes on by the core looking again, as its words say; a failed check is retried so.
       primary = (
         <ExtensionAction disabled={checkBlocked} onClick={onCheckAgain}>
-          {t('Check again')}
+          {shown.state === 'failed' ? t('Retry') : t('Check again')}
         </ExtensionAction>
       );
     }
@@ -455,8 +509,8 @@ function AcpAgentRow({
       primary
     );
   };
-  // Antigravity counts as connected only when every usable member is signed in; when only one is signed in or one
-  // needs install/update, the group stays as one row guiding the user through the remaining step.
+  // Antigravity counts as connected only when every usable member is signed in and reports its models; short of that
+  // the group stays as one row guiding the user through the first step not done.
   const usageProviders = [...group.usable].reverse().map((member) => member.provider);
   return (
     <>
@@ -476,7 +530,7 @@ function AcpAgentRow({
           title={agent.label}
           status={words.status}
           tone={words.tone}
-          description={words.description}
+          description={description}
           fault={fault}
           dataAttributes={{ 'data-acp-agent': agent.id, 'data-acp-state': signingIn ? 'signingIn' : agent.state }}
           control={controlOf(
@@ -487,14 +541,19 @@ function AcpAgentRow({
           )}
         />
       )}
-      {geminiUnavailable && <ExtensionNote>{t('Gemini is not available on this computer.')}</ExtensionNote>}
-      {dialogFlow && (
+      {geminiUnavailable && (
+        <ExtensionNote>
+          {t('Gemini models do not run on this computer. Antigravity offers its Claude and GPT models here.')}
+        </ExtensionNote>
+      )}
+      {dialogFlow && !hidden && (
         <OAuthLoginDialog
           portal
           id={`acp-${agent.id}`}
           closeLabel={t('Close sign-in')}
           flow={dialogFlow}
           error={login.error}
+          settlingLabel={t('Signed in. Reading the models…')}
           step={
             current && {
               title: signInStepTitle(current),

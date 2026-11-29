@@ -244,12 +244,15 @@ export function OAuthLoginDialog({
   onClose,
   portal = false,
   step,
+  settlingLabel,
   children,
 }: {
   id: string;
   closeLabel: string;
   flow: RecordValue;
   error: string;
+  /** What the wait says once the sign-in itself is done and the core settles it (`settling`). */
+  settlingLabel?: string;
   /** The step this flow is of a sign-in that walks several: what it signs in to, and where it stands among them. */
   step?: { title: string; position?: string };
   /** Away from the host (or a manual-code provider): the final address or code is pasted back. */
@@ -267,7 +270,9 @@ export function OAuthLoginDialog({
   const copyTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   const status = settingsStatus(String(flow.state || '') || 'pending');
-  const url = String(flow.manualUrl || flow.url || '');
+  // Signed in, the core settles the sign-in: no page is left to open or paste from, and closing cancels nothing.
+  const settling = flow.settling === true;
+  const url = settling ? '' : String(flow.manualUrl || flow.url || '');
   const pending = !flow.state || flow.state === 'pending';
   const copyLink = () => {
     void navigator.clipboard?.writeText(url).then(
@@ -359,7 +364,7 @@ export function OAuthLoginDialog({
               <input readOnly value={String(flow.userCode)} />
             </label>
           )}
-          {paste && pending && (
+          {paste && pending && !settling && (
             <form
               className="settings-oauth-code"
               onSubmit={(event) => {
@@ -392,7 +397,7 @@ export function OAuthLoginDialog({
             {pending ? (
               <>
                 <span className="github-device-code-spinner" aria-hidden="true" />
-                {t('Waiting…')}
+                {settling && settlingLabel ? settlingLabel : t('Waiting…')}
               </>
             ) : (
               <span className={`tone-${status.tone}`}>{t(status.label)}</span>
@@ -404,7 +409,7 @@ export function OAuthLoginDialog({
         <footer>
           {/* Dismissal writes nothing, so a settings mutation or provider refresh in flight (`disabled`) must never lock it. */}
           <button type="button" onClick={onClose}>
-            {flow.state === 'pending' ? t('Cancel') : t('Close')}
+            {flow.state === 'pending' && !settling ? t('Cancel') : t('Close')}
           </button>
         </footer>
       </section>

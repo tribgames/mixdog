@@ -688,7 +688,7 @@ fn probe_cache(dir: &std::path::Path) -> std::path::PathBuf {
 fn keep_answers(dir: &std::path::Path, id: &str, settings: &[(&str, &str)]) {
     let setting = |name: &str| settings.iter().find(|(key, _)| *key == name).map(|(_, value)| *value);
     let listed: Value = setting("FAKE_AGENT_MODELS").map_or_else(
-        || json!([{ "modelId": "m1", "name": "Model One" }, { "modelId": "m2", "name": "Model Two" }]),
+        || json!([{ "modelId": "gemini-a", "name": "Gemini A" }]),
         |models| serde_json::from_str(models).expect("JSON"),
     );
     let available: Vec<Value> = listed.as_array().into_iter().flatten().map(|model| json!({ "id": model["modelId"], "name": model["name"] })).collect();
@@ -3679,10 +3679,11 @@ async fn a_failed_update_keeps_the_working_cli_and_is_reported_once() {
     assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
 }
 
-/// A preset that cannot be installed leaves the others to their install: the official server's build cannot be had, and
-/// the CLI is installed all the same, the failure told for the official server alone.
+/// The official server's install is the agent's first step (#423): where its build cannot be had, the install ends there,
+/// telling why, and the CLI after it is not installed but waits on that step. Where the official server does not run on
+/// this system, the CLI's step is the agent's only one, and is installed.
 #[tokio::test]
-async fn an_install_that_fails_for_one_preset_still_installs_the_others() {
+async fn an_install_whose_official_step_fails_installs_no_cli_after_it() {
     let mut world = World::of(&["antigravity", "antigravity-cli"], &[], |_, dir| {
         #[allow(clippy::disallowed_methods, reason = "a test removes the build it installed")]
         std::fs::remove_file(dir.join("acp-agents").join("bin").join("antigravity").join("installed.json")).expect("the install");
@@ -3692,9 +3693,137 @@ async fn an_install_that_fails_for_one_preset_still_installs_the_others() {
     world.restart();
     let failed = within("the install", world.agents.install()).await.expect_err("the official server's install fails");
     assert_eq!(failed, "Antigravity could not be installed: the registry cannot be reached");
+    within("the CLI's look", world.agents.look(&world.presets[1])).await;
     let agents = world.agents.status()["agents"].clone();
-    assert_eq!((&agents[0]["state"], &agents[1]["state"], &agents[1]["lastError"]), (&json!("notInstalled"), &json!("ready"), &Value::Null), "{agents}");
+    assert_eq!(
+        (&agents[0]["state"], &agents[0]["lastError"]["action"], &agents[1]["state"]),
+        (&json!("notInstalled"), &json!("install"), &json!("waiting")),
+        "{agents}"
+    );
+    assert_eq!(world.logged("install"), 0, "the CLI's installer never ran");
+
+    let mut unsupported = World::of(&["antigravity", "antigravity-cli"], &[], |preset, _| {
+        if let Distribution::Registry { supported, .. } = &mut preset.distribution {
+            *supported = false;
+        }
+    });
+    let dir = unsupported.dir.path().to_path_buf();
+    make_uninstalled(&mut unsupported.presets[1], &dir);
+    unsupported.restart();
+    within("the install", unsupported.agents.install()).await.expect("the CLI's step is installed");
+    let agents = unsupported.agents.status()["agents"].clone();
+    assert_eq!((&agents[0]["state"], &agents[1]["state"]), (&json!("unsupported"), &json!("ready")), "{agents}");
+    assert_eq!(unsupported.logged("install"), 1);
+}
+
+/// Connecting Antigravity on a clean machine the official server runs on takes its steps in order (#423): the install
+/// installs the official server and ends at its Gemini sign-in, with nothing of the CLI installed, updated or started and
+/// the CLI's sign-in refused for it; once that sign-in settled with its models, the CLI is looked at again, and the next
+/// install installs it.
+#[tokio::test]
+async fn connecting_antigravity_takes_the_gemini_step_before_anything_of_the_cli() {
+    let models = json!([{ "modelId": "gemini-a", "name": "Gemini A" }, { "modelId": "claude-opus-5-5", "name": "Claude Opus 5.5" }]).to_string();
+    let settings = [("FAKE_AGENT_MODELS", models.as_str()), ("FAKE_AGENT_AUTH_UNTIL", "signed-in-on-the-page")];
+    let mut world = World::of(&["antigravity", "antigravity-cli"], &settings, |_, dir| {
+        #[allow(clippy::disallowed_methods, reason = "a clean machine: no build of the official server, no sign-in, nothing it told")]
+        {
+            std::fs::remove_file(dir.join("acp-agents").join("bin").join("antigravity").join("installed.json")).expect("the install");
+            std::fs::remove_dir_all(home_of(dir, "antigravity").join("antigravity-acp")).expect("the home's sign-in");
+            std::fs::remove_file(probe_cache(dir)).expect("what it told");
+        }
+    });
+    let dir = world.dir.path().to_path_buf();
+    make_uninstalled(&mut world.presets[1], &dir);
+    world.restart();
+    world.registry.offer("1.5.2", ARCHIVE);
+    let cli = world.presets[1].clone();
+
+    within("the install", world.agents.install()).await.expect("the install ends at the Gemini sign-in");
+    let agents = world.agents.status()["agents"].clone();
+    assert_eq!((&agents[0]["state"], &agents[1]["state"]), (&json!("signedOut"), &json!("waiting")), "{agents}");
+    let step = "Finish Antigravity's step 1 first: Antigravity is signed out. Sign in to it in Settings.";
+    assert_eq!(agents[1]["message"], step);
+    assert_eq!(world.registry.downloads(), [ARCHIVE]);
+    let refused = within("the CLI's sign-in", world.agents.begin_login(&cli)).await.err();
+    assert_eq!(refused.as_deref(), Some(step));
+    assert!(world.log().is_empty(), "nothing of the CLI ran: {:?}", world.log());
+
+    let login = within("the Gemini sign-in's start", world.agents.begin_login(&world.preset)).await.expect("the sign-in starts");
+    login_state(login.as_ref(), |state| matches!(state, LoginState::Authorize { .. })).await;
+    #[allow(clippy::disallowed_methods, reason = "the user signs in on the page")]
+    std::fs::write(world.dir.path().join("signed-in-on-the-page"), "").expect("the sign-in");
+    assert_eq!(login_state(login.as_ref(), LoginState::is_terminal).await, LoginState::Done { account: None });
+    assert_eq!(within("the sign-in's settle", (world.agents.settle_login(&world.preset))(true)).await, Ok(true));
+    assert_eq!(within("the CLI's check", world.agents.look(&cli)).await, Some(Readiness::NotInstalled));
+    assert_eq!(world.logged("install"), 0, "a check installs nothing");
+
+    within("the CLI's install", world.agents.install()).await.expect("the CLI's step is installed");
+    let agents = world.agents.status()["agents"].clone();
+    assert_eq!((&agents[0]["state"], &agents[1]["state"]), (&json!("ready"), &json!("ready")), "{agents}");
     assert_eq!(world.logged("install"), 1);
+}
+
+/// A CLI installed and signed in while the official server is not (a profile of v1.5.0) is used as it was (#423): after
+/// the first look Settings starts and after a check again, it is ready, the picker lists its models and a turn runs on
+/// it, while Settings names the Gemini step as still to do. One not signed in yet is not signed in before that step.
+#[tokio::test]
+async fn a_cli_signed_in_before_the_gemini_step_serves_as_it_did_and_a_signed_out_one_waits_on_it() {
+    let models = json!([{ "modelId": "gemini-a", "name": "Gemini A" }, { "modelId": "claude-opus-5-5", "name": "Claude Opus 5.5" }]).to_string();
+    let no_official = |_: &mut AgentPreset, dir: &std::path::Path| {
+        #[allow(clippy::disallowed_methods, reason = "a machine the official server was never installed on")]
+        std::fs::remove_file(dir.join("acp-agents").join("bin").join("antigravity").join("installed.json")).expect("the install");
+    };
+    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_MODELS", models.as_str())], no_official);
+    let cli = world.presets[1].clone();
+    for first in [true, false] {
+        if first {
+            world.agents.status();
+        } else {
+            world.agents.recheck();
+        }
+        assert!(matches!(within("the CLI's check", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
+        let agents = world.agents.status()["agents"].clone();
+        assert_eq!((&agents[0]["state"], &agents[1]["state"]), (&json!("notInstalled"), &json!("ready")), "{agents}");
+        let rows = world.agents.picker_rows();
+        let listed: Vec<(&str, &str)> = rows.iter().map(|row| (row["provider"].as_str().unwrap(), row["id"].as_str().unwrap())).collect();
+        assert_eq!(listed, [("acp-antigravity-cli", "claude-opus-5-5")]);
+        let end = within("the turn", world.serve_on(&cli, "claude-opus-5-5")).await;
+        assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+    }
+
+    let signed_out = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_SIGNED_OUT", "1")], no_official);
+    let cli = signed_out.presets[1].clone();
+    let found = within("the CLI's check", signed_out.agents.look(&cli)).await;
+    let Some(Readiness::Waiting { message }) = found else { panic!("the CLI waits on the Gemini step: {found:?}") };
+    assert!(message.starts_with("Finish Antigravity's step 1 first: "), "{message}");
+    let refused = within("the CLI's sign-in", signed_out.agents.begin_login(&cli)).await.err();
+    assert_eq!(refused, Some(message));
+    signed_out.all_exited().await;
+    assert_eq!(signed_out.logged("login"), 0, "{:?}", signed_out.log());
+}
+
+/// The CLI waits on nothing of the official server's check (#423): while that check never ends (an update of the
+/// official server whose download never finishes), a turn on the CLI's route completes and the picker lists the CLI's
+/// models, the CLI's own check having taken the official server as not checked yet.
+#[tokio::test]
+async fn a_turn_on_the_cli_waits_on_nothing_of_an_official_check_that_never_ends() {
+    let models = json!([{ "modelId": "gemini-a", "name": "Gemini A" }, { "modelId": "claude-opus-5-5", "name": "Claude Opus 5.5" }]).to_string();
+    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_MODELS", models.as_str())], |_, _| {});
+    world.registry.offer("1.5.9", ARCHIVE);
+    world.registry.hangs.store(true, Ordering::SeqCst);
+    let downloading = world.registry.entered.notified();
+    tokio::pin!(downloading);
+    downloading.as_mut().enable();
+    world.agents.status();
+    within("the official server's download", downloading).await;
+
+    let cli = world.presets[1].clone();
+    let end = within("the turn", world.serve_on(&cli, "claude-opus-5-5")).await;
+    assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+    let rows = world.agents.picker_rows();
+    let listed: Vec<(&str, &str)> = rows.iter().map(|row| (row["provider"].as_str().unwrap(), row["id"].as_str().unwrap())).collect();
+    assert_eq!(listed, [("acp-antigravity-cli", "claude-opus-5-5")]);
+    assert_eq!(world.agents.status()["agents"][0]["state"], "updating", "the official server's check is still under way");
 }
 
 #[tokio::test]
@@ -3748,6 +3877,27 @@ async fn a_turn_ends_an_update_that_never_ends_and_runs_on_the_cli_as_it_was() {
     within("the agent's exit", session.connection.exited().cancelled()).await;
     world.all_exited().await;
     assert_eq!(world.logged("update"), 1);
+}
+
+/// A turn that ends the update the Gemini step's end started (#423) starts nothing more of the CLI than its own agent:
+/// the check it ended starts no other.
+#[tokio::test]
+async fn a_turn_that_ends_the_update_after_the_gemini_step_starts_no_further_cli_run() {
+    let models = json!([{ "modelId": "gemini-a", "name": "Gemini A" }, { "modelId": "claude-opus-5-5", "name": "Claude Opus 5.5" }]).to_string();
+    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_MODELS", models.as_str()), ("FAKE_AGENT_UPDATE_HANGS", "1")], |_, _| {});
+    let cli = world.presets[1].clone();
+    // Looked at before the official server was, the CLI is ready with its update held back on the Gemini step.
+    assert!(matches!(within("the CLI's look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
+    // That step found done, the update it held back runs.
+    within("the official server's look", world.agents.look(&world.preset)).await;
+    world.logs("update").await;
+    let (versions, starts) = (world.logged("version"), world.logged("start acp"));
+
+    let end = within("the turn", world.serve_on(&cli, "claude-opus-5-5")).await;
+    assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+    world.agents.release(&thread());
+    world.all_exited().await;
+    assert_eq!((world.logged("version"), world.logged("start acp")), (versions, starts + 1), "{:?}", world.log());
 }
 
 /// A version run that fails is a failed check in the CLI's own words, whatever version it printed beside them.
@@ -5381,7 +5531,13 @@ async fn the_official_server_is_started_for_its_state_only_where_nothing_it_told
 /// the account left; the next look finds the agent ready.
 #[tokio::test]
 async fn an_official_sign_in_runs_in_a_staging_home_and_its_success_replaces_the_running_servers_account() {
-    let world = World::official(&[("FAKE_AGENT_ACCOUNT", "the new account"), ("FAKE_AGENT_AUTH_UNTIL", "signed-in-on-the-page"), ("FAKE_AGENT_LINGERS", "1")]);
+    let models = json!([{ "modelId": "gemini-a", "name": "Gemini A" }]).to_string();
+    let world = World::official(&[
+        ("FAKE_AGENT_ACCOUNT", "the new account"),
+        ("FAKE_AGENT_AUTH_UNTIL", "signed-in-on-the-page"),
+        ("FAKE_AGENT_LINGERS", "1"),
+        ("FAKE_AGENT_MODELS", &models),
+    ]);
     world.answer_in(&thread(), &world.cwd(), "whoami").await;
     let server = world.agents.running(&thread()).expect("the session's agent").connection.clone();
 
@@ -5414,11 +5570,11 @@ async fn an_official_sign_in_runs_in_a_staging_home_and_its_success_replaces_the
     assert_eq!(world.agents.status()["agents"][0]["state"], "ready");
 }
 
-/// A signed-out official server's sign-in shows the agent ready as soon as the sign-in is its own, before its server,
-/// signed in already, told the plan and models in a session it opens; they follow from it, and the sign-in's server is
-/// the only one started.
+/// A signed-out official server's sign-in is done once the account is the agent's, and settles only once its server,
+/// signed in already, told the plan and the Gemini models in a session it opens (#423): the agent is ready with them as
+/// soon as the sign-in settles, and the sign-in's server is the only one started.
 #[tokio::test]
-async fn an_official_sign_in_makes_the_agent_ready_at_once_and_its_own_server_tells_the_plan_after() {
+async fn an_official_sign_in_settles_once_its_own_server_told_the_models_and_plan() {
     let models = json!([{ "modelId": "gemini-a", "name": "Gemini A" }]).to_string();
     let world = World::official(&[
         ("FAKE_AGENT_PLAN", "Google AI Ultra"),
@@ -5437,29 +5593,27 @@ async fn an_official_sign_in_makes_the_agent_ready_at_once_and_its_own_server_te
     login_state(login.as_ref(), |state| matches!(state, LoginState::Authorize { .. })).await;
     #[allow(clippy::disallowed_methods, reason = "the user signs in on the page")]
     std::fs::write(world.dir.path().join("signed-in-on-the-page"), "").expect("the sign-in");
+    // Done as the sign-in became the agent's: its server is asked for a session, whose answer the settle waits for.
     assert_eq!(login_state(login.as_ref(), LoginState::is_terminal).await, LoginState::Done { account: None });
-    assert_eq!(within("the sign-in's settle", (world.agents.settle_login(&world.preset))(true)).await, Ok(true));
-
-    // Ready while the sign-in's server has not opened its session yet.
-    let agent = world.agents.status()["agents"][0].clone();
-    assert_eq!((&agent["state"], &agent["plan"]), (&json!("ready"), &Value::Null), "{agent}");
-    assert!(agent["models"].as_array().is_none_or(Vec::is_empty), "{agent}");
-    let cache = probe_cache(world.dir.path());
-    assert!(!exists(&cache) || read_json(&cache).get("antigravity").is_none(), "nothing is kept of the account yet");
-
+    assert!(credential_of(&world).is_some(), "the sign-in is the agent's");
+    let settle = (world.agents.settle_login(&world.preset))(true);
+    tokio::pin!(settle);
+    world.logs("session/new").await;
+    tokio::select! {
+        biased;
+        settled = &mut settle => panic!("settled before the sign-in's server told the models: {settled:?}"),
+        () = std::future::ready(()) => {}
+    }
     #[allow(clippy::disallowed_methods, reason = "the server opens its session")]
     std::fs::write(world.dir.path().join("session-opens"), "").expect("the session");
-    let agent = within("the plan", async {
-        loop {
-            let agent = world.agents.status()["agents"][0].clone();
-            if agent["plan"] == "Google AI Ultra" {
-                return agent;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    assert_eq!((&agent["state"], &agent["models"]), (&json!("ready"), &json!([{ "id": "gemini-a", "name": "Gemini A" }])));
+    assert_eq!(within("the sign-in's settle", settle).await, Ok(true));
+
+    let agent = world.agents.status()["agents"][0].clone();
+    assert_eq!(
+        (&agent["state"], &agent["plan"], &agent["models"]),
+        (&json!("ready"), &json!("Google AI Ultra"), &json!([{ "id": "gemini-a", "name": "Gemini A" }])),
+        "{agent}"
+    );
     assert_eq!(read_json(&probe_cache(world.dir.path()))["antigravity"]["plan"], "Google AI Ultra");
     within("the staging home's removal", async {
         while !staging_homes(&world).is_empty() {
@@ -5468,6 +5622,40 @@ async fn an_official_sign_in_makes_the_agent_ready_at_once_and_its_own_server_te
     })
     .await;
     assert_eq!(world.logged("start acp"), 1, "only the sign-in's server: {:?}", world.log());
+}
+
+/// An official sign-in whose server opens a session but lists no model fails at its settle, saying so (#423): the
+/// agent's connect does not go on to the CLI's step as if the Gemini models were there.
+#[tokio::test]
+async fn an_official_sign_in_whose_server_lists_no_model_fails_saying_so() {
+    let world = World::official(&[("FAKE_AGENT_MODELS", "[]"), ("FAKE_AGENT_AUTH_UNTIL", "signed-in-on-the-page")]);
+    #[allow(clippy::disallowed_methods, reason = "the agent was never signed in")]
+    {
+        std::fs::remove_dir_all(home_of(world.dir.path(), "antigravity").join("antigravity-acp")).expect("the home's sign-in");
+        std::fs::remove_file(probe_cache(world.dir.path())).expect("what it told");
+    }
+    assert_eq!(world.checked().await["state"], "signedOut");
+    let login = within("the sign-in's start", world.agents.begin_login(&world.preset)).await.expect("the sign-in starts");
+    login_state(login.as_ref(), |state| matches!(state, LoginState::Authorize { .. })).await;
+    #[allow(clippy::disallowed_methods, reason = "the user signs in on the page")]
+    std::fs::write(world.dir.path().join("signed-in-on-the-page"), "").expect("the sign-in");
+    assert_eq!(login_state(login.as_ref(), LoginState::is_terminal).await, LoginState::Done { account: None });
+    let settled = within("the sign-in's settle", (world.agents.settle_login(&world.preset))(true)).await;
+    assert_eq!(settled, Err("Antigravity is signed in, but it reported no models to run.".to_owned()));
+}
+
+/// An official server's answer that lists no Gemini model (only the CLI's models) is neither kept nor taken for one
+/// kept (#423): each check asks the server again, so a Check again after the account changed finds what it lists then.
+#[tokio::test]
+async fn an_official_answer_listing_no_model_it_runs_is_not_reused_and_each_check_asks_again() {
+    let models = json!([{ "modelId": "claude-opus-5-5", "name": "Claude Opus 5.5" }]).to_string();
+    // What the server told when it last ran lists only that model.
+    let world = World::official(&[("FAKE_AGENT_MODELS", &models)]);
+    for checks in 1..=2 {
+        let agent = world.checked().await;
+        assert_eq!((&agent["state"], &agent["models"]), (&json!("ready"), &json!([])), "{agent}");
+        assert_eq!(world.logged("start acp"), checks, "check {checks} asked the server: {:?}", world.log());
+    }
 }
 
 /// A cancelled or failed official sign-in leaves the agent's home and its running server as they were, and its staging

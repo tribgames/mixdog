@@ -9,8 +9,15 @@ export function usageTimestamp(value: unknown): number | null {
   return parsed < 1_000_000_000_000 ? parsed * 1_000 : parsed;
 }
 
-export function usageWindowLabel(window: { label?: unknown }): string {
-  const label = String(window.label || 'Quota').trim();
+/** A window's name as a usage row shows it: its label, the key its history is kept under, and beside it the models it
+ *  meters (`group`) where the label alone does not say. */
+export function usageWindowLabel(window: { label?: unknown; group?: unknown }): string {
+  const group = String(window.group || '').trim();
+  return group ? `${windowLabelText(window.label)} ${group.toUpperCase()}` : windowLabelText(window.label);
+}
+
+function windowLabelText(value: unknown): string {
+  const label = String(value || 'Quota').trim();
   if (/^(?:w|wk|week|weekly)$/i.test(label)) return 'W';
   if (/^(?:mo|mon|month|monthly)$/i.test(label)) return 'M';
   if (/^flsh$/i.test(label)) return 'FLASH';

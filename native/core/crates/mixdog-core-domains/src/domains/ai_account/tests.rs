@@ -187,6 +187,103 @@ async fn a_failed_code_completion_cancels_the_login_session() {
     assert!(cancelled.load(Ordering::SeqCst), "the underlying session was cancelled when complete failed");
 }
 
+/// A sign-in that is done while its settle still runs (an agent reading the models of the account it signed in) says so
+/// on its flow, and a cancel then ends nothing: the account is the one signed in, and the flow ends as its settle does.
+#[tokio::test]
+async fn a_done_sign_in_says_it_is_settling_and_a_cancel_leaves_its_settle_to_end_it() {
+    use std::sync::Arc;
+
+    use mixdog_core_api::domain::login::LoginState;
+    use mixdog_core_api::domain::mock::LiveLoginSession;
+    use mixdog_core_api::feed_publisher::LoginFeeds;
+    use mixdog_core_api::mock::MockLimits;
+    use mixdog_core_api::mock::MockScopedFeeds;
+
+    let scoped = Arc::new(MockScopedFeeds::new(MockLimits::default()));
+    let flows = super::flows::OAuthFlows::new(std::time::Duration::from_millis(super::flows::DEFAULT_FLOW_TTL_MS), Arc::new(LoginFeeds::new(scoped)));
+    let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let settle: super::flows::Settle = {
+        let (entered, release) = (entered.clone(), release.clone());
+        Box::new(move |_| {
+            Box::pin(async move {
+                entered.notify_one();
+                release.notified().await;
+                Ok(true)
+            })
+        })
+    };
+    let session = LiveLoginSession::new(LoginState::Authorize { url: "https://auth.example/a".into(), manual_url: None });
+    let started = flows.register("acp-antigravity", Box::new(session.clone()), settle).unwrap();
+    let id = started["flowId"].as_str().unwrap().to_owned();
+    assert_eq!((&started["state"], &started["settling"]), (&serde_json::json!("pending"), &serde_json::json!(false)));
+    let settling = entered.notified();
+    session.emit(LoginState::Done { account: None });
+    tokio::time::timeout(std::time::Duration::from_secs(10), settling).await.expect("the settle runs");
+    let status = flows.status(&id).unwrap();
+    assert_eq!((&status["state"], &status["settling"]), (&serde_json::json!("pending"), &serde_json::json!(true)));
+
+    let cancelled = flows.cancel(&id).await.unwrap();
+    assert_eq!((&cancelled["state"], &cancelled["settling"]), (&serde_json::json!("pending"), &serde_json::json!(true)));
+    release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while flows.status(&id).unwrap()["state"] == "pending" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the settle ends the flow");
+    let ended = flows.status(&id).unwrap();
+    assert_eq!((&ended["state"], &ended["settling"]), (&serde_json::json!("complete"), &serde_json::json!(false)));
+    flows.cancel_all();
+}
+
+/// A sign-in done just before its login's deadline is not expired while its settle reads the account's models: the
+/// flow ends as the settle does.
+#[tokio::test(start_paused = true)]
+async fn a_sign_in_done_before_its_deadline_is_not_expired_while_it_settles() {
+    use std::sync::Arc;
+
+    use mixdog_core_api::domain::login::LoginState;
+    use mixdog_core_api::domain::mock::LiveLoginSession;
+    use mixdog_core_api::feed_publisher::LoginFeeds;
+    use mixdog_core_api::mock::MockLimits;
+    use mixdog_core_api::mock::MockScopedFeeds;
+
+    let ttl = std::time::Duration::from_secs(60);
+    let scoped = Arc::new(MockScopedFeeds::new(MockLimits::default()));
+    let flows = super::flows::OAuthFlows::new(ttl, Arc::new(LoginFeeds::new(scoped)));
+    let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let settle: super::flows::Settle = {
+        let (entered, release) = (entered.clone(), release.clone());
+        Box::new(move |_| {
+            Box::pin(async move {
+                entered.notify_one();
+                release.notified().await;
+                Ok(true)
+            })
+        })
+    };
+    let session = LiveLoginSession::new(LoginState::Authorize { url: "https://auth.example/a".into(), manual_url: None });
+    let started = flows.register("acp-antigravity", Box::new(session.clone()), settle).unwrap();
+    let id = started["flowId"].as_str().unwrap().to_owned();
+    let settling = entered.notified();
+    session.emit(LoginState::Done { account: None });
+    tokio::time::timeout(std::time::Duration::from_secs(10), settling).await.expect("the settle runs");
+    tokio::time::sleep(ttl * 2).await;
+    let status = flows.status(&id).unwrap();
+    assert_eq!((&status["state"], &status["settling"]), (&serde_json::json!("pending"), &serde_json::json!(true)));
+    release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while flows.status(&id).unwrap()["state"] == "pending" {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the settle ends the flow");
+    assert_eq!(flows.status(&id).unwrap()["state"], "complete");
+    flows.cancel_all();
+}
+
 /// A roster read that never ran is not the "default" account: a login, a forget or a credit
 /// redemption on "default" would act on a different account than the selected one.
 #[tokio::test]

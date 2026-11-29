@@ -124,6 +124,7 @@ fn sibling_failure_reason(preset: &AgentPreset, enabled: bool, state: &crate::ag
         (Some(Readiness::Failed { message, .. }), _) => {
             format!("{name} did not start: {message}; open /websearch to choose another provider/model")
         }
+        (Some(Readiness::Waiting { message }), _) => format!("{message}; open /websearch to choose another provider/model"),
         (Some(Readiness::Checking) | None, Some(Step::Checking)) => {
             format!("{name} is still being checked; try again shortly, or open /websearch to choose another provider/model")
         }

@@ -18,12 +18,14 @@ export const ACP_AGENT_STATES = [
   'versionTooOld',
   'signedOut',
   'failed',
+  'waiting',
   'ready',
   'unsupported',
 ] as const;
 
-/** A state the core reports; `unknown` is one this app does not know. */
-export type AcpAgentState = (typeof ACP_AGENT_STATES)[number] | 'unknown';
+/** A state the core reports; `unknown` is one this app does not know, and `noModels` a ready agent that reports no
+ *  model to run. */
+export type AcpAgentState = (typeof ACP_AGENT_STATES)[number] | 'unknown' | 'noModels';
 
 export interface AcpAgentStatus {
   id: string;
@@ -68,6 +70,8 @@ export function acpAgentsOf(value: unknown): AcpAgentStatus[] {
       const modelId = String(model.id || '');
       return modelId ? [{ id: modelId, name: String(model.name || modelId) }] : [];
     });
+    let state: AcpAgentState = KNOWN_STATES.has(reportedState) ? (reportedState as AcpAgentState) : 'unknown';
+    if (state === 'ready' && !models.length) state = 'noModels';
     return [
       {
         id,
@@ -75,7 +79,7 @@ export function acpAgentsOf(value: unknown): AcpAgentStatus[] {
         provider: String(agent.provider || ''),
         command: String(agent.command || ''),
         minimumVersion: String(agent.minimumVersion || ''),
-        state: KNOWN_STATES.has(reportedState) ? (reportedState as AcpAgentState) : 'unknown',
+        state,
         reportedState,
         version: String(agent.version || ''),
         message: String(agent.message || ''),
@@ -101,6 +105,8 @@ export function acpAgentsOf(value: unknown): AcpAgentStatus[] {
 export interface AcpAgentGroup {
   /** The members as one agent: the state they combine to, told in the words of the member it comes from. */
   agent: AcpAgentStatus;
+  /** The member whose state the row tells: the work under way, else the first step not done. */
+  telling: AcpAgentStatus;
   /** In the core's order. */
   members: AcpAgentStatus[];
   /** Every member that runs on this computer, in the core's order. */
@@ -109,29 +115,23 @@ export interface AcpAgentGroup {
   connected: boolean;
 }
 
-/** Which member's state the group shows: the work under way, then what stops it, then what keeps it short of
- *  ready; it is ready when every member is. */
-const GROUP_STATE_ORDER: readonly AcpAgentState[] = [
-  'installing',
-  'updating',
-  'checking',
-  'unknown',
-  'failed',
-  'notInstalled',
-  'versionUnknown',
-  'versionTooOld',
-  'signedOut',
-  'off',
-  'ready',
-];
+const UNDER_WAY: ReadonlySet<AcpAgentState> = new Set<AcpAgentState>(['installing', 'updating', 'checking']);
 
-function groupAgent(members: AcpAgentStatus[]): AcpAgentStatus {
-  // A member that cannot run on this computer leaves the agent to the others.
+/** The members are the agent's steps in the core's order: the row tells the work under way, else the first step that
+ *  is not ready, the steps after it waiting on it; it is ready when every step is. */
+function tellingMember(usable: AcpAgentStatus[]): AcpAgentStatus | undefined {
+  return (
+    usable.find((member) => UNDER_WAY.has(member.state)) ??
+    usable.find((member) => member.state !== 'ready') ??
+    usable[0]
+  );
+}
+
+function groupAgent(members: AcpAgentStatus[], telling: AcpAgentStatus | undefined): AcpAgentStatus {
   const usable = members.filter((member) => member.state !== 'unsupported');
-  const telling = GROUP_STATE_ORDER.flatMap((state) => usable.filter((member) => member.state === state))[0];
   const [first] = members;
-  // The row offers what the members in its own state can do: a sibling in another state lends it no action.
-  const shown = telling ? usable.filter((member) => member.state === telling.state) : [];
+  // The row offers what the step it tells can do (every step, once all are ready): a later step lends it no action.
+  const shown = telling ? (telling.state === 'ready' ? usable : [telling]) : [];
   return {
     ...(telling ?? first),
     id: first.id,
@@ -154,10 +154,12 @@ export function acpAgentGroups(value: unknown): AcpAgentGroup[] {
     groups.set(key, [...(groups.get(key) ?? []), agent]);
   }
   return [...groups.values()].map((members) => {
+    // A member that cannot run on this computer leaves the agent to the others.
     const usable = members.filter((member) => member.state !== 'unsupported');
-    const agent = groupAgent(members);
+    const telling = tellingMember(usable);
+    const agent = groupAgent(members, telling);
     const connected = usable.length > 0 && agent.state === 'ready';
-    return { agent, members, usable, connected };
+    return { agent, telling: telling ?? members[0], members, usable, connected };
   });
 }
 

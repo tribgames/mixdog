@@ -43,8 +43,11 @@ use crate::session::offered;
 
 /// The file of the feature's folder that keeps what each registry agent last told of itself.
 const PROBE_CACHE: &str = "probe-cache.json";
-/// How long a server started to learn what it tells of itself is given to open a session.
+/// How long a server started to learn what it tells of itself is given to open a session, and a CLI's version run to end.
 const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a CLI's installer or update run is given to end: the budget the app's other CLI installs have (`gh`'s in
+/// `mixdog-scm`).
+const UPKEEP_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// What an agent started for a check answered.
 enum Probe {
@@ -89,6 +92,15 @@ async fn open_told(connection: &Connection, cwd: &AbsPath, capabilities: &Value)
 fn told(preset: &AgentPreset, capabilities: &Value, answer: &Value, version: String) -> Probed {
     let version = capabilities.pointer("/agentInfo/version").and_then(Value::as_str).map_or(version, str::to_owned);
     Probed { version, models: Models::of(answer), account: account_of(preset, capabilities, answer) }
+}
+
+/// Whether `found` leaves `preset`, as a step of its agent, done: ready with a model it runs, or not run on this system.
+pub(crate) fn step_done(preset: &AgentPreset, found: &Readiness) -> bool {
+    match found {
+        Readiness::Unsupported => true,
+        Readiness::Ready { models, .. } => !crate::tiers::offered(models, &preset.quirks).is_empty(),
+        _ => false,
+    }
 }
 
 /// Resolves once the agent wrote the line `link` starts, which asks for a sign-in in the browser; never for an agent that
@@ -246,6 +258,8 @@ pub(crate) struct Slot {
     /// What `probe-cache.json` keeps of the agent, as last read or written under its lock: a check that ends shows the
     /// models it lists, whatever was kept while the check ran.
     told: Option<Probed>,
+    /// Why the last finished check held back the agent's install, update or sign-in: the earlier step it waited on.
+    pub(crate) held: Option<String>,
 }
 
 /// A sign-out of `preset` under way, which no session opens on; its end, however it ends, lets them open again.
@@ -330,6 +344,19 @@ fn command_report(ran: Result<Ran, Fault>) -> Result<Value, String> {
     }
 }
 
+/// Runs `launch` to its exit within `limit`. One still running then is ended (the dropped run kills its process) and
+/// fails the step, saying so.
+async fn run_within(
+    processes: &Arc<dyn mixdog_core_api::domain::process::ProcessManager>,
+    launch: Launch,
+    limit: std::time::Duration,
+) -> Result<Ran, Fault> {
+    let run = std::iter::once(&launch.program).chain(&launch.args).map(String::as_str).collect::<Vec<_>>().join(" ");
+    mixdog_rt::time::timeout(limit, run_to_exit(processes, launch))
+        .await
+        .unwrap_or_else(|_| Err(Fault::Start(format!("`{run}` did not end within {} s", limit.as_secs()))))
+}
+
 fn succeeded(ran: Result<Ran, Fault>) -> Result<(), String> {
     match ran {
         Ok(ran) if ran.code == Some(0) => Ok(()),
@@ -355,7 +382,7 @@ impl Agents {
         for program in std::iter::once(preset.command.clone()).chain(installed) {
             let launch =
                 Launch { program: program.clone(), args: preset.version_args.clone(), env: preset.env.clone(), env_remove: Vec::new(), cwd: cwd.clone() };
-            match run_to_exit(&self.parts.processes, launch).await {
+            match run_within(&self.parts.processes, launch, PROBE_LIMIT).await {
                 Err(Fault::NotFound) => {}
                 Ok(ran) => return Ok((program, ran)),
                 Err(fault) => return Err(fault),
@@ -404,7 +431,7 @@ impl Agents {
         match (&located, installer, update_args) {
             (Err(Fault::NotFound), Some(installer), _) if plan == Plan::Install => {
                 self.set_step(preset, check, Step::Installing);
-                let installed = succeeded(run_to_exit(&self.parts.processes, Self::plain(&installer.program, &installer.args, cwd)).await);
+                let installed = succeeded(run_within(&self.parts.processes, Self::plain(&installer.program, &installer.args, cwd), UPKEEP_LIMIT).await);
                 self.set_step(preset, check, Step::Checking);
                 located = self.locate(preset, installed_at, cwd).await;
                 let fault = match (installed, &located) {
@@ -420,7 +447,7 @@ impl Agents {
             (Ok((program, _)), _, Some(update)) if plan != Plan::Look && self.begin_update(preset, check) => {
                 (self.parts.changed)();
                 // A failed update leaves the CLI that was there, which the check goes on with.
-                let updated = succeeded(run_to_exit(&self.parts.processes, Self::plain(program, update, cwd)).await);
+                let updated = succeeded(run_within(&self.parts.processes, Self::plain(program, update, cwd), UPKEEP_LIMIT).await);
                 self.set_fault(preset, updated.err().map(|message| (Action::Update, message)));
                 self.set_step(preset, check, Step::Checking);
                 located = self.locate(preset, installed_at, cwd).await;
@@ -430,16 +457,28 @@ impl Agents {
         located
     }
 
-    /// One check of `preset`'s program, with the upkeep `plan` allows.
-    async fn examine(&self, preset: &AgentPreset, plan: Plan, check: u64) -> Readiness {
+    /// One check of `preset`'s program, with the upkeep `plan` allows, and the earlier step's reason it was held on.
+    /// While an earlier step of its agent is not done, it is neither installed nor updated: what is there is looked at as
+    /// it is, a ready one serving as before, and one short of ready for want of an install, an update or a sign-in waits
+    /// on that step.
+    async fn examine(self: &Arc<Self>, preset: &AgentPreset, plan: Plan, check: u64) -> (Readiness, Option<String>) {
+        let held = self.earlier_step_outstanding(&lock(&self.slots), preset);
+        let plan = if held.is_some() { Plan::Look } else { plan };
         // What an agent refused before the app last stopped stands over what this check finds.
         self.read_refusals().await;
         let Some(cwd) = AbsPath::new(self.parts.probe_cwd.clone()) else {
-            return Readiness::Failed { version: None, message: format!("{} is not an absolute folder to check the CLI in", self.parts.probe_cwd.display()) };
+            let message = format!("{} is not an absolute folder to check the CLI in", self.parts.probe_cwd.display());
+            return (Readiness::Failed { version: None, message }, held);
         };
-        match &preset.distribution {
+        let found = match &preset.distribution {
             Distribution::Cli { .. } => self.check_cli(preset, plan, check, &cwd).await,
             Distribution::Registry { .. } => self.check_registry(preset, plan, check, &cwd).await,
+        };
+        match held {
+            Some(message) if matches!(found, Readiness::NotInstalled | Readiness::SignedOut { .. } | Readiness::VersionTooOld { .. }) => {
+                (Readiness::Waiting { message: message.clone() }, Some(message))
+            }
+            held => (found, held),
         }
     }
 
@@ -463,9 +502,14 @@ impl Agents {
         if found < preset.minimum_version {
             return Readiness::VersionTooOld { version };
         }
+        // In the bound the registry agent's probe has: an ACP mode that never answers fails the check, which a check again retries.
         let opened = async {
             let (connection, _incoming) = Connection::start(self.parts.processes.clone(), launch(preset, &program, cwd.clone())).await?;
-            let opened = open_probe(&connection, cwd, None).await;
+            let opened = tokio::select! {
+                biased;
+                () = mixdog_rt::time::sleep(PROBE_LIMIT) => Err(Fault::Start(format!("it did not open a session within {} s", PROBE_LIMIT.as_secs()))),
+                opened = open_probe(&connection, cwd, None) => opened,
+            };
             connection.kill();
             opened
         }
@@ -516,6 +560,22 @@ impl Agents {
             }
         }
         self.probe(preset, &installed.program, cwd, version).await
+    }
+
+    /// Why `preset` is not to be set up yet: the first of its agent's earlier steps (the presets before it that share its
+    /// label) that `slots` do not show done, as its last finished check found it (one with none yet is not done either);
+    /// `None` once each is ready with a model it runs or does not run on this system. A check of them under way is
+    /// never waited on.
+    pub(crate) fn earlier_step_outstanding(&self, slots: &HashMap<String, Slot>, preset: &AgentPreset) -> Option<String> {
+        let earlier = self.parts.presets.iter().take_while(|earlier| earlier.id != preset.id).filter(|earlier| earlier.label == preset.label);
+        for (at, step) in earlier.enumerate() {
+            let found = slots.get(&step.id).and_then(|slot| slot.readiness.clone()).unwrap_or(Readiness::Checking);
+            if !step_done(step, &found) {
+                let why = crate::agents::Refusal::NotReady(found).message(step);
+                return Some(format!("Finish {}'s step {} first: {why}", step.label, at + 1));
+            }
+        }
+        None
     }
 
     /// Starts `preset`'s server to learn what it tells of itself, in a temporary folder of its own, and closes it as the end
@@ -639,6 +699,7 @@ impl Agents {
             let mut slots = lock(&self.slots);
             let Some(slot) = slots.get_mut(&preset.id).filter(|slot| slot.signed_in == Some(sign_in)) else { return };
             slot.signed_in = None;
+            self.sign_in_answers.notify_waiters();
         }
         loop {
             let running = {
@@ -703,10 +764,10 @@ impl Agents {
     }
 
     /// What stands of `preset`'s account, read as one: what is kept of it, which is the account shown, else a sign-in
-    /// whose answer is to come. A kept answer that lists no models stands for nothing.
+    /// whose answer is to come. A kept answer that lists no model the preset runs stands for nothing.
     async fn standing(&self, preset: &AgentPreset) -> Standing {
         let _held = self.probe_writes.acquire().await.expect("the probe file gate is never closed");
-        let kept = self.read_probe_file().await.get(&preset.id).and_then(Probed::read).filter(|kept| !kept.models.available.is_empty());
+        let kept = self.read_probe_file().await.get(&preset.id).and_then(Probed::read).filter(|kept| !crate::tiers::offered(&kept.models, &preset.quirks).is_empty());
         let mut slots = lock(&self.slots);
         let slot = slots.get_mut(&preset.id);
         let signed_in = slot.as_ref().is_some_and(|slot| slot.signed_in.is_some());
@@ -731,6 +792,7 @@ impl Agents {
             slot.signed_in = None;
             slot.told = None;
         }
+        self.sign_in_answers.notify_waiters();
     }
 
     /// The hand-overs of `preset`'s account so far.
@@ -760,12 +822,28 @@ impl Agents {
             slot.stale_probe = false;
             slot.account = Account::default();
         }
+        self.sign_in_answers.notify_waiters();
         epoch
+    }
+
+    /// Waits until no sign-in of `preset` has what its server tells of the account still to come: kept, found absent, or
+    /// gone with the account or the feature.
+    pub(crate) async fn sign_in_answered(&self, preset: &AgentPreset) {
+        loop {
+            let told = self.sign_in_answers.notified();
+            tokio::pin!(told);
+            told.as_mut().enable();
+            if lock(&self.slots).get(&preset.id).is_none_or(|slot| slot.signed_in.is_none()) {
+                return;
+            }
+            told.await;
+        }
     }
 
     /// Keeps `probed`, told of `preset`'s account by a server or check started at the hand-over `epoch`, and shows it:
     /// merged into what is kept where it tells nothing of a part (a reopened session lists no models and no plan), read
-    /// and written as one step. Nothing is kept of an account left, nor an answer that lists no models even merged; with
+    /// and written as one step. Nothing is kept of an account left, nor an answer that lists no model the preset runs
+    /// even merged, which a later check asks again; with
     /// `sign_in`, only while that sign-in's answer is the one to come. Any answer kept stands over a sign-in's to come.
     /// `true` where it was kept.
     async fn keep_told(&self, preset: &AgentPreset, mut probed: Probed, epoch: u64, sign_in: Option<u64>) -> bool {
@@ -782,12 +860,13 @@ impl Agents {
             }
             probed.account.plan = probed.account.plan.or(kept.account.plan);
         }
-        if probed.models.available.is_empty() {
+        if crate::tiers::offered(&probed.models, &preset.quirks).is_empty() {
             return false;
         }
         self.write_told(preset, Some(&probed)).await;
         if let Some(slot) = lock(&self.slots).get_mut(&preset.id) {
             slot.signed_in = None;
+            self.sign_in_answers.notify_waiters();
             slot.account = probed.account.clone();
             if let Some(Readiness::Ready { version, models }) = &mut slot.readiness {
                 version.clone_from(&probed.version);
@@ -821,12 +900,16 @@ impl Agents {
                 () = agents.stop_token.cancelled() => None,
                 found = agents.examine(&preset, plan, id) => Some(found),
             };
+            let (found, held) = found.map_or((None, None), |(found, held)| (Some(found), held));
             // A check the feature's switch ended finds its slot gone.
             let mut event = None;
+            let mut wrote = false;
             if let Some(slot) = lock(&agents.slots).get_mut(&preset.id)
                 && slot.running.as_ref().is_some_and(|running| running.id == id)
             {
                 slot.running = None;
+                slot.held = held;
+                wrote = found.is_some();
                 event = match &found {
                     Some(Readiness::Ready { .. }) => Some(AccountEvent::Askable),
                     Some(Readiness::SignedOut { .. }) => Some(AccountEvent::Left),
@@ -838,6 +921,23 @@ impl Agents {
                     models.clone_from(&told.models);
                 }
                 slot.readiness = found;
+            }
+            // A step its last check held back on an earlier step of its agent is checked again once that step is done
+            // (the update it held runs then), and one waiting on it once what it waits on changed. This check's end is
+            // such a change for the steps after it; for its own step, an earlier one may have ended while it ran. A check
+            // ended or taken over (a turn ends an update) found nothing, and starts none.
+            if wrote {
+                let mut slots = lock(&agents.slots);
+                let steps = agents.parts.presets.iter().skip_while(|step| step.id != preset.id).filter(|step| step.label == preset.label);
+                for step in steps {
+                    let Some(slot) = slots.get(&step.id).filter(|slot| slot.running.is_none()) else { continue };
+                    let Some(held) = slot.held.clone() else { continue };
+                    let waiting = matches!(slot.readiness, Some(Readiness::Waiting { .. }));
+                    let now = agents.earlier_step_outstanding(&slots, step);
+                    if now.is_none() || (waiting && now != Some(held)) {
+                        drop(agents.share_check(&mut slots, step, Plan::Refresh));
+                    }
+                }
             }
             (agents.parts.changed)();
             // The quota can be asked of a CLI found ready now (a read that met the check ended with nothing, and one
@@ -871,13 +971,14 @@ impl Agents {
         (self.parts.changed)();
     }
 
-    /// The feature's install step: every preset's CLI is installed where it is missing and brought up to date
-    /// where it is there, one that fails leaving the others to theirs. `Err` tells what failed, a line per preset.
+    /// The feature's install step: each preset's CLI, in the presets' order, is installed where it is missing and
+    /// brought up to date where it is there. The presets after one are the agent's later steps: the first that fails
+    /// ends the install, and `Err` tells what failed; one left short of done (its sign-in still to do) leaves the steps
+    /// after it neither installed nor updated, each looked at as it is.
     pub async fn install(self: &Arc<Self>) -> Result<(), String> {
         if !self.enabled() {
             return Err("ACP agents are turned off in Settings.".to_owned());
         }
-        let mut failed = Vec::new();
         for preset in &self.parts.presets {
             // A check that already runs is not the install: it is waited out first.
             loop {
@@ -903,10 +1004,10 @@ impl Agents {
                 }
             }
             if let Some((action, message)) = lock(&self.slots).get(&preset.id).and_then(|slot| slot.fault.clone()) {
-                failed.push(format!("{} could not be {}: {message}", preset.label, if action == Action::Install { "installed" } else { "updated" }));
+                return Err(format!("{} could not be {}: {message}", preset.label, if action == Action::Install { "installed" } else { "updated" }));
             }
         }
-        if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
+        Ok(())
     }
 
     /// Read-only readiness check for route validation: starts one initial look if `preset` has never been checked,
@@ -1198,6 +1299,7 @@ impl Agents {
             }
             self.tell(&id, AccountEvent::Left);
         }
+        self.sign_in_answers.notify_waiters();
     }
 }
 
@@ -1266,6 +1368,10 @@ mod tests {
 
     #[derive(Default)]
     struct AgyProbeProcesses {
+        /// Its ACP mode reads its input and answers nothing.
+        silent: bool,
+        /// Its version run never ends.
+        version_hangs: bool,
         spawns: Mutex<Vec<(Vec<String>, Vec<(String, String)>)>>,
         events: Mutex<HashMap<String, mpsc::UnboundedReceiver<ProcessEvent>>>,
         senders: Mutex<HashMap<String, mpsc::UnboundedSender<ProcessEvent>>>,
@@ -1278,8 +1384,10 @@ mod tests {
             let CommandSpec::Argv { args, .. } = request.command else { panic!("argv expected") };
             self.spawns.lock().unwrap().push((args.clone(), request.env.set));
             let (tx, rx) = mpsc::unbounded_channel();
+            if self.version_hangs && args.iter().any(|arg| arg == "--version") {
+                self.senders.lock().unwrap().insert(request.handle.0.clone(), tx);
             // An update ends at once, printing what a version run prints.
-            if args.iter().any(|arg| arg == "--version" || arg == "update") {
+            } else if args.iter().any(|arg| arg == "--version" || arg == "update") {
                 let _ = tx.send(ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes: b"1.5.16\n".to_vec() });
                 let _ = tx.send(ProcessEvent::Exited { seq: 1, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
             } else if args.iter().any(|arg| arg == "/usage") {
@@ -1312,7 +1420,7 @@ mod tests {
                     lines.push(buf.drain(..=pos).collect::<String>());
                 }
             }
-            if let Some(tx) = self.senders.lock().unwrap().get(&handle.0) {
+            if let Some(tx) = self.senders.lock().unwrap().get(&handle.0).filter(|_| !self.silent) {
                 for line in lines {
                     let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else { continue };
                     let Some(id) = msg.get("id").cloned() else { continue };
@@ -1386,6 +1494,69 @@ mod tests {
         }
     }
 
+    /// A CLI whose ACP mode never answers fails its check within the bound the official server's probe has, saying so,
+    /// instead of leaving it checking (#423): an install waiting on the check ends, and a check again tries it anew.
+    #[tokio::test(start_paused = true)]
+    async fn a_cli_whose_acp_mode_never_answers_fails_its_check_within_the_probes_bound() {
+        let _ = mixdog_rt::testing::tokens();
+        let preset = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
+        let processes = Arc::new(AgyProbeProcesses { silent: true, ..AgyProbeProcesses::default() });
+        let cwd = std::env::temp_dir();
+        let agents = Agents::new(AgentsParts {
+            refusals: Arc::new(NoRefusals),
+            presets: vec![preset.clone()],
+            processes: processes.clone(),
+            files: Arc::new(NoFiles),
+            fit: crate::mcp::in_process_fit(),
+            enabled: Arc::new(|| true),
+            changed: Arc::new(|| {}),
+            probe_cwd: cwd.clone(),
+            definitions: cwd.clone(),
+            data_dir: cwd,
+            env: Arc::new(|_| None),
+            mcp_bridge: None,
+            registry: None,
+        });
+        let failed =
+            Some(Readiness::Failed { version: Some("1.5.16".into()), message: "the agent could not be started: it did not open a session within 30 s".into() });
+        assert_eq!(agents.look(&preset).await, failed);
+        agents.recheck();
+        assert_eq!(agents.look(&preset).await, failed);
+        let acp_runs = processes.spawns.lock().unwrap().iter().filter(|(args, _)| args.first().is_some_and(|arg| arg == "acp")).count();
+        assert_eq!(acp_runs, 2, "the check again started the ACP mode anew");
+    }
+
+    /// A CLI whose version run never ends fails its check within the same bound, saying so, instead of leaving it
+    /// checking (#423), and the run is ended rather than left running; nothing more of the CLI is started.
+    #[tokio::test(start_paused = true)]
+    async fn a_cli_whose_version_run_never_ends_fails_its_check_and_the_run_is_ended() {
+        let _ = mixdog_rt::testing::tokens();
+        let preset = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
+        let processes = Arc::new(AgyProbeProcesses { version_hangs: true, ..AgyProbeProcesses::default() });
+        let cwd = std::env::temp_dir();
+        let agents = Agents::new(AgentsParts {
+            refusals: Arc::new(NoRefusals),
+            presets: vec![preset.clone()],
+            processes: processes.clone(),
+            files: Arc::new(NoFiles),
+            fit: crate::mcp::in_process_fit(),
+            enabled: Arc::new(|| true),
+            changed: Arc::new(|| {}),
+            probe_cwd: cwd.clone(),
+            definitions: cwd.clone(),
+            data_dir: cwd,
+            env: Arc::new(|_| None),
+            mcp_bridge: None,
+            registry: None,
+        });
+        let message = format!("the agent could not be started: `{} --version` did not end within 30 s", preset.command);
+        agents.recheck();
+        assert_eq!(agents.look(&preset).await, Some(Readiness::Failed { version: None, message }));
+        assert!(processes.senders.lock().unwrap().is_empty(), "the version run was ended");
+        let runs: Vec<Vec<String>> = processes.spawns.lock().unwrap().iter().map(|(args, _)| args.clone()).collect();
+        assert_eq!(runs, [vec!["--version".to_owned()]]);
+    }
+
     #[tokio::test]
     async fn official_preset_reads_usage_from_ready_cli_and_none_when_cli_missing_or_signed_out() {
         let _ = mixdog_rt::testing::tokens();
@@ -1439,8 +1610,9 @@ mod tests {
     #[tokio::test]
     async fn no_agents_cli_runs_until_the_agents_are_turned_on() {
         let _ = mixdog_rt::testing::tokens();
-        let presets = crate::preset::builtin();
-        let cli = presets.iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset").clone();
+        // The CLI alone: an official server's step before it would hold the CLI's update.
+        let presets: Vec<AgentPreset> = crate::preset::builtin().into_iter().filter(|preset| preset.id == "antigravity-cli").collect();
+        let cli = presets[0].clone();
         let turned_on = json!({ "builtins": { "acpAgents": { "installed": true } }, "modules": { "acpAgents": { "enabled": true } } });
         for (profile, ran) in [(json!({}), Vec::<&str>::new()), (turned_on, vec!["--version", "update", "--version", "acp", "--print"])] {
             let doc = profile.as_object().cloned().expect("an agent section");

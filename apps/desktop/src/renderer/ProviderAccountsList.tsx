@@ -52,7 +52,7 @@ type ProviderAccount = {
    *  meter ("7D Fable") while other models still run. */
   limit?: { scope: 'account' } | { scope: 'model'; families: string[] } | null;
 };
-type UsageWindow = { label?: string; usedPct: number | null; resetAt?: number | null };
+type UsageWindow = { label?: string; group?: string; usedPct: number | null; resetAt?: number | null };
 type AccountPolicy = 'manual' | 'limit' | 'headroom';
 /** `auto` predates `policy`; a roster without `policy` maps auto off → manual. */
 type Pool = { accounts: ProviderAccount[]; selectedId: string | null; auto: boolean; policy?: AccountPolicy };

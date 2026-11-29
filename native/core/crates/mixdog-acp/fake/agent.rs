@@ -1625,10 +1625,11 @@ impl Agent {
                     &id,
                     json!({
                         "sessionId": self.current,
-                        // `FAKE_AGENT_MODELS`: the models listed (a JSON array of `{modelId, name}`) in place of the two.
+                        // `FAKE_AGENT_MODELS`: the models listed (a JSON array of `{modelId, name}`) in place of the two,
+                        // or of the official server's one Gemini model.
                         // `FAKE_AGENT_PLAN`: the plan the signed-in account is on.
                         "_meta": { "antigravity": { "tier": setting("FAKE_AGENT_PLAN").map_or(Value::Null, |name| json!({ "name": name, "id": "a-tier" })) } },
-                        "models": { "currentModelId": "m1", "availableModels": setting("FAKE_AGENT_MODELS").and_then(|listed| serde_json::from_str::<Value>(&listed).ok()).unwrap_or_else(|| json!([{ "modelId": "m1", "name": "Model One" }, { "modelId": "m2", "name": "Model Two" }])) },
+                        "models": { "currentModelId": "m1", "availableModels": setting("FAKE_AGENT_MODELS").and_then(|listed| serde_json::from_str::<Value>(&listed).ok()).unwrap_or_else(|| if official() { json!([{ "modelId": "gemini-a", "name": "Gemini A" }]) } else { json!([{ "modelId": "m1", "name": "Model One" }, { "modelId": "m2", "name": "Model Two" }]) }) },
                     }),
                 );
             }

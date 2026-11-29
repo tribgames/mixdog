@@ -212,6 +212,9 @@ fn antigravity_rows_come_from_the_gateways_bucket_ids_and_the_used_share_is_the_
     ] }] }));
     let labels: Vec<&str> = all.iter().map(|r| r["label"].as_str().unwrap()).collect();
     assert_eq!(labels, ["5H", "7D", "7D Argon", "5H Claude/GPT", "7D Claude/GPT"]);
+    // The labels key each window's history as stored before (#423); the Gemini rows name their models apart, for display.
+    let groups: Vec<Option<&str>> = all.iter().map(|r| r.get("group").and_then(Value::as_str)).collect();
+    assert_eq!(groups, [Some("Gemini"), Some("Gemini"), None, None, None]);
     assert_eq!(all.iter().map(|r| num(r, "usedPct")).collect::<Vec<_>>(), [25.0, 50.0, 80.0, 0.0, 10.0]);
     assert_eq!(num(&all[0], "resetAt"), 1_893_456_000_000.0);
     assert!(all[1].get("resetAt").is_none());
@@ -267,6 +270,24 @@ fn antigravity_argon_under_the_wrong_window_neither_shows_nor_takes_argon_out_of
     assert_eq!(all.len(), 1, "{all:?}");
     assert_eq!(all[0]["label"], "5H");
     assert!(all[0].get("except").is_none(), "{:?}", all[0]);
+}
+
+/// The reporter's `agy /usage` (#423): of the Gemini rows and the Claude/GPT pair, the one never used (its windows
+/// unstarted, reset 1970) is listed below the one in use, whichever it is.
+#[test]
+fn an_antigravity_group_never_used_goes_below_the_one_in_use() {
+    let never = Some("1970-01-01T00:00:00Z");
+    let labels = |summary: Value| rows(summary).iter().map(|r| r["label"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let gemini_used = json!({ "groups": [
+        { "buckets": [bucket("gemini-weekly", "weekly", 0.7, Some("2030-01-08T00:00:00Z")), bucket("gemini-5h", "5h", 0.76, Some("2030-01-01T05:00:00Z"))] },
+        { "buckets": [bucket("3p-weekly", "weekly", 1.0, never), bucket("3p-5h", "5h", 1.0, never)] },
+    ] });
+    assert_eq!(labels(gemini_used), ["5H", "7D", "5H Claude/GPT", "7D Claude/GPT"]);
+    let claude_used = json!({ "groups": [
+        { "buckets": [bucket("gemini-weekly", "weekly", 1.0, never), bucket("gemini-5h", "5h", 1.0, never)] },
+        { "buckets": [bucket("3p-weekly", "weekly", 0.9, Some("2030-01-08T00:00:00Z")), bucket("3p-5h", "5h", 1.0, never)] },
+    ] });
+    assert_eq!(labels(claude_used), ["5H Claude/GPT", "7D Claude/GPT", "5H", "7D"]);
 }
 
 #[test]

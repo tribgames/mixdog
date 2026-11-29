@@ -698,6 +698,8 @@ mod tests {
             .map(|w| (w["label"].as_str().unwrap(), w["usedPct"].as_f64().unwrap(), w["resetAt"].as_f64().unwrap()))
             .collect();
         assert_eq!(shown, [("5H", 50.0, 1_893_474_000_000.0), ("7D", 25.0, 1_894_060_800_000.0), ("7D Claude/GPT", 0.0, 1_894_071_600_000.0)]);
+        let groups: Vec<Option<&str>> = row["windows"].as_array().expect("windows").iter().map(|w| w.get("group").and_then(Value::as_str)).collect();
+        assert_eq!(groups, [Some("Gemini"), Some("Gemini"), None], "the Gemini rows name their models beside the labels they are kept under");
 
         assert_eq!(agent_row(&dashboard(&rig.usage, json!({})).await), Some(&row), "a dashboard answers the last reading");
         assert!(!rig.asking());

@@ -466,6 +466,7 @@ impl AgentImageGen {
                 preset.label, preset.minimum_version
             )),
             Some(Readiness::VersionUnknown) => ImageAvailability::Unavailable(format!("{}'s version could not be read.", preset.label)),
+            Some(Readiness::Waiting { message }) => ImageAvailability::Unavailable(message),
             Some(Readiness::SignedOut { .. }) => ImageAvailability::SignedOut,
             Some(Readiness::Failed { .. }) | None | Some(Readiness::Checking) => self.registry_files_availability(preset).await,
         }
