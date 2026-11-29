@@ -4,6 +4,7 @@ type SettingLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 use crate::transport::deadlines::GEMINI_MODELS;
 use crate::transport::deadlines::MODEL_STREAM_FETCH;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -112,7 +113,8 @@ pub struct GoogleAdapter {
     first_byte: FirstByteSettings,
     /// The resizer of a Claude request's images ([`crate::providers::anthropic::images`]).
     images: Option<crate::providers::anthropic::images::ImageFitter>,
-    /// Vertex AI's last complete publisher listing, by publisher: what a listing that could not finish shows in its place.
+    /// Vertex AI's discovered publisher rows, by publisher: replaced by a complete listing, grown by partial ones,
+    /// and kept across failures.
     discovered: Mutex<HashMap<String, Vec<Value>>>,
 }
 
@@ -458,29 +460,39 @@ impl GoogleAdapter {
     }
 
     /// Every `publisherModels[]` row of one publisher, following `nextPageToken`, appending each completed page
-    /// into `items` and incrementing `pages` so a mid-listing timeout keeps what already arrived.
+    /// into `items` and incrementing `pages` so a mid-listing timeout or repeated token keeps what already arrived.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn publisher_models(&self, publisher: &str, items: &mut Vec<Value>, pages: &mut usize) -> Result<(), ProviderError> {
+    async fn publisher_models(&self, publisher: &str, items: &mut Vec<Value>, pages: &mut usize) -> Result<PublisherEnd, ProviderError> {
         let mut token: Option<String> = None;
+        let mut seen: HashSet<String> = HashSet::new();
         loop {
             let body = self.fetch_listing(&models::publisher_request(publisher, token.as_deref())).await?;
             let page = models::publisher_page(&body)?;
             *pages += 1;
             items.extend(page.models);
             match page.next {
-                Some(next) if token.as_deref() != Some(next.as_str()) => token = Some(next),
-                _ => return Ok(()),
+                Some(next) if seen.insert(next.clone()) => token = Some(next),
+                Some(_) => return Ok(PublisherEnd::RepeatedToken),
+                None => return Ok(PublisherEnd::Complete),
             }
         }
     }
+}
+
+enum PublisherEnd {
+    Complete,
+    RepeatedToken,
 }
 
 impl GoogleAdapter {
     async fn vertex_listing(&self, place: &super::serving::VertexPlace) -> (Vec<ModelRecord>, bool) {
         enum Outcome {
             Complete(Vec<Value>),
-            /// Budget ran out or a later page failed: pages already fetched are shown, but the listing stays incomplete for retry.
+            /// Budget ran out, a page token repeated, or a later page failed: fetched pages merge into the kept set
+            /// and the listing stays incomplete for retry.
             Partial(Vec<Value>),
+            /// The account may not list this publisher: the kept set stands and asking again sooner changes nothing.
+            Refused,
             Failed,
         }
 
@@ -495,8 +507,16 @@ impl GoogleAdapter {
             )
             .await;
             let outcome = match listed {
-                Some(Ok(())) => Outcome::Complete(items),
-                Some(Err(error)) if error.kind == ErrorKind::Permission && pages == 0 => Outcome::Complete(Vec::new()),
+                Some(Ok(PublisherEnd::Complete)) => Outcome::Complete(items),
+                Some(Ok(PublisherEnd::RepeatedToken)) => {
+                    let page_word = if pages == 1 { "page" } else { "pages" };
+                    let model_word = if items.len() == 1 { "model" } else { "models" };
+                    mixdog_rt::node_stderr!(
+                        "[vertex-ai] publisher {publisher} model listing repeated page token after {pages} {page_word} ({} {model_word} arrived)",
+                        items.len()
+                    );
+                    Outcome::Partial(items)
+                }
                 Some(Err(error)) => {
                     let redacted = crate::oauth::carried::remembered().redact_str(&error.message);
                     let message = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -504,7 +524,13 @@ impl GoogleAdapter {
                         Some(status) => mixdog_rt::node_stderr!("[vertex-ai] publisher {publisher} model listing failed (HTTP {status}): {message}"),
                         None => mixdog_rt::node_stderr!("[vertex-ai] publisher {publisher} model listing failed: {message}"),
                     }
-                    if pages > 0 { Outcome::Partial(items) } else { Outcome::Failed }
+                    if error.kind == ErrorKind::Permission {
+                        Outcome::Refused
+                    } else if pages > 0 {
+                        Outcome::Partial(items)
+                    } else {
+                        Outcome::Failed
+                    }
                 }
                 None => {
                     let page_word = if pages == 1 { "page" } else { "pages" };
@@ -520,7 +546,7 @@ impl GoogleAdapter {
             (publisher, outcome)
         }))
         .await;
-        let complete = results.iter().all(|(_, outcome)| matches!(outcome, Outcome::Complete(_)));
+        let complete = results.iter().all(|(_, outcome)| matches!(outcome, Outcome::Complete(_) | Outcome::Refused));
         let mut found: Vec<(&str, Value)> = Vec::new();
         {
             let mut kept = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
@@ -531,14 +557,16 @@ impl GoogleAdapter {
                         found.extend(items.into_iter().map(|item| (publisher, item)));
                     }
                     Outcome::Partial(items) => {
-                        found.extend(items.iter().cloned().map(|item| (publisher, item)));
-                        if let Some(previous) = kept.get(publisher) {
-                            found.extend(previous.iter().cloned().map(|item| (publisher, item)));
-                        } else {
-                            kept.insert(publisher.to_owned(), items);
+                        let entry = kept.entry(publisher.to_owned()).or_default();
+                        for item in items {
+                            let Some(id) = models::discovered_id(publisher, &item) else { continue };
+                            if !entry.iter().any(|existing| models::discovered_id(publisher, existing) == Some(id)) {
+                                entry.push(item);
+                            }
                         }
+                        found.extend(entry.iter().cloned().map(|item| (publisher, item)));
                     }
-                    Outcome::Failed => found.extend(kept.get(publisher).into_iter().flatten().map(|item| (publisher, item.clone()))),
+                    Outcome::Refused | Outcome::Failed => found.extend(kept.get(publisher).into_iter().flatten().map(|item| (publisher, item.clone()))),
                 }
             }
         }

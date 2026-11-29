@@ -418,12 +418,12 @@ async fn vertex_project_lists_anthropic_too_and_a_failed_listing_leaves_the_tabl
     assert!(added.raw.is_none());
     assert!(http.sent()[1].url.contains("/publishers/anthropic/models"));
 
-    // A refusal is an answer: the roster is the table, whole, and nothing asks again before the roster is next due.
+    // A permission refusal settles the refresh (asking again sooner changes nothing): the table or what was found stands.
     let http = Scripted::new(vec![(403, "{}".into()), (403, "{}".into())]);
     let adapter = vertex_adapter(http, VertexPlace::project("p", None, None), Arc::new(Bearer));
     let refused = adapter.models().unwrap().list_roster().await.unwrap();
     assert_eq!((refused.rows.len(), refused.provenance), (52, Provenance::Fetched));
-    // One publisher refused beside one that lists: what the other found, and still whole.
+    // One publisher refused beside one that lists: what the other found.
     let found = json!({"publisherModels": [{"name": "publishers/google/models/gemini-9-neon"}]}).to_string();
     let http = Scripted::new(vec![(200, found.clone()), (403, "{}".into())]);
     let adapter = vertex_adapter(http, VertexPlace::project("p", None, None), Arc::new(Bearer));
@@ -533,6 +533,161 @@ async fn a_partial_publisher_listing_keeps_fetched_pages_and_marks_for_retry() {
     let matching: Vec<&String> = logged.iter().filter(|l| l.contains("[vertex-ai] publisher google model listing timed out")).collect();
     assert_eq!(matching.len(), 1, "expected one timeout log line, got {logged:?}");
     assert!(matching[0].contains("2 pages") && matching[0].contains("2 models"), "missing counts in log line: {}", matching[0]);
+}
+
+#[tokio::test]
+async fn a_partial_publisher_listing_merges_into_the_kept_set_across_later_failures() {
+    use super::super::serving::VertexPlace;
+    enum Step {
+        Ok(String),
+        Hang,
+    }
+    struct ScriptedSteps(Mutex<std::collections::VecDeque<Step>>);
+    #[async_trait]
+    impl HttpSend for ScriptedSteps {
+        async fn send(&self, _: WireRequest, _: crate::transport::Exchange) -> Result<HttpResponse, ProviderError> {
+            let step = self.0.lock().unwrap().pop_front().expect("a scripted step");
+            match step {
+                Step::Ok(body) => Ok(HttpResponse { status: 200, headers: vec![], body: Box::new(Once(Some(Bytes::from(body)))) }),
+                Step::Hang => std::future::pending().await,
+            }
+        }
+    }
+
+    let first_complete = json!({"publisherModels": [{"name": "publishers/google/models/gemini-9-neon", "launchStage": "GA"}]}).to_string();
+    let partial_page1 = json!({
+        "publisherModels": [{"name": "publishers/google/models/gemini-9-hydrogen", "launchStage": "GA"}],
+        "nextPageToken": "t2"
+    })
+    .to_string();
+    let final_complete = json!({"publisherModels": [{"name": "publishers/google/models/gemini-9-neon-lite", "launchStage": "GA"}]}).to_string();
+    let http = Arc::new(ScriptedSteps(Mutex::new(std::collections::VecDeque::from([
+        Step::Ok(first_complete),
+        Step::Ok(partial_page1),
+        Step::Hang,
+        Step::Hang,
+        Step::Ok(final_complete),
+    ]))));
+    tokio::time::pause();
+    let adapter = vertex_adapter(http, VertexPlace::express(), Arc::new(ApiKeyAuth::new("k")));
+
+    let first = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(first.provenance, Provenance::Fetched);
+    assert!(first.rows.iter().any(|r| r.id == "gemini-9-neon"));
+
+    let second = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(second.provenance, Provenance::Seed);
+    assert!(second.rows.iter().any(|r| r.id == "gemini-9-neon") && second.rows.iter().any(|r| r.id == "gemini-9-hydrogen"));
+
+    // A later failure before page 1 must still include the partial discovery B alongside A.
+    let third = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(third.provenance, Provenance::Seed);
+    let ids: Vec<&str> = third.rows.iter().map(|r| r.id.as_str()).collect();
+    assert!(ids.contains(&"gemini-9-neon") && ids.contains(&"gemini-9-hydrogen"), "partial discoveries must survive later failures: {ids:?}");
+
+    // Only a complete listing replaces the kept set.
+    let fourth = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(fourth.provenance, Provenance::Fetched);
+    let ids: Vec<&str> = fourth.rows.iter().map(|r| r.id.as_str()).collect();
+    assert!(ids.contains(&"gemini-9-neon-lite") && !ids.contains(&"gemini-9-neon") && !ids.contains(&"gemini-9-hydrogen"), "{ids:?}");
+}
+
+#[tokio::test]
+async fn a_repeated_publisher_page_token_ends_incomplete_without_replacing_kept_models() {
+    use super::super::serving::VertexPlace;
+    let initial = json!({"publisherModels": [{"name": "publishers/google/models/gemini-9-neon", "launchStage": "GA"}]}).to_string();
+    let cycle_p1 = json!({
+        "publisherModels": [{"name": "publishers/google/models/gemini-9-hydrogen", "launchStage": "GA"}],
+        "nextPageToken": "tA"
+    })
+    .to_string();
+    let cycle_p2 = json!({
+        "publisherModels": [{"name": "publishers/google/models/gemini-9-neon-lite", "launchStage": "GA"}],
+        "nextPageToken": "tB"
+    })
+    .to_string();
+    let cycle_p3 = json!({"publisherModels": [], "nextPageToken": "tA"}).to_string();
+    let self_p1 = json!({"publisherModels": [], "nextPageToken": "tLoop"}).to_string();
+    let self_p2 = json!({"publisherModels": [], "nextPageToken": "tLoop"}).to_string();
+
+    let http = Scripted::new(vec![
+        (200, initial),
+        (200, cycle_p1),
+        (200, cycle_p2),
+        (200, cycle_p3),
+        (200, self_p1),
+        (200, self_p2),
+    ]);
+    let adapter = vertex_adapter(http.clone(), VertexPlace::express(), Arc::new(ApiKeyAuth::new("k")));
+
+    let first = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(first.provenance, Provenance::Fetched);
+
+    let (lines, _capture) = mixdog_rt::node_log::capture();
+    let cycled = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(cycled.provenance, Provenance::Seed, "A -> B -> A cycle must be marked incomplete for retry");
+    let ids: Vec<&str> = cycled.rows.iter().map(|r| r.id.as_str()).collect();
+    assert!(
+        ids.contains(&"gemini-9-neon") && ids.contains(&"gemini-9-hydrogen") && ids.contains(&"gemini-9-neon-lite"),
+        "pages fetched before repetition and prior kept models must stay: {ids:?}"
+    );
+    assert_eq!(http.sent().len(), 4, "must stop immediately on repeated token tA without re-fetching");
+
+    let immediate = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(immediate.provenance, Provenance::Seed, "A -> A repeat must be marked incomplete for retry");
+    let ids: Vec<&str> = immediate.rows.iter().map(|r| r.id.as_str()).collect();
+    assert!(
+        ids.contains(&"gemini-9-neon") && ids.contains(&"gemini-9-hydrogen") && ids.contains(&"gemini-9-neon-lite"),
+        "immediate repeat must not replace a better kept set: {ids:?}"
+    );
+    assert_eq!(http.sent().len(), 6, "must stop immediately on repeated token tLoop");
+
+    let logged: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    let matching: Vec<&String> = logged.iter().filter(|l| l.contains("repeated page token")).collect();
+    assert_eq!(matching.len(), 2, "expected one log line per repeated-token cycle, got {logged:?}");
+}
+
+#[tokio::test]
+async fn a_permission_refusal_logs_status_and_message_and_keeps_prior_models() {
+    use super::super::serving::VertexPlace;
+    let ok_page = json!({"publisherModels": [{"name": "publishers/google/models/gemini-9-neon", "launchStage": "GA"}]}).to_string();
+    let denied = json!({
+        "error": {
+            "code": 403,
+            "message": "Permission 'aiplatform.publisherModels.list' denied.",
+            "status": "PERMISSION_DENIED"
+        }
+    })
+    .to_string();
+    let more_page = json!({
+        "publisherModels": [{"name": "publishers/google/models/gemini-9-argon", "launchStage": "GA"}],
+        "nextPageToken": "t2"
+    })
+    .to_string();
+    let http = Scripted::new(vec![(200, ok_page), (403, denied.clone()), (200, more_page), (403, denied)]);
+    let adapter = vertex_adapter(http, VertexPlace::express(), Arc::new(ApiKeyAuth::new("k")));
+
+    let first = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(first.provenance, Provenance::Fetched);
+    assert!(first.rows.iter().any(|r| r.id == "gemini-9-neon"));
+
+    let (lines, _capture) = mixdog_rt::node_log::capture();
+    let refused = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(refused.provenance, Provenance::Fetched, "a refusal settles the refresh: no early retry");
+    assert!(refused.rows.iter().any(|r| r.id == "gemini-9-neon"), "kept set must stay on 403");
+
+    let logged: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    let matching: Vec<&String> = logged.iter().filter(|l| l.contains("[vertex-ai] publisher google model listing failed")).collect();
+    assert_eq!(matching.len(), 1, "expected one failure log line, got {logged:?}");
+    let line = matching[0];
+    assert!(!line.contains('\n') && !line.contains('\r'), "must be one line: {line:?}");
+    assert!(line.contains("403"), "missing HTTP status: {line}");
+    assert!(line.contains("Permission 'aiplatform.publisherModels.list' denied."), "missing API message: {line}");
+
+    let refused_later = adapter.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(refused_later.provenance, Provenance::Fetched);
+    assert!(refused_later.rows.iter().any(|r| r.id == "gemini-9-neon"), "kept set must stay on a later-page 403");
+    assert!(!refused_later.rows.iter().any(|r| r.id == "gemini-9-argon"), "a page before a refusal is not kept");
 }
 
 #[tokio::test]
