@@ -47,9 +47,9 @@ pub trait RouteFacts: Send + Sync {
     /// `ultrafastCapableFor(provider, meta)`.
     fn ultrafast_capable(&self, provider: &str, meta: &Value) -> bool;
     /// Who sends on a route on `provider`: a one-shot request, or a run of the loop ([`RouteSender::adapter`]).
-    /// `Some(empty)` readies the runtime's loaded providers (`ensure_providers_ready(None)`), `Some(non_empty)` readies
-    /// them with those enabled overrides, and `None` looks up what is already registered. `Ok(None)`: no provider is
-    /// there to send. Facts that serve no route send nothing.
+    /// `Some(empty)` readies the runtime's loaded providers (`ensure_providers_ready(None)`), `Some(non_empty)`
+    /// initializes those entries directly (`init_providers(providers)`), and `None` looks up what is already
+    /// registered. `Ok(None)`: no provider is there to send. Facts that serve no route send nothing.
     async fn sender(&self, _providers: Option<&Obj>, _provider: &str) -> Result<Option<RouteSender>, String> {
         Ok(None)
     }
@@ -161,8 +161,11 @@ impl RouteFacts for CatalogFacts {
 
     async fn sender(&self, providers: Option<&Obj>, provider: &str) -> Result<Option<RouteSender>, String> {
         if let Some(providers) = providers {
-            let requested = (!providers.is_empty()).then(|| providers.clone());
-            self.readiness.ensure_providers_ready(requested).await.map_err(|error| error.message)?;
+            if providers.is_empty() {
+                self.readiness.ensure_providers_ready(None).await.map_err(|error| error.message)?;
+            } else {
+                self.registry.init_providers(providers).await.map_err(|error| error.message)?;
+            }
         }
         Ok(self.registry.try_get(provider).await.map_err(|error| error.message)?.map(RouteSender::Provider))
     }
