@@ -52,7 +52,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 60,
-            "description": "kind=\"history\" only: how many of the most recent records to return; default 60."
+            "description": "kind=\"history\" or kind=\"windows\": maximum records or windows to return (history defaults to 60)."
           },
           "window_id": {
             "type": "string",
@@ -294,7 +294,7 @@
               "state",
               "ax"
             ],
-            "description": "Returned observation. Default: ax when the first action targets a ref (full state if the tree is unusable), otherwise state. state includes the frame for coordinates or visual checks; ax skips the screenshot. A repeat observation of the same window may send elements_delta instead of elements: unchanged lists \"old ref=live ref\" ranges for rows that look identical to the list you hold (s1:e0..e4=s9:e0..e4), added has every other row in full, removed the old refs that are gone. Every ref from an earlier observation is retired: act only with the live ref on the right of \"=\" or on an added row. A new window, a dialog or a large change returns the full elements list, and capture always does."
+            "description": "Default state (includes frame for coords/visual checks); pass ax to skip screenshot (keeps idle proof for foreground ref/key; coords need state/som/vision). Repeat same-window observations may send elements_delta (unchanged \"old=live\" ranges, added full rows, removed refs). Old refs retire: act only with live ref on right of \"=\" or added row. New window/dialog/large change or capture returns full elements."
           },
           "delivery": {
             "type": "string",

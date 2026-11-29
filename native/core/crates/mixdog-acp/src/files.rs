@@ -86,12 +86,12 @@ pub struct ServiceFiles {
 #[async_trait]
 impl TextFiles for ServiceFiles {
     async fn read(&self, path: AbsPath) -> Result<String, String> {
-        let read = self.files.read(self.lane, path, ReadRange::default()).await.map_err(|error| format!("{:?}", error.kind))?;
+        let read = self.files.read(self.lane, path, ReadRange::default()).await.map_err(|error| error.kind.to_string())?;
         String::from_utf8(read.bytes).map_err(|_| NOT_TEXT.to_owned())
     }
 
     async fn read_bytes(&self, path: AbsPath, offset: u64, len: u64) -> Result<Vec<u8>, String> {
-        let read = self.files.read(self.lane, path, ReadRange { offset, max_len: Some(len) }).await.map_err(|error| format!("{:?}", error.kind))?;
+        let read = self.files.read(self.lane, path, ReadRange { offset, max_len: Some(len) }).await.map_err(|error| error.kind.to_string())?;
         Ok(read.bytes)
     }
 

@@ -84,15 +84,43 @@ async fn status(held: Vec<Value>, mode: &str, order: Value) -> Value {
 
 #[tokio::test]
 async fn the_status_lists_the_catalog_mode_bot_order_and_held_sessions_in_that_order() {
-    let held = vec![json!({ "sessionId": "sess_b", "kind": "bot" }), json!({ "sessionId": "sess_c", "kind": "agent" })];
+    let held = vec![json!({ "sessionId": "sess_b", "kind": "bot", "onPrimary": false }), json!({ "sessionId": "sess_c", "kind": "agent", "onPrimary": false })];
     let got = status(held.clone(), "balanced", json!(["a"])).await;
     let keys: Vec<&String> = got.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["agents", "orchestrationMode", "orchestrationModes", "botOrder", "sessions"]);
     assert_eq!(got["orchestrationMode"], "balanced");
     assert_eq!(got["orchestrationModes"], json!(["none", "focused", "balanced", "swarm"]));
     assert_eq!(got["botOrder"], json!(["a"]));
-    assert_eq!(got["sessions"], json!(held), "the held sessions are given whole and in the order the route owner gave them");
+    assert_eq!(got["sessions"], json!(held), "off-primary sessions are listed in the order the route owner gave them");
     assert!(got["agents"].is_array() || got["agents"].is_object());
+}
+
+#[tokio::test]
+async fn status_agents_omits_definition_body_and_filters_on_primary_sessions_unless_detail_is_true() {
+    let (dir, agents) = agents().await;
+    let scout_dir = dir.path().join("data").join("agents").join("scout");
+    std::fs::create_dir_all(&scout_dir).unwrap();
+    std::fs::write(scout_dir.join("AGENT.md"), "---\nname: Scout\ndescription: Finds files\n---\nLong body instructions for scout.\n").unwrap();
+
+    let held = vec![
+        json!({ "sessionId": "sess_primary", "kind": "bot", "onPrimary": true }),
+        json!({ "sessionId": "sess_fallback", "kind": "bot", "onPrimary": false }),
+    ];
+    let reader = AgentsStatus::new(agents.clone(), Arc::new(ConfigService { mode: "balanced".into(), order: json!([]) }), Arc::new(Held(held.clone())));
+    let compact = reader.read("agents", false, &ThreadId::from("sess_a")).await.unwrap();
+    assert_eq!(compact["sessions"], json!([held[1]]));
+
+    let scout = compact["agents"].as_array().unwrap().iter().find(|row| row.get("id").and_then(Value::as_str) == Some("scout")).expect("scout in catalog");
+    if let Some(def) = scout.get("definition").and_then(Value::as_object) {
+        assert!(!def.contains_key("body"), "definition.body should be omitted from status agents");
+        assert!(!def.contains_key("frontmatter"), "definition.frontmatter should be omitted from status agents");
+        assert!(!def.contains_key("persona"), "definition.persona should be omitted from status agents");
+    }
+    let loaded = agents.load("scout").await.unwrap().expect("read_definition still loads scout");
+    assert!(loaded.body.contains("Long body instructions for scout."));
+
+    let detailed = reader.read("agents", true, &ThreadId::from("sess_a")).await.unwrap();
+    assert_eq!(detailed["sessions"], json!(held));
 }
 
 #[tokio::test]

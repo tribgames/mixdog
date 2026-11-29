@@ -33,10 +33,10 @@ use crate::oauth::CallbackPages;
 use crate::oauth::CredentialFile;
 use crate::oauth::Pace;
 use crate::oauth::PkceProvider;
-use crate::oauth::Probe;
 use crate::oauth::RefreshFailure;
 use crate::oauth::Refusal;
 use crate::oauth::SystemPace;
+use crate::oauth::Unusable;
 use crate::oauth::classify_refresh_failure;
 use crate::oauth::http;
 use crate::oauth::is_definitive_oauth_failure;
@@ -187,15 +187,15 @@ fn file_error(cause: &dyn std::fmt::Display) -> ProviderError {
 /// an error, never a logout.
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
 async fn load_stored(file: &CredentialFile) -> Result<Option<StoredOAuth>, ProviderError> {
-    match file.load::<Document>().await {
-        Probe::Present(mut document) => {
+    match file.credential::<Document>().await {
+        Ok(Some(mut document)) => {
             file.keep(&[&document.oauth.access_token, &document.oauth.refresh_token]);
             // `_normalizeExpiresAt(oauth.expiresAt ?? oauth.expires_at) || expiryFromAccessToken(oauth.accessToken)`.
             document.oauth.expires_at = crate::accounts::validity::expiry_or_claim(document.oauth.expires_at, &document.oauth.access_token);
             Ok(Some(document.oauth))
         }
-        Probe::Absent => Ok(None),
-        Probe::Unreadable => Err(file_error(&"unreadable")),
+        Ok(None) => Ok(None),
+        Err(why) => Err(why.provider_error("Anthropic OAuth credential file: unreadable")),
     }
 }
 
@@ -218,7 +218,7 @@ async fn publish(file: &CredentialFile, from: &StoredOAuth, next: &StoredOAuth) 
         update,
     )
     .await
-    .map_err(|e| file_error(&e))
+    .map_err(|e| Unusable::from(&e).provider_error(format!("Anthropic OAuth credential file: {e}")))
 }
 
 /// Marks the stored grant dead; tokens stay intact.
@@ -404,7 +404,7 @@ fn endpoint_message(operation: &str, status: u16, body: &[u8], secrets: &[&str],
     let detail = if summary.is_empty() { String::new() } else { format!(": {summary}") };
     let compatibility = if status == 403 {
         format!(
-            " Anthropic returned HTTP 403 for a request sent as claude-cli/{cli_version}. Possible causes include OAuth client compatibility, account or scope policy, an intercepting proxy/VPN/WAF, or regional endpoint restrictions. Verify the account has Claude Code access and the required scopes; update Mixdog or set MIXDOG_CLI_VERSION to the installed official Claude Code version; then retry sign-in via /providers without an intercepting network layer if applicable."
+            " Anthropic returned HTTP 403 for a request sent as claude-cli/{cli_version}. Possible causes include OAuth client compatibility, account or scope policy, an intercepting proxy/VPN/WAF, or regional endpoint restrictions. Verify the account has Claude Code access and the required scopes; update Mixdog or set MIXDOG_CLI_VERSION to the installed official Claude Code version; then retry sign-in in Providers without an intercepting network layer if applicable."
         )
     } else {
         String::new()
@@ -714,7 +714,7 @@ async fn token_version(source: Option<&super::ClaudeClientVersion>) -> String {
     source.current()
 }
 
-const OPERATION: &str = "[anthropic-oauth] token exchange";
+const OPERATION: &str = "Anthropic OAuth token exchange";
 
 impl AnthropicLogin {
     /// The code exchange's token call (`exchangeAuthorizationCode`), keeping what Node's failure page quotes: the
@@ -809,7 +809,7 @@ impl PkceProvider for AnthropicLogin {
     async fn exchange_checked(&self, code: &str, verifier: &str, redirect_uri: &str) -> Result<Option<String>, Refusal> {
         let code = code.trim();
         if code.is_empty() {
-            return Err(LoginFailure::Failed { code: "invalid_callback".into(), message: "[anthropic-oauth] authorization code is required".into() }.into());
+            return Err(LoginFailure::Failed { code: "invalid_callback".into(), message: "Anthropic OAuth authorization code is required".into() }.into());
         }
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let version = token_version(self.cli_version.as_deref()).await;
@@ -943,7 +943,6 @@ mod grant_tests {
     use crate::oauth::CredentialIo;
     use crate::oauth::pace::Parked;
     use crate::transport::testing::Once;
-    use mixdog_statefile::LockOwner;
     use std::collections::VecDeque;
     use std::path::Path;
 
@@ -1050,7 +1049,7 @@ mod grant_tests {
         });
         endpoint.arrived.acquire().await.unwrap().forget();
         let mut contender = OAuthSession::new(bound.clone(), endpoint.clone()).parts;
-        contender.process = Arc::new(LockProcess::new(LockOwner::another_in_process()));
+        contender.process = Arc::new(LockProcess::new(mixdog_statefile::LockOwner::another_in_process()));
         contender.pace = parked.clone();
         let second = tokio::spawn(contender.refresh(bound.clone(), held, false, None));
         // Whichever comes first: the contender waiting for the lease, or its own exchange reaching the endpoint.

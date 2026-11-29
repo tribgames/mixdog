@@ -10,7 +10,6 @@ use serde::Serialize;
 
 use super::SessionToken;
 use crate::oauth::CredentialFile;
-use crate::oauth::Probe;
 
 /// `devin-oauth.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +32,7 @@ pub struct Identity {
     pub email: Option<String>,
 }
 
-pub const REAUTH_GUIDANCE: &str = "Open /providers in Mixdog to sign in again.";
+pub const REAUTH_GUIDANCE: &str = "Sign in again in Providers.";
 
 fn reauth(message: &str) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::Auth, DeliveryState::NotSent);
@@ -118,18 +117,14 @@ impl SessionToken for StaticSessionToken {
 #[async_trait]
 impl SessionToken for FileSessionToken {
     async fn session_token(&self) -> Result<String, ProviderError> {
-        match self.0.load::<StoredCredentials>().await {
-            Probe::Present(credentials) => {
+        match self.0.credential::<StoredCredentials>().await {
+            Ok(Some(credentials)) => {
                 self.0.keep(&[&credentials.access_token, credentials.refresh_token.as_deref().unwrap_or_default()]);
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
                 credentials.usable_token(now).map(str::to_owned)
             }
-            Probe::Absent => Err(reauth("Devin is not signed in.")),
-            Probe::Unreadable => {
-                let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
-                error.message = "[devin-oauth] the credential file cannot be read".to_owned();
-                Err(error)
-            }
+            Ok(None) => Err(reauth("Devin is not signed in.")),
+            Err(why) => Err(why.provider_error("The Devin credential file cannot be read")),
         }
     }
 

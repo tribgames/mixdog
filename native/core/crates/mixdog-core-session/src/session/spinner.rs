@@ -224,25 +224,47 @@ fn remaining_ms(retry_at: i64, now_ms: i64) -> i64 {
     if retry_at > 0 { (retry_at - now_ms).max(0) } else { 0 }
 }
 
+/// Optional structured fields carried by a provider retry stage beside `retryAt` and `retryInMs`.
+const RETRY_STAGE_KEYS: [&str; 4] = ["reasonClass", "attempt", "max", "waitMs"];
+
 /// What a run stage sets on the retained spinner (`applyStageChange`, `turn-stream.mjs`), as the fields `patch_spinner` merges: the
-/// mode, the verb, and the retry's identity (`retryAt`, the core's clock) with the wait left at `now_ms` (`retryInMs`). `None` when
-/// no spinner is shown (a stage delivered after the turn ended never brings it back), when the mode is already shown, or for a stage
-/// the run's own phases carry (streaming, tool use, approval). A stage ends on the next phase that sets the mode; the retry fields
-/// end with `reconnecting` ([`end_retry`]).
-pub(crate) fn stage_fields(spinner: Option<&Value>, stage: &str, detail: Option<&Value>, now_ms: i64) -> Option<[(&'static str, Value); 4]> {
+/// mode, the verb, the retry's identity (`retryAt`, the core's clock) with the wait left at `now_ms` (`retryInMs`), and the
+/// structured retry stage fields (`reasonClass`, `attempt`, `max`, `waitMs`) when present. `None` when no spinner is shown (a stage
+/// delivered after the turn ended never brings it back), when the mode is already shown, or for a stage the run's own phases carry
+/// (streaming, tool use, approval). A stage ends on the next phase that sets the mode; the retry fields end with `reconnecting`
+/// ([`end_retry`]).
+pub(crate) fn stage_fields(spinner: Option<&Value>, stage: &str, detail: Option<&Value>, now_ms: i64) -> Option<Vec<(&'static str, Value)>> {
     let spinner = spinner?;
     let mode = match stage {
         "reconnecting" => {
-            // A retry the provider's ladder names carries its deadline; an account switch carries only its text.
+            // A retry the provider's ladder names carries its deadline and structured stage fields; an account switch carries only its text.
             let retry_at = detail.and_then(|detail| detail.get("retryAt")).and_then(Value::as_i64).unwrap_or(0).max(0);
             let message =
                 detail.and_then(|detail| detail.get("message")).and_then(Value::as_str).filter(|message| !message.is_empty()).unwrap_or("Reconnecting");
-            return Some([
+            let mut fields = vec![
                 ("mode", json!("reconnecting")),
                 ("verb", json!(message)),
                 ("retryAt", json!(retry_at)),
                 ("retryInMs", json!(remaining_ms(retry_at, now_ms))),
-            ]);
+            ];
+            let attempt = detail.and_then(|detail| detail.get("attempt")).and_then(Value::as_u64).filter(|n| *n > 0);
+            if let Some(attempt) = attempt {
+                let reason_class =
+                    detail.and_then(|detail| detail.get("reasonClass")).and_then(Value::as_str).filter(|s| !s.is_empty()).map_or(Value::Null, |s| json!(s));
+                let max = detail.and_then(|detail| detail.get("max")).and_then(Value::as_u64).filter(|n| *n > 0).map_or(Value::Null, |n| json!(n));
+                let wait_ms = detail.and_then(|detail| detail.get("waitMs")).and_then(Value::as_u64).map_or(Value::Null, |n| json!(n));
+                fields.push(("reasonClass", reason_class));
+                fields.push(("attempt", json!(attempt)));
+                fields.push(("max", max));
+                fields.push(("waitMs", wait_ms));
+            } else {
+                for key in RETRY_STAGE_KEYS {
+                    if spinner.get(key).is_some_and(|held| !held.is_null()) {
+                        fields.push((key, Value::Null));
+                    }
+                }
+            }
+            return Some(fields);
         }
         "requesting" => "requesting",
         "model_thinking" => "model-thinking",
@@ -253,7 +275,7 @@ pub(crate) fn stage_fields(spinner: Option<&Value>, stage: &str, detail: Option<
         return None;
     }
     let verb = spinner.get("verb").cloned().unwrap_or(Value::Null);
-    Some([("mode", json!(mode)), ("verb", verb), ("retryAt", Value::Null), ("retryInMs", Value::Null)])
+    Some(vec![("mode", json!(mode)), ("verb", verb), ("retryAt", Value::Null), ("retryInMs", Value::Null)])
 }
 
 /// The retry fields belong to the `reconnecting` mode: a spinner in any other mode holds none.
@@ -261,7 +283,7 @@ pub(crate) fn end_retry(spinner: &mut serde_json::Map<String, Value>) {
     if spinner.get("mode").and_then(Value::as_str) == Some("reconnecting") {
         return;
     }
-    for key in ["retryAt", "retryInMs"] {
+    for key in ["retryAt", "retryInMs", "reasonClass", "attempt", "max", "waitMs"] {
         if spinner.get(key).is_some_and(|held| !held.is_null()) {
             spinner.insert(key.to_owned(), Value::Null);
         }
@@ -318,7 +340,7 @@ mod tests {
         json!({ "reasonClass": "overloaded", "attempt": 2, "max": 5, "waitMs": 15_000, "retryAt": 1_015_000, "message": "Provider overloaded · retry 2/5 in 15s" })
     }
 
-    fn merged(held: &Value, fields: [(&'static str, Value); 4]) -> serde_json::Map<String, Value> {
+    fn merged(held: &Value, fields: Vec<(&'static str, Value)>) -> serde_json::Map<String, Value> {
         let mut map = held.as_object().expect("a spinner").clone();
         map.extend(fields.into_iter().map(|(key, value)| (key.to_owned(), value)));
         end_retry(&mut map);
@@ -333,6 +355,25 @@ mod tests {
         assert_eq!(held["verb"], "Provider overloaded · retry 2/5 in 15s");
         assert_eq!(held["retryAt"], 1_015_000);
         assert_eq!(held["retryInMs"], 15_000);
+        assert_eq!(held["reasonClass"], "overloaded");
+        assert_eq!(held["attempt"], 2);
+        assert_eq!(held["max"], 5);
+        assert_eq!(held["waitMs"], 15_000);
+    }
+
+    #[test]
+    fn an_unbounded_retry_keeps_max_null_and_clears_structured_fields_on_account_switch() {
+        let unbounded =
+            json!({ "reasonClass": "stalled", "attempt": 7, "max": null, "waitMs": 30_000, "retryAt": 1_030_000, "message": "No progress · retry 7 in 30s" });
+        let held = merged(&spinner("requesting"), stage_fields(Some(&spinner("requesting")), "reconnecting", Some(&unbounded), 1_000_000).unwrap());
+        assert_eq!(
+            (held["reasonClass"].as_str(), held["attempt"].as_u64(), held["max"].is_null(), held["waitMs"].as_u64()),
+            (Some("stalled"), Some(7), true, Some(30_000))
+        );
+        let held_val = Value::Object(held);
+        let switched = merged(&held_val, stage_fields(Some(&held_val), "reconnecting", Some(&json!({ "message": "Switching account" })), 1_000_100).unwrap());
+        assert_eq!(switched["verb"], "Switching account");
+        assert!(switched["reasonClass"].is_null() && switched["attempt"].is_null() && switched["waitMs"].is_null());
     }
 
     #[test]
@@ -359,7 +400,17 @@ mod tests {
         let mut held = merged(&spinner("requesting"), stage_fields(Some(&spinner("requesting")), "reconnecting", Some(&retry()), 1_000_000).unwrap());
         held.insert("mode".into(), json!("responding"));
         end_retry(&mut held);
-        assert_eq!((held["retryAt"].is_null(), held["retryInMs"].is_null()), (true, true));
+        assert_eq!(
+            (
+                held["retryAt"].is_null(),
+                held["retryInMs"].is_null(),
+                held["reasonClass"].is_null(),
+                held["attempt"].is_null(),
+                held["max"].is_null(),
+                held["waitMs"].is_null(),
+            ),
+            (true, true, true, true, true, true)
+        );
         assert!(stage_fields(None, "reconnecting", Some(&retry()), 1).is_none(), "no spinner is shown after the turn");
     }
 

@@ -271,8 +271,8 @@ async fn a_flushed_stop_covers_the_asynchronous_commits_made_before_it() {
         db.execute("INSERT INTO meta(key, value) VALUES ($1, '1'::jsonb) ON CONFLICT(key) DO NOTHING", &[&format!("async-commit-{n}")]).await.expect("commit");
     }
     let last: String = db.query("SELECT pg_current_wal_insert_lsn()::text", &[]).await.expect("lsn")[0].get(0);
-    let observer = crate::memory::pg::db::Db::open_in(postmaster_port(dir.path()), crate::memory::pg::db::DATABASE, crate::memory::pg::db::Schema::Memory)
-        .expect("observer");
+    let served = crate::memory::pg::db::Served::at(postmaster_port(dir.path()), &dir.path().join("pgdata"));
+    let observer = crate::memory::pg::db::Db::open_in(&served, crate::memory::pg::db::DATABASE, crate::memory::pg::db::Schema::Memory).expect("observer");
     let observing = observer.client().await.expect("the observer's connection");
     let (mut entered, release) = fences::arm("dispatching");
     let stopping = tokio::spawn({
@@ -299,8 +299,9 @@ async fn a_failed_start_with_a_surviving_postmaster_keeps_its_stop_target() {
     let record = crate::memory::pg::cluster::StopRecord::new(pgdata.clone(), lane, crate::tidy::process::Processes::for_tests(), true);
     let runtime = PgRuntime::new(dir.path().join("runtime"));
     record.handed(&runtime);
-    // The surviving "postmaster": a live process named by the pid file.
-    pid_file(&pgdata, std::process::id(), 55_998);
+    // The surviving "postmaster": a live process the pid file names as its writer.
+    let postmaster = Fake::new(dir.path(), "postgres");
+    pid_file(&pgdata, postmaster.id(), 55_998);
     record.failed_start().await;
     assert_ne!(record.dispatch().await, StopDispatch::NothingOpened, "the surviving postmaster is still the stop's target");
     let cleared = crate::memory::pg::cluster::StopRecord::new(pgdata.clone(), lane, crate::tidy::process::Processes::for_tests(), true);
@@ -324,10 +325,13 @@ async fn a_cluster_reached_after_the_dispatch_decided_is_dispatched_by_the_contr
     record.handed(&runtime);
     assert_eq!(record.dispatch().await, StopDispatch::ExternalStartUnresolved);
     assert_eq!(record.late_dispatch().await, None, "nothing came late yet");
-    record.reached(&runtime, Some(std::process::id()));
+    let postmaster = Fake::new(dir.path(), "postgres");
+    pid_file(&pgdata, postmaster.id(), 55_997);
+    let proven = crate::memory::pg::cluster::recorded_postmaster(lane, &pgdata).await.expect("pid file").expect("its writer");
+    record.reached(&runtime, Some(proven));
     let late = record.late_dispatch().await.expect("the late transition is dispatched by the controller");
     assert_eq!(record.late_dispatch().await, None, "dispatched once");
-    // A live pid that is no postgres: delivered through `pg_ctl` on Windows (absent here, so `Failed`), left alone on Unix.
+    // The proven writer: signalled on Unix, delivered through `pg_ctl` on Windows (absent here, so `Failed`).
     assert_ne!(late, StopDispatch::NothingOpened, "{late:?}");
 }
 

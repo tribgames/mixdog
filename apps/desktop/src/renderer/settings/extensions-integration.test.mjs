@@ -1246,7 +1246,10 @@ test('the add dialog stays open and shows the host duplicate rejection from a st
     await submitNewMcp('raced-mcp');
     assert.equal(closed, 0);
     assert.ok(document.querySelector('#extensions-mcp-dialog-title'), 'the dialog is still open');
-    assert.match(document.querySelector('.extensions-mcp-dialog').textContent, /MCP server already exists: raced-mcp/);
+    // The host's uncoded refusal heads with the fixed line; its text is behind Show details.
+    const notice = document.querySelector('.extensions-mcp-dialog .error-notice');
+    await act(async () => notice.querySelector('[aria-expanded]').click());
+    assert.match(notice.querySelector('.error-notice-details').textContent, /MCP server already exists: raced-mcp/);
   } finally {
     await rendered.cleanup();
   }

@@ -10,6 +10,7 @@ export { prefetchAgentProfile } from './AgentProfilePane';
 import { setAgentPanelTab, useAgentPanelTab } from './agent-panel-tab';
 import { showDesktopToast } from './notifications';
 import { scheduleErrorText } from './schedule-error-text';
+import { codedErrorCode } from '../shared/coded-error';
 import { record, rows } from './record-utils';
 import { type RoutineRow, routineRows, type WebhookRoutineRow, webhookRoutineRows } from './routines-model';
 import { describeSchedule } from './SchedulesView';
@@ -145,8 +146,10 @@ export function RoutinesPane({
       await api.invokeCapability({ capability, args: [name] });
       showDesktopToast(t('"{{name}}" finished. Its result is in this chat.', { name }), 'success');
     } catch (reason) {
+      // A coded refusal is worded by its code; any other failure is raw text.
       showDesktopToast(scheduleErrorText(reason), 'error', {
         scope: `routines:run:${name}`,
+        headline: Boolean(codedErrorCode(reason)),
       });
     } finally {
       setRunningKey('');

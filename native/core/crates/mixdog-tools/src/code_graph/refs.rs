@@ -1,19 +1,21 @@
 //! Usage queries: identifier references, AST call sites (callers, transitive callers) and
 //! callees. Calls come from the parse tree only; a file without call data contributes none.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use mixdog_graph::calls::CallInfo;
 use rayon::prelude::*;
 use regex::Regex;
 
 use super::exports::exposing_files;
-use super::graph::{Graph, Node};
-use super::hits::{callee_declaration, find_hits, occurrences};
+use super::graph::{Graph, Node, Source};
+use super::hits::{Hit, callee_declaration, find_declaration_hits, find_hits, find_hits_in_file, occurrences_in};
 use super::outline::{parent_index, symbol_path};
+use super::symbols::{CompactCall, ENCLOSING_NONE, ENCLOSING_OVERFLOW};
 use super::util::{head_chars, identifier_occurrences, name_cmp};
 
-const SELF_RECEIVERS: [&str; 7] = ["", "this", "self", "super", "Self", "cls", "me"];
 const CONTAINER_KINDS: [&str; 10] = ["module", "namespace", "package", "class", "struct", "interface", "trait", "enum", "protocol", "impl"];
 const FUNCTION_LIKE_KINDS: [&str; 3] = ["function", "method", "constructor"];
 
@@ -42,59 +44,72 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// Mentions of `symbol` in the files that reach this file's declaration of it: its importers and
-/// the re-export forwarders that carry the name onward. Importers that declare the name themselves
-/// do not resolve to this file.
-pub(super) fn importer_references(graph: &Graph, rel: &str, symbol: &str) -> Vec<RefEntry> {
+/// Exact identifier-occurrence count and sorted unique matching files for `symbol` in the files
+/// that reach `rel`'s declaration of it (its importers and re-export forwarders), answered purely
+/// from index-time `TokenCounts` with zero disk reads or tree-sitter parses.
+pub(super) fn importer_reference_counts(graph: &Graph, rel: &str, symbol: &str) -> (usize, Vec<String>) {
     let targets = exposing_files(graph, &[rel.to_string()], symbol);
-    let mut out = Vec::new();
-    for node in &graph.nodes {
-        if node.rel == rel {
+    let self_idx = graph.node_index(rel).map(|i| i as u32);
+    let mut candidates: HashMap<u32, Vec<&str>> = HashMap::new();
+    let mut token_ids: HashMap<&str, Option<u32>> = HashMap::new();
+    for (target_rel, exposed) in &targets {
+        for name in exposed {
+            token_ids.entry(name.as_str()).or_insert_with(|| graph.token_id(name));
+        }
+        if let Some(t_idx) = graph.node_index(target_rel).map(|i| i as u32)
+            && Some(t_idx) != self_idx
+        {
+            candidates.entry(t_idx).or_default().extend(exposed.iter().map(String::as_str));
+        }
+        for &imp_idx in graph.dependent_indices(target_rel) {
+            if Some(imp_idx) != self_idx {
+                candidates.entry(imp_idx).or_default().extend(exposed.iter().map(String::as_str));
+            }
+        }
+    }
+    let mut ordered: Vec<(u32, Vec<&str>)> = candidates.into_iter().collect();
+    ordered.sort_unstable_by_key(|(idx, _)| *idx);
+    let mut total = 0usize;
+    let mut files: Vec<String> = Vec::new();
+    for (idx, mut names) in ordered {
+        let node = &graph.nodes[idx as usize];
+        if node.scan_lang.is_none() {
             continue;
         }
-        let mut names: HashSet<&str> = targets.get(&node.rel).into_iter().flatten().map(String::as_str).collect();
-        for imported in &node.resolved_imports {
-            names.extend(targets.get(imported).into_iter().flatten().map(String::as_str));
+        names.sort_unstable();
+        names.dedup();
+        let mut node_hits = 0usize;
+        if node.tokens.is_empty() && node.parse_error.is_empty() && node.fingerprint.is_some_and(|(sz, _)| sz > 0) {
+            // Fallback only for non-empty files whose grammar had no outline rules (`tokens` empty).
+            let source = node.read();
+            for name in names {
+                node_hits += occurrences_in(&source, node.scan_lang, name).len();
+            }
+        } else {
+            for name in names {
+                if let Some(id) = token_ids.get(name).copied().flatten() {
+                    node_hits += node.ident_count_by_id(id) as usize;
+                }
+            }
         }
-        for name in names {
-            if !(node.tokens.is_empty() || node.has_token(name)) {
-                continue;
-            }
-            for (line, col) in occurrences(node, name) {
-                out.push(RefEntry { file: node.rel.clone(), line, col });
-            }
-        }
-    }
-    out
-}
-
-pub(super) struct RefEntry {
-    pub file: String,
-    pub line: u32,
-    pub col: u32,
-}
-
-/// Identifier mentions of `symbol` (declarations and imports included), capped.
-pub(super) fn reference_entries(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scope<'_>) -> (Vec<RefEntry>, bool) {
-    let cap = reference_hit_cap(std::env::var("REFERENCE_HIT_CAP").ok().as_deref());
-    let mut out = Vec::new();
-    for node in graph.token_candidates(symbol, language).filter(|n| scope.contains(&n.rel)) {
-        for (line, col) in occurrences(node, symbol) {
-            if out.len() as f64 >= cap {
-                return (out, true);
-            }
-            out.push(RefEntry { file: node.rel.clone(), line, col });
+        if node_hits > 0 {
+            total += node_hits;
+            files.push(node.rel.clone());
         }
     }
-    (out, false)
+    files.sort();
+    files.dedup();
+    (total, files)
 }
 
-/// `Math.max(1, Number(process.env.REFERENCE_HIT_CAP) || 200)`, read at each scan: a fraction stands
-/// (a cap of 2.5 keeps three mentions), anything that is no number or is 0 is 200.
-fn reference_hit_cap(raw: Option<&str>) -> f64 {
-    let number = raw.map_or(f64::NAN, mixdog_js::string_to_number);
-    let number = if number.is_nan() || number == 0.0 { 200.0 } else { number };
-    number.max(1.0)
+/// Optional `REFERENCE_HIT_CAP` override: a positive finite number sets the scan cap on
+/// filtered references; unset, 0, or non-numeric leaves the default cap (`limit.max(2000)`).
+fn reference_hit_cap(raw: Option<&str>) -> Option<usize> {
+    let number = raw.map(mixdog_js::string_to_number)?;
+    if !number.is_finite() || number <= 0.0 {
+        return None;
+    }
+    Some(number.ceil().max(1.0) as usize)
 }
 
 fn to_byte_column(line: &str, char_col: u32) -> u32 {
@@ -134,29 +149,32 @@ fn enclosing_symbol(node: &Node, line: u32, col: Option<u32>) -> Option<usize> {
     candidates.iter().copied().find(|i| FUNCTION_LIKE_KINDS.contains(&node.symbols.get(*i).kind.to_lowercase().as_str())).or(candidates.first().copied())
 }
 
-fn position_path(node: &Node, line: u32, col: Option<u32>) -> String {
+fn position_path(node: &Node, parents: &OnceCell<Vec<Option<usize>>>, line: u32, col: Option<u32>) -> String {
     match enclosing_symbol(node, line, col) {
-        Some(i) => symbol_path(node, &parent_index(&node.symbols), i),
+        Some(i) => symbol_path(node, parents.get_or_init(|| parent_index(&node.symbols)), i),
         None => String::new(),
     }
 }
 
+static DECLARES_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:function|class|interface|type|enum|record|struct|union|namespace|module|package|trait|impl|object|const|let|var|val|typedef|def|fn|fun)\s+$",
+    )
+    .expect("static pattern")
+});
+static GO_FUNC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfunc(?:\s*\([^)]*\))?\s+$").expect("static pattern"));
+static IMPORT_KW_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bimport\b").expect("static pattern"));
+
 /// How a mention reads: declaration, import, call or a plain reference.
 fn reference_kind(line: &str, symbol: &str, lang: &str) -> &'static str {
     let spots = identifier_occurrences(line, symbol, Some(lang));
-    let declares = Regex::new(
-        r"\b(?:function|class|interface|type|enum|record|struct|union|namespace|module|package|trait|impl|object|const|let|var|val|typedef|def|fn|fun)\s+$",
-    )
-    .expect("static pattern");
-    let go_func = Regex::new(r"\bfunc(?:\s*\([^)]*\))?\s+$").expect("static pattern");
     if spots.iter().any(|s| {
         let before = &line[..*s];
-        declares.is_match(before) || go_func.is_match(before)
+        DECLARES_RE.is_match(before) || GO_FUNC_RE.is_match(before)
     }) {
         return "declaration";
     }
-    let import = Regex::new(r"\bimport\b").expect("static pattern");
-    if let Some(m) = import.find(line)
+    if let Some(m) = IMPORT_KW_RE.find(line)
         && spots.iter().any(|s| *s >= m.end())
     {
         return "import";
@@ -177,7 +195,7 @@ struct Entry {
     line_text: String,
 }
 
-fn call_caller_path(node: &Node, call: &CallInfo) -> String {
+fn call_caller_path(node: &Node, parents: &OnceCell<Vec<Option<usize>>>, call: &CallInfo) -> String {
     if call.in_symbol.is_empty() {
         return String::new();
     }
@@ -195,21 +213,34 @@ fn call_caller_path(node: &Node, call: &CallInfo) -> String {
         }
     }
     match innermost {
-        Some(i) => symbol_path(node, &parent_index(&node.symbols), i),
+        Some(i) => symbol_path(node, parents.get_or_init(|| parent_index(&node.symbols)), i),
         None => call.in_symbol.clone(),
     }
 }
 
-fn entry_from_call(node: &Node, call: &CallInfo) -> Entry {
-    let caller = call_caller_path(node, call);
-    Entry {
-        file: node.rel.clone(),
-        line: call.line,
-        col: call.col + 1,
-        kind: "call",
-        owner: caller.clone(),
-        caller,
-        line_text: node.read().lines().get(call.line as usize - 1).map_or("", |s| s.trim()).to_string(),
+/// Resolves the caller symbol path for a [`CompactCall`] in O(depth) from stored symbol indices;
+/// falls back to full call extraction only on `ENCLOSING_OVERFLOW` (>= 65,534 symbols in one file).
+fn compact_caller_path(
+    node: &Node,
+    parents: &OnceCell<Vec<Option<usize>>>,
+    call: CompactCall,
+    overflow: &mut Option<Option<std::sync::Arc<Vec<CallInfo>>>>,
+    source: Option<&Source>,
+) -> String {
+    match call.enclosing_sym {
+        ENCLOSING_NONE => String::new(),
+        ENCLOSING_OVERFLOW => {
+            let calls = overflow.get_or_insert_with(|| match source {
+                Some(src) => node.calls_from_verified(src),
+                None => node.calls(),
+            });
+            calls
+                .as_ref()
+                .and_then(|cs| cs.iter().find(|c| c.line == call.line && c.col == call.col))
+                .map(|c| call_caller_path(node, parents, c))
+                .unwrap_or_default()
+        }
+        idx => symbol_path(node, parents.get_or_init(|| parent_index(&node.symbols)), usize::from(idx)),
     }
 }
 
@@ -222,79 +253,130 @@ fn sort_entries(entries: &mut [Entry], by_caller: bool) {
     });
 }
 
+fn references_in_node(node: &Node, symbol: &str, tok_id: Option<u32>) -> Vec<Entry> {
+    let source = node.read();
+    let lines = source.lines();
+    let parents: OnceCell<Vec<Option<usize>>> = OnceCell::new();
+    let mut node_entries: Vec<Entry> = Vec::new();
+    let mut call_positions: HashSet<(u32, u32)> = HashSet::new();
+    let readable = !(source.text().is_empty() && node.fingerprint.is_some_and(|(sz, _)| sz > 0));
+    if readable && let (Some(compact), Some(cid)) = (node.compact_calls(), tok_id) {
+        let mut overflow = None;
+        for call in compact.for_callee(cid) {
+            let caller = compact_caller_path(node, &parents, call, &mut overflow, Some(&source));
+            let col = call.col + 1;
+            call_positions.insert((call.line, col));
+            node_entries.push(Entry {
+                file: node.rel.clone(),
+                line: call.line,
+                col,
+                kind: "call",
+                owner: caller.clone(),
+                caller,
+                line_text: lines.get(call.line as usize - 1).map_or("", |s| s.trim()).to_string(),
+            });
+        }
+    }
+    let has_idents = node.scan_lang.is_some() && (node.tokens.is_empty() || tok_id.is_some_and(|id| node.ident_count_by_id(id) > 0));
+    if has_idents {
+        let spots = occurrences_in(&source, node.scan_lang, symbol);
+        for (line, col) in spots {
+            if call_positions.contains(&(line, col)) {
+                continue;
+            }
+            let raw = lines.get(line as usize - 1).map_or("", |s| s.as_str());
+            let text = raw.trim();
+            if text.is_empty() || reference_kind(text, symbol, node.lang) != "reference" {
+                continue;
+            }
+            node_entries.push(Entry {
+                file: node.rel.clone(),
+                line,
+                col,
+                kind: "reference",
+                caller: String::new(),
+                owner: position_path(node, &parents, line, Some(to_byte_column(raw, col))),
+                line_text: text.to_string(),
+            });
+        }
+    }
+    sort_entries(&mut node_entries, false);
+    node_entries
+}
+
 /// Call sites and plain identifier usages of a symbol, one row each.
-pub(super) fn format_references(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scope<'_>, limit: usize) -> String {
-    let (mentions, _) = reference_entries(graph, symbol, language, scope);
-    let files: Vec<&str> = {
-        let mut seen = Vec::new();
-        for m in &mentions {
-            if !seen.contains(&m.file.as_str()) {
-                seen.push(m.file.as_str());
+pub(super) fn format_references(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scope<'_>, limit: usize, page: usize) -> String {
+    let limit = limit.max(1);
+    let page = page.max(1);
+    let scan_cap = reference_hit_cap(std::env::var("REFERENCE_HIT_CAP").ok().as_deref()).unwrap_or_else(|| limit.max(2000));
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut scan_capped = false;
+    let tok_id = graph.token_id(symbol);
+    let candidates: Vec<&Node> = graph.token_candidates(symbol, language).filter(|n| scope.contains(&n.rel)).collect();
+
+    if candidates.len() > 1 && !super::graph::has_forced_mismatches() {
+        // Process in ordered chunks so candidate file reads/parses use all cores while stopping
+        // promptly once `scan_cap` is reached in exact candidate order.
+        'chunks: for chunk in candidates.chunks(64) {
+            let per_node: Vec<Vec<Entry>> = chunk.par_iter().map(|node| references_in_node(node, symbol, tok_id)).collect();
+            for node_entries in per_node {
+                for entry in node_entries {
+                    if entries.len() >= scan_cap {
+                        scan_capped = true;
+                        break 'chunks;
+                    }
+                    entries.push(entry);
+                }
             }
         }
-        seen
-    };
-    let mut call_entries = Vec::new();
-    for rel in &files {
-        let Some(node) = graph.node(rel) else { continue };
-        let calls = node.calls();
-        for call in calls.iter().flat_map(|c| c.iter()).filter(|c| c.name == symbol) {
-            call_entries.push(entry_from_call(node, call));
+    } else {
+        'nodes: for node in candidates {
+            for entry in references_in_node(node, symbol, tok_id) {
+                if entries.len() >= scan_cap {
+                    scan_capped = true;
+                    break 'nodes;
+                }
+                entries.push(entry);
+            }
         }
     }
-    let call_positions: HashSet<(String, u32, u32)> = call_entries.iter().map(|e| (e.file.clone(), e.line, e.col)).collect();
-    let mut entries: Vec<Entry> = Vec::new();
-    for m in &mentions {
-        let Some(node) = graph.node(&m.file) else { continue };
-        let source = node.read();
-        let raw = source.lines().get(m.line as usize - 1).map_or("", |s| s.as_str());
-        let text = raw.trim();
-        if text.is_empty() || call_positions.contains(&(m.file.clone(), m.line, m.col)) {
-            continue;
-        }
-        if reference_kind(text, symbol, node.lang) != "reference" {
-            continue;
-        }
-        entries.push(Entry {
-            file: m.file.clone(),
-            line: m.line,
-            col: m.col,
-            kind: "reference",
-            caller: String::new(),
-            owner: position_path(node, m.line, Some(to_byte_column(raw, m.col))),
-            line_text: text.to_string(),
-        });
-    }
-    entries.extend(call_entries);
+
     sort_entries(&mut entries, false);
     if entries.is_empty() {
         return "(no references)".to_string();
     }
-    let mut rows: Vec<String> = entries
-        .iter()
-        .take(limit)
-        .map(|e| {
-            let owner = if e.owner.is_empty() { String::new() } else { format!("\towner={}", e.owner) };
-            format!("{}:{}:{}\t{}{owner}\t{}", e.file, e.line, e.col, e.kind, head_chars(&e.line_text, 80))
-        })
-        .collect();
-    if entries.len() > limit {
-        rows.push(format!("... +{} more references", entries.len() - limit));
+    let total = entries.len();
+    let start = (page - 1).saturating_mul(limit);
+    if start >= total {
+        let suffix = if scan_capped { "+" } else { "" };
+        return format!("(references page {page} is past the end; total {total}{suffix} references, last page is {})", total.div_ceil(limit));
+    }
+    let end = start.saturating_add(limit).min(total);
+    let mut rows: Vec<String> = Vec::new();
+    if page > 1 {
+        let suffix = if scan_capped { "+" } else { "" };
+        rows.push(format!("# references page {page}, items {}-{end} of {total}{suffix}", start + 1));
+    }
+    rows.extend(entries[start..end].iter().map(|e| {
+        let owner = if e.owner.is_empty() { String::new() } else { format!("\towner={}", e.owner) };
+        format!("{}:{}:{}\t{}{owner}\t{}", e.file, e.line, e.col, e.kind, head_chars(&e.line_text, 80))
+    }));
+    let remaining = total - end;
+    if scan_capped {
+        if remaining > 0 {
+            rows.push(format!("... +{remaining}+ more references (mentions capped at {scan_cap}; narrow files or pass page:{})", page + 1));
+        } else {
+            rows.push(format!("... more references omitted (mentions capped at {scan_cap}; narrow files)"));
+        }
+    } else if remaining > 0 {
+        rows.push(format!("... +{remaining} more references (pass page:{} to continue)", page + 1));
     }
     rows.join("\n")
 }
 
-/// Files that declare `symbol`: the anchors of the caller rule.
-pub(super) fn caller_target_rels(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scope<'_>) -> Vec<String> {
-    let hits = find_hits(graph, symbol, language);
-    if hits.is_empty() {
-        return Vec::new();
-    }
-    let anchored = scope.file_rel.is_some() || scope.prefix.is_some();
-    let scoped: Vec<_> = if anchored { hits.iter().filter(|h| scope.contains(&h.rel)).collect() } else { Vec::new() };
-    let pool: Vec<_> = if scoped.is_empty() { hits.iter().collect() } else { scoped };
-    let declaring: Vec<_> = pool.iter().filter(|h| h.declaration_like).copied().collect();
-    let chosen: Vec<_> = if declaring.is_empty() { pool.into_iter().take(1).collect() } else { declaring };
+fn rels_from_pool(pool: &[Hit]) -> Vec<String> {
+    let declaring: Vec<&Hit> = pool.iter().filter(|h| h.declaration_like).collect();
+    let chosen: Vec<&Hit> = if declaring.is_empty() { pool.iter().take(1).collect() } else { declaring };
     let mut rels: Vec<String> = Vec::new();
     for h in chosen {
         if !rels.contains(&h.rel) {
@@ -304,55 +386,138 @@ pub(super) fn caller_target_rels(graph: &Graph, symbol: &str, language: Option<&
     rels
 }
 
+/// Files that declare `symbol`: the anchors of the caller rule.
+pub(super) fn caller_target_rels(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scope<'_>) -> Vec<String> {
+    if let Some(file_rel) = scope.file_rel {
+        let scoped = find_hits_in_file(graph, file_rel, symbol, language);
+        if !scoped.is_empty() {
+            return rels_from_pool(&scoped);
+        }
+    }
+    let decls = find_declaration_hits(graph, symbol, language);
+    if scope.prefix.is_some() && scope.file_rel.is_none() {
+        let scoped_decls: Vec<Hit> = decls.iter().filter(|h| scope.contains(&h.rel)).cloned().collect();
+        if !scoped_decls.is_empty() {
+            return rels_from_pool(&scoped_decls);
+        }
+        let clean = symbol.trim();
+        let leaf = clean.trim_matches('/').rsplit('/').next().unwrap_or("");
+        let has_scoped_mention = !leaf.is_empty() && graph.token_candidates(leaf, language).any(|n| scope.contains(&n.rel));
+        if has_scoped_mention {
+            let hits = find_hits(graph, symbol, language);
+            let scoped: Vec<Hit> = hits.into_iter().filter(|h| scope.contains(&h.rel)).collect();
+            if !scoped.is_empty() {
+                return rels_from_pool(&scoped);
+            }
+        }
+    }
+    if !decls.is_empty() {
+        return rels_from_pool(&decls);
+    }
+    let hits = find_hits(graph, symbol, language);
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    rels_from_pool(&hits)
+}
+
 fn caller_entries(graph: &Graph, symbol: &str, target_rels: &[String], language: Option<&str>, scope: Scope<'_>) -> Vec<Entry> {
     if target_rels.is_empty() || symbol.is_empty() {
         return Vec::new();
     }
     let targets = exposing_files(graph, target_rels, symbol);
-    let mut carrying: Vec<(&Node, HashSet<&str>, bool)> = Vec::new();
-    for node in &graph.nodes {
+    let mut active_cids: Vec<(&str, u32)> = Vec::new();
+    if let Some(id) = graph.token_id(symbol)
+        && !graph.calling_postings_by_id(id).is_empty()
+    {
+        active_cids.push((symbol, id));
+    }
+    for exposed in targets.values() {
+        for name in exposed {
+            if !active_cids.iter().any(|(n, _)| *n == name.as_str())
+                && let Some(id) = graph.token_id(name)
+                && !graph.calling_postings_by_id(id).is_empty()
+            {
+                active_cids.push((name.as_str(), id));
+            }
+        }
+    }
+    if active_cids.is_empty() {
+        return Vec::new();
+    }
+
+    // Iterate ONLY nodes that actually contain a `CompactCall` targeting one of the exposed names
+    // (via CSR `CallIndex`), avoiding scanning/hashing non-calling importers on every hop.
+    let merged_callers: Vec<u32>;
+    let calling_indices: &[u32] = if active_cids.len() == 1 {
+        graph.calling_postings_by_id(active_cids[0].1)
+    } else {
+        let mut all: Vec<u32> = Vec::new();
+        for &(_, cid) in &active_cids {
+            all.extend_from_slice(graph.calling_postings_by_id(cid));
+        }
+        all.sort_unstable();
+        all.dedup();
+        merged_callers = all;
+        &merged_callers
+    };
+
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut matched_names: Vec<&str> = Vec::new();
+    for &idx in calling_indices {
+        let node = &graph.nodes[idx as usize];
         if language.is_some_and(|l| node.lang != l) || !scope.contains(&node.rel) {
             continue;
         }
-        // The names the file's own module and the modules it imports expose the symbol under.
-        let mut names: HashSet<&str> = targets.get(&node.rel).into_iter().flatten().map(String::as_str).collect();
+        let Some(compact) = node.compact_calls() else {
+            continue;
+        };
+        matched_names.clear();
+        let mut declares_target = false;
         let mut imports_target = false;
-        for imported in &node.resolved_imports {
-            if let Some(exposed) = targets.get(imported) {
+        if let Some(exposed) = targets.get(&node.rel) {
+            declares_target = true;
+            matched_names.extend(exposed.iter().map(String::as_str));
+        }
+        for imp in &node.resolved_imports {
+            if let Some(exposed) = targets.get(imp) {
                 imports_target = true;
-                names.extend(exposed.iter().map(String::as_str));
+                matched_names.extend(exposed.iter().map(String::as_str));
             }
         }
         if node.resolved_imports.is_empty() && !node.raw_imports.is_empty() {
-            names.insert(symbol);
+            matched_names.push(symbol);
         }
-        // A call is an identifier of the file: read the sources of the files that carry one of the names only.
-        if names.is_empty() || !(node.tokens.is_empty() || names.iter().any(|n| node.has_token(n))) {
+        if matched_names.is_empty() {
             continue;
         }
-        carrying.push((node, names, imports_target));
+        matched_names.sort_unstable();
+        matched_names.dedup();
+
+        let parents: OnceCell<Vec<Option<usize>>> = OnceCell::new();
+        let mut overflow = None;
+        for &name in &matched_names {
+            let Some(&(_, cid)) = active_cids.iter().find(|(n, _)| *n == name) else {
+                continue;
+            };
+            for call in compact.for_callee(cid) {
+                let rust_self_qualified = node.lang == "rust" && declares_target && call.is_rust_self_qual();
+                if call.is_method() && !call.is_self_recv() && !imports_target && !rust_self_qualified {
+                    continue;
+                }
+                let caller = compact_caller_path(node, &parents, call, &mut overflow, None);
+                entries.push(Entry {
+                    file: node.rel.clone(),
+                    line: call.line,
+                    col: call.col + 1,
+                    kind: "call",
+                    owner: caller.clone(),
+                    caller,
+                    line_text: String::new(),
+                });
+            }
+        }
     }
-    // Each file's calls are extracted from its source: a name many files carry is a source read and a parse of each.
-    fn calls_of<'g>((node, names, imports_target): &(&'g Node, HashSet<&str>, bool)) -> Vec<(&'g Node, CallInfo)> {
-        let Some(calls) = node.calls() else { return Vec::new() };
-        calls
-            .iter()
-            .filter(|c| names.contains(c.name.as_str()))
-            .filter(|c| c.kind != "method" || SELF_RECEIVERS.contains(&c.recv.as_str()) || *imports_target)
-            .map(|c| (*node, c.clone()))
-            .collect()
-    }
-    // Few files are read on this thread: a handful is not worth a thread pool.
-    let mut found: Vec<(&Node, CallInfo)> =
-        if carrying.len() > 32 { carrying.par_iter().flat_map_iter(calls_of).collect() } else { carrying.iter().flat_map(calls_of).collect() };
-    found.sort_by(|a, b| {
-        name_cmp(&a.0.rel, &b.0.rel).then_with(|| name_cmp(&a.1.in_symbol, &b.1.in_symbol)).then(a.1.line.cmp(&b.1.line)).then(a.1.col.cmp(&b.1.col))
-    });
-    let mut entries: Vec<Entry> = if found.len() > 32 {
-        found.par_iter().map(|(node, call)| entry_from_call(node, call)).collect()
-    } else {
-        found.iter().map(|(node, call)| entry_from_call(node, call)).collect()
-    };
     sort_entries(&mut entries, true);
     entries
 }
@@ -363,13 +528,20 @@ pub(super) fn format_callers(graph: &Graph, symbol: &str, language: Option<&str>
     if entries.is_empty() {
         return "(no callers)".to_string();
     }
+    let mut sources: HashMap<&str, std::sync::Arc<Source>> = HashMap::new();
     let mut rows = vec![
         "# caller-name matches (importer-restricted name matching; not binding-resolved)".to_string(),
         "# May include unrelated same-named identifiers; aliases, namespace members, and unrecognized re-export paths may be missed.".to_string(),
     ];
     rows.extend(entries.iter().take(limit).map(|e| {
         let caller = if e.caller.is_empty() { String::new() } else { format!("\tcaller={}", e.caller) };
-        format!("{}:{}:{}\t{}{caller}\t{}", e.file, e.line, e.col, e.kind, head_chars(&e.line_text, 80))
+        let line_text = if let Some(node) = graph.node(&e.file) {
+            let src = sources.entry(e.file.as_str()).or_insert_with(|| node.read());
+            src.lines().get(e.line.saturating_sub(1) as usize).map_or("", |s| s.trim())
+        } else {
+            ""
+        };
+        format!("{}:{}:{}\t{}{caller}\t{}", e.file, e.line, e.col, e.kind, head_chars(line_text, 80))
     }));
     if entries.len() > limit {
         rows.push(format!("... +{} more call sites", entries.len() - limit));
@@ -387,23 +559,32 @@ fn caller_names(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scop
     let targets = caller_target_rels(graph, symbol, language, scope);
     let entries = caller_entries(graph, symbol, &targets, language, scope.for_callers());
     let mut named: Vec<(String, String, bool)> = Vec::new();
-    let mut leaves: Vec<(String, String, bool)> = Vec::new();
+    let mut anon_leaves: Vec<(&str, u32, String)> = Vec::new();
     for e in &entries {
         let loc = format!("{}:{}", e.file, e.line);
         if !e.caller.is_empty() && e.caller != symbol {
             if !named.iter().any(|(n, _, _)| *n == e.caller) {
                 named.push((e.caller.clone(), loc, false));
             }
-        } else if e.caller.is_empty() && !leaves.iter().any(|(_, l, _)| *l == loc) {
-            let snippet: String = e.line_text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let snippet = if snippet.is_empty() { "call".to_string() } else { snippet };
-            leaves.push((format!("«{}»", head_chars(&snippet, 48)), loc, true));
+        } else if e.caller.is_empty() && !anon_leaves.iter().any(|(_, _, l)| *l == loc) {
+            anon_leaves.push((e.file.as_str(), e.line, loc));
         }
     }
     // Anonymous call sites past the bound are counted, never silently dropped.
-    let omitted = if leaves.len() <= ANON_LEAF_MAX { 0 } else { leaves.len() };
-    if omitted == 0 {
-        named.extend(leaves);
+    let omitted = if anon_leaves.len() <= ANON_LEAF_MAX { 0 } else { anon_leaves.len() };
+    if omitted == 0 && !anon_leaves.is_empty() {
+        let mut sources: HashMap<&str, std::sync::Arc<Source>> = HashMap::new();
+        for (file, line, loc) in anon_leaves {
+            let line_text = if let Some(node) = graph.node(file) {
+                let src = sources.entry(file).or_insert_with(|| node.read());
+                src.lines().get(line.saturating_sub(1) as usize).map_or("", |s| s.trim())
+            } else {
+                ""
+            };
+            let snippet: String = line_text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let snippet = if snippet.is_empty() { "call".to_string() } else { snippet };
+            named.push((format!("«{}»", head_chars(&snippet, 48)), loc, true));
+        }
     }
     (named, omitted)
 }
@@ -504,6 +685,7 @@ fn callee_sites(node: &Node, symbol: &str) -> Option<Vec<CallInfo>> {
 
 pub(super) fn format_callees(graph: &Graph, decl_rel: &str, symbol: &str, language: Option<&str>) -> String {
     const CAP: usize = 200;
+    const EXTERNAL_LIST_CAP: usize = 20;
     let Some(node) = graph.node(decl_rel) else {
         return "(no callees)".to_string();
     };
@@ -513,20 +695,36 @@ pub(super) fn format_callees(graph: &Graph, decl_rel: &str, symbol: &str, langua
     if unique.is_empty() {
         return "(no callees)".to_string();
     }
+    let effective_lang = language.or(Some(node.lang));
     let mut decls: HashMap<&str, Option<super::hits::Hit>> = HashMap::new();
-    let mut rows = vec!["# callees".to_string()];
+    let mut rows = vec![format!("# callees of {symbol} in {}", node.rel)];
+    let mut externals: Vec<&str> = Vec::new();
     for call in unique.iter().take(CAP) {
-        let decl =
-            decls.entry(call.name.as_str()).or_insert_with(|| callee_declaration(graph, &call.name, language, &node.rel)).as_ref().filter(|d| {
-                d.declaration_like && (call.kind != "method" || call.recv.is_empty() || d.rel == node.rel || node.resolved_imports.contains(&d.rel))
-            });
-        let enclosing = if call.in_symbol.is_empty() { "(in ?)".to_string() } else { format!("(in {})", call.in_symbol) };
-        let origin = format!("\tkind={}{}", call.kind, if call.recv.is_empty() { String::new() } else { format!(" recv={}", call.recv) });
-        let decl_text = match decl {
-            Some(d) => format!("decl {}:{}", d.rel, d.line),
-            None => "decl (external/builtin)".to_string(),
-        };
-        rows.push(format!("{}\tcallsite {}:{}:{}\t{decl_text}\t{enclosing}{origin}", call.name, node.rel, call.line, call.col + 1));
+        let decl = decls.entry(call.name.as_str()).or_insert_with(|| callee_declaration(graph, &call.name, effective_lang, &node.rel)).as_ref().filter(|d| {
+            d.declaration_like
+                && (call.kind != "method"
+                    || call.recv.is_empty()
+                    || d.rel == node.rel
+                    || node.resolved_imports.contains(&d.rel)
+                    || node.resolved_imports.iter().any(|imp| graph.node(imp).is_some_and(|m| m.resolved_imports.contains(&d.rel))))
+        });
+        match decl {
+            Some(d) => {
+                let enclosing = if call.in_symbol.is_empty() { "(in ?)".to_string() } else { format!("(in {})", call.in_symbol) };
+                let origin = format!("\tkind={}{}", call.kind, if call.recv.is_empty() { String::new() } else { format!(" recv={}", call.recv) });
+                rows.push(format!("{}\tL{}:{}\tdecl {}:{}\t{enclosing}{origin}", call.name, call.line, call.col + 1, d.rel, d.line));
+            }
+            None => {
+                if !externals.contains(&call.name.as_str()) {
+                    externals.push(call.name.as_str());
+                }
+            }
+        }
+    }
+    if !externals.is_empty() {
+        let shown: Vec<&str> = externals.iter().take(EXTERNAL_LIST_CAP).copied().collect();
+        let more = if externals.len() > EXTERNAL_LIST_CAP { format!(", ... +{} more", externals.len() - EXTERNAL_LIST_CAP) } else { String::new() };
+        rows.push(format!("# external/builtin ({}): {}{more}", externals.len(), shown.join(", ")));
     }
     if unique.len() > CAP {
         rows.push(format!("... +{} more callees (cap={CAP})", unique.len() - CAP));

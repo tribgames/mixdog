@@ -109,14 +109,25 @@ fn iso_or_none(at: Option<DateTime<Utc>>) -> Option<String> {
 }
 
 /// Schedule names are display names, not URL identifiers: Unicode letters and digits plus
-/// space, dot, underscore and hyphen, 1–64 characters.
+/// space, dot, middle dot, underscore and hyphen, 1–64 characters.
 fn assert_schedule_name(name: Option<&Value>) -> Done<String> {
+    const RULE: &str = "1-64 letters, digits, spaces, dots (.), middle dots (·), underscores (_), or hyphens (-), starting with a letter or digit";
     let value = trimmed(name);
     let mut chars = value.chars();
-    let ok = matches!(chars.next(), Some(c) if c.is_alphanumeric())
-        && value.chars().count() <= 64
-        && chars.all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'));
-    if ok { Ok(value) } else { Err("schedule name must be 1-64 letters, digits, spaces, dots, underscores, or hyphens".into()) }
+    let Some(first) = chars.next() else {
+        return Err(format!("schedule name is required ({RULE})").into());
+    };
+    if !first.is_alphanumeric() {
+        return Err(format!("schedule name cannot start with \"{first}\" ({RULE})").into());
+    }
+    let len = value.chars().count();
+    if len > 64 {
+        return Err(format!("schedule name is too long ({len} chars; {RULE})").into());
+    }
+    if let Some(bad) = chars.find(|c| !(c.is_alphanumeric() || matches!(c, ' ' | '.' | '·' | '_' | '-'))) {
+        return Err(format!("schedule name contains invalid character \"{bad}\" ({RULE})").into());
+    }
+    Ok(value)
 }
 
 /// Webhook names are URL identifiers: `[a-z0-9][a-z0-9-]{0,63}`.

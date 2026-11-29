@@ -76,8 +76,7 @@ impl Runner for Ruff {
             if !found_or_clean(r) {
                 return Batch::Incomplete(said(r));
             }
-            let changed = parse_ruff_format_diff(&r.stdout, &req.cwd);
-            Batch::Done(Findings { diagnostics: reformat_diagnostics(&changed, "ruff", "ruff/format"), changed, ..Default::default() })
+            Batch::Done(Findings { changed: parse_ruff_format_diff(&r.stdout, &req.cwd), ..Default::default() })
         };
         let linted = run_batches(
             req,
@@ -195,7 +194,7 @@ mod tests {
         let out = Ruff.check(&req).await;
         assert_eq!((out.files_checked, out.ignored.clone(), out.error.clone()), (Some(2), vec!["gen/g.py".to_owned()], None));
         assert_eq!(out.changed_files, ["messy.py"]);
-        assert_eq!(out.diagnostics.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["F401", "ruff/format"]);
+        assert_eq!(out.diagnostics.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["F401"], "a file to format is not a diagnostic too");
         assert_eq!(out.unprocessed.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(), ["bad.py"]);
         assert!(out.unprocessed[0].1.contains("Failed to parse bad.py"));
         assert!(spawn.0.lock().unwrap().iter().skip(1).all(|args| !files_of(args).contains(&"gen/g.py")), "an excluded file is never linted or formatted");

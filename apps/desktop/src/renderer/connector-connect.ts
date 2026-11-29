@@ -11,8 +11,9 @@ import {
 import type { DesktopCapability } from '../shared/contract';
 import { isSshConnectionWindow } from './desktop-connection';
 import { errorMessage } from './editor-pane-session-errors';
+import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
-import { showDesktopToast } from './notifications';
+import { showDesktopToast, showErrorToast } from './notifications';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import {
   type ConnectorLoginMode,
@@ -20,7 +21,7 @@ import {
   PENDING_LOGIN_PHASES,
   connectorAccountRows,
 } from './connectors-model';
-import { isScopeNotGrantedError, mcpErrorSummary } from './settings/mcp-editor-dialog';
+import { isScopeNotGrantedError, mcpErrorSummary, mcpErrorWording } from './settings/mcp-editor-dialog';
 import { friendlyCapabilityError } from './settings/remote-capability-guard';
 
 type Row = Record<string, unknown>;
@@ -181,10 +182,17 @@ const HOST_LOGIN_FAILED = /MCP OAuth (login failed|sign-in was not completed)|si
  *  sign-in Google granted without a requested access reads as mcpErrorSummary
  *  says, here and on the server's own row). */
 export function connectorLoginErrorText(error: unknown, reason = ''): string {
+  return connectorLoginWording(error, reason) || mcpErrorSummary(loginErrorMessage(error));
+}
+
+const loginErrorMessage = (error: unknown): string => (typeof error === 'string' ? error : errorMessage(error));
+
+/** connectorLoginErrorText for a known cause; '' for an unclassified one. */
+function connectorLoginWording(error: unknown, reason: string): string {
   if (reason === 'timeout') return t('The sign-in timed out. Try again.');
-  const message = typeof error === 'string' ? error : errorMessage(error);
+  const message = loginErrorMessage(error);
   if (!message || HOST_LOGIN_FAILED.test(message)) return t('The browser sign-in was not completed.');
-  return mcpErrorSummary(message);
+  return mcpErrorWording(message);
 }
 
 function stopFollowing(key: string): void {
@@ -193,12 +201,16 @@ function stopFollowing(key: string): void {
   following.delete(key);
 }
 
-function fail(key: string, error: string, reason = ''): void {
+/** A failed sign-in: the row keeps its one line; the toast states a known
+ *  cause, and heads an unclassified one with the connect that failed. */
+function fail(key: string, cause: unknown, reason = '', wording = connectorLoginWording(cause, reason)): void {
   stopFollowing(key);
   const current = states.get(key);
-  patch(key, { phase: 'failed', error, reason });
+  patch(key, { phase: 'failed', error: wording || mcpErrorSummary(loginErrorMessage(cause)), reason });
   announceConnectorsChanged();
-  showDesktopToast(t("Couldn't connect {{name}}: {{reason}}", { name: current?.label || key, reason: error }), 'error');
+  const name = current?.label || key;
+  if (wording) showErrorToast(t("Couldn't connect {{name}}: {{reason}}", { name, reason: wording }));
+  else showErrorToast(t("Couldn't connect {{name}}.", { name }), cause);
 }
 
 /** 연결됨, in one update that also ends the pending state. It stays marked
@@ -246,7 +258,7 @@ async function confirm(key: string): Promise<void> {
   try {
     row = (await readMcpServers()).find((server) => server.name === key);
   } catch (reason) {
-    fail(key, connectorLoginErrorText(reason));
+    fail(key, reason);
     return;
   }
   if (!states.get(key)) return;
@@ -254,7 +266,8 @@ async function confirm(key: string): Promise<void> {
     markConnected(key);
     return;
   }
-  fail(key, row?.error ? mcpErrorSummary(row.error) : t('Sign-in required'));
+  if (row?.error) fail(key, row.error, '', mcpErrorWording(row.error));
+  else fail(key, '', '', t('Sign-in required'));
 }
 
 const STEP_PHASE: Record<string, ConnectorLoginPhase> = {
@@ -282,7 +295,7 @@ function follow(key: string, flowId: string): void {
           remote || !since ? [flowId] : [flowId, { since, waitMs: STATUS_WAIT_MS }]
         )) ?? {};
     } catch (reason) {
-      if (following.get(key) === flowId) fail(key, connectorLoginErrorText(reason));
+      if (following.get(key) === flowId) fail(key, reason);
       return;
     }
     const current = states.get(key);
@@ -311,7 +324,7 @@ function follow(key: string, flowId: string): void {
       // A failed sign-in leaves the server and its id in place; 다시 시도
       // retries under the same id.
       const reason = isScopeNotGrantedError(next.error) ? 'scopeNotGranted' : String(next.reason || '');
-      fail(key, connectorLoginErrorText(next.error, reason), reason);
+      fail(key, next.error, reason);
     }
   };
   void step();
@@ -358,7 +371,7 @@ export async function startConnectorLogin(
     if (remote && url) void window.mixdogDesktop?.openExternal?.(url).catch(() => undefined);
     follow(name, String(flow.flowId || ''));
   } catch (reason) {
-    if (states.get(name)) fail(name, connectorLoginErrorText(reason));
+    if (states.get(name)) fail(name, reason);
   }
 }
 
@@ -382,7 +395,7 @@ export async function reenableConnector(name: string, label: string, connector =
   try {
     await invoke('setMcpServerEnabled', [name, true]);
   } catch (reason) {
-    fail(name, connectorLoginErrorText(reason));
+    fail(name, reason);
     return;
   }
   await confirm(name);
@@ -421,7 +434,7 @@ export function appPasswordAccount(server: Row | null | undefined): string {
 
 /** The app-password failure of a Gmail connect in the user's language; any
  *  other failure keeps its own text. */
-export function gmailAppPasswordErrorText(reason: unknown): string {
+export function gmailAppPasswordErrorText(reason: unknown): ScreenNotice {
   const message = errorMessage(reason);
   const code = /GMAIL_APP_PASSWORD_([A-Z]+)/.exec(message)?.[1] ?? '';
   if (code === 'ADDRESS') return t('Enter a Gmail address.');
@@ -437,7 +450,7 @@ export function gmailAppPasswordErrorText(reason: unknown): string {
   if (code === 'NETWORK') return t("Couldn't reach Gmail. Check your network connection and try again.");
   if (code === 'MISSING') return t('The app password is not saved on this computer. Connect again.');
   if (code === 'FAILED') return t('Gmail refused the sign-in. Try again later.');
-  return message;
+  return { error: reason };
 }
 
 async function findCatalogServer(

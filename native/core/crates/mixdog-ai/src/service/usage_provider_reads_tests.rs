@@ -153,24 +153,20 @@ async fn command_code_failures_read_as_their_status_with_the_key_scrubbed_from_t
     let unauthorized = command_code(json!([{ "url": CREDITS, "status": 401, "body": format!("bad key {CC_KEY}") }]));
     let error = unauthorized.source.provider_snapshot(usage_command_code::PROVIDER_ID, "default", &mut None).await.unwrap_err();
     assert_eq!(error.status, Some(401));
-    assert!(
-        error.message.starts_with("[command-code-oauth] API key rejected (401) — open /providers in mixdog to sign in again: bad key "),
-        "{}",
-        error.message
-    );
+    assert!(error.message.starts_with("Command Code API key rejected (401) — sign in again in Providers: bad key "), "{}", error.message);
     assert!(!error.message.contains(CC_KEY), "the credential never reaches the message: {}", error.message);
 
     let down = command_code(json!([{ "url": CREDITS, "status": 502, "body": "" }]));
     let error = down.source.provider_snapshot(usage_command_code::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-    assert_eq!((error.status, error.message.as_str()), (Some(502), "[command-code-oauth] /alpha/billing/credits 502"));
+    assert_eq!((error.status, error.message.as_str()), (Some(502), "Command Code billing credits request failed (502)"));
 
     let long = command_code(json!([{ "url": CREDITS, "status": 500, "body": "x".repeat(1000) }]));
     let error = long.source.provider_snapshot(usage_command_code::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-    assert_eq!(error.message, format!("[command-code-oauth] /alpha/billing/credits 500: {}", "x".repeat(300)), "the detail is cut at 300 characters");
+    assert_eq!(error.message, format!("Command Code billing credits request failed (500): {}", "x".repeat(300)), "the detail is cut at 300 characters");
 
     let garbled = command_code(json!([{ "url": CREDITS, "body": "{not json" }]));
     let error = garbled.source.provider_snapshot(usage_command_code::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-    assert_eq!((error.status, error.message.as_str()), (None, "[command-code-oauth] /alpha/billing/credits returned invalid JSON"));
+    assert_eq!((error.status, error.message.as_str()), (None, "Command Code billing credits response was not valid JSON"));
 
     let unreachable = command_code(json!([{ "url": CREDITS, "fail": true }]));
     let error = unreachable.source.provider_snapshot(usage_command_code::PROVIDER_ID, "default", &mut None).await.unwrap_err();
@@ -182,7 +178,7 @@ async fn command_code_without_a_stored_key_is_signed_out_and_sends_nothing() {
     for creds in [None, Some(json!({ "apiKey": "   " }))] {
         let world = world(usage_command_code::PROVIDER_ID, creds, json!([]));
         let error = world.source.provider_snapshot(usage_command_code::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-        assert_eq!(error.message, "[command-code-oauth] credentials not found — open /providers in mixdog to sign in first");
+        assert_eq!(error.message, "Command Code credentials not found — sign in first in Providers");
         assert_eq!(requests(&world), 0);
     }
 }
@@ -365,19 +361,19 @@ async fn antigravity_failures_name_the_status_cut_the_detail_and_never_reflect_a
         json!([{ "url": QUOTA, "status": 403, "body": "denied eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl" }]),
     );
     let error = refused.source.provider_snapshot(usage_antigravity::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-    assert!(error.message.starts_with("[antigravity-oauth] retrieveUserQuotaSummary failed: 403 denied "), "{}", error.message);
+    assert!(error.message.starts_with("Antigravity OAuth quota request failed (403): denied "), "{}", error.message);
     assert!(!error.message.contains("eyJhbGci"), "a token in the body is redacted: {}", error.message);
 
     let long = antigravity(Some(signed_in(4_000_000_000_000)), json!([{ "url": QUOTA, "status": 500, "body": "y".repeat(900) }]));
     let error = long.source.provider_snapshot(usage_antigravity::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-    assert_eq!(error.message, format!("[antigravity-oauth] retrieveUserQuotaSummary failed: 500 {}", "y".repeat(300)));
+    assert_eq!(error.message, format!("Antigravity OAuth quota request failed (500): {}", "y".repeat(300)));
 
     let garbled = antigravity(Some(signed_in(4_000_000_000_000)), json!([{ "url": QUOTA, "body": "<html>" }]));
     assert!(garbled.source.provider_snapshot(usage_antigravity::PROVIDER_ID, "default", &mut None).await.is_err());
 
     let signed_out = antigravity(None, json!([]));
     let error = signed_out.source.provider_snapshot(usage_antigravity::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-    assert!(error.message.starts_with("[antigravity-oauth]") && error.status.is_none(), "{error:?}");
+    assert!(error.message.starts_with("Antigravity OAuth:") && error.status.is_none(), "{error:?}");
     assert_eq!(requests(&signed_out), 0);
 }
 
@@ -495,7 +491,7 @@ async fn opencode_go_failures_are_worded_by_status_and_by_missing_meters() {
 
     let signed_out = world(usage_opencode_go::PROVIDER_ID, None, json!([]));
     let error = signed_out.source.provider_snapshot(usage_opencode_go::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-    assert_eq!((error.status, error.message.as_str()), (Some(401), "[opencode-go-oauth] credentials not found — open /providers in mixdog to sign in first"));
+    assert_eq!((error.status, error.message.as_str()), (Some(401), "OpenCode Go OAuth credentials not found — sign in first in Providers"));
     assert_eq!(requests(&signed_out), 0);
 }
 
@@ -594,7 +590,7 @@ async fn opencode_go_asks_the_sign_in_again_when_the_refresh_is_rejected_and_doe
     let rejected = opencode_go(json!([{ "url": STATUS, "status": 401, "body": "" }, { "url": REFRESH, "status": 401, "body": "" }]));
     let error = rejected.source.provider_snapshot(usage_opencode_go::PROVIDER_ID, "default", &mut None).await.unwrap_err();
     assert_eq!(error.status, Some(401));
-    assert_eq!(error.message, "[opencode-go-oauth] invalid_grant: OpenCode sign-in expired (refresh rejected) — open /providers in mixdog to sign in again");
+    assert_eq!(error.message, "OpenCode Go OAuth sign-in expired (refresh rejected) — sign in again in Providers");
     assert_eq!(urls(&rejected), [STATUS, REFRESH]);
 
     let again = opencode_go(json!([
@@ -604,12 +600,12 @@ async fn opencode_go_asks_the_sign_in_again_when_the_refresh_is_rejected_and_doe
     ]));
     let error = again.source.provider_snapshot(usage_opencode_go::PROVIDER_ID, "default", &mut None).await.unwrap_err();
     assert_eq!(error.status, Some(401));
-    assert_eq!(error.message, "[opencode-go-oauth] invalid_grant: OpenCode sign-in expired (console 401) — open /providers in mixdog to sign in again");
+    assert_eq!(error.message, "OpenCode Go OAuth sign-in expired (console 401) — sign in again in Providers");
     assert_eq!(urls(&again), [STATUS, REFRESH, STATUS], "one refresh, one retry, then the error");
 
     let busy = opencode_go(json!([{ "url": STATUS, "status": 401, "body": "" }, { "url": REFRESH, "status": 503, "body": "busy" }]));
     let error = busy.source.provider_snapshot(usage_opencode_go::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-    assert_eq!((error.status, error.message.as_str()), (Some(503), "[opencode-go-oauth] token refresh 503: busy"));
+    assert_eq!((error.status, error.message.as_str()), (Some(503), "OpenCode Go OAuth: token refresh 503: busy"));
     assert_eq!(urls(&busy).len(), 2);
 }
 
@@ -739,10 +735,7 @@ async fn a_rejected_muse_code_session_is_an_error_that_is_not_retried_during_the
     read().await.unwrap();
     world.pace.now.fetch_add(1, Ordering::SeqCst);
     let error = read().await.unwrap_err();
-    assert_eq!(
-        (error.status, error.message.as_str()),
-        (Some(401), "[muse-code-oauth] account session rejected (401) — open /providers in mixdog to sign in again")
-    );
+    assert_eq!((error.status, error.message.as_str()), (Some(401), "Muse Code: account session rejected (401) — sign in again in Providers"));
     let again = read().await.unwrap_err();
     assert_eq!((again.status, again.message), (error.status, error.message), "the same error, with no new request, during the cooldown");
     assert_eq!(requests(&world), 2);
@@ -754,14 +747,11 @@ async fn an_inactive_muse_code_subscription_and_a_signed_out_account_are_reauth_
     inactive["is_subs_active"] = false.into();
     let world = muse(json!([{ "url": KEY, "body": inactive }]));
     let error = world.source.provider_snapshot(usage_muse_code::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-    assert_eq!(
-        (error.status, error.message.as_str()),
-        (Some(403), "[muse-code-oauth] Muse Code subscription is inactive — open /providers in mixdog to sign in again")
-    );
+    assert_eq!((error.status, error.message.as_str()), (Some(403), "Muse Code: Muse Code subscription is inactive — sign in again in Providers"));
 
     let signed_out = world_without_muse_creds();
     let error = signed_out.source.provider_snapshot(usage_muse_code::PROVIDER_ID, "default", &mut None).await.unwrap_err();
-    assert_eq!(error.message, "[muse-code-oauth] credentials not found — open /providers in mixdog to sign in first");
+    assert_eq!(error.message, "Muse Code credentials not found — sign in first in Providers");
     assert_eq!(requests(&signed_out), 0);
 }
 

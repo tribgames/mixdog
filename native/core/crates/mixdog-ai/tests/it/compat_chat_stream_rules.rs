@@ -498,7 +498,7 @@ fn rejection(codec: &CompatChatCodec, status: u16, body: Value) -> ProviderError
 fn a_refused_key_is_an_auth_error_that_shows_the_providers_text_and_a_login_issued_key_asks_for_a_new_login() {
     let refusal = "Incorrect API key provided";
     let body = json!({"error": {"message": refusal, "type": "invalid_request_error", "code": "invalid_api_key"}});
-    let hint = "open /providers in mixdog to sign in again";
+    let hint = "sign in again in Providers";
     // (profile, a login issued the key, the words the user is shown around the provider's text)
     let routes: [(CompatProfile, bool, &str); 8] = [
         (profile(), false, "401 "),
@@ -508,7 +508,7 @@ fn a_refused_key_is_an_auth_error_that_shows_the_providers_text_and_a_login_issu
         (CompatProfile::mimo_oauth(), true, "API key rejected (401)"),
         (CompatProfile::command_code_oauth(), true, "API key rejected (401)"),
         (CompatProfile::muse_code_oauth(), true, "Model API key rejected"),
-        (CompatProfile::opencode_go(), true, "OpenCode sign-in expired (inference 401)"),
+        (CompatProfile::opencode_go(), true, "OpenCode Go OAuth sign-in expired (inference 401)"),
     ];
     for (route, login, words) in routes {
         let id = route.id;

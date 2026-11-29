@@ -5,6 +5,7 @@ import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
 import type { RecordValue } from './desktop-types';
 import { t, uiFormatLocale } from './i18n';
 import { InitialSurface } from './InitialSurface';
+import { ErrorNotice, type ScreenNotice } from './ErrorNotice';
 import {
   AutomationAgentPicker,
   ExecutorAgentPicker,
@@ -19,8 +20,9 @@ import {
   useAutomationAgents,
   useExecutorAgents,
 } from './automation-agent-picker';
-import { showDesktopToast } from './notifications';
+import { showDesktopToast, showErrorToast } from './notifications';
 import { scheduleErrorText } from './schedule-error-text';
+import { codedErrorCode } from '../shared/coded-error';
 import { OpenSelect } from './OpenSelect';
 import { timeFormatOptions } from './time-format-preference';
 import { record, rows } from './record-utils';
@@ -266,7 +268,7 @@ function ScheduleEditor({
   running?: boolean;
   projects: DesktopProjectSummary[];
   taskWorkspace: string;
-  error?: string;
+  error?: ScreenNotice;
   onCancel(): void;
   onSave(entry: RecordValue): void;
   /** Resolves whether the stored routine took the new value. */
@@ -584,9 +586,10 @@ export function SchedulesPane({
       void completeMutation('runScheduleNow');
       notifySessionsRefresh();
     } catch (reason) {
-      showDesktopToast(scheduleErrorText(reason), 'error', {
-        scope: `schedule:run:${name}`,
-      });
+      // A coded refusal is worded by its code; any other failure heads with the run that failed.
+      const scope = `schedule:run:${name}`;
+      if (codedErrorCode(reason)) showDesktopToast(scheduleErrorText(reason), 'error', { scope, headline: true });
+      else showErrorToast(t('Couldn\'t run "{{name}}".', { name }), reason, { scope });
     } finally {
       setRunningName('');
     }
@@ -698,7 +701,7 @@ export function SchedulesPane({
           rows stay visible while their background refresh runs. */}
         {loading && <InitialSurface />}
         {!loading && refreshError && (
-          <p role="status">{t('Could not refresh the schedule list: {{error}}', { error: refreshError })}</p>
+          <ErrorNotice summary={t('Could not refresh the schedule list.')} error={refreshError} role="status" />
         )}
         {!loading && !noBot && schedules.length > 0 && (
           <RoutineSortChips value={sort} options={scheduleSortOptions()} onChange={setSort} />

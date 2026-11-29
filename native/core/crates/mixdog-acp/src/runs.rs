@@ -726,9 +726,7 @@ async fn serve_with_refusal(
                         drop(held);
                         break TurnEnd::Interrupted;
                     }
-                    // The session left behind answered its cancelled prompt: no server is suspected wedged, and one this
-                    // open starts (the last session left the one before) is not bounded, as no first open is.
-                    opened = agents.open_session(&thread, preset, cwd.clone(), None, rules.clone(), false) => match opened {
+                    opened = agents.open_session(&thread, preset, cwd.clone(), None, rules.clone()) => match opened {
                         Ok(opened) => opened,
                         Err(refusal) => {
                             drop(held);
@@ -992,7 +990,7 @@ async fn begin(
             let (session, session_use) = tokio::select! {
                 biased;
                 () = context.cancel.cancelled() => return Err((TurnEnd::Interrupted, false)),
-                opened = agents.open_session(&thread, preset, cwd, open_stored, rules, abandoned) => match opened {
+                opened = agents.open_session(&thread, preset, cwd, open_stored, rules) => match opened {
                     Ok(opened) => opened,
                     Err(refusal) => return Err(refused(refusal)),
                 },

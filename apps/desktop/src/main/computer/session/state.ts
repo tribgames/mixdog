@@ -150,7 +150,7 @@ export function createSessionState(host: SessionStateHost) {
   /** The frame a pixel command names, still fresh and still where it was. */
   async function requireValidFrame(command: ComputerCommand): Promise<CaptureFrame> {
     const frameId = String(command.frame_id || '');
-    if (!frameId) throw new Error('frame_id is required for pixel coordinates');
+    if (!frameId) throw new Error('stale_frame: frame_id is required for pixel coordinates; capture with pixels (state, som, or vision) first');
     const frame = framesBySession.get(sessionIdFor(command))?.get(frameId);
     if (!frame) throw new Error(`stale_frame: unknown frame_id ${frameId} in this session`);
     if (!isFreshComputerObservation(frame.capturedAt, performance.now())) {

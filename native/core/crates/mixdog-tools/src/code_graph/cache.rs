@@ -1,16 +1,15 @@
-//! The code graph's on-disk cache: what Node's `disk-cache.mjs` does for a graph, in the Rust
-//! core's own format. `<dir>/manifest.json` maps a root's key to `{hash, builtAt, bytes, root}`
-//! and `<dir>/<hash>.json` holds that root's parsed files, each with the size and modification
-//! time it was parsed at. A build reuses a cached file only while both still match (the
-//! signature check), so a stale entry never answers a query.
+//! The code graph's on-disk cache: `<dir>/manifest.json` maps a root's key to
+//! `{hash, builtAt, bytes, root}`, `<dir>/<hash>.cgidx` holds a sectioned binary snapshot
+//! (format version 8), and `<dir>/<hash>.cglog` holds bounded append-only delta frames for
+//! incremental edits until compaction. A build reuses a cached file only while its `(size, mtime_ns)`
+//! and digest still match, so a stale entry never answers a query. Legacy v6 `.json` payloads are
+//! automatically rebuilt on first load and swept on the next flush.
 //!
-//! The hash is the first 16 hex characters of SHA-256 over the root's key, as in Node. The key is
-//! the workspace's shared path key (case-insensitive on Windows), the same everywhere. Writes are
-//! debounced (250 ms), atomic (temp file then rename), merged into the manifest as it stands,
-//! pruned to 24 roots and `MIXDOG_CODE_GRAPH_CACHE_MAX_MB` (default 80, at least 1) oldest first,
-//! and followed by a sweep of orphaned payloads and aged temp files. Node's call-site sidecar and
-//! legacy single-file cleanup have no counterpart: the Rust graph rebuilds calls with the file,
-//! and Node's files are not ours.
+//! The hash is the first 16 hex characters of SHA-256 over the root's key. The key is the
+//! workspace's shared path key (case-insensitive on Windows), the same everywhere. Writes are
+//! debounced (250 ms), atomic for snapshots and checksummed-frame appends for deltas, merged into
+//! the manifest as it stands, pruned to 24 roots and `MIXDOG_CODE_GRAPH_CACHE_MAX_MB` (default 80,
+//! at least 1) oldest first, and followed by a sweep of orphaned payloads and aged temp files.
 //!
 //! Every file operation here runs on a thread of the graph helper (`engine`): its build, maintenance or flush thread.
 #![allow(
@@ -20,20 +19,21 @@
 )]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::graph::{Graph, Node, WordTable, inventory_signature};
+use super::graph::{DirSnapshot, FastVerify, Graph, inventory_signature};
 use super::roots::{identity_key, path_key};
+use super::store::{self, PersistDelta, StreamedSnapshot};
+#[cfg(test)]
 use super::symbols::Sym;
 
-const FORMAT_VERSION: u32 = 6;
 /// `CODE_GRAPH_DISK_MAX_ENTRIES`.
 const MAX_ENTRIES: usize = 24;
 const DEFAULT_MAX_MB: f64 = 80.0;
@@ -44,7 +44,7 @@ const ORPHAN_TMP_MIN_AGE: Duration = Duration::from_millis(120_000);
 
 /// A `&'static str` for a kind or language read back from disk. The vocabulary is a few dozen
 /// words, so each distinct word is leaked once.
-fn intern(word: &str) -> &'static str {
+pub(super) fn intern(word: &str) -> &'static str {
     static WORDS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let mut words = WORDS.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(known) = words.get(word) {
@@ -55,6 +55,7 @@ fn intern(word: &str) -> &'static str {
     leaked
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 pub(super) struct CachedSymbol {
     name: String,
@@ -68,6 +69,7 @@ pub(super) struct CachedSymbol {
     parent: String,
 }
 
+#[cfg(test)]
 impl CachedSymbol {
     fn of(symbol: Sym<'_>) -> Self {
         Self {
@@ -91,6 +93,7 @@ impl CachedSymbol {
             end_line: self.end_line,
             start_col: self.start_col,
             end_col: self.end_col,
+            decl_col: 0,
             exported: self.exported,
             sig: &self.sig,
             parent: &self.parent,
@@ -98,7 +101,8 @@ impl CachedSymbol {
     }
 }
 
-/// One parsed file and the signature it was parsed at.
+/// One parsed file and the signature it was parsed at (used by cache unit tests).
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 pub(super) struct CachedFile {
     pub rel: String,
@@ -113,82 +117,11 @@ pub(super) struct CachedFile {
     pub(super) go_package_name: String,
     pub(super) top_level_types: Vec<String>,
     pub(super) tokens: Vec<String>,
-    /// The Node-model bytes of the file's call sites (`None`: none were extracted); the call sites themselves are
-    /// extracted from the source when a query asks.
     pub(super) calls_bytes: Option<u64>,
-    /// SHA-256 (hex) of the bytes the record was parsed from; a record without one (an older schema) is parsed again.
     #[serde(default)]
     pub(super) digest: String,
-    /// The wall clock (ms since the epoch) just before the parsed bytes were read; 0: unknown.
     #[serde(default)]
     pub(super) read_at_ms: u64,
-}
-
-/// A [`CachedFile`] written straight from a graph node: the token lists are borrowed, so persisting a graph copies
-/// none of them. No source text is stored: queries read it from the file when they need it.
-#[derive(Serialize)]
-struct FileRef<'a> {
-    rel: &'a str,
-    size: u64,
-    mtime_ns: u64,
-    parse_error: &'a str,
-    symbols: Vec<CachedSymbol>,
-    raw_imports: &'a [String],
-    package_name: &'a str,
-    namespace_name: &'a str,
-    go_package_name: &'a str,
-    top_level_types: &'a [String],
-    tokens: Vec<&'a str>,
-    calls_bytes: Option<u64>,
-    digest: String,
-    read_at_ms: u64,
-}
-
-impl<'a> FileRef<'a> {
-    /// `None` for a node with no signature (it was never read from a file).
-    fn of(node: &'a Node, words: &'a WordTable) -> Option<Self> {
-        let (size, mtime_ns) = node.fingerprint?;
-        Some(Self {
-            rel: &node.rel,
-            size,
-            mtime_ns,
-            parse_error: &node.parse_error,
-            symbols: node.symbols.iter().map(CachedSymbol::of).collect(),
-            raw_imports: &node.raw_imports,
-            package_name: &node.package_name,
-            namespace_name: &node.namespace_name,
-            go_package_name: &node.go_package_name,
-            top_level_types: &node.top_level_types,
-            tokens: node.tokens.iter().map(|id| words.get(*id)).collect(),
-            calls_bytes: node.calls_bytes,
-            digest: super::graph::digest_hex(&node.digest),
-            read_at_ms: node.read_at_ms,
-        })
-    }
-}
-
-/// The files of a built graph, serialised at flush time from the graph itself (no staged copy of its text).
-pub(super) struct GraphFiles(pub(super) Arc<Graph>);
-
-impl Serialize for GraphFiles {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let words = self.0.word_table();
-        serializer.collect_seq(self.0.nodes.iter().filter_map(|node| FileRef::of(node, &words)))
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Payload<T> {
-    version: u32,
-    key: String,
-    /// The [`Ledger`] lifetime the receipts are revisions of: a payload outlives the process, a ledger does not, so
-    /// receipts are trusted only by the lifetime that wrote them (an older payload has none).
-    #[serde(default)]
-    epoch: String,
-    /// The revisions of the hinted files this payload's generation processed, by file identity.
-    #[serde(default)]
-    receipts: Receipts,
-    files: T,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -201,17 +134,22 @@ struct Row {
     root: String,
 }
 
-/// The write a staged graph runs at a flush, and again at the next one when it failed.
-type StagedWrite = Box<dyn Fn(&mut dyn io::Write) -> io::Result<()> + Send>;
+enum StagedKind {
+    /// A held graph generation, held weakly so staging never pins an evicted graph past the heap
+    /// budget. When `delta` is `Some` and a base `.cgidx` snapshot is already on disk, flush
+    /// appends one bounded delta frame to `.cglog` instead of rewriting the whole snapshot.
+    Graph { weak: Weak<Graph>, epoch: String, receipts: Receipts, delta: Option<PersistDelta> },
+    #[cfg(test)]
+    StrongGraph { graph: Arc<Graph>, epoch: String, receipts: Receipts },
+    #[cfg(test)]
+    Files { files: Vec<CachedFile>, epoch: String, receipts: Receipts },
+}
 
 struct Staged {
     root: String,
-    write: StagedWrite,
     built_at: i64,
-    /// The graph a queued write reads, held weakly: a staged write must not keep a graph alive that the cache evicted and no
-    /// call uses (it would count against the heap budget until the flush). A graph gone by the flush is not written.
-    released: Option<std::sync::Weak<Graph>>,
     generation: u64,
+    kind: StagedKind,
 }
 
 /// The bound on the heap of all held graphs. Node's `CODE_GRAPH_MEMORY_MAX_BYTES` is 48 MiB of its own estimate and it
@@ -354,6 +292,9 @@ struct LedgerState {
 /// per lifetime) with its receipts, and receipts of another epoch are not trusted: a hinted file of such a payload is parsed.
 pub(super) struct Ledger {
     epoch: String,
+    /// Monotonic revision of the latest published write; read lock-free by single-flight waiters
+    /// so arriving callers never block on a writer holding `state`.
+    published_rev: AtomicU64,
     state: Mutex<LedgerState>,
     #[cfg(test)]
     hooks: Mutex<LedgerHooks>,
@@ -363,6 +304,7 @@ impl Ledger {
     pub(super) fn new() -> Self {
         Self {
             epoch: uuid::Uuid::new_v4().simple().to_string(),
+            published_rev: AtomicU64::new(0),
             state: Mutex::default(),
             #[cfg(test)]
             hooks: Mutex::default(),
@@ -400,6 +342,7 @@ impl Ledger {
         #[cfg(test)]
         self.hook(|h| &mut h.under_note);
         state.latest.insert(path.to_owned(), revision);
+        self.published_rev.store(revision, Ordering::Release);
         revision
     }
 
@@ -415,14 +358,20 @@ impl Ledger {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).latest.len()
     }
 
-    /// The latest revision of every path under root `key` (on a path boundary), by identity, and of [`Self::UNKNOWN`]. Non-destructive and no
-    /// filesystem access: the identities were resolved when the notices were ingested. The lock is released before the
-    /// caller does any work with it.
-    pub(super) fn snapshot(&self, key: &str) -> Receipts {
+    /// Latest published ledger revision, read lock-free so callers entering `single_flight`
+    /// never block behind a write holding `state`.
+    pub(super) fn revision(&self) -> u64 {
+        self.published_rev.load(Ordering::Acquire)
+    }
+
+    /// The latest revision of every path under root `key` (on a path boundary), by identity, and of [`Self::UNKNOWN`],
+    /// together with the monotonic ledger revision observed atomically under the same lock.
+    pub(super) fn snapshot_with_rev(&self, key: &str) -> (u64, Receipts) {
         #[cfg(test)]
         self.hook(|h| &mut h.before_snapshot);
         let prefix = format!("{}/", key.trim_end_matches('/'));
         let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rev = state.next;
         let seen: Receipts = state
             .latest
             .iter()
@@ -432,7 +381,14 @@ impl Ledger {
         drop(state);
         #[cfg(test)]
         self.hook(|h| &mut h.after_snapshot);
-        seen
+        (rev, seen)
+    }
+
+    /// The latest revision of every path under root `key` (on a path boundary), by identity, and of [`Self::UNKNOWN`]. Non-destructive and no
+    /// filesystem access: the identities were resolved when the notices were ingested. The lock is released before the
+    /// caller does any work with it.
+    pub(super) fn snapshot(&self, key: &str) -> Receipts {
+        self.snapshot_with_rev(key).1
     }
 }
 /// The cache directory as it is stored: `manifest.json`, the payloads its rows name and `heap.note`. A root is removed from
@@ -501,29 +457,50 @@ impl DiskCatalog {
             }
         }
         for hash in hashes {
-            let file = self.dir.join(format!("{hash}.json"));
-            if !file.exists() {
-                continue;
-            }
-            match std::fs::remove_file(&file) {
-                Ok(()) => removed.push(file.to_string_lossy().into_owned()),
-                Err(_) => kept.push(file),
+            for ext in ["cgidx", "cglog", "json"] {
+                let file = self.dir.join(format!("{hash}.{ext}"));
+                if !file.exists() {
+                    continue;
+                }
+                match std::fs::remove_file(&file) {
+                    Ok(()) => removed.push(file.to_string_lossy().into_owned()),
+                    Err(_) => kept.push(file),
+                }
             }
         }
         kept
     }
 }
 
-/// A root's payload as read back: its files by rel, the receipts it carries and whether another lifetime of the ledger (an
-/// earlier worker) wrote it.
+/// Per-root single-flight coordinator: one leader reconciles the root while overlapping callers
+/// wait on the condvar and adopt the leader's published generation directly when no new ledger
+/// write arrived after the leader took its snapshot.
+struct RootFlight {
+    /// Serialises leaders, `reparse_files`, and `forget` (also held by `#[cfg(test)] hold_root`).
+    turn: Arc<Mutex<()>>,
+    state: Mutex<FlightState>,
+    cv: Condvar,
+}
+
+impl Default for RootFlight {
+    fn default() -> Self {
+        Self { turn: Arc::new(Mutex::new(())), state: Mutex::default(), cv: Condvar::new() }
+    }
+}
+
 #[derive(Default)]
-pub(super) struct DiskCopy {
-    pub files: HashMap<String, CachedFile>,
-    /// Empty unless the payload was written in this lifetime of the ledger (see [`Ledger`]).
-    pub receipts: Receipts,
-    /// Written by another lifetime: no notice of this one covers what changed since, so a record stands only once its source
-    /// is verified against its digest.
-    pub foreign: bool,
+struct FlightState {
+    in_flight: bool,
+    completed_flight: u64,
+    waiters: usize,
+    last: Option<FlightOutcome>,
+}
+
+struct FlightOutcome {
+    ledger_rev: u64,
+    result: Result<Arc<Graph>, String>,
+    retained: bool,
+    generation: u64,
 }
 
 /// Each written path as the ledger names it ([`identity_key`], resolved when the write is noticed), or `None` for a path with
@@ -550,9 +527,9 @@ pub struct GraphCache {
     /// `graph_heap_max_bytes` of real heap. A generation stays until a newer one of its root replaces it or the budget
     /// evicts it.
     graphs: Arc<Mutex<Vec<Held>>>,
-    /// One lock per root: a root's refresh (choosing its base, reconciling it with the tree, publishing) is single-flight,
-    /// and the refreshes of different roots never wait on each other.
-    roots: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// One single-flight coordinator per root: overlapping callers adopt the leader's published
+    /// generation instead of reconciling sequentially, while different roots proceed independently.
+    roots: Mutex<HashMap<String, Arc<RootFlight>>>,
     /// Files whose record must not be reused ([`Ledger`]): the session's own writes and sources found not to be their
     /// record's. The inventory is the authority on what changed; these force a re-read the stamp could not show.
     ledger: Arc<Ledger>,
@@ -570,6 +547,8 @@ pub struct GraphCache {
     graph_heap_max_bytes: u64,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    reconciles: std::sync::atomic::AtomicUsize,
     /// Serialises the commit (merge, write, prune, sweep) within this helper.
     commit: Mutex<()>,
     /// Node's resident graphs (`memory-cache.mjs`), least recently used first: per project root, the indexed
@@ -848,15 +827,17 @@ mod tests {
         let proj = root(tmp.path(), "p");
         cache.stage(&proj, vec![file("a.mjs", "x")]);
         cache.flush().unwrap();
-        std::fs::write(dir.join(format!("{}.json", hash_of(&identity_key(&proj).unwrap()))), "{ torn").unwrap();
+        std::fs::write(dir.join(format!("{}.cgidx", hash_of(&identity_key(&proj).unwrap()))), "{ torn").unwrap();
         assert!(cache.load(&proj).is_none(), "a torn payload is not trusted");
+        std::fs::write(dir.join("0123456789abcdef.cgidx"), "{}").unwrap();
         std::fs::write(dir.join("0123456789abcdef.json"), "{}").unwrap();
         std::fs::write(dir.join("manifest.json"), "{ torn").unwrap();
         assert!(cache.roots().is_empty(), "a torn manifest lists nothing");
         let other = root(tmp.path(), "q");
         cache.stage(&other, vec![file("a.mjs", "y")]);
         cache.flush().unwrap();
-        assert!(!dir.join("0123456789abcdef.json").exists(), "an unreferenced payload is swept");
+        assert!(!dir.join("0123456789abcdef.cgidx").exists(), "an unreferenced payload is swept");
+        assert!(!dir.join("0123456789abcdef.json").exists(), "a legacy json payload is swept");
     }
 
     /// Two calls on one resident graph: a prune (the end of one call) and a query of another call that starts on the
@@ -944,7 +925,7 @@ mod tests {
         let cache = GraphCache::new(dir.clone());
         let (blocked, free) = (root(tmp.path(), "Blocked"), root(tmp.path(), "Free"));
         // A folder where the blocked root's payload goes: the rename over it fails.
-        let blocker = dir.join(format!("{}.json", hash_of(&identity_key(&blocked).unwrap())));
+        let blocker = dir.join(format!("{}.cgidx", hash_of(&identity_key(&blocked).unwrap())));
         std::fs::create_dir_all(&blocker).unwrap();
         for proj in [&blocked, &free] {
             cache.stage(proj, vec![file("a.mjs", "export const a = 1;")]);
@@ -997,6 +978,8 @@ impl GraphCache {
             graph_heap_max_bytes: (env_count("MIXDOG_CODE_GRAPH_HEAP_MAX_MB", DEFAULT_GRAPH_HEAP_MB, 1.0) * 1024.0 * 1024.0).floor() as u64,
             #[cfg(test)]
             builds: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            reconciles: std::sync::atomic::AtomicUsize::new(0),
             commit: Mutex::new(()),
             resident: Mutex::default(),
             // `CODE_GRAPH_MEMORY_MAX_ENTRIES` and `CODE_GRAPH_MEMORY_MAX_BYTES`.
@@ -1065,29 +1048,102 @@ impl GraphCache {
         bytes + self.retired_bytes(all) <= self.graph_heap_max_bytes
     }
 
+    /// Runs `work` under single-flight coordination for `flight`: at most one leader reconciles the
+    /// root at a time, while concurrent callers sleep on `flight.cv` and directly adopt the leader's
+    /// published generation whenever no newer ledger revision arrived after the leader took its
+    /// snapshot. If a write arrived after the leader's snapshot, the waiter loops to lead a fresh
+    /// reconcile so no write is ever missed.
+    fn single_flight(&self, flight: &Arc<RootFlight>, mut work: impl FnMut() -> (u64, Result<Arc<Graph>, String>, bool, u64)) -> Result<Arc<Graph>, String> {
+        struct LeaderGuard<'a> {
+            flight: &'a RootFlight,
+            armed: bool,
+        }
+        impl Drop for LeaderGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let mut state = self.flight.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.in_flight = false;
+                state.completed_flight += 1;
+                state.last = None;
+                self.flight.cv.notify_all();
+            }
+        }
+
+        let mut arrival_rev = self.ledger.revision();
+        loop {
+            let mut state = flight.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.in_flight {
+                let target = state.completed_flight + 1;
+                state.waiters += 1;
+                let waited = Instant::now();
+                while state.completed_flight < target {
+                    state = flight.cv.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                note(|t| t.root_wait_ms += elapsed_ms(waited));
+                state.waiters -= 1;
+                let adopted = state
+                    .last
+                    .as_ref()
+                    .filter(|outcome| outcome.ledger_rev >= arrival_rev)
+                    .map(|outcome| (outcome.result.clone(), outcome.retained, outcome.generation));
+                if state.waiters == 0 {
+                    state.last = None;
+                }
+                drop(state);
+                if let Some((result, retained, generation)) = adopted {
+                    note(|t| {
+                        t.retained = Some(retained);
+                        if generation != 0 {
+                            t.generation = generation;
+                        }
+                    });
+                    return result;
+                }
+                arrival_rev = self.ledger.revision();
+                continue;
+            }
+            state.in_flight = true;
+            drop(state);
+
+            let mut guard = LeaderGuard { flight, armed: true };
+            let waited = Instant::now();
+            let _turn = flight.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            note(|t| t.root_wait_ms += elapsed_ms(waited));
+            let (ledger_rev, result, retained, generation) = work();
+            drop(_turn);
+
+            let mut state = flight.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.armed = false;
+            state.in_flight = false;
+            state.completed_flight += 1;
+            if state.waiters > 0 {
+                state.last = Some(FlightOutcome { ledger_rev, result: result.clone(), retained, generation });
+            } else {
+                state.last = None;
+            }
+            flight.cv.notify_all();
+            return result;
+        }
+    }
+
     /// The graph of `root` as its tree is now. Before answering, the held generation is reconciled with the current
     /// eligible files and resolver inputs, whoever changed them: files added or changed are parsed, files gone or no longer
     /// eligible are left out, the links are made again over the result, and the new generation replaces the old in one
     /// step. A file that did not change keeps its parse. Nothing drops a graph because a file changed. The refresh is
-    /// single-flight per root (a second caller of the root waits its turn and then finds the published generation current);
-    /// other roots proceed independently, and persistence happens after the call, outside this turn. A scoped build
-    /// (`excluded` roots) is never held, as Node's `cache: false`.
+    /// single-flight per root with waiter adoption (callers arriving during a reconcile adopt the generation the leader
+    /// publishes instead of reconciling again sequentially); other roots proceed independently, and persistence happens
+    /// after the call, outside this turn.
     pub(super) fn graph(&self, root: &Path, excluded: &[PathBuf]) -> Result<Lease, String> {
-        if !excluded.is_empty() {
-            let key = identity_key(root)?;
-            let held = scoped_key(&key, excluded);
-            let lock = self.root_lock(&held);
-            let waited = Instant::now();
-            let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            note(|t| t.root_wait_ms += elapsed_ms(waited));
-            return self.reconcile_scoped(root, &key, &held, excluded).map(|graph| Lease { graph });
-        }
         let key = identity_key(root)?;
-        let lock = self.root_lock(&key);
-        let waited = Instant::now();
-        let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        note(|t| t.root_wait_ms += elapsed_ms(waited));
-        self.reconcile(root, &key).map(|graph| Lease { graph })
+        if !excluded.is_empty() {
+            let held = scoped_key(&key, excluded);
+            let flight = self.root_flight(&held);
+            return self.single_flight(&flight, || self.reconcile_scoped(root, &key, &held, excluded)).map(|graph| Lease { graph });
+        }
+        let flight = self.root_flight(&key);
+        self.single_flight(&flight, || self.reconcile(root, &key)).map(|graph| Lease { graph })
     }
 
     /// Re-parses only `rels` (and/or re-links manifests when `force_relink` is set) against the
@@ -1095,9 +1151,9 @@ impl GraphCache {
     pub(super) fn reparse_files(&self, root: &Path, excluded: &[PathBuf], from: &Arc<Graph>, rels: &[String], force_relink: bool) -> Result<Lease, String> {
         let key = identity_key(root)?;
         let held = if excluded.is_empty() { key.clone() } else { scoped_key(&key, excluded) };
-        let lock = self.root_lock(&held);
+        let flight = self.root_flight(&held);
         let waited = Instant::now();
-        let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = flight.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         note(|t| t.root_wait_ms += elapsed_ms(waited));
         let hints = self.ledger.snapshot(&key);
         let base = self.current(&held).unwrap_or_else(|| from.clone());
@@ -1114,7 +1170,7 @@ impl GraphCache {
             note(|t| t.retained = Some(true));
             return Ok(Lease { graph: base });
         }
-        let graph = base.reparse_subset(&key, rels, &hints, force_relink, excluded.is_empty().then_some(self))?;
+        let (graph, delta) = base.reparse_subset(&key, rels, &hints, force_relink, excluded.is_empty().then_some(self))?;
         drop(base);
         let generation = if excluded.is_empty() { self.generations.fetch_add(1, Ordering::SeqCst) + 1 } else { 0 };
         let admitting = Instant::now();
@@ -1127,38 +1183,22 @@ impl GraphCache {
             }
         });
         if excluded.is_empty() && kept && !graph.unchanged {
-            self.stage_held(root, &key, &graph, generation);
+            self.stage_held(root, &key, &graph, generation, Some(delta));
         }
         Ok(Lease { graph })
     }
 
-    /// One refresh, inside the root's turn: the inventory of the tree, the base chosen once, the generation made over it
-    /// and published.
-    fn reconcile(&self, root: &Path, key: &str) -> Result<Arc<Graph>, String> {
-        // The hints before the inventory: a write noted after this snapshot is not acknowledged by this refresh, and one
-        // noted before it has its bytes in the inventory that follows.
-        let hints = self.ledger.snapshot(key);
-        let entries = Graph::inventory(root, key, &[])?;
-        self.reconcile_over(root, key, hints, entries)
-    }
-
-    /// [`reconcile`](Self::reconcile) over an inventory taken after `hints` were: a warm's, which measured the tree with it.
-    fn reconcile_over(&self, root: &Path, key: &str, hints: Receipts, entries: Vec<super::graph::Entry>) -> Result<Arc<Graph>, String> {
-        let signature = inventory_signature(&entries);
-        let base = self.current(key);
-        if let Some(base) = &base
-            && base.signature == signature
-            && hints.iter().all(|(identity, revision)| base.receipts.get(identity) == Some(revision))
-            && base.is_fresh()
-        {
-            note(|t| t.retained = Some(true));
-            return Ok(base.clone());
-        }
-        #[cfg(test)]
-        self.builds.fetch_add(1, Ordering::SeqCst);
-        let graph = match &base {
-            Some(base) => base.refreshed(key, &entries, &hints, self)?,
-            None => Graph::first(root, key, &entries, &hints, self)?,
+    /// Publishes a newly built or incrementally refreshed whole-root generation.
+    fn publish_whole(
+        &self,
+        root: &Path,
+        key: &str,
+        base: Option<Arc<Graph>>,
+        built: Result<(Arc<Graph>, Option<PersistDelta>), String>,
+    ) -> (Result<Arc<Graph>, String>, bool, u64) {
+        let (graph, delta) = match built {
+            Ok(pair) => pair,
+            Err(err) => return (Err(err), false, 0),
         };
         // The old generation no longer counts against the budget the new one is admitted under (unless a call still uses it).
         drop(base);
@@ -1174,7 +1214,7 @@ impl GraphCache {
             // Only a generation the cache keeps is queued for the disk: what is staged stays alive until it is written, so
             // staging a graph over the budget would keep it in memory beside the budget.
             if !graph.unchanged {
-                self.stage_held(root, key, &graph, generation);
+                self.stage_held(root, key, &graph, generation, delta);
             }
         } else {
             tracing::info!(
@@ -1186,16 +1226,125 @@ impl GraphCache {
                 "code_graph generation not retained: over the held budget (an estimate); it serves this query and is rebuilt on the next"
             );
         }
-        Ok(graph)
+        (Ok(graph), kept, generation)
+    }
+
+    /// Attempts fast synchronous directory verification on an existing in-memory `base` graph.
+    /// Returns `Some(Ok(rels_to_reparse, resolver_ok))` when structure and ignore rules are
+    /// unchanged (avoiding a full `ignore::WalkBuilder` walk), or `None` when a full walk is needed.
+    fn try_fast_verify(&self, base: &Graph, key: &str, hints: &Receipts) -> Option<(Vec<String>, bool)> {
+        if base.incomplete() || base.source_stale() {
+            return None;
+        }
+        let mut to_reparse = match base.verify_dir_snapshot()? {
+            FastVerify::Unchanged => Vec::new(),
+            FastVerify::Modified(rels) => rels,
+            FastVerify::FallbackFullWalk => return None,
+        };
+        let base_key = key.trim_end_matches('/');
+        for (identity, rev) in hints {
+            if base.receipts.get(identity) == Some(rev) {
+                continue;
+            }
+            if identity == Ledger::UNKNOWN {
+                return None;
+            }
+            let rel = base.rel_for_identity(base_key, identity)?;
+            if !to_reparse.iter().any(|r| r == rel) {
+                to_reparse.push(rel.to_owned());
+            }
+        }
+        let resolver_ok = base.resolver_inputs_current();
+        Some((to_reparse, resolver_ok))
+    }
+
+    /// One refresh, inside the root's turn: the inventory of the tree, the base chosen once, the generation made over it
+    /// and published. Returns `(ledger_rev, result, retained, generation)`.
+    fn reconcile(&self, root: &Path, key: &str) -> (u64, Result<Arc<Graph>, String>, bool, u64) {
+        #[cfg(test)]
+        self.reconciles.fetch_add(1, Ordering::SeqCst);
+        // The hints before the inventory: a write noted after this snapshot is not acknowledged by this refresh, and one
+        // noted before it has its bytes in the inventory that follows.
+        let (ledger_rev, hints) = self.ledger.snapshot_with_rev(key);
+        if let Some(base) = self.current(key)
+            && let Some((to_reparse, resolver_ok)) = self.try_fast_verify(&base, key, &hints)
+        {
+            if to_reparse.is_empty() && resolver_ok {
+                note(|t| t.retained = Some(true));
+                return (ledger_rev, Ok(base), true, 0);
+            }
+            #[cfg(test)]
+            self.builds.fetch_add(1, Ordering::SeqCst);
+            let built = base.reparse_subset(key, &to_reparse, &hints, !resolver_ok, Some(self)).map(|(g, d)| (g, Some(d)));
+            let (res, retained, generation) = self.publish_whole(root, key, Some(base), built);
+            return (ledger_rev, res, retained, generation);
+        }
+        let (entries, dir_snapshot) = match Graph::inventory_with_snapshot(root, key, &[]) {
+            Ok(pair) => pair,
+            Err(err) => return (ledger_rev, Err(err), false, 0),
+        };
+        let (res, retained, generation) = self.reconcile_over_meta(root, key, hints, entries, dir_snapshot);
+        (ledger_rev, res, retained, generation)
+    }
+
+    /// [`reconcile`](Self::reconcile) over an inventory taken after `hints` were: a warm's, which measured the tree with it.
+    fn reconcile_over_meta(
+        &self,
+        root: &Path,
+        key: &str,
+        hints: Receipts,
+        entries: Vec<super::graph::Entry>,
+        dir_snapshot: Option<Arc<DirSnapshot>>,
+    ) -> (Result<Arc<Graph>, String>, bool, u64) {
+        let signature = inventory_signature(&entries);
+        let base = self.current(key);
+        if let Some(base) = &base
+            && base.signature == signature
+            && hints.iter().all(|(identity, revision)| base.receipts.get(identity) == Some(revision))
+            && base.is_fresh()
+        {
+            note(|t| t.retained = Some(true));
+            return (Ok(base.clone()), true, 0);
+        }
+        #[cfg(test)]
+        self.builds.fetch_add(1, Ordering::SeqCst);
+        let built = match &base {
+            Some(base) => base.refreshed(key, &entries, &hints, self, dir_snapshot),
+            None => Graph::first(root, key, &entries, &hints, self, dir_snapshot),
+        };
+        self.publish_whole(root, key, base, built)
     }
 
     /// [`reconcile`](Self::reconcile) of a scoped build (`root` minus its nested project roots `excluded`), held in memory
     /// under `held` and never written to the disk (the disk copy is the whole root's): the next call over the same scope
     /// refreshes it as a whole root's generation is refreshed, by the same fingerprints, hints and resolver inputs, instead
     /// of parsing every file again.
-    fn reconcile_scoped(&self, root: &Path, key: &str, held: &str, excluded: &[PathBuf]) -> Result<Arc<Graph>, String> {
-        let hints = self.ledger.snapshot(key);
-        let entries = Graph::inventory(root, key, excluded)?;
+    fn reconcile_scoped(&self, root: &Path, key: &str, held: &str, excluded: &[PathBuf]) -> (u64, Result<Arc<Graph>, String>, bool, u64) {
+        #[cfg(test)]
+        self.reconciles.fetch_add(1, Ordering::SeqCst);
+        let (ledger_rev, hints) = self.ledger.snapshot_with_rev(key);
+        if let Some(base) = self.current(held)
+            && let Some((to_reparse, resolver_ok)) = self.try_fast_verify(&base, key, &hints)
+        {
+            if to_reparse.is_empty() && resolver_ok {
+                note(|t| t.retained = Some(true));
+                return (ledger_rev, Ok(base), true, 0);
+            }
+            #[cfg(test)]
+            self.builds.fetch_add(1, Ordering::SeqCst);
+            let graph = match base.reparse_subset(key, &to_reparse, &hints, !resolver_ok, None) {
+                Ok((g, _)) => g,
+                Err(err) => return (ledger_rev, Err(err), false, 0),
+            };
+            drop(base);
+            let kept = self.hold_with(held.to_owned(), graph.clone(), false);
+            note(|t| t.retained = Some(kept));
+            return (ledger_rev, Ok(graph), kept, 0);
+        }
+        let (entries, dir_snapshot) = match Graph::inventory_with_snapshot(root, key, excluded) {
+            Ok(pair) => pair,
+            Err(err) => return (ledger_rev, Err(err), false, 0),
+        };
         let signature = inventory_signature(&entries);
         let base = self.current(held);
         if let Some(base) = &base
@@ -1204,26 +1353,32 @@ impl GraphCache {
             && base.is_fresh()
         {
             note(|t| t.retained = Some(true));
-            return Ok(base.clone());
+            return (ledger_rev, Ok(base.clone()), true, 0);
         }
         #[cfg(test)]
         self.builds.fetch_add(1, Ordering::SeqCst);
         let graph = match &base {
-            Some(base) => base.refreshed(key, &entries, &hints, self)?,
-            None => Graph::scoped(root, key, &entries)?,
+            Some(base) => match base.refreshed(key, &entries, &hints, self, dir_snapshot) {
+                Ok((g, _)) => g,
+                Err(err) => return (ledger_rev, Err(err), false, 0),
+            },
+            None => match Graph::scoped(root, key, &entries, dir_snapshot) {
+                Ok(g) => g,
+                Err(err) => return (ledger_rev, Err(err), false, 0),
+            },
         };
         drop(base);
         let kept = self.hold_with(held.to_owned(), graph.clone(), false);
         note(|t| t.retained = Some(kept));
-        Ok(graph)
+        (ledger_rev, Ok(graph), kept, 0)
     }
 
     pub(super) fn ledger(&self) -> Arc<Ledger> {
         self.ledger.clone()
     }
 
-    fn root_lock(&self, key: &str) -> Arc<Mutex<()>> {
-        self.roots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.to_owned()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+    fn root_flight(&self, key: &str) -> Arc<RootFlight> {
+        self.roots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.to_owned()).or_insert_with(|| Arc::new(RootFlight::default())).clone()
     }
 
     /// The warm of a project: loads its graph only when the same admission rule that would keep it says it is kept.
@@ -1234,14 +1389,14 @@ impl GraphCache {
         let Ok(key) = identity_key(root) else { return };
         // The hints before the inventory, as a refresh takes them: the warm's refresh is made over this inventory, not a second walk.
         let hints = self.ledger.snapshot(&key);
-        let Ok(entries) = Graph::inventory(root, &key, &[]) else { return };
+        let Ok((entries, dir_snapshot)) = Graph::inventory_with_snapshot(root, &key, &[]) else { return };
         let signature = inventory_signature(&entries);
         let Some((noted, bytes)) = self.heap_note(&key) else { return };
         let admitted = noted == signature && self.admits(bytes, &self.graphs.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         if admitted {
-            let lock = self.root_lock(&key);
-            let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ = self.reconcile_over(root, &key, hints, entries);
+            let flight = self.root_flight(&key);
+            let _turn = flight.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = self.reconcile_over_meta(root, &key, hints, entries, dir_snapshot);
         }
     }
 
@@ -1389,12 +1544,17 @@ impl GraphCache {
     /// Takes a root's refresh turn, as a refresh in progress would.
     #[cfg(test)]
     pub(super) fn hold_root(&self, root: &Path) -> Arc<Mutex<()>> {
-        self.root_lock(&identity_key(root).unwrap())
+        self.root_flight(&identity_key(root).unwrap()).turn.clone()
     }
 
     #[cfg(test)]
     pub(super) fn builds(&self) -> usize {
         self.builds.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(super) fn reconciles(&self) -> usize {
+        self.reconciles.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
@@ -1418,70 +1578,118 @@ impl GraphCache {
         self.catalog.read_manifest().into_values().filter(|row| !row.root.is_empty()).map(|row| PathBuf::from(row.root)).collect()
     }
 
-    /// The cached files of `root`, by rel, or none when there is no valid entry.
-    #[cfg(test)]
-    pub(super) fn load(&self, root: &Path) -> Option<HashMap<String, CachedFile>> {
-        self.load_with_receipts(root).map(|copy| copy.files)
-    }
-
-    /// The payload of `root`, with the receipts it carries trusted only when this lifetime of the ledger wrote it.
-    pub(super) fn load_with_receipts(&self, root: &Path) -> Option<DiskCopy> {
+    /// Streams `root`'s v8 `.cgidx` snapshot and optional `.cglog` overlay, decoding only records
+    /// accepted by `want_file` (or all live records when `None`).
+    pub(super) fn stream_snapshot(&self, root: &Path, want_file: Option<store::FileFilter<'_>>) -> Option<StreamedSnapshot> {
         let key = identity_key(root).ok()?;
         let row = self.catalog.read_manifest().remove(&key)?;
         if !is_cache_hash(&row.hash) {
             return None;
         }
-        let bytes = std::fs::read(self.catalog.dir.join(format!("{}.json", row.hash))).ok()?;
-        let payload: Payload<Vec<CachedFile>> = serde_json::from_slice(&bytes).ok()?;
-        drop(bytes);
-        (payload.version == FORMAT_VERSION && payload.key == key).then(|| {
-            let foreign = payload.epoch != self.ledger.epoch();
-            let receipts = if foreign { Receipts::new() } else { payload.receipts };
-            DiskCopy { files: payload.files.into_iter().map(|f| (f.rel.clone(), f)).collect(), receipts, foreign }
-        })
+        let idx_path = self.catalog.dir.join(format!("{}.cgidx", row.hash));
+        let log_path = self.catalog.dir.join(format!("{}.cglog", row.hash));
+        store::stream_snapshot(&idx_path, &log_path, &key, self.ledger.epoch(), want_file)
     }
 
-    /// Queues `root`'s parsed files for the next flush (the newest staging of a root wins). They are serialised
-    /// at the flush, straight into the payload file.
+    /// The cached files of `root`, by rel, or none when there is no valid entry (unit tests).
     #[cfg(test)]
-    pub(super) fn stage<T: Serialize + Send + 'static>(&self, root: &Path, files: T) {
-        self.stage_with(root, identity_key(root).unwrap(), files, Receipts::new());
+    pub(super) fn load(&self, root: &Path) -> Option<HashMap<String, CachedFile>> {
+        let streamed = self.stream_snapshot(root, None)?;
+        let mut files = HashMap::with_capacity(streamed.records.len());
+        for (rel, rec) in streamed.records {
+            let tokens = match rec.tokens {
+                store::DecodedTokens::Base(ids) => ids.iter().map(|&id| streamed.base_words[id as usize].clone()).collect(),
+                store::DecodedTokens::Delta(toks) => toks,
+            };
+            let digest = if rec.has_digest { super::graph::digest_hex(&rec.digest) } else { String::new() };
+            files.insert(
+                rel,
+                CachedFile {
+                    rel: rec.rel,
+                    size: rec.size,
+                    mtime_ns: rec.mtime_ns,
+                    parse_error: rec.parse_error,
+                    symbols: rec.symbols.iter().map(CachedSymbol::of).collect(),
+                    raw_imports: rec.raw_imports,
+                    package_name: rec.package_name,
+                    namespace_name: rec.namespace_name,
+                    go_package_name: rec.go_package_name,
+                    top_level_types: rec.top_level_types,
+                    tokens,
+                    calls_bytes: rec.calls_bytes,
+                    digest,
+                    read_at_ms: rec.read_at_ms,
+                },
+            );
+        }
+        Some(files)
     }
 
-    /// [`stage`](Self::stage) for files that processed `receipts`, under root identity `key`.
+    /// Queues synthetic `CachedFile` records for unit tests.
     #[cfg(test)]
-    pub(super) fn stage_with<T: Serialize + Send + 'static>(&self, root: &Path, key: String, files: T, receipts: Receipts) {
-        let payload = Payload { version: FORMAT_VERSION, key: key.clone(), epoch: self.ledger.epoch().to_owned(), receipts, files };
-        let write = Box::new(move |out: &mut dyn io::Write| serde_json::to_writer(out, &payload).map_err(io::Error::other));
-        let staged = Staged { root: root.to_string_lossy().into_owned(), write, built_at: now_ms(), released: None, generation: 0 };
+    pub(super) fn stage(&self, root: &Path, files: Vec<CachedFile>) {
+        self.stage_files(root, identity_key(root).unwrap(), files, Receipts::new());
+    }
+
+    #[cfg(test)]
+    pub(super) fn stage_files(&self, root: &Path, key: String, files: Vec<CachedFile>, receipts: Receipts) {
+        let staged = Staged {
+            root: root.to_string_lossy().into_owned(),
+            built_at: now_ms(),
+            generation: 0,
+            kind: StagedKind::Files { files, epoch: self.ledger.epoch().to_owned(), receipts },
+        };
         self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, staged);
     }
 
-    /// Queues a generation the cache keeps, as [`stage`](Self::stage) does, without keeping it alive.
-    fn stage_held(&self, root: &Path, key: &str, graph: &Arc<Graph>, generation: u64) {
+    /// Queues a built `Graph` (test helper for `Graph::build`).
+    #[cfg(test)]
+    pub(super) fn stage_graph(&self, root: &Path, key: String, graph: Arc<Graph>, receipts: Receipts) {
+        let staged = Staged {
+            root: root.to_string_lossy().into_owned(),
+            built_at: now_ms(),
+            generation: 0,
+            kind: StagedKind::StrongGraph { graph, epoch: self.ledger.epoch().to_owned(), receipts },
+        };
+        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, staged);
+    }
+
+    /// Queues a generation the cache keeps without keeping it alive, coalescing consecutive
+    /// incremental deltas that arrive before the debounced flush runs.
+    fn stage_held(&self, root: &Path, key: &str, graph: &Arc<Graph>, generation: u64, delta: Option<PersistDelta>) {
         let key = key.to_owned();
         let weak = Arc::downgrade(graph);
-        let reader = weak.clone();
-        let payload_key = key.clone();
-        let (epoch, receipts) = (self.ledger.epoch().to_owned(), graph.receipts.clone());
-        let write = Box::new(move |out: &mut dyn io::Write| {
-            let graph = reader.upgrade().ok_or_else(|| io::Error::other("graph released before it was written"))?;
-            let payload =
-                Payload { version: FORMAT_VERSION, key: payload_key.clone(), epoch: epoch.clone(), receipts: receipts.clone(), files: GraphFiles(graph) };
-            serde_json::to_writer(out, &payload).map_err(io::Error::other)
-        });
-        let staged = Staged { root: root.to_string_lossy().into_owned(), write, built_at: now_ms(), released: Some(weak), generation };
-        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, staged);
+        let epoch = self.ledger.epoch().to_owned();
+        let receipts = graph.receipts.clone();
+        let mut pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let merged_delta = match (pending.get(&key), delta) {
+            (Some(Staged { kind: StagedKind::Graph { delta: Some(prev), .. }, .. }), Some(next)) => {
+                let mut combined = prev.clone();
+                combined.merge(&next);
+                Some(combined)
+            }
+            (Some(Staged { kind: StagedKind::Graph { delta: None, .. }, .. }), _) => None,
+            (_, d) => d,
+        };
+        pending.insert(
+            key,
+            Staged {
+                root: root.to_string_lossy().into_owned(),
+                built_at: now_ms(),
+                generation,
+                kind: StagedKind::Graph { weak, epoch, receipts, delta: merged_delta },
+            },
+        );
     }
 
     pub(super) fn has_pending(&self) -> bool {
         !self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
     }
 
-    /// Writes what is staged: merge into the manifest as it stands, prune, sweep. Returns once every graph staged before it is
-    /// written: a write another flush already took is waited for. A root whose write fails stays staged (behind a newer staging
-    /// of it) and the others are written still; the first failure is the error, so a drain never acknowledges a graph that did
-    /// not reach the disk.
+    /// Writes what is staged: appends a bounded `.cglog` delta frame when a base `.cgidx` snapshot
+    /// already exists and the delta fits compaction thresholds, else streams a fresh `.cgidx`
+    /// snapshot atomically and removes any compacted `.cglog`. Merges into the manifest as it
+    /// stands, prunes, and sweeps orphans.
     pub fn flush(&self) -> io::Result<()> {
         // Queue for the commit before taking what is staged: a flush waiting its turn must not hold staged graphs.
         let _commit = self.commit.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1496,22 +1704,93 @@ impl GraphCache {
         let mut manifest = self.catalog.read_manifest();
         let (mut failure, mut unwritten, mut written) = (None, Vec::new(), Vec::new());
         for (key, entry) in staged {
-            // Held through the write, so a graph alive now is written whole.
-            let alive = match &entry.released {
-                Some(graph) => match graph.upgrade() {
-                    Some(graph) => Some(graph),
-                    None => continue,
-                },
-                None => None,
-            };
             let hash = hash_of(&key);
+            let idx_path = self.catalog.dir.join(format!("{hash}.cgidx"));
+            let log_path = self.catalog.dir.join(format!("{hash}.cglog"));
             let writing = Instant::now();
-            match write_atomic_with(&self.catalog.dir.join(format!("{hash}.json")), self.max_bytes, |out: &mut dyn io::Write| (entry.write)(out)) {
+            let outcome: io::Result<Option<(u64, u64)>> = match &entry.kind {
+                StagedKind::Graph { weak, epoch, receipts, delta } => {
+                    let Some(graph) = weak.upgrade() else {
+                        continue;
+                    };
+                    // Append an incremental delta frame when a committed base `.cgidx` exists and
+                    // `existing_log_len + frame_len <= base_len` (and total fits `self.max_bytes`).
+                    // This single doubling rule bounds amortized write, space, and cold-read
+                    // amplification to <= 2x without separate frame-count or file-ratio cutoffs.
+                    let base_bytes = manifest
+                        .get(&key)
+                        .filter(|row| row.hash == hash)
+                        .and_then(|_| std::fs::metadata(&idx_path).ok())
+                        .map(|m| m.len())
+                        .filter(|&len| len > 0);
+                    let mut appended: Option<io::Result<Option<(u64, u64)>>> = None;
+                    if let (Some(base_len), Some(delta)) = (base_bytes, delta.as_ref())
+                        && delta.changed_count() > 0
+                    {
+                        let existing_log_len = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+                        let max_frame_len =
+                            base_len.saturating_sub(existing_log_len).min(self.max_bytes.saturating_sub(base_len.saturating_add(existing_log_len)));
+                        if let Ok(Some(frame)) = store::encode_delta_frame(&graph, delta, &key, epoch, receipts, max_frame_len) {
+                            let frame_len = frame.len() as u64;
+                            let total_len = base_len.saturating_add(existing_log_len).saturating_add(frame_len);
+                            appended = Some((|| {
+                                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
+                                file.write_all(&frame)?;
+                                file.sync_all()?;
+                                Ok(Some((total_len, frame_len)))
+                            })());
+                        }
+                    }
+                    match appended {
+                        Some(res) => res,
+                        None => match write_atomic_with(&idx_path, self.max_bytes, |out| store::write_graph_snapshot(&graph, &key, epoch, receipts, out)) {
+                            Ok(Some(bytes)) => {
+                                let _ = std::fs::remove_file(&log_path);
+                                Ok(Some((bytes, bytes)))
+                            }
+                            Ok(None) => Ok(None),
+                            Err(err) => Err(err),
+                        },
+                    }
+                }
+                #[cfg(test)]
+                StagedKind::StrongGraph { graph, epoch, receipts } => {
+                    match write_atomic_with(&idx_path, self.max_bytes, |out| store::write_graph_snapshot(graph, &key, epoch, receipts, out)) {
+                        Ok(Some(bytes)) => {
+                            let _ = std::fs::remove_file(&log_path);
+                            Ok(Some((bytes, bytes)))
+                        }
+                        Ok(None) => Ok(None),
+                        Err(err) => Err(err),
+                    }
+                }
+                #[cfg(test)]
+                StagedKind::Files { files, epoch, receipts } => {
+                    match write_atomic_with(&idx_path, self.max_bytes, |out| store::write_cached_files_snapshot(files, &key, epoch, receipts, out)) {
+                        Ok(Some(bytes)) => {
+                            let _ = std::fs::remove_file(&log_path);
+                            Ok(Some((bytes, bytes)))
+                        }
+                        Ok(None) => Ok(None),
+                        Err(err) => Err(err),
+                    }
+                }
+            };
+            match outcome {
                 // A payload over the disk budget would be evicted by the prune below at once: it is not written.
                 Ok(None) => {}
-                Ok(Some(bytes)) => {
-                    tracing::info!(target: "code_graph", event = "persist", root = %entry.root, generation = entry.generation, bytes, persist_ms = elapsed_ms(writing), "code_graph generation persisted");
-                    manifest.insert(key.clone(), Row { hash, built_at: entry.built_at, bytes, root: entry.root.clone() });
+                Ok(Some((total_bytes, written_bytes))) => {
+                    tracing::info!(
+                        target: "code_graph",
+                        event = "persist",
+                        root = %entry.root,
+                        generation = entry.generation,
+                        bytes = written_bytes,
+                        total_bytes,
+                        persist_ms = elapsed_ms(writing),
+                        "code_graph generation persisted"
+                    );
+                    manifest.insert(key.clone(), Row { hash, built_at: entry.built_at, bytes: total_bytes, root: entry.root.clone() });
                     written.push((key, entry));
                 }
                 Err(error) => {
@@ -1519,7 +1798,6 @@ impl GraphCache {
                     unwritten.push((key, entry));
                 }
             }
-            drop(alive);
         }
         self.prune(&mut manifest);
         match serde_json::to_vec(&manifest).map_err(io::Error::other).and_then(|bytes| write_atomic(&self.catalog.manifest_path(), &bytes)) {
@@ -1549,8 +1827,9 @@ impl GraphCache {
             .iter()
             .filter(|(key, row)| !key.is_empty() && is_cache_hash(&row.hash))
             .filter_map(|(key, row)| {
-                let size = std::fs::metadata(self.catalog.dir.join(format!("{}.json", row.hash))).ok()?.len();
-                Some((key.clone(), row.clone(), size))
+                let idx_size = std::fs::metadata(self.catalog.dir.join(format!("{}.cgidx", row.hash))).ok()?.len();
+                let log_size = std::fs::metadata(self.catalog.dir.join(format!("{}.cglog", row.hash))).map(|m| m.len()).unwrap_or(0);
+                Some((key.clone(), row.clone(), idx_size.saturating_add(log_size)))
             })
             .collect();
         rows.sort_by(|a, b| a.1.built_at.cmp(&b.1.built_at).then_with(|| a.0.cmp(&b.0)));
@@ -1576,7 +1855,8 @@ impl GraphCache {
         *manifest = rows.into_iter().filter(|(key, _, _)| !evicted.contains(key)).map(|(key, row, _)| (key, row)).collect();
     }
 
-    /// Removes payloads no manifest row references and temp files aged past the guard.
+    /// Removes payloads no manifest row references (including legacy v6 `.json` payloads) and temp
+    /// files aged past the guard.
     fn sweep(&self, manifest: &BTreeMap<String, Row>) {
         let valid: HashSet<&str> = manifest.values().map(|row| row.hash.as_str()).collect();
         let Ok(entries) = std::fs::read_dir(&self.catalog.dir) else {
@@ -1584,13 +1864,15 @@ impl GraphCache {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let orphan = match name.strip_suffix(".json") {
-                Some("manifest") => false,
-                Some(hash) => !valid.contains(hash),
-                None => {
-                    is_tmp_name(&name)
-                        && entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > ORPHAN_TMP_MIN_AGE)
-                }
+            let orphan = if name == "manifest.json" || name == "heap.note" {
+                false
+            } else if let Some(hash) = name.strip_suffix(".cgidx").or_else(|| name.strip_suffix(".cglog")) {
+                !valid.contains(hash)
+            } else if name.ends_with(".json") {
+                true
+            } else {
+                is_tmp_name(&name)
+                    && entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > ORPHAN_TMP_MIN_AGE)
             };
             if orphan {
                 let _ = std::fs::remove_file(entry.path());
@@ -1608,8 +1890,9 @@ impl GraphCache {
         // A root with no resolvable identity names no cache entry: it is reported as kept, not matched by its spelling.
         let Ok(key) = identity_key(root) else { return (removed, vec![root.to_path_buf()]) };
         let kept = {
-            let lock = self.root_lock(&key);
-            let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let flight = self.root_flight(&key);
+            let _turn = flight.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            flight.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).last = None;
             self.forget_in_memory(&key, &mut removed);
             if self.catalog.dir.exists() {
                 let _commit = self.commit.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1630,7 +1913,7 @@ impl GraphCache {
         self.roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|held, turn| (held != key && !held.starts_with(&scoped)) || Arc::strong_count(turn) > 1);
+            .retain(|held, flight| (held != key && !held.starts_with(&scoped)) || Arc::strong_count(flight) > 1 || Arc::strong_count(&flight.turn) > 1);
     }
 
     fn forget_in_memory(&self, key: &str, removed: &mut Vec<String>) {

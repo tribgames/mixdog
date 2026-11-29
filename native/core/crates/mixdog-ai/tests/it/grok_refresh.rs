@@ -218,7 +218,7 @@ async fn a_failing_refresh_of_an_expired_token_fails_the_send_with_the_refusal()
     let refused = || (500, "busy".to_owned());
     let s = with_token(-(MINUTE as i64), vec![refused(), refused(), refused()]);
     let error = s.bearer(false).await.unwrap_err();
-    assert!(error.message.starts_with("[grok-oauth] token refresh 500: busy"), "{}", error.message);
+    assert!(error.message.starts_with("Grok OAuth token refresh failed (500): busy"), "{}", error.message);
     assert!(!error.reauth_required);
     assert_eq!(s.posts().len(), 3);
 }
@@ -267,7 +267,7 @@ async fn a_token_endpoint_outside_x_ai_is_never_sent_the_refresh_token() {
     let hostile = json!({"access_token": "a1", "refresh_token": "r1", "expires_at": s.now() as i64 - 1000, "token_endpoint": "https://evil.example/token"});
     std::fs::write(&s.path, hostile.to_string()).unwrap();
     let error = s.bearer(false).await.unwrap_err();
-    assert!(error.message.contains("untrusted token endpoint"), "{}", error.message);
+    assert!(error.message.contains("token endpoint is not trusted"), "{}", error.message);
     assert!(s.posts().is_empty());
 }
 

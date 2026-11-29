@@ -890,8 +890,49 @@ async fn compaction_keeps_the_current_used_skill_and_retires_an_unavailable_load
     assert!(result.message.native_tool_search.is_none());
 
     let second = compactor.compact(request(&first.messages, false)).await.unwrap();
-    assert!(mixdog_agent::skill_update::latest_skill_bodies(&second.messages).is_empty());
-    assert!(second.messages.iter().any(|m| m.source == Some(Source::CompactSkillReload) && m.text().contains("\"active\"")));
+    let second_bodies = mixdog_agent::skill_update::latest_skill_bodies(&second.messages);
+    assert_eq!(second_bodies.len(), 1);
+    assert_eq!(second_bodies[0].body, "<skill>\n<name>active</name>\ncurrent instructions\n</skill>");
+    assert!(second.messages.iter().all(|m| m.source != Some(Source::CompactSkillReload)));
+}
+
+#[tokio::test]
+async fn an_instruction_only_skill_survives_two_compactions_within_budget_without_a_reload_line() {
+    use mixdog_agent::compact::skills::{CurrentSkill, CurrentSkillResult, CurrentSkills};
+
+    struct InstructionOnlySkill;
+    #[async_trait]
+    impl CurrentSkills for InstructionOnlySkill {
+        async fn resolve(&self, name: &str, _: bool) -> Result<Option<CurrentSkill>, String> {
+            Ok((name == "mixdog-tests").then(|| CurrentSkill {
+                body: "<skill>\n<name>mixdog-tests</name>\nRun cargo only through cargo-gate.\n</skill>".to_owned(),
+                tools: Vec::new(),
+                result: Some(CurrentSkillResult { summary: "Loaded skill: mixdog-tests".to_owned(), native: None }),
+            }))
+        }
+    }
+
+    let mut compactor = compactor(None);
+    Arc::get_mut(&mut compactor.parts).unwrap().skills = Some(Arc::new(InstructionOnlySkill));
+    let messages = [
+        system("Rules"),
+        AgentMessage::user("First request."),
+        AgentMessage::sourced(Source::Skill, "<skill>\n<name>mixdog-tests</name>\nRun cargo only through cargo-gate.\n</skill>"),
+        AgentMessage::assistant("Done.", Vec::new()),
+        AgentMessage::user("Second request."),
+    ];
+    let first = compactor.compact(request(&messages, false)).await.unwrap();
+    let mut after_first = first.messages;
+    after_first.push(AgentMessage::assistant("More work.", Vec::new()));
+    after_first.push(AgentMessage::user("Third request."));
+    let second = compactor.compact(request(&after_first, false)).await.unwrap();
+    let bodies = mixdog_agent::skill_update::latest_skill_bodies(&second.messages);
+    assert_eq!(bodies.len(), 1, "instruction-only skill body must remain after two compactions within budget");
+    assert_eq!(bodies[0].name, "mixdog-tests");
+    assert!(
+        second.messages.iter().all(|m| m.source != Some(Source::CompactSkillReload)),
+        "no reload line should appear when the skill body fits the skill budget"
+    );
 }
 
 struct LinkedToolSkill(Mutex<Vec<String>>);

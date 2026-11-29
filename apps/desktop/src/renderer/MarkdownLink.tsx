@@ -1,5 +1,5 @@
 import { createContext, isValidElement, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { showDesktopToast } from './desktop-toasts';
+import { showDesktopToast, showErrorToast } from './desktop-toasts';
 import { LinkKindIcon } from './link-kind-icon';
 import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
@@ -361,7 +361,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       source = { kind: 'session', sessionId, path: localMarkdownPath(location.path) };
     }
     if (downloadBlocked || !source) {
-      showDesktopToast(downloadBlocked || fileDownloadReasonMessage('not-linked'), 'error');
+      showErrorToast(downloadBlocked || fileDownloadReasonMessage('not-linked'));
       return;
     }
     startFileDownload(source, name);
@@ -370,7 +370,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
   // (size-capped; the host says so when it is too large).
   const downloadFolder = () => {
     if (downloadBlocked) {
-      showDesktopToast(downloadBlocked, 'error');
+      showErrorToast(downloadBlocked);
       return;
     }
     void startFolderDownload(sessionId, location.path, `${name.replace(/\/$/, '')}.zip`);
@@ -514,7 +514,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       else if (accessToken) openFile(project, file, location.line, accessToken);
       else openFile(project, file, location.line);
     } catch (error) {
-      showDesktopToast(t('Unable to open file: {{error}}', { error: errorMessageText(error) }), 'error');
+      showErrorToast(t('Unable to open file'), error);
     }
   };
   const revealTitle = local
@@ -529,7 +529,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       const { project, path: file, accessToken } = await resolveTarget();
       await openEditorFileExternally(project, file, accessToken, sessionId);
     } catch (error) {
-      showDesktopToast(t('Unable to open file: {{error}}', { error: errorMessageText(error) }), 'error');
+      showErrorToast(t('Unable to open file'), error);
     }
   };
   const reveal = async () => {
@@ -545,7 +545,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       if (!api?.revealFile) throw new Error(t('Desktop file access is unavailable.'));
       await api.revealFile(project, file, accessToken);
     } catch (error) {
-      showDesktopToast(t('Unable to open file: {{error}}', { error: errorMessageText(error) }), 'error');
+      showErrorToast(t('Unable to open file'), error);
     }
   };
   const copyPath = async () => {
@@ -553,7 +553,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       const { project, path: file } = await resolveTarget();
       await copyTextToClipboard(displayPath(project, file, ''));
     } catch (error) {
-      showDesktopToast(`${t('Copy failed')}: ${errorMessageText(error)}`, 'error');
+      showErrorToast(t('Copy failed'), error);
     }
   };
   return {

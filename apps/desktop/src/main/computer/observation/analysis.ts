@@ -450,7 +450,13 @@ export function recommendedRecovery(
   transition: ComputerWindowTransition | null
 ): 'switch_target' | 'recapture' | 'user' | 'foreground' | undefined {
   if (transition?.next_target) return 'switch_target';
-  if (code === 'target_mismatch' || code === 'stale_target' || code === 'stale_frame' || code === 'user_input_active') {
+  if (
+    code === 'target_mismatch' ||
+    code === 'stale_target' ||
+    code === 'stale_frame' ||
+    code === 'user_input_active' ||
+    code === 'input_observation_unavailable'
+  ) {
     return 'recapture';
   }
   if (code === 'foreground_unavailable' || code === 'foreground_changed') {

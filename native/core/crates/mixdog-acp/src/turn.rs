@@ -591,7 +591,10 @@ struct Reply<'a> {
     window: Option<u64>,
     /// The occupancy the session was last told the agent's context holds.
     occupancy: Option<u64>,
-    /// Mid-turn compaction state once live context occupancy reaches Mixdog's trigger.
+    /// The estimated tokens of the tool answers handed to the agent since that occupancy was told: what its next
+    /// request holds beyond the reading.
+    appended: u64,
+    /// Mid-turn compaction state once the agent's context, as read or as its next request is estimated, reaches Mixdog's trigger.
     mid_turn_compact: Option<MidTurnCompact>,
     /// Whether this segment has already observed a live `usage_update` with `used > 0`.
     saw_live_usage: bool,
@@ -645,6 +648,13 @@ fn outcome(option: Option<String>) -> Value {
         Some(option) => json!({ "outcome": { "outcome": "selected", "optionId": option } }),
         None => json!({ "outcome": { "outcome": "cancelled" } }),
     }
+}
+
+/// What a tool answer adds to the agent's context: the session's token estimate of its text blocks, as a provider
+/// session's pre-send pass prices what was appended since its last reading.
+fn answer_tokens(answer: &Value) -> u64 {
+    let blocks = answer.get("content").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    blocks.iter().filter_map(|block| block.get("text").and_then(Value::as_str)).map(mixdog_js::token_estimate::estimate_tokens).sum()
 }
 
 /// The cost reported by a `usage_update` when given in USD.
@@ -735,6 +745,10 @@ impl Reply<'_> {
                 self.surface.window(context.size, self.context.selected_window).await?;
             }
             let occupancy_changed = self.occupancy != Some(context.used) && context.used > 0;
+            if is_live && context.used > 0 {
+                // The reading is of a request the agent made with every answer handed to it before.
+                self.appended = 0;
+            }
             if occupancy_changed || cost_changed {
                 if context.used > 0 {
                     self.occupancy = Some(context.used);
@@ -1485,10 +1499,33 @@ impl Reply<'_> {
             }
             return stored.map(|()| None);
         }
+        let handing = answer_tokens(&reply.answer);
+        self.next_request_due(handing);
         if self.is_quiet() && matches!(self.mid_turn_compact, Some(MidTurnCompact::Trigger { .. })) {
             return Ok(Some(reply.ask));
         }
+        self.appended += handing;
         self.deliver_answer(reply.ask, reply.answer, reply.due, reply.handed_off).await.map(|()| None)
+    }
+
+    /// Decides the compaction before the agent's next request rather than after it: that request holds the context last
+    /// read, the answers handed to it since, and the `handing` tokens of the answer about to be handed. Once that
+    /// reaches the session's trigger the turn rolls over at its next quiet point, as for a reading that reached it, and
+    /// the answer that would cross it is never handed.
+    fn next_request_due(&mut self, handing: u64) {
+        if self.replying || self.mid_turn_disabled || matches!(self.mid_turn_compact, Some(MidTurnCompact::Trigger { .. } | MidTurnCompact::Cancelling { .. }))
+        {
+            return;
+        }
+        let (Some(used), Some((_, context)), Some(compaction)) = (self.occupancy, self.seen_context, self.context.mid_turn_compaction.as_ref()) else {
+            return;
+        };
+        let effective = self.context.selected_window.map_or(context.size, |selected| selected.min(context.size));
+        let Some(trigger) = (compaction.trigger)(effective) else { return };
+        let next = used + self.appended + handing;
+        if next >= trigger {
+            self.mid_turn_compact = Some(MidTurnCompact::Trigger { due: crate::runs::Due { used: next, trigger }, effective_window: effective });
+        }
     }
 
     fn arm_mid_turn_trigger(&mut self) {
@@ -1908,26 +1945,10 @@ fn failure(quirks: &crate::preset::Quirks, message: String, data: Option<String>
     TurnEnd::Failed { message, code, reported: true }
 }
 
-async fn abort_grant_write(
-    session: &Arc<AgentSession>,
-    refuse_budget: &mut crate::session::RefuseBudget,
-    write_state: &std::sync::atomic::AtomicU8,
-    id: Value,
-    why: &str,
-) {
-    let state = write_state.load(std::sync::atomic::Ordering::SeqCst);
-    if state == GRANT_BEFORE_WRITE || state == GRANT_CANCELLED_BEFORE_WRITE {
-        refuse_budget.refuse(session, id).await;
-    } else {
-        session.break_connection(why);
-    }
-}
-
 async fn handle_permission_request(
     reply: &mut Reply<'_>,
     session: &Arc<AgentSession>,
     context: &TurnContext,
-    refuse_budget: &mut crate::session::RefuseBudget,
     id: Value,
     params: Value,
 ) -> Result<Option<Ended>, RunError> {
@@ -1941,84 +1962,21 @@ async fn handle_permission_request(
     };
     match answered {
         // A shared server goes on with its other sessions: its question is not left without an answer.
-        // Bound the write by the turn's shared refusal budget so a stalled pipe never blocks turn exit.
         Err(end) => {
             context.mark(|progress, now| progress.approval_wait(false, now));
-            refuse_budget.refuse(session, id).await;
+            session.refuse(id);
             Ok(Some(end))
         }
-        Ok(Ok(answer)) => {
-            if context.cancel.is_cancelled() {
-                refuse_budget.refuse(session, id).await;
-                return Ok(Some(Ended::Stopped));
-            }
-            // Arm synchronous cancellation hooks before polling `respond`: if Stop or session-loss fires
-            // once bytes may already be admitted to stdin (`GRANT_WRITING`), the hook calls
-            // `Connection::break_off` synchronously inside `CancellationToken::cancel()` so the process
-            // is killed before stdin can drain ahead of this turn task being rescheduled.
-            let write_state = Arc::new(std::sync::atomic::AtomicU8::new(GRANT_BEFORE_WRITE));
-            let cancel_hook = SyncGrantCancelHook::arm(
-                &context.cancel,
-                write_state.clone(),
-                session.connection.clone(),
-                "permission response write stalled past turn stop",
-                false,
-            );
-            let gone_hook = SyncGrantCancelHook::arm(
-                session.gone(),
-                write_state.clone(),
-                session.connection.clone(),
-                "permission response write stalled on ended session",
-                true,
-            );
-            let write_id = id.clone();
-            let write_state_for_send = write_state.clone();
-            let respond = async move {
-                if write_state_for_send
-                    .compare_exchange(GRANT_BEFORE_WRITE, GRANT_WRITING, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
-                    .is_err()
-                {
-                    return false;
-                }
-                session.connection.respond(write_id, Ok(answer)).await;
-                write_state_for_send.store(GRANT_DONE, std::sync::atomic::Ordering::SeqCst);
-                true
-            };
-            tokio::select! {
-                biased;
-                () = context.cancel.cancelled() => {
-                    cancel_hook.disarm();
-                    gone_hook.disarm();
-                    abort_grant_write(session, refuse_budget, &write_state, id, "permission response write stalled past turn stop").await;
-                    Ok(Some(Ended::Stopped))
-                }
-                () = session.gone().cancelled() => {
-                    cancel_hook.disarm();
-                    gone_hook.disarm();
-                    if !session.connection.exited().is_cancelled() {
-                        abort_grant_write(session, refuse_budget, &write_state, id, "permission response write stalled on ended session").await;
-                    }
-                    Ok(Some(Ended::Gone))
-                }
-                wrote = respond => {
-                    cancel_hook.disarm();
-                    gone_hook.disarm();
-                    if wrote {
-                        Ok(None)
-                    } else if context.cancel.is_cancelled() {
-                        refuse_budget.refuse(session, id).await;
-                        Ok(Some(Ended::Stopped))
-                    } else {
-                        if !session.connection.exited().is_cancelled() {
-                            refuse_budget.refuse(session, id).await;
-                        }
-                        Ok(Some(Ended::Gone))
-                    }
-                }
-            }
+        Ok(Ok(_)) if context.cancel.is_cancelled() => {
+            session.refuse(id);
+            Ok(Some(Ended::Stopped))
         }
+        // The answer goes in behind what was written to the agent before it; one still waiting there when the turn is
+        // stopped goes in cancelled: no approval reaches the agent after the turn's stop. An input that takes nothing any
+        // more ends the turn as its session's end.
+        Ok(Ok(answer)) => Ok((!session.answer_permission(id, answer, &context.cancel)).then_some(Ended::Gone)),
         Ok(Err(error)) => {
-            refuse_budget.refuse(session, id).await;
+            session.refuse(id);
             Err(error)
         }
     }
@@ -2069,6 +2027,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
         seen_context: None,
         window: None,
         occupancy: None,
+        appended: 0,
         mid_turn_compact: None,
         saw_live_usage: false,
         mid_turn_disabled: false,
@@ -2076,7 +2035,6 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
         held: None,
         draft: Draft::default(),
     };
-    let mut refuse_budget = crate::session::RefuseBudget::new();
     let prompt = match ask {
         Ask::Prompt(blocks) => {
             // The prompt is the turn's request: the watchdog times the agent's first answer from its send, as it times a
@@ -2103,17 +2061,18 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
                     }
                     Some(id)
                 }
-                // The process ended, or stopped reading, while the prompt was written: it may have read the prompt and
+                // The process ended, or its input closed, while the prompt was written: it may have read the prompt and
                 // written to it before it ended. The session is ended (on a shared server it alone leaves it), and the
                 // turn reads what was sent of it up to its end and fails as one whose agent exited.
                 Some(Err(_)) => {
                     session.end();
                     None
                 }
-                // The agent stopped reading while the prompt was written: how much of it it holds is unknown.
+                // The turn was stopped while the prompt was still going into the agent's input: how much of it the agent
+                // holds is unknown.
                 None => {
                     session.end();
-                    session.detach_with_budget(stream, Vec::new(), &mut refuse_budget).await;
+                    session.detach(stream, Vec::new()).await;
                     context.mark(|progress, now| progress.settle("done", now, false));
                     return TurnEnd::Interrupted;
                 }
@@ -2134,7 +2093,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true)).await;
-            session.detach_with_budget(stream, Vec::new(), &mut refuse_budget).await;
+            session.detach(stream, Vec::new()).await;
             context.mark(|progress, now| progress.settle("done", now, false));
             return TurnEnd::Interrupted;
         }
@@ -2149,7 +2108,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
                 Ok(Some(ask)) => {
                     if let Some(MidTurnCompact::Trigger { due, effective_window }) = reply.mid_turn_compact {
                         reply.mid_turn_compact = Some(MidTurnCompact::Cancelling { due, effective_window });
-                        refuse_budget.notify(session, "session/cancel", json!({ "sessionId": session.session_id })).await;
+                        session.tell("session/cancel", json!({ "sessionId": session.session_id }));
                     }
                     ask.refuse("Context compacted; continuing in a fresh session.");
                 }
@@ -2167,7 +2126,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             && let Some(MidTurnCompact::Trigger { due, effective_window }) = reply.mid_turn_compact
         {
             reply.mid_turn_compact = Some(MidTurnCompact::Cancelling { due, effective_window });
-            refuse_budget.notify(session, "session/cancel", json!({ "sessionId": session.session_id })).await;
+            session.tell("session/cancel", json!({ "sessionId": session.session_id }));
         }
         if backlog && queued.is_empty() {
             backlog = false;
@@ -2248,7 +2207,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
                                 Ok(Some(ask)) => {
                                     if let Some(MidTurnCompact::Trigger { due, effective_window }) = reply.mid_turn_compact {
                                         reply.mid_turn_compact = Some(MidTurnCompact::Cancelling { due, effective_window });
-                                        refuse_budget.notify(session, "session/cancel", json!({ "sessionId": session.session_id })).await;
+                                        session.tell("session/cancel", json!({ "sessionId": session.session_id }));
                                     }
                                     ask.refuse("Context compacted; continuing in a fresh session.");
                                 }
@@ -2297,10 +2256,10 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             }
             Incoming::Request { id, params, .. } => match reply.mid_turn_compact {
                 Some(MidTurnCompact::Cancelling { .. }) => {
-                    refuse_budget.refuse(session, id).await;
+                    session.refuse(id);
                     Ok(())
                 }
-                _ => match handle_permission_request(&mut reply, session, &context, &mut refuse_budget, id, params).await {
+                _ => match handle_permission_request(&mut reply, session, &context, id, params).await {
                     Ok(Some(ended)) => break ended,
                     Ok(None) => Ok(()),
                     Err(error) => Err(error),
@@ -2325,7 +2284,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
                     }
                     Some(MidTurnCompact::Armed { due, effective_window } | MidTurnCompact::Trigger { due, effective_window }) if reply.is_quiet() => {
                         reply.mid_turn_compact = Some(MidTurnCompact::Cancelling { due, effective_window });
-                        refuse_budget.notify(session, "session/cancel", json!({ "sessionId": session.session_id })).await;
+                        session.tell("session/cancel", json!({ "sessionId": session.session_id }));
                         ask.refuse("Context compacted; continuing in a fresh session.");
                         Ok(())
                     }
@@ -2356,7 +2315,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
     for leftover in queued.drain(..) {
         match leftover {
             Incoming::Request { id, .. } => {
-                refuse_budget.refuse(session, id).await;
+                session.refuse(id);
             }
             Incoming::Tool(ask) => {
                 ask.refuse(refuse_reason);
@@ -2375,7 +2334,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             reply.report_tool_exclusions().await;
             let _ = reply.show_held().await;
             let _ = reply.close(surface.as_ref(), ("The agent's turn failed before this call ended.", true)).await;
-            session.detach_with_budget(stream, Vec::new(), &mut refuse_budget).await;
+            session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, &reply.model_time, (context.now_ms)());
             if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, &context, timing, tool_calls) {
                 let _ = surface.usage(usage).await;
@@ -2417,7 +2376,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
                     Err(err) => (Vec::new(), Some(err)),
                 }
             };
-            session.detach_with_budget(stream, background, &mut refuse_budget).await;
+            session.detach(stream, background).await;
             let answer = answer.unwrap_or(Value::Null);
             let timing = timing_of(started_at_ms, &reply.model_time, (context.now_ms)());
             if let Some(usage) = usage_of(&answer, reported, reply.cost, &context, timing, tool_calls) {
@@ -2446,7 +2405,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             reply.launches_ended(surface.as_ref(), &stop, &mut launched_rows).await;
             let _ = reply.show_held().await;
             let _ = reply.close(surface.as_ref(), ("Cancelled", true)).await;
-            session.detach_with_budget(stream, Vec::new(), &mut refuse_budget).await;
+            session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, &reply.model_time, (context.now_ms)());
             if let Some(usage) = usage_of(&answer, reported, reply.cost, &context, timing, tool_calls) {
                 let _ = surface.usage(usage).await;
@@ -2457,7 +2416,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             reply.launches_ended(surface.as_ref(), &stop, &mut launched_rows).await;
             let _ = reply.show_held().await;
             let _ = reply.close(surface.as_ref(), ("The agent's process ended before this call did.", true)).await;
-            session.detach_with_budget(stream, Vec::new(), &mut refuse_budget).await;
+            session.detach(stream, Vec::new()).await;
             TurnEnd::Failed { message: session.closed().to_string(), code: None, reported: false }
         }
         // The agent cancelled the prompt itself: keep any usage it reported with the cancel answer.
@@ -2466,7 +2425,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true)).await;
-            session.detach_with_budget(stream, Vec::new(), &mut refuse_budget).await;
+            session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, &reply.model_time, (context.now_ms)());
             if let Some(usage) = usage_of(&answer, reported, reply.cost, &context, timing, tool_calls) {
                 let _ = closing.usage(usage).await;
@@ -2480,7 +2439,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true)).await;
-            session.detach_with_budget(stream, Vec::new(), &mut refuse_budget).await;
+            session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, &reply.model_time, (context.now_ms)());
             if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, &context, timing, tool_calls) {
                 let _ = closing.usage(usage).await;
@@ -2492,76 +2451,6 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
         context.settle_progress(&end);
     }
     end
-}
-
-const GRANT_BEFORE_WRITE: u8 = 0;
-const GRANT_WRITING: u8 = 1;
-const GRANT_DONE: u8 = 2;
-const GRANT_CANCELLED_BEFORE_WRITE: u8 = 3;
-
-struct GrantCancelWaker {
-    armed: std::sync::atomic::AtomicBool,
-    state: Arc<std::sync::atomic::AtomicU8>,
-    connection: Arc<crate::connection::Connection>,
-    why: &'static str,
-    skip_if_exited: bool,
-}
-
-impl std::task::Wake for GrantCancelWaker {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        if !self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
-        if self.skip_if_exited && self.connection.exited().is_cancelled() {
-            return;
-        }
-        if self
-            .state
-            .compare_exchange(GRANT_BEFORE_WRITE, GRANT_CANCELLED_BEFORE_WRITE, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
-            .is_err()
-            && self.state.load(std::sync::atomic::Ordering::SeqCst) == GRANT_WRITING
-        {
-            self.connection.break_off(self.why);
-        }
-    }
-}
-
-struct SyncGrantCancelHook {
-    waker_state: Arc<GrantCancelWaker>,
-    _waiter: std::pin::Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
-}
-
-impl SyncGrantCancelHook {
-    fn arm(
-        token: &CancellationToken,
-        state: Arc<std::sync::atomic::AtomicU8>,
-        connection: Arc<crate::connection::Connection>,
-        why: &'static str,
-        skip_if_exited: bool,
-    ) -> Self {
-        let waker_state = Arc::new(GrantCancelWaker { armed: std::sync::atomic::AtomicBool::new(true), state, connection, why, skip_if_exited });
-        let mut waiter = Box::pin(token.clone().cancelled_owned());
-        let waker = std::task::Waker::from(waker_state.clone());
-        let mut cx = std::task::Context::from_waker(&waker);
-        if waiter.as_mut().poll(&mut cx).is_ready() {
-            std::task::Wake::wake_by_ref(&waker_state);
-        }
-        Self { waker_state, _waiter: waiter }
-    }
-
-    fn disarm(&self) {
-        self.waker_state.armed.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-impl Drop for SyncGrantCancelHook {
-    fn drop(&mut self) {
-        self.disarm();
-    }
 }
 
 #[cfg(test)]
@@ -2889,125 +2778,180 @@ mod tests {
         }
     }
 
-    /// Cancelling a turn while an affirmative permission response is admitted/stalled on stdin
-    /// breaks/invalidates the connection rather than returning cleanly on a live connection where the admitted
-    /// grant would land ahead of `session/cancel` once stdin drains.
-    #[tokio::test]
-    async fn stop_during_blocked_affirmative_permission_response_never_sends_grant() {
-        let _ = mixdog_rt::testing::tokens();
-        let active_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let total_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let write_started = Arc::new(tokio::sync::Notify::new());
-        let drain_gate = Arc::new(tokio::sync::Notify::new());
-        let delivered = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let kill_notify = Arc::new(tokio::sync::Notify::new());
-        let processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager> = Arc::new(GatedStdinProcesses {
-            active_writes: active_writes.clone(),
-            total_writes: total_writes.clone(),
-            write_started: write_started.clone(),
-            drain_gate: drain_gate.clone(),
-            delivered: delivered.clone(),
-            killed: killed.clone(),
-            kill_notify,
-            block_all: false,
-            pass_immediately: false,
-        });
-        let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
-        let (connection, _incoming) = crate::connection::Connection::start(
-            processes,
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd },
-        )
-        .await
-        .expect("connection");
-        let session = AgentSession::test_session_for(connection);
-        session.take(permission_request(42, "p-grant"));
-
-        let approve_once: ApprovalResolution =
-            serde_json::from_value(json!({ "kind": "decided", "decision": { "approved": true }, "device": "PC", "connectionKind": "desktop", "at": 0 }))
-                .expect("approved resolution");
-        let surface: Arc<dyn TurnSurface> = Arc::new(TestApproveSurface::new(move || approve_once.clone()));
-        let cancel = CancellationToken::new();
-
-        let started_wait = write_started.notified();
-        tokio::pin!(started_wait);
-        started_wait.as_mut().enable();
-        let turn = run(&session, surface, Ask::Reply, test_context(cancel.clone()));
-        let stop = async {
-            started_wait.await;
-            cancel.cancel();
-        };
-        let (end, ()) = tokio::join!(turn, stop);
-        assert_eq!(end, TurnEnd::Interrupted);
-        assert!(killed.load(std::sync::atomic::Ordering::SeqCst), "stalled admitted grant past Stop must break/kill the connection");
-
-        // Drain stdin after Stop: because the connection was broken/killed, no affirmative grant is delivered.
-        drain_gate.notify_waiters();
-        mixdog_rt::time::sleep(Duration::from_millis(30)).await;
-        assert_eq!(active_writes.load(std::sync::atomic::Ordering::SeqCst), 0, "no writer task may remain active after Stop");
-        let sent = delivered.lock().unwrap().clone();
-        assert!(sent.iter().all(|line| !line.contains("\"once\"")), "interrupted turn must never deliver an affirmative grant after Stop: {sent:?}");
+    /// An agent's input that takes each write at once, or, while `full`, none: the manager's non-blocking write to an input
+    /// queue with no room, told on `refused`. A write that waits for room goes in once `full` is let go. What goes in is
+    /// sent on `delivered`, in order.
+    struct FullInput {
+        full: tokio::sync::watch::Sender<bool>,
+        refused: tokio::sync::Notify,
+        delivered: tokio::sync::mpsc::UnboundedSender<String>,
+        killed: std::sync::atomic::AtomicBool,
     }
 
-    /// Stop with one active permission request and additional buffered permission requests on stalled stdin
-    /// shares a single 200 ms per-turn refusal budget and breaks/kills the wedged connection when the budget expires
-    /// instead of leaving orphaned unanswered RPC requests on a live shared connection.
-    #[tokio::test]
-    async fn active_and_buffered_permission_refusals_share_single_turn_budget_without_lingering_tasks() {
+    #[async_trait::async_trait]
+    impl mixdog_core_api::domain::process::ProcessManager for FullInput {
+        async fn spawn(
+            &self,
+            request: mixdog_core_api::domain::process::SpawnRequest,
+        ) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
+            Ok(mixdog_core_api::domain::process::SpawnedProcess { handle: request.handle, pid: 1 })
+        }
+
+        fn subscribe(
+            &self,
+            _handle: &mixdog_protocol::ProcessHandle,
+            _from_seq: Option<u64>,
+        ) -> Result<
+            Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+            mixdog_core_api::domain::process::ProcessError,
+        > {
+            Ok(Box::new(OpenEvents(tokio::sync::Notify::new())))
+        }
+
+        fn subscribe_holding(
+            &self,
+            handle: &mixdog_protocol::ProcessHandle,
+            from_seq: Option<u64>,
+        ) -> Result<
+            Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+            mixdog_core_api::domain::process::ProcessError,
+        > {
+            self.subscribe(handle, from_seq)
+        }
+
+        async fn write_stdin(&self, _handle: &mixdog_protocol::ProcessHandle, bytes: Vec<u8>) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            if *self.full.borrow() {
+                self.refused.notify_one();
+                return Err(mixdog_core_api::domain::process::ProcessError::Overloaded { queue: mixdog_core_api::domain::process::ProcessQueue::Input });
+            }
+            let _ = self.delivered.send(String::from_utf8_lossy(&bytes).into_owned());
+            Ok(())
+        }
+
+        async fn write_stdin_whole(
+            &self,
+            _handle: &mixdog_protocol::ProcessHandle,
+            bytes: Vec<u8>,
+        ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            let _ = self.full.subscribe().wait_for(|full| !*full).await;
+            let _ = self.delivered.send(String::from_utf8_lossy(&bytes).into_owned());
+            Ok(())
+        }
+
+        fn close_stdin(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+
+        fn resize_pty(
+            &self,
+            _handle: &mixdog_protocol::ProcessHandle,
+            _size: mixdog_core_api::domain::process::PtySize,
+        ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+
+        fn kill(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            self.killed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
+            Vec::new()
+        }
+    }
+
+    /// A session of its own over a [`FullInput`] that takes writes, that input, what goes in it, and the connection's
+    /// stream.
+    async fn session_over_full_input()
+    -> (Arc<AgentSession>, Arc<FullInput>, tokio::sync::mpsc::UnboundedReceiver<String>, tokio::sync::mpsc::UnboundedReceiver<Incoming>) {
         let _ = mixdog_rt::testing::tokens();
-        let active_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let total_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let write_started = Arc::new(tokio::sync::Notify::new());
-        let drain_gate = Arc::new(tokio::sync::Notify::new());
-        let delivered = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let kill_notify = Arc::new(tokio::sync::Notify::new());
-        let processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager> = Arc::new(GatedStdinProcesses {
-            active_writes: active_writes.clone(),
-            total_writes: total_writes.clone(),
-            write_started,
-            drain_gate,
+        let (delivered, written) = tokio::sync::mpsc::unbounded_channel();
+        let input = Arc::new(FullInput {
+            full: tokio::sync::watch::Sender::new(false),
+            refused: tokio::sync::Notify::new(),
             delivered,
-            killed: killed.clone(),
-            kill_notify,
-            block_all: true,
-            pass_immediately: false,
+            killed: std::sync::atomic::AtomicBool::new(false),
         });
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
-        let (connection, _incoming) = crate::connection::Connection::start(
-            processes,
+        let (connection, incoming) = crate::connection::Connection::start(
+            input.clone(),
             crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd },
         )
         .await
         .expect("connection");
-        let session = AgentSession::test_session_for(connection);
-        session.take(permission_request(1, "p-active"));
+        (AgentSession::test_session_for(connection), input, written, incoming)
+    }
 
-        let cancel = CancellationToken::new();
-        let session_for_approve = session.clone();
-        let cancel_for_approve = cancel.clone();
+    fn approved() -> ApprovalResolution {
+        serde_json::from_value(json!({ "kind": "decided", "decision": { "approved": true }, "device": "PC", "connectionKind": "desktop", "at": 0 }))
+            .expect("approved resolution")
+    }
+
+    /// A grant the agent's input has no room for when the turn writes it goes in once the input has room: the turn goes
+    /// on, and nothing gives the session up or ends its process.
+    #[tokio::test]
+    async fn a_grant_the_agents_input_has_no_room_for_yet_goes_in_once_it_has_room() {
+        let (session, input, mut written, _incoming) = session_over_full_input().await;
+        session.take(permission_request(42, "p-grant"));
+        let filling = input.clone();
         let surface: Arc<dyn TurnSurface> = Arc::new(TestApproveSurface::new(move || {
-            // Buffer additional permission requests into the active turn's stream while the first is being decided,
-            // then fire Stop so both the active refusal and detach teardown contend on the same stalled stdin.
-            session_for_approve.take(permission_request(2, "p-buf-1"));
-            session_for_approve.take(permission_request(3, "p-buf-2"));
-            cancel_for_approve.cancel();
-            ApprovalResolution::Unavailable { at: 0 }
+            filling.full.send_replace(true);
+            approved()
+        }));
+        let cancel = CancellationToken::new();
+        let agent = async {
+            input.refused.notified().await;
+            input.full.send_replace(false);
+            let grant = loop {
+                let line = written.recv().await.expect("the grant");
+                if line.contains("\"id\":42") {
+                    break line;
+                }
+            };
+            cancel.cancel();
+            grant
+        };
+        let (end, grant) = tokio::join!(run(&session, surface, Ask::Reply, test_context(cancel.clone())), agent);
+        assert!(grant.contains("\"once\""), "the grant goes in as given: {grant}");
+        assert!(!matches!(end, TurnEnd::Failed { .. }), "{end:?}");
+        assert!(!input.killed.load(std::sync::atomic::Ordering::SeqCst), "the session's own process goes on");
+        assert!(matches!(session.closed(), crate::connection::Fault::Rpc(_)), "nothing gave the session up: {:?}", session.closed());
+    }
+
+    /// Stop while the turn's grant still waits behind what the agent's input has not taken: the turn ends at once, and once
+    /// the input has room the grant goes in cancelled, in its turn, after what was ahead of it; nothing gives the session
+    /// up or ends its process.
+    #[tokio::test]
+    async fn a_stop_has_a_grant_still_waiting_behind_the_agents_input_go_in_cancelled() {
+        let (session, input, mut written, _incoming) = session_over_full_input().await;
+        session.take(permission_request(1, "p-granted"));
+        input.full.send_replace(true);
+        session.tell("$/ahead", json!({}));
+        let cancel = CancellationToken::new();
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let (session_for_approve, cancel_for_approve) = (session.clone(), cancel.clone());
+        let surface: Arc<dyn TurnSurface> = Arc::new(TestApproveSurface::new(move || {
+            if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                session_for_approve.take(permission_request(2, "p-stopped"));
+            } else {
+                cancel_for_approve.cancel();
+            }
+            approved()
         }));
 
-        let started = tokio::time::Instant::now();
-        let end = run(&session, surface, Ask::Reply, test_context(cancel)).await;
-        let elapsed = started.elapsed();
-        assert_eq!(end, TurnEnd::Interrupted);
-        assert!(elapsed < Duration::from_millis(380), "active + buffered refusals must share one 200 ms turn budget, took {elapsed:?}");
-        assert_eq!(
-            total_writes.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "buffered refusals in detach must short-circuit after the active refusal exhausted the turn budget"
-        );
-        assert!(killed.load(std::sync::atomic::Ordering::SeqCst), "exhausting refusal budget must break/kill the wedged connection");
-        mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-        assert_eq!(active_writes.load(std::sync::atomic::Ordering::SeqCst), 0, "no lingering refusal writer task may survive turn exit");
+        assert_eq!(run(&session, surface, Ask::Reply, test_context(cancel)).await, TurnEnd::Interrupted);
+        session.tell("$/after", json!({}));
+        input.full.send_replace(false);
+        let mut lines = Vec::new();
+        while lines.last().is_none_or(|line: &String| !line.contains("$/after")) {
+            lines.push(written.recv().await.expect("a line"));
+        }
+        assert!(lines[0].contains("$/ahead"), "{lines:?}");
+        assert!(lines.iter().all(|line| !line.contains("\"once\"")), "no grant goes in after the stop: {lines:?}");
+        let answer = |id: &str| lines.iter().position(|line| line.contains(&format!("\"id\":{id}")) && line.contains("\"cancelled\""));
+        assert!(answer("1").is_some() && answer("2").is_some(), "both questions are answered cancelled: {lines:?}");
+        assert!(!input.killed.load(std::sync::atomic::Ordering::SeqCst), "the session's own process goes on");
+        assert!(matches!(session.closed(), crate::connection::Fault::Rpc(_)), "nothing gave the session up: {:?}", session.closed());
     }
 
     /// When Stop fires while an active permission request is being approved on a healthy stdin pipe,
@@ -3213,6 +3157,7 @@ mod tests {
             seen_context: None,
             window: None,
             occupancy: None,
+            appended: 0,
             mid_turn_compact: None,
             saw_live_usage: false,
             mid_turn_disabled: false,
@@ -3261,76 +3206,11 @@ mod tests {
         assert_eq!(queued.lock().unwrap().len(), 1, "deadline-aborted steer must stay queued");
     }
 
-    /// When Stop fires while an affirmative grant write is already admitted and stalled on stdin,
-    /// `CancellationToken::cancel()` synchronously breaks/kills the connection before returning, so even if
-    /// stdin drains immediately before the turn task is rescheduled, the grant is never delivered.
-    #[tokio::test]
-    async fn stop_kills_stalled_grant_synchronously_before_stdin_drains_without_yielding() {
-        let _ = mixdog_rt::testing::tokens();
-        let active_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let total_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let write_started = Arc::new(tokio::sync::Notify::new());
-        let drain_gate = Arc::new(tokio::sync::Notify::new());
-        let delivered = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let kill_notify = Arc::new(tokio::sync::Notify::new());
-        let processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager> = Arc::new(GatedStdinProcesses {
-            active_writes: active_writes.clone(),
-            total_writes: total_writes.clone(),
-            write_started: write_started.clone(),
-            drain_gate: drain_gate.clone(),
-            delivered: delivered.clone(),
-            killed: killed.clone(),
-            kill_notify,
-            block_all: false,
-            pass_immediately: false,
-        });
-        let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
-        let (connection, _incoming) = crate::connection::Connection::start(
-            processes,
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd },
-        )
-        .await
-        .expect("connection");
-        let session = AgentSession::test_session_for(connection);
-        session.take(permission_request(42, "p-sync-grant"));
-
-        let approve_once: ApprovalResolution =
-            serde_json::from_value(json!({ "kind": "decided", "decision": { "approved": true }, "device": "PC", "connectionKind": "desktop", "at": 0 }))
-                .expect("approved resolution");
-        let surface: Arc<dyn TurnSurface> = Arc::new(TestApproveSurface::new(move || approve_once.clone()));
-        let cancel = CancellationToken::new();
-
-        let started_wait = write_started.notified();
-        tokio::pin!(started_wait);
-        started_wait.as_mut().enable();
-        let mut turn_fut = Box::pin(run(&session, surface, Ask::Reply, test_context(cancel.clone())));
-        tokio::select! {
-            _ = turn_fut.as_mut() => panic!("turn_fut must stall while grant write is gated"),
-            () = started_wait => {}
-        }
-
-        // Fire Stop and immediately unblock stdin WITHOUT yielding to the turn task first.
-        cancel.cancel();
-        assert!(killed.load(std::sync::atomic::Ordering::SeqCst), "cancel() must synchronously kill the stalled grant connection before returning");
-        drain_gate.notify_waiters();
-
-        let end = turn_fut.await;
-        assert_eq!(end, TurnEnd::Interrupted);
-        mixdog_rt::time::sleep(Duration::from_millis(30)).await;
-        assert_eq!(active_writes.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let sent = delivered.lock().unwrap().clone();
-        assert!(
-            sent.iter().all(|line| !line.contains("\"once\"")),
-            "synchronous kill on Stop must prevent grant delivery even if stdin drains immediately: {sent:?}"
-        );
-    }
-
-    /// Wall time elapsed while closing open tool cards (`reply.close`) between an active permission
-    /// refusal and `detach_with_budget` does not consume `RefuseBudget` or kill a healthy connection.
+    /// Wall time elapsed while closing open tool cards (`reply.close`) between an active permission refusal and the
+    /// refusals of the turn's detach gives no session up: both refusals reach a healthy input, and its process runs on.
     /// The runtime's clock is paused: the close's time passes on it alone, and the writes take none.
     #[tokio::test(start_paused = true)]
-    async fn slow_tool_card_close_does_not_exhaust_refuse_budget_on_healthy_connection() {
+    async fn a_slow_tool_card_close_between_refusals_gives_no_session_up_on_a_healthy_input() {
         let _ = mixdog_rt::testing::tokens();
         let delivered = Arc::new(std::sync::Mutex::new(Vec::new()));
         let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3353,7 +3233,7 @@ mod tests {
         .await
         .expect("connection");
         let session = AgentSession::test_session_for(connection);
-        // Queue an open tool call so `reply.close` invokes `surface.commit` (which sleeps > RefuseBudget::LIMIT).
+        // Queue an open tool call so `reply.close` invokes `surface.commit`, which sleeps.
         session.take(agent_says(
             json!({ "sessionUpdate": "tool_call", "toolCallId": "tc-slow", "title": "Slow close", "kind": "execute", "status": "in_progress" }),
         ));
@@ -3367,7 +3247,7 @@ mod tests {
                 .expect("approved resolution");
         let surface: Arc<dyn TurnSurface> = Arc::new(TestApproveSurface {
             on_approve: Arc::new(move || {
-                // Buffer a second permission request to be refused in `detach_with_budget` AFTER `reply.close`.
+                // Buffer a second permission request, refused by the turn's detach after `reply.close`.
                 session_for_approve.take(permission_request(11, "p-second"));
                 cancel_for_approve.cancel();
                 approve_once.clone()
@@ -3377,10 +3257,7 @@ mod tests {
 
         let end = run(&session, surface, Ask::Reply, test_context(cancel)).await;
         assert_eq!(end, TurnEnd::Interrupted);
-        assert!(
-            !killed.load(std::sync::atomic::Ordering::SeqCst),
-            "unrelated wall time closing tool cards must never exhaust RefuseBudget or kill a healthy connection"
-        );
+        assert!(!killed.load(std::sync::atomic::Ordering::SeqCst), "wall time closing tool cards gives no session up and ends no process");
         let sent = delivered.lock().unwrap().clone();
         assert!(sent.iter().any(|line| line.contains("\"id\":10") && line.contains("\"cancelled\"")), "first refusal missing: {sent:?}");
         assert!(

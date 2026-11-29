@@ -79,6 +79,8 @@ pub struct TagRecord {
     /// A worker row's `status` and `stage`; empty on a tombstone or a session record.
     pub status: String,
     pub stage: String,
+    /// A worker row's `failureReason`; empty when none.
+    pub failure_reason: String,
     /// `workerRowTime(row)`: epoch milliseconds, `0` when the row carries no time.
     pub at_ms: f64,
 }

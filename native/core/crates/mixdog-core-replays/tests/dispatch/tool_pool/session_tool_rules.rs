@@ -194,7 +194,7 @@ async fn a_listing_shows_each_session_with_its_time_in_utc_and_a_one_line_previe
     assert_eq!(
         text,
         format!(
-            r#"{{"sessions":[{{"id":"sess_a","title":"Title sess_a","status":"idle","cwd":"C:/proj","lastUsedAt":"2025-10-09T08:53:29.000Z","preview":"several spaced lines"}}],"nextCursor":null,"note":"{NOTE}"}}"#
+            r#"{{"sessions":[{{"id":"sess_a","title":"Title sess_a","status":"idle","cwd":"proj","lastUsedAt":"2025-10-09T08:53:29.000Z","preview":"several spaced lines"}}],"nextCursor":null,"note":"{NOTE}"}}"#
         )
     );
 }

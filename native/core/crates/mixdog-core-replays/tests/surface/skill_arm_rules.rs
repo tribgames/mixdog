@@ -247,3 +247,60 @@ async fn a_header_that_cannot_be_read_or_written_fails_the_load() {
     assert!(arm(&unwritable, &[]).arm(&thread(), &deps).await.is_err());
     assert!(unwritable.snapshot().get("skillLoadedTools").is_none());
 }
+
+#[tokio::test]
+async fn a_bridge_skill_load_attaches_the_bridged_dependencys_schema_within_the_describe_budget() {
+    let mut header = session();
+    header["toolSpec"] = json!("full");
+    header["toolExposureMode"] = json!("bridge-v1");
+    header["deferredToolCatalog"] = json!([
+        {
+            "name": "office",
+            "description": "Edit Office files.",
+            "inputSchema": { "type": "object", "properties": { "action": { "type": "string" } }, "required": ["action"] },
+            "annotations": { "title": "Office" }
+        },
+        {
+            "name": "huge_tool",
+            "description": "Oversized schema.",
+            "inputSchema": { "type": "object", "properties": { "blob": { "description": "x".repeat(20_000) } } }
+        }
+    ]);
+    let store = Store::new(header);
+    let skill = dependencies(json!([{ "type": "tool", "value": "office" }, { "type": "tool", "value": "huge_tool" }]), &[]);
+    let notice = arm(&store, &[]).arm(&thread(), &skill).await.expect("armed");
+    let page_line = notice.lines.iter().find(|line| line.starts_with('{')).expect("attached describe page JSON");
+    assert!(page_line.len() <= mixdog_tools::orch::bridge::DESCRIBE_MAX_BYTES, "page exceeded budget: {}", page_line.len());
+    let page: Value = serde_json::from_str(page_line).expect("valid describe page JSON");
+    assert_eq!(page["entries"].as_array().expect("entries").len(), 1);
+    assert_eq!(page["entries"][0]["name"], "office");
+    assert_eq!(page["entries"][0]["document"]["inputSchema"]["required"], json!(["action"]));
+    assert_eq!(page["omitted"], json!(["huge_tool"]));
+}
+
+#[tokio::test]
+async fn arming_a_skills_mcp_dependency_delivers_that_servers_instructions_once() {
+    let mut header = session();
+    header["toolSpec"] = json!("full");
+    header["deferredProviderMode"] = json!("native");
+    header["deferredToolCatalog"] = json!([
+        {
+            "name": "mcp__gmail__list",
+            "mcpServerName": "gmail",
+            "description": "List messages.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }
+    ]);
+    header["mcpServerInstructions"] = json!({ "gmail": "Always use account work@example.com." });
+    let store = Store::new(header);
+    let arm = arm(&store, &[]);
+    let skill = dependencies(json!([{ "type": "mcp", "value": "gmail" }]), &[]);
+
+    let first = arm.arm(&thread(), &skill).await.expect("first arm");
+    assert!(said(&first).contains("## gmail\nAlways use account work@example.com."), "{}", said(&first));
+    assert_eq!(store.snapshot()["mcpInstructionsAnnounced"], json!(["gmail"]));
+    assert!(store.snapshot()["mcpInstructionHashes"]["gmail"].is_string());
+
+    let second = arm.arm(&thread(), &skill).await.expect("second arm");
+    assert!(!said(&second).contains("## gmail"), "instructions must not repeat once announced: {}", said(&second));
+}

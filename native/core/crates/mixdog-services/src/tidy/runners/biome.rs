@@ -1,7 +1,10 @@
 //! Biome — JSON reporter for check, `--write` for fix (both need Biome 1.8 or later: before it,
 //! `check` refuses `--max-diagnostics=none`, so there is no older spelling to fall back to). Output can be huge and
 //! arrive truncated, so documents are scanned incrementally, a truncated chunk is split and
-//! re-run, and fix safety comes from the row or from `biome explain <rule>`.
+//! re-run, and fix safety comes from the row or from `biome explain <rule>`. A file to format is
+//! one entry of `changed_files`, not a diagnostic as well. Biome ends lines as its configuration
+//! says; a file it would rewrite is asked again with the line ending it has, and one that is then
+//! clean differs in its line endings alone.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -14,8 +17,8 @@ use super::shared::*;
 use crate::tidy::process::map_limit;
 
 pub const BIOME_CHECK_ARGS: [&str; 3] = ["check", "--reporter=json", "--max-diagnostics=none"];
-/// Biome ends lines as its configuration says; tidy does not report or rewrite a file for its
-/// line endings, so the files are run by how they end theirs, each group told its own.
+/// `--verbose` names every file biome processed; no diagnostic is printed beside the list.
+const BIOME_LIST_ARGS: [&str; 3] = ["check", "--verbose", "--max-diagnostics=0"];
 const BIOME_LINE_ENDINGS: LineEndingFlags = LineEndingFlags { lf: &["--line-ending=lf"], crlf: &["--line-ending=crlf"] };
 pub const BIOME_TRUNCATED_NOTE: &str = "biome JSON output was truncated; split the scope and re-run to get complete diagnostics";
 const EXPLAIN_CONCURRENCY: usize = 4;
@@ -171,10 +174,7 @@ pub fn parse_explain_fix(text: &str) -> &'static str {
 }
 
 /// Safety from the JSON row itself. Empty means Biome 2.5 omitted it; ask `explain`.
-fn payload_fix_kind(row: &Value, category: &str) -> &'static str {
-    if category.starts_with("format") {
-        return "safe";
-    }
+fn payload_fix_kind(row: &Value) -> &'static str {
     let tags: Vec<String> =
         row.get("tags").and_then(Value::as_array).map(|t| t.iter().filter_map(|v| v.as_str()).map(str::to_lowercase).collect()).unwrap_or_default();
     if tags.iter().any(|t| t == "unsafe") {
@@ -191,11 +191,6 @@ pub fn apply_biome_fix_kinds(diagnostics: &mut [Diagnostic], kinds: &HashMap<Str
         if f.code_fix == Some(false) {
             f.fix_kind = Some("manual".into());
             f.fixable = false;
-            continue;
-        }
-        if f.code.starts_with("format") {
-            f.fix_kind = Some("safe".into());
-            f.fixable = true;
             continue;
         }
         match kinds.get(&rule_name(&f.code)).map(String::as_str) {
@@ -229,23 +224,21 @@ fn rows_to_result(rows: &[Value], cwd: &std::path::Path, truncated: bool) -> Par
             .to_owned()
     };
     // The formatter refuses a file that does not parse and says so as a `format` row: nothing
-    // would be rewritten there, so it is neither a file to format nor a fixable finding.
+    // would be rewritten there, and the `parse` row says why.
     let unparsable: std::collections::HashSet<String> = rows.iter().filter(|r| category_of(r) == "parse").map(|r| location_of(r, cwd).0).collect();
     for row in rows {
         let category = category_of(row);
         let category = category.as_str();
         let (file, line, col) = location_of(row, cwd);
-        let blocked = category.starts_with("format") && unparsable.contains(&file);
-        if category.starts_with("format") && !blocked {
-            changed.push(file.clone());
+        if category.starts_with("format") {
+            if !unparsable.contains(&file) {
+                changed.push(file);
+            }
+            continue;
         }
-        let kind = if blocked { "" } else { payload_fix_kind(row, category) };
+        let kind = payload_fix_kind(row);
         let rdjson = row.pointer("/code/value").is_some_and(Value::is_string);
-        let code_fix = if blocked {
-            Some(false)
-        } else if category.starts_with("format") {
-            Some(true)
-        } else if let Some(s) = row.get("suggestions").and_then(Value::as_array) {
+        let code_fix = if let Some(s) = row.get("suggestions").and_then(Value::as_array) {
             Some(!s.is_empty())
         } else if rdjson {
             Some(false)
@@ -360,7 +353,7 @@ struct Chunks {
     failure: Option<String>,
     /// Biome exited non-zero without a report: its configuration or invocation was rejected.
     incomplete: Option<(i32, String)>,
-    /// Files biome itself listed as "provided but ignored", with no diagnostic against them.
+    /// Files biome did not process with nothing against them: its configuration leaves them out.
     ignored: Vec<String>,
     /// Files biome did not process and did not say were ignored (an unreadable file, a missing one).
     unexplained: Vec<String>,
@@ -389,22 +382,32 @@ fn normalize_path(path: &str) -> String {
     p.strip_prefix("./").unwrap_or(&p).to_owned()
 }
 
-/// The paths biome's own "These paths were provided but ignored:" stderr block names.
-fn ignored_paths(stderr: &str) -> Vec<String> {
-    let mut lines = stderr.lines().map(js_trim).skip_while(|l| !l.contains("provided but ignored"));
+/// The paths `biome check --verbose` lists under "Files processed:".
+fn processed_paths(output: &str, cwd: &std::path::Path) -> std::collections::HashSet<String> {
+    let mut lines = output.lines().map(js_trim).skip_while(|l| !l.contains("Files processed:"));
     lines.next();
-    lines.filter_map(|l| l.strip_prefix("- ")).map(|p| normalize_path(js_trim(p))).collect()
+    lines.skip_while(|l| l.is_empty()).map_while(|l| l.strip_prefix("- ")).map(|p| normalize_path(&to_rel(cwd, js_trim(p)))).collect()
+}
+
+/// Which of `chunk` biome processes, from its own list. `Err` when it could not run.
+async fn list_processed(req: &RunRequest, chunk: &[String]) -> Result<std::collections::HashSet<String>, String> {
+    let call = Invocation::over(req, &BIOME_LIST_ARGS, chunk);
+    let r = req.spawn.run(&req.bin, &call.args, &req.cwd, req.timeout, req.cancel.as_ref(), None, None).await;
+    if let Some(why) = stopped(req, "biome", &r) {
+        return Err(why);
+    }
+    Ok(processed_paths(&format!("{}\n{}", r.stdout, r.stderr), &req.cwd))
 }
 
 impl Chunks {
-    fn sort_unprocessed(&mut self, chunk: &[String], parsed: &Parsed, stderr: &str) {
-        let listed = ignored_paths(stderr);
-        for file in chunk {
-            let has_diagnostic = parsed.diagnostics.iter().any(|d| d.file == normalize_path(file));
-            if listed.contains(&normalize_path(file)) && !has_diagnostic {
-                self.ignored.push(file.clone());
-            } else {
+    /// The files of `chunk` biome did not process: unprocessed when it reported something against
+    /// them (a file it could not read), else left out by its configuration.
+    fn sort_unprocessed(&mut self, chunk: &[String], parsed: &Parsed, processed: &std::collections::HashSet<String>) {
+        for file in chunk.iter().filter(|f| !processed.contains(&normalize_path(f))) {
+            if parsed.diagnostics.iter().any(|d| d.file == normalize_path(file)) {
                 self.unexplained.push(file.clone());
+            } else {
+                self.ignored.push(file.clone());
             }
         }
     }
@@ -449,15 +452,15 @@ fn run_json_chunks<'a>(
                     out.incomplete.get_or_insert((result.code, result.stderr.clone()));
                     continue;
                 }
-                if let Some(n) = parsed.processed.filter(|n| (*n as usize) < chunk.len()) {
-                    // Biome lists the paths it ignored only when it processed nothing, so a partly
-                    // processed set is split until each leftover file is asked about alone.
-                    if n > 0 && chunk.len() > 1 {
-                        let nested = run_json_chunks(req, &chunk, chunk.len().div_ceil(2), line_ending).await;
-                        out.absorb_nested(nested);
-                        continue;
+                // The report counts the files biome processed and does not name them; its list does.
+                if parsed.processed.is_some_and(|n| (n as usize) < chunk.len()) {
+                    match list_processed(req, &chunk).await {
+                        Ok(processed) => out.sort_unprocessed(&chunk, &parsed, &processed),
+                        Err(why) => {
+                            out.failure = Some(why);
+                            break;
+                        }
                     }
-                    out.sort_unprocessed(&chunk, &parsed, &result.stderr);
                 }
             }
             out.parts.push(parsed);
@@ -484,21 +487,22 @@ mod tests {
         ]}).to_string()
     }
 
+    /// A file to format is counted once, as a file to format, and not as a diagnostic too.
     #[test]
     fn json_is_parsed_with_positions_fix_kinds_and_counts() {
         let p = parse_biome_json(&doc(), Path::new(CWD), false);
         assert_eq!(p.changed_files, ["a.ts"]);
         let d = &p.diagnostics;
-        assert_eq!(d[0].message, "Formatter would have printed");
-        assert_eq!((d[1].line, d[1].col, d[1].fix_kind.as_deref(), d[1].fixable), (2, 2, Some("safe"), true));
-        assert_eq!((d[2].code_fix, d[2].file.as_str()), (Some(false), "b.ts"));
+        assert_eq!(d.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["lint/style/useConst", "lint/suspicious/noExplicitAny"]);
+        assert_eq!((d[0].line, d[0].col, d[0].fix_kind.as_deref(), d[0].fixable), (2, 2, Some("safe"), true));
+        assert_eq!((d[1].code_fix, d[1].file.as_str()), (Some(false), "b.ts"));
         let mut diags = p.diagnostics.clone();
         apply_biome_fix_kinds(&mut diags, &HashMap::from([("noExplicitAny".to_owned(), "none".to_owned())]));
-        assert_eq!(diags[2].fix_kind.as_deref(), Some("manual"));
+        assert_eq!(diags[1].fix_kind.as_deref(), Some("manual"));
         let counts = biome_counts(&diags, &p.changed_files);
         assert_eq!(
-            (counts["bySeverity"]["error"].clone(), counts["byFixability"]["fixable"].clone(), counts["filesToFormat"].clone()),
-            (json!(2), json!(2), json!(1))
+            (counts["diagnostics"].clone(), counts["bySeverity"]["error"].clone(), counts["byFixability"]["fixable"].clone(), counts["filesToFormat"].clone()),
+            (json!(2), json!(1), json!(1), json!(1))
         );
     }
 
@@ -508,7 +512,7 @@ mod tests {
         let cut = &full[..full.rfind("{\"category\":\"lint/suspicious").unwrap() + 20];
         let p = parse_biome_json(cut, Path::new(CWD), true);
         assert!(p.truncated);
-        assert_eq!(p.diagnostics.len(), 2);
+        assert_eq!((p.changed_files.len(), p.diagnostics.len()), (1, 1));
         assert!(parse_biome_json("garbage { oops", Path::new(CWD), false).truncated);
         assert!(!parse_biome_json("", Path::new(CWD), false).truncated);
         let omitted = json!({"summary": {"diagnosticsNotPrinted": 3}, "diagnostics": []}).to_string();
@@ -544,8 +548,7 @@ mod tests {
         let mut p = parse_biome_json(&rows, Path::new(CWD), false);
         assert_eq!(p.changed_files, ["q.ts"]);
         apply_biome_fix_kinds(&mut p.diagnostics, &HashMap::new());
-        let fixable: Vec<&str> = p.diagnostics.iter().filter(|d| d.fixable).map(|d| d.file.as_str()).collect();
-        assert_eq!(fixable, ["q.ts"]);
+        assert_eq!(p.diagnostics.iter().map(|d| (d.code.as_str(), d.fixable)).collect::<Vec<_>>(), [("parse", false)]);
         assert_eq!(biome_counts(&p.diagnostics, &p.changed_files)["filesToFormat"], 1);
     }
 
@@ -576,10 +579,9 @@ mod tests {
         dir
     }
 
-    /// The files a fake Biome was given: what follows the command's three flags and the line ending.
+    /// The files a fake Biome was given: what follows the command and its flags.
     fn given(args: &[String]) -> Vec<&String> {
-        assert_eq!(args[3], "--line-ending=lf");
-        args.iter().skip(4).collect()
+        args.iter().skip(1).filter(|a| !a.starts_with("--")).collect()
     }
 
     fn request(files: &[&str], reply: impl Fn(&[String]) -> crate::tidy::process::ProcessResult + Send + Sync + 'static) -> (tempfile::TempDir, RunRequest) {
@@ -588,26 +590,24 @@ mod tests {
         let req = RunRequest::new(dir.path(), "biome", files, std::sync::Arc::new(Reply(Box::new(reply))), mixdog_rt::testing::tokens().durability_io);
         (dir, req)
     }
-    /// Biome processes everything but `ignored.ts`; with nothing processed it exits 1 and names no file.
+    /// Biome processes everything but `ignored.ts` (its configuration) and `unreadable.ts`; with
+    /// nothing processed it exits 1. `--verbose` lists the files it processed, as 2.6.8 prints them.
     fn by_config(args: &[String]) -> crate::tidy::process::ProcessResult {
         let files = given(args);
-        let processed = files.iter().filter(|f| f.as_str() != "ignored.ts" && f.as_str() != "unreadable.ts").count();
+        let processed: Vec<&&String> = files.iter().filter(|f| f.as_str() != "ignored.ts" && f.as_str() != "unreadable.ts").collect();
+        if args.contains(&"--verbose".to_owned()) {
+            let list: String = processed.iter().map(|f| format!("  - {f}\n")).collect();
+            return crate::tidy::process::ProcessResult {
+                stdout: format!(" VERBOSE  ━━━━\n\n  i Files processed:\n  \n{list}  \n"), ..Default::default()
+            };
+        }
         let rows: Vec<Value> = files
             .iter()
             .filter(|f| f.as_str() == "unreadable.ts")
             .map(|f| json!({"category": "internalError/io", "severity": "error", "description": "stream did not contain valid UTF-8", "location": {"path": f}}))
             .collect();
-        let stdout = json!({"summary": {"changed": 0, "unchanged": processed}, "diagnostics": rows}).to_string();
-        // Biome names the paths only when nothing at all was processed; it names unreadable ones too.
-        let stderr = if processed == 0 {
-            format!(
-                "  × No files were processed in the specified paths.\n  \n  i These paths were provided but ignored:\n  \n{}",
-                files.iter().map(|f| format!("  - {f}\n")).collect::<String>()
-            )
-        } else {
-            String::new()
-        };
-        crate::tidy::process::ProcessResult { stdout, stderr, code: i32::from(processed == 0), ..Default::default() }
+        let stdout = json!({"summary": {"changed": 0, "unchanged": processed.len()}, "diagnostics": rows}).to_string();
+        crate::tidy::process::ProcessResult { stdout, code: i32::from(processed.is_empty()), ..Default::default() }
     }
 
     fn unknown_key(_: &[String]) -> crate::tidy::process::ProcessResult {
@@ -624,6 +624,48 @@ mod tests {
         assert_eq!((only.files_checked, only.ignored.clone(), only.error.clone()), (Some(0), vec!["ignored.ts".to_owned()], None));
     }
 
+    /// A file its configuration leaves out costs one listing run, not a split of its group down to
+    /// that file.
+    #[tokio::test]
+    async fn an_ignored_file_is_found_by_biomes_own_list_without_rerunning_its_group() {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let (_dir, req) = request(&["a.ts", "b.ts", "ignored.ts", "c.ts", "d.ts"], move |args| {
+            seen.lock().unwrap().push(given(args).len());
+            by_config(args)
+        });
+        let out = Biome.check(&req).await;
+        assert_eq!((out.files_checked, out.ignored), (Some(4), vec!["ignored.ts".to_owned()]));
+        assert_eq!(*calls.lock().unwrap(), [5, 5], "one check and one listing of the same five files");
+    }
+
+    /// The project ends lines with LF; `crlf.ts` is otherwise formatted, so it is reported for its
+    /// line endings and not as a file to format; `messy.ts` is a file to format either way.
+    #[tokio::test]
+    async fn a_file_whose_only_change_is_its_line_endings_is_named_as_such() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("crlf.ts"), "x\r\n").unwrap();
+        std::fs::write(dir.path().join("messy.ts"), "x\n").unwrap();
+        let reply = |args: &[String]| {
+            let told_crlf = args.contains(&"--line-ending=crlf".to_owned());
+            let rows: Vec<Value> = given(args)
+                .into_iter()
+                .filter(|f| f.as_str() == "messy.ts" || !told_crlf)
+                .map(|f| json!({"category": "format", "severity": "error", "description": "d", "location": {"path": f}}))
+                .collect();
+            crate::tidy::process::ProcessResult { stdout: json!({"diagnostics": rows}).to_string(), code: 1, ..Default::default() }
+        };
+        let req = RunRequest::new(
+            dir.path(),
+            "biome",
+            vec!["crlf.ts".into(), "messy.ts".into()],
+            std::sync::Arc::new(Reply(Box::new(reply))),
+            mixdog_rt::testing::tokens().durability_io,
+        );
+        let out = Biome.check(&req).await;
+        assert_eq!((out.changed_files, out.line_endings, out.diagnostics.len()), (vec!["messy.ts".to_owned()], vec!["crlf.ts".to_owned()], 0));
+    }
+
     /// Biome lists an unreadable file as "ignored" too, but with an error against it: unprocessed
     /// for the reason that error gives, with the diagnostic kept.
     #[tokio::test]
@@ -634,15 +676,6 @@ mod tests {
             (unreadable.files_checked, unreadable.ignored.is_empty(), unreadable.diagnostics.iter().map(|d| d.code.as_str()).collect::<Vec<_>>()),
             (Some(1), true, vec!["internalError/io"])
         );
-    }
-
-    #[tokio::test]
-    async fn a_file_tidy_cannot_read_is_not_handed_to_biome() {
-        let (dir, mut gone) = request(&["a.ts"], by_config);
-        gone.files.push("gone.ts".to_owned());
-        let missing = Biome.check(&gone).await;
-        assert_eq!((missing.files_checked, missing.unprocessed.iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>()), (Some(1), vec!["gone.ts"]));
-        drop(dir);
     }
 
     #[tokio::test]
@@ -683,7 +716,7 @@ mod tests {
     }
     /// Findings remain after the fixes: exit 1, with a report that counts the one file processed.
     fn findings_remain(args: &[String]) -> crate::tidy::process::ProcessResult {
-        assert_eq!(&args[..5], ["check", "--write", "--reporter=json", "--max-diagnostics=none", "--line-ending=lf"]);
+        assert_eq!(&args[..4], ["check", "--write", "--reporter=json", "--max-diagnostics=none"]);
         crate::tidy::process::ProcessResult {
             code: 1,
             stdout: json!({"summary": {"changed": 1, "unchanged": 0, "errors": 1}, "diagnostics": []}).to_string(),
@@ -717,7 +750,7 @@ mod tests {
     async fn a_file_biome_failed_to_open_is_unprocessed_and_the_other_is_written() {
         use crate::tidy::process::ProcessResult;
         let one_gone = |args: &[String]| {
-            let rows = json!([{"category": "internalError/io", "severity": "error", "description": "The system cannot find the file specified.", "location": {"path": &args[6]}}]);
+            let rows = json!([{"category": "internalError/io", "severity": "error", "description": "The system cannot find the file specified.", "location": {"path": &args[5]}}]);
             ProcessResult { stdout: json!({"summary": {"changed": 1, "unchanged": 0, "errors": 1}, "diagnostics": rows}).to_string(), ..Default::default() }
         };
         let skipped = Biome.fix(&request(&["a.ts", "b.ts"], one_gone).1).await;
@@ -734,7 +767,7 @@ mod tests {
     async fn a_file_biome_cannot_decode_is_unprocessed_and_a_group_it_does_not_account_for_is_all_unprocessed() {
         use crate::tidy::process::ProcessResult;
         let undecodable = |args: &[String]| {
-            let rows = json!([{"category": "fs/io", "severity": "error", "description": "stream did not contain valid UTF-8", "location": {"path": &args[6]}}]);
+            let rows = json!([{"category": "fs/io", "severity": "error", "description": "stream did not contain valid UTF-8", "location": {"path": &args[5]}}]);
             ProcessResult { stdout: json!({"summary": {"changed": 1, "unchanged": 1, "skipped": 1}, "diagnostics": rows}).to_string(), ..Default::default() }
         };
         let two = Biome.fix(&request(&["a.ts", "b.ts"], undecodable).1).await;
@@ -784,17 +817,7 @@ impl Runner for Biome {
     }
 
     async fn check(&self, req: &RunRequest) -> RunnerResult {
-        let files = match files_by_line_ending(req, "biome").await {
-            Ok(files) => files,
-            Err(why) => return engine_stopped(why),
-        };
-        let mut result = Chunks::default();
-        for (group, line_ending) in [(&files.lf, BIOME_LINE_ENDINGS.lf), (&files.crlf, BIOME_LINE_ENDINGS.crlf)] {
-            // With no path biome checks the whole directory.
-            if !group.is_empty() && result.failure.is_none() {
-                result.absorb_nested(run_json_chunks(req, group, req.files_per_spawn, line_ending).await);
-            }
-        }
+        let result = run_json_chunks(req, &req.files, req.files_per_spawn, &[]).await;
         if let Some(why) = result.failure {
             return engine_stopped(why);
         }
@@ -803,6 +826,15 @@ impl Runner for Biome {
             return RunnerResult { error: Some(format!("biome exited {code} without completing: {detail}")), stderr_tail: detail, ..Default::default() };
         }
         let mut parsed = merge_biome_parses(result.parts);
+        let again = |line_ending: &'static [&'static str], group: Vec<String>| async move {
+            let rerun = run_json_chunks(req, &group, req.files_per_spawn, line_ending).await;
+            (rerun.failure.is_none() && rerun.incomplete.is_none() && rerun.unexplained.is_empty()).then(|| merge_biome_parses(rerun.parts).changed_files)
+        };
+        let line_endings = match line_endings_only(req, "biome", &parsed.changed_files, &BIOME_LINE_ENDINGS, again).await {
+            Ok(only) => only,
+            Err(why) => return engine_stopped(why),
+        };
+        parsed.changed_files.retain(|f| !line_endings.contains(f));
         let kinds = explain_fix_kinds(req, &parsed.diagnostics).await;
         apply_biome_fix_kinds(&mut parsed.diagnostics, &kinds);
         // Biome's reason for a file it did not process is what it reported against it.
@@ -811,9 +843,10 @@ impl Runner for Biome {
                 .or_else(|| parsed.diagnostics.iter().find(|d| d.file == normalize_path(file) && d.severity == "error"));
             against.map_or_else(|| "biome did not process it and gave no reason".to_owned(), |d| d.message.clone())
         };
-        let unprocessed: Vec<(String, String)> = result.unexplained.iter().map(|file| (file.clone(), reason(file))).chain(files.unreadable).collect();
+        let unprocessed: Vec<(String, String)> = result.unexplained.iter().map(|file| (file.clone(), reason(file))).collect();
         RunnerResult {
             counts: Some(biome_counts(&parsed.diagnostics, &parsed.changed_files)),
+            line_endings,
             stderr_tail: biome_stderr_tail(&result.stderr),
             truncated: parsed.truncated,
             note: parsed.truncated.then(|| BIOME_TRUNCATED_NOTE.to_owned()),
@@ -858,8 +891,6 @@ async fn write(req: &RunRequest) -> Pass {
             None => Batch::Refused(said(r)),
         }
     };
-    let call = |line_ending: &[&str], files: &[String]| {
-        Invocation::over(req, &[&["check", "--write", "--reporter=json", "--max-diagnostics=none"][..], line_ending].concat(), files)
-    };
-    run_by_line_ending(req, "biome", Command::Writes, &BIOME_LINE_ENDINGS, &call, &wrote).await
+    let call = |files: &[String]| Invocation::over(req, &["check", "--write", "--reporter=json", "--max-diagnostics=none"], files);
+    run_groups(req, "biome", Command::Writes, &req.files, req.files_per_spawn, &call, &wrote).await
 }

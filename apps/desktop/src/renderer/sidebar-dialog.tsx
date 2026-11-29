@@ -2,7 +2,7 @@ import { LoaderCircle, X } from 'lucide-react';
 import { useEffect, useId, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import { scrimDismiss } from './scrim-dismiss';
 import { useMobileBack } from './mobile-back';
@@ -93,7 +93,7 @@ export function EditorDialogFooter({
   saveDisabled = false,
   armDelete = false,
 }: {
-  error: string;
+  error: ScreenNotice;
   busy: boolean;
   onCancel(): void;
   onDelete?(): void;
@@ -106,7 +106,7 @@ export function EditorDialogFooter({
   const [confirmDelete, setConfirmDelete] = useState(armDelete);
   return (
     <footer>
-      {error && <ErrorNotice error={error} />}
+      {error && <ErrorNotice {...screenNoticeProps(error)} />}
       {onDelete && (
         <button
           type="button"

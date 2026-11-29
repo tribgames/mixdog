@@ -95,36 +95,36 @@ npm run sync:ios       # build web, cap sync ios (+ pod install, macOS)
   the two mobile workflows; see `scripts/mobile-release.mjs`). Inputs `mobile`
   (`auto`/`force`/`skip`) and `mobile_bump` (`patch`/`minor`). Deploy publishes
   the Android release (which creates the `mobile-vX.Y.Z` tag on the release
-  commit) before the relay deploy, and the relay's `/app` page links the newest
-  release whose APK downloads. iOS runs beside the release: its failure fails
-  the run but holds back neither the desktop release nor the relay.
-- `.github/workflows/mobile-android.yml` — Deploy, tag `mobile-vX.Y.Z` or manual
-  run (`version`, `publish`, `draft`, `ref`). Builds a signed release APK and
-  attaches it to the GitHub Release `mobile-vX.Y.Z` (created non-"latest" so the
-  desktop updater is unaffected; tag and manual runs create a hidden draft).
+  commit) after the desktop release is public and before the relay deploy, and
+  the relay's `/app` page links the newest release whose APK downloads. iOS runs
+  beside the release: its failure fails the run but holds back neither the
+  desktop release nor the relay.
+- `.github/workflows/mobile-android.yml` — called by the release only (`version`,
+  `ref`). Builds and verifies a signed release APK into a run artifact; the
+  release's `publish-mobile-android` attaches it to the GitHub Release
+  `mobile-vX.Y.Z` (created non-"latest" so the desktop updater is unaffected).
   It is the one workflow that runs `check:source` before a signed build (the
   Release Gate runs the same check and the relay end to end test on every change
   under `apps/mobile`; Deploy releases only a gated commit).
-- `.github/workflows/mobile-ios.yml` — Deploy, tag `mobile-vX.Y.Z` or manual run.
-  Signs with the one long-lived Apple Distribution certificate from the
+- `.github/workflows/mobile-ios.yml` — called by the release only (`version`,
+  `ref`). Signs with the one long-lived Apple Distribution certificate from the
   `IOS_DIST_P12_*` secrets (imported into a temporary keychain), fetches or
   creates the App Store profiles bound to it through the App Store Connect API
-  key (`scripts/ios-ci-signing.py`), archives and uploads to TestFlight. Runs
-  never create or revoke certificates; they warn 30 days before the certificate
-  expires and fail once it has (see _Renewing the iOS distribution certificate_).
-  It runs only `verify:native` before the build: the typecheck and tests run once,
-  on Linux, in the Android workflow and the gate, not again on a macOS runner.
-  Build number = UTC `YYYYMMDDHHMM` of the run (rises
-  across Deploy, tag, manual runs and re-runs). Release builds use production
-  APNs (`aps-environment` = `production`); Debug builds use `development` and the
-  app then registers the token with `sandbox: true`.
-  After the upload, `scripts/testflight-submit.py` waits (up to 45 min) for the
-  build to be `VALID`, sets "What to Test" for `en-US`/`ko` from
-  `testflight/what-to-test.*.txt`, adds the build to the external group
-  (`TESTFLIGHT_EXTERNAL_GROUP_ID` variable/secret, default
+  key (`scripts/ios-ci-signing.py`), and archives the app into a run artifact
+  beside the desktop builds. Runs never create or revoke certificates; they warn
+  30 days before the certificate expires and fail once it has (see _Renewing the
+  iOS distribution certificate_). It runs only `verify:native` before the build:
+  the typecheck and tests run once, on Linux, in the Android workflow and the
+  gate, not again on a macOS runner. Build number = UTC `YYYYMMDDHHMM` of the
+  archive run (rises across releases and re-runs). Release builds use production
+  APNs (`aps-environment` = `production`); Debug builds use `development` and
+  the app then registers the token with `sandbox: true`. Once the gate, ref
+  push and desktop publish succeed, `release.yml` `publish-mobile-ios` exports
+  and uploads the archive to TestFlight, and `submit-mobile-ios-review` waits
+  (up to 45 min) for the build to be `VALID`, sets "What to Test" for
+  `en-US`/`ko` from `testflight/what-to-test.*.txt`, adds the build to the
+  external group (`TESTFLIGHT_EXTERNAL_GROUP_ID` variable/secret, default
   `ef50f70b-0be0-484c-80f0-a5c178e63bef`) and submits it for beta app review.
-  Tag runs always do this; manual runs can skip it with `submit_review: false`
-  (upload only).
 
 ## Repository secrets
 

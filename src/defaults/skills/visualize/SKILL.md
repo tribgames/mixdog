@@ -52,52 +52,37 @@ Read `references/craft.md` before the first mockup of a session.
    fake metrics or filler sections.
 4. **Show**: `open` the page, then `annotate` each changed element with a short
    label.
-5. **Look before you report**, fixing in the file until each is clean:
-   `check` (no page problems); `inspect` at the panel's width and again at
-   `viewport` `{width: 375, height: 812}`, fixed-size frames included (no
-   findings, except text caught mid fade-in and targets shrunk only because a
-   fixed frame is scaled to fit, each named in the report); `capture` against
-   `references/craft.md` §5; `act` on every interaction the page has.
-6. **Report** in chat: the path, the states shown, what to confirm. Then stop:
-   implementation waits for approval.
-7. **Iterate in place.** Feedback edits the same file; the panel keeps each
-   saved state as a version, so never copy the file to keep an old one. A
-   `<visualize_feedback>` block (pins, choices, tweaks) is answered with
-   `references/feedback.md`.
-8. **After approval** the mockup's values are the spec. `export` the approved
-   tab beside the page when the work needs a record, remove what you created
-   only to stage the mockup, and say so.
+5. **Look before you report**, fixing in place until clean:
+   use `open`'s result as the initial check (off-screen HTML opens already
+   report load/layout problems; re-run `check` after edits); `inspect` at
+   panel width and `viewport` `{width: 375, height: 812}`, fixed frames
+   included (clean except mid-fade text or scaled fixed-frame targets, named
+   in report); `capture` against `references/craft.md` §5; `act` on every
+   interaction.
+6. **Report** in chat: path, states shown, what to confirm; stop until approved.
+7. **Iterate in place.** Edit the same file (panel versions each save; never
+   copy). Answer `<visualize_feedback>` with `references/feedback.md`.
+8. **After approval** mockup values are the spec. `export` beside the page if
+   needed, delete staging files, and say so.
 
 ## 3. Options
 
-One strong mockup by default; options only when the direction is open.
-**Hard rule — options differ in stance, not in pixels**: pull 2–3 options
-apart on one axis that matters for the decision (density, layout model,
-emphasis, interaction model). A different accent colour or radius is the same
-option.
+One strong mockup by default; options only when direction is open.
+**Hard rule — options differ in stance, not pixels**: separate 2–3 options on
+one real axis (density, layout, emphasis, interaction), never just accent/radius.
 
-- Name each by its stance and give its cost in one line; `open` them in one
-  call to show them side by side.
-- Make them pickable: `data-choice="<id>"` on each option's root, plus
-  `data-choice-group="<decision>"` when a page asks more than one question
-  (ungrouped choices form one group) and `data-choice-label` when its text
-  does not name it. A click sets `data-choice-selected` on one per group:
-  style `[data-choice][data-choice-selected]` to match the mockup. Picks
-  arrive under `choices:` in `<visualize_feedback>`.
-- After the pick, consolidate into one mockup and close the others.
+- Name each stance + one-line cost; `open` side by side in one call.
+- Pickable: `data-choice="<id>"` on option root, `data-choice-group="<decision>"`
+  for multiple questions, `data-choice-label` if unlabeled. Style
+  `[data-choice][data-choice-selected]`. Picks arrive under `choices:` in
+  `<visualize_feedback>`.
+- After pick, consolidate into one mockup and close the others.
 
 ## 4. Showing and reporting
 
-- Your own checks and screenshots `open` with `verify: true`; the same target
-  opened without it is shown to the user.
-- Inline `content` is for diagrams, charts and sketches you will not edit
-  again; a file is for anything iterated, versioned, annotated or kept.
-- A value still open (colour, density, spacing, type scale, radius) is offered
-  as a tweak: `references/feedback.md`.
-- Close tabs that no longer match the conversation. A render error or page
-  problem is fixed and opened again, never reported as shown; when
-  `visualize` is unavailable, give the file path.
-- `references/showing.md`: a web URL, a deck or document, a hidden panel.
-- The report says what is on screen, the path and the decision needed, and
-  states rendering you did not verify. Never repeat the page's source or
-  re-render its data in chat.
+- Own checks/screenshots `open` with `verify: true`; omit to show the user.
+- Inline `content` for one-off diagrams/charts; file for iterated/versioned/annotated/kept work.
+- Offer open values (colour, density, spacing, type, radius) as tweaks (`references/feedback.md`).
+- Close stale tabs. Fix render/page problems in place (tab reloads) and re-check, never report as shown; if unavailable, give file path.
+- `references/showing.md`: web URL, deck, or document.
+- Report what is on screen, path, decision needed, and unverified rendering. Never paste source or re-render data in chat.

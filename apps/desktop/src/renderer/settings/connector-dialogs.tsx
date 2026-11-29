@@ -16,9 +16,9 @@ import { ConnectorIcon } from '../connector-icon';
 import { type ConnectorSourceKind, detectConnectorSource, uniqueServerName } from '../connectors-model';
 import { errorMessage } from '../editor-pane-session-errors';
 import { applyGoogleOwnKey, parseGoogleClientJson, revertGoogleOwnKey } from '../google-own-key';
-import { ErrorNotice } from '../ErrorNotice';
+import { caughtNotice, ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from '../ErrorNotice';
 import { t } from '../i18n';
-import { showDesktopToast } from '../notifications';
+import { showDesktopToast, showErrorToast, showNoticeToast } from '../notifications';
 import { record } from '../record-utils';
 import {
   ExtensionAction,
@@ -29,7 +29,7 @@ import {
   ExtensionNote,
   ExtensionSection,
 } from './extension-detail';
-import { mcpErrorSummary, mcpRowDescription, mcpStatus } from './mcp-editor-dialog';
+import { mcpErrorWording, mcpRowDescription, mcpStatus } from './mcp-editor-dialog';
 import { PluginInfo } from './plugin-info';
 import { label, text, type PanelContext, type RecordValue as Row } from './capability-data';
 import { mcpReason } from './connector-rows';
@@ -49,7 +49,7 @@ export function GoogleOwnKeyDialog({
   onClose(): void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const [pasted, setPasted] = useState('');
   const finish = (work: () => Promise<void>, done: string) => {
     setBusy(true);
@@ -69,7 +69,7 @@ export function GoogleOwnKeyDialog({
       // The new account's server runs on the key now: its sign-in may start.
       if (added && newAccountOf) {
         connectCatalogConnector(newAccountOf, '', null, { server: added }).catch((reason) =>
-          showDesktopToast(errorMessage(reason), 'error')
+          showNoticeToast(caughtNotice(reason, t("Couldn't connect {{name}}.", { name: newAccountOf.name })))
         );
       }
     }, t('Your Google key is in use.'));
@@ -86,7 +86,7 @@ export function GoogleOwnKeyDialog({
       }}
       footer={
         <>
-          {error && <ErrorNotice error={error} />}
+          {error && <ErrorNotice {...screenNoticeProps(error)} />}
           {active && (
             <button
               type="button"
@@ -150,7 +150,7 @@ export function GoogleOwnKeyDialog({
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = '';
-            if (file) void file.text().then(apply, (reason) => setError(errorMessage(reason)));
+            if (file) void file.text().then(apply, (reason) => setError(rawNotice(reason)));
           }}
         />
       </ExtensionField>
@@ -180,7 +180,7 @@ export function ConnectorKeySheet({
   onClose(): void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const backend = entry.backend.kind === 'apiKey' ? entry.backend : null;
   const connectionString = Boolean(backend?.env?.includes('CONNECTION_STRING'));
   return (
@@ -199,12 +199,12 @@ export function ConnectorKeySheet({
         setError('');
         connectCatalogConnector(entry, key, null, add ? { add: true } : {})
           .then(onClose)
-          .catch((reason) => setError(errorMessage(reason)))
+          .catch((reason) => setError(caughtNotice(reason, t("Couldn't connect {{name}}.", { name: entry.name }))))
           .finally(() => setBusy(false));
       }}
       footer={
         <>
-          {error && <ErrorNotice error={error} />}
+          {error && <ErrorNotice {...screenNoticeProps(error)} />}
           <button type="button" className="secondary" disabled={busy} onClick={onClose}>
             {t('Cancel')}
           </button>
@@ -252,7 +252,7 @@ export function GmailAppPasswordDialog({
   onClose(): void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   // Opening the dialog opens Google's app-password page in the default browser.
   useEffect(() => {
     openExternalUrl(GMAIL_APP_PASSWORD.helpUrl);
@@ -283,7 +283,7 @@ export function GmailAppPasswordDialog({
       }}
       footer={
         <>
-          {error && <ErrorNotice error={error} />}
+          {error && <ErrorNotice {...screenNoticeProps(error)} />}
           <button type="button" className="secondary" disabled={busy} onClick={onClose}>
             {t('Cancel')}
           </button>
@@ -365,7 +365,7 @@ export function CustomConnectorDialog({
   const [value, setValue] = useState('');
   const [choice, setChoice] = useState<ConnectorSourceKind | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const detected = detectConnectorSource(value);
   const options = detected ? [detected.kind, ...detected.alternatives] : [];
   const kind = detected ? (choice && options.includes(choice) ? choice : detected.kind) : null;
@@ -398,9 +398,15 @@ export function CustomConnectorDialog({
       announceConnectorsChanged();
       if (row?.authRequired === true) await startConnectorLogin(name, name);
       else if (row?.connected === true) showDesktopToast(t('Connected to {{name}}', { name }), 'success');
-      else if (row?.error) showDesktopToast(mcpErrorSummary(row.error), 'error');
+      else if (row?.error) {
+        const worded = mcpErrorWording(row.error);
+        if (worded) showDesktopToast(worded, 'error', { headline: true });
+        else showErrorToast(t("Couldn't connect {{name}}.", { name }), row.error);
+      }
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(
+        caughtNotice(reason, kind === 'plugin' ? t("Couldn't add the plugin.") : t("Couldn't add the MCP server."))
+      );
     } finally {
       setBusy(false);
     }
@@ -419,7 +425,7 @@ export function CustomConnectorDialog({
       }}
       footer={
         <>
-          {error && <ErrorNotice error={error} />}
+          {error && <ErrorNotice {...screenNoticeProps(error)} />}
           <span className="connectors-footer-spacer">
             <button type="button" className="connectors-link" disabled={busy} onClick={onAdvanced}>
               {t('Advanced')}

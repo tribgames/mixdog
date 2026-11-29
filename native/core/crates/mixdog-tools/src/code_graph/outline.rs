@@ -21,6 +21,14 @@ fn range_contains(outer: &Sym<'_>, inner: &Sym<'_>) -> bool {
 /// For each symbol, the symbol that owns it. `parent` names the owner; a file that declares
 /// the name several times is disambiguated by span. Nothing is guessed from spans alone.
 pub(super) fn parent_index(symbols: &Symbols) -> Vec<Option<usize>> {
+    let mut by_name: Option<std::collections::HashMap<&str, Vec<usize>>> = None;
+    if symbols.len() > 16 {
+        let mut map: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::with_capacity(symbols.len());
+        for (j, s) in symbols.iter().enumerate() {
+            map.entry(s.name).or_default().push(j);
+        }
+        by_name = Some(map);
+    }
     symbols
         .iter()
         .enumerate()
@@ -28,18 +36,37 @@ pub(super) fn parent_index(symbols: &Symbols) -> Vec<Option<usize>> {
             if symbol.parent.is_empty() {
                 return None;
             }
-            let candidates: Vec<usize> = symbols.iter().enumerate().filter(|(j, s)| *j != i && s.name == symbol.parent).map(|(j, _)| j).collect();
             let mut owner: Option<usize> = None;
-            for &c in &candidates {
+            let mut match_count = 0usize;
+            let mut sole_match = None;
+            let mut consider = |c: usize| {
+                if c == i {
+                    return;
+                }
+                match_count += 1;
+                sole_match = Some(c);
                 if !range_contains(&symbols.get(c), &symbol) {
-                    continue;
+                    return;
                 }
                 if owner.is_none_or(|o| symbols.get(c).start_line > symbols.get(o).start_line) {
                     owner = Some(c);
                 }
+            };
+            if let Some(map) = &by_name {
+                if let Some(list) = map.get(symbol.parent) {
+                    for &c in list {
+                        consider(c);
+                    }
+                }
+            } else {
+                for (j, s) in symbols.iter().enumerate() {
+                    if s.name == symbol.parent {
+                        consider(j);
+                    }
+                }
             }
-            if owner.is_none() && candidates.len() == 1 {
-                owner = Some(candidates[0]);
+            if owner.is_none() && match_count == 1 {
+                owner = sole_match;
             }
             owner
         })

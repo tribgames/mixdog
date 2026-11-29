@@ -13,15 +13,16 @@ use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolError;
 use mixdog_core_api::domain::tool::ToolErrorCode;
 use mixdog_core_api::domain::tool::ToolOutcome;
+use mixdog_core_api::domain::tool::ToolOutput;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_core_api::turn_review::ReviewContent;
 use mixdog_js::js_object_keys;
 use mixdog_protocol::JsonValue;
 
 use super::common::*;
-use super::edit_plan::SAME_STRINGS;
 use super::edit_plan::apply;
 use super::edit_plan::dialect;
+use super::edit_plan::same_strings_error;
 use super::os_error::read_message;
 use super::os_error::write_message;
 use super::patch_review::committed_edit;
@@ -100,9 +101,9 @@ fn replace_all_arg(args: &JsonValue) -> bool {
     }
 }
 
-fn is_markdown(path: &AbsPath) -> bool {
+fn preserves_trailing_blanks(path: &AbsPath) -> bool {
     let name = path.as_path().to_string_lossy().to_ascii_lowercase();
-    name.ends_with(".md") || name.ends_with(".mdx")
+    name.ends_with(".md") || name.ends_with(".mdx") || name.ends_with(".diff") || name.ends_with(".patch")
 }
 
 #[async_trait]
@@ -113,9 +114,6 @@ impl Tool for EditTool {
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         let (old, new) = string_args(&args)?;
-        if old == new {
-            return Err(invalid("new_string", "same_as_old", SAME_STRINGS));
-        }
         let replace_all = replace_all_arg(&args);
         // An empty target is no target (Node tests the argument's truthiness).
         let raw = arg_str(&args, "file_path")
@@ -132,7 +130,7 @@ impl Tool for EditTool {
             Err(e) if e.kind == FsErrorKind::NotFound && old.is_empty() => {
                 return create(ctx, self.state.as_deref(), &abs, &shown, &full, new).await;
             }
-            Err(_) if !old.is_empty() => return Err(unreadable(&full, "target is missing or inaccessible")),
+            Err(e) if e.kind == FsErrorKind::NotFound => return Err(missing_file(&full)),
             Err(e) => return Err(unreadable(&full, &read_message(&e, abs.as_path()))),
         };
         let pre = self.state.as_ref().and_then(|_| FileVersion::of(&stat));
@@ -140,7 +138,7 @@ impl Tool for EditTool {
         let bytes = match existing {
             Ok(b) => b.bytes,
             Err(e) if e.kind == FsErrorKind::NotFound => {
-                return Err(unreadable(&full, "target is missing or inaccessible"));
+                return Err(missing_file(&full));
             }
             Err(e) if e.kind == FsErrorKind::IsADirectory => {
                 return Err(unreadable(&full, "EISDIR: illegal operation on a directory, read"));
@@ -167,25 +165,35 @@ impl Tool for EditTool {
                     ),
                 ));
             }
+            if new.is_empty() {
+                return Err(fail(ToolErrorCode::Conflict { matches: 0 }, format!("Error: cannot create {full}: file exists (already empty)")));
+            }
             let after = encode_text(new, codec);
             let observed = Observed { stat, bytes, pre };
-            return commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, format!("Updated {shown} (filled empty file)")).await;
+            return commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, text_output(format!("Updated {shown} (filled empty file)")))
+                .await;
+        }
+        if old == new {
+            return Err(same_strings_error(Some(&shown), &content, old));
         }
         // Dialect normalization is skipped for a same-anchor batch member: its occurrence count is bound to the original
         // old_string (`adaptStrReplace`).
-        let occupation = ctx.options.edit_occurrence.map(|o| o.expected);
-        let (old, new) = match occupation {
-            Some(_) => (old.to_owned(), new.to_owned()),
-            None => dialect(&content, is_markdown(&abs), old.to_owned(), new.to_owned(), replace_all),
+        let occupation = ctx.options.edit_occurrence;
+        let (old, new, dialect_typographic) = match occupation {
+            Some(_) => (old.to_owned(), new.to_owned(), false),
+            None => dialect(&content, preserves_trailing_blanks(&abs), old.to_owned(), new.to_owned(), replace_all)?,
         };
         if old == new {
-            return Err(invalid("new_string", "same_as_old", SAME_STRINGS));
+            return Err(same_strings_error(Some(&shown), &content, &old));
         }
-        let (next, applied) = apply(&content, &old, &new, replace_all, codec.encoding == Encoding::Utf8, occupation)?;
+        let (next, applied, applied_typographic) = apply(&content, &old, &new, replace_all, codec.encoding == Encoding::Utf8, occupation, Some(&shown))?;
         let after = encode_text(&next, codec);
         let observed = Observed { stat, bytes, pre };
-        let text = format!("Updated {shown} ({applied} replacement{})", if applied == 1 { "" } else { "s" });
-        commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, text).await
+        let note = if dialect_typographic || applied_typographic { " (matched after typographic normalization)" } else { "" };
+        let text = format!("Updated {shown} ({applied} replacement{}){note}", if applied == 1 { "" } else { "s" });
+        let mut output = text_output(text);
+        output.edit_before = Some(std::sync::Arc::new(content));
+        commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, output).await
     }
 }
 
@@ -203,14 +211,18 @@ async fn commit_replacement(
     full: &str,
     observed: Observed,
     after: Vec<u8>,
-    text: String,
+    output: ToolOutput,
 ) -> ToolOutcome {
     let Observed { stat, bytes, pre } = observed;
     write_checked(ctx, abs, full, after.clone(), WritePrecondition::FileEquals { stat, bytes: bytes.clone() }).await?;
     if let Some(state) = state {
         note_edit(ctx, state, abs, pre, &after).await;
     }
-    Ok(committed_edit(ctx, abs, ReviewContent::bytes(bytes), after, text_output(text)).await)
+    Ok(committed_edit(ctx, abs, ReviewContent::bytes(bytes), after, output).await)
+}
+
+fn missing_file(full: &str) -> ToolError {
+    fail(ToolErrorCode::NotFound { target: full.to_owned() }, format!("Error: cannot read {full} (file does not exist; pass an empty old_string to create it)"))
 }
 
 fn unreadable(full: &str, why: &str) -> ToolError {
@@ -359,5 +371,23 @@ impl Tool for WriteTool {
         }
         let text = format!("{} {full} ({} bytes)", if existed { "Updated" } else { "Created" }, contents.len());
         Ok(committed_edit(ctx, &abs, before, contents.as_bytes().to_vec(), text_output(text)).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_trailing_blanks_for_markdown_and_diff_extensions() {
+        let base = std::env::temp_dir();
+        for name in ["README.md", "doc.mdx", "change.diff", "change.patch", "CHANGE.DIFF"] {
+            let abs = AbsPath::new(base.join(name)).unwrap();
+            assert!(preserves_trailing_blanks(&abs), "{name}");
+        }
+        for name in ["main.rs", "app.ts", "notes.txt"] {
+            let abs = AbsPath::new(base.join(name)).unwrap();
+            assert!(!preserves_trailing_blanks(&abs), "{name}");
+        }
     }
 }

@@ -314,7 +314,7 @@ const suite: CoreHarnessSuite = async (harness) => {
       maxChars: 6_000,
     });
     assert.match(alpha.text, /Extended snapshot tail/);
-    assert.match(alpha.text, /fresh; use these refs directly, do not call snapshot again/);
+    assert.match(alpha.text, /^Snapshot: p\d+-s\d+$/m);
     assert.deepEqual(browserSurfaceRequests, []);
     const alphaGuest = contentsWithUrl('/root');
     alphaGuest.setZoomFactor(0.75);

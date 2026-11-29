@@ -241,6 +241,28 @@ fn a_tool_search_result_becomes_a_reference_for_each_loaded_tool_the_request_off
 }
 
 #[test]
+fn a_tool_search_result_keeps_its_summary_as_a_sibling_text_block_after_the_references() {
+    let summary = "Loaded built-in skill: browser-use\nRequired tools unavailable: handoff_user (not available in this session)";
+    let messages = tool_exchange(json!({ "provider": "anthropic", "toolReferences": ["browser"] }), summary);
+    let tools = vec![tool("browser", json!({ "type": "object", "properties": {} }))];
+    let sent = body(&api(), &request("claude-sonnet-4-6", messages, tools, RequestOptions::default()));
+    let blocks = sent["messages"][2]["content"].as_array().expect("user content blocks");
+    assert_eq!(blocks.len(), 2, "tool_result plus sibling summary text block: {blocks:?}");
+    assert_eq!(blocks[0]["type"], "tool_result");
+    assert_eq!(blocks[0]["content"], json!([{ "type": "tool_reference", "tool_name": "browser" }]));
+    assert_eq!(blocks[1]["type"], "text");
+    assert_eq!(blocks[1]["text"], summary);
+
+    // A blank result text emits no empty sibling text block.
+    let blank = tool_exchange(json!({ "provider": "anthropic", "toolReferences": ["browser"] }), "   ");
+    let sent_blank =
+        body(&api(), &request("claude-sonnet-4-6", blank, vec![tool("browser", json!({ "type": "object", "properties": {} }))], RequestOptions::default()));
+    let blank_blocks = sent_blank["messages"][2]["content"].as_array().expect("user content blocks");
+    assert_eq!(blank_blocks.len(), 1);
+    assert_eq!(blank_blocks[0]["type"], "tool_result");
+}
+
+#[test]
 fn a_tool_search_result_with_no_offered_tool_keeps_its_text_and_names_what_dropped() {
     let kept = lowered_result(json!({ "provider": "anthropic", "toolReferences": ["gone"] }), &["read"]);
     assert_eq!(kept, "loaded");

@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use mixdog_graph::outline::identifier_hits;
 use rayon::prelude::*;
 
-use super::graph::{Graph, Node};
+use super::graph::{Graph, Node, Source};
 use super::outline::{parent_index, symbol_path};
 use super::symbols::Sym;
 use super::util::{head_chars, name_cmp};
@@ -22,6 +22,9 @@ pub(super) struct Hit {
     pub declaration_like: bool,
     pub match_count: usize,
     pub content: String,
+    /// True when `content` was deferred (index-time declaration hit with empty `sig`) and must be
+    /// read from disk only if this hit's summary line is rendered.
+    pub needs_content: bool,
     pub name_path: Option<String>,
     pub kind: Option<&'static str>,
     pub sig: Option<String>,
@@ -143,6 +146,7 @@ pub(super) fn native_hit(node: &Node, sym: &Sym<'_>) -> Option<Hit> {
         declaration_like: true,
         match_count: 1,
         content: String::new(),
+        needs_content: false,
         name_path: None,
         kind: None,
         sig: None,
@@ -152,24 +156,28 @@ pub(super) fn native_hit(node: &Node, sym: &Sym<'_>) -> Option<Hit> {
     Some(hit)
 }
 
-/// Identifier occurrences of `name` in a file, ascending.
-pub(super) fn occurrences(node: &Node, name: &str) -> Vec<(u32, u32)> {
-    let Some(scan) = node.scan_lang else {
+/// Identifier occurrences of `name` in an already-loaded [`Source`], ascending.
+pub(super) fn occurrences_in(source: &Source, scan: Option<mixdog_graph::scan_lang::ScanLang>, name: &str) -> Vec<(u32, u32)> {
+    let Some(scan) = scan else {
         return Vec::new();
     };
-    let mut hits = identifier_hits(node.read().text(), scan, name);
+    let mut hits = identifier_hits(source.text(), scan, name);
     hits.sort_unstable();
     hits
 }
 
-fn hits_on_node(node: &Node, name: &str, out: &mut Vec<Hit>) {
+pub(super) fn hits_on_node(node: &Node, name: &str, out: &mut Vec<Hit>) {
     let natives: Vec<Sym<'_>> = node.symbols.iter().filter(|s| s.name == name).collect();
-    let spots = occurrences(node, name);
-    if spots.is_empty() {
+    if node.scan_lang.is_none() {
         out.extend(natives.iter().filter_map(|s| native_hit(node, s)));
         return;
     }
     let source = node.read();
+    let spots = occurrences_in(&source, node.scan_lang, name);
+    if spots.is_empty() {
+        out.extend(natives.iter().filter_map(|s| native_hit(node, s)));
+        return;
+    }
     let lines = source.lines();
     let line_text = |l: u32| lines.get(l as usize - 1).map_or("", |s| s.trim());
     let decl_symbol = |line: u32| natives.iter().find(|s| s.start_line == line).copied();
@@ -195,6 +203,7 @@ fn hits_on_node(node: &Node, name: &str, out: &mut Vec<Hit>) {
         declaration_like,
         match_count: spots.len(),
         content: line_text(line).to_string(),
+        needs_content: false,
         name_path: None,
         kind: None,
         sig: None,
@@ -204,6 +213,117 @@ fn hits_on_node(node: &Node, name: &str, out: &mut Vec<Hit>) {
         hit.apply_facts(&sym);
     }
     out.push(hit);
+}
+
+/// Index-time declaration hits for `name` on `node` using stored `sym.decl_col` and
+/// `node.ident_count_by_id(tok_id)` — zero disk reads, zero SHA-256, zero tree-sitter parses.
+/// Matches `hits_on_node` filtered to `declaration_like` identically; leaves `content` deferred
+/// unless a rendered hit has no `sig`.
+fn declaration_hits_on_node_indexed(node: &Node, name: &str, tok_id: u32, out: &mut Vec<Hit>) {
+    let natives: Vec<Sym<'_>> = node.symbols.iter().filter(|s| s.name == name).collect();
+    if natives.is_empty() {
+        return;
+    }
+    let ident_count = if node.scan_lang.is_none() { 0 } else { node.ident_count_by_id(tok_id) };
+    if ident_count == 0 {
+        out.extend(natives.iter().filter_map(|s| native_hit(node, s)));
+        return;
+    }
+    let Some(sym) = natives.iter().copied().find(|s| s.decl_col != 0) else {
+        return;
+    };
+    let line = sym.start_line;
+    let col = sym.decl_col;
+    let end_line = native_end_line(node, name, line).filter(|e| *e >= line);
+    let mut hit = Hit {
+        rel: node.rel.clone(),
+        lang: node.lang,
+        line,
+        col,
+        end_line,
+        declaration_like: true,
+        match_count: ident_count as usize,
+        content: String::new(),
+        needs_content: false,
+        name_path: None,
+        kind: None,
+        sig: None,
+        exported: false,
+    };
+    hit.apply_facts(&sym);
+    hit.needs_content = hit.sig.is_none();
+    out.push(hit);
+}
+
+/// Hits of `symbol` restricted to one file `rel`, avoiding scanning the rest of the graph.
+pub(super) fn find_hits_in_file(graph: &Graph, rel: &str, symbol: &str, language: Option<&str>) -> Vec<Hit> {
+    let clean = symbol.trim();
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    let Some(node) = graph.node(rel) else {
+        return Vec::new();
+    };
+    if language.is_some_and(|l| node.lang != l) {
+        return Vec::new();
+    }
+    let name_path = clean.trim_matches('/');
+    let leaf = name_path.rsplit('/').next().unwrap_or("");
+    // Keep runtime token-lookup accounting consistent with `find_hits`.
+    let tok_id = graph.token_id(leaf);
+    let _ = graph.token_candidates(leaf, language).next();
+    if !tok_id.is_some_and(|id| node.has_token_id(id)) {
+        return Vec::new();
+    }
+    if clean.contains('/') {
+        let absolute = clean.starts_with('/');
+        let suffix = format!("/{name_path}");
+        let parents = parent_index(&node.symbols);
+        let mut hits = Vec::new();
+        for (i, sym) in node.symbols.iter().enumerate().filter(|(_, s)| s.name == leaf) {
+            let path = symbol_path(node, &parents, i);
+            if path != name_path && (absolute || !path.ends_with(&suffix)) {
+                continue;
+            }
+            if let Some(mut hit) = native_hit(node, &sym) {
+                hit.needs_content = hit.sig.is_none();
+                hit.name_path = Some(path);
+                hits.push(hit);
+            }
+        }
+        return sorted(hits);
+    }
+    let mut hits = Vec::new();
+    if let Some(id) = tok_id {
+        declaration_hits_on_node_indexed(node, clean, id, &mut hits);
+    }
+    if hits.is_empty() {
+        hits_on_node(node, clean, &mut hits);
+    }
+    sorted(hits)
+}
+
+/// Declaration hits of `symbol` across the graph via CSR `SymbolIndex` and index-time
+/// `decl_col` + `token_counts` (zero disk reads and zero tree-sitter parses).
+pub(super) fn find_declaration_hits(graph: &Graph, symbol: &str, language: Option<&str>) -> Vec<Hit> {
+    let clean = symbol.trim();
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    if clean.contains('/') {
+        return find_hits(graph, clean, language);
+    }
+    let Some(tok_id) = graph.token_id(clean) else {
+        // Keep runtime lookup accounting for casing hints even on misses.
+        let _ = graph.token_candidates(clean, language).next();
+        return Vec::new();
+    };
+    let _ = graph.token_candidates(clean, language).next();
+    let mut hits = Vec::new();
+    for node in graph.declaring_nodes(clean, language).filter(|n| n.has_token_id(tok_id)) {
+        declaration_hits_on_node_indexed(node, clean, tok_id, &mut hits);
+    }
+    sorted(hits)
 }
 
 /// Hits of a name (or `a/b` name path) across the graph, best first.
@@ -216,16 +336,22 @@ pub(super) fn find_hits(graph: &Graph, symbol: &str, language: Option<&str>) -> 
     let leaf = name_path.rsplit('/').next().unwrap_or("");
     if clean.contains('/') {
         let absolute = clean.starts_with('/');
+        let suffix = format!("/{name_path}");
+        let tok_id = graph.token_id(leaf);
+        let _ = graph.token_candidates(leaf, language).next();
+        let Some(tok_id) = tok_id else {
+            return Vec::new();
+        };
         let mut hits = Vec::new();
-        for node in graph.token_candidates(leaf, language) {
+        for node in graph.declaring_nodes(leaf, language).filter(|n| n.has_token_id(tok_id)) {
             let parents = parent_index(&node.symbols);
             for (i, sym) in node.symbols.iter().enumerate().filter(|(_, s)| s.name == leaf) {
                 let path = symbol_path(node, &parents, i);
-                if path != name_path && (absolute || !path.ends_with(&format!("/{name_path}"))) {
+                if path != name_path && (absolute || !path.ends_with(&suffix)) {
                     continue;
                 }
                 if let Some(mut hit) = native_hit(node, &sym) {
-                    hit.content = node.read().lines().get(sym.start_line as usize - 1).map_or("", |s| s.trim()).to_string();
+                    hit.needs_content = hit.sig.is_none();
                     hit.name_path = Some(path);
                     hits.push(hit);
                 }
@@ -238,41 +364,76 @@ pub(super) fn find_hits(graph: &Graph, symbol: &str, language: Option<&str>) -> 
         hits_on_node(node, clean, &mut hits);
         hits
     };
-    // A hit is a read and a scan of its file, and a common name is carried by thousands; a handful is read on this thread.
     let carrying: Vec<&Node> = graph.token_candidates(clean, language).collect();
-    let hits = if carrying.len() > 32 { carrying.par_iter().flat_map_iter(of).collect() } else { carrying.iter().flat_map(of).collect() };
+    let hits = if carrying.len() > 1 && !super::graph::has_forced_mismatches() {
+        carrying.par_iter().flat_map_iter(of).collect()
+    } else {
+        carrying.iter().flat_map(of).collect()
+    };
     sorted(hits)
 }
 
-/// The declaration a callee name resolves to: the same file's, else the best-ranked.
+/// The declaration a callee name resolves to: the same file's, then an imported file's,
+/// else the best-ranked in the same language.
 pub(super) fn callee_declaration(graph: &Graph, name: &str, language: Option<&str>, prefer_rel: &str) -> Option<Hit> {
+    let caller = graph.node(prefer_rel);
+    let effective_lang = language.or_else(|| caller.map(|n| n.lang));
     let clean = name.trim();
     if clean.is_empty() || clean.contains('/') {
-        return pick_declaration(&find_hits(graph, name, language), Some(prefer_rel));
+        return pick_declaration(&find_hits(graph, name, effective_lang), Some(prefer_rel));
     }
-    let hits_of = |node: &Node| {
+    let best = |hits: &[Hit]| hits.iter().min_by(|a, b| compare_hits(a, b)).cloned();
+    let Some(tok_id) = graph.token_id(clean) else {
+        let _ = graph.token_candidates(clean, effective_lang).next();
+        return None;
+    };
+    let _ = graph.token_candidates(clean, effective_lang).next();
+    let decl_hits_of = |node: &Node| {
         let mut hits = Vec::new();
-        hits_on_node(node, clean, &mut hits);
+        declaration_hits_on_node_indexed(node, clean, tok_id, &mut hits);
         hits
     };
-    let best = |hits: &[Hit]| hits.iter().min_by(|a, b| compare_hits(a, b)).cloned();
-    let mut declaring: Vec<&Node> = graph.token_candidates(clean, language).filter(|n| n.symbols.iter().any(|s| s.name == clean)).collect();
+    let mut declaring: Vec<&Node> = graph.declaring_nodes(clean, effective_lang).filter(|n| n.has_token_id(tok_id)).collect();
     if let Some(node) = declaring.iter().find(|n| n.rel == prefer_rel) {
-        let own: Vec<Hit> = hits_of(node).into_iter().filter(|h| h.declaration_like).collect();
+        let own = decl_hits_of(node);
         if !own.is_empty() {
             return best(&own);
         }
     }
-    // A hit costs a parse of its file, and a common name is declared in thousands: the files are taken in the order
-    // the ranking puts them (a declaration, then its path's rank), and the first rank that holds a declaration decides.
+    if let Some(caller) = caller
+        && !caller.resolved_imports.is_empty()
+    {
+        let direct: Vec<&Node> = declaring.iter().copied().filter(|n| caller.resolved_imports.contains(&n.rel)).collect();
+        if !direct.is_empty() {
+            let hits: Vec<Hit> = direct.iter().flat_map(|node| decl_hits_of(node)).collect();
+            if !hits.is_empty() {
+                return best(&hits);
+            }
+        }
+        // One re-export hop (e.g. Rust `mod.rs` or JS barrel): prefer a declaration imported by one of the caller's imports.
+        let transitive: Vec<&Node> = declaring
+            .iter()
+            .copied()
+            .filter(|n| caller.resolved_imports.iter().any(|imp| graph.node(imp).is_some_and(|m| m.resolved_imports.contains(&n.rel))))
+            .collect();
+        if !transitive.is_empty() {
+            let hits: Vec<Hit> = transitive.iter().flat_map(|node| decl_hits_of(node)).collect();
+            if !hits.is_empty() {
+                return best(&hits);
+            }
+        }
+    }
     declaring.sort_by(|a, b| compare_rel_rank(&a.rel, &b.rel));
-    let mut mentions: Vec<Hit> = Vec::new();
     for ranked in declaring.chunk_by(|a, b| compare_rel_rank(&a.rel, &b.rel).is_eq()) {
-        let hits: Vec<Hit> = ranked.iter().flat_map(|node| hits_of(node)).collect();
-        if hits.iter().any(|h| h.declaration_like) {
+        let hits: Vec<Hit> = ranked.iter().flat_map(|node| decl_hits_of(node)).collect();
+        if !hits.is_empty() {
             return best(&hits);
         }
-        mentions.extend(hits);
+    }
+    // Fallback only when every declaring node had `decl_col == 0` (multi-line header): return best mention.
+    let mut mentions: Vec<Hit> = Vec::new();
+    for node in declaring {
+        hits_on_node(node, clean, &mut mentions);
     }
     best(&mentions)
 }
@@ -329,8 +490,21 @@ fn infer_span_end(all: &[&str], start_line: u32) -> Option<u32> {
     None
 }
 
-fn summary(hit: &Hit) -> String {
-    hit.sig.clone().unwrap_or_else(|| head_chars(&hit.content, 100).to_string())
+fn summary_for(graph: &Graph, hit: &Hit) -> String {
+    if let Some(sig) = &hit.sig {
+        return sig.clone();
+    }
+    if !hit.content.is_empty() {
+        return head_chars(&hit.content, 100).to_string();
+    }
+    if hit.needs_content
+        && let Some(node) = graph.node(&hit.rel)
+    {
+        let source = node.read();
+        let line_text = source.lines().get(hit.line.saturating_sub(1) as usize).map_or("", |s| s.trim());
+        return head_chars(line_text, 100).to_string();
+    }
+    String::new()
 }
 
 /// A declaration reachable from the requested scope but outside it.
@@ -352,8 +526,8 @@ fn format_outside(o: &Outside) -> String {
 
 /// The declaration a scoped query points at but the scope excludes: first the module the
 /// scope's files import it from, then any other declaration the graph knows.
-pub(super) fn declaration_outside_scope(graph: &Graph, symbol: &str, language: Option<&str>, in_scope: &dyn Fn(&str) -> bool) -> Option<Outside> {
-    for node in graph.nodes.iter().filter(|n| in_scope(&n.rel)) {
+pub(super) fn declaration_outside_scope(graph: &Graph, symbol: &str, language: Option<&str>, file_rel: &str) -> Option<Outside> {
+    if let Some(node) = graph.node(file_rel) {
         for target in &node.resolved_imports {
             let Some(known) = graph.node(target) else {
                 continue;
@@ -365,7 +539,7 @@ pub(super) fn declaration_outside_scope(graph: &Graph, symbol: &str, language: O
             }
         }
     }
-    find_hits(graph, symbol, language).into_iter().find(|h| h.declaration_like && !in_scope(&h.rel)).map(|h| Outside {
+    find_declaration_hits(graph, symbol, language).into_iter().find(|h| h.declaration_like && h.rel != file_rel).map(|h| Outside {
         facts: h.facts(),
         rel: h.rel,
         line: h.line,
@@ -376,6 +550,8 @@ pub(super) fn declaration_outside_scope(graph: &Graph, symbol: &str, language: O
 pub(super) struct FindOptions<'a> {
     pub language: Option<&'a str>,
     pub limit: usize,
+    /// True when the caller fixed `limit` internally (e.g. `references` declaration header), so raising `limit` has no effect.
+    pub fixed_limit: bool,
     pub file_rel: Option<&'a str>,
     pub body: bool,
     pub check_outside: bool,
@@ -417,21 +593,49 @@ fn best_declaration_lines(graph: &Graph, primary: &Hit, with_body: bool, lines: 
         lines.push(format_body(source.text(), start, end));
         body_emitted = true;
     }
-    let text = summary(primary);
+    let text = summary_for(graph, primary);
     if !body_emitted && !text.is_empty() {
         lines.push(format!("{}{text}", if primary.sig.is_some() { "signature: " } else { "" }));
     }
 }
 
 pub(super) fn find_symbol_across_graph(graph: &Graph, symbol: &str, cwd: &str, opts: FindOptions<'_>) -> String {
-    let all = find_hits(graph, symbol, opts.language);
-    let hits: Vec<&Hit> = all.iter().filter(|h| opts.file_rel.is_none_or(|f| h.rel == f)).collect();
+    // Fast path: when scoped to one file, only inspect that file; when unscoped, check declaring
+    // files via CSR `SymbolIndex` first so non-declaring mention files are never read or parsed
+    // when at least one declaration exists.
+    let (all, has_multiple_hits): (Vec<Hit>, bool) = if let Some(file_rel) = opts.file_rel {
+        let file_hits = find_hits_in_file(graph, file_rel, symbol, opts.language);
+        let multi = file_hits.len() > 1;
+        (file_hits, multi)
+    } else {
+        let decls = find_declaration_hits(graph, symbol, opts.language);
+        if !decls.is_empty() {
+            let multi = if decls.len() > 1 {
+                true
+            } else if opts.scope_note.is_some() {
+                // Only needed for `# scope: cwd=...`: check whether any other candidate file has a hit.
+                let only_rel = decls[0].rel.as_str();
+                let clean = symbol.trim();
+                !clean.contains('/') && graph.token_candidates(clean, opts.language).any(|n| n.rel != only_rel)
+            } else {
+                false
+            };
+            (decls, multi)
+        } else {
+            let all = find_hits(graph, symbol, opts.language);
+            let multi = all.len() > 1;
+            (all, multi)
+        }
+    };
+    let hits: Vec<&Hit> = all.iter().collect();
     let outside_line = || -> String {
-        if !opts.check_outside || opts.file_rel.is_none() {
+        if !opts.check_outside {
             return String::new();
         }
-        let in_scope = |rel: &str| opts.file_rel.is_none_or(|f| rel == f);
-        declaration_outside_scope(graph, symbol, opts.language, &in_scope)
+        let Some(file_rel) = opts.file_rel else {
+            return String::new();
+        };
+        declaration_outside_scope(graph, symbol, opts.language, file_rel)
             .map(|o| format!("declared outside the requested files: {}", format_outside(&o)))
             .unwrap_or_default()
     };
@@ -464,7 +668,7 @@ pub(super) fn find_symbol_across_graph(graph: &Graph, symbol: &str, cwd: &str, o
     } else {
         Vec::new()
     };
-    if !candidates.is_empty() && hits.len() > 1 {
+    if !candidates.is_empty() && has_multiple_hits {
         if lines.last().is_some_and(|l| !l.is_empty()) {
             lines.push(String::new());
         }
@@ -473,10 +677,10 @@ pub(super) fn find_symbol_across_graph(graph: &Graph, symbol: &str, cwd: &str, o
     for (idx, hit) in candidates.iter().enumerate() {
         let kind = if hit.declaration_like { "decl" } else { "ref" };
         let facts = hit.facts();
-        let detail = if decl_count > 1 { hit.sig.clone().unwrap_or_default() } else { summary(hit) };
+        let detail = if decl_count > 1 { hit.sig.clone().unwrap_or_default() } else { summary_for(graph, hit) };
         let suffix = if detail.is_empty() { String::new() } else { format!(" — {detail}") };
         let path = hit.name_path.as_ref().map(|p| format!(" path={p}")).unwrap_or_default();
-        let number = if hits.len() > 1 { format!("{}. ", idx + 1) } else { String::new() };
+        let number = if has_multiple_hits { format!("{}. ", idx + 1) } else { String::new() };
         lines.push(format!(
             "{number}{} [{kind}{}, {}, matches={}]{path}{suffix}",
             hit.location(),
@@ -486,10 +690,11 @@ pub(super) fn find_symbol_across_graph(graph: &Graph, symbol: &str, cwd: &str, o
         ));
     }
     if decl_count > 1 && decl_count > candidates.len() {
-        lines.push(format!("  ... {} more declarations; narrow file or raise limit", decl_count - candidates.len()));
+        let advice = if opts.fixed_limit { "narrow files or use find_symbol" } else { "narrow file or raise limit" };
+        lines.push(format!("  ... {} more declarations; {advice}", decl_count - candidates.len()));
     }
     for hit in type_faces.iter().take(3) {
-        let detail = summary(hit);
+        let detail = summary_for(graph, hit);
         lines.push(format!("type declaration: {} [{}]{}", hit.location(), hit.lang, if detail.is_empty() { String::new() } else { format!(" — {detail}") }));
     }
     if decl_count == 0 {
@@ -504,9 +709,7 @@ pub(super) fn find_symbol_across_graph(graph: &Graph, symbol: &str, cwd: &str, o
             format!("{outside_line}\n(the {} hit(s) in the requested scope are imports/references)", hits.len())
         });
     }
-    if hits.len() > 1
-        && let Some(note) = opts.scope_note
-    {
+    if has_multiple_hits && let Some(note) = opts.scope_note {
         lines.push(format!("\n# scope: cwd={note}"));
     }
     lines.join("\n")
@@ -517,7 +720,9 @@ pub(super) fn augment_no_hit(result: String, empty_token: &str, graph: &Graph, c
     if result.trim() != empty_token {
         return result;
     }
-    match find_hits(graph, symbol, None).first() {
+    let decls = find_declaration_hits(graph, symbol, None);
+    let first = decls.into_iter().next().or_else(|| find_hits(graph, symbol, None).into_iter().next());
+    match first {
         Some(decl) => format!(
             "{empty_token}\n# '{symbol}' is declared ({}); no matches were found in the searched scope. This does not establish that it is unused; verify with grep/read.",
             decl.location()

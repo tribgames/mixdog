@@ -108,12 +108,14 @@ async fn a_heartbeat_turn_only_pauses_a_routine_or_runs_one() {
     let refused = |action: &str| {
         format!("A heartbeat turn only pauses a routine or runs one again (setup {action} is refused); propose other changes with session action suggest")
     };
+    let read_refused =
+        |action: &str| format!("A heartbeat turn cannot read setup state (setup {action} is refused); inspect routines with session action bots");
     assert!(settings_call(&service, &json!({ "action": "run_automation" })).await.is_ok());
     assert!(settings_call(&service, &json!({ "action": "set_automation_enabled", "enabled": false })).await.is_ok());
     assert_eq!(settings_call(&service, &json!({ "action": "set_automation_enabled", "enabled": true })).await.unwrap_err(), refused("set_automation_enabled"));
     assert_eq!(settings_call(&service, &json!({ "action": "delete_automation" })).await.unwrap_err(), refused("delete_automation"));
-    // Even reading is refused.
-    assert_eq!(settings_call(&service, &json!({ "action": "status" })).await.unwrap_err(), refused("status"));
+    // Reading is refused with a read-specific message pointing to session bots.
+    assert_eq!(settings_call(&service, &json!({ "action": "status" })).await.unwrap_err(), read_refused("status"));
 }
 
 #[tokio::test]
@@ -152,9 +154,9 @@ async fn a_saved_setting_answers_a_receipt_and_a_read_or_a_background_action_doe
     assert_eq!(saved["appliesTo"], "titles generated from now on; existing titles are unchanged");
     assert_eq!(saved["aiSessionTitles"], false);
 
-    // An action with no sentence of its own applies to new sessions.
+    // Definitions carry their own per-action appliesTo instead of the generic default.
     let other = settings_call(&service, &json!({ "action": "create_definition", "definitionKind": "agent", "definition": { "body": "b" } })).await.unwrap();
-    assert_eq!(other["appliesTo"], "new sessions unless appliedToCurrentSession is true");
+    assert_eq!(other["appliesTo"], "that definition now; running conversations see changes from their next turn");
 
     // Starting work is not saving a setting.
     let started = settings_call(&service, &json!({ "action": "run_automation" })).await.unwrap();
@@ -162,6 +164,38 @@ async fn a_saved_setting_answers_a_receipt_and_a_read_or_a_background_action_doe
     // A read answers the bare result.
     let read = settings_call(&service, &json!({ "action": "read_definition" })).await.unwrap();
     assert_eq!(read, json!({ "ran": "read_definition" }));
+}
+
+#[test]
+fn every_mutating_setup_action_has_an_explicit_applies_to_and_mcp_is_not_new_sessions() {
+    assert_eq!(applies_to("set_mcp_enabled"), "connectors now; running conversations see tool changes from their next turn");
+    let table: serde_json::Map<String, Value> = serde_json::from_str(include_str!("../../../../mixdog-tools/src/orch/defs/setup_fields.json")).unwrap();
+    for action in table.keys() {
+        if READ_ONLY.contains(&action.as_str()) {
+            continue;
+        }
+        assert_ne!(applies_to(action), "new sessions unless appliedToCurrentSession is true", "setup action `{action}` fell back to default appliesTo");
+    }
+}
+
+#[test]
+fn setup_guide_only_names_valid_open_targets() {
+    let guide = include_str!("../../../../../../../src/defaults/skills/setup-guide/SKILL.md");
+    let mut found = Vec::new();
+    for chunk in guide.split("`open ").skip(1) {
+        let target = chunk.split('`').next().unwrap().trim();
+        found.push(target);
+        assert!(OPEN_TARGETS.iter().any(|(name, _)| *name == target), "setup-guide names invalid open target `{target}`");
+    }
+    assert!(found.contains(&"workflow"), "expected setup-guide to reference `open workflow`, found {found:?}");
+}
+
+#[test]
+fn actions_reference_uses_compact_list_without_padded_mutation_table() {
+    let actions = include_str!("../../../../../../../src/defaults/skills/setup/references/actions.md");
+    assert!(actions.len() < 40_000, "actions.md should stay compact without padded table whitespace, got {} bytes", actions.len());
+    assert!(actions.contains("- `set_route`"), "mutation map should list actions as bullets");
+    assert!(!actions.contains("| ---"), "actions.md should not contain a padded markdown table");
 }
 
 #[tokio::test]

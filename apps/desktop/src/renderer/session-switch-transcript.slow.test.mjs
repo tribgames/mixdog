@@ -8,6 +8,7 @@
 // it comes to rest. Resting is the panes' own signals (the rig's `settle`), never a count of frames.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DESKTOP_TRANSCRIPT_TAIL_ITEMS } from '../shared/desktop-transcript-limits.ts';
 import { launchSwitchBrowser, openSwitchPage, paneFrames, seededKeys } from './test-support/session-switch-rig.mjs';
 
 let browser;
@@ -478,22 +479,23 @@ test('scrolling back through a long session: every row of it is reached in order
   assert.ok(held <= 2_048 + 96 + 400, `the window holds ${held} rows`);
 });
 
-test('a session followed for a thousand turns: the rows held stay within the tail bound, and the reader going back reaches every row in order', async (t) => {
+test('a session followed for a thousand turns: the rows held stay within twice the tail the core gives and the rows around the reader, and the reader going back reaches every row in order', async (t) => {
   const p = await rig(t);
   await p.act(() => {
     window.rig.core.seed('A', 12, { tools: 1 });
     window.rig.ws.open(window.rig.ws.session('A'));
   });
-  const BOUND = 2_048;
+  // The core gives a tail of that many records of one row each; past twice that, the tail is read anew.
+  const BOUND = 2 * DESKTOP_TRANSCRIPT_TAIL_ITEMS;
   const turns = (n) =>
     p.act((count) => {
       for (let k = 0; k < count; k += 1) window.rig.core.turn('A', { tools: 1 });
     }, n);
   const rows = () => p.run(() => window.rig.laneRows('A'));
-  // The reader at the end as turns run, twenty-five between looks, up to the bound.
+  // The reader at the end as turns run, twenty-five between looks.
   let most = 0;
   let total = 12;
-  for (; (await rows()) < BOUND - 60; total += 25) {
+  for (; total < 112; total += 25) {
     const [view] = await turns(25);
     assert.ok(
       view.shown !== null && Math.abs(view.gap) <= 1,
@@ -501,7 +503,7 @@ test('a session followed for a thousand turns: the rows held stay within the tai
     );
     most = Math.max(most, await rows());
   }
-  // Across the bound a turn a frame: every frame is the end of the session, whatever the window lets go.
+  // A turn a frame, the tail read anew again and again: every frame is the end of the session.
   const turn = ({ core }) => core.turn('A', { tools: 1 });
   const at = Object.fromEntries(Array.from({ length: 60 }, (_, n) => [n + 2, turn]));
   const frames = paneFrames(await p.frames(() => {}, { count: 64, at }));
@@ -521,8 +523,8 @@ test('a session followed for a thousand turns: the rows held stay within the tai
   assert.equal(rested.last.key, keys.at(-1));
   assert.ok(Math.abs(rested.gap) <= 1);
   const held = [await rows()];
+  assert.ok(keys.length > BOUND + 400, 'the run is longer than the bound');
   assert.ok(most <= BOUND + 400, `at most ${most} rows held of ${keys.length} while following`);
-  assert.ok(held[0] < most, 'the tail was read anew');
   // The reader goes back: the rows let go are read again from the core.
   let view = rested;
   for (let step = 0; step < 900 && view.first.key !== keys[0]; step += 1) {
@@ -535,7 +537,7 @@ test('a session followed for a thousand turns: the rows held stay within the tai
   t.diagnostic(
     `a session of ${keys.length} rows followed as it grew: ${held[0]} rows held at the end, at most ${Math.max(...held)} on the way back`
   );
-  assert.ok(Math.max(...held) <= 2 * 2_048 + 96 + 400, `the window holds ${Math.max(...held)} rows`);
+  assert.ok(Math.max(...held) <= BOUND + 2_048 + 96 + 400, `the window holds ${Math.max(...held)} rows`);
 });
 
 test('the tail read anew by the core, the reader at the end: the rows on screen stand still', async (t) => {
@@ -1636,7 +1638,7 @@ for (const [how, leave] of [
     t.diagnostic(`${rows} rows stored while followed: ${start} rows held before, at most ${most} during, ${end} after`);
     assert.ok(start + rows > 2_048 + 800, 'the run is longer than the bound');
     assert.ok(most <= 2_048 + 400, `at most ${most} rows held: nothing is kept for a reader that left`);
-    assert.ok(end < most, 'the tail was read anew');
+    assert.ok(Math.max(most, end) < start + rows, 'the tail was read anew');
   });
 }
 
@@ -1645,7 +1647,7 @@ test('a pane that sits a screen above the end and does not move, beside one that
   const { reader, start, most, end, views, rows } = await followedBesideAReader(p, { scroll: -700 });
   t.diagnostic(`${rows} rows stored while followed: ${start} rows held before, at most ${most} during, ${end} after`);
   assert.ok(most <= 2_048 + 800, `at most ${most} rows held: the tail and the rows around the reader who stands still`);
-  assert.ok(end < most, 'the tail was read anew under the reader who stands still');
+  assert.ok(Math.max(most, end) < start + rows, 'the tail was read anew under the reader who stands still');
   for (const [n, panes] of views.entries()) {
     const still = panes.find((view) => view.pane === 'pane-1');
     assert.deepEqual(

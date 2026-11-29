@@ -9,6 +9,7 @@ import {
   type DocumentPreview,
 } from './editor-document-model';
 import { startEditorDiskWatch } from './editor-disk-watch';
+import type { ScreenNotice } from './ErrorNotice';
 
 /** The pane's password question for a protected document. */
 export interface DocumentPasswordPrompt {
@@ -30,7 +31,7 @@ export function useEditorDocumentPages({
   accessToken?: string;
 }) {
   const [documentPreview, setDocumentPreview] = useState<DocumentPreview | null>(null);
-  const [documentError, setDocumentError] = useState('');
+  const [documentError, setDocumentError] = useState<ScreenNotice>('');
   // The failure was "no LibreOffice or Microsoft Office": the one preview error
   // the pane can offer to fix.
   const [documentOfficeMissing, setDocumentOfficeMissing] = useState(false);

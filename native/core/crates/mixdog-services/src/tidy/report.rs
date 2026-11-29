@@ -1,7 +1,8 @@
 //! One JSON result per call, bounded the way every model-facing tool bounds output: per-engine
 //! diagnostic caps with a `more` count first, then progressive trimming until the encoded report
-//! fits the tool output budget. Counts and rule/directory summaries always survive trimming; only
-//! sample rows are dropped. Cached rows and write payloads are never changed.
+//! fits the tool output budget: file lists shrink first, then diagnostic rows. Counts and
+//! rule/directory summaries always survive trimming; only sample rows are dropped. Cached rows
+//! and write payloads are never changed.
 
 use std::collections::BTreeMap;
 
@@ -165,7 +166,8 @@ fn dir_group(file: &str, scopes: &[String]) -> String {
 }
 
 /// Summarizes the full selection, never the page or trimmed sample. `byRule` holds every row (a
-/// row without a rule under `""`), so its counts sum to the row count.
+/// row without a rule under `""`), so its counts sum to the row count. A rule's `message` is
+/// the one every row of it carries; when they differ it has none and each row states its own.
 fn summarize_diagnostics(rows: &[Value], include_rules: bool, scopes: &[String]) -> Value {
     let rank = |s: &str| match s {
         "error" => 3,
@@ -173,6 +175,7 @@ fn summarize_diagnostics(rows: &[Value], include_rules: bool, scopes: &[String])
         _ => 1,
     };
     let mut by_rule: Vec<(String, Map<String, Value>)> = Vec::new();
+    let mut messages: Vec<Option<String>> = Vec::new();
     let mut by_dir: BTreeMap<String, i64> = BTreeMap::new();
     let mut dir_order: Vec<String> = Vec::new();
     for row in rows {
@@ -190,12 +193,13 @@ fn summarize_diagnostics(rows: &[Value], include_rules: bool, scopes: &[String])
             t.insert("count".into(), json!(0));
             t.insert("severity".into(), json!(f.severity));
             t.insert("fixable".into(), json!(0));
-            if !f.message.is_empty() {
-                t.insert("message".into(), json!(f.message));
-            }
             by_rule.push((f.rule.clone(), t));
+            messages.push(Some(f.message.clone()));
             by_rule.len() - 1
         });
+        if messages[idx].as_ref().is_some_and(|m| *m != f.message) {
+            messages[idx] = None;
+        }
         let t = &mut by_rule[idx].1;
         t["count"] = json!(t["count"].as_i64().unwrap_or(0) + 1);
         t["fixable"] = json!(t["fixable"].as_i64().unwrap_or(0) + i64::from(f.fix));
@@ -203,7 +207,16 @@ fn summarize_diagnostics(rows: &[Value], include_rules: bool, scopes: &[String])
             t["severity"] = json!(f.severity);
         }
     }
-    let by_rule: Map<String, Value> = by_rule.into_iter().map(|(k, v)| (k, Value::Object(v))).collect();
+    let by_rule: Map<String, Value> = by_rule
+        .into_iter()
+        .zip(messages)
+        .map(|((k, mut v), message)| {
+            if let Some(m) = message.filter(|m| !m.is_empty()) {
+                v.insert("message".into(), json!(m));
+            }
+            (k, Value::Object(v))
+        })
+        .collect();
     let by_dir: Map<String, Value> = dir_order.into_iter().map(|d| (d.clone(), json!(by_dir[&d]))).collect();
     json!({"byRule": by_rule, "byDir": by_dir})
 }
@@ -285,9 +298,11 @@ fn shape_engine_result(result: &Value, summary: &Value, cap: usize, offset: usiz
     let mut m = Map::new();
     put(&mut m, "id", result["id"].clone());
     put(&mut m, "filesChecked", json!(result["filesChecked"].as_i64().unwrap_or(0)));
-    for key in ["filesChanged", "ignored", "unprocessed"] {
+    for key in ["filesChanged", "lineEndings", "unprocessed"] {
         put_file_page(&mut m, key, arr(&result[key]), file_paging);
     }
+    // Files its configuration leaves out are the project's choice: counted, not listed.
+    put_if(&mut m, !arr(&result["ignored"]).is_empty(), "ignoredCount", || json!(arr(&result["ignored"]).len()));
     put(&mut m, "diagnosticsCount", json!(diagnostics_count));
     if diagnostics_count > 0 {
         put(&mut m, "diagnostics", json!(diag_items.iter().map(|r| compact_diagnostic(r, &summary["byRule"])).collect::<Vec<_>>()));
@@ -363,6 +378,8 @@ pub struct ReportInput {
     pub ran: Vec<String>,
     /// `[{language, reason, count, files}]`: files no formatter or linter engine processed.
     pub unprocessed: Vec<Value>,
+    /// `[{reason, count}]`: files left out on purpose (a project's configuration, a caller's filter).
+    pub skipped: Vec<Value>,
     /// `[{path, reason}]`: requested paths that yield no file.
     pub empty_paths: Vec<Value>,
     pub elapsed_ms: u64,
@@ -393,6 +410,7 @@ impl Default for ReportInput {
             working_tree: Value::Null,
             ran: Vec::new(),
             unprocessed: Vec::new(),
+            skipped: Vec::new(),
             empty_paths: Vec::new(),
             elapsed_ms: 0,
             offset: 0,
@@ -426,6 +444,7 @@ struct Parts {
     working_tree: Value,
     ran: Vec<String>,
     unprocessed: Vec<Value>,
+    skipped: Vec<Value>,
     empty_paths: Vec<Value>,
     pass_errors: Vec<Value>,
     rules: Value,
@@ -489,6 +508,7 @@ pub fn build_tidy_report(input: ReportInput) -> Value {
         working_tree: input.working_tree.clone(),
         ran: input.ran.clone(),
         unprocessed: input.unprocessed.clone(),
+        skipped: input.skipped.clone(),
         empty_paths: input.empty_paths.clone(),
         pass_errors,
         rules: input.rules.clone(),
@@ -499,8 +519,12 @@ pub fn build_tidy_report(input: ReportInput) -> Value {
         elapsed_ms: input.elapsed_ms,
         page_offset: input.offset,
     };
-    let mut caps = vec![start_cap];
-    caps.extend(TRIM_STEPS.iter().copied().filter(|s| *s < start_cap));
+    // `(diagnostic rows, file list entries)` per attempt: file lists shrink to their counts
+    // before any diagnostic row is dropped, since a path without its finding tells little.
+    let file_start = if input.action == "results" { start_cap } else { FILE_LIST_CAP };
+    let mut caps = vec![(start_cap, file_start)];
+    caps.extend(TRIM_STEPS.iter().filter(|s| **s < file_start).map(|s| (start_cap, *s)));
+    caps.extend(TRIM_STEPS.iter().filter(|s| **s < start_cap).map(|s| (*s, 0)));
     let mut report = compose(&parts, caps[0]);
     if engine_truncated {
         report["truncated"] = json!(true);
@@ -526,16 +550,8 @@ fn report_notes(input: &ReportInput, results: &[Value], pass_errors: &[Value]) -
                 .map_or_else(|| format!("{} output was truncated; split the scope and re-run", r["id"].as_str().unwrap_or("")), str::to_owned)
         })
         .collect();
-    let ignored_notes: Vec<String> = results
-        .iter()
-        .filter(|r| !arr(&r["ignored"]).is_empty())
-        .map(|r| {
-            format!("{} did not process {} file(s): its configuration ignores them; see ignored", r["id"].as_str().unwrap_or(""), arr(&r["ignored"]).len())
-        })
-        .collect();
     let mut notes = input.notes.clone();
     notes.extend(truncation_notes);
-    notes.extend(ignored_notes);
     if !is_run_action(&input.action) {
         notes.extend(input.shadows.iter().flatten().map(shadow_note));
     }
@@ -611,16 +627,18 @@ fn shape_unprocessed(groups: &[Value], file_paging: (usize, usize)) -> Vec<Value
         .collect()
 }
 
-/// One report shape at a given diagnostic cap; optional sections appear only when they carry something.
-fn compose(parts: &Parts, cap: usize) -> Value {
+/// One report shape at a diagnostic cap and a file list cap; optional sections appear only when
+/// they carry something.
+fn compose(parts: &Parts, (cap, file_cap): (usize, usize)) -> Value {
     let action = parts.action.as_str();
-    let file_paging = (if action == "results" { cap } else { FILE_LIST_CAP }, parts.page_offset);
-    let working_tree = if parts.working_tree.is_null() { None } else { Some(shape_working_tree(&parts.working_tree, FILE_LIST_CAP.min(cap))) };
+    let file_paging = (file_cap, parts.page_offset);
+    let working_tree = if parts.working_tree.is_null() { None } else { Some(shape_working_tree(&parts.working_tree, file_cap)) };
     let results = parts.results.as_deref();
     let totals = results.filter(|r| r.len() > 1).and_then(|_| non_zero_counts(&parts.rolled));
     let structural_matches = arr(&parts.structural["matches"]).len();
+    let lists = ["filesChanged", "lineEndings", "unprocessed"];
     let paged = parts.page_offset > 0
-        || results.is_some_and(|rs| rs.iter().any(|r| arr(&r["diagnostics"]).len() > cap || arr(&r["filesChanged"]).len() > file_paging.0))
+        || results.is_some_and(|rs| rs.iter().any(|r| arr(&r["diagnostics"]).len() > cap || lists.iter().any(|k| arr(&r[*k]).len() > file_cap)))
         || structural_matches > cap;
     let mut m = Map::new();
     put(&mut m, "ok", json!(parts.ok));
@@ -643,6 +661,7 @@ fn compose(parts: &Parts, cap: usize) -> Value {
     }
     put_if(&mut m, totals.is_some(), "counts", || totals.clone().unwrap_or(Value::Null));
     put_if(&mut m, !parts.unprocessed.is_empty(), "unprocessed", || json!(shape_unprocessed(&parts.unprocessed, file_paging)));
+    put_if(&mut m, !parts.skipped.is_empty(), "skipped", || json!(parts.skipped));
     put_if(&mut m, !parts.structural.is_null(), "structural", || {
         shape_structural(&parts.structural, &parts.structural_summary, &parts.pass_errors, cap, parts.page_offset)
     });
@@ -746,6 +765,43 @@ mod tests {
         assert_eq!(res["diagnosticsCount"], 60);
         assert!(res["diagnostics"].as_array().unwrap().len() < 60);
         assert_eq!(res["byRule"]["rule"]["count"], 60);
+    }
+
+    /// Over budget, a long file list gives way before any diagnostic row does.
+    #[test]
+    fn a_report_over_budget_shrinks_file_lists_before_diagnostics() {
+        let rows: Vec<Value> = (1..=10).map(|n| diag("src/a.ts", n, "rule", "warning", false)).collect();
+        let files: Vec<String> = (1..=60).map(|n| format!("src/a/deeply/nested/directory/number/{n}/file-with-a-long-name.ts")).collect();
+        let mut input = run_input(vec![json!({"id": "biome", "filesChecked": 60, "diagnostics": rows, "filesChanged": files})], 20);
+        input.max_bytes = 2000;
+        let res = &build_tidy_report(input)["results"][0];
+        assert_eq!((res["diagnostics"].as_array().unwrap().len(), res["filesChangedCount"].clone()), (10, json!(60)));
+        assert!(res["filesChanged"].as_array().unwrap().len() < 25, "{res}");
+    }
+
+    /// A rule's summary carries a message only when it is the rule's, shared by every row; rows
+    /// whose messages differ each state their own.
+    #[test]
+    fn by_rule_carries_a_message_only_when_every_row_shares_it() {
+        let rows = vec![
+            json!({"file": "a.ps1", "line": 1, "code": "PSAvoidUsingWriteHost", "message": "File 'a.ps1' uses Write-Host."}),
+            json!({"file": "b.ps1", "line": 1, "code": "PSAvoidUsingWriteHost", "message": "File 'b.ps1' uses Write-Host."}),
+            json!({"file": "b.ps1", "line": 2, "code": "PSUseApprovedVerbs", "message": "Use an approved verb."}),
+        ];
+        let res = &build_tidy_report(run_input(vec![json!({"id": "biome", "filesChecked": 2, "diagnostics": rows})], 20))["results"][0];
+        assert!(res["byRule"]["PSAvoidUsingWriteHost"].get("message").is_none());
+        assert_eq!(res["byRule"]["PSUseApprovedVerbs"]["message"], "Use an approved verb.");
+        assert_eq!(res["diagnostics"][1]["message"], "File 'b.ps1' uses Write-Host.");
+        assert!(res["diagnostics"][2].get("message").is_none());
+    }
+
+    /// Files an engine's configuration leaves out are counted once, on its row, not listed and not
+    /// repeated in a note.
+    #[test]
+    fn ignored_files_are_a_count_on_the_engine_row() {
+        let r = build_tidy_report(run_input(vec![json!({"id": "biome", "filesChecked": 1, "ignored": ["dist/a.js", "dist/b.js"]})], 20));
+        assert_eq!((r["results"][0]["ignoredCount"].clone(), r["results"][0].get("ignored")), (json!(2), None));
+        assert!(r.get("notes").is_none(), "{r}");
     }
 
     #[test]

@@ -20,7 +20,7 @@ import {
 } from './agent-avatar-image';
 import { useAvatarMotion, useReducedMotion } from './avatar-motion';
 import type { RecordValue } from './desktop-types';
-import { ErrorNotice, errorMessageText } from './ErrorNotice';
+import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 
 export function AgentAvatarSegments({
@@ -221,7 +221,7 @@ function AvatarStatesEditor({
   onDraft(next: AvatarStatesDraft): void;
   onKind(kind: 'mascot' | 'image'): void;
 }) {
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const pick = async (state: AgentAvatarState, file: File | undefined) => {
     if (!file) return;
     const problem = agentAvatarFileProblem(file);
@@ -232,7 +232,7 @@ function AvatarStatesEditor({
       onDraft({ ...draft, [state]: upload });
       onPreviewState(state);
     } catch (reason) {
-      setError(errorMessageText(reason));
+      setError(caughtNotice(reason));
     }
   };
   const reset = (state: AgentAvatarState) => {
@@ -275,7 +275,7 @@ function AvatarStatesEditor({
       <p className="agent-avatar-states-help">
         {t('Square PNG or JPG pictures and GIF, APNG or WebP animations are supported (1 MB, up to 512px).')}
       </p>
-      {error && <ErrorNotice error={error} />}
+      {error && <ErrorNotice {...screenNoticeProps(error)} />}
     </div>
   );
 }

@@ -73,6 +73,9 @@ pub enum Fault {
     Rpc(RpcError),
     /// The process ended; the text is the end of its stderr.
     Closed(String),
+    /// A message could not be written to the process, which had not ended then; the text says why. What it writes still
+    /// arrives, and only its exit ends it.
+    Input(String),
 }
 
 impl std::fmt::Display for Fault {
@@ -81,6 +84,7 @@ impl std::fmt::Display for Fault {
             Self::NotFound => f.write_str("the agent's program was not found"),
             Self::Start(detail) => write!(f, "the agent could not be started: {detail}"),
             Self::Rpc(error) => f.write_str(&error.message),
+            Self::Input(why) => write!(f, "the agent's input could not be written: {why}"),
             Self::Closed(tail) if tail.trim().is_empty() => f.write_str("the agent process ended"),
             Self::Closed(tail) => write!(f, "the agent process ended: {}", tail.trim()),
         }
@@ -185,7 +189,7 @@ fn keep_tail(tail: &mut String, bytes: &[u8]) {
 fn start_fault(error: ProcessError) -> Fault {
     match error {
         ProcessError::ProgramNotFound { .. } => Fault::NotFound,
-        other => Fault::Start(format!("{other:?}")),
+        other => Fault::Start(other.to_string()),
     }
 }
 
@@ -320,26 +324,39 @@ struct Requests {
     abandoned: AbandonedIds,
 }
 
-enum DispatchResponse {
-    Waiter(oneshot::Sender<Result<Value, Fault>>),
-    Sent(u64),
-    Abandoned,
-    Unknown,
-}
-
+/// A request whose answer its caller awaits: a caller that leaves first gives it up.
 struct RequestGuard<'a> {
     connection: &'a Connection,
     id: u64,
-    armed: bool,
+    /// Where the answer arrives; `None` once the caller took it.
+    answer: Option<oneshot::Receiver<Result<Value, Fault>>>,
+    /// The answer of a request given up is handed on ([`Connection::request_handing_on`]) rather than dropped.
+    hands_on: bool,
 }
 
 impl Drop for RequestGuard<'_> {
     fn drop(&mut self) {
-        if self.armed {
+        let Some(mut answer) = self.answer.take() else { return };
+        // Taken under the lock the reader answers under: the answer is either still to come or already in `answer`.
+        let unanswered = {
             let mut requests = lock(&self.connection.requests);
-            if requests.waiting.remove(&self.id).is_some() && !self.connection.exited.is_cancelled() {
-                requests.abandoned.insert(self.id);
+            let unanswered = requests.waiting.remove(&self.id).is_some() && !self.connection.exited.is_cancelled();
+            if unanswered {
+                if self.hands_on {
+                    requests.sent.insert(self.id);
+                } else {
+                    requests.abandoned.insert(self.id);
+                }
             }
+            unanswered
+        };
+        if !self.hands_on {
+            return;
+        }
+        if unanswered {
+            self.connection.tell_now("$/cancel_request", json!({ "requestId": self.id }));
+        } else if let Ok(Ok(result)) = answer.try_recv() {
+            self.connection.hand_on(Incoming::Response { id: self.id, result: Ok(result) });
         }
     }
 }
@@ -379,6 +396,96 @@ pub struct Connection {
     stderr_lines: Mutex<Vec<mpsc::UnboundedSender<String>>>,
     /// Why this client ended the process itself.
     broken: Mutex<Option<String>>,
+    /// What this client writes to the agent's input, in the order it writes it.
+    outbox: Arc<Mutex<Outbox>>,
+    /// Where what the agent sends unasked goes, while the reader takes it there: the answer of a request its caller gave
+    /// up joins it.
+    incoming: mpsc::WeakUnboundedSender<Incoming>,
+}
+
+/// What became of a line given to the agent's input ([`Connection::put`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Written {
+    /// The input took the whole of it.
+    Taken,
+    /// The input has not taken all this client wrote before it (a line of its own still going in, or bytes the agent
+    /// has not read yet): it waits behind that, and goes in after it.
+    Behind,
+    /// The input takes nothing any more: it was closed (a server being stopped), or the process is gone.
+    Closed,
+}
+
+/// Told the outcome of a line once it went in, or could not.
+type Waiter = oneshot::Sender<Result<(), ProcessError>>;
+
+/// A write to the agent's input under way, which the input had not ended when it was given.
+type Writing = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ProcessError>> + Send>>;
+
+/// A line of this client's waiting its turn behind what the agent's input has not taken yet.
+struct Line {
+    bytes: Vec<u8>,
+    /// Who waits for it: a line whose waiter left before its turn is never written.
+    waiter: Option<Waiter>,
+    /// The line written in its place where the token fired before its turn.
+    instead: Option<(CancellationToken, Vec<u8>)>,
+}
+
+/// What this client writes to the agent's input, in the order it writes it.
+#[derive(Default)]
+struct Outbox {
+    /// The lines in `behind` are being written, one after another, by a task of their own: a line written meanwhile
+    /// joins them.
+    writing: bool,
+    behind: std::collections::VecDeque<Line>,
+}
+
+/// `message` as a line of the agent's input.
+fn line_of(message: &Value) -> Vec<u8> {
+    let mut line = message.to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
+/// Writes the lines of `outbox` that wait their turn, each once the one before it went in whole, until none waits;
+/// `first`, with its waiter, goes before them.
+async fn write_behind(processes: Arc<dyn ProcessManager>, handle: ProcessHandle, outbox: Arc<Mutex<Outbox>>, first: Option<(Writing, Option<Waiter>)>) {
+    if let Some((writing, waiter)) = first {
+        let written = writing.await;
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(written);
+        }
+    }
+    loop {
+        let Line { bytes, waiter, instead } = {
+            let mut outbox = lock(&outbox);
+            match outbox.behind.pop_front() {
+                Some(line) => line,
+                None => {
+                    outbox.writing = false;
+                    return;
+                }
+            }
+        };
+        if waiter.as_ref().is_some_and(oneshot::Sender::is_closed) {
+            continue;
+        }
+        let bytes = match instead {
+            Some((stop, instead)) if stop.is_cancelled() => instead,
+            _ => bytes,
+        };
+        let written = processes.write_stdin_whole(&handle, bytes).await;
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(written);
+        }
+    }
+}
+
+/// The answer to the agent's request `id`.
+fn answer_to(id: Value, result: Result<Value, RpcError>) -> Value {
+    match result {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": error.code, "message": error.message } }),
+    }
 }
 
 fn rpc_error(error: &Value) -> RpcError {
@@ -412,6 +519,7 @@ impl Connection {
                 return Err(start_fault(error));
             }
         };
+        let (tx, rx) = mpsc::unbounded_channel();
         let connection = Arc::new(Self {
             processes,
             handle,
@@ -421,8 +529,9 @@ impl Connection {
             stderr: Mutex::default(),
             stderr_lines: Mutex::default(),
             broken: Mutex::default(),
+            outbox: Arc::default(),
+            incoming: tx.downgrade(),
         });
-        let (tx, rx) = mpsc::unbounded_channel();
         drop(mixdog_rt::spawn("acp.read", TaskClass::Work, read(Arc::downgrade(&connection), events, tx, temp)));
         Ok((connection, rx))
     }
@@ -483,19 +592,95 @@ impl Connection {
         Fault::Closed(lock(&self.broken).clone().unwrap_or_else(|| lock(&self.stderr).clone()))
     }
 
-    /// A write to an agent that stopped reading its stdin ends with the process.
+    /// A write to an agent that stopped reading its stdin ends with the process. One its input refuses fails alone: the
+    /// process is ended by its exit only. The line goes in after every line written before it ([`Self::put`]); a caller
+    /// that leaves while it waits its turn behind them has it never written.
     async fn write(&self, message: Value) -> Result<(), Fault> {
-        let mut line = message.to_string().into_bytes();
-        line.push(b'\n');
-        tokio::select! {
-            biased;
-            () = self.exited.cancelled() => Err(self.closed()),
-            written = self.processes.write_stdin_whole(&self.handle, line) => written.map_err(|_| self.closed()),
+        if self.exited.is_cancelled() {
+            return Err(self.closed());
+        }
+        let (waiter, written) = oneshot::channel();
+        match self.put(line_of(&message), Some(waiter), None) {
+            Ok(Written::Behind) => tokio::select! {
+                biased;
+                () = self.exited.cancelled() => Err(self.closed()),
+                written = written => written.unwrap_or(Err(ProcessError::StdinClosed)).map_err(|error| self.input_fault(error)),
+            },
+            Ok(_) => Ok(()),
+            Err(error) => Err(self.input_fault(error)),
         }
     }
 
-    /// The agent broke the protocol in a way that leaves a request without its answer, or stdin stalled past
-    /// cancellation/refusal bounds: the process is ended, which fails everything that waits on it.
+    /// What a write the agent's input refused with `error` fails with: the end of the process, where it has ended.
+    fn input_fault(&self, error: ProcessError) -> Fault {
+        if self.exited.is_cancelled() { self.closed() } else { Fault::Input(error.to_string()) }
+    }
+
+    /// Gives the agent's input the line `bytes`, after every line this client gave it before. Where nothing of those waits
+    /// and the input takes the whole of it at once, it is in. Otherwise it waits its turn behind what the input has not
+    /// taken yet, all of it this client's own (a line still going in, or bytes the agent has not read yet), which tells
+    /// nothing of whether the agent reads; a task of its own writes it once the line before it went in whole, and tells
+    /// `waiter`. `instead`, a token and a line, has that line go in its place where the token fired before its turn.
+    /// `Err` where the input takes nothing any more. `write_stdin` is the manager's non-blocking write, so one poll ends
+    /// an attempt that does not stay under way.
+    fn put(&self, bytes: Vec<u8>, waiter: Option<Waiter>, instead: Option<(CancellationToken, Vec<u8>)>) -> Result<Written, ProcessError> {
+        let mut outbox = lock(&self.outbox);
+        if outbox.writing {
+            outbox.behind.push_back(Line { bytes, waiter, instead });
+            return Ok(Written::Behind);
+        }
+        let (bytes, instead) = match instead {
+            Some((stop, instead)) if stop.is_cancelled() => (instead, None),
+            instead => (bytes, instead),
+        };
+        let (processes, handle, attempt) = (self.processes.clone(), self.handle.clone(), bytes.clone());
+        let mut now: Writing = Box::pin(async move { processes.write_stdin(&handle, attempt).await });
+        let first = match now.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+            std::task::Poll::Ready(Ok(())) => return Ok(Written::Taken),
+            std::task::Poll::Ready(Err(ProcessError::Overloaded { .. })) => {
+                outbox.behind.push_back(Line { bytes, waiter, instead });
+                None
+            }
+            std::task::Poll::Ready(Err(error)) => return Err(error),
+            std::task::Poll::Pending => Some((now, waiter)),
+        };
+        outbox.writing = true;
+        drop(outbox);
+        drop(mixdog_rt::spawn("acp.write", TaskClass::Work, write_behind(self.processes.clone(), self.handle.clone(), self.outbox.clone(), first)));
+        Ok(Written::Behind)
+    }
+
+    /// Writes `message` as [`Self::put`] puts it, without waiting for it, `instead` going in its place where its token
+    /// fires before its turn.
+    fn write_now(&self, message: &Value, instead: Option<(CancellationToken, Vec<u8>)>) -> Written {
+        self.put(line_of(message), None, instead).unwrap_or(Written::Closed)
+    }
+
+    /// The notification `method`, written as [`Self::write_now`] writes.
+    pub(crate) fn tell_now(&self, method: &str, params: Value) -> Written {
+        self.write_now(&json!({ "jsonrpc": "2.0", "method": method, "params": params }), None)
+    }
+
+    /// The answer to the agent's request `id`, written as [`Self::write_now`] writes.
+    pub(crate) fn answer_now(&self, id: Value, result: Result<Value, RpcError>) -> Written {
+        self.write_now(&answer_to(id, result), None)
+    }
+
+    /// [`Self::answer_now`], answered `instead` where `stop` fires before the answer's turn.
+    pub(crate) fn answer_now_unless(&self, id: Value, result: Result<Value, RpcError>, stop: &CancellationToken, instead: Result<Value, RpcError>) -> Written {
+        let instead = line_of(&answer_to(id.clone(), instead));
+        self.write_now(&answer_to(id, result), Some((stop.clone(), instead)))
+    }
+
+    /// `message` joins what the agent sends unasked, while that is read.
+    fn hand_on(&self, message: Incoming) {
+        if let Some(incoming) = self.incoming.upgrade() {
+            let _ = incoming.send(message);
+        }
+    }
+
+    /// The agent broke the protocol in a way that leaves a request without its answer, or the one session of a process of
+    /// its own was given up: the process is ended, which fails everything that waits on it.
     pub(crate) fn break_off(&self, why: &str) {
         tracing::warn!("[acp] the agent's process is ended: {why}");
         lock(&self.broken).get_or_insert_with(|| why.to_owned());
@@ -504,7 +689,23 @@ impl Connection {
 
     /// A request whose answer this call waits for.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, Fault> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.request_as(self.reserve(), method, params).await
+    }
+
+    /// [`Connection::request`] under the id [`Connection::reserve`] gave, which its caller can name to the agent while it
+    /// waits.
+    pub(crate) async fn request_as(&self, id: u64, method: &str, params: Value) -> Result<Value, Fault> {
+        self.ask(id, method, params, false).await
+    }
+
+    /// [`Connection::request_as`] for a caller that may leave before the answer: the agent is then told the request was given
+    /// up (`$/cancel_request`, written as [`Self::tell_now`] writes), and the answer, whenever it comes, arrives as
+    /// [`Incoming::Response`] under `id`, as the answer to a [`Connection::send`] does. Nothing waits for it meanwhile.
+    pub(crate) async fn request_handing_on(&self, id: u64, method: &str, params: Value) -> Result<Value, Fault> {
+        self.ask(id, method, params, true).await
+    }
+
+    async fn ask(&self, id: u64, method: &str, params: Value, hands_on: bool) -> Result<Value, Fault> {
         let (tx, rx) = oneshot::channel();
         {
             let mut requests = lock(&self.requests);
@@ -514,10 +715,16 @@ impl Connection {
             }
             requests.waiting.insert(id, tx);
         }
-        let mut guard = RequestGuard { connection: self, id, armed: true };
-        self.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
-        let result = rx.await.unwrap_or_else(|_| Err(self.closed()));
-        guard.armed = false;
+        let mut guard = RequestGuard { connection: self, id, answer: Some(rx), hands_on };
+        if let Err(fault) = self.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await {
+            // Never written whole: there is no answer to come.
+            guard.answer = None;
+            lock(&self.requests).waiting.remove(&id);
+            return Err(fault);
+        }
+        let answer = guard.answer.as_mut().expect("held until the answer is taken");
+        let result = answer.await.unwrap_or_else(|_| Err(self.closed()));
+        guard.answer = None;
         result
     }
 
@@ -527,8 +734,8 @@ impl Connection {
         self.send_as(id, method, params).await.map(|()| id)
     }
 
-    /// The id of a request sent next with [`Connection::send_as`]: the reader can be told whose answer it is before the
-    /// agent can answer it.
+    /// The id of a request sent next with [`Connection::send_as`] or [`Connection::request_as`]: the reader can be told
+    /// whose answer it is before the agent can answer it.
     pub fn reserve(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
@@ -567,12 +774,8 @@ impl Connection {
 
     /// The answer to a request of the agent's.
     pub async fn respond(&self, id: Value, result: Result<Value, RpcError>) {
-        let message = match result {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": error.code, "message": error.message } }),
-        };
         // An agent that is gone has nobody to answer.
-        let _ = self.write(message).await;
+        let _ = self.write(answer_to(id, result)).await;
     }
 
     /// Ends the process tree; the exit follows on the channel.
@@ -612,27 +815,21 @@ impl Connection {
                     Some(error) if !error.is_null() => Err(rpc_error(error)),
                     _ => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
                 };
-                let outcome = id.as_u64().map(|id| {
-                    let mut requests = lock(&self.requests);
-                    if let Some(waiter) = requests.waiting.remove(&id) {
-                        DispatchResponse::Waiter(waiter)
-                    } else if requests.sent.remove(&id) {
-                        DispatchResponse::Sent(id)
-                    } else if requests.abandoned.take(id) {
-                        DispatchResponse::Abandoned
-                    } else {
-                        DispatchResponse::Unknown
-                    }
-                });
-                match outcome {
-                    Some(DispatchResponse::Waiter(waiter)) => {
-                        let _ = waiter.send(result.map_err(Fault::Rpc));
-                        return;
-                    }
-                    Some(DispatchResponse::Sent(id)) => Incoming::Response { id, result },
-                    Some(DispatchResponse::Abandoned) => return,
-                    // An answer to no request of this client: the request it was meant for would wait for ever.
-                    Some(DispatchResponse::Unknown) | None => return self.break_off("it answered a request this client never made"),
+                // An answer to no request of this client: the request it was meant for would wait for ever.
+                let Some(id) = id.as_u64() else { return self.break_off("it answered a request this client never made") };
+                let mut requests = lock(&self.requests);
+                if let Some(waiter) = requests.waiting.remove(&id) {
+                    // Told under the lock a caller that leaves gives the request up under: it finds the answer there.
+                    let _ = waiter.send(result.map_err(Fault::Rpc));
+                    return;
+                }
+                let sent = requests.sent.remove(&id);
+                let abandoned = !sent && requests.abandoned.take(id);
+                drop(requests);
+                match (sent, abandoned) {
+                    (true, _) => Incoming::Response { id, result },
+                    (false, true) => return,
+                    (false, false) => return self.break_off("it answered a request this client never made"),
                 }
             }
             (None, None) => return,
@@ -977,6 +1174,46 @@ mod tests {
         assert!(mixdog_rt::time::timeout(limit, connection.send_as(id, "session/prompt", json!({}))).await.is_err());
         assert_eq!(connection.waiting_len(), 0, "the request's answer is awaited no more");
         assert_eq!(connection.sent_len(), 0, "the prompt's answer is awaited no more");
+    }
+
+    /// A request ends with the answer that names it or with the end of the process: a refusal ends that request alone,
+    /// and an answer the process wrote just before it ended is its request's answer, not the end.
+    #[tokio::test]
+    async fn a_request_ends_with_its_own_answer_or_with_the_end_of_the_process() {
+        let _ = mixdog_rt::testing::tokens();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let processes = Arc::new(ScriptedProcesses { events: Mutex::new(Some(event_rx)), killed: killed.clone() });
+        let cwd = AbsPath::new(std::env::temp_dir()).expect("an absolute folder");
+        let launch = Launch { program: "agent".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd };
+        let (connection, _incoming) = Connection::start(processes, launch).await.expect("starts");
+        let mut requests: Vec<_> = (0..3).map(|_| Box::pin(connection.request("session/new", json!({})))).collect();
+        // Each is written, under ids 1, 2 and 3, before the process says anything.
+        std::future::poll_fn(|cx| {
+            for request in &mut requests {
+                assert!(request.as_mut().poll(cx).is_pending());
+            }
+            std::task::Poll::Ready(())
+        })
+        .await;
+        let line = |message: Value| ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes: format!("{message}\n").into_bytes() };
+        let (refused, answered, lost) = {
+            let mut requests = requests.into_iter();
+            (requests.next().expect("1"), requests.next().expect("2"), requests.next().expect("3"))
+        };
+
+        event_tx.send(line(json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32603, "message": "no room for a session" } }))).expect("the refusal");
+        match refused.await {
+            Err(Fault::Rpc(error)) => assert_eq!((error.code, error.message.as_str()), (-32603, "no room for a session")),
+            other => panic!("not the refusal: {other:?}"),
+        }
+        assert!(!connection.exited().is_cancelled() && !killed.load(Ordering::SeqCst), "a refusal ends its request alone");
+
+        event_tx.send(line(json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "sess-last" } }))).expect("the last answer");
+        let exit = mixdog_core_api::domain::process::ProcessExit { status: ExitStatus::Code(0), killed: None };
+        event_tx.send(ProcessEvent::Exited { seq: 0, exit }).expect("the exit");
+        assert_eq!(answered.await.expect("the answer written before the end")["sessionId"], "sess-last");
+        assert!(matches!(lost.await, Err(Fault::Closed(_))), "a request the process never answered ends with the process");
     }
 
     #[tokio::test]

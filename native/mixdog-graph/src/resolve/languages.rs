@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::tokens;
 
@@ -343,59 +343,113 @@ pub(crate) fn rust_crate_src_for(rel: &str, crate_srcs: &[String]) -> String {
     best
 }
 
+fn split_top_level_commas(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&inner[start..]);
+    parts
+}
+
 pub(crate) fn expand_rust_use_spec(spec: &str) -> Vec<String> {
     let spec = spec.trim();
-    let spec = if !spec.contains('{') { spec.split(" as ").next().unwrap_or(spec).trim() } else { spec };
     let Some(open) = spec.find('{') else {
-        return vec![spec.to_string()];
+        let bare = spec.split(" as ").next().unwrap_or(spec).trim();
+        return if bare.is_empty() { Vec::new() } else { vec![bare.to_string()] };
+    };
+    let Some(close) = spec.rfind('}') else {
+        return vec![spec[..open].trim().trim_end_matches(':').to_string()];
     };
     let prefix = spec[..open].trim();
-    let inner = spec[open + 1..].trim().trim_end_matches('}').trim();
-    if inner.contains('{') {
-        return vec![prefix.trim_end_matches(':').to_string()];
+    let inner = spec[open + 1..close].trim();
+    let mut out = Vec::new();
+    for part in split_top_level_commas(inner) {
+        let mut item = part.trim();
+        if item.is_empty() {
+            continue;
+        }
+        if item.contains('{') {
+            for sub in expand_rust_use_spec(item) {
+                out.push(format!("{prefix}{sub}"));
+            }
+            continue;
+        }
+        if let Some(idx) = item.find(" as ") {
+            item = item[..idx].trim();
+        }
+        if item.is_empty() {
+            continue;
+        }
+        if item == "*" || item == "self" {
+            let trimmed = prefix.trim_end_matches(':');
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        } else {
+            out.push(format!("{prefix}{item}"));
+        }
     }
-    inner
-        .split(',')
-        .filter_map(|part| {
-            let mut name = part.trim();
-            if let Some(idx) = name.find(" as ") {
-                name = name[..idx].trim();
-            }
-            if name.is_empty() {
-                return None;
-            }
-            if name == "*" {
-                return Some(prefix.trim_end_matches(':').to_string());
-            }
-            Some(format!("{prefix}{name}"))
-        })
-        .collect()
+    out
 }
 
 fn rust_mod_candidates(base: &str, parts: &[&str]) -> Vec<String> {
     if parts.is_empty() {
-        return vec![path_join_norm(base, "lib.rs"), path_join_norm(base, "mod.rs"), format!("{base}.rs")];
+        return vec![path_join_norm(base, "lib.rs"), path_join_norm(base, "mod.rs"), path_join_norm(base, "main.rs"), format!("{base}.rs")];
     }
     let sub = parts.join("/");
     vec![path_join_norm(base, &format!("{sub}.rs")), path_join_norm(base, &format!("{sub}/mod.rs")), path_join_norm(base, &format!("{sub}/lib.rs"))]
 }
 
-pub(crate) fn resolve_rust_use_path(rel: &str, spec: &str, file_set: &HashSet<String>, crate_src: &str) -> Option<String> {
+fn rust_self_mod_dir(rel: &str) -> String {
+    let stem = file_stem_rel(rel).unwrap_or("");
+    if stem == "mod" || stem == "lib" || stem == "main" {
+        rel_dir(rel).to_string()
+    } else if rel_dir(rel).is_empty() {
+        stem.to_string()
+    } else {
+        format!("{}/{}", rel_dir(rel), stem)
+    }
+}
+
+fn find_rust_mod_file(base: &str, parts: &[&str], min_len: usize, file_set: &HashSet<String>) -> Option<String> {
+    if parts.len() < min_len {
+        return None;
+    }
+    for end in (min_len..=parts.len()).rev() {
+        if let Some(hit) = rust_mod_candidates(base, &parts[..end]).into_iter().find(|path| file_set.contains(path)) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_rust_use_path(
+    rel: &str,
+    spec: &str,
+    file_set: &HashSet<String>,
+    crate_src: &str,
+    crates_by_name: &HashMap<String, String>,
+) -> Option<String> {
     let segs: Vec<&str> = spec.split("::").map(str::trim).filter(|seg| !seg.is_empty() && *seg != "*").collect();
     if segs.is_empty() {
         return None;
     }
-    let (base, rest): (String, &[&str]) = if segs[0] == "crate" {
-        (crate_src.to_string(), &segs[1..])
-    } else if segs[0] == "super" || segs[0] == "self" {
-        let stem = file_stem_rel(rel).unwrap_or("");
-        let mut dir = if stem == "mod" || stem == "lib" || stem == "main" {
-            rel_dir(rel).to_string()
-        } else if rel_dir(rel).is_empty() {
-            stem.to_string()
-        } else {
-            format!("{}/{}", rel_dir(rel), stem)
-        };
+    if segs[0] == "crate" {
+        return find_rust_mod_file(crate_src, &segs[1..], 0, file_set);
+    }
+    if segs[0] == "super" || segs[0] == "self" {
+        let mut dir = rust_self_mod_dir(rel);
         let mut i = 0usize;
         while i < segs.len() {
             match segs[i] {
@@ -407,16 +461,16 @@ pub(crate) fn resolve_rust_use_path(rel: &str, spec: &str, file_set: &HashSet<St
                 _ => break,
             }
         }
-        (dir, &segs[i..])
-    } else {
-        (crate_src.to_string(), segs.as_slice())
-    };
-    rust_mod_candidates(&base, rest).into_iter().find(|path| file_set.contains(path)).or_else(|| {
-        if rest.is_empty() {
-            return None;
-        }
-        rust_mod_candidates(&base, &rest[..rest.len() - 1]).into_iter().find(|path| file_set.contains(path))
-    })
+        return find_rust_mod_file(&dir, &segs[i..], 0, file_set);
+    }
+    if let Some(target_src) = crates_by_name.get(segs[0]) {
+        return find_rust_mod_file(target_src, &segs[1..], 0, file_set);
+    }
+    // Unanchored relative path (e.g. `pub(crate) use task::f;` inside `exec/mod.rs`
+    // or a crate-root submodule in Rust 2015): try sibling/child module first, then crate root,
+    // requiring at least one segment to match so external crates never fall back to `lib.rs`.
+    let self_dir = rust_self_mod_dir(rel);
+    find_rust_mod_file(&self_dir, segs.as_slice(), 1, file_set).or_else(|| find_rust_mod_file(crate_src, segs.as_slice(), 1, file_set))
 }
 
 // JS `_resolveGraphImport` dispatch (the direct, fileSet-backed leg).

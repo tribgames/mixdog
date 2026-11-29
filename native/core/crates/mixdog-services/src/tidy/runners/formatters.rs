@@ -32,7 +32,7 @@ fn quiet_when_found(mut result: RunnerResult) -> RunnerResult {
 
 pub fn parse_air_check(stderr: &str, cwd: &Path) -> Findings {
     static R: OnceLock<JsRegex> = OnceLock::new();
-    parse_reformat_report(stderr, re(&R, r"^Would reformat:\s*(.+?)\s*$"), cwd, "air", "air")
+    parse_reformat_report(stderr, re(&R, r"^Would reformat:\s*(.+?)\s*$"), cwd)
 }
 
 pub struct Air;
@@ -60,33 +60,22 @@ impl Runner for Air {
 
 const VIOLATION: &str = "[-Wclang-format-violations]";
 
-/// The violations of a dry run; `Err` with the first positioned message that is not one, and the
-/// file it is positioned in (a configuration error is reported at a position too, in the
+/// The files of a dry run's violations; `Err` with the first positioned message that is not one,
+/// and the file it is positioned in (a configuration error is reported at a position too, in the
 /// configuration file).
 pub fn parse_clang_format_dry_run(stderr: &str, cwd: &Path) -> Result<Findings, (String, String)> {
     static R: OnceLock<JsRegex> = OnceLock::new();
     let positioned = re(&R, r"^(.*?):(\d+):(\d+):\s*(warning|error):\s*(.*)$");
-    let mut found = Findings::default();
+    let mut changed = Vec::new();
     for line in stderr.lines() {
         let Some(m) = positioned.captures(js_trim(line)) else { continue };
         let group = |n: usize| m.get(n).unwrap_or("");
         if !group(5).contains(VIOLATION) {
             return Err((to_rel(cwd, group(1)), js_trim(line).to_owned()));
         }
-        let file = to_rel(cwd, group(1));
-        found.changed.push(file.clone());
-        found.diagnostics.push(diagnostic(DiagnosticInit {
-            file: &file,
-            line: group(2).parse().unwrap_or(0),
-            col: group(3).parse().unwrap_or(0),
-            code: "clang-format",
-            message: group(5),
-            severity: if group(4) == "error" { "error" } else { "warning" },
-            fixable: true,
-        }));
+        changed.push(to_rel(cwd, group(1)));
     }
-    found.changed = unique_paths(found.changed);
-    Ok(found)
+    Ok(Findings { changed: unique_paths(changed), ..Default::default() })
 }
 
 pub struct ClangFormat;
@@ -122,7 +111,7 @@ impl Runner for ClangFormat {
 
 pub fn parse_dprint_check(output: &str, cwd: &Path) -> Findings {
     static R: OnceLock<JsRegex> = OnceLock::new();
-    parse_reformat_report(output, re(&R, r"^(?:from\s+(.+?):|---\s*(.+?)\s*---)$"), cwd, "dprint", "dprint")
+    parse_reformat_report(output, re(&R, r"^(?:from\s+(.+?):|---\s*(.+?)\s*---)$"), cwd)
 }
 
 fn dprint_listed(r: &ProcessResult) -> bool {
@@ -158,13 +147,14 @@ impl Runner for Dprint {
 
 // ---- StyLua: `--check` prints a diff per unformatted file; the bare command formats in place; 2
 // is a failure. Handed a path, StyLua formats it even when `.styluaignore` lists it, unless told
-// to respect its ignores, and it does not say which files it then skipped.
+// to respect its ignores, and it does not say which files it then skipped. It ends lines as its
+// configuration says; told the ending a file has, it says whether that was the file's only change.
 
 const STYLUA_LINE_ENDINGS: LineEndingFlags = LineEndingFlags { lf: &["--line-endings", "Unix"], crlf: &["--line-endings", "Windows"] };
 
 pub fn parse_stylua_check(output: &str, cwd: &Path) -> Findings {
     static R: OnceLock<JsRegex> = OnceLock::new();
-    parse_reformat_report(output, re(&R, r"^Diff in (.+?):?\s*$"), cwd, "stylua", "stylua")
+    parse_reformat_report(output, re(&R, r"^Diff in (.+?):?\s*$"), cwd)
 }
 
 pub struct Stylua;
@@ -179,11 +169,10 @@ impl Runner for Stylua {
             if clean_or_unformatted(r) { Batch::Done(parse_stylua_check(&format!("{}\n{}", r.stdout, r.stderr), &req.cwd)) } else { Batch::Incomplete(said(r)) }
         };
         let call = |line_ending: &[&str], files: &[String]| Invocation::over(req, &[&["--check", "--respect-ignores"][..], line_ending].concat(), files);
-        quiet_when_found(run_by_line_ending(req, "stylua", Command::Reads, &STYLUA_LINE_ENDINGS, &call, &read).await.into_result())
+        quiet_when_found(run_with_line_endings(req, "stylua", Command::Reads, &STYLUA_LINE_ENDINGS, &call, &read).await.into_result())
     }
     async fn fix(&self, req: &RunRequest) -> RunnerResult {
-        let call = |line_ending: &[&str], files: &[String]| Invocation::over(req, &[&["--respect-ignores"][..], line_ending].concat(), files);
-        run_by_line_ending(req, "stylua", Command::Writes, &STYLUA_LINE_ENDINGS, &call, &|r, _| wrote(&exited_zero, r)).await.into_result()
+        run_writes(req, "stylua", &["--respect-ignores"], &exited_zero).await.into_result()
     }
 }
 
@@ -192,7 +181,7 @@ impl Runner for Stylua {
 
 pub fn parse_dart_check(stdout: &str, cwd: &Path) -> Findings {
     static R: OnceLock<JsRegex> = OnceLock::new();
-    parse_reformat_report(stdout, re(&R, r"^Changed (.+)$"), cwd, "dart", "dart")
+    parse_reformat_report(stdout, re(&R, r"^Changed (.+)$"), cwd)
 }
 
 pub struct Dart;
@@ -215,7 +204,8 @@ impl Runner for Dart {
 // file that is not TOML; `fmt` writes. It takes its files by path because only then does it leave
 // out the ones its configuration excludes; it does so without a word, so they count as checked.
 // Its arguments are glob patterns. A configuration it cannot read it replaces with its defaults
-// after a warning.
+// after a warning. It ends lines as its configuration says; told the ending a file has, it says
+// whether that was the file's only change.
 
 const TAPLO_LINE_ENDINGS: LineEndingFlags = LineEndingFlags { lf: &["-o", "crlf=false"], crlf: &["-o", "crlf=true"] };
 
@@ -232,8 +222,7 @@ pub fn parse_taplo_check(stderr: &str, cwd: &Path) -> Result<Findings, String> {
             return Err(line.to_owned());
         }
     }
-    let changed = unique_paths(changed);
-    Ok(Findings { diagnostics: reformat_diagnostics(&changed, "taplo", "taplo"), changed, ..Default::default() })
+    Ok(Findings { changed: unique_paths(changed), ..Default::default() })
 }
 
 /// What taplo said apart from its progress log, which names every file of the run.
@@ -263,7 +252,7 @@ async fn taplo(req: &RunRequest, command: Command, mode: &[&str], read: &(dyn Fn
     let call = |line_ending: &[&str], files: &[String]| {
         Invocation::over(req, &[mode, line_ending].concat(), &files.iter().map(|f| glob_literal(f)).collect::<Vec<_>>())
     };
-    let pass = run_by_line_ending(req, "taplo", command, &TAPLO_LINE_ENDINGS, &call, read).await;
+    let pass = run_with_line_endings(req, "taplo", command, &TAPLO_LINE_ENDINGS, &call, read).await;
     // Its stderr is its log; what that says about the files is in the findings.
     RunnerResult { stderr_tail: String::new(), ..pass.into_result() }
 }
@@ -370,11 +359,7 @@ mod tests {
     #[test]
     fn clang_format_violations_carry_positions_and_any_other_positioned_message_is_a_refusal() {
         let found = parse_clang_format_dry_run("src/a.c:3:5: error: code should be clang-formatted [-Wclang-format-violations]\nint main(){}\n    ^\nsrc/a.c:9:1: warning: code should be clang-formatted [-Wclang-format-violations]", cwd()).unwrap();
-        assert_eq!(found.changed, ["src/a.c"]);
-        assert_eq!(
-            (found.diagnostics[0].line, found.diagnostics[0].col, found.diagnostics[0].severity.as_str(), found.diagnostics[1].severity.as_str()),
-            (3, 5, "error", "warning")
-        );
+        assert_eq!((found.changed, found.diagnostics.len()), (vec!["src/a.c".to_owned()], 0), "a file to format is named once");
         assert_eq!(
             parse_clang_format_dry_run("/r/.clang-format:2:1: error: unknown key 'Foo'\nError reading /r/.clang-format: Invalid argument", cwd()).unwrap_err(),
             (".clang-format".to_owned(), "/r/.clang-format:2:1: error: unknown key 'Foo'".to_owned())
@@ -484,8 +469,10 @@ mod tests {
         );
     }
 
+    /// The project's taplo ends lines with LF: `win[1].toml` is otherwise formatted, so it is named
+    /// for its line endings; `unix.toml` is a file to format either way.
     #[tokio::test]
-    async fn taplo_is_told_how_each_file_ends_its_lines_and_gets_its_paths_as_literal_patterns() {
+    async fn taplo_runs_as_the_project_configures_it_names_a_line_ending_change_as_such_and_gets_literal_patterns() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("unix.toml"), "a=1\n").unwrap();
         std::fs::write(dir.path().join("win[1].toml"), "a=1\r\n").unwrap();
@@ -493,12 +480,14 @@ mod tests {
         let (seen, root) = (calls.clone(), dir.path().to_string_lossy().replace('\\', "/"));
         let spawn = Fake(Box::new(move |args: &[String]| {
             seen.lock().unwrap().push(args.join(" "));
-            let named = args.iter().filter(|a| a.ends_with(".toml")).map(|a| a.replace("[[]", "[").replace("[]]", "]"));
-            ProcessResult {
-                code: 1,
-                stderr: named.map(|file| format!("ERROR taplo:format_files: the file is not properly formatted path=\"{root}/{file}\"\n")).collect(),
-                ..Default::default()
-            }
+            let told_crlf = args.iter().any(|a| a == "crlf=true");
+            let named = args
+                .iter()
+                .filter(|a| a.ends_with(".toml"))
+                .map(|a| a.replace("[[]", "[").replace("[]]", "]"))
+                .filter(|file| file == "unix.toml" || !told_crlf);
+            let stderr: String = named.map(|file| format!("ERROR taplo:format_files: the file is not properly formatted path=\"{root}/{file}\"\n")).collect();
+            ProcessResult { code: i32::from(!stderr.is_empty()), stderr, ..Default::default() }
         }));
         let req = RunRequest::new(
             dir.path(),
@@ -508,8 +497,14 @@ mod tests {
             mixdog_rt::testing::tokens().durability_io,
         );
         let out = Taplo.check(&req).await;
-        assert_eq!(*calls.lock().unwrap(), ["fmt --check -o crlf=false unix.toml", "fmt --check -o crlf=true win[[]1[]].toml"]);
-        assert_eq!((out.files_checked, out.changed_files, out.error), (Some(2), vec!["unix.toml".to_owned(), "win[1].toml".to_owned()], None));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["fmt --check unix.toml win[[]1[]].toml", "fmt --check -o crlf=false unix.toml", "fmt --check -o crlf=true win[[]1[]].toml"]
+        );
+        assert_eq!(
+            (out.files_checked, out.changed_files, out.line_endings, out.error),
+            (Some(2), vec!["unix.toml".to_owned()], vec!["win[1].toml".to_owned()], None)
+        );
         // taplo skips a path that is not there without a word; tidy, which could not read it, says so.
         assert_eq!(names(&out.unprocessed), ["gone.toml"]);
         assert!(out.unprocessed[0].1.starts_with("could not be read: "), "{:?}", out.unprocessed);
@@ -568,7 +563,7 @@ mod tests {
     #[tokio::test]
     async fn a_path_that_begins_with_a_dash_is_passed_as_a_path() {
         let (_dir, req) = on_disk(&["-x.lua", "dir/-y.lua"], |args| {
-            assert_eq!(args, ["--respect-ignores", "--line-endings", "Unix", "./-x.lua", "dir/-y.lua"]);
+            assert_eq!(args, ["--respect-ignores", "./-x.lua", "dir/-y.lua"]);
             ProcessResult::default()
         });
         let out = Stylua.fix(&req).await;

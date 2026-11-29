@@ -371,9 +371,8 @@ pub enum ListingShape {
     /// Rows built from the roster alone, enriched and given a default ladder
     /// unless the model is declared non-reasoning; the roster is authoritative.
     Roster { default_levels: &'static [&'static str] },
-    /// The organization's console config is the roster: `providers.<key>` of
-    /// the document at `url` (a config that lists no models falls back to the
-    /// models.dev rows of the same provider key).
+    /// The organization's console config overlaid onto the models.dev rows of
+    /// the same provider key: `providers.<key>` of the document at `url`.
     ConsoleConfig { url: &'static str, provider_key: &'static str },
 }
 

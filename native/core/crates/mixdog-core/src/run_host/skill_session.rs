@@ -20,6 +20,8 @@ use mixdog_mcp::skill_state::message_text;
 use mixdog_mcp::skills::SkillSource;
 use mixdog_store::schema::record::Header;
 use mixdog_store::schema::record::HeaderChange;
+use mixdog_tools::orch::bridge::ToolDoc;
+use mixdog_tools::orch::bridge::describe_inline;
 use mixdog_tools::orch::skill::{ArmNotice, result_envelope, stub};
 use mixdog_tools::orch::util::PortError;
 use mixdog_tools::policy::ConnectorPermissions;
@@ -31,6 +33,8 @@ use super::deferred_select::insert;
 use super::deferred_select::names_value;
 use super::deferred_select::select;
 use super::deferred_select::tool_search_native_payload;
+use super::session_catalog::announce_mcp_servers;
+use super::session_catalog::pending_mcp_instructions;
 use super::session_catalog::server_of;
 use super::tool_exposure::is_tool_bridge_enabled;
 use super::tool_surface::SurfaceHost;
@@ -39,9 +43,18 @@ use super::tool_surface::clean;
 use super::tool_surface::truthy;
 
 /// The header keys a skill load can change: `selectDeferredTools` (`session.tools`,
-/// `deferredCallableTools`, `deferredDiscoveredTools`, `deferredSelectedTools`) and
-/// `loadSkillToolDependencies` (`skillLoadedTools`).
-const ARMED_KEYS: [&str; 5] = ["tools", "deferredCallableTools", "deferredDiscoveredTools", "deferredSelectedTools", "skillLoadedTools"];
+/// `deferredCallableTools`, `deferredDiscoveredTools`, `deferredSelectedTools`),
+/// `loadSkillToolDependencies` (`skillLoadedTools`) and `announceMcpServers`
+/// (`mcpInstructionsAnnounced`, `mcpInstructionHashes`).
+const ARMED_KEYS: [&str; 7] = [
+    "tools",
+    "deferredCallableTools",
+    "deferredDiscoveredTools",
+    "deferredSelectedTools",
+    "skillLoadedTools",
+    "mcpInstructionsAnnounced",
+    "mcpInstructionHashes",
+];
 
 /// The `DeferredToolArm` of the running product: a skill's tool dependencies are loaded into the
 /// thread's session under the session's own tool policy (a skill never relaxes it).
@@ -193,8 +206,12 @@ impl Parts {
             unavailable.push(format!("{name} (not available in this session)"));
         }
         record_loaded_tools(&mut session, &loaded);
+        let catalog_values: Vec<Value> = catalog.iter().map(|(_, tool)| tool.clone()).collect();
+        let told = pending_mcp_instructions(&session, &catalog_values, &loaded);
+        announce_mcp_servers(&mut session, &told);
+        let mcp_instructions = told.iter().map(|entry| entry.block.as_str()).collect::<Vec<_>>().join("\n");
         let native = selection.as_ref().filter(|s| s.native).map(|_| loaded.as_slice());
-        let notice = notice_of(&session, &catalog, &loaded, &unavailable, native);
+        let notice = notice_of(&session, &catalog, &loaded, &unavailable, native, &mcp_instructions);
         Ok((session, notice))
     }
 }
@@ -241,7 +258,23 @@ fn record_loaded_tools(session: &mut Value, loaded: &[String]) {
     map.insert("skillLoadedTools".to_owned(), names_value(&kept));
 }
 
-fn notice_of(session: &Value, catalog: &[(String, Value)], loaded: &[String], unavailable: &[String], native: Option<&[String]>) -> ArmNotice {
+fn tool_doc(name: &str, tool: &Value) -> ToolDoc {
+    ToolDoc {
+        name: name.to_owned(),
+        description: tool.get("description").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        input_schema: tool.get("inputSchema").cloned().unwrap_or(Value::Null),
+        annotations: tool.get("annotations").cloned().unwrap_or(Value::Null),
+    }
+}
+
+fn notice_of(
+    session: &Value,
+    catalog: &[(String, Value)],
+    loaded: &[String],
+    unavailable: &[String],
+    native: Option<&[String]>,
+    mcp_instructions: &str,
+) -> ArmNotice {
     let eager: HashSet<&str> =
         session.get("tools").and_then(Value::as_array).into_iter().flatten().filter_map(|tool| tool.get("name").and_then(Value::as_str)).collect();
     // Bridge exposure never promotes a schema: deferred dependencies stay reachable through call_tool
@@ -261,10 +294,33 @@ fn notice_of(session: &Value, catalog: &[(String, Value)], loaded: &[String], un
         lines.push(format!("Required tools available directly: {}.", join(&direct)));
     }
     if !bridged.is_empty() {
-        lines.push(format!(
-            "Required tools available through call_tool: {}. Read a definition with load_tool, then run it with call_tool {{name, arguments}}.",
-            join(&bridged)
-        ));
+        let docs: Vec<ToolDoc> =
+            bridged.iter().filter_map(|name| catalog.iter().find(|(known, _)| known == *name).map(|(known, tool)| tool_doc(known, tool))).collect();
+        match describe_inline(&docs) {
+            Some((page, omitted)) if omitted.is_empty() => {
+                lines.push(format!(
+                    "Required tools available through call_tool: {}. Definitions are included below; run them with call_tool {{name, arguments}} without load_tool.",
+                    join(&bridged)
+                ));
+                lines.push(page);
+            }
+            Some((page, _)) => {
+                lines.push(format!(
+                    "Required tools available through call_tool: {}. Definitions included below; use load_tool for omitted tools, then run with call_tool {{name, arguments}}.",
+                    join(&bridged)
+                ));
+                lines.push(page);
+            }
+            None => {
+                lines.push(format!(
+                    "Required tools available through call_tool: {}. Read a definition with load_tool, then run it with call_tool {{name, arguments}}.",
+                    join(&bridged)
+                ));
+            }
+        }
+    }
+    if !mcp_instructions.is_empty() {
+        lines.push(mcp_instructions.to_owned());
     }
     if !unavailable.is_empty() {
         lines.push(format!("Required tools unavailable: {}", unavailable.join("; ")));

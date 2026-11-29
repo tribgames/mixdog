@@ -11,20 +11,24 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use super::shared::*;
-use crate::tidy::process::ProcessResult;
-
-/// Invoke-ScriptAnalyzer is slow enough that 20+ files in one 120s spawn times out.
-const FILES_PER_SPAWN_PS: usize = 4;
+use crate::tidy::process::{ProcessResult, map_limit};
 
 /// The paths come in, and the report goes out, as UTF-8 whatever the console's code page (a
 /// Korean Windows reads and prints cp949, which turns a non-ASCII file name into another one).
-/// Per file: read it in the encoding its byte order mark names (UTF-8 without one; bytes that are
-/// not UTF-8 fail the file, since its encoding could not be kept), format it only when it parses
-/// (the formatter rewrites the text of a script that does not), compare case-sensitively (the
-/// formatter corrects letter case), write back in the encoding it was read in, then analyze it
-/// under the project's settings file when the project has one.
+/// Messages are in English whatever the OS language: the script runs under the invariant-English
+/// culture before the module loads its resources. Per file: read it in the encoding its byte
+/// order mark names (UTF-8 without one; bytes that are not UTF-8 fail the file, since its
+/// encoding could not be kept); a file that does not parse fails with the parser's first error
+/// (neither the formatter nor the analyzer can judge it); else format it, compare
+/// case-sensitively (the formatter corrects letter case), write back in the encoding it was read
+/// in, then analyze it under the project's settings file when the project has one.
 const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
+$english = [System.Globalization.CultureInfo]::GetCultureInfo('en-US')
+[System.Threading.Thread]::CurrentThread.CurrentUICulture = $english
+[System.Threading.Thread]::CurrentThread.CurrentCulture = $english
+[System.Globalization.CultureInfo]::DefaultThreadCurrentUICulture = $english
+[System.Globalization.CultureInfo]::DefaultThreadCurrentCulture = $english
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $module = $env:MIXDOG_TIDY_PSSA_MODULE
@@ -35,7 +39,7 @@ $analyze = @{}
 $settings = Join-Path (Get-Location).ProviderPath 'PSScriptAnalyzerSettings.psd1'
 if (Test-Path -LiteralPath $settings -PathType Leaf) { $analyze['Settings'] = $settings }
 $utf8 = New-Object System.Text.UTF8Encoding($false, $true)
-$paths = @([Console]::In.ReadToEnd() | ConvertFrom-Json)
+$paths = @([Console]::In.ReadToEnd() | ConvertFrom-Json | ForEach-Object { $_ })
 foreach ($p in $paths) {
   try {
     $full = (Resolve-Path -LiteralPath $p).ProviderPath
@@ -44,11 +48,16 @@ foreach ($p in $paths) {
     $tokens = $null
     $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
-    if ($errors.Count -eq 0 -and $text.Length -gt 0) {
+    if ($errors.Count -gt 0) {
+      $e = $errors[0]
+      [void]$out.Add([pscustomobject]@{ file = $p; line = 0; col = 0; code = 'PSScriptAnalyzer'; message = "does not parse: line $($e.Extent.StartLineNumber): $($e.Message)"; severity = 'Error'; format = $false; failed = $true })
+      continue
+    }
+    if ($text.Length -gt 0) {
       $formatted = Invoke-Formatter -ScriptDefinition $text
       if ($formatted -cne $text) {
         if ($write) { [System.IO.File]::WriteAllText($full, $formatted, $encoding) }
-        else { [void]$out.Add([pscustomobject]@{ file = $p; line = 0; col = 0; code = 'PSFormatting'; message = 'Invoke-Formatter would reformat this file'; severity = 'Warning'; format = $true; failed = $false }) }
+        else { [void]$out.Add([pscustomobject]@{ file = $p; line = 0; col = 0; code = ''; message = ''; severity = ''; format = $true; failed = $false }) }
       }
     }
     foreach ($d in @(Invoke-ScriptAnalyzer -Path ([WildcardPattern]::Escape($full)) @analyze)) {
@@ -95,7 +104,8 @@ pub fn parse_psscriptanalyzer_json(stdout: &str, cwd: &Path) -> Option<Payload> 
             continue;
         }
         if flag("format") {
-            out.findings.changed.push(file.clone());
+            out.findings.changed.push(file);
+            continue;
         }
         out.findings.diagnostics.push(diagnostic(DiagnosticInit {
             file: &file,
@@ -104,7 +114,7 @@ pub fn parse_psscriptanalyzer_json(stdout: &str, cwd: &Path) -> Option<Payload> 
             code: Some(text("code")).filter(|c| !c.is_empty()).unwrap_or("PSScriptAnalyzer"),
             message: text("message"),
             severity: severity_of(text("severity")),
-            fixable: flag("format"),
+            fixable: false,
         }));
     }
     Some(out)
@@ -132,7 +142,14 @@ async fn invoke(req: &RunRequest, write: bool) -> RunnerResult {
         None => Batch::Incomplete(said(r)),
     };
     let command = if write { Command::Writes } else { Command::Reads };
-    let mut pass = run_groups(req, "psscriptanalyzer", command, &req.files, FILES_PER_SPAWN_PS, &plan, &read).await;
+    // Loading the module is most of a spawn's cost: one spawn per thread, each over its share of
+    // the files (stdin carries them, so no command line bounds a share).
+    let at_once = std::thread::available_parallelism().map_or(1, usize::from);
+    let share = req.files.len().div_ceil(at_once).max(1);
+    let groups: Vec<Vec<String>> = req.files.chunks(share).map(<[String]>::to_vec).collect();
+    let (plan, read) = (&plan, &read);
+    let passes = map_limit(groups, at_once, |group| async move { run_groups(req, "psscriptanalyzer", command, &group, share, plan, read).await }).await;
+    let mut pass = passes.into_iter().fold(Pass::default(), Pass::plus);
     let failed = failed.into_inner().expect("no panic holds it");
     pass.processed -= failed.len();
     pass.unprocessed.extend(failed);
@@ -168,14 +185,11 @@ mod tests {
         let payload = r#"{"diagnostics":[{"file":"/r/a.ps1","line":0,"col":0,"code":"PSFormatting","message":"m","severity":"Warning","format":true,"failed":false},{"file":"/r/a.ps1","line":3,"col":1,"code":"PSAvoidUsingWriteHost","message":"x","severity":"ParseError","format":false,"failed":false},{"file":"/r/b.ps1","line":0,"col":0,"code":"PSScriptAnalyzer","message":"Unable to translate bytes","severity":"Error","format":false,"failed":true}],"modulePath":"/m/PSScriptAnalyzer.psd1"}"#;
         let out = parse_psscriptanalyzer_json(payload, Path::new("/r")).unwrap();
         assert_eq!(out.findings.changed, ["a.ps1"]);
+        let d = &out.findings.diagnostics;
         assert_eq!(
-            (
-                out.findings.diagnostics.len(),
-                out.findings.diagnostics[0].fixable,
-                out.findings.diagnostics[1].severity.as_str(),
-                out.findings.diagnostics[1].line
-            ),
-            (2, true, "error", 3)
+            (d.len(), d[0].code.as_str(), d[0].severity.as_str(), d[0].line),
+            (1, "PSAvoidUsingWriteHost", "error", 3),
+            "a file to format is not a diagnostic too"
         );
         assert_eq!(out.failed, [("b.ps1".to_owned(), "Unable to translate bytes".to_owned())]);
         assert_eq!(out.module.as_deref(), Some("/m/PSScriptAnalyzer.psd1"));
@@ -232,13 +246,56 @@ mod tests {
         let failed = PsScriptAnalyzer.fix(&request(&["a.ps1", "b.ps1"], no_module)).await;
         assert!(failed.error.as_deref().is_some_and(|e| e.contains("was not loaded")), "{:?}", failed.error);
         // A write whose report was cut is not run again over files it has already written.
-        let calls = Arc::new(std::sync::Mutex::new(0));
-        let seen = calls.clone();
-        let cut = move |_: &[String]| {
-            *seen.lock().unwrap() += 1;
+        let given = Arc::new(std::sync::Mutex::new(0));
+        let seen = given.clone();
+        let cut = move |files: &[String]| {
+            *seen.lock().unwrap() += files.len();
             ProcessResult { stdout: "{\"diagnostics\":[{\"file\":".into(), truncated: true, ..Default::default() }
         };
         let written = PsScriptAnalyzer.fix(&request(&["a.ps1", "b.ps1"], cut)).await;
-        assert_eq!((*calls.lock().unwrap(), written.files_checked, written.unprocessed.len(), written.error), (1, Some(0), 2, None));
+        assert_eq!((*given.lock().unwrap(), written.files_checked, written.unprocessed.len(), written.error), (2, Some(0), 2, None));
+    }
+
+    /// The module loads once per spawn, so the files share as few spawns as the machine runs at once.
+    #[tokio::test]
+    async fn files_share_one_spawn_per_thread() {
+        let spawns = Arc::new(std::sync::Mutex::new(0));
+        let seen = spawns.clone();
+        let clean = move |_: &[String]| {
+            *seen.lock().unwrap() += 1;
+            ProcessResult { stdout: r#"{"diagnostics":[],"modulePath":""}"#.into(), ..Default::default() }
+        };
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let count = threads * 5;
+        let files: Vec<String> = (0..count).map(|n| format!("s{n}.ps1")).collect();
+        let out = PsScriptAnalyzer.check(&request(&files.iter().map(String::as_str).collect::<Vec<_>>(), clean)).await;
+        assert_eq!((out.files_checked, *spawns.lock().unwrap()), (Some(count), threads));
+    }
+
+    /// A script that does not parse is unprocessed for the parser's reason, told in English even
+    /// under another UI language; Windows PowerShell reads a list of paths as that many paths.
+    #[cfg(windows)]
+    #[test]
+    fn a_script_that_does_not_parse_fails_with_the_parser_error_in_english() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bad.ps1"), "function f( {\n").unwrap();
+        std::fs::write(dir.path().join("worse.ps1"), "\nfunction g( {\n").unwrap();
+        let korean = format!("[System.Threading.Thread]::CurrentThread.CurrentUICulture = 'ko-KR'\n{SCRIPT}");
+        let mut child = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &korean])
+            .current_dir(dir.path())
+            .env("MIXDOG_TIDY_PSSA_MODULE", "")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(br#"["bad.ps1","worse.ps1"]"#).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let payload = parse_psscriptanalyzer_json(&String::from_utf8(out.stdout).unwrap(), dir.path()).unwrap();
+        assert_eq!(payload.failed.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(), ["bad.ps1", "worse.ps1"]);
+        let lines: Vec<bool> =
+            payload.failed.iter().zip([1, 2]).map(|((_, why), line)| why.starts_with(&format!("does not parse: line {line}: ")) && why.is_ascii()).collect();
+        assert_eq!(lines, [true, true], "{:?}", payload.failed);
     }
 }

@@ -449,7 +449,7 @@ impl HandedCalls {
         let mut stopped = false;
         let mut start = 0;
         while start < calls.len() {
-            let unchanging = targets[start..].iter().take_while(|target| run.tools.read_only(&target.name)).count();
+            let unchanging = targets[start..].iter().take_while(|target| run.tools.call_read_only(&target.name, &target.arguments)).count();
             let batch = &calls[start..start + unchanging.max(1)];
             start += batch.len();
             // The turn was stopped under an earlier batch, between two or before the first: nothing from here on runs.

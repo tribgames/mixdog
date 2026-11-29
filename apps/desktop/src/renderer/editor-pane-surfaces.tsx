@@ -2,7 +2,7 @@ import { Download, ExternalLink } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { isPhoneSurfaceMarked } from './mobile-surface';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, type ScreenNotice, screenNoticeProps, screenNoticeText } from './ErrorNotice';
 import {
   installOfficeForPreview,
   refreshOfficeAvailability,
@@ -126,7 +126,7 @@ export function EditorPaneFileFallback({
   active?: boolean;
   /** Why a viewer that WAS attempted could not show this file — a failed
    *  document conversion. Absent for files that never had one. */
-  note?: string;
+  note?: ScreenNotice;
   /** The conversion failed because neither LibreOffice nor Microsoft Office
    *  was found: the note offers to install LibreOffice. */
   officeMissing?: boolean;
@@ -160,11 +160,11 @@ export function EditorPaneFileFallback({
   const noteSurface = (() => {
     if (password) return <DocumentPasswordForm {...password} />;
     if (!note) return null;
-    if (!installable) return <ErrorNotice error={note} role="status" />;
+    if (!installable) return <ErrorNotice {...screenNoticeProps(note)} role="status" />;
     if (installing) {
       return (
         <ErrorNotice
-          error={note}
+          error={screenNoticeText(note)}
           role="status"
           summary={t('Installing LibreOffice… this can take a few minutes.')}
           recovery={t('The install keeps going if you leave this pane.')}
@@ -177,14 +177,14 @@ export function EditorPaneFileFallback({
           error={install.error}
           role="alert"
           className="is-danger"
-          summary={t('LibreOffice could not be installed: {{error}}', { error: install.error })}
+          summary={t('LibreOffice could not be installed')}
           recovery={t('Try again from Extensions → Built-in → Office, or download LibreOffice from libreoffice.org.')}
         />
       );
     }
     return (
       <ErrorNotice
-        error={note}
+        error={screenNoticeText(note)}
         role="status"
         summary={t('Previewing Office files needs LibreOffice or Microsoft Office, and neither was found.')}
         recovery={t('Microsoft Office works too if it is installed.')}
@@ -297,7 +297,7 @@ export function EditorPanePreviewSurface({
       )}
       {error && (
         <ErrorNotice
-          error={error}
+          summary={error}
           className="editor-pane-preview-error"
           action={<OpenExternallyLabel onOpen={onOpen} />}
         />
@@ -345,9 +345,9 @@ export function EditorPaneAlerts({
 }: {
   recovery: EditorRecovery | null;
   diskChanged: boolean;
-  error: string;
-  saveError: string;
-  revertError: string;
+  error: ScreenNotice;
+  saveError: ScreenNotice;
+  revertError: ScreenNotice;
   onRestoreBackup(): void;
   onDiscardBackup(): void;
   onReload(): void;
@@ -380,7 +380,7 @@ export function EditorPaneAlerts({
       )}
       {diskChanged && (
         <ErrorNotice
-          error={saveError || error || t('File changed on disk.')}
+          {...screenNoticeProps(saveError || error || t('File changed on disk.'))}
           action={
             <>
               <button type="button" onClick={onReload}>
@@ -393,7 +393,7 @@ export function EditorPaneAlerts({
           }
         />
       )}
-      <ErrorNotice errors={[revertError, !diskChanged ? saveError : '']} onRetry={onRetry} />
+      <ErrorNotice {...screenNoticeProps((!diskChanged && saveError) || revertError)} onRetry={onRetry} />
     </>
   );
 }

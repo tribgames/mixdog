@@ -445,10 +445,12 @@ test('a failed root read is kept for the tree that opens next: its first frame s
       })
     )
   );
-  assert.match(firstFrame.text, /EACCES: boom/, 'the open shows the tree error in its first frame');
+  assert.match(firstFrame.text, /Couldn't list this folder\./, 'the open shows the tree error in its first frame');
+  await act(async () => view.host.querySelector('.error-notice [aria-expanded]').click());
+  assert.match(view.host.querySelector('.error-notice-details').textContent, /EACCES: boom/, 'the kept cause');
   assert.equal(reads.length, 2, 'the tree still revalidates');
   await act(async () => reads[1].resolve(ROOT_ENTRIES.map((entry) => ({ ...entry }))));
-  assert.doesNotMatch(view.host.textContent, /EACCES: boom/, 'the successful read replaces the error');
+  assert.equal(view.host.querySelector('.error-notice'), null, 'the successful read replaces the error');
   assert.equal(view.host.querySelectorAll('[role="treeitem"]').length, 2);
   assert.equal(peekExplorerRootFailure('C:/demo'), undefined);
 });

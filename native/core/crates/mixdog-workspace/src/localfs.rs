@@ -977,6 +977,8 @@ struct Collect<'a, P, M> {
     sent: usize,
     /// The stream was closed under the sink.
     closed: bool,
+    /// Binary detection quit this file.
+    binary: bool,
 }
 
 impl<P: Sink<Error = io::Error>, M: Matcher> Sink for Collect<'_, P, M> {
@@ -987,6 +989,7 @@ impl<P: Sink<Error = io::Error>, M: Matcher> Sink for Collect<'_, P, M> {
     }
 
     fn binary_data(&mut self, searcher: &Searcher, binary_byte_offset: u64) -> Result<bool, io::Error> {
+        self.binary = true;
         self.printer.binary_data(searcher, binary_byte_offset)
     }
 
@@ -1051,8 +1054,9 @@ impl Turn for Queue<'_> {
     }
 
     fn emit(&mut self, item: SearchMatch) -> bool {
+        let matched = item.line > 0 || item.count > 0;
         let queued = self.out.send(Ok(item));
-        if queued {
+        if queued && matched {
             (self.found)();
         }
         queued
@@ -1065,10 +1069,16 @@ struct Summarize<'a, M> {
     ctl: &'a Control,
     first_per_file: bool,
     count: Option<u64>,
+    binary: bool,
 }
 
 impl<M: Matcher> Sink for Summarize<'_, M> {
     type Error = io::Error;
+
+    fn binary_data(&mut self, _searcher: &Searcher, _binary_byte_offset: u64) -> Result<bool, io::Error> {
+        self.binary = true;
+        Ok(true)
+    }
 
     fn matched(&mut self, searcher: &Searcher, found: &SinkMatch<'_>) -> Result<bool, io::Error> {
         if self.first_per_file {
@@ -2059,7 +2069,7 @@ pub mod deadline_script {
             // Its root's volume told as a search tells it, so its give-up charges that volume.
             let volumes = super::Volumes::shared(&self.root);
             let mut volumes = super::locked(&volumes);
-            volumes.bind(hold.ticket.clone());
+            volumes.bind(&hold);
             let _ = volumes.start();
             drop(volumes);
             let mut unstuck = UNSTUCK.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2361,21 +2371,21 @@ mod tests {
     }
 
     impl tree::Dirs for Gated {
-        fn root(&mut self, root: &tree::Asked<'_>) -> io::Result<(EntryKind, bool)> {
+        fn root(&self, root: &tree::Asked<'_>) -> io::Result<(EntryKind, bool)> {
             self.hold(root.path());
-            tree::Dirs::root(&mut tree::RealDirs, root)
+            tree::Dirs::root(&tree::RealDirs, root)
         }
 
-        fn list(&mut self, dir: &tree::Asked<'_>) -> io::Result<Vec<io::Result<tree::Listed>>> {
+        fn list(&self, dir: &tree::Asked<'_>) -> io::Result<Vec<io::Result<tree::Listed>>> {
             self.hold(dir.path());
-            let listed = tree::Dirs::list(&mut tree::RealDirs, dir)?;
+            let listed = tree::Dirs::list(&tree::RealDirs, dir)?;
             let untyped = |listed: tree::Listed| if self.untyped.iter().any(|path| path == listed.path()) { listed.untyped() } else { listed };
             Ok(listed.into_iter().map(|entry| entry.map(untyped)).collect())
         }
 
-        fn kind(&mut self, entry: &tree::Asked<'_>) -> io::Result<EntryKind> {
+        fn kind(&self, entry: &tree::Asked<'_>) -> io::Result<EntryKind> {
             self.hold(entry.path());
-            tree::Dirs::kind(&mut tree::RealDirs, entry)
+            tree::Dirs::kind(&tree::RealDirs, entry)
         }
     }
 
@@ -2397,17 +2407,17 @@ mod tests {
     struct Reads(Arc<AtomicUsize>);
 
     impl tree::Dirs for Reads {
-        fn root(&mut self, root: &tree::Asked<'_>) -> io::Result<(EntryKind, bool)> {
-            tree::Dirs::root(&mut tree::RealDirs, root)
+        fn root(&self, root: &tree::Asked<'_>) -> io::Result<(EntryKind, bool)> {
+            tree::Dirs::root(&tree::RealDirs, root)
         }
 
-        fn list(&mut self, dir: &tree::Asked<'_>) -> io::Result<Vec<io::Result<tree::Listed>>> {
+        fn list(&self, dir: &tree::Asked<'_>) -> io::Result<Vec<io::Result<tree::Listed>>> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            tree::Dirs::list(&mut tree::RealDirs, dir)
+            tree::Dirs::list(&tree::RealDirs, dir)
         }
 
-        fn kind(&mut self, entry: &tree::Asked<'_>) -> io::Result<EntryKind> {
-            tree::Dirs::kind(&mut tree::RealDirs, entry)
+        fn kind(&self, entry: &tree::Asked<'_>) -> io::Result<EntryKind> {
+            tree::Dirs::kind(&tree::RealDirs, entry)
         }
     }
 
@@ -3100,10 +3110,12 @@ mod tests {
             class: SearchClass::Interactive,
         };
         let found = run(base.clone()).await;
-        // ripgrep quits a file at its first NUL, so bin.rs reports nothing; skip/ is gitignored.
-        assert_eq!(found, vec![("a.rs".into(), 1, 5, "let Needle = 1;".into()), ("a.rs".into(), 2, 1, "needle".into())]);
+        // ripgrep quits a file at its first NUL, emitting a binary-skipped sentinel (line 0, column 0); skip/ is gitignored.
+        let matched: Vec<_> = found.iter().filter(|m| m.1 > 0).cloned().collect();
+        assert_eq!(matched, vec![("a.rs".into(), 1, 5, "let Needle = 1;".into()), ("a.rs".into(), 2, 1, "needle".into())]);
+        assert!(found.contains(&("bin.rs".into(), 0, 0, String::new())), "{found:?}");
         let all = run(SearchRequest { respect_ignore: false, ..base }).await;
-        assert!(all.iter().any(|m| m.0 == "c.rs") && all.iter().all(|m| m.0 != "bin.rs"));
+        assert!(all.iter().any(|m| m.0 == "c.rs") && all.iter().filter(|m| m.1 > 0).all(|m| m.0 != "bin.rs"));
     }
     /// Node's server's `-U --multiline-dotall`, `-P` and `--text`: a match spanning lines is a line each, its first line
     /// counting the match; a lookahead compiles with PCRE2; a file holding a NUL is searched only as text.
@@ -3127,8 +3139,9 @@ mod tests {
         };
         let base = SearchRequest { regex: true, ..needle_request(&root, None) };
         let spanning = run(SearchRequest { pattern: r"a1\nb1".into(), multiline: true, ..base.clone() }).await;
+        let matched: Vec<_> = spanning.iter().filter(|m| m.1 > 0).cloned().collect();
         assert_eq!(
-            spanning,
+            matched,
             vec![
                 ("a.txt".into(), 1, "a1".into(), 1),
                 ("a.txt".into(), 2, "b1".into(), 0),
@@ -3136,9 +3149,10 @@ mod tests {
                 ("a.txt".into(), 5, "b1".into(), 0)
             ]
         );
+        assert!(spanning.contains(&("bin.dat".into(), 0, String::new(), 0)), "{spanning:?}");
         let lookahead = SearchRequest { pattern: "needle(?= in)".into(), pcre2: true, ..base };
         assert_eq!(run(SearchRequest { binary_as_text: true, ..lookahead.clone() }).await, vec![("bin.dat".into(), 1, "\u{0}\u{1} needle in".into(), 1)]);
-        assert!(run(lookahead).await.is_empty());
+        assert_eq!(run(lookahead).await, vec![("bin.dat".into(), 0, String::new(), 0)]);
     }
 
     #[tokio::test]
@@ -3165,7 +3179,7 @@ mod tests {
     fn search_summary_stops_on_cancel_even_with_matches_already_buffered() {
         let ctl = Control::new(Deadline::default());
         let matcher = grep::regex::RegexMatcher::new("needle").unwrap();
-        let mut sink = Summarize { matcher: &matcher, ctl: &ctl, first_per_file: false, count: None };
+        let mut sink = Summarize { matcher: &matcher, ctl: &ctl, first_per_file: false, count: None, binary: false };
         ctl.halt();
         let error = SearcherBuilder::new().build().search_slice(&matcher, b"needle\nneedle\n", &mut sink).unwrap_err();
         assert!(matches!(halt_of(&error), Some(Halt::Stopped)));
@@ -4195,6 +4209,7 @@ mod tests {
     fn scheduler(total: usize, queue: usize, grace: Duration) -> SchedulerConfig {
         SchedulerConfig {
             total,
+            per_stream: total,
             interactive_reserve: 0,
             bulk: 2.min(total),
             queue,
@@ -4938,6 +4953,81 @@ mod tests {
         let expected: Vec<String> = (0..2_000).map(|i| format!("{i:04}.txt")).collect();
         assert_eq!(names, expected);
     }
+    /// A walk whose scheduler gives it reader places lists folders on helper threads and gives what the walk on its own
+    /// thread gives, in the same order: nested ignore files, hidden entries and folders the rules leave out judged as
+    /// there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_walk_listed_on_helper_threads_gives_what_the_walk_on_one_thread_gives() {
+        let (_dir, root) = root();
+        std::fs::create_dir(root.join(".git").as_path()).unwrap();
+        std::fs::write(root.join(".gitignore").as_path(), "*.log\nbuild/\n").unwrap();
+        for a in 0..12 {
+            for b in 0..6 {
+                let dir = root.join(format!("d{a:02}/e{b}")).as_path().to_path_buf();
+                std::fs::create_dir_all(dir.join("f")).unwrap();
+                std::fs::write(dir.join("a.txt"), "").unwrap();
+                std::fs::write(dir.join("b.log"), "").unwrap();
+                std::fs::write(dir.join("f/c.txt"), "").unwrap();
+            }
+            std::fs::create_dir_all(root.join(format!("d{a:02}/build/x")).as_path()).unwrap();
+            std::fs::create_dir_all(root.join(format!("d{a:02}/.hid/y")).as_path()).unwrap();
+            std::fs::write(root.join(format!("d{a:02}/.gitignore")).as_path(), "e5/\n").unwrap();
+        }
+        let walked = |total: usize| {
+            let root = root.clone();
+            async move {
+                let producers = Arc::new(Producers::new(scheduler(total, NODE_QUEUE, CLOSE_GRACE)));
+                let walk = walking(&listing_request(&root, Vec::new()), Box::new(tree::RealDirs)).unwrap();
+                let origin = Origin::new(None, root.as_path(), "file inventory");
+                let mut stream = streamed(&producers, Box::new(walk), Deadline::default(), origin, false);
+                let mut entries = Vec::new();
+                while let Some(entry) = within("the walk's entries", stream.next()).await {
+                    entries.push(entry.unwrap());
+                }
+                stream.close().await;
+                until(&producers, "the walk ends", |c| c == ProducerCounts::default()).await;
+                assert_eq!(producers.lock().readers, 0, "every helper gave its place back");
+                (entries, producers.helpers_started.load(Ordering::SeqCst))
+            }
+        };
+        let (alone, none) = walked(1).await;
+        let (helped, started) = walked(4).await;
+        assert_eq!(none, 0, "a total of 1 leaves the walk no reader place");
+        assert!(started > 0, "a total of 4 gives the walk helper threads");
+        assert_eq!(helped, alone);
+        let rel: Vec<String> = alone.iter().map(|e| e.path.as_path().strip_prefix(root.as_path()).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        assert!(rel.iter().any(|p| p == "d00/e0/f/c.txt"), "{rel:?}");
+        assert!(!rel.iter().any(|p| p.ends_with(".log") || p.contains("/build") || p.contains("/.hid") || p.contains("/e5")), "{rel:?}");
+    }
+    /// A walk whose consumer stops reading lists at most the folders its queue holds past where it stopped and the two per
+    /// thread listing its helpers list ahead, and once let go of it ends at once, its helpers with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_walk_its_consumer_stops_lists_a_bounded_number_of_folders_and_ends_with_its_helpers() {
+        const FOLDERS: usize = 2_000;
+        const TOTAL: usize = 4;
+        let (_dir, root) = root();
+        for i in 0..FOLDERS {
+            std::fs::create_dir(root.join(format!("d{i:04}")).as_path()).unwrap();
+        }
+        let producers = Arc::new(Producers::new(scheduler(TOTAL, NODE_QUEUE, CLOSE_GRACE)));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let request = WalkRequest { include_hidden: true, respect_ignore: false, ..listing_request(&root, Vec::new()) };
+        let walk = walking(&request, Box::new(Reads(reads.clone()))).unwrap();
+        let origin = Origin::new(None, root.as_path(), "file inventory");
+        let mut stream = streamed(&producers, Box::new(walk), Deadline::default(), origin, false);
+        within("the first entry", stream.next()).await.unwrap().unwrap();
+        let started = Instant::now();
+        stream.close().await;
+        assert!(started.elapsed() < CLOSE_GRACE, "{:?}", started.elapsed());
+        until(&producers, "the walk and its helpers end", |c| c == ProducerCounts::default()).await;
+        assert!(producers.helpers_started.load(Ordering::SeqCst) > 0, "the walk listed on helper threads");
+        assert_eq!(producers.lock().readers, 0, "the walk's end waits for its helpers, which gave their places back");
+        // The root; each folder the walk reached, an entry of its own in the queue, the item it waits to queue, or the one
+        // taken; and two per thread listing (the walk and at most `TOTAL - 1` helpers) ahead of it.
+        let bound = 1 + QUEUE + 2 + 2 * TOTAL;
+        let read = reads.load(Ordering::SeqCst);
+        assert!(read <= bound, "{read} of {FOLDERS} folders read, past a bound of {bound}");
+    }
 }
 
 /// `fs.stat` of `path` (links followed). The change time, inode and device are `fileVersion`'s own
@@ -5453,7 +5543,7 @@ fn text_listing(request: &SearchRequest, dirs: Box<dyn tree::Dirs>) -> Result<Wa
     let walk_root = root.to_path_buf();
     let volumes = Volumes::shared(root);
     // A refused call is the search's answer; a call after the producer was given up ends the walk.
-    let listing: Listing = Box::new(tree::Tree::new(root, rules, None, dirs, volumes.clone()).map_while(move |item| match item {
+    let listing: Listing = Box::new(tree::Tree::new(root, rules, None, dirs, volumes.clone()).alone().map_while(move |item| match item {
         Ok(entry) => {
             Some(Ok((entry.kind == EntryKind::File && includes.as_ref().is_none_or(|g| g.matched(&entry.path, false).is_ignore())).then_some(entry.path)))
         }
@@ -5557,14 +5647,25 @@ fn search_heap_bytes() -> usize {
 /// server admits its requests; the other walks by [`MAX_LOCAL_PRODUCERS`].
 #[derive(Clone, Copy, Debug)]
 pub struct SchedulerConfig {
-    /// `server_parallelism()` (config.rs:139-146): `MIXDOG_SEARCH_SERVER_MAX_INFLIGHT` above 0, else the available
-    /// parallelism within 2..=8; then within 1..=16. The searches running at once across the three classes.
+    /// The places of the searches running at once across the three classes and of their reader threads: the cores the
+    /// OS reports (at least 2), since each place keeps at most one thread on a core, so more places add no throughput
+    /// and fewer leave cores idle while searches wait; `MIXDOG_SEARCH_SERVER_MAX_INFLIGHT` above 0 replaces it, within
+    /// 1..=16 (`server_parallelism()`, config.rs:139-146, whose default of the available parallelism within 2..=8 held
+    /// a many-core machine to 8).
     pub total: usize,
+    /// The threads one stream reads on, its own and its readers', when it holds the only slot: Node's
+    /// `server_parallelism()` default (the cores the OS reports within 2..=8), at most `total`. Every reader of a search
+    /// hands its files over through the search's one window, so past this bound a lone search on a many-core machine
+    /// spends more on that handover than its readers add; more searches at once each still get their even share of
+    /// `total` below it.
+    pub per_stream: usize,
     /// `interactive_reserve(total)` (config.rs:154-160, `MIXDOG_SEARCH_INTERACTIVE_RESERVE`, 1, at most `total`): the
     /// interactive searches that may run past `total` while one waits (scheduler.rs:292-298).
     pub interactive_reserve: usize,
-    /// `bulk_parallelism()` (config.rs:148-152, `MIXDOG_SEARCH_SERVER_MAX_BULK_INFLIGHT` above 0, else 2, at most
-    /// `total`).
+    /// The bulk searches (inventories, fan-out passes) running at once: half of `total` (at least 1), so interactive and
+    /// fuzzy searches always find the other half; `MIXDOG_SEARCH_SERVER_MAX_BULK_INFLIGHT` above 0 replaces it, at most
+    /// `total` (`bulk_parallelism()`, config.rs:148-152, whose default of 2 held every session's inventories to two at
+    /// once).
     pub bulk: usize,
     /// `queue_capacity()` (config.rs:162-169, `MIXDOG_SEARCH_SERVER_QUEUE_CAPACITY`, 2,048, within 1..=8,192): the
     /// searches that may wait.
@@ -5586,13 +5687,14 @@ pub struct SchedulerConfig {
 impl SchedulerConfig {
     fn from_env() -> Self {
         let available = std::thread::available_parallelism().map_or(2, |n| n.get());
-        let total = positive_env("MIXDOG_SEARCH_SERVER_MAX_INFLIGHT").unwrap_or_else(|| available.clamp(2, 8)).clamp(1, 16);
+        let total = positive_env("MIXDOG_SEARCH_SERVER_MAX_INFLIGHT").map_or_else(|| available.max(2), |n| n.clamp(1, 16));
         let queue = bounded_env("MIXDOG_SEARCH_SERVER_QUEUE_CAPACITY", 2_048, 1, 8_192);
         let priority_reserve = if queue <= 1 { 0 } else { bounded_env("MIXDOG_SEARCH_PRIORITY_QUEUE_RESERVE", queue.div_ceil(8).clamp(1, 64), 1, queue - 1) };
         Self {
             total,
+            per_stream: available.clamp(2, 8).min(total),
             interactive_reserve: env_usize("MIXDOG_SEARCH_INTERACTIVE_RESERVE").unwrap_or(1).min(total),
-            bulk: positive_env("MIXDOG_SEARCH_SERVER_MAX_BULK_INFLIGHT").unwrap_or(2).min(total),
+            bulk: positive_env("MIXDOG_SEARCH_SERVER_MAX_BULK_INFLIGHT").unwrap_or((total / 2).max(1)).min(total),
             queue,
             priority_reserve,
             aimd_target: Duration::from_millis(bounded_env("MIXDOG_SEARCH_AIMD_TARGET_MS", 250, 10, 10_000) as u64),
@@ -5605,14 +5707,15 @@ impl SchedulerConfig {
     }
 
     /// The given-up threads the process can ever hold: `stuck_total - 1` plus the producers that can run at once, 24 - 1
-    /// plus 8 + 1 + 64 = 96 with the defaults on 8 or more cores, as [`SchedulerConfig::max_stranded_per_volume`] counts
-    /// them: a producer names any volume only while the process holds fewer than `stuck_total`.
+    /// plus `total` + 1 + 64 with the defaults (`total` the cores reported), as
+    /// [`SchedulerConfig::max_stranded_per_volume`] counts them: a producer names any volume only while the process holds
+    /// fewer than `stuck_total`.
     pub fn max_stranded_total(&self) -> usize {
         self.stuck_total - 1 + self.total + self.interactive_reserve + self.local
     }
 
     /// The given-up threads one volume can ever hold: `stuck_per_volume - 1` plus the producers that can run at once
-    /// (`total + interactive_reserve + local`): 8 - 1 + 8 + 1 + 64 = 80 with the defaults on 8 or more cores. A producer
+    /// (`total + interactive_reserve + local`): 8 - 1 + `total` + 1 + 64 with the defaults. A producer
     /// names a volume as the one it reads on ([`Ticket::reading`], at its admission and before a call that reads on
     /// another, [`Producers::reading`]) only while that volume holds fewer than `stuck_per_volume`, under the lock its
     /// give-up is counted under; so given-up threads plus producers reading on the volume grow only by such a naming, to
@@ -5902,10 +6005,13 @@ pub struct Producers {
     /// meanwhile ([`Window::take`]). Read without the scheduler's lock, which a reader never takes.
     crowded: Arc<AtomicBool>,
     /// The windows of the parallel searches, woken when a search starts waiting ([`Producers::dispatch`]).
-    windows: Mutex<Vec<std::sync::Weak<Window>>>,
+    windows: Mutex<Vec<std::sync::Weak<dyn Crew>>>,
     /// The reader threads ever started ([`Readers::spawn`]).
     #[cfg(test)]
     readers_started: AtomicUsize,
+    /// The helper threads of walks ever started ([`tree::Tree`]).
+    #[cfg(test)]
+    helpers_started: AtomicUsize,
 }
 impl Producers {
     fn new(config: SchedulerConfig) -> Self {
@@ -5914,6 +6020,8 @@ impl Producers {
             windows: Mutex::new(Vec::new()),
             #[cfg(test)]
             readers_started: AtomicUsize::new(0),
+            #[cfg(test)]
+            helpers_started: AtomicUsize::new(0),
             config,
             sched: Mutex::new(Sched {
                 counts: ProducerCounts::default(),
@@ -5943,26 +6051,33 @@ impl Producers {
         ProducerCounts { stalled: s.volumes.values().map(Volume::stuck).sum(), ..s.counts }
     }
 
-    fn read_places(&self, ticket: &Ticket) -> Vec<usize> {
+    /// Places for at most `wanted` threads `ticket`'s stream reads on besides its own, noted on it ([`ReaderThread`]):
+    /// the free ones, up to its share of the capacity, which is `total` divided evenly among the streams holding a slot
+    /// (rounded up, its own thread's place included) and at most [`SchedulerConfig::per_stream`], so a stream that asks
+    /// first leaves the others theirs. None while a
+    /// search waits for a slot, or while the volume it reads on holds as many given-up threads as one may.
+    fn read_places(&self, ticket: &Ticket, wanted: usize) -> Vec<usize> {
         let mut s = self.lock();
         let reading = locked(&ticket.reading).clone().unwrap_or_default();
         let stuck = Stuck { config: &self.config, volumes: &s.volumes, last: s.last };
         if ticket.state.load(Ordering::SeqCst) != RUNNING || s.queue_depth() > 0 || stuck.on(&reading).is_some() {
             return Vec::new();
         }
-        let free = self.config.total.saturating_sub(s.inflight.iter().sum::<usize>() + s.readers);
+        let inflight = s.inflight.iter().sum::<usize>();
+        let share = self.config.total.div_ceil((inflight + s.local_live).max(1)).min(self.config.per_stream).saturating_sub(1);
+        let mut readers = locked(&ticket.readers);
+        let free = self.config.total.saturating_sub(inflight + s.readers).min(share.saturating_sub(readers.len())).min(wanted);
         s.readers += free;
         let first = s.next_reader;
         s.next_reader += free;
-        let mut readers = locked(&ticket.readers);
         (first..first + free).inspect(|&id| readers.push(ReaderThread { id, thread: None, interrupt: None, mark: None })).collect()
     }
 
-    /// `window`'s readers are told when a search starts waiting ([`Producers::dispatch`]).
-    fn watch(&self, window: &Arc<Window>) {
-        let mut windows = locked(&self.windows);
-        windows.retain(|window| window.strong_count() > 0);
-        windows.push(Arc::downgrade(window));
+    /// `crew`'s threads are told when a search starts waiting ([`Producers::dispatch`]).
+    fn watch(&self, crew: Arc<dyn Crew>) {
+        let mut crews = locked(&self.windows);
+        crews.retain(|crew| crew.strong_count() > 0);
+        crews.push(Arc::downgrade(&crew));
     }
 
     /// Reader `id` of `ticket` ended: its place is free unless it was given up (freed then), and its note, with its
@@ -6031,8 +6146,8 @@ impl Producers {
         // under another: a window's is taken only after the scheduler's and the list's.
         let crowded = s.queue_depth() > 0;
         if !self.crowded.swap(crowded, Ordering::SeqCst) && crowded && s.readers > 0 {
-            for window in locked(&self.windows).iter().filter_map(std::sync::Weak::upgrade) {
-                window.wake();
+            for crew in locked(&self.windows).iter().filter_map(std::sync::Weak::upgrade) {
+                crew.wake();
             }
         }
     }
@@ -6148,17 +6263,17 @@ impl Producers {
     }
 
     /// The bulk window after a search ends (scheduler.rs `observe_scheduler_latency`, :324-357): halved after a search
-    /// that waited or ran past the AIMD target, widened by one after `aimd_increase_every` quick ones in a row while no
-    /// interactive search waits.
+    /// that waited past the AIMD target, widened by one after `aimd_increase_every` quick admissions in a row while no
+    /// interactive search waits. A search's time to run is not read: it grows with the tree it walks, so it tells how
+    /// large the tree is, not how loaded the scheduler is (read, it held every large tree's inventories to one at a time).
     fn observe(&self, s: &mut Sched, ticket: &Ticket) {
         let started = ticket.started_at.get().copied().unwrap_or(ticket.queued_at);
         let queued = started.saturating_duration_since(ticket.queued_at);
-        let ran = started.elapsed();
         let (target, bulk) = (self.config.aimd_target, self.config.bulk);
-        if queued > target || ran > target {
+        if queued > target {
             s.bulk_window = s.bulk_window.max(1).div_ceil(2);
             s.healthy_completions = 0;
-        } else if queued <= target / 4 && ran <= target && s.interactive.is_empty() && s.bulk_window < bulk {
+        } else if queued <= target / 4 && s.interactive.is_empty() && s.bulk_window < bulk {
             s.healthy_completions += 1;
             if s.healthy_completions >= self.config.aimd_increase_every {
                 s.bulk_window = (s.bulk_window + 1).min(bulk);
@@ -6209,7 +6324,7 @@ impl Produce<DirEntry> for Walking {
         };
         let started = {
             let mut volumes = locked(&self.volumes);
-            volumes.bind(hold.ticket.clone());
+            volumes.bind(&hold);
             volumes.start()
         };
         if let Err(refusal) = started {
@@ -6265,6 +6380,9 @@ fn halt_of(error: &io::Error) -> Option<&Halt> {
 }
 struct Volumes {
     ticket: Option<Arc<Ticket>>,
+    /// The producer's slot, not kept by this: a walk's helper threads each keep a clone of it ([`tree::Tree`]), so the
+    /// producer ends only once they have, as for the other threads a producer starts.
+    hold: std::sync::Weak<Started>,
     root: PathBuf,
     /// Where the mount points are read from ([`mount_table`]); a test puts a table of its own in its place.
     table: MountTable,
@@ -6280,6 +6398,7 @@ impl Volumes {
     fn shared(root: &Path) -> SharedVolumes {
         Arc::new(Mutex::new(Self {
             ticket: None,
+            hold: std::sync::Weak::new(),
             root: root.to_path_buf(),
             table: mount_table(),
             root_volume: String::new(),
@@ -6288,9 +6407,10 @@ impl Volumes {
         }))
     }
 
-    /// The producer that names the volumes: until it is set, nothing is named.
-    fn bind(&mut self, ticket: Arc<Ticket>) {
-        self.ticket = Some(ticket);
+    /// The producer that names the volumes, by its slot: until it is set, nothing is named.
+    fn bind(&mut self, hold: &Hold) {
+        self.ticket = Some(hold.ticket.clone());
+        self.hold = Arc::downgrade(hold);
     }
 
     fn start(&mut self) -> Result<(), Option<FsErrorKind>> {
@@ -6467,7 +6587,7 @@ impl Produce<SearchMatch> for Searching {
             #[cfg(feature = "count-jobs")]
             _live,
         } = *self;
-        locked(&volumes).bind(hold.ticket.clone());
+        locked(&volumes).bind(&hold);
         let link = Arc::new(IoLink::default());
         let _ = out.ctl.link.set(link.clone());
         let failure = out.clone();
@@ -6607,26 +6727,44 @@ fn search_file<M: Matcher, R: Read>(
     sent: &mut usize,
 ) -> io::Result<bool> {
     if how.summary {
-        let mut sink = Summarize { matcher, ctl, first_per_file: how.first_per_file, count: None };
+        let mut sink = Summarize { matcher, ctl, first_per_file: how.first_per_file, count: None, binary: false };
         searcher.search_reader(matcher, reader, &mut sink)?;
-        let Some(count) = sink.count else {
+        if let Some(count) = sink.count {
+            turn.wait()?;
             ctl.check()?;
+            if !turn.emit(SearchMatch { path: path.clone(), line: 1, column: 1, text: String::new(), count }) {
+                return Ok(true);
+            }
+            *sent = 1;
+            if sink.binary && !turn.emit(SearchMatch { path: path.clone(), line: 0, column: 0, text: String::new(), count: 0 }) {
+                return Ok(true);
+            }
             return Ok(false);
-        };
-        turn.wait()?;
-        ctl.check()?;
-        if !turn.emit(SearchMatch { path: path.clone(), line: 1, column: 1, text: String::new(), count }) {
-            return Ok(true);
         }
-        *sent = 1;
+        if sink.binary {
+            turn.wait()?;
+            ctl.check()?;
+            if !turn.emit(SearchMatch { path: path.clone(), line: 0, column: 0, text: String::new(), count: 0 }) {
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        ctl.check()?;
         return Ok(false);
     }
     let printed = Printed::default();
     let mut printer =
         StandardBuilder::new().heading(false).path(false).max_columns(Some(MAX_COLUMNS)).max_columns_preview(true).build_no_color(printed.clone());
-    let mut sink = Collect { printer: printer.sink(matcher), printed, matcher, path, turn, first_per_file: how.first_per_file, sent: 0, closed: false };
+    let mut sink =
+        Collect { printer: printer.sink(matcher), printed, matcher, path, turn, first_per_file: how.first_per_file, sent: 0, closed: false, binary: false };
     let searched = searcher.search_reader(matcher, reader, &mut sink);
     *sent = sink.sent;
+    if searched.is_ok() && sink.binary && !sink.closed {
+        sink.turn.wait()?;
+        if *sink.turn.left() != Some(0) && !sink.turn.emit(SearchMatch { path: path.clone(), line: 0, column: 0, text: String::new(), count: 0 }) {
+            return Ok(true);
+        }
+    }
     searched.map(|()| sink.closed)
 }
 
@@ -6687,9 +6825,9 @@ struct Parallel {
 type Found = Arc<dyn Fn() + Send + Sync>;
 
 impl Parallel {
-    /// Takes the places for readers, hands the walk to the stream's thread with `first` as the window's first file,
-    /// and then starts the readers; `None`: the search stays on its own thread, no reader started (no place, a mount
-    /// point below the root, or the stream stopped).
+    /// Takes the places for readers (none, when none is free), hands the walk to the stream's thread with `first` as the
+    /// window's first file, and then starts the readers; `None`: the search stays on its own thread, no reader started
+    /// (a mount point below the root, the volume's refusal, or the stream stopped).
     fn start<M: Matcher + Clone + Send + 'static>(
         self,
         first: AbsPath,
@@ -6701,14 +6839,14 @@ impl Parallel {
     ) -> Option<Readers<M>> {
         let Parallel { open, ticket, found } = self;
         let producers = locked(&ticket.owner).clone()?;
-        let ids = producers.read_places(&ticket);
-        if ids.is_empty() {
-            return None;
-        }
+        // With no place free the stream's thread reads the files itself ([`walk_into`]), which spares each read the
+        // handoff to the thread making the calls, and its scan delivers them; readers start as places free up.
+        let ids = producers.read_places(&ticket, usize::MAX);
         let window = Arc::new(Window::default());
         window.lock().slots.push_back(Slot::new(Entry::File(first)));
+        let crew: Arc<dyn Crew> = window.clone();
         // A place not started is given back as its end drops.
-        let ends: Vec<ReaderEnd> = ids.into_iter().map(|id| ReaderEnd::new(&ticket, &window, id)).collect();
+        let ends: Vec<ReaderEnd> = ids.into_iter().map(|id| ReaderEnd::new(&ticket, &crew, id)).collect();
         let reader = Reader {
             matcher: matcher.clone(),
             searcher: searcher.clone(),
@@ -6749,7 +6887,7 @@ impl Parallel {
         if out.ctl.stopped() {
             window.stop();
         }
-        producers.watch(&window);
+        producers.watch(crew);
         for end in ends {
             readers.spawn(end);
         }
@@ -6770,48 +6908,92 @@ impl<M: Matcher + Clone + Send + 'static> Readers<M> {
     /// back while one waited, or freed by others since.
     fn grow(&self) {
         let Some(producers) = locked(&self.ticket.owner).clone() else { return };
-        for id in producers.read_places(&self.ticket) {
-            self.spawn(ReaderEnd::new(&self.ticket, &self.reader.window, id));
+        let crew: Arc<dyn Crew> = self.reader.window.clone();
+        for id in producers.read_places(&self.ticket, usize::MAX) {
+            self.spawn(ReaderEnd::new(&self.ticket, &crew, id));
         }
     }
 
-    /// Starts the reader of `end`'s place; one that cannot start gives it back (its end drops with the closure).
+    /// Starts the reader of `end`'s place.
     fn spawn(&self, end: ReaderEnd) {
-        let id = end.id;
-        let interrupt = cancel_io::Interrupt::new().ok().map(Arc::new);
-        let entered = interrupt.clone();
         let (reader, crowded) = (self.reader.clone(), self.crowded.clone());
-        let spawned = std::thread::Builder::new().name("mixdog-fs-read".into()).spawn(move || {
-            cancel_io::enter(entered);
-            let _end = end;
-            reader.run(&crowded);
-        });
-        let Ok(thread) = spawned else { return };
-        // A reader that already ended took its note with it.
-        if let Some(note) = locked(&self.ticket.readers).iter_mut().find(|note| note.id == id) {
-            note.thread = Some(thread);
-            note.interrupt = interrupt;
+        if spawn_reader(&self.ticket, end, "mixdog-fs-read", move || reader.run(&crowded)) {
+            #[cfg(test)]
+            if let Some(producers) = locked(&self.ticket.owner).clone() {
+                producers.readers_started.fetch_add(1, Ordering::SeqCst);
+            }
         }
-        #[cfg(test)]
-        if let Some(producers) = locked(&self.ticket.owner).clone() {
-            producers.readers_started.fetch_add(1, Ordering::SeqCst);
-        }
+    }
+}
+
+/// Starts a thread `ticket`'s stream reads on besides its own, in `end`'s place, running `run`: its interrupt entered
+/// and its handle noted, so it is cancelled with the stream's own thread ([`cancel_io`]). One that cannot start gives
+/// its place back (its end drops with the closure); `false` then.
+fn spawn_reader(ticket: &Arc<Ticket>, end: ReaderEnd, name: &str, run: impl FnOnce() + Send + 'static) -> bool {
+    let id = end.id;
+    let interrupt = cancel_io::Interrupt::new().ok().map(Arc::new);
+    let entered = interrupt.clone();
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+        cancel_io::enter(entered);
+        let _end = end;
+        run();
+    });
+    let Ok(thread) = spawned else { return false };
+    // A reader that already ended took its note with it.
+    if let Some(note) = locked(&ticket.readers).iter_mut().find(|note| note.id == id) {
+        note.thread = Some(thread);
+        note.interrupt = interrupt;
+    }
+    true
+}
+
+/// What the threads a stream reads on besides its own work through: a text search's files ([`Window`]), or the folders
+/// a walk lists ahead of it ([`tree::Tree`]). Told as each begins and ends ([`ReaderEnd`]), and woken when a search
+/// starts waiting for a slot ([`Producers::dispatch`]).
+trait Crew: Send + Sync {
+    fn began(&self);
+    fn ended(&self);
+    fn wake(&self);
+}
+
+impl Crew for Window {
+    fn began(&self) {
+        self.lock().alive += 1;
+    }
+
+    fn ended(&self) {
+        let mut win = self.lock();
+        win.alive -= 1;
+        self.changed.notify_all();
+    }
+
+    fn wake(&self) {
+        Window::wake(self);
     }
 }
 
 /// A reader's end, however it comes (its thread's end, or never started): its place is given back
-/// ([`Producers::reader_ended`]; once its producer was given up, its note goes, its mark with it), then the window is
-/// told ([`walk_into`]).
+/// ([`Producers::reader_ended`]; once its producer was given up, its note goes, its mark with it), then its crew is
+/// told (a window, [`walk_into`]).
 struct ReaderEnd {
     ticket: Arc<Ticket>,
-    window: Arc<Window>,
+    crew: Arc<dyn Crew>,
     id: usize,
+    /// The producer's slot a walk's helper keeps ([`Volumes::hold`]), let go of only after the place is given back: the
+    /// producer's end, which may come with it, finds no reader of its own still noted.
+    hold: Option<Hold>,
 }
 
 impl ReaderEnd {
-    fn new(ticket: &Arc<Ticket>, window: &Arc<Window>, id: usize) -> Self {
-        window.lock().alive += 1;
-        Self { ticket: ticket.clone(), window: window.clone(), id }
+    fn new(ticket: &Arc<Ticket>, crew: &Arc<dyn Crew>, id: usize) -> Self {
+        crew.began();
+        Self { ticket: ticket.clone(), crew: crew.clone(), id, hold: None }
+    }
+
+    /// The end of a reader that keeps the producer's slot `hold` until its place is given back.
+    fn holding(mut self, hold: Hold) -> Self {
+        self.hold = Some(hold);
+        self
     }
 }
 
@@ -6834,9 +7016,7 @@ impl Drop for ReaderEnd {
                 probe::ended();
             }
         }
-        let mut win = self.window.lock();
-        win.alive -= 1;
-        self.window.changed.notify_all();
+        self.crew.ended();
     }
 }
 
@@ -7144,8 +7324,9 @@ impl Turn for Lane<'_> {
     }
 
     fn emit(&mut self, item: SearchMatch) -> bool {
+        let matched = item.line > 0 || item.count > 0;
         let queued = self.grant.as_ref().expect("the file's turn came").out.send(Ok(item));
-        if queued {
+        if queued && matched {
             (self.found)();
         }
         queued

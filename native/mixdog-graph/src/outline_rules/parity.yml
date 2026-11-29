@@ -663,8 +663,8 @@ rule:
 name: $NAME
 ---
 # ---------------------------------------------------------------------- Rust
-# `use` is an import; `pub use` was NOT matched by the pre-Stage-2 regex
-# (`^\s*use`), so it stays a non-import item that maps to no symbol.
+# `use` and `pub use` / `pub(crate) use` are import edges so re-export facades
+# link to the modules they forward from; `use_declaration` never emits a symbol.
 id: mixdog-rust-use
 language: Rust
 role: item
@@ -685,10 +685,7 @@ transform:
       replace: ';\s*$'
       by: ''
 name: $SPEC
-isImport:
-  not:
-    has:
-      kind: visibility_modifier
+isImport: true
 ---
 # `mod x;` is both a module symbol and a `mod::x` import edge; `mod x { .. }`
 # is only a symbol.

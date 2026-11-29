@@ -12,7 +12,7 @@ import {
   type StudioApi,
   type StudioOptions,
 } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
+import { rawNotice, type ScreenNotice } from './ErrorNotice';
 
 // Composer-side actions: reference images in, queued generation runs out.
 export function createStudioGenerationActions({
@@ -41,7 +41,7 @@ export function createStudioGenerationActions({
   options: StudioOptions;
   prompt: string;
   refs: StudioReference[];
-  setError: (message: string) => void;
+  setError: (notice: ScreenNotice) => void;
   setJobs: Dispatch<SetStateAction<StudioMediaJob[]>>;
   setRefs: Dispatch<SetStateAction<StudioReference[]>>;
 }) {
@@ -50,7 +50,7 @@ export function createStudioGenerationActions({
     try {
       await api?.openAttachmentImage?.(reference.url, `reference-${index + 1}.${extension}`);
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(rawNotice(reason));
     }
   };
 
@@ -110,7 +110,7 @@ export function createStudioGenerationActions({
       // Generate looking like a dead button with nothing to read anywhere.
       setError(t('Generation did not start — the runtime returned no job.'));
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(rawNotice(reason));
     }
     return false;
   };
@@ -138,7 +138,7 @@ export function createStudioGenerationActions({
       // A cancel is deliberate: drop the slot instead of leaving a dead tile.
       dismissJob(id);
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(rawNotice(reason));
     }
   };
 

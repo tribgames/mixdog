@@ -27,12 +27,46 @@ pub struct GhCommand {
     pub hostname: Option<String>,
     /// A dependency probe (Node's cli-run.ts un): the scrubbed child environment, none of the gh variables the API client sets.
     pub plain: bool,
+    /// Logs and diffs can exceed the 4 MiB default REST output cap; keep the full output for raw archiving.
+    pub large_output: bool,
 }
 
 impl GhCommand {
     pub fn read(args: Vec<String>, hostname: Option<String>) -> Self {
-        Self { args, input: None, json: true, list: false, collection: None, page: 1, limit: 30, mutation: false, hostname, plain: false }
+        Self { args, input: None, json: true, list: false, collection: None, page: 1, limit: 30, mutation: false, hostname, plain: false, large_output: false }
     }
+}
+
+pub fn api_get(endpoint: String, hostname: &str) -> GhCommand {
+    GhCommand {
+        args: vec!["api".to_owned(), endpoint, "--hostname".to_owned(), hostname.to_owned(), "--method".to_owned(), "GET".to_owned()],
+        input: None,
+        json: true,
+        list: false,
+        collection: None,
+        page: 1,
+        limit: 30,
+        mutation: false,
+        hostname: None,
+        plain: false,
+        large_output: false,
+    }
+}
+
+pub fn job_logs_command(repo: &str, job_id: u64, hostname: &str) -> GhCommand {
+    let mut cmd = api_get(format!("repos/{repo}/actions/jobs/{job_id}/logs"), hostname);
+    cmd.json = false;
+    cmd.large_output = true;
+    cmd
+}
+
+pub fn check_runs_command(repo: &str, head_sha: &str, hostname: &str, page: u64, limit: u64) -> GhCommand {
+    let mut cmd = api_get(format!("repos/{repo}/commits/{}/check-runs?per_page={limit}&page={page}", encode_component(head_sha)), hostname);
+    cmd.list = true;
+    cmd.collection = Some("check_runs");
+    cmd.page = page;
+    cmd.limit = limit;
+    cmd
 }
 
 /// A JSON object whose keys keep the order they were given in: the body is what `gh` sends.
@@ -107,7 +141,19 @@ pub fn build(request: &GithubRequest) -> Result<GhCommand, ScmFailure> {
             args.extend(["--input".to_owned(), "-".to_owned()]);
             body.render()
         });
-        GhCommand { args, input, json: true, list: def.list, collection: def.collection, page, limit, mutation: def.write, hostname: None, plain: false }
+        GhCommand {
+            args,
+            input,
+            json: true,
+            list: def.list,
+            collection: def.collection,
+            page,
+            limit,
+            mutation: def.write,
+            hostname: None,
+            plain: false,
+            large_output: false,
+        }
     };
     let cli = |args: Vec<String>| GhCommand {
         args,
@@ -120,6 +166,7 @@ pub fn build(request: &GithubRequest) -> Result<GhCommand, ScmFailure> {
         mutation: def.write,
         hostname: Some(hostname.clone()),
         plain: false,
+        large_output: false,
     };
     let state = request.text("state").unwrap_or("open");
     Ok(match action {
@@ -156,15 +203,31 @@ pub fn build(request: &GithubRequest) -> Result<GhCommand, ScmFailure> {
             }
             api(format!("{root}/issues/{}", number()?), "PATCH", Some(body))
         }
-        "issue.close" | "issue.reopen" => {
-            api(format!("{root}/issues/{}", number()?), "PATCH", Some(Body::default().with("state", if action == "issue.close" { "closed" } else { "open" })))
+        "issue.close" => {
+            let mut body = Body::default().with("state", "closed");
+            if let Some(reason) = request.text("reason") {
+                body = body.with("state_reason", reason);
+            }
+            api(format!("{root}/issues/{}", number()?), "PATCH", Some(body))
         }
+        "issue.reopen" => api(format!("{root}/issues/{}", number()?), "PATCH", Some(Body::default().with("state", "open"))),
         "issue.comment" | "pr.comment" => {
             api(format!("{root}/issues/{}/comments", number()?), "POST", Some(Body::default().with("body", required_text(request, "body")?)))
         }
         "pr.list" => api(format!("{root}/pulls?{query}&state={state}"), "GET", None),
         "pr.view" => api(format!("{root}/pulls/{}", number()?), "GET", None),
-        "pr.comments" => api(format!("{root}/pulls/{}/comments?{query}", number()?), "GET", None),
+        "pr.comments" => api(format!("{root}/issues/{}/comments?{query}", number()?), "GET", None),
+        "pr.review_comments" => api(format!("{root}/pulls/{}/comments?{query}", number()?), "GET", None),
+        "pr.files" => api(format!("{root}/pulls/{}/files?{query}", number()?), "GET", None),
+        "pr.diff" => {
+            let mut cmd = api(format!("{root}/pulls/{}", number()?), "GET", None);
+            cmd.args.extend(["-H".to_owned(), "Accept: application/vnd.github.v3.diff".to_owned()]);
+            cmd.json = false;
+            cmd.large_output = true;
+            cmd
+        }
+        "pr.checks" => api(format!("{root}/commits/refs%2Fpull%2F{}%2Fhead/check-runs?{query}", number()?), "GET", None),
+        "pr.close" => api(format!("{root}/pulls/{}", number()?), "PATCH", Some(Body::default().with("state", "closed"))),
         "pr.create" => api(
             format!("{root}/pulls"),
             "POST",
@@ -209,26 +272,66 @@ pub fn build(request: &GithubRequest) -> Result<GhCommand, ScmFailure> {
                 Some(Body::default().with("ref", required_text(request, "ref")?).with("inputs", inputs)),
             )
         }
-        "run.list" => match request.text("workflow") {
-            Some(_) => api(format!("{root}/actions/workflows/{}/runs?{query}", encode_component(&required_text(request, "workflow")?)), "GET", None),
-            None => api(format!("{root}/actions/runs?{query}"), "GET", None),
-        },
+        "run.list" => {
+            let mut run_query = query;
+            for key in ["branch", "event", "status", "head_sha"] {
+                if let Some(val) = request.text(key) {
+                    run_query.push_str(&format!("&{key}={}", encode_component(val)));
+                }
+            }
+            match request.text("workflow") {
+                Some(_) => api(format!("{root}/actions/workflows/{}/runs?{run_query}", encode_component(&required_text(request, "workflow")?)), "GET", None),
+                None => api(format!("{root}/actions/runs?{run_query}"), "GET", None),
+            }
+        }
         "run.view" => api(format!("{root}/actions/runs/{}", id()?), "GET", None),
-        "run.logs" => cli(vec![
-            "run".into(),
-            "view".into(),
-            id()?.to_string(),
-            "--repo".into(),
-            repo,
-            if request.flag("failed") == Some(true) { "--log-failed" } else { "--log" }.into(),
-        ]),
+        "run.jobs" => api(format!("{root}/actions/runs/{}/jobs?filter=latest&{query}", id()?), "GET", None),
+        "run.logs" => match request.number("job") {
+            Some(job) => job_logs_command(&repo, job, &hostname),
+            None => {
+                let mut cmd = cli(vec![
+                    "run".into(),
+                    "view".into(),
+                    id()?.to_string(),
+                    "--repo".into(),
+                    repo,
+                    if request.flag("failed") == Some(true) { "--log-failed" } else { "--log" }.into(),
+                ]);
+                cmd.large_output = true;
+                cmd
+            }
+        },
+        "run.artifacts" => api(format!("{root}/actions/runs/{}/artifacts?{query}", id()?), "GET", None),
         "run.rerun" => {
             let verb = if request.flag("failed") == Some(true) { "rerun-failed-jobs" } else { "rerun" };
             api(format!("{root}/actions/runs/{}/{verb}", id()?), "POST", None)
         }
         "run.cancel" => api(format!("{root}/actions/runs/{}/cancel", id()?), "POST", None),
+        "cache.list" => {
+            let mut cache_query = query;
+            for key in ["ref", "key"] {
+                if let Some(val) = request.text(key) {
+                    cache_query.push_str(&format!("&{key}={}", encode_component(val)));
+                }
+            }
+            api(format!("{root}/actions/caches?{cache_query}"), "GET", None)
+        }
+        "cache.delete" => match request.number("id") {
+            Some(cache_id) => api(format!("{root}/actions/caches/{cache_id}"), "DELETE", None),
+            None => {
+                let key = encode_component(&required_text(request, "key")?);
+                let mut endpoint = format!("{root}/actions/caches?key={key}");
+                if let Some(r) = request.text("ref") {
+                    endpoint.push_str(&format!("&ref={}", encode_component(r)));
+                }
+                api(endpoint, "DELETE", None)
+            }
+        },
         "release.list" => api(format!("{root}/releases?{query}"), "GET", None),
-        "release.view" => api(format!("{root}/releases/{}", id()?), "GET", None),
+        "release.view" => match request.text("tag") {
+            Some(tag) => api(format!("{root}/releases/tags/{}", encode_component(tag)), "GET", None),
+            None => api(format!("{root}/releases/{}", id()?), "GET", None),
+        },
         "release.create" => {
             let mut body = Body::default()
                 .with("tag_name", required_text(request, "tag")?)
@@ -299,5 +402,77 @@ mod tests {
     fn workflow_names_are_percent_encoded() {
         let run = command(json!({"action": "workflow.run", "repo": "o/n", "workflow": "a b.yml", "ref": "main"}));
         assert_eq!(run.args[1], "repos/o/n/actions/workflows/a%20b.yml/dispatches");
+    }
+
+    #[test]
+    fn run_logs_with_job_builds_job_logs_api_command() {
+        let cmd = command(json!({"action": "run.logs", "repo": "o/n", "id": 42, "job": 9001}));
+        assert_eq!(cmd.args, vec!["api", "repos/o/n/actions/jobs/9001/logs", "--hostname", "github.com", "--method", "GET"]);
+        assert!(!cmd.json);
+        assert!(cmd.large_output);
+    }
+
+    #[test]
+    fn run_list_filters_append_query_params() {
+        let by_branch = command(json!({"action": "run.list", "repo": "o/n", "branch": "main"}));
+        assert_eq!(by_branch.args[1], "repos/o/n/actions/runs?per_page=30&page=1&branch=main");
+
+        let sha = "c".repeat(40);
+        let full = command(json!({
+            "action": "run.list",
+            "repo": "o/n",
+            "workflow": "ci.yml",
+            "branch": "feat/a",
+            "event": "push",
+            "status": "failure",
+            "head_sha": sha,
+        }));
+        assert_eq!(
+            full.args[1],
+            format!("repos/o/n/actions/workflows/ci.yml/runs?per_page=30&page=1&branch=feat%2Fa&event=push&status=failure&head_sha={sha}")
+        );
+    }
+
+    #[test]
+    fn issue_close_reason_pr_close_and_release_view_by_tag() {
+        let close = command(json!({"action": "issue.close", "repo": "o/n", "number": 12, "reason": "not_planned"}));
+        assert_eq!(close.args[1], "repos/o/n/issues/12");
+        assert_eq!(close.input.as_deref(), Some(r#"{"state":"closed","state_reason":"not_planned"}"#));
+        assert!(close.mutation);
+
+        let pr_close = command(json!({"action": "pr.close", "repo": "o/n", "number": 7}));
+        assert_eq!(pr_close.args[1], "repos/o/n/pulls/7");
+        assert_eq!(pr_close.input.as_deref(), Some(r#"{"state":"closed"}"#));
+        assert!(pr_close.mutation);
+
+        let release = command(json!({"action": "release.view", "repo": "o/n", "tag": "v1.5.0"}));
+        assert_eq!(release.args[1], "repos/o/n/releases/tags/v1.5.0");
+    }
+
+    #[test]
+    fn run_jobs_pr_extras_and_cache_artifact_commands() {
+        let jobs = command(json!({"action": "run.jobs", "repo": "o/n", "id": 55}));
+        assert_eq!(jobs.args[1], "repos/o/n/actions/runs/55/jobs?filter=latest&per_page=30&page=1");
+        assert!(jobs.list && jobs.collection == Some("jobs"));
+
+        let review_comments = command(json!({"action": "pr.review_comments", "repo": "o/n", "number": 8}));
+        assert_eq!(review_comments.args[1], "repos/o/n/pulls/8/comments?per_page=30&page=1");
+
+        let files = command(json!({"action": "pr.files", "repo": "o/n", "number": 8}));
+        assert_eq!(files.args[1], "repos/o/n/pulls/8/files?per_page=30&page=1");
+
+        let diff = command(json!({"action": "pr.diff", "repo": "o/n", "number": 8}));
+        assert_eq!(diff.args, vec!["api", "repos/o/n/pulls/8", "--hostname", "github.com", "--method", "GET", "-H", "Accept: application/vnd.github.v3.diff"]);
+        assert!(!diff.json && diff.large_output);
+
+        let artifacts = command(json!({"action": "run.artifacts", "repo": "o/n", "id": 55}));
+        assert_eq!(artifacts.args[1], "repos/o/n/actions/runs/55/artifacts?per_page=30&page=1");
+
+        let cache_list = command(json!({"action": "cache.list", "repo": "o/n", "key": "cargo-"}));
+        assert_eq!(cache_list.args[1], "repos/o/n/actions/caches?per_page=30&page=1&key=cargo-");
+
+        let cache_del = command(json!({"action": "cache.delete", "repo": "o/n", "id": 9}));
+        assert_eq!(cache_del.args, vec!["api", "repos/o/n/actions/caches/9", "--hostname", "github.com", "--method", "DELETE"]);
+        assert!(cache_del.mutation);
     }
 }

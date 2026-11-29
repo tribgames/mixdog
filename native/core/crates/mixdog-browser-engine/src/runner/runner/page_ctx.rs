@@ -76,13 +76,7 @@ impl RecoveryHost for PageCtx {
     async fn fresh_snapshot(&self) -> Result<FreshSnapshot, HostCallError> {
         let params = self.snapshot_params(&json!({"action": "snapshot"}));
         let result = self.timer.phase(Phase::Snapshot, self.host().snapshot(params, self.token())).await?;
-        let refs = RefSet::from_payload(&result.snapshot_id, &result.payload).with_document(&result.document_id, result.revision);
-        {
-            let mut state = self.state_lock();
-            state.refs = Some(refs.clone());
-            state.grounding = None;
-            state.scroll_y = Some(result.payload.scroll_y);
-        }
+        let refs = self.record_snapshot(&result);
         Ok(FreshSnapshot { refs, report: self.format_snapshot_text(&result) })
     }
 }
@@ -106,7 +100,9 @@ impl ActionPage for PageCtx {
     }
 
     fn restore_ref_set(&self, set: RefSet) {
-        self.state_lock().refs = Some(set);
+        let mut state = self.state_lock();
+        state.refs = Some(set);
+        state.refs_version = self.inner.store.current_version();
     }
 
     fn join_minted(&self, resolved: &[ResolvedTarget]) {
@@ -119,6 +115,7 @@ impl ActionPage for PageCtx {
         state.refs = Some(observation.refs.clone());
         state.grounding = None;
         state.scroll_y = Some(observation.scroll_y);
+        state.refs_version = observation.version;
         Some(observation.refs.clone())
     }
 
@@ -148,6 +145,10 @@ impl ActionPage for PageCtx {
         self.format_snapshot_text(snapshot)
     }
 
+    fn snapshot_params(&self, command: &Value) -> HostBrowserSnapshotParams {
+        PageCtx::snapshot_params(self, command)
+    }
+
     fn timer(&self) -> Option<&CommandTimer> {
         Some(&*self.timer)
     }
@@ -157,12 +158,25 @@ impl ActionPage for PageCtx {
 pub(super) struct WaitSnapshot<'a> {
     pub(super) page: &'a PageCtx,
     pub(super) command: &'a Value,
+    pub(super) report_baseline: Option<RefSet>,
 }
 
 #[async_trait]
 impl WaitReport for WaitSnapshot<'_> {
     async fn snapshot(&self) -> Result<ToolReply, observe::ActionError> {
-        self.page.snapshot_reply(self.command, &ReplyOptions::default()).await.map_err(RunError::into_observe)
+        let options = ReplyOptions { report_baseline: self.report_baseline.clone(), ..ReplyOptions::default() };
+        self.page.snapshot_reply(self.command, &options).await.map_err(RunError::into_observe)
+    }
+
+    async fn timeout_snapshot(&self) -> Result<ToolReply, observe::ActionError> {
+        let mut command = self.command.clone();
+        if command.get("snapshot").and_then(Value::as_str) == Some("none")
+            && let Some(object) = command.as_object_mut()
+        {
+            object.shift_remove("snapshot");
+        }
+        let options = ReplyOptions { report_baseline: self.report_baseline.clone(), ..ReplyOptions::default() };
+        self.page.snapshot_reply(&command, &options).await.map_err(RunError::into_observe)
     }
 }
 
@@ -245,7 +259,7 @@ impl FormContext for FormCtx<'_> {
     }
 
     fn ref_actions(&self) -> RefActions {
-        self.page.ref_actions()
+        self.page.ref_actions(self.command)
     }
 
     async fn action_ref(&mut self) -> Result<Option<String>, RefError> {
@@ -266,7 +280,7 @@ impl FormContext for FormCtx<'_> {
     }
 
     async fn list_select_options(&mut self, source_ref: &str) -> Result<crate::refs::control_state::SelectOptions, RefError> {
-        let actions = self.page.ref_actions();
+        let actions = self.page.ref_actions(self.command);
         let page = self.page;
         with_ref_recovery(page.recovery_host(), &mut *self.recovery, source_ref, |candidate| {
             let actions = actions.clone();

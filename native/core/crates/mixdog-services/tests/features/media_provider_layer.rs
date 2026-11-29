@@ -84,13 +84,13 @@ async fn the_antigravity_model_list_is_asked_for_the_project_with_the_clients_id
 async fn an_antigravity_list_that_fails_says_what_the_gateway_answered_without_a_secret() {
     let refused = Post::answering(answered(403, format!("denied {}", "x".repeat(400))));
     let error = antigravity_rows(&refused, "1", &auth(None)).await.unwrap_err();
-    assert!(error.message.starts_with("[antigravity-oauth] fetchAvailableModels failed: 403 denied "), "{}", error.message);
-    assert!(error.message.len() <= "[antigravity-oauth] fetchAvailableModels failed: 403 ".len() + 300, "the answer is cut at 300 characters");
+    assert!(error.message.starts_with("The Antigravity OAuth model list failed (403): denied "), "{}", error.message);
+    assert!(error.message.len() <= "The Antigravity OAuth model list failed (403): ".len() + 300, "the answer is cut at 300 characters");
     let secret = Post::answering(answered(401, r#"{"access_token":"ya29.SECRETVALUE"}"#));
     let error = antigravity_rows(&secret, "1", &auth(None)).await.unwrap_err();
     assert!(!error.message.contains("SECRETVALUE"), "{}", error.message);
     let no_models = Post::answering(answered(200, "{}"));
-    assert_eq!(antigravity_rows(&no_models, "1", &auth(None)).await.unwrap_err().message, "[antigravity-oauth] fetchAvailableModels returned no models");
+    assert_eq!(antigravity_rows(&no_models, "1", &auth(None)).await.unwrap_err().message, "The Antigravity OAuth model list returned no models");
     let not_json = Post::answering(answered(200, "<html>"));
     let error = antigravity_rows(&not_json, "1", &auth(None)).await.unwrap_err();
     assert!(error.message.contains("JSON"), "{}", error.message);

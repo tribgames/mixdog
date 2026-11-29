@@ -176,3 +176,87 @@ test('a scrolled mobile target keeps its hit-tested viewport point and frame off
     dom.window.close();
   }
 });
+
+test('covered-element refusal uses the caller snapshot settings instead of a hardcoded 500 cap', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dom = new JSDOM('<button id="target">Save</button><div id="overlay">Overlay</div>', {
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  try {
+    dom.window.requestAnimationFrame = (cb) => {
+      queueMicrotask(cb);
+      return 1;
+    };
+    dom.window.cancelAnimationFrame = () => {};
+    const target = dom.window.document.querySelector('#target');
+    const overlay = dom.window.document.querySelector('#overlay');
+    target.scrollIntoView = () => {};
+    target.getBoundingClientRect = () => ({ left: 10, top: 10, width: 80, height: 20 });
+    dom.window.document.elementFromPoint = () => overlay;
+    const guest = {};
+    const seenCommands = [];
+    let probes = 0;
+    const points = createBrowserRefPoints({
+      accessibilityRefs: new Map([[guest, { refs: new Map([['p1-s1-e1', { backendNodeId: 1 }]]) }]]),
+      visualGrounding: new Map(),
+      diagnostics: () => ({
+        pendingDialog: null,
+        pendingFileChooser: null,
+        console: { recentErrors: () => [] },
+        networkFailures: [],
+        network: { documentStatus: () => null },
+      }),
+      callAccessibilityRef: async (_guest, _ref, source, args) => {
+        probes++;
+        return {
+          handled: true,
+          value: await dom.window.eval(`(${source})`).apply(target, args),
+        };
+      },
+      cdp: { call: async () => ({}) },
+      frameOffsetForSession: async () => ({ x: 0, y: 0 }),
+      captureSnapshotPayload: async (_guest, cmd) => {
+        seenCommands.push(cmd);
+        return {
+          snapshotId: 'p1-s2',
+          title: 'Page',
+          url: 'https://example.test/',
+          scrollY: 0,
+          scrollHeight: 900,
+          viewportHeight: 900,
+          headings: [],
+          elements: [{ ref: 'p1-s2-e1', role: 'button', name: 'Close', tag: 'ax' }],
+          totalElements: 1,
+          scanned: 1,
+        };
+      },
+    });
+    const controller = new AbortController();
+    const pending = assert.rejects(
+      points.resolveRefPoint(guest, 'p1-s1-e1', controller.signal, {
+        action: 'click',
+        ref: 'p1-s1-e1',
+        maxElements: 20,
+        viewportOnly: true,
+        query: 'Close',
+      }),
+      /Snapshot: p1-s2/
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(probes, 1);
+    now = 100;
+    t.mock.timers.tick(100);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(probes, 2);
+    now = 5_000;
+    t.mock.timers.tick(100);
+    await pending;
+    assert.equal(probes, 3);
+    assert.deepEqual(seenCommands, [{ action: 'snapshot', query: 'Close', viewportOnly: true, maxElements: 20 }]);
+  } finally {
+    dom.window.close();
+  }
+});

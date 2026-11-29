@@ -286,7 +286,7 @@ function Get-ObservableElementState($el, $action) {
             }
             $pat = $null
             if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) {
-                [void]$parts.Add('selected=' + [string]$pat.Current.IsSelected)
+                [void]$parts.Add('selected=' + ([bool]$pat.Current.IsSelected).ToString().ToLowerInvariant())
             }
             $pat = $null
             if ($el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) {

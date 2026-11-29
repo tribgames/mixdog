@@ -55,7 +55,7 @@ pub async fn probe_token_plan(http: &Http, api_key: &str) -> Result<&'static str
         "messages": [{"role": "user", "content": "ping"}],
     })
     .to_string();
-    let mut last = failed("token_plan", "[mimo-oauth] Token Plan check failed");
+    let mut last = failed("token_plan", "MiMo Token Plan check failed");
     // The last refusal's body, which a rejected key's sign-in message repeats (`mimoReauthError(detail)`).
     let mut last_detail = String::new();
     let mut all_rejected = true;
@@ -81,7 +81,7 @@ pub async fn probe_token_plan(http: &Http, api_key: &str) -> Result<&'static str
                 }
                 last_detail = scrubbed_excerpt(&reply.text(), &[api_key], 300);
                 let suffix = if last_detail.is_empty() { String::new() } else { format!(": {last_detail}") };
-                last = failed("token_plan", format!("[mimo-oauth] Token Plan check failed ({}){suffix}", reply.status));
+                last = failed("token_plan", format!("MiMo Token Plan check failed ({}){suffix}", reply.status));
             }
             Err(fault) => {
                 all_rejected = false;
@@ -92,7 +92,7 @@ pub async fn probe_token_plan(http: &Http, api_key: &str) -> Result<&'static str
     }
     if all_rejected {
         let suffix = if last_detail.is_empty() { String::new() } else { format!(": {last_detail}") };
-        return Err(failed("invalid_grant", format!("[mimo-oauth] API key rejected (401) \u{2014} open /providers in mixdog to sign in again{suffix}")));
+        return Err(failed("invalid_grant", format!("MiMo API key rejected (401) \u{2014} sign in again in Providers{suffix}")));
     }
     Err(last)
 }
@@ -335,7 +335,7 @@ pub async fn ensure_token_plan_base_url(http: &Http, file: &CredentialFile, cred
         {
             Ok(current)
         }
-        _ => Err(failed("credential_changed", "[mimo-oauth] the login changed during Token Plan discovery; retry the request")),
+        _ => Err(failed("credential_changed", "The MiMo login changed during Token Plan discovery; retry the request")),
     }
 }
 /// A Token Plan key whose gateway is unknown is resolved before storing.
@@ -406,7 +406,7 @@ impl LoginFlow for MimoLogin {
                 done = &mut served => done,
                 Some(text) = ctx.pasted.recv() => {
                     let credentials = mimo_code_from_input(&text)
-                        .ok_or_else(|| failed("invalid_code", "authorization code is required"))
+                        .ok_or_else(|| failed("invalid_code", "MiMo authorization code is required"))
                         .and_then(|code| key.open(&code).map_err(|err| failed("invalid_code", err.to_string())))?;
                     settle(&http, &file, credentials).await
                 }

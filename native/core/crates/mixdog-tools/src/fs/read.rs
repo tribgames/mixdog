@@ -81,7 +81,7 @@ const GLOB_SURVEY_FILES: usize = 10;
 const MAX_RENDERED_LINE_CHARS: usize = 2_000;
 const BINARY_PREVIEW_BYTES: usize = 256;
 /// Fixed entry cap of the "same filename elsewhere" diagnostic scan.
-const NEAR_SCAN_ENTRIES: usize = 20_000;
+const NEAR_SCAN_ENTRIES: usize = 1_000;
 
 pub struct ReadTool {
     spec: ToolSpec,
@@ -218,15 +218,15 @@ fn bad_read(field: &str, reason: &str, text: String) -> ToolError {
 
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 fn parse_target(args: &JsonValue, index: usize, target: &JsonValue, (default_offset, default_limit): (i64, i64)) -> Result<BEntry, ToolError> {
-    let shape = || bad_read("file_path", "target", format!("read target {} must be a path string or {{file_path, offset?, limit?, tail?}}", index + 1));
-    let (path, offset, limit, tail) = match target {
-        JsonValue::String(s) => (s.as_str(), None, None, None),
+    let shape = || bad_read("file_path", "target", format!("read target {} must be a path string or {{file_path, offset?, limit?, tail?, pages?}}", index + 1));
+    let (path, offset, limit, tail, entry_pages) = match target {
+        JsonValue::String(s) => (s.as_str(), None, None, None, None),
         JsonValue::Object(o) => {
-            if o.keys().any(|k| !matches!(k.as_str(), "file_path" | "offset" | "limit" | "tail")) {
+            if o.keys().any(|k| !matches!(k.as_str(), "file_path" | "offset" | "limit" | "tail" | "pages")) {
                 return Err(shape());
             }
             match o.get("file_path").and_then(JsonValue::as_str) {
-                Some(p) => (p, o.get("offset"), o.get("limit"), o.get("tail")),
+                Some(p) => (p, o.get("offset"), o.get("limit"), o.get("tail"), o.get("pages").filter(|v| !v.is_null())),
                 None => return Err(shape()),
             }
         }
@@ -235,7 +235,7 @@ fn parse_target(args: &JsonValue, index: usize, target: &JsonValue, (default_off
     if path.is_empty() {
         return Err(shape());
     }
-    let pages = args.get("pages").cloned();
+    let pages = entry_pages.or_else(|| args.get("pages")).cloned();
     if let Some(tail) = tail.or_else(|| args.get("tail")) {
         if offset.or_else(|| args.get("offset")).is_some() {
             return Err(bad_read(
@@ -249,44 +249,68 @@ fn parse_target(args: &JsonValue, index: usize, target: &JsonValue, (default_off
         };
         return Ok(BEntry { path: path.to_owned(), offset: Some(0.0), limit: Some(n as f64), tail: Some(n as u64), pages, ..BEntry::default() });
     }
-    let named = |own: Option<&JsonValue>, key: &str, unset: bool| own.or_else(|| args.get(key)).is_some_and(|v| !(unset && as_int(v) == Some(0)));
-    let injected = !named(offset, "offset", false) && !named(limit, "limit", true);
+    let explicit_offset = offset.or_else(|| args.get("offset")).is_some();
+    let explicit_limit = limit.or_else(|| args.get("limit")).is_some_and(|v| as_int(v) != Some(0));
+    let injected = !explicit_offset && !explicit_limit;
     let offset = window_value(offset, default_offset, false);
     let limit = window_value(limit, default_limit, true);
     let Some((offset, limit)) = valid_window(offset, limit) else {
         return Err(bad_read("offset", "range", format!("read target {} {WINDOW_RANGE_TEXT}", index + 1)));
     };
-    Ok(BEntry { path: path.to_owned(), offset: Some(offset as f64), limit: Some(limit as f64), injected, pages, ..BEntry::default() })
+    Ok(BEntry {
+        path: path.to_owned(),
+        offset: Some(offset as f64),
+        limit: Some(limit as f64),
+        injected,
+        explicit_offset,
+        explicit_limit,
+        pages,
+        ..BEntry::default()
+    })
 }
 
-fn cap_distinct_files(entries: &mut Vec<BEntry>) -> Vec<String> {
+fn cap_distinct_files(entries: &mut Vec<BEntry>, cwd: &AbsPath) -> Vec<String> {
     let mut kept: Vec<String> = Vec::new();
+    let mut skipped_keys: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     for e in entries.iter() {
-        if kept.contains(&e.path) {
+        let k = canonical_path_key(cwd, &e.path);
+        if kept.contains(&k) {
             continue;
         }
         if kept.len() < PUBLIC_BATCH_LIMIT {
-            kept.push(e.path.clone());
-        } else if !skipped.contains(&e.path) {
+            kept.push(k);
+        } else if !skipped_keys.contains(&k) {
+            skipped_keys.push(k);
             skipped.push(e.path.clone());
         }
     }
-    entries.retain(|e| kept.contains(&e.path));
+    entries.retain(|e| kept.contains(&canonical_path_key(cwd, &e.path)));
     skipped
 }
 
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-fn parse_public(args: &JsonValue) -> Result<Public, ToolError> {
+fn parse_public(args: &JsonValue, cwd: &AbsPath) -> Result<Public, ToolError> {
     let Some(raw) = args.get("file_path") else {
         return Err(invalid("file_path", "required", "Error: read requires \"path\" (or alias file_path)."));
     };
     if args.get("path").is_some() {
         return Err(bad_read("path", "both", "read accepts file_path or legacy path, not both".to_owned()));
     }
-    let (targets, batch): (Vec<&JsonValue>, bool) = match raw {
-        JsonValue::Array(items) => (items.iter().collect(), true),
-        JsonValue::String(_) => (vec![raw], false),
+    if let JsonValue::Object(o) = args {
+        for k in o.keys() {
+            if !matches!(k.as_str(), "file_path" | "offset" | "limit" | "tail" | "pages") {
+                return Err(bad_read(
+                    k,
+                    "unknown",
+                    format!("read does not accept argument \"{k}\"; allowed arguments are file_path, offset, limit, tail, pages"),
+                ));
+            }
+        }
+    }
+    let targets: Vec<&JsonValue> = match raw {
+        JsonValue::Array(items) => items.iter().collect(),
+        JsonValue::String(_) => vec![raw],
         _ => return Err(bad_read("file_path", "type", "read arg \"file_path\" must be a path string or an array of targets".to_owned())),
     };
     if targets.is_empty() {
@@ -302,12 +326,9 @@ fn parse_public(args: &JsonValue) -> Result<Public, ToolError> {
     for (index, target) in targets.iter().enumerate() {
         entries.push(parse_target(args, index, target, defaults)?);
     }
-    let skipped = cap_distinct_files(&mut entries);
-    if !batch && let Some(e) = entries.first_mut() {
-        e.mode = arg_str(args, "mode").map(str::to_owned);
-        e.n = args.get("n").filter(|v| !v.is_null()).cloned();
-    }
-    Ok(Public { single: !batch, entries, skipped })
+    let skipped = cap_distinct_files(&mut entries, cwd);
+    let single = entries.len() == 1 && skipped.is_empty();
+    Ok(Public { single, entries, skipped })
 }
 
 #[async_trait]
@@ -331,7 +352,7 @@ impl ReadTool {
         if args.get("file_path").is_none() {
             return self.call_legacy(ctx, args).await;
         }
-        let mut public = parse_public(&args)?;
+        let mut public = parse_public(&args, &ctx.cwd)?;
         for e in &mut public.entries {
             apply_public_coordinate(ctx, e).await?;
         }
@@ -343,9 +364,6 @@ impl ReadTool {
             return self.run_top(ctx, e, 1).await;
         }
         let results = self.pipeline(ctx, public.entries, true, output_max_bytes(), true, 1).await?;
-        if let Some(refused) = refused_partial(args.get("reject_partial"), &results) {
-            return refused;
-        }
         let mut parts = batch_parts(&results);
         if !public.skipped.is_empty() {
             let note =
@@ -364,11 +382,13 @@ impl ReadTool {
 
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 async fn apply_public_coordinate(ctx: &ToolContext, e: &mut BEntry) -> Result<(), ToolError> {
-    let path = normalize_input_path(&e.path);
+    let path = normalize_read_path(&e.path);
     if let Some((file, start, end)) = line_coordinate(ctx, &path).await? {
-        if e.injected && windows_colon_coordinate(&path) {
+        if e.tail.is_none() && !e.explicit_offset {
             e.offset = Some((start - 1) as f64);
-            e.limit = Some((end.unwrap_or(start) - start + 1) as f64);
+            if !e.explicit_limit {
+                e.limit = Some((end.unwrap_or(start) - start + 1) as f64);
+            }
             e.injected = false;
         }
         e.path = file;
@@ -397,7 +417,7 @@ async fn legacy_batch_entry(ctx: &ToolContext, map: &read_legacy::Obj, item: &Js
     {
         offset = Some(o.trunc() - 1.0);
     }
-    let mut path = normalize_input_path(raw_path);
+    let mut path = normalize_read_path(raw_path);
     if let Some((stripped, start, end)) = line_coordinate(ctx, &path).await? {
         if matches!(mode.as_deref(), None | Some("full")) && offset.is_none() {
             offset = Some((start as f64 - 1.0).max(0.0));
@@ -516,7 +536,7 @@ fn streamed_window(text: &str, e: &Entry, size: u64, mode: Mode) -> (String, Sna
     } else {
         Vec::new()
     };
-    (out, SnapshotMeta { ranges: Some(ranges), ..SnapshotMeta::new("read_stream_range") })
+    (out, SnapshotMeta { ranges: Some(ranges), file_line_count: (facts.line_count > 0).then_some(facts.line_count), ..SnapshotMeta::new("read_stream_range") })
 }
 
 fn buffered_snapshot(text: &str, e: &Entry, facts: &WindowFacts) -> SnapshotMeta {
@@ -582,16 +602,55 @@ fn incomplete_text_output(text: String) -> ToolOutcome {
     Ok(ToolOutput { parts: vec![ToolPart::Text(text)], meta: Some(serde_json::json!({ "complete": false })), ..ToolOutput::default() })
 }
 
-/// `normalizeInputPath`: trimmed, control characters dropped, `~` expanded, NFC.
-pub(crate) fn normalize_input_path(p: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
+/// Path normalization for `read`: trimmed, control characters dropped, `~` expanded, host
+/// spelling applied, preserving the caller's Unicode normalization form so NFD names match
+/// verbatim before any NFC/NFD fallback.
+fn normalize_read_path(p: &str) -> String {
     let mut out: String = mixdog_js::js_trim(p).chars().filter(|c| !matches!(*c, '\u{0}'..='\u{1f}' | '\u{7f}')).collect();
     if (out == "~" || out.starts_with("~/") || out.starts_with("~\\"))
         && let Some(home) = read_paths::home_dir()
     {
         out = format!("{home}{}", &out[1..]);
     }
-    read_paths::host_spelling(&out, read_paths::Host::current()).nfc().collect()
+    read_paths::host_spelling(&out, read_paths::Host::current())
+}
+
+/// `normalizeInputPath`: trimmed, control characters dropped, `~` expanded, NFC.
+pub(crate) fn normalize_input_path(p: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    normalize_read_path(p).nfc().collect()
+}
+
+fn canonical_path_key(cwd: &AbsPath, raw: &str) -> String {
+    let norm = normalize_read_path(raw);
+    let resolved = match resolve_path(cwd, &norm) {
+        Ok(abs) => fwd(abs.as_path()),
+        Err(_) => norm.replace('\\', "/"),
+    };
+    super::read_state::canonical_key(&resolved)
+}
+
+fn strip_cwd_ci<'a>(p: &'a str, cwd_trim: &str) -> Option<&'a str> {
+    let mut pi = p.char_indices();
+    for cc in cwd_trim.chars() {
+        let (_, pc) = pi.next()?;
+        if !pc.to_lowercase().eq(cc.to_lowercase()) {
+            return None;
+        }
+    }
+    let (sep_at, sep) = pi.next()?;
+    (sep == '/' && sep_at + 1 < p.len()).then(|| &p[sep_at + 1..])
+}
+
+fn read_display_path(path: &Path, cwd: &AbsPath) -> String {
+    if cfg!(windows) {
+        let p = fwd(path);
+        let c = fwd(cwd.as_path());
+        if let Some(rel) = strip_cwd_ci(&p, c.trim_end_matches('/')) {
+            return rel.to_owned();
+        }
+    }
+    display_path(path, cwd)
 }
 
 /// `hasLineCoordinate`: the path names a `#L5` / `:5-7` coordinate.
@@ -693,7 +752,7 @@ impl ReadTool {
         let root = real(ctx.cwd.as_path().to_path_buf()).await;
         let mut inside = true;
         for piece in pieces {
-            let piece = normalize_input_path(piece);
+            let piece = normalize_read_path(piece);
             let target = match (&root, piece.as_str()) {
                 (_, "." | "..") | (None, _) => None,
                 (Some(_), _) => match guarded_target(ctx, &piece).await {
@@ -716,7 +775,7 @@ impl ReadTool {
         for key in ["path", "file_path"] {
             let Some(JsonValue::String(value)) = map.get(key) else { continue };
             let value = value.clone();
-            let named = normalize_input_path(&value);
+            let named = normalize_read_path(&value);
             if !value.trim().contains(|c: char| c == ',' || mixdog_js::is_js_space(c)) || !path_is_absent(ctx, &named).await? {
                 continue;
             }
@@ -726,7 +785,7 @@ impl ReadTool {
             }
             let mut all_exist = true;
             for piece in &pieces {
-                all_exist &= exists(ctx, &normalize_input_path(piece)).await?;
+                all_exist &= exists(ctx, &normalize_read_path(piece)).await?;
             }
             if !all_exist {
                 continue;
@@ -759,13 +818,13 @@ impl ReadTool {
         offset: Option<f64>,
         seen: &mut Option<Observed>,
     ) -> Result<String, ToolError> {
-        let abs = match read_target(ctx, path).await? {
-            Ok(abs) => abs,
+        let (abs, stat) = match resolve_stat(ctx, path).await? {
+            Ok(pair) => pair,
             Err(refusal) => return Ok(refusal),
         };
-        let shown = display_path(abs.as_path(), &ctx.cwd);
+        let shown = read_display_path(abs.as_path(), &ctx.cwd);
         let named = path.replace('\\', "/");
-        let stat = match guarded(ctx, "read", ctx.files.stat(ctx.io.interactive, abs.clone())).await? {
+        let stat = match stat {
             Ok(s) => s,
             Err(err) if err.kind == FsErrorKind::NotFound || err.kind == FsErrorKind::NotADirectory => {
                 // The summary reader words the missing path relative to the working directory.
@@ -992,7 +1051,7 @@ impl ReadTool {
 fn glance_content(bytes: &[u8], len: u64, named: &str) -> Result<String, String> {
     match decode_for_read(bytes) {
         ReadText::Binary => Err(format!("Error: file appears to be binary (contains null bytes): {named}")),
-        ReadText::Text { text, utf16: true } => Ok(text),
+        ReadText::Text { text, utf16: true, .. } => Ok(text),
         ReadText::Text { utf16: false, .. } => {
             let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf][..]).unwrap_or(bytes);
             match std::str::from_utf8(body) {
@@ -1072,19 +1131,48 @@ fn js_tail(v: &JsonValue) -> Option<u64> {
     n.is_finite().then(|| n.trunc().max(0.0) as u64)
 }
 
+/// Admit and stat `raw`; if the exact spelling is absent and non-ASCII, try NFC and NFD
+/// alternatives through the same path guard before reporting `NotFound`.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+async fn resolve_stat(ctx: &ToolContext, raw: &str) -> Result<Result<(AbsPath, Result<mixdog_core_api::domain::fs::FileStat, FsError>), String>, ToolError> {
+    use unicode_normalization::UnicodeNormalization;
+    let abs = match read_target(ctx, raw).await? {
+        Ok(abs) => abs,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let stat = guarded(ctx, "read", ctx.files.stat(ctx.io.interactive, abs.clone())).await?;
+    if let Err(ref err) = stat
+        && err.kind == FsErrorKind::NotFound
+        && !raw.is_ascii()
+    {
+        let nfc: String = raw.nfc().collect();
+        let nfd: String = raw.nfd().collect();
+        for alt in [nfc, nfd] {
+            if alt == raw {
+                continue;
+            }
+            if let Ok(alt_abs) = read_target(ctx, &alt).await?
+                && let Ok(alt_stat) = guarded(ctx, "read", ctx.files.stat(ctx.io.interactive, alt_abs.clone())).await?
+            {
+                return Ok(Ok((alt_abs, Ok(alt_stat))));
+            }
+        }
+    }
+    Ok(Ok((abs, stat)))
+}
+
 #[allow(clippy::result_large_err, reason = "preserve the filesystem-tool error contract")]
 async fn exists(ctx: &ToolContext, raw: &str) -> Result<bool, ToolError> {
     if raw.trim().is_empty() {
         return Ok(false);
     }
-    let Ok(abs) = read_target(ctx, raw).await? else { return Ok(false) };
-    Ok(guarded(ctx, "read", ctx.files.stat(ctx.io.interactive, abs)).await?.is_ok())
+    let Ok((_, stat)) = resolve_stat(ctx, raw).await? else { return Ok(false) };
+    Ok(stat.is_ok())
 }
 
 #[allow(clippy::result_large_err, reason = "preserve the filesystem-tool error contract")]
 async fn path_is_absent(ctx: &ToolContext, raw: &str) -> Result<bool, ToolError> {
-    let Ok(abs) = read_target(ctx, raw).await? else { return Ok(false) };
-    let stat = guarded(ctx, "read", ctx.files.stat(ctx.io.interactive, abs)).await?;
+    let Ok((_, stat)) = resolve_stat(ctx, raw).await? else { return Ok(false) };
     Ok(stat.is_err_and(|e| {
         matches!(e.kind, FsErrorKind::NotFound | FsErrorKind::NotADirectory)
             || (cfg!(windows) && matches!(e.kind, FsErrorKind::Io { os_code: Some(123 | 161 | 267) }))
@@ -1093,7 +1181,7 @@ async fn path_is_absent(ctx: &ToolContext, raw: &str) -> Result<bool, ToolError>
 
 #[allow(clippy::result_large_err, reason = "preserve the filesystem-tool error contract")]
 async fn expand_glob(ctx: &ToolContext, raw: &str) -> Result<bool, ToolError> {
-    let raw = normalize_input_path(raw);
+    let raw = normalize_read_path(raw);
     if !has_glob_magic(&raw) {
         return Ok(false);
     }
@@ -1183,7 +1271,7 @@ impl ReadTool {
         if url_as_path(&be.path) {
             return Ok(Plan::Text(URL_AS_PATH.to_owned()));
         }
-        let path = normalize_input_path(&be.path);
+        let path = normalize_read_path(&be.path);
         if path.is_empty() {
             return Ok(Plan::Text("Error: path is required.".to_owned()));
         }
@@ -1271,7 +1359,7 @@ impl ReadTool {
     /// `None` when it matches nothing, so the raw pattern gets the single-read answer.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn survey(&self, ctx: &ToolContext, be: &BEntry, base: u64, cap: usize, record: bool) -> Result<Option<Survey>, ToolError> {
-        let (root, pattern) = split_glob(&normalize_input_path(&be.path));
+        let (root, pattern) = split_glob(&normalize_read_path(&be.path));
         let root = match read_target(ctx, &root).await? {
             Ok(root) => root,
             Err(text) => return Err(fail(ToolErrorCode::Failed { reason: text.clone() }, text)),
@@ -1311,19 +1399,17 @@ impl ReadTool {
         Ok(Some(Survey::Many { results, capped, partial }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pipeline<'a>(&'a self, ctx: &'a ToolContext, entries: Vec<BEntry>, object: bool, cap: usize, record: bool, base: u64) -> Pipeline<'a> {
         Box::pin(async move {
-            let key = |p: &str| match resolve_path(&ctx.cwd, p) {
-                Ok(abs) => fwd(abs.as_path()),
-                Err(_) => p.to_owned(),
-            };
+            let key = |p: &str| canonical_path_key(&ctx.cwd, p);
             let shown = |p: &str| match resolve_path(&ctx.cwd, p) {
-                Ok(abs) => display_path(abs.as_path(), &ctx.cwd),
+                Ok(abs) => read_display_path(abs.as_path(), &ctx.cwd),
                 Err(_) => p.to_owned(),
             };
             let (slots, firsts, map): (Vec<BEntry>, Vec<usize>, Vec<usize>) = if object {
                 let slots = coalesce_object(merge_overlapping(entries, &key), &key);
-                let (firsts, map) = dedupe(&slots);
+                let (firsts, map) = dedupe(&slots, &key);
                 (slots, firsts, map)
             } else {
                 let (firsts, map) = primary_reads(&entries, &key);
@@ -1549,12 +1635,12 @@ impl ReadTool {
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn read_one(&self, ctx: &ToolContext, e: &Entry, pages: Option<&JsonValue>, mode: Mode) -> Result<Body, ToolError> {
         let raw = e.path.trim();
-        let abs = match read_target(ctx, raw).await? {
-            Ok(abs) => abs,
+        let (abs, stat) = match resolve_stat(ctx, raw).await? {
+            Ok(pair) => pair,
             Err(refusal) => return Ok(Body::text(refusal)),
         };
-        let shown = display_path(abs.as_path(), &ctx.cwd);
-        let stat = match guarded(ctx, "read", ctx.files.stat(ctx.io.interactive, abs.clone())).await? {
+        let shown = read_display_path(abs.as_path(), &ctx.cwd);
+        let stat = match stat {
             Ok(s) => s,
             Err(err) if err.kind == FsErrorKind::NotFound || err.kind == FsErrorKind::NotADirectory => {
                 return Ok(Body::text(Self::not_found(ctx, raw, &abs).await));
@@ -1632,16 +1718,19 @@ impl ReadTool {
                 state.cache_set(key, out.to_owned(), &[key_path.as_str()], Some(meta.clone()), hash_bytes(&bytes));
             }
         };
-        let text = match decode_for_read(&bytes) {
+        let (text, utf16, invalid_bytes) = match decode_for_read(&bytes) {
             ReadText::Binary => {
-                let out = binary_preview(&shown, &bytes, bytes.len() as u64);
+                let start = (e.offset as usize).min(bytes.len());
+                let out = binary_preview(&shown, &bytes[start..], e.offset, bytes.len() as u64);
                 let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
                 cache(&out, &meta);
                 return Ok(Body { observed: observe(meta), ..Body::text(out) });
             }
-            ReadText::Text { text, utf16 } => (text, utf16),
+            ReadText::Text { text, utf16, invalid_bytes } => (text, utf16, invalid_bytes),
         };
-        let (text, utf16) = text;
+        let with_encoding_note = |body: String| {
+            if invalid_bytes > 0 { format!("{}\n{body}", invalid_utf8_note(invalid_bytes)) } else { body }
+        };
         // Count the same decoded rows we render, using the very same read. An I/O failure cannot become a head window.
         let tail_window = e.tail.map(|tail| Entry {
             path: String::new(),
@@ -1661,6 +1750,7 @@ impl ReadTool {
             && stat.len >= output_max_bytes() as u64
             && let Some((out, ranges, total)) = smart_stream_summary(&text, stat.len)
         {
+            let out = with_encoding_note(out);
             let meta = SnapshotMeta { ranges: Some(ranges), file_line_count: Some(total), ..SnapshotMeta::new("read_smart_stream") };
             cache(&out, &meta);
             return Ok(Body::numbered(out, observe(meta), mode));
@@ -1675,6 +1765,7 @@ impl ReadTool {
             let meta = buffered_snapshot(&text, e, &facts);
             (out, meta)
         };
+        let numbered = with_encoding_note(numbered);
         cache(&numbered, &meta);
         Ok(Body::numbered(numbered, observe(meta), mode))
     }
@@ -1804,9 +1895,15 @@ impl ReadTool {
         let tail = if stat.len > head.len() as u64 && stat.len > 4096 { read_range(ctx, abs, shown, stat.len - 4096, 4096).await? } else { Vec::new() };
         let observe = |meta: SnapshotMeta| version.map(|v| Observed { path: key_path.clone(), version: v, meta });
         if head.contains(&0) || tail.contains(&0) {
-            let preview = &head[..head.len().min(BINARY_PREVIEW_BYTES)];
+            let preview = if e.offset == 0 {
+                head[..head.len().min(BINARY_PREVIEW_BYTES)].to_vec()
+            } else if e.offset < stat.len {
+                read_range(ctx, abs, shown, e.offset, BINARY_PREVIEW_BYTES as u64).await?
+            } else {
+                Vec::new()
+            };
             let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
-            return Ok(Body { observed: observe(meta), ..Body::text(binary_preview(shown, preview, stat.len)) });
+            return Ok(Body { observed: observe(meta), ..Body::text(binary_preview(shown, &preview, e.offset, stat.len)) });
         }
         let (numbered, facts) = Self::collect_huge_window(ctx, abs, shown, stat.len, e, mode).await?;
         let ranges = if facts.first_emitted > 0 { vec![LineRange { start: facts.first_emitted, end: Some(facts.last_emitted) }] } else { Vec::new() };
@@ -2348,7 +2445,11 @@ impl ReadTool {
     /// Up to three files with the same name under the cwd; `exhaustive` when
     /// the whole tree was scanned within the fixed entry cap.
     async fn same_name_elsewhere(ctx: &ToolContext, target: &str, missing: &AbsPath) -> (Vec<AbsPath>, bool) {
+        if target.is_empty() {
+            return (Vec::new(), false);
+        }
         let Ok(Ok(root)) = read_target(ctx, &fwd(ctx.cwd.as_path())).await else { return (Vec::new(), false) };
+        let prune: Vec<AbsPath> = NOISE_DIRS.iter().filter_map(|dir| AbsPath::new(root.as_path().join(dir))).collect();
         let mut walk = ctx.files.walk(
             ctx.io.maintenance,
             WalkRequest {
@@ -2358,7 +2459,7 @@ impl ReadTool {
                 respect_ignore: true,
                 require_git: true,
                 include_dirs: false,
-                prune: Vec::new(),
+                prune,
                 descent: Default::default(),
                 server: None,
             },
@@ -2668,11 +2769,27 @@ fn document_kind(bytes: &[u8], raw: &str) -> Option<Document> {
     }
 }
 
-fn binary_preview(shown: &str, bytes: &[u8], size: u64) -> String {
-    let n = size;
-    let hex = bytes.iter().take(BINARY_PREVIEW_BYTES).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
-    let hex = if hex.is_empty() { "(empty)".to_owned() } else { hex };
-    format!("{shown}\nbinary, {n} byte{}\n{hex}", if n == 1 { "" } else { "s" })
+fn binary_preview(shown: &str, bytes: &[u8], offset: u64, size: u64) -> String {
+    let plural = if size == 1 { "" } else { "s" };
+    if offset == 0 {
+        let hex = bytes.iter().take(BINARY_PREVIEW_BYTES).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+        let hex = if hex.is_empty() { "(empty)".to_owned() } else { hex };
+        return format!("{shown}\nbinary, {size} byte{plural}\n{hex}");
+    }
+    if offset >= size {
+        return format!("{shown}\nbinary, {size} byte{plural} (offset {offset} past end of file)");
+    }
+    let slice = &bytes[..bytes.len().min(BINARY_PREVIEW_BYTES)];
+    let hex = slice.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    format!("{shown}\nbinary, {size} byte{plural}, offset {offset} (showing {} bytes)\n{hex}", slice.len())
+}
+
+fn empty_file_notice(file_size: u64) -> String {
+    format!("(empty file, {file_size} byte{})", if file_size == 1 { "" } else { "s" })
+}
+
+fn invalid_utf8_note(invalid_bytes: usize) -> String {
+    format!("[note: non-UTF-8 text; {invalid_bytes} invalid byte{} replaced with U+FFFD]", if invalid_bytes == 1 { "" } else { "s" })
 }
 
 fn clip_line(line: &str) -> String {
@@ -2736,14 +2853,10 @@ fn unranged_window(rendered: String, e: &Entry, (total, shown_all): (u64, u64), 
 
 /// The buffered read of a window (`renderReadWindow`): numbered rows with the total in the footer,
 /// cut by bytes (mid-row, as Node cuts) when they pass the output cap.
-fn buffered_window(text: &str, e: &Entry, shown: &str, file_size: u64, max: usize) -> (String, WindowFacts) {
+fn buffered_window(text: &str, e: &Entry, _shown: &str, file_size: u64, max: usize) -> (String, WindowFacts) {
     let (offset, limit, base) = (e.offset, e.limit, e.base);
     if text.is_empty() {
-        let reminder = format!(
-            "<system-reminder>File exists but has empty contents: {}</system-reminder>",
-            shown.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-        );
-        return (reminder, buffered_facts(0, 0, false));
+        return (empty_file_notice(file_size), buffered_facts(0, 0, false));
     }
     let mut lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
     if let Some(first) = lines.first_mut() {
@@ -2865,6 +2978,7 @@ struct Collector {
     body_bytes: usize,
     max_output: usize,
     file_size: u64,
+    total_lines: Option<u64>,
     line_idx: u64,
     collected: Vec<String>,
     bytes: usize,
@@ -2872,6 +2986,7 @@ struct Collector {
     last_emitted: u64,
     truncated: bool,
     stopped_at_limit: bool,
+    invalid_bytes: usize,
     /// The coordinate base of the continuation offset the footer names.
     base: u64,
 }
@@ -2885,6 +3000,7 @@ impl Collector {
             body_bytes: (max_output - (max_output / 3).min(384)).max(1),
             max_output,
             file_size,
+            total_lines: None,
             line_idx: 0,
             collected: Vec::new(),
             bytes: 0,
@@ -2892,6 +3008,7 @@ impl Collector {
             last_emitted: 0,
             truncated: false,
             stopped_at_limit: false,
+            invalid_bytes: 0,
         }
     }
 
@@ -2913,7 +3030,8 @@ impl Collector {
             self.line_idx += 1;
             return;
         }
-        let mut line = String::from_utf8_lossy(&raw[..raw.len().min(output_max_bytes())]).into_owned();
+        let (mut line, invalid) = decode_utf8_counting(&raw[..raw.len().min(output_max_bytes())]);
+        self.invalid_bytes += invalid;
         if self.line_idx == 0
             && let Some(rest) = line.strip_prefix('\u{feff}')
         {
@@ -2943,19 +3061,34 @@ impl Collector {
         let mut out = self.collected.join("\n");
         if self.truncated {
             let next = if self.last_emitted == 0 { offset } else { self.last_emitted } + self.base;
-            let of_file = if self.file_size > 0 { format!("{} KB file", (self.file_size as f64 / 1024.0).round().max(1.0) as u64) } else { String::new() };
+            let kb = (self.file_size as f64 / 1024.0).round().max(1.0) as u64;
+            let of_file = match (self.total_lines, self.file_size > 0) {
+                (Some(total), true) => format!("{total} lines, {kb} KB file"),
+                (None, true) => format!("{kb} KB file"),
+                (Some(total), false) => format!("{total} lines"),
+                (None, false) => String::new(),
+            };
             out.push_str(&format!("\n\n{}", cap_marker(&format_cap_size(self.max_output), &of_file, Some(next), "")));
         } else if self.collected.len() as u64 >= self.limit && !self.collected.is_empty() {
             let shown = self.collected.len() as u64;
             let next = self.stopped_at_limit.then_some(offset + shown + self.base);
-            out.push_str(&format!("{}{}", if out.is_empty() { "" } else { "\n" }, window_marker("lines", offset + 1, offset + shown, None, next, None)));
+            out.push_str(&format!(
+                "{}{}",
+                if out.is_empty() { "" } else { "\n" },
+                window_marker("lines", offset + 1, offset + shown, self.total_lines, next, None)
+            ));
+        } else if out.is_empty() && self.file_size == 0 {
+            out = empty_file_notice(0);
         } else if out.is_empty() && offset >= self.line_idx {
-            out = format!("(no lines in range; file has {} lines)", self.line_idx);
+            out = format!("(no lines in range; file has {} lines)", self.total_lines.unwrap_or(self.line_idx));
+        }
+        if self.invalid_bytes > 0 && self.total_lines.is_none() && !out.is_empty() {
+            out = format!("{}\n{out}", invalid_utf8_note(self.invalid_bytes));
         }
         (
             out,
             WindowFacts {
-                line_count: 0,
+                line_count: self.total_lines.unwrap_or(0),
                 rendered: 0,
                 byte_capped: false,
                 elided: false,
@@ -2973,7 +3106,9 @@ fn stream_window(text: &str, file_size: u64, offset: u64, limit: u64, max_output
     if lines.last() == Some(&"") {
         lines.pop();
     }
+    let total = lines.len() as u64;
     let mut c = Collector::new(file_size, offset, limit, max_output, base);
+    c.total_lines = Some(total);
     for line in lines {
         c.push(line.strip_suffix('\r').unwrap_or(line).as_bytes());
         if c.done() {
@@ -2994,7 +3129,7 @@ pub(super) fn content_hash_of(bytes: &[u8]) -> Option<String> {
 /// What `read` makes of a file's bytes.
 enum ReadText {
     Binary,
-    Text { text: String, utf16: bool },
+    Text { text: String, utf16: bool, invalid_bytes: usize },
 }
 
 /// `detectReadEncodingFromBuffer`: a UTF-16 byte-order mark and whether it is little-endian.
@@ -3006,22 +3141,74 @@ fn utf16_bom(bytes: &[u8]) -> Option<bool> {
     }
 }
 
+/// Decode `bytes` as UTF-8, replacing invalid sequences with U+FFFD and returning the count of
+/// replaced bytes. Fast-paths valid UTF-8 with a single check.
+fn decode_utf8_counting(bytes: &[u8]) -> (String, usize) {
+    let mut out = String::new();
+    let mut invalid_bytes = 0usize;
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                if out.is_empty() {
+                    return (valid.to_owned(), 0);
+                }
+                out.push_str(valid);
+                break;
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if out.is_empty() {
+                    out.reserve(bytes.len());
+                }
+                out.push_str(std::str::from_utf8(&rest[..valid_up_to]).expect("valid UTF-8 prefix"));
+                out.push('\u{fffd}');
+                let bad_len = err.error_len().unwrap_or(rest.len() - valid_up_to);
+                invalid_bytes += bad_len;
+                rest = &rest[valid_up_to + bad_len..];
+            }
+        }
+    }
+    (out, invalid_bytes)
+}
+
 /// The binary test and the decode of a read (`isBinaryBuffer`, `decodeReadBuffer`): a UTF-16 BOM
-/// is text; otherwise a NUL in the first 64 KiB (or in the last 4 KiB of a longer file) is binary;
-/// text decodes as UTF-8, a stray byte becoming U+FFFD.
+/// is text; otherwise a NUL in the first 64 KiB (or in the last 4 KiB of a longer file), or a
+/// high density of non-text control bytes (alone or combined with high invalid UTF-8), is binary;
+/// text decodes as UTF-8 while counting replaced bytes.
 fn decode_for_read(bytes: &[u8]) -> ReadText {
     if let Some(little) = utf16_bom(bytes) {
         let body = &bytes[2..];
         let units: Vec<u16> =
             body.as_chunks::<2>().0.iter().map(|p| if little { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) }).collect();
-        return ReadText::Text { text: String::from_utf16_lossy(&units), utf16: true };
+        let mut text = String::with_capacity(units.len());
+        let mut invalid_bytes = 0usize;
+        for r in char::decode_utf16(units) {
+            match r {
+                Ok(c) => text.push(c),
+                Err(_) => {
+                    text.push('\u{fffd}');
+                    invalid_bytes += 2;
+                }
+            }
+        }
+        return ReadText::Text { text, utf16: true, invalid_bytes };
     }
     let head = bytes.len().min(64 * 1024);
-    let binary = bytes[..head].contains(&0) || (bytes.len() > head && bytes.len() > 4096 && bytes[bytes.len() - 4096..].contains(&0));
-    if binary {
+    let head_slice = &bytes[..head];
+    let has_nul = head_slice.contains(&0) || (bytes.len() > head && bytes.len() > 4096 && bytes[bytes.len() - 4096..].contains(&0));
+    if has_nul {
         return ReadText::Binary;
     }
-    ReadText::Text { text: String::from_utf8_lossy(bytes).into_owned(), utf16: false }
+    let suspicious_ctrl = head_slice.iter().filter(|&&b| matches!(b, 0x01..=0x08 | 0x0e..=0x1a | 0x1c..=0x1f)).count();
+    if head >= 16 && suspicious_ctrl * 10 > head {
+        return ReadText::Binary;
+    }
+    let (text, invalid_bytes) = decode_utf8_counting(bytes);
+    if head >= 16 && invalid_bytes * 10 > bytes.len() * 3 && suspicious_ctrl * 100 >= head * 2 {
+        return ReadText::Binary;
+    }
+    ReadText::Text { text, utf16: false, invalid_bytes }
 }
 /// Splits a glob path into its literal directory prefix and the pattern.
 fn split_glob(raw: &str) -> (String, String) {

@@ -79,6 +79,13 @@ pub struct Extraction {
     /// Sorted unique identifier tokens (Stage 3-D). Empty when nothing was
     /// parsed, exactly like `symbols`.
     pub tokens: Vec<String>,
+    /// Exact count of `KindRole::Identifier` AST nodes per token in `tokens`
+    /// (parallel to `tokens`, matching `identifier_hits(text, lang, tok).len()`).
+    pub token_ident_counts: Vec<u32>,
+    /// 1-based column of the earliest `KindRole::Identifier` node matching
+    /// `symbols[i].name` on `symbols[i].start_line`, or `0` if none exists on
+    /// that line (parallel to `symbols`).
+    pub symbol_decl_cols: Vec<u32>,
     /// java/kotlin `package`, from the declaration node.
     pub package_name: String,
     /// csharp `namespace`, from the declaration node.
@@ -157,7 +164,7 @@ pub fn extract(text: &str, graph_lang: &str, lang: ScanLang) -> Extraction {
 }
 
 pub fn identifier_hits(text: &str, lang: ScanLang, symbol: &str) -> Vec<(u32, u32)> {
-    if text.is_empty() || symbol.is_empty() {
+    if text.is_empty() || symbol.is_empty() || !text.contains(symbol) {
         return Vec::new();
     }
     let kinds = crate::tokens::kinds_for(lang);
@@ -167,30 +174,99 @@ pub fn identifier_hits(text: &str, lang: ScanLang, symbol: &str) -> Vec<(u32, u3
     let mut hits = Vec::new();
     let mut stack = vec![ast.root()];
     while let Some(node) = stack.pop() {
-        if self_is_symbol(&node, text, symbol) && kinds.role(node.kind_id()) == KindRole::Identifier {
+        if kinds.role(node.kind_id()) == KindRole::Identifier && self_is_symbol(&node, text, symbol) {
             let start = node.start_pos();
             hits.push((start.line() as u32 + 1, start.column(&node) as u32 + 1));
         }
         for child in node.children() {
-            stack.push(child);
+            if child.is_named() {
+                stack.push(child);
+            }
         }
     }
     hits
+}
+
+/// Counts identifier-node occurrences for every requested symbol in a single parse and AST walk.
+pub fn identifier_hits_multi<'a>(text: &str, lang: ScanLang, symbols: &HashSet<&'a str>) -> HashMap<&'a str, usize> {
+    if text.is_empty() || symbols.is_empty() {
+        return HashMap::new();
+    }
+    let present: HashSet<&'a str> = symbols.iter().copied().filter(|s| !s.is_empty() && text.contains(*s)).collect();
+    if present.is_empty() {
+        return HashMap::new();
+    }
+    let kinds = crate::tokens::kinds_for(lang);
+    let Ok(ast) = AstGrep::<StrDoc<ScanLang>>::try_new(text, lang) else {
+        return HashMap::new();
+    };
+    let mut counts: HashMap<&'a str, usize> = HashMap::new();
+    let mut stack = vec![ast.root()];
+    while let Some(node) = stack.pop() {
+        if kinds.role(node.kind_id()) == KindRole::Identifier {
+            if let Some(slice) = text.get(node.range()) {
+                if let Some(&key) = present.get(slice) {
+                    *counts.entry(key).or_insert(0) += 1;
+                }
+            }
+        }
+        for child in node.children() {
+            if child.is_named() {
+                stack.push(child);
+            }
+        }
+    }
+    counts
 }
 
 fn self_is_symbol(node: &Node<'_, StrDoc<ScanLang>>, text: &str, symbol: &str) -> bool {
     text.get(node.range()).is_some_and(|slice| slice == symbol)
 }
 
+fn compute_decl_cols(candidates: &[Candidate], ident_starts: &[(&str, usize)], text: &str) -> Vec<u32> {
+    if candidates.is_empty() || ident_starts.is_empty() {
+        return vec![0; candidates.len()];
+    }
+    let wanted: HashSet<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::with_capacity(wanted.len());
+    for &(slice, start) in ident_starts {
+        if wanted.contains(slice) {
+            by_name.entry(slice).or_default().push(start);
+        }
+    }
+    let bytes = text.as_bytes();
+    candidates
+        .iter()
+        .map(|candidate| {
+            let Some(starts) = by_name.get(candidate.name.as_str()) else {
+                return 0;
+            };
+            let pos = candidate.start_byte.min(bytes.len());
+            let line_start = bytes[..pos].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+            let line_end = bytes[pos..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |i| pos + i);
+            let min_start = starts.iter().copied().filter(|&s| s >= line_start && s <= line_end).min();
+            match min_start {
+                Some(s) => text[line_start..s].chars().count() as u32 + 1,
+                None => 0,
+            }
+        })
+        .collect()
+}
+
 pub(super) fn map_items(walked: Walked<'_>, text: &str, graph_lang: &str) -> Extraction {
-    let Walked { items, calls, tokens, meta: file_meta } = walked;
+    let Walked { items, calls, tokens, ident_counts, ident_starts, meta: file_meta } = walked;
     // Sorted unique: the consumer answers `tokens.includes(name)`, so order is
     // free, and sorting makes the emitted line stable and compressible.
     let mut tokens: Vec<&str> = tokens.into_iter().collect();
     tokens.sort_unstable();
+    let token_ident_counts: Vec<u32> = tokens.iter().map(|tok| ident_counts.get(tok).copied().unwrap_or(0)).collect();
     let tokens: Vec<String> = tokens.into_iter().map(str::to_string).collect();
 
-    let (imports, candidates) = collect_declarations(&items, text, graph_lang);
+    let (mut imports, candidates) = collect_declarations(&items, text, graph_lang);
+    if graph_lang == "rust" {
+        append_rust_qualified_call_imports(&calls, text, &mut imports);
+    }
+    let symbol_decl_cols = compute_decl_cols(&candidates, &ident_starts, text);
     let (parent_of, calls) = resolve_containment(&candidates, calls);
     let meta = parent_meta(&candidates, &parent_of, graph_lang);
     let symbols = symbol_records(candidates, meta, text, graph_lang);
@@ -199,6 +275,8 @@ pub(super) fn map_items(walked: Walked<'_>, text: &str, graph_lang: &str) -> Ext
         imports,
         calls: Some(calls),
         tokens,
+        token_ident_counts,
+        symbol_decl_cols,
         package_name: FileMeta::take(file_meta.package),
         namespace_name: FileMeta::take(file_meta.namespace),
         go_package_name: FileMeta::take(file_meta.go_package),
@@ -239,6 +317,44 @@ fn collect_declarations(items: &[WalkedItem<'_>], text: &str, graph_lang: &str) 
     imports.sort_by_key(|(offset, _)| *offset);
     candidates.sort_by(|a, b| (a.start_line, a.start_col, a.line, &a.name).cmp(&(b.start_line, b.start_col, b.line, &b.name)));
     (imports.into_iter().map(|(_, spec)| spec).collect(), candidates)
+}
+
+/// Qualified Rust call paths (`crate::a::f()`, `super::a::f()`, `other_crate::a::f()`)
+/// act as module dependencies even without a `use` statement.
+fn append_rust_qualified_call_imports(calls: &[crate::calls::RawCall], text: &str, imports: &mut Vec<String>) {
+    let mut seen: HashSet<String> = imports.iter().cloned().collect();
+    let mut added: Vec<(usize, String)> = Vec::new();
+    for call in calls {
+        if let Some(spec) = rust_qualified_call_import(call, text) {
+            if seen.insert(spec.clone()) {
+                added.push((call.name_start, spec));
+            }
+        }
+    }
+    added.sort_by_key(|(offset, _)| *offset);
+    imports.extend(added.into_iter().map(|(_, spec)| spec));
+}
+
+fn rust_qualified_call_import(call: &crate::calls::RawCall, text: &str) -> Option<String> {
+    if call.kind != "method" || call.recv.is_empty() {
+        return None;
+    }
+    if !text.get(..call.name_start).is_some_and(|before| before.trim_end().ends_with("::")) {
+        return None;
+    }
+    let cleaned = call.recv.trim().trim_start_matches(':');
+    let segs: Vec<&str> = cleaned.split("::").collect();
+    if segs.is_empty() || segs.iter().any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+        return None;
+    }
+    let first = segs[0];
+    if !first.as_bytes()[0].is_ascii_lowercase() && first.as_bytes()[0] != b'_' {
+        return None;
+    }
+    if matches!(first, "std" | "core" | "alloc") || (first == "self" && segs.len() == 1) {
+        return None;
+    }
+    Some(cleaned.to_owned())
 }
 
 /// Keep ONE candidate per `(name, name line)`: two rules matching nested

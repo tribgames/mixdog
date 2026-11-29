@@ -222,6 +222,12 @@ impl SessionIngest {
     }
 
     async fn ingest_one(&self, session_id: &str, args: &Value, request: &CancellationToken) -> Result<String> {
+        if args.get("memoryEligible") == Some(&Value::Bool(false))
+            || args.get("memory_maintenance") == Some(&Value::Bool(true))
+            || args.get("sourceType").and_then(Value::as_str) == Some("memory-cycle")
+        {
+            return Ok(format!("ingest_session: considered=0 inserted=0 session={session_id}"));
+        }
         let inner = &self.0;
         let messages: &[Value] = args.get("messages").and_then(Value::as_array).map_or(&[], Vec::as_slice);
         let len = messages.len() as f64;

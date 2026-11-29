@@ -26,6 +26,14 @@ pub fn fault_from_io(err: &io::Error, connecting: bool) -> TransportFault {
     }
 }
 
+/// A name lookup that gave no address to connect to, as the provider's error: told when the resolver answered that the
+/// name does not exist ([`super::tcp::lookup`]); the message is the call site's.
+pub fn lookup_error(definite: bool, delivery: DeliveryState) -> ProviderError {
+    let mut failure = ProviderError::transport(TransportFault::Dns, delivery);
+    failure.lasting = definite;
+    failure
+}
+
 /// Walks the source chain for the first typed transport fact: an HTTP/2
 /// GOAWAY or RST_STREAM, then an I/O error. No evidence means the
 /// connection ended without a stated cause.
@@ -74,7 +82,7 @@ pub fn describe_h2_end(err: &h2::Error) -> String {
     } else if let Some(code) = code {
         format!("reason code={code}")
     } else if let Some(io) = io {
-        format!("io kind={:?} os={:?}", io.kind(), io.raw_os_error())
+        format!("io error=\"{}\" os={}", io.kind(), io.raw_os_error().map_or_else(|| "none".to_owned(), |os| os.to_string()))
     } else {
         "ended without goaway".to_owned()
     };
@@ -99,7 +107,7 @@ pub fn fault_from_reqwest(err: &reqwest::Error) -> (TransportFault, DeliveryStat
 /// text ([`Surface`]); the fault stays typed for logic.
 pub fn provider_error_from_reqwest(err: &reqwest::Error, surface: Surface) -> ProviderError {
     let (fault, delivery) = fault_from_reqwest(err);
-    let message = surface.text(|| format!("{fault:?}"));
+    let message = surface.text(|| fault.to_string());
     let mut error = ProviderError::transport(fault, delivery);
     error.message = message;
     error

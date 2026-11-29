@@ -317,10 +317,15 @@ impl<'a> SkillState<'a> {
         let bodies: Vec<_> = self.bodies.iter().filter(|body| self.available(&body.name)).collect();
         let mut reminders = self.carried_reminders();
         let reminder_cost = |name, idle| meter.message(&reload_line(name, idle));
+        let idle_of = |name: &str| u64::from(!self.last_use.contains_key(name));
         let mut reserved = reminders.iter().map(|(name, idle)| reminder_cost(name, *idle)).sum::<u64>()
-            + bodies.iter().map(|body| reminder_cost(&body.name, u64::from(!self.last_use.contains_key(&body.name)))).sum::<u64>();
-        let mut used: Vec<_> = bodies.iter().copied().filter(|body| self.last_use.contains_key(&body.name)).collect();
-        used.sort_by_key(|body| std::cmp::Reverse(self.last_use[&body.name]));
+            + bodies.iter().map(|body| reminder_cost(&body.name, idle_of(&body.name))).sum::<u64>();
+        let mut ranked = bodies.clone();
+        ranked.sort_by_key(|body| {
+            let used = self.last_use.contains_key(&body.name);
+            let recency = self.last_use.get(&body.name).copied().unwrap_or(body.index);
+            std::cmp::Reverse((recency, used, body.index))
+        });
         let mut restored = Vec::new();
         let mut tokens = 0;
         let mut kept = HashSet::new();
@@ -328,7 +333,7 @@ impl<'a> SkillState<'a> {
         for native in tail.iter().filter_map(|message| message.message.native_tool_search.as_ref()) {
             definitions.record(native);
         }
-        for body in used {
+        for body in ranked {
             let mut messages = self.body_and_loader(body, live, &retained);
             let mut with_body = definitions.clone();
             if let Some(result) = messages.get_mut(1)
@@ -341,7 +346,7 @@ impl<'a> SkillState<'a> {
                 }
             }
             let cost = meter.compact_messages(&messages);
-            let own = reminder_cost(&body.name, 0);
+            let own = reminder_cost(&body.name, idle_of(&body.name));
             if tokens + cost + reserved - own <= budget {
                 tokens += cost;
                 reserved -= own;
@@ -350,12 +355,7 @@ impl<'a> SkillState<'a> {
                 restored.push(messages);
             }
         }
-        reminders.extend(
-            bodies
-                .into_iter()
-                .filter(|body| !kept.contains(body.name.as_str()))
-                .map(|body| (body.name.as_str(), u64::from(!self.last_use.contains_key(&body.name)))),
-        );
+        reminders.extend(bodies.into_iter().filter(|body| !kept.contains(body.name.as_str())).map(|body| (body.name.as_str(), idle_of(&body.name))));
         let lines = reminders
             .into_iter()
             .rev()

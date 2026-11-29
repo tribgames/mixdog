@@ -81,10 +81,12 @@ impl SetupOverlays for LiveOverlays {
     }
 }
 
-/// The catalog's own failure store is the production source (`recordProviderCatalogOutcome` fills it
-/// from every refresh).
-impl CatalogFailures for mixdog_ai::catalog::CatalogFailureStore {
+/// The catalog is the production source: the reason each provider's latest listing stated, carried with its rows in the
+/// snapshot, when the user can act on it.
+impl CatalogFailures for mixdog_ai::catalog::ProviderCatalog {
     fn failure(&self, id: &str) -> Option<CatalogFailure> {
-        mixdog_ai::catalog::CatalogFailureStore::failure(self, id).map(|f| CatalogFailure { message: f.message, error_kind: Some(f.error_kind) })
+        let snapshot = self.snapshot();
+        let reason = snapshot.reason(&mixdog_protocol::ProviderId::from(id)).filter(|reason| reason.told)?;
+        Some(CatalogFailure { message: reason.message.clone(), error_kind: Some(reason.error_kind.clone()) })
     }
 }

@@ -45,7 +45,7 @@
       },
       "session_id": {
         "type": "string",
-        "description": "ID from list; required for read/send/cancel/delete, optional for status/bots. An explicit status target, including this session, returns busy, agentsWorking and quotaResume. send/cancel/delete cannot target the caller. read/send/status also take a bot id (its home chat)."
+        "description": "From list; required for read/send/cancel/delete, optional for status/bots (bot chat sees own bot). Explicit status target returns busy, agentsWorking, quotaResume. Cannot send/cancel/delete self. read/send/status accept bot id."
       },
       "prompt": {
         "type": "string",
@@ -59,7 +59,7 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 100,
-        "description": "list/read: maximum rows, default 25; bots: sessions, default 10. Follow nextCursor from list, nextOffset for older transcript rows, and each row's nextTextOffset for more of that row. Null nextCursor/nextOffset means no more rows."
+        "description": "list/read max rows, default 25 (8 KB/page cap; fewer may return with nextCursor); bots default 10. Page via nextCursor/nextOffset/nextTextOffset (null=end)."
       },
       "cursor": {
         "type": "string",
@@ -134,7 +134,7 @@
       },
       "model": {
         "type": "string",
-        "description": "create: provider/model, preset, or a model menu display name (e.g. \"Claude Opus 5.5\", case-insensitive; a trailing effort word is read as effort); default is the Lead model (else the last-used one)."
+        "description": "create: provider/model (e.g. \"anthropic/claude-opus-4-6\"), preset, or a model menu display name (case-insensitive; a trailing effort word is read as effort); default is the Lead model (else the last-used one)."
       },
       "effort": {
         "type": "string",

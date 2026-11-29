@@ -471,6 +471,7 @@ async fn the_frames_the_pool_writes_decode_with_the_workers_reader() {
     bytes.extend(pool_frame::credit(7, 4096));
     bytes.extend(pool_frame::browser(7, &Ok("ws://h".to_owned())));
     bytes.extend(pool_frame::browser(7, &Err("why".to_owned())));
+    bytes.extend(pool_frame::release("th"));
     bytes.extend(pool_frame::bye());
     let mut reader = wire::FrameReader::new(&bytes[..]);
     let mut got = Vec::new();
@@ -488,9 +489,40 @@ async fn the_frames_the_pool_writes_decode_with_the_workers_reader() {
             wire::Inbound::Credit { id: 7, bytes: 4096 },
             wire::Inbound::Browser { id: 7, body: Bytes::from_static(br#"{"ws":"ws://h"}"#) },
             wire::Inbound::Browser { id: 7, body: Bytes::from_static(br#"{"error":"why"}"#) },
+            wire::Inbound::Release { thread: "th".into() },
             wire::Inbound::Bye,
         ]
     );
+}
+
+#[tokio::test]
+async fn release_frame_runs_release_hooks_when_idle_and_after_an_active_call() {
+    let released = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = released.clone();
+    let mut registry = Registry::new();
+    registry.register("hold", hold);
+    registry.register("echo", |_| async { Ok(Outcome::value(json!("ok"))) });
+    registry.on_release(move |thread| {
+        let seen = seen.clone();
+        async move {
+            seen.lock().unwrap().push(thread);
+        }
+    });
+    let mut h = Harness::start(registry);
+    h.until(|frames| frames.first() == Some(&pool_frame::Inbound::Ready)).await;
+
+    // Idle release completes before the next call runs.
+    h.send(pool_frame::release("idle-thread")).await;
+    h.call(1, "echo", json!(null)).await;
+    assert_eq!(h.result(1).await, json!({"ok": "ok", "pin": false}));
+    assert_eq!(*released.lock().unwrap(), vec!["idle-thread"]);
+
+    // A release that arrives while a call is running runs once that call finishes, before RESULT.
+    h.call(2, "hold", json!(null)).await;
+    h.send(pool_frame::release("busy-thread")).await;
+    h.send(pool_frame::cancel(2)).await;
+    assert_eq!(h.result(2).await["err"]["code"], "cancelled");
+    assert_eq!(*released.lock().unwrap(), vec!["idle-thread", "busy-thread"]);
 }
 
 #[test]

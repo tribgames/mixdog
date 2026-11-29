@@ -54,6 +54,10 @@ pub(crate) fn noise_bare() -> Vec<String> {
     NOISE_DIRS.iter().map(|n| (*n).to_owned()).collect()
 }
 
+/// The stats a listing or a ranking of walked files has asked for and not yet taken: they run on the interactive lane,
+/// whose threads bound how many run at once; this bounds what is queued for them.
+pub(crate) const STATS_AHEAD: usize = 64;
+
 /// The result's `meta` keys the run's trace row reads (Node's `resultTelemetry` and `localSearchTelemetry` objects of
 /// the call, `agent-trace-format.mjs` `traceAgentTool`); never model text.
 pub const RESULT_TELEMETRY_META: &str = "resultTelemetry";
@@ -509,10 +513,24 @@ pub(crate) async fn pull_until<T: Send>(
     mut sink: impl FnMut(T) -> bool,
 ) -> PullEnd {
     let mut timer = std::pin::pin!(timer);
+    // One wait for the cancel and one for the deadline serve every item, as [`guarded`] would for each.
+    let mut cancelled = std::pin::pin!(ctx.cancel.cancelled());
+    let mut deadline = std::pin::pin!(async {
+        match ctx.deadline {
+            Some(at) => mixdog_rt::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+            None => std::future::pending().await,
+        }
+    });
     let end = loop {
         let next = tokio::select! {
             biased;
-            next = guarded(ctx, "pull", source.next()) => next,
+            next = async {
+                tokio::select! {
+                    out = source.next() => Ok(out),
+                    () = &mut cancelled => Err(PullEnd::Cancelled),
+                    () = &mut deadline => Err(PullEnd::Deadline),
+                }
+            } => next,
             () = &mut timer => break PullEnd::Timer,
         };
         match next {
@@ -522,8 +540,7 @@ pub(crate) async fn pull_until<T: Send>(
                 }
             }
             Ok(None) => break PullEnd::Exhausted,
-            Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => break PullEnd::Cancelled,
-            Err(_) => break PullEnd::Deadline,
+            Err(end) => break end,
         }
     };
     let _ = guarded(ctx, "close", source.close()).await;

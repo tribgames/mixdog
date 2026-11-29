@@ -10,7 +10,7 @@ import type {
 import { PaneSurfaceGate } from '../PaneSurfaceGate';
 import { preferredModelEffort } from '../model-route-utils';
 import { effortAutoField, readEffortAuto, routeAutoEffortCapable } from '../auto-effort-store';
-import { showDesktopToast, useErrorToast } from '../notifications';
+import { showDesktopToast, showErrorToast, useErrorToast } from '../notifications';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
 import { record } from '../record-utils';
@@ -290,7 +290,7 @@ export const CapabilitySettings = memo(function CapabilitySettings({
           // Throwing callers (the connector dialog) show the error inline; the
           // others already get the generic error toast from `error`.
           if (capability === 'addPlugin' && errorMode === 'throw') {
-            showDesktopToast(t('Could not install the plugin: {{error}}', { error: errorMessage(reason) }), 'error');
+            showErrorToast(t('Could not install the plugin'), errorMessage(reason));
           }
           if (errorMode === 'throw') throw reason;
           if (!silent) setError(errorMessage(reason));
@@ -438,7 +438,14 @@ export const CapabilitySettings = memo(function CapabilitySettings({
   return (
     <PaneSurfaceGate ready label={t('Loading settings…')}>
       <div className="capability-settings-content">
-        {loadError && <ErrorNotice error={loadError} role="status" onRetry={() => void load(true)} />}
+        {loadError && (
+          <ErrorNotice
+            failed={t("Couldn't load some settings.")}
+            error={loadError}
+            role="status"
+            onRetry={() => void load(true)}
+          />
+        )}
         <CategoryPanel category={category} context={context} />
         {confirmation && (
           <SettingsConfirmDialog options={confirmation} portal={portalConfirm} onClose={() => setConfirmation(null)} />

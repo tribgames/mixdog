@@ -320,7 +320,7 @@ async fn a_refused_antigravity_refresh_names_its_status_and_body() {
     let auth = super::auth::antigravity::AntigravityAuth::new(http, store, clock());
     let err = auth.authorize().await.unwrap_err();
     assert!(err.reauth_required);
-    assert_eq!(err.message, r#"[antigravity-oauth] token refresh 401: {"error":"nope","refresh_token":"[REDACTED]"}"#);
+    assert_eq!(err.message, r#"Antigravity OAuth token refresh failed (401): {"error":"nope","refresh_token":"[REDACTED]"}"#);
 }
 
 fn adc_json() -> String {
@@ -468,7 +468,7 @@ async fn a_gcloud_logins_refusals_say_what_to_do() {
     assert_eq!(err.status, Some(403));
     assert!(
         err.message.starts_with(
-            "[vertex-ai] The gcloud account me@example.com does not have permission to use Vertex AI in project p. \
+            "The gcloud account me@example.com does not have permission to use Vertex AI in project p. \
              Grant it the Vertex AI User role (roles/aiplatform.user), then try again. (HTTP 403: "
         ),
         "{}",

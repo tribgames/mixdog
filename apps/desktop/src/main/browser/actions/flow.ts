@@ -54,14 +54,18 @@ export const flowActions = defineBrowserActions({
       }
     });
     signal?.throwIfAborted();
+    const reportBaseline = services.state?.peek(guest)?.refSet;
     if (!matched) {
       const waited = describeBrowserPostcondition(expected);
       let outcome = { text: '' };
       if (!command.internalStep) {
-        outcome = await reply.snapshotResult(guest, command, signal, { targetIsBackground }).catch((error) => {
-          if (signal?.aborted) throw signal.reason || error;
-          return { text: `Final snapshot failed: ${error instanceof Error ? error.message : String(error)}` };
-        });
+        const timeoutCommand = command.snapshot === 'none' ? { ...command, snapshot: undefined } : command;
+        outcome = await reply
+          .snapshotResult(guest, timeoutCommand, signal, { targetIsBackground, reportBaseline })
+          .catch((error) => {
+            if (signal?.aborted) throw signal.reason || error;
+            return { text: `Final snapshot failed: ${error instanceof Error ? error.message : String(error)}` };
+          });
       }
       signal?.throwIfAborted();
       throw new Error(
@@ -73,11 +77,11 @@ export const flowActions = defineBrowserActions({
     const elapsed = Date.now() - startedAt;
     const outcome = command.internalStep
       ? { text: '' }
-      : await reply.snapshotResult(guest, command, signal, { targetIsBackground });
+      : await reply.snapshotResult(guest, command, signal, { targetIsBackground, reportBaseline });
     signal?.throwIfAborted();
     return {
       ...outcome,
-      text: `Condition met after ${elapsed}ms.\n\n${outcome.text}`,
+      text: outcome.text ? `Condition met after ${elapsed}ms.\n\n${outcome.text}` : `Condition met after ${elapsed}ms.`,
     };
   },
 });

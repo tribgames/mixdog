@@ -41,7 +41,7 @@ const SEQUENCE_STEP_ACTIONS: [&str; 8] = ["click", "fill", "type", "select", "ho
 const PAGE_TARGET: [&str; 2] = ["tab", "background"];
 const SNAPSHOT_FILTERS: [&str; 4] = ["query", "viewportOnly", "maxElements", "maxChars"];
 const SCREENSHOT_OPTIONS: [&str; 4] = ["fullPage", "format", "quality", "image_output"];
-const POST_ACTION: [&str; 3] = ["expect", "settleMs", "brief"];
+const POST_ACTION: [&str; 4] = ["expect", "settleMs", "brief", "snapshot"];
 
 /// One action's accepted input fields and the alternative groups of which one must be present.
 struct Contract {
@@ -127,14 +127,14 @@ fn contracts() -> Vec<Contract> {
         row("sequence", with_post(&["steps"]), &[&["steps"]]),
         row("read", pt(&["query", "maxChars", "offset"]), &[]),
         row("extract", pt(&["selector", "attributes", "limit", "maxChars"]), &[&["selector"]]),
-        row("wait", pt(&["query", "viewportOnly", "maxElements", "maxChars", "text", "textGone", "url", "timeoutMs"]), &[]),
+        row("wait", pt(&["query", "viewportOnly", "maxElements", "maxChars", "brief", "snapshot", "text", "textGone", "url", "timeoutMs"]), &[]),
         row("status", page.clone(), &[]),
         row("console", pt(&["level", "query", "limit"]), &[]),
         row("network", pt(&["requestId", "resourceTypes", "limit", "frameLimit", "maxChars", "query"]), &[]),
         row("intercept", pt(&["operation", "url", "resourceTypes", "abort", "body", "ruleId"]), &[]),
         row("init_script", pt(&["operation", "script", "scriptId"]), &[]),
         row("list_tabs", vec![], &[]),
-        row("close_tab", vec!["tab"], &[&["tab"]]),
+        row("close_tab", vec!["tab", "tabs", "all"], &[]),
         row("downloads", vec!["downloadId", "wait", "attach", "timeoutMs"], &[]),
         row("open", page, &[]),
         row("hide", vec![], &[]),
@@ -154,6 +154,12 @@ fn utf16_len(s: &str) -> usize {
 pub struct BrowserCall {
     pub action: String,
     pub input: Map<String, Value>,
+}
+
+/// Whether a `browser` call may change something: every action but the pure observations the engine lets overlap on a page
+/// ([`mixdog_browser_engine::limits::is_read_only_action`]), its action read as [`validate`] reads it.
+pub fn browser_call_mutates(args: &Value) -> bool {
+    !args.get("action").and_then(Value::as_str).map(str::trim).is_some_and(mixdog_browser_engine::limits::is_read_only_action)
 }
 
 /// Validates a call of `tool` (`browser` or `browser_devtools`); `schema_fields` is the input
@@ -233,7 +239,7 @@ fn bounded_fields(action: &str, input: &Map<String, Value>, schema: &Map<String,
             return Err(format!("browser action \"{action}\" input.{name} must be a string of at most {limit} characters"));
         }
     }
-    for (name, count, item) in [("modifiers", 4, 20), ("paths", 10, 32_767), ("resourceTypes", 20, 40), ("values", 100, 4_096)] {
+    for (name, count, item) in [("modifiers", 4, 20), ("paths", 10, 32_767), ("resourceTypes", 20, 40), ("values", 100, 4_096), ("tabs", 24, 64)] {
         let Some(value) = input.get(name) else { continue };
         let ok = value.as_array().is_some_and(|a| a.len() <= count && a.iter().all(|v| v.as_str().is_some_and(|s| utf16_len(s) <= item)));
         if !ok {
@@ -264,14 +270,17 @@ fn target_form(action: &str, c: &Contract, input: &Map<String, Value>) -> Result
 type Rule = fn(&str, &Map<String, Value>) -> Result<(), String>;
 
 /// Action-specific rules, in the order they are reported.
-const RULES: [Rule; 14] = [
+const RULES: [Rule; 17] = [
     navigate_rule,
+    wait_rule,
     fill_fields_rule,
     sensitive_fill_rule,
     scroll_rule,
     screenshot_options_rule,
     snapshot_target_rule,
     screenshot_format_rule,
+    snapshot_option_rule,
+    close_tab_rule,
     touch_click_rule,
     sequence_rule,
     save_trace_rule,
@@ -292,6 +301,52 @@ fn string_len(value: &str) -> usize {
 fn navigate_rule(action: &str, input: &Map<String, Value>) -> Result<(), String> {
     if action == "navigate" && !has_value(input, "url") && input.get("reload") != Some(&Value::Bool(true)) {
         return Err("browser action \"navigate\" requires input.url or input.reload=true".to_owned());
+    }
+    Ok(())
+}
+
+fn wait_rule(action: &str, input: &Map<String, Value>) -> Result<(), String> {
+    if action != "wait" {
+        return Ok(());
+    }
+    let nonblank = |name: &str| input.get(name).and_then(Value::as_str).is_some_and(|s| !s.js_trim().is_empty());
+    if !nonblank("text") && !nonblank("textGone") && !nonblank("url") {
+        return Err("browser action \"wait\" requires input.text, input.textGone, or input.url".to_owned());
+    }
+    Ok(())
+}
+
+fn snapshot_option_rule(action: &str, input: &Map<String, Value>) -> Result<(), String> {
+    let Some(value) = input.get("snapshot") else { return Ok(()) };
+    let Some(mode) = value.as_str().filter(|m| matches!(*m, "none" | "brief" | "full")) else {
+        return Err(format!("browser action \"{action}\" input.snapshot must be \"none\", \"brief\", or \"full\""));
+    };
+    if mode == "none" && input.get("brief") == Some(&Value::Bool(true)) {
+        return Err(format!("browser action \"{action}\" cannot combine input.snapshot=\"none\" with input.brief=true"));
+    }
+    Ok(())
+}
+
+fn close_tab_rule(action: &str, input: &Map<String, Value>) -> Result<(), String> {
+    if action != "close_tab" {
+        return Ok(());
+    }
+    let has_tab = input.get("tab").and_then(Value::as_str).is_some_and(|s| !s.js_trim().is_empty());
+    let has_tabs = match input.get("tabs") {
+        None => false,
+        Some(Value::Array(items)) if !items.is_empty() && items.iter().all(|v| v.as_str().is_some_and(|s| !s.js_trim().is_empty())) => true,
+        Some(_) => return Err("browser action \"close_tab\" input.tabs must be a non-empty array of tab names or page IDs".to_owned()),
+    };
+    let all = match input.get("all") {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return Err("browser action \"close_tab\" input.all must be a boolean".to_owned()),
+    };
+    if all && (input.contains_key("tab") || input.contains_key("tabs")) {
+        return Err("browser action \"close_tab\" cannot combine input.all=true with input.tab or input.tabs".to_owned());
+    }
+    if !has_tab && !has_tabs && !all {
+        return Err("browser action \"close_tab\" requires input.tab, input.tabs, or input.all=true".to_owned());
     }
     Ok(())
 }
@@ -727,9 +782,9 @@ mod tests {
 
     #[test]
     fn query_regex_is_compile_checked_like_the_page_engine() {
-        assert!(check("browser", json!({"action":"wait","input":{"query":"/a+(b|c)/i"}})).is_ok());
-        assert!(check("browser", json!({"action":"wait","input":{"query":"/[a-z]+(?=x)/"}})).is_ok());
-        let err = check("browser", json!({"action":"wait","input":{"query":"/(/"}})).unwrap_err();
+        assert!(check("browser", json!({"action":"wait","input":{"text":"Ready","query":"/a+(b|c)/i"}})).is_ok());
+        assert!(check("browser", json!({"action":"wait","input":{"text":"Ready","query":"/[a-z]+(?=x)/"}})).is_ok());
+        let err = check("browser", json!({"action":"wait","input":{"text":"Ready","query":"/(/"}})).unwrap_err();
         assert_eq!(err, "browser action \"wait\" input.query regular expression is invalid: Invalid regular expression: /(/: Unterminated group");
         assert_eq!(
             check("browser", json!({"action":"read","input":{"query":"/a/g"}})).unwrap_err(),
@@ -1056,6 +1111,60 @@ mod tests {
             assert_eq!(refused(tool, args.clone()), want, "{tool} {args}");
         }
         assert!(validate("browser", &json!({"action": "click", "input": {"ref": "e1"}}), &browser).is_ok());
+    }
+
+    #[test]
+    fn snapshot_close_tab_wait_and_schema_wording_contracts() {
+        let browser_spec = spec_from_def(include_str!("defs/browser.json"), false, &[]);
+        let browser = browser_spec.input_schema["properties"]["input"]["properties"].as_object().cloned().unwrap_or_default();
+
+        // Finding #4, #10, #11: opt-in snapshot control on mutations, evaluate, and wait.
+        for args in [
+            json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "none"}}),
+            json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "brief"}}),
+            json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "full"}}),
+            json!({"action": "evaluate", "input": {"script": "1", "snapshot": "none"}}),
+            json!({"action": "wait", "input": {"text": "Ready", "brief": true}}),
+            json!({"action": "wait", "input": {"text": "Ready", "snapshot": "none"}}),
+        ] {
+            assert!(validate("browser", &args, &browser).is_ok(), "{args}");
+        }
+        assert_eq!(
+            validate("browser", &json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "minimal"}}), &browser).unwrap_err(),
+            "browser action \"click\" input.snapshot must be \"none\", \"brief\", or \"full\""
+        );
+        assert_eq!(
+            validate("browser", &json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "none", "brief": true}}), &browser).unwrap_err(),
+            "browser action \"click\" cannot combine input.snapshot=\"none\" with input.brief=true"
+        );
+
+        // Finding #8: close_tab accepts single tab, tabs array, or all:true, and rejects contradictions.
+        for args in [
+            json!({"action": "close_tab", "input": {"tab": "alpha"}}),
+            json!({"action": "close_tab", "input": {"tabs": ["alpha", "beta"]}}),
+            json!({"action": "close_tab", "input": {"all": true}}),
+        ] {
+            assert!(validate("browser", &args, &browser).is_ok(), "{args}");
+        }
+        assert!(validate("browser", &json!({"action": "close_tab", "input": {}}), &browser).is_err());
+        assert!(validate("browser", &json!({"action": "close_tab", "input": {"tabs": []}}), &browser).is_err());
+        assert!(validate("browser", &json!({"action": "close_tab", "input": {"all": true, "tab": "alpha"}}), &browser).is_err());
+
+        // Finding #9: navigate rejects mode and accepts includeScreenshot; wait requires a condition; scroll accepts text.
+        assert_eq!(
+            validate("browser", &json!({"action": "navigate", "input": {"url": "https://example.test", "mode": "visual"}}), &browser).unwrap_err(),
+            "browser action \"navigate\" does not accept input field(s): mode"
+        );
+        assert!(validate("browser", &json!({"action": "navigate", "input": {"url": "https://example.test", "includeScreenshot": true}}), &browser).is_ok());
+        assert!(validate("browser", &json!({"action": "wait", "input": {}}), &browser).is_err());
+        for args in [
+            json!({"action": "wait", "input": {"text": "Ready"}}),
+            json!({"action": "wait", "input": {"textGone": "Loading"}}),
+            json!({"action": "wait", "input": {"url": "/done"}}),
+            json!({"action": "scroll", "input": {"text": "Pricing"}}),
+        ] {
+            assert!(validate("browser", &args, &browser).is_ok(), "{args}");
+        }
     }
 }
 

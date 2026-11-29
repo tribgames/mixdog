@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": true
   },
-  "description": "Fuzzy filename/directory path lookup; returns paths only. Only when the target path is unknown and cannot be directly resolved but a fragment is known; general discovery: glob.",
+  "description": "Fuzzy file/dir path lookup; paths only (dirs end with /). Use when path is unknown but fragment is known; general: glob.",
   "inputSchema": {
     "type": "object",
     "properties": {

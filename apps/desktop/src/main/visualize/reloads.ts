@@ -168,7 +168,7 @@ export function createReloads(
         // A gone file warns once, not on every look while it stays gone.
         tab.loadedStamp = stamp;
         if (!tab.missing) {
-          console.warn('visualize reload failed:', (error as Error).message);
+          console.warn('visualize file missing:', (error as Error).message);
           markFileTabMissing(sessions.get(sessionId), tab);
           if (mode === 'reload') ctx.publish(sessionId);
           else commitLeaseRefresh(sessionId, tab);

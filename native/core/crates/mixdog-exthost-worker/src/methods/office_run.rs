@@ -215,6 +215,11 @@ mod tests {
 
 pub(super) fn register(registry: &mut Registry) {
     registry.register("office.run", office_run);
+    registry.on_release(|thread| async move {
+        if let Some(office) = OFFICE.get() {
+            office.engine.release_thread(&thread).await;
+        }
+    });
     // The worker's end: `closeOfficeSessions`. A process that never ran an Office call has nothing to give back.
     registry.on_exit(|| async {
         if let Some(office) = OFFICE.get() {

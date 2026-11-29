@@ -5,6 +5,7 @@ import { X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { t } from '../i18n';
 import { record } from '../record-utils';
+import { WordedError } from '../worded-error';
 
 export type PairRow = { key: string; value: string };
 
@@ -19,9 +20,9 @@ export function pairRecord(values: PairRow[], field: string): Record<string, str
     const key = row.key.trim();
     const value = row.value;
     if (!key && !value.trim()) continue;
-    if (!key) throw new Error(t('{{field}} contains a value without a key.', { field }));
+    if (!key) throw new WordedError(t('{{field}} contains a value without a key.', { field }));
     if (Object.hasOwn(result, key)) {
-      throw new Error(t('{{field}} contains duplicate key "{{key}}".', { field, key }));
+      throw new WordedError(t('{{field}} contains duplicate key "{{key}}".', { field, key }));
     }
     result[key] = value;
   }

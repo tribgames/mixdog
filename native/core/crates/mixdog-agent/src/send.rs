@@ -1415,8 +1415,7 @@ impl Run {
             };
             let prior = self.retry.sequence_retries().saturating_sub(used.max(1));
             let max = raw_max.min(sequence_cap.saturating_sub(prior)).max(used.max(1));
-            let mut payload =
-                mixdog_ai::retry::stage::reconnecting(&decide_on, used + 1, max.saturating_add(1), delay, u64::try_from(self.env.clock.now_ms()).unwrap_or(0));
+            let mut payload = mixdog_ai::retry::stage::reconnecting(&decide_on, used, max, delay, u64::try_from(self.env.clock.now_ms()).unwrap_or(0));
             self.scheduled(&mut payload, &next, delay, &format!("{reason:?}"), replay_safe);
             self.emit(RunEvent::Stage(Stage::Reconnecting { attempt: used, max, delay, reason, payload: Some(payload) }));
             self.retry_wait(delay).await?;
@@ -1594,7 +1593,10 @@ impl Run {
                 return Err(AgentError::Outside(outside));
             }
             // The error as given: after a chain that ran out it names every model tried.
-            RouteDecision::Surface(surface) => return Ok(Route::Surface(Box::new(surface.error))),
+            RouteDecision::Surface(surface) => {
+                self.skipped_fallbacks = surface.skipped_fallbacks;
+                return Ok(Route::Surface(Box::new(surface.error)));
+            }
             RouteDecision::Fail(message) => return Err(AgentError::RouteFailed(message)),
         };
         self.seat_route(switch);
@@ -3348,24 +3350,28 @@ mod retry_escalation_tests {
         unavailable.status = Some(503);
 
         // Tightened fallback budget (max_retries=1, skip_recovery=true) on codex_default (request=4, recovery=3):
-        // Reconnecting must report max=1 (payload max=2), never max=4 or max=7.
+        // Reconnecting must report retry 1/1, never max=4 or max=7.
         for error in [connect.clone(), unavailable] {
             let out = run_failures(RetryPolicy::codex_default(), Arc::new(FallbackAwareRetryDecider::new(Arc::new(|| true))), error, false).await;
             assert_eq!(out.reconnecting.len(), 1);
             let (attempt, max, payload) = &out.reconnecting[0];
             assert_eq!((*attempt, *max), (1, 1), "stage must report tightened max=1, not uncapped row max");
             let payload = payload.as_ref().expect("reconnecting payload");
-            assert_eq!(payload["attempt"], serde_json::json!(2));
-            assert_eq!(payload["max"], serde_json::json!(2));
+            assert_eq!(payload["attempt"], serde_json::json!(1));
+            assert_eq!(payload["max"], serde_json::json!(1));
+            assert!(payload["message"].as_str().unwrap().contains("· retry 1/1"), "{}", payload["message"]);
         }
 
-        // xAI configures 14 request retries, hard-capped at 12: Reconnecting must report max=12 (payload max=13).
+        // xAI configures 14 request retries, hard-capped at 12: Reconnecting must report retry 1/12..=12/12.
         let xai = mixdog_ai::providers::compat::retry::xai();
         let out = run_failures(xai, Arc::new(StandardRetryDecider), connect.clone(), false).await;
         assert_eq!(out.reconnecting.len(), MAX_RETRIES_HARD_CAP as usize);
         let pairs: Vec<(u32, u32)> = out.reconnecting.iter().map(|(a, m, _)| (*a, *m)).collect();
         assert_eq!(pairs, (1..=MAX_RETRIES_HARD_CAP).map(|a| (a, MAX_RETRIES_HARD_CAP)).collect::<Vec<_>>());
-        assert_eq!(out.reconnecting[0].2.as_ref().unwrap()["max"], serde_json::json!(MAX_RETRIES_HARD_CAP + 1));
+        let first_payload = out.reconnecting[0].2.as_ref().unwrap();
+        assert_eq!(first_payload["attempt"], serde_json::json!(1));
+        assert_eq!(first_payload["max"], serde_json::json!(MAX_RETRIES_HARD_CAP));
+        assert!(first_payload["message"].as_str().unwrap().contains(&format!("· retry 1/{MAX_RETRIES_HARD_CAP}")), "{}", first_payload["message"]);
 
         // Request (4) -> Connection (13 uncapped, 8 remaining under 12 hard cap): Connection reports max=8, not 13.
         let out = run_failures(RetryPolicy::codex_default(), Arc::new(StandardRetryDecider), connect, false).await;

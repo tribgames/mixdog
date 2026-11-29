@@ -826,7 +826,14 @@ async fn an_empty_pc_listing_keeps_its_completeness_through_the_ssh_catalog() {
         }
 
         async fn list_roster(&self) -> Result<p::ListedRoster, p::ProviderError> {
-            Ok(p::ListedRoster { rows: Vec::new(), provenance: p::Provenance::Proxied { complete: self.0 }, identity: Default::default() })
+            Ok(p::ListedRoster {
+                rows: Vec::new(),
+                provenance: p::Provenance::Proxied { complete: self.0 },
+                identity: Default::default(),
+                cause: None,
+                rest: None,
+                on_published: None,
+            })
         }
     }
 
@@ -841,8 +848,129 @@ async fn an_empty_pc_listing_keeps_its_completeness_through_the_ssh_catalog() {
         let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into())));
         let listing = remote.listing().await.unwrap();
         assert!(listing.rows.is_empty());
-        assert_eq!(listing.stale.is_none(), complete);
+        assert_eq!(listing.complete, complete);
     }
+}
+
+/// Regression: a listing that failed on the PC with nothing to show reaches the server as the PC's outcome, with the PC's
+/// kind and reason, and the server tells it exactly when the PC does: an expired sign-in and a cause its source marked
+/// lasting are told, a timeout is not.
+#[tokio::test(start_paused = true)]
+async fn a_failed_pc_listing_is_told_on_the_server_as_on_the_pc() {
+    use mixdog_ai::catalog::{CatalogService, ListingReason, ModelSource};
+
+    struct Failing(p::ProviderError);
+
+    #[async_trait]
+    impl p::ModelListing for Failing {
+        async fn list_models(&self) -> Result<Vec<p::ModelRecord>, p::ProviderError> {
+            Err(self.0.clone())
+        }
+    }
+
+    let failed = |kind, message: &str, lasting| {
+        let mut error = p::ProviderError::new(kind, p::DeliveryState::NotSent);
+        error.message = message.to_owned();
+        error.lasting = lasting;
+        error
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    for (error, told) in [
+        (failed(p::ErrorKind::Auth, "OpenCode sign-in expired: refresh rejected", false), true),
+        (failed(p::ErrorKind::Transient, "the stored login cannot be read right now", true), true),
+        (failed(p::ErrorKind::Transient, "the provider did not answer in time", false), false),
+    ] {
+        let mut pc = loopback([]).await;
+        let io = mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+        let source = ModelSource::new("mock".into(), Arc::new(Failing(error.clone())));
+        let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
+        pc.0.catalog = Arc::new(CatalogService::cold_start(Default::default(), vec![source], metadata).await);
+        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into())));
+        let listing = remote.listing().await.expect("the PC answers its outcome");
+        assert!(listing.rows.is_empty() && !listing.complete, "the PC listed nothing");
+        let refused = listing.reason.expect("the PC's reason crosses with its rows");
+        assert_eq!((refused.kind, refused.message.as_str()), (error.kind, error.message.as_str()), "the PC's own failure");
+        assert_eq!(ListingReason::answered("mock", &refused).told, told, "{}", error.message);
+    }
+}
+
+/// Regression: a roster the PC shows in place of its provider's answer, empty or not, crosses with the reason the PC's
+/// listing stated (a Codex sign-in the provider refused, with no roster kept or one kept): the server's catalog holds the
+/// same rows, not complete, and tells the refusal.
+#[tokio::test(start_paused = true)]
+async fn a_stale_pc_roster_carries_its_reason_to_the_server() {
+    use mixdog_ai::catalog::{CatalogService, ModelSource};
+
+    struct Refused(Vec<p::ModelRecord>);
+
+    #[async_trait]
+    impl p::ModelListing for Refused {
+        async fn list_models(&self) -> Result<Vec<p::ModelRecord>, p::ProviderError> {
+            Ok(self.list_roster().await?.rows)
+        }
+
+        async fn list_roster(&self) -> Result<p::ListedRoster, p::ProviderError> {
+            let mut refusal = p::ProviderError::new(p::ErrorKind::Auth, p::DeliveryState::Accepted);
+            refusal.status = Some(401);
+            refusal.message = "Sign in to ChatGPT again.".into();
+            Ok(p::ListedRoster {
+                rows: self.0.clone(),
+                provenance: p::Provenance::Seed,
+                identity: Default::default(),
+                cause: Some(refusal),
+                rest: None,
+                on_published: None,
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let io = || mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+    for kept in [Vec::new(), vec![p::ModelRecord::new("gpt-kept")]] {
+        let mut pc = loopback([]).await;
+        let source = ModelSource::new("mock".into(), Arc::new(Refused(kept.clone())));
+        let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io());
+        pc.0.catalog = Arc::new(CatalogService::cold_start(Default::default(), vec![source], metadata).await);
+        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into())));
+        let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io());
+        let server = CatalogService::cold_start(Default::default(), vec![remote], metadata).await;
+        server.refresh().await;
+        let snapshot = server.snapshot();
+        let id = mixdog_protocol::ProviderId::from("mock");
+        assert_eq!(snapshot.models_of(&id).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
+        assert!(!matches!(snapshot.status.get(&id), Some(mixdog_ai::catalog::ProviderStatus::Ok)), "{:?}", snapshot.status);
+        let reason = snapshot.reason(&id).unwrap_or_else(|| panic!("no reason crossed: {:?}", snapshot.status));
+        assert!(reason.told && reason.message == "Sign in to ChatGPT again.", "{reason:?}");
+    }
+}
+
+/// Regression: with no PC connected, a proxied listing fails with the cause the user can act on (open the app on the PC),
+/// so the server's catalog tells it instead of loading without end.
+#[tokio::test(start_paused = true)]
+async fn a_listing_with_no_pc_connected_is_told() {
+    use mixdog_ai::catalog::{CatalogService, ModelSource};
+
+    struct NoPc;
+
+    #[async_trait]
+    impl ModelProxyTransport for NoPc {
+        async fn execute(&self, _: Value, _: &mut (dyn FnMut(Value) + Send), _: &CancellationToken) -> Result<Value, ProxyError> {
+            Err(ProxyError::Absent("model proxy unavailable: no desktop client is connected to run model calls".into()))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let io = mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+    let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(NoPc), "mock".into())));
+    let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
+    let server = CatalogService::cold_start(Default::default(), vec![remote], metadata).await;
+    server.refresh().await;
+    let reason = server.snapshot().reason(&mixdog_protocol::ProviderId::from("mock")).cloned().expect("the failed listing states why");
+    assert!(reason.told && reason.answered, "{reason:?}");
+    assert_eq!(reason.message, "model proxy unavailable: no desktop client is connected to run model calls");
 }
 
 #[tokio::test(flavor = "current_thread")]

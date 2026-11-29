@@ -35,7 +35,7 @@ async function targetPoint(
       guest,
       refRecovery,
       ref,
-      (recovered) => services.refPoints.resolveRefPoint(guest, recovered, signal),
+      (recovered) => services.refPoints.resolveRefPoint(guest, recovered, signal, command),
       signal
     );
   }
@@ -98,7 +98,7 @@ export const pointerActions = defineBrowserActions({
           guest,
           context.refRecovery,
           destinationRef as string,
-          (ref) => services.refPoints.resolveRefPoint(guest, ref, signal),
+          (ref) => services.refPoints.resolveRefPoint(guest, ref, signal, command),
           signal
         )
       : await targetPoint(context, undefined, command.targetX, command.targetY, 'drag target');

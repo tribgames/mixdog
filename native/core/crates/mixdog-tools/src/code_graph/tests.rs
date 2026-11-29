@@ -58,25 +58,26 @@ fn run_with(input: Value, cwd: &Path) -> super::dispatch::Answer {
 #[test]
 fn a_build_reuses_cached_files_only_while_their_signature_matches() {
     let (_tmp, root) = project_with_sentinel();
+    fs::write(root.join("src/a.mjs"), "export const alpha_sym = 1;\n").unwrap();
+    fs::write(root.join("src/b.mjs"), "import { alpha_sym } from './a.mjs';\nexport const b = alpha_sym;\n").unwrap();
     let (cache_dir, cache) = no_cache();
     let symbol_of = |graph: &super::graph::Graph| graph.node("src/a.mjs").unwrap().symbols.get(0).name.to_owned();
     let first = super::graph::Graph::build(&root, &[], &cache).unwrap();
-    assert_eq!(symbol_of(&first), "a");
+    assert_eq!(symbol_of(&first), "alpha_sym");
     cache.flush().unwrap();
     // Alter the cached copy in place: a build that answers with it has reused the entry.
     let payload =
-        fs::read_dir(cache_dir.path().join("cache")).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap() != "manifest.json").unwrap();
-    let stored = fs::read_to_string(&payload).unwrap();
-    assert!(stored.contains(r#""name":"a""#), "{stored}");
-    assert!(!stored.contains("export const a"), "the payload holds no source text: {stored}");
-    fs::write(&payload, stored.replace(r#""name":"a""#, r#""name":"zz""#)).unwrap();
+        fs::read_dir(cache_dir.path().join("cache")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "cgidx")).unwrap();
+    let stored = fs::read(&payload).unwrap();
+    assert!(!stored.windows(b"export const alpha_sym".len()).any(|w| w == b"export const alpha_sym"), "the payload holds no source text");
+    super::store::patch_symbol_text_in_idx(&payload, "alpha_sym", "omega_sym");
     let reused = super::graph::Graph::build(&root, &[], &cache).unwrap();
-    assert_eq!(symbol_of(&reused), "zz", "an unchanged file comes from the cache");
+    assert_eq!(symbol_of(&reused), "omega_sym", "an unchanged file comes from the cache");
     // A changed file (new size) is read and parsed again.
-    fs::write(root.join("src/a.mjs"), "export const a = 123;\n").unwrap();
+    fs::write(root.join("src/a.mjs"), "export const alpha_sym = 123;\n").unwrap();
     let reparsed = super::graph::Graph::build(&root, &[], &cache).unwrap();
-    assert_eq!(symbol_of(&reparsed), "a");
-    assert_eq!(reparsed.node("src/a.mjs").unwrap().read().text(), "export const a = 123;\n");
+    assert_eq!(symbol_of(&reparsed), "alpha_sym");
+    assert_eq!(reparsed.node("src/a.mjs").unwrap().read().text(), "export const alpha_sym = 123;\n");
     assert_eq!(reparsed.node("src/b.mjs").unwrap().resolved_imports, vec!["src/a.mjs".to_owned()]);
 }
 
@@ -757,14 +758,8 @@ fn a_disk_reload_admits_records_with_a_digest_and_parses_those_without() {
     let graph = reloaded.graph(&root, &[]).unwrap();
     assert_eq!(parsed(), before, "unchanged stamps are not read again");
     assert_eq!(view(&graph).1, "export function f() { return g(); }\n");
-    let payload = fs::read_dir(&cache_dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|e| e == "json") && p.file_name().unwrap() != "manifest.json")
-        .unwrap();
-    let stripped = regex::Regex::new(r#""digest":"[0-9a-f]{64}""#).unwrap().replace_all(&fs::read_to_string(&payload).unwrap(), r#""digest":"""#).into_owned();
-    fs::write(&payload, stripped).unwrap();
+    let payload = fs::read_dir(&cache_dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "cgidx")).unwrap();
+    super::store::strip_digests_in_idx(&payload);
     let before = parsed();
     let reparsed = super::GraphCache::new(cache_dir).graph(&root, &[]).unwrap();
     assert_eq!(parsed() - before, 2, "records without a digest are parsed again");
@@ -1771,16 +1766,17 @@ fn measure_the_heap_of_this_repositorys_graph() {
         let weight: u64 = calls.iter().map(|c| (std::mem::size_of_val(c) + c.name.len() + c.recv.len() + c.in_symbol.len()) as u64).sum();
         (count + calls.len(), bytes + weight)
     });
+    let compact_call_bytes: u64 = graph.nodes.iter().filter_map(|n| n.compact_calls()).map(|c| c.heap_bytes()).sum();
     let symbols: usize = graph.nodes.iter().map(|n| n.symbols.len()).sum();
     let symbol_bytes: u64 = graph.nodes.iter().map(|n| n.symbols.heap_bytes()).sum();
     let token_count: usize = graph.nodes.iter().map(|n| n.tokens.len()).sum();
     println!(
-        "calls={calls} ({:.1}MiB if kept) symbols={symbols} ({:.1}MiB) tokens={token_count} unique_tokens={} (unique text {:.1}MiB) call_cache={:?}",
+        "calls={calls} ({:.1}MiB if raw, {:.1}MiB compact) symbols={symbols} ({:.1}MiB) tokens={token_count} unique_tokens={} (unique text {:.1}MiB)",
         call_bytes as f64 / 1048576.0,
+        compact_call_bytes as f64 / 1048576.0,
         symbol_bytes as f64 / 1048576.0,
         words.len(),
         words.iter().map(|t| t.len()).sum::<usize>() as f64 / 1048576.0,
-        super::graph::call_site_cache_state()
     );
     cache.flush().unwrap();
     let payload: u64 =
@@ -2597,7 +2593,7 @@ fn the_disk_catalog_forgets_a_root_without_a_graph_in_memory() {
     let cache_dir = dir.path().join("cache");
     let (removed, kept) = super::engine::DiskCatalog::new(cache_dir.clone()).forget(&gone);
     assert!(kept.is_empty(), "{kept:?}");
-    assert!(removed.iter().any(|name| name.starts_with("manifest:")) && removed.iter().any(|name| name.ends_with(".json")), "{removed:?}");
+    assert!(removed.iter().any(|name| name.starts_with("manifest:")) && removed.iter().any(|name| name.ends_with(".cgidx")), "{removed:?}");
     let after = super::GraphCache::new(cache_dir.clone());
     assert_eq!(after.roots(), [stays.clone()]);
     assert!(after.load(&gone).is_none() && after.load(&stays).is_some());
@@ -2608,4 +2604,519 @@ fn the_disk_catalog_forgets_a_root_without_a_graph_in_memory() {
     let missing = dir.path().join("never");
     assert_eq!(super::engine::DiskCatalog::new(missing.clone()).forget(&gone), (Vec::new(), Vec::new()));
     assert!(!missing.exists());
+}
+
+// ---- audit findings regression tests (findings 1, 2, 3, 4, 5, 7, 8, 9, 10, 12) ----
+
+#[test]
+fn scoped_references_do_not_inherit_unrelated_language_declaration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    fs::write(root.join("package.json"), "{}\n").unwrap();
+    fs::write(root.join("types.ts"), "export type Shared = string;\n").unwrap();
+    fs::create_dir_all(root.join("crates/deep/src")).unwrap();
+    fs::write(root.join("crates/deep/Cargo.toml"), "[package]\nname = \"deep\"\n").unwrap();
+    fs::write(root.join("crates/deep/src/lib.rs"), "pub type Shared = u32;\npub mod use_it;\n").unwrap();
+    fs::write(root.join("crates/deep/src/use_it.rs"), "use crate::Shared;\npub fn take(v: Shared) -> Shared { v }\n").unwrap();
+
+    let answer = run_with(serde_json::json!({ "mode": "references", "symbols": "Shared", "files": "crates/deep/src" }), &root);
+    assert!(answer.text.contains("crates/deep/src/lib.rs"), "declaration should be Rust: {}", answer.text);
+    assert!(answer.text.contains("crates/deep/src/use_it.rs:2:"), "scoped Rust references must appear: {}", answer.text);
+    assert!(!answer.text.contains("types.ts"), "shallow TS declaration must not hijack Rust scope: {}", answer.text);
+}
+
+#[test]
+fn rust_qualified_and_cross_crate_calls_appear_in_callers_and_dependents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"crates/alpha\", \"crates/beta\"]\n").unwrap();
+    fs::create_dir_all(root.join("crates/alpha/src/sub")).unwrap();
+    fs::create_dir_all(root.join("crates/beta/src")).unwrap();
+    fs::write(root.join("crates/alpha/Cargo.toml"), "[package]\nname = \"alpha\"\n").unwrap();
+    fs::write(root.join("crates/beta/Cargo.toml"), "[package]\nname = \"beta\"\n").unwrap();
+    fs::write(root.join("crates/alpha/src/lib.rs"), "pub mod a;\npub mod caller_crate;\npub mod sub;\n").unwrap();
+    fs::write(root.join("crates/alpha/src/a.rs"), "pub fn ping() -> u32 { 1 }\n").unwrap();
+    fs::write(root.join("crates/alpha/src/caller_crate.rs"), "pub fn run_crate() -> u32 { crate::a::ping() }\n").unwrap();
+    fs::write(root.join("crates/alpha/src/sub/mod.rs"), "pub fn run_super() -> u32 { super::a::ping() }\n").unwrap();
+    fs::write(root.join("crates/beta/src/lib.rs"), "pub fn run_other() -> u32 { alpha::a::ping() }\n").unwrap();
+
+    let callers = run_with(serde_json::json!({ "mode": "callers", "symbols": "ping" }), &root);
+    assert!(callers.text.contains("crates/alpha/src/caller_crate.rs:1:"), "{}", callers.text);
+    assert!(callers.text.contains("crates/alpha/src/sub/mod.rs:1:"), "{}", callers.text);
+    assert!(callers.text.contains("crates/beta/src/lib.rs:1:"), "{}", callers.text);
+
+    let deps = run_with(serde_json::json!({ "mode": "dependents", "files": "crates/alpha/src/a.rs" }), &root);
+    assert!(deps.text.contains("crates/alpha/src/caller_crate.rs"), "{}", deps.text);
+    assert!(deps.text.contains("crates/alpha/src/sub/mod.rs"), "{}", deps.text);
+    assert!(deps.text.contains("crates/beta/src/lib.rs"), "{}", deps.text);
+}
+
+#[test]
+fn rust_pub_use_reexport_facade_forwards_callers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    fs::create_dir_all(root.join("src/exec")).unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+    fs::write(root.join("src/lib.rs"), "pub mod exec;\npub fn top() { crate::exec::norm(); }\n").unwrap();
+    fs::write(root.join("src/exec/mod.rs"), "mod task;\nmod shell;\npub(crate) use task::norm;\n").unwrap();
+    fs::write(root.join("src/exec/task.rs"), "pub(crate) fn norm() {}\n").unwrap();
+    fs::write(root.join("src/exec/shell.rs"), "use super::norm;\npub fn run() { norm(); }\n").unwrap();
+
+    let callers = run_with(serde_json::json!({ "mode": "callers", "symbols": "norm" }), &root);
+    assert!(callers.text.contains("src/exec/shell.rs:2:"), "re-exported use super::norm caller must appear: {}", callers.text);
+    assert!(callers.text.contains("src/lib.rs:2:"), "qualified crate::exec::norm caller through facade must appear: {}", callers.text);
+}
+
+#[test]
+fn references_honour_limit_above_200_and_report_scan_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("package.json"), "{}\n").unwrap();
+    fs::write(root.join("src/def.mjs"), "export const manyRef = 1;\n").unwrap();
+    let mut body = String::from("import { manyRef } from './def.mjs';\nexport function useAll() {\n  let s = 0;\n");
+    for _ in 0..250 {
+        body.push_str("  s += manyRef;\n");
+    }
+    body.push_str("  return s;\n}\n");
+    fs::write(root.join("src/use.mjs"), body).unwrap();
+
+    let all = run_with(serde_json::json!({ "mode": "references", "symbols": "manyRef", "limit": 500 }), &root);
+    let ref_rows = all.text.lines().filter(|l| l.starts_with("src/use.mjs:") && l.contains("\treference\t")).count();
+    assert_eq!(ref_rows, 250, "limit:500 must not silently truncate at 200: {}", all.text);
+
+    // Exceed the default 2000 filtered scan cap to confirm the explicit cap notice appears.
+    let mut big = String::from("import { manyRef } from './def.mjs';\nexport function useBig() {\n  let s = 0;\n");
+    for _ in 0..2010 {
+        big.push_str("  s += manyRef;\n");
+    }
+    big.push_str("  return s;\n}\n");
+    fs::write(root.join("src/big.mjs"), big).unwrap();
+    let capped = run_with(serde_json::json!({ "mode": "references", "symbols": "manyRef", "limit": 500 }), &root);
+    assert!(capped.text.contains("mentions capped at 2000; narrow files"), "{}", capped.text);
+}
+
+#[test]
+fn absolute_files_outside_session_project_reroot_to_their_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj_a = tmp.path().join("proj_a");
+    let proj_b = tmp.path().join("proj_b");
+    fs::create_dir_all(proj_a.join("src")).unwrap();
+    fs::create_dir_all(proj_b.join("src")).unwrap();
+    fs::write(proj_a.join("package.json"), "{}\n").unwrap();
+    fs::write(proj_a.join("src/a.mjs"), "export function onlyA() {}\n").unwrap();
+    fs::write(proj_b.join("Cargo.toml"), "[package]\nname = \"proj_b\"\n").unwrap();
+    fs::write(proj_b.join("src/lib.rs"), "pub fn only_b() -> u32 { 7 }\npub fn call_b() -> u32 { only_b() }\n").unwrap();
+
+    let b_file = proj_b.join("src/lib.rs").to_string_lossy().into_owned();
+    let syms = run_with(serde_json::json!({ "mode": "symbols", "files": [&b_file] }), &proj_a);
+    assert!(syms.text.contains("only_b (L1)"), "{}", syms.text);
+
+    let callers = run_with(serde_json::json!({ "mode": "callers", "symbols": "only_b", "files": [&b_file] }), &proj_a);
+    assert!(callers.text.contains("src/lib.rs:2:"), "{}", callers.text);
+}
+
+#[test]
+fn callees_prefer_imported_declaration_over_shallower_global_match() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    fs::create_dir_all(root.join("src/pkg")).unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+    fs::write(root.join("src/lib.rs"), "pub mod pkg;\npub fn lookup() -> u32 { 0 }\n").unwrap();
+    fs::write(root.join("src/pkg/mod.rs"), "pub mod store;\npub mod user;\n").unwrap();
+    fs::write(root.join("src/pkg/store.rs"), "pub struct Store;\nimpl Store {\n    pub fn lookup(&self) -> u32 { 1 }\n}\n").unwrap();
+    fs::write(root.join("src/pkg/user.rs"), "use super::store::Store;\npub fn run(s: &Store) -> u32 {\n    s.lookup()\n}\n").unwrap();
+
+    let callees = run_with(serde_json::json!({ "mode": "callees", "symbols": "run", "files": "src/pkg/user.rs" }), &root);
+    assert!(callees.text.contains("decl src/pkg/store.rs:3"), "method callee must resolve to imported store.rs: {}", callees.text);
+    assert!(!callees.text.contains("decl src/lib.rs"), "{}", callees.text);
+}
+
+#[test]
+fn callees_compact_format_and_fanout_disclaimer_dedup_preserve_symbols_grammar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("package.json"), "{}\n").unwrap();
+    fs::write(root.join("src/a.mjs"), "export function alpha() { return 1; }\nexport function beta() { return 2; }\n").unwrap();
+    fs::write(
+        root.join("src/b.mjs"),
+        "import { alpha, beta } from './a.mjs';\nexport function run(items) {\n  return items.map(x => x).filter(Boolean).length + alpha() + beta();\n}\n",
+    )
+    .unwrap();
+
+    let callees = run_with(serde_json::json!({ "mode": "callees", "symbols": "run", "files": "src/b.mjs" }), &root);
+    assert!(callees.text.starts_with("# callees of run in src/b.mjs\n"), "{}", callees.text);
+    assert!(callees.text.contains("alpha\tL3:"), "{}", callees.text);
+    assert!(callees.text.contains("# external/builtin (2): map, filter"), "{}", callees.text);
+
+    // symbols row format must stay parseable by desktop's SYMBOL_ROW_RE.
+    let syms = run_with(serde_json::json!({ "mode": "symbols", "files": "src/a.mjs" }), &root);
+    assert!(syms.text.contains("export function alpha (L1)"), "{}", syms.text);
+
+    // multi-symbol callers fanout hoists the disclaimer once.
+    let fanout = run_with(serde_json::json!({ "mode": "callers", "symbols": ["alpha", "beta"] }), &root);
+    assert_eq!(fanout.text.matches("# caller-name matches (").count(), 1, "{}", fanout.text);
+}
+
+#[test]
+fn symbols_and_references_support_paging_and_500_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("package.json"), "{}\n").unwrap();
+    let mut big_file = String::new();
+    for i in 0..120 {
+        big_file.push_str(&format!("export function item_{i:03}() {{ return {i}; }}\n"));
+    }
+    fs::write(root.join("src/many.mjs"), big_file).unwrap();
+
+    let p1 = run_with(serde_json::json!({ "mode": "symbols", "files": "src/many.mjs", "limit": 5, "page": 1 }), &root);
+    assert!(p1.text.contains("item_000") && p1.text.contains("item_004") && !p1.text.contains("item_005"), "{}", p1.text);
+    assert!(p1.text.contains("pass page:2"), "{}", p1.text);
+
+    let p2 = run_with(serde_json::json!({ "mode": "symbols", "files": "src/many.mjs", "limit": 5, "page": 2 }), &root);
+    assert!(p2.text.contains("# symbols page 2, items 6-10 of 120"), "{}", p2.text);
+    assert!(p2.text.contains("item_005") && p2.text.contains("item_009") && !p2.text.contains("item_004"), "{}", p2.text);
+
+    let past = run_with(serde_json::json!({ "mode": "symbols", "files": "src/many.mjs", "limit": 5, "page": 99 }), &root);
+    assert!(past.text.contains("page 99 is past the end"), "{}", past.text);
+
+    // symbol_search limit above old 100 cap.
+    let search = run_with(serde_json::json!({ "mode": "symbol_search", "symbols": "item_", "limit": 150 }), &root);
+    assert!(search.text.contains("shown=120"), "{}", search.text);
+
+    // find_symbol limit above old 50 cap + references declaration fixed_limit hint + references paging.
+    let mut dup_uses = String::new();
+    for i in 0..60 {
+        fs::write(root.join(format!("src/d{i:02}.mjs")), "export function dupSym() { return 1; }\n").unwrap();
+    }
+    for _ in 0..12 {
+        dup_uses.push_str("dupSym();\n");
+    }
+    fs::write(root.join("src/use_dup.mjs"), format!("import {{ dupSym }} from './d00.mjs';\nexport function go() {{\n{dup_uses}}}\n")).unwrap();
+
+    let found = run_with(serde_json::json!({ "mode": "find_symbol", "symbols": "dupSym", "limit": 60 }), &root);
+    assert!(found.text.contains("60. src/d59.mjs:"), "find_symbol must honour limit > 50: {}", found.text);
+
+    let refs_p2 = run_with(serde_json::json!({ "mode": "references", "symbols": "dupSym", "limit": 5, "page": 2 }), &root);
+    assert!(refs_p2.text.contains("narrow files or use find_symbol"), "{}", refs_p2.text);
+    assert!(!refs_p2.text.contains("narrow file or raise limit"), "{}", refs_p2.text);
+    assert!(refs_p2.text.contains("# references page 2, items 6-10 of 12"), "{}", refs_p2.text);
+}
+
+#[test]
+fn exposing_files_is_cached_per_graph_and_slow_calls_warn() {
+    let (_tmp, root) = project_with_sentinel();
+    let (_dir, cache) = no_cache();
+    let lease = cache.graph(&root, &[]).unwrap();
+    let first = super::exports::exposing_files(&lease.graph, &["src/a.mjs".to_owned()], "a");
+    assert_eq!(lease.graph.exposing.cached_queries(), 1);
+    let second = super::exports::exposing_files(&lease.graph, &["src/a.mjs".to_owned()], "a");
+    assert_eq!(first, second);
+    assert_eq!(lease.graph.exposing.cached_queries(), 1);
+
+    let slow_row =
+        super::CallRow { request: 1, mode: "callers", outcome: "ok", timings: mixdog_graph_host::wire::Timings::default(), total_ms: super::SLOW_CALL_MS };
+    let fast_row = super::CallRow { request: 2, mode: "symbols", outcome: "ok", timings: mixdog_graph_host::wire::Timings::default(), total_ms: 50 };
+    let (_, slow_rows) = capturing(|| slow_row.emit());
+    assert_eq!(slow_rows.len(), 1);
+    assert_eq!(slow_rows[0].get("slow").map(String::as_str), Some("true"));
+    let (_, fast_rows) = capturing(|| fast_row.emit());
+    assert_eq!(fast_rows.len(), 1);
+    assert!(!fast_rows[0].contains_key("slow"));
+}
+
+#[test]
+fn schema_exposes_language_and_references_hints_single_file_declaration() {
+    let spec: Value = serde_json::from_str(super::SPEC).unwrap();
+    assert!(spec["inputSchema"]["properties"].get("language").is_some(), "language must be exposed in code_graph.json");
+
+    let (_tmp, root) = project_with_sentinel();
+    let (_dir, cache) = no_cache();
+    let err = dispatch::run(
+        &Args::parse(&serde_json::json!({ "mode": "references", "symbols": "a", "language": "cobol" })),
+        &root,
+        &dispatch::Env { trust: &super::federation::TrustSnapshot::default(), cache: &cache, session_cwd: &root },
+    )
+    .map(|answer| answer.text)
+    .unwrap_err();
+    assert!(err.contains("no indexed files with language 'cobol'"), "{err}");
+    assert!(!err.contains("topLevelTypes"), "{err}");
+
+    let single = run_with(serde_json::json!({ "mode": "references", "symbols": "a", "files": "src/a.mjs" }), &root);
+    assert!(single.text.contains("omit files to search project-wide"), "{}", single.text);
+}
+
+#[test]
+fn incremental_edit_and_v8_reload_match_fresh_build_across_all_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("package.json"), "{}\n").unwrap();
+    fs::write(root.join("src/leaf.mjs"), "export function computeValue(x) { return x + 1; }\n").unwrap();
+    fs::write(root.join("src/barrel.mjs"), "export { computeValue as calcValue } from './leaf.mjs';\n").unwrap();
+    fs::write(root.join("src/mid.mjs"), "import { calcValue } from './barrel.mjs';\nexport function runMid(v) { return calcValue(v) * 2; }\n").unwrap();
+    fs::write(root.join("src/top.mjs"), "import { runMid } from './mid.mjs';\nexport function runTop(v) { return runMid(v) + 10; }\n").unwrap();
+    let root = root.canonicalize().unwrap();
+
+    let (cache_dir, cache) = no_cache();
+    let _ = cache.graph(&root, &[]).unwrap();
+    cache.flush().unwrap();
+
+    // Edit one file so refresh takes the incremental path and flush appends a .cglog delta frame.
+    let mid_path = root.join("src/mid.mjs");
+    fs::write(
+        &mid_path,
+        "import { calcValue } from './barrel.mjs';\nexport function runMid(v) { return calcValue(v) * 3; }\nexport function extraMid(v) { return runMid(v); }\n",
+    )
+    .unwrap();
+    tell(&cache, &mid_path);
+    let _ = cache.graph(&root, &[]).unwrap();
+    cache.flush().unwrap();
+
+    // Reload cold from v8 (.cgidx + .cglog) into a brand-new GraphCache.
+    let reloaded = super::GraphCache::new(cache_dir.path().join("cache"));
+
+    let queries: Vec<Value> = vec![
+        serde_json::json!({ "mode": "overview" }),
+        serde_json::json!({ "mode": "symbols", "files": "src/mid.mjs" }),
+        serde_json::json!({ "mode": "imports", "files": "src/mid.mjs" }),
+        serde_json::json!({ "mode": "dependents", "files": "src/leaf.mjs" }),
+        serde_json::json!({ "mode": "related", "files": "src/mid.mjs" }),
+        serde_json::json!({ "mode": "impact", "files": "src/leaf.mjs" }),
+        serde_json::json!({ "mode": "find_symbol", "symbols": "computeValue" }),
+        serde_json::json!({ "mode": "find_symbol", "symbols": "extraMid" }),
+        serde_json::json!({ "mode": "symbol_search", "symbols": "Value" }),
+        serde_json::json!({ "mode": "search", "symbols": "Mid" }),
+        serde_json::json!({ "mode": "references", "symbols": "calcValue" }),
+        serde_json::json!({ "mode": "callers", "symbols": "computeValue" }),
+        serde_json::json!({ "mode": "callers", "symbols": "computeValue", "depth": 3 }),
+        serde_json::json!({ "mode": "callees", "symbols": "runMid", "files": "src/mid.mjs" }),
+    ];
+
+    for query in queries {
+        let fresh = run_with(query.clone(), &root).text;
+        let incremental = ask(&cache, &root, query.clone()).text;
+        let cold_reloaded = ask(&reloaded, &root, query.clone()).text;
+        assert_eq!(incremental, fresh, "incremental graph diverged from fresh build on {query}");
+        assert_eq!(cold_reloaded, fresh, "cold v8 reload diverged from fresh build on {query}");
+    }
+}
+
+#[test]
+fn overlapping_callers_perform_single_reconcile_and_adopt_generation() {
+    let (_tmp, root) = project_with_sentinel();
+    let (_dir, cache) = no_cache();
+    let cache = std::sync::Arc::new(cache);
+    let initial = cache.graph(&root, &[]).unwrap();
+    assert_eq!(cache.builds(), 1);
+
+    // Block the root's turn while editing a file and launching 4 overlapping callers.
+    let turn = cache.hold_root(&root);
+    let guard = turn.lock().unwrap();
+    let a_path = root.join("src/a.mjs");
+    fs::write(&a_path, "export const a = 1;\nexport function adopted_fn() { return a; }\n").unwrap();
+    tell(&cache, &a_path);
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let leases: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let cache = cache.clone();
+                let root = root.clone();
+                let barrier = barrier.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    cache.graph(&root, &[]).unwrap()
+                })
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        drop(guard);
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    assert_eq!(cache.reconciles(), 2, "all 4 overlapping callers must share exactly one reconcile");
+    assert_eq!(cache.builds(), 2, "all 4 overlapping callers must share exactly one build");
+    assert!(!std::sync::Arc::ptr_eq(&leases[0].graph, &initial.graph));
+    assert!(leases.iter().all(|l| std::sync::Arc::ptr_eq(&l.graph, &leases[0].graph)), "every waiter adopts the leader's published generation");
+    assert!(leases[0].node("src/a.mjs").unwrap().symbols.iter().any(|s| s.name == "adopted_fn"));
+
+    // Warm overlapping callers with no changes also run only one reconcile.
+    let turn2 = cache.hold_root(&root);
+    let guard2 = turn2.lock().unwrap();
+    let barrier2 = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let warm: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let cache = cache.clone();
+                let root = root.clone();
+                let barrier = barrier2.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    cache.graph(&root, &[]).unwrap()
+                })
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        drop(guard2);
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(cache.reconciles(), 3, "warm overlapping callers share one reconcile");
+    assert_eq!(cache.builds(), 2, "warm unchanged reconcile reuses held graph without rebuilding");
+    assert!(warm.iter().all(|l| std::sync::Arc::ptr_eq(&l.graph, &leases[0].graph)));
+}
+
+#[test]
+fn one_file_edit_appends_bounded_delta_without_rewriting_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("many");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("package.json"), "{}\n").unwrap();
+    for i in 0..120 {
+        let body = if i == 0 {
+            format!("export function fn_{i:03}(x) {{ return x + {i}; }}\n")
+        } else {
+            format!("import {{ fn_{:03} }} from './m{:03}.mjs';\nexport function fn_{i:03}(x) {{ return fn_{:03}(x) + {i}; }}\n", i - 1, i - 1, i - 1)
+        };
+        fs::write(root.join(format!("src/m{i:03}.mjs")), body).unwrap();
+    }
+    let root = root.canonicalize().unwrap();
+    let (dir, cache) = no_cache();
+    let cache_dir = dir.path().join("cache");
+
+    let _ = cache.graph(&root, &[]).unwrap();
+    cache.flush().unwrap();
+
+    let idx_path =
+        fs::read_dir(&cache_dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "cgidx")).expect("v8 snapshot written");
+    let log_path = idx_path.with_extension("cglog");
+    let idx_bytes_before = fs::read(&idx_path).unwrap();
+    assert!(!log_path.exists(), "initial snapshot has no delta log");
+
+    // Edit exactly one file and flush.
+    let edited = root.join("src/m060.mjs");
+    fs::write(
+        &edited,
+        "import { fn_059 } from './m059.mjs';\nexport function fn_060(x) { return fn_059(x) + 600; }\nexport function edited_marker() { return 600; }\n",
+    )
+    .unwrap();
+    tell(&cache, &edited);
+    let _ = cache.graph(&root, &[]).unwrap();
+    cache.flush().unwrap();
+
+    let idx_bytes_after = fs::read(&idx_path).unwrap();
+    assert_eq!(idx_bytes_before, idx_bytes_after, "one-file edit must not rewrite the base .cgidx snapshot");
+    let log_len = fs::metadata(&log_path).expect("delta log created").len();
+    assert!(
+        log_len > 0 && log_len < (idx_bytes_before.len() as u64) / 10,
+        "delta frame ({log_len} B) must be bounded relative to base snapshot ({} B)",
+        idx_bytes_before.len()
+    );
+
+    // Cold reload reads base .cgidx + .cglog with zero re-parses and sees the edited symbol.
+    let before_parse = parsed();
+    let reloaded = super::GraphCache::new(cache_dir);
+    let graph = reloaded.graph(&root, &[]).unwrap();
+    assert_eq!(parsed() - before_parse, 0, "cold reload of snapshot + delta must not re-parse unchanged files");
+    assert!(graph.node("src/m060.mjs").unwrap().symbols.iter().any(|s| s.name == "edited_marker"));
+}
+
+#[test]
+fn legacy_v7_json_cache_triggers_automatic_rebuild_and_cleanup() {
+    let (_tmp, root) = project_with_sentinel();
+    let (dir, cache) = no_cache();
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let key = super::roots::identity_key(&root).unwrap();
+    let legacy_hash = "deadbeef01234567";
+    let legacy = cache_dir.join(format!("{legacy_hash}.json"));
+    fs::write(&legacy, format!(r#"{{"version":6,"key":{key:?},"files":[]}}"#)).unwrap();
+    fs::write(
+        cache_dir.join("manifest.json"),
+        serde_json::json!({
+            key: {
+                "hash": legacy_hash,
+                "builtAt": 1,
+                "bytes": 38,
+                "root": root.to_string_lossy(),
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let before_parse = parsed();
+    let graph = cache.graph(&root, &[]).unwrap();
+    assert_eq!(parsed() - before_parse, 2, "legacy v6 JSON cache forces one automatic rebuild");
+    assert_eq!(graph.nodes.len(), 2);
+    cache.flush().unwrap();
+
+    assert!(!legacy.exists(), "legacy .json payload is swept after flush");
+    let has_cgidx = fs::read_dir(&cache_dir).unwrap().flatten().any(|e| e.path().extension().is_some_and(|ext| ext == "cgidx"));
+    assert!(has_cgidx, "automatic rebuild writes v8 .cgidx snapshot");
+    // Reloading now reuses the new v8 snapshot with 0 parses.
+    let before_reload = parsed();
+    let reloaded = super::GraphCache::new(cache_dir).graph(&root, &[]).unwrap();
+    assert_eq!(parsed() - before_reload, 0);
+    assert_eq!(reloaded.nodes.len(), 2);
+}
+
+#[test]
+fn indexed_edges_and_fast_verify_track_reexport_changes_and_match_fresh_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("barrel-proj");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("package.json"), "{}\n").unwrap();
+    fs::write(root.join("src/leaf.mjs"), "export function leafFn(x) { return x + 1; }\n").unwrap();
+    fs::write(root.join("src/mid.mjs"), "import { leafFn } from './leaf.mjs';\nexport function midFn(x) { return leafFn(x); }\n").unwrap();
+    fs::write(root.join("src/top.mjs"), "import { midFn } from './mid.mjs';\nexport function topFn(x) { return midFn(x); }\n").unwrap();
+    let root = root.canonicalize().unwrap();
+
+    let (dir, cache) = no_cache();
+    let cache_dir = dir.path().join("cache");
+
+    // Initial cold build + warm queries use fast DirSnapshot verify (0 full walks) and zero disk reads on non-barrel importers.
+    let _ = ask(&cache, &root, serde_json::json!({"mode": "overview"}));
+    let walks_before = super::graph::FULL_WALKS.with(std::cell::Cell::get);
+    let reads_before = super::graph::VERIFIED_READS.with(std::cell::Cell::get);
+    let warm_callers = ask(&cache, &root, serde_json::json!({"mode": "callers", "symbols": ["leafFn"], "depth": 3})).text;
+    let warm_impact = ask(&cache, &root, serde_json::json!({"mode": "impact", "files": ["src/leaf.mjs"]})).text;
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - walks_before, 0, "warm calls must use DirSnapshot fast verify, not full walks");
+    assert_eq!(
+        super::graph::VERIFIED_READS.with(std::cell::Cell::get) - reads_before,
+        1,
+        "only explicit anchor file verification runs; non-barrel importers are not read"
+    );
+    assert!(warm_callers.contains("midFn") && warm_callers.contains("topFn"), "transitive callers: {warm_callers}");
+    assert!(warm_impact.contains("leafFn") && warm_impact.contains("src/mid.mjs"), "impact: {warm_impact}");
+
+    // Flip `src/mid.mjs` from a plain importer into a re-export barrel and add a consumer of the alias.
+    let mid_path = root.join("src/mid.mjs");
+    fs::write(&mid_path, "export { leafFn as leafAlias } from './leaf.mjs';\nexport function midFn(x) { return x; }\n").unwrap();
+    let consumer_path = root.join("src/consumer.mjs");
+    fs::write(&consumer_path, "import { leafAlias } from './mid.mjs';\nexport function useAlias(x) { return leafAlias(x); }\n").unwrap();
+    tell(&cache, &mid_path);
+    tell(&cache, &consumer_path);
+
+    let after_edit = ask(&cache, &root, serde_json::json!({"mode": "callers", "symbols": ["leafFn"], "depth": 3})).text;
+    let after_impact = ask(&cache, &root, serde_json::json!({"mode": "impact", "files": ["src/leaf.mjs"]})).text;
+    assert!(after_edit.contains("useAlias"), "new barrel re-export must be observed after edit: {after_edit}");
+    assert!(after_impact.contains("src/consumer.mjs"), "impact must include consumer via new barrel: {after_impact}");
+    cache.flush().unwrap();
+
+    // Cold v9 reload and fresh empty-cache build must produce identical answers.
+    let reloaded = super::GraphCache::new(cache_dir);
+    let (_fresh_dir, fresh) = no_cache();
+    for query in [
+        serde_json::json!({"mode": "callers", "symbols": ["leafFn"], "depth": 3}),
+        serde_json::json!({"mode": "impact", "files": ["src/leaf.mjs"]}),
+        serde_json::json!({"mode": "find_symbol", "symbols": ["leafFn"]}),
+        serde_json::json!({"mode": "references", "symbols": ["leafFn"]}),
+    ] {
+        let r = ask(&reloaded, &root, query.clone()).text;
+        let f = ask(&fresh, &root, query.clone()).text;
+        assert_eq!(r, f, "v9 reload must match fresh build for {query}");
+    }
 }

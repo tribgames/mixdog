@@ -507,7 +507,7 @@ pub fn vertex_model_access(error: &mut ProviderError, response: &ErrorResponse, 
     let elsewhere = if location == "global" { "a region" } else { "the global location or a region" };
     let detail = mixdog_js::slice_utf16(&error.message, 200);
     error.message = format!(
-        "[vertex-ai] {publisher}/{model} was not found or is not enabled for project {project} in {location}. \
+        "The Vertex AI model {publisher}/{model} was not found or is not enabled for project {project} in {location}. \
          Check the model id and enable the model in Model Garden: {MODEL_GARDEN}/{publisher}/model-garden/{model}. \
          If {location} does not serve it, use {elsewhere} that does: {LOCATIONS_DOC} (HTTP {status}: {detail})"
     );
@@ -541,13 +541,13 @@ pub fn vertex_gcloud_access(error: &mut ProviderError, response: &ErrorResponse,
     let place = format!(" in project {project}");
     if reason("USER_PROJECT_DENIED") || CONSUMER.is_match(consumer) || evidence.contains("requires a quota project") {
         error.message = format!(
-            "[vertex-ai] Vertex AI requires a quota project for gcloud user credentials{place}. Use a service-account key, \
+            "Vertex AI requires a quota project for gcloud user credentials{place}. Use a service-account key, \
              or sign in as a service account: gcloud auth application-default login --impersonate-service-account=SERVICE_ACCOUNT_EMAIL \
              (HTTP 403: {shown})"
         );
     } else if reason("IAM_PERMISSION_DENIED") || PERMISSION.is_match(&evidence) {
         error.message = format!(
-            "[vertex-ai] {principal} does not have permission to use Vertex AI{place}. \
+            "{principal} does not have permission to use Vertex AI{place}. \
              Grant it the Vertex AI User role (roles/aiplatform.user), then try again. (HTTP 403: {shown})"
         );
     }
@@ -616,7 +616,7 @@ mod tests {
         vertex_model_access(&mut err, &not_found, "google", "gemini-x", "p1", "us-central1");
         assert_eq!(err.code.as_deref(), Some(VERTEX_MODEL_NOT_ENABLED));
         assert_eq!(err.kind, kind);
-        assert!(err.message.starts_with("[vertex-ai] google/gemini-x was not found or is not enabled for project p1 in us-central1. "));
+        assert!(err.message.starts_with("The Vertex AI model google/gemini-x was not found or is not enabled for project p1 in us-central1. "));
         assert!(err.message.contains("If us-central1 does not serve it, use the global location or a region that does"));
         // `vertexModelAccessError`'s detail is the error's own message (`geminiRestError`'s), cut at 200 units.
         assert!(err.message.ends_with("(HTTP 404: Vertex AI Gemini streamGenerateContent 404: {\"error\":{\"code\":404,\"message\":\"Publisher Model was not found\",\"status\":\"NOT_FOUND\"}})"));

@@ -5,6 +5,7 @@ import type { EditorFileHandle, EditorRecovery, FilePreview } from './editor-pan
 import { errorMessage, fileAccessError, isFileChangedOnDisk, isFileGone } from './editor-pane-session-errors';
 import { useEditorDiskWatch } from './editor-pane-session-disk-watch';
 import { useEditorSessionLoad } from './editor-pane-session-load';
+import { caughtNotice, type ScreenNotice, WordedError } from './ErrorNotice';
 import { t } from './i18n';
 import { useEditorBackup } from './use-editor-backup';
 import { useEditorDocumentPages, useEditorPreviewPoll } from './use-editor-document-pages';
@@ -73,13 +74,13 @@ export function useEditorFileSession({
     documentWidth,
     documentRefreshPending,
   } = useEditorDocumentPages({ api, projectPath, relPath, accessToken });
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [reverting, setReverting] = useState(false);
   const [diskChanged, setDiskChanged] = useState(false);
-  const [saveError, setSaveError] = useState('');
-  const [revertError, setRevertError] = useState('');
+  const [saveError, setSaveError] = useState<ScreenNotice>('');
+  const [revertError, setRevertError] = useState<ScreenNotice>('');
   const [recovery, setRecovery] = useState<EditorRecovery | null>(null);
   const [diffTick, setDiffTick] = useState(0);
   const savedMtime = useRef(0);
@@ -342,7 +343,7 @@ export function useEditorFileSession({
       if (result.binary || result.tooLarge || result.readOnly) {
         // Do not discard a writable buffer for a disk version we cannot save.
         setDiskChanged(true);
-        throw new Error(t('The disk version can no longer be safely edited as text.'));
+        throw new WordedError(t('The disk version can no longer be safely edited as text.'));
       }
       const content = normalizeEditorModelText(result.content);
       savedMtime.current = result.mtimeMs;
@@ -366,7 +367,7 @@ export function useEditorFileSession({
       editorRef.current?.focus();
       return true;
     } catch (reason) {
-      setRevertError(errorMessage(reason));
+      setRevertError(caughtNotice(reason));
       return false;
     } finally {
       setReverting(false);
@@ -412,7 +413,7 @@ export function useEditorFileSession({
     try {
       if (result.binary || result.tooLarge || result.readOnly) {
         // Keep the original save baseline and the user's dirty buffer.
-        throw new Error(t('The disk version can no longer be safely edited as text.'));
+        throw new WordedError(t('The disk version can no longer be safely edited as text.'));
       }
       const savedContent = normalizeEditorModelText(result.content);
       const currentContent = model.getValue();

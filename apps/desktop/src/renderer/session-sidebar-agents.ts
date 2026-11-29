@@ -8,8 +8,7 @@ import { openAgentProfile } from './agent-panel-tab';
 import { type RoomMemberLabel, useRoomContacts } from './agent-room-parts';
 import { type AgentRoomRowModel, agentRoomRows } from './agent-rooms-model';
 import { applyBotOrder, useBotOrder } from './bot-order-store';
-import { showDesktopToast } from './desktop-toasts';
-import { errorMessageText } from './ErrorNotice';
+import { showErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { useMixyCreated } from './mixy-first';
 import { useSidebarHiddenBots } from './sidebar-hidden-bots-store';
@@ -68,10 +67,9 @@ export function useSidebarAgents(
       if (sessionId) onOpenAgent?.(sessionId, contact.name);
       return sessionId;
     } catch (error) {
-      showDesktopToast(
-        t('Could not open {{name}}: {{error}}', { name: contact.name, error: errorMessageText(error) }),
-        'error'
-      );
+      showErrorToast(t('Could not open {{name}}', { name: contact.name }), error, {
+        action: { label: t('Try again'), run: () => void openAgent(contact) },
+      });
       return '';
     }
   });

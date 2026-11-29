@@ -608,7 +608,7 @@ async fn a_credential_that_names_no_account_lists_live_and_keeps_its_list_under_
 
     let shown = source.listing().await.unwrap();
     assert_eq!(shown.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["claude-live-model"], "the live list, not the floor");
-    assert!(shown.stale.is_none());
+    assert!(shown.complete);
     let identity = pool.models().unwrap().roster_identity().await;
     let key = crate::catalog::roster_key(&identity).expect("the row names the roster");
     assert!(dir.path().join(crate::catalog::Roster::Anthropic.keyed_file(&key)).exists(), "kept under the row");

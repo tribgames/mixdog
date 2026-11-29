@@ -188,6 +188,10 @@ impl SecretGuard for FillSecretGuard {
     fn remember(&self, session_id: &str, secret: &str) {
         self.fill.remember(&ThreadId::from(session_id), secret);
     }
+
+    fn holds(&self, session_id: &str, value: &str) -> bool {
+        self.fill.holds(&ThreadId::from(session_id), value)
+    }
 }
 
 /// The connection the engine lane is served by: the latest claim that declared `browserEngine`.

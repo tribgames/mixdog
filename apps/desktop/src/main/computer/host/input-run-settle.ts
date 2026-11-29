@@ -213,7 +213,11 @@ export async function settleInputRun(
   }
   const result = nativeStep?.result || response.result || {};
   if (action === 'list_windows' && Array.isArray(result.windows)) {
-    const windows = filterComputerUseInternalWindows(result.windows);
+    let windows = filterComputerUseInternalWindows(result.windows);
+    const limit = Number(command.limit);
+    if (Number.isInteger(limit) && limit > 0 && windows.length > limit) {
+      windows = windows.slice(0, limit);
+    }
     result.windows = windows;
     result.text = filterComputerUseWindowListText(result.text, windows);
   }

@@ -8,14 +8,30 @@
 use mixdog_js::js_trim;
 use mixdog_tools::exec::most_significant_duration;
 
-/// The stages a worker is doing model or tool work in.
-const ACTIVE_RUNTIME_STAGES: [&str; 7] = ["connecting", "requesting", "streaming", "tool_running", "resource_wait", "running", "cancelling"];
+/// The stages a worker is doing model, tool, or turn-startup work in.
+const ACTIVE_RUNTIME_STAGES: [&str; 15] = [
+    "connecting",
+    "requesting",
+    "streaming",
+    "tool_running",
+    "resource_wait",
+    "running",
+    "cancelling",
+    "waiting-for-turn",
+    "admitted",
+    "opening",
+    "counting-before-open",
+    "counting-after-open",
+    "starting",
+    "started",
+    "spawning",
+];
 
 /// How far keepalives may extend liveness past the last real progress, as a multiple of the
 /// idle budget (`KEEPALIVE_MAX_IDLE_MULTIPLIER`).
 const KEEPALIVE_MAX_IDLE_MULTIPLIER: i64 = 3;
 
-fn is_active_stage(stage: &str) -> bool {
+pub(crate) fn is_active_stage(stage: &str) -> bool {
     ACTIVE_RUNTIME_STAGES.contains(&stage)
 }
 

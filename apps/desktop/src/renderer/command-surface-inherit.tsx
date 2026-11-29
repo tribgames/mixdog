@@ -204,7 +204,11 @@ export function InheritBody({
             </span>
           </label>
         </div>
-        {(blocked || failure) && <ErrorNotice error={failure || blocked} role="status" />}
+        {failure ? (
+          <ErrorNotice error={failure} role="status" />
+        ) : (
+          blocked && <ErrorNotice summary={blocked} role="status" />
+        )}
       </div>
       <footer className="inherit-surface-actions">
         {onClose && (

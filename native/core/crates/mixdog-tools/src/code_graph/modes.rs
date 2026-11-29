@@ -1,13 +1,15 @@
 //! The thirteen mode answers over a built graph. A mode handler gets the resolved anchor
 //! (`rel`/`node` for a file, `scope_prefix` for a directory) and returns its text.
 
-use std::{cmp::Ordering, collections::HashMap, path::Path};
+use std::{cmp::Ordering, collections::HashMap, path::Path, sync::LazyLock};
+
+use regex::Regex;
 
 use super::args::Args;
 use super::graph::{Graph, Node};
-use super::hits::{FindOptions, Hit, compare_native_declarations, find_hits, find_symbol_across_graph, native_hit, pick_declaration};
+use super::hits::{FindOptions, Hit, compare_native_declarations, find_declaration_hits, find_hits, find_hits_in_file, find_symbol_across_graph, native_hit};
 use super::outline::outline_rows;
-use super::refs::{Scope, TransitiveOptions, format_callees, format_callers, format_references, format_transitive_callers, importer_references};
+use super::refs::{Scope, TransitiveOptions, format_callees, format_callers, format_references, format_transitive_callers, importer_reference_counts};
 use super::symbols::Sym;
 use super::util::{cap_list, name_cmp};
 
@@ -99,40 +101,48 @@ fn required_symbol(mode: &str, args: &Args) -> Result<String, String> {
     args.symbol.clone().ok_or_else(|| format!("code_graph {mode}: \"symbol\" is required."))
 }
 
-/// A file's outline, optionally narrowed to the rows that mention a keyword.
+/// A file's outline, optionally narrowed to the rows that mention a keyword and paginated.
 pub(super) fn filter_symbol_outline(node: &Node, args: &Args) -> String {
     let keywords = args.symbol_list();
     let items = outline_rows(node, None, 0);
     if items.is_empty() {
         return "(no symbols)".to_string();
     }
-    let cap = args.user_limit();
-    let bound = |rows: Vec<String>| match cap {
-        Some(limit) if rows.len() > limit => {
-            let more = rows.len() - limit;
-            let mut kept: Vec<String> = rows.into_iter().take(limit).collect();
-            kept.push(format!("[+{more} more symbols — raise limit to see them]"));
-            kept
+    let per_page = args.user_limit().unwrap_or(LIST_CAP).max(1);
+    let page = args.page.map_or(1, |p| if p.is_finite() { p.floor().max(1.0) as usize } else { 1 });
+    let filtered: Vec<String> = if keywords.is_empty() {
+        items
+    } else {
+        let needles: Vec<String> = keywords.iter().map(|k| k.to_lowercase()).collect();
+        let lines: Vec<String> = items
+            .into_iter()
+            .filter(|line| {
+                let lower = line.to_lowercase();
+                needles.iter().any(|n| lower.contains(n))
+            })
+            .collect();
+        if lines.is_empty() {
+            let quoted = keywords.iter().map(|k| serde_json::to_string(k).unwrap_or_default()).collect::<Vec<_>>().join(", ");
+            return format!("(no symbols matching {quoted})");
         }
-        Some(_) => rows,
-        None => cap_list(rows, LIST_CAP),
+        lines
     };
-    if keywords.is_empty() {
-        return bound(items).join("\n");
+    let total = filtered.len();
+    let start = (page - 1).saturating_mul(per_page);
+    if start >= total {
+        return format!("(symbols page {page} is past the end; total {total} symbols, last page is {})", total.div_ceil(per_page));
     }
-    let needles: Vec<String> = keywords.iter().map(|k| k.to_lowercase()).collect();
-    let lines: Vec<String> = items
-        .into_iter()
-        .filter(|line| {
-            let lower = line.to_lowercase();
-            needles.iter().any(|n| lower.contains(n))
-        })
-        .collect();
-    if lines.is_empty() {
-        let quoted = keywords.iter().map(|k| serde_json::to_string(k).unwrap_or_default()).collect::<Vec<_>>().join(", ");
-        return format!("(no symbols matching {quoted})");
+    let end = start.saturating_add(per_page).min(total);
+    let mut kept: Vec<String> = Vec::new();
+    if page > 1 {
+        kept.push(format!("# symbols page {page}, items {}-{end} of {total}", start + 1));
     }
-    bound(lines).join("\n")
+    kept.extend(filtered[start..end].iter().cloned());
+    if end < total {
+        let more = total - end;
+        kept.push(format!("[+{more} more symbols — pass page:{} (or raise limit) to see them]", page + 1));
+    }
+    kept.join("\n")
 }
 
 fn explainer_summary(ctx: &Ctx<'_>, node: &Node) -> String {
@@ -290,20 +300,17 @@ pub(super) fn impact(ctx: &Ctx<'_>) -> String {
     let mut external_callers: Vec<String> = Vec::new();
     let mut external_references = 0;
     for symbol in &symbols {
-        let refs = importer_references(ctx.graph, &node.rel, symbol);
-        if refs.is_empty() {
+        let (count, callers) = importer_reference_counts(ctx.graph, &node.rel, symbol);
+        if count == 0 {
             continue;
         }
-        let mut callers: Vec<String> = refs.iter().map(|e| e.file.clone()).collect();
-        callers.sort();
-        callers.dedup();
         for c in &callers {
             if !external_callers.contains(c) {
                 external_callers.push(c.clone());
             }
         }
-        external_references += refs.len();
-        rows.push(Row { symbol: symbol.clone(), references: refs.len(), callers });
+        external_references += count;
+        rows.push(Row { symbol: symbol.clone(), references: count, callers });
     }
     external_callers.sort();
     rows.sort_by(|a, b| b.references.cmp(&a.references).then_with(|| name_cmp(&a.symbol, &b.symbol)));
@@ -394,22 +401,32 @@ fn infer_anchor(ctx: &Ctx<'_>) -> Result<Anchor, String> {
     })
 }
 
+static IMPORTISH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?:^|\W)(?:import|require)\b|\bfrom\s*['"]"#).expect("static pattern"));
+
+struct ImportNeedles {
+    slash_base: String,
+    slash_stem: String,
+    sq_base: String,
+    dq_base: String,
+}
+
+impl ImportNeedles {
+    fn new(basename: &str, stem: &str) -> Self {
+        Self { slash_base: format!("/{basename}"), slash_stem: format!("/{stem}"), sq_base: format!("'{basename}'"), dq_base: format!("\"{basename}\"") }
+    }
+}
+
 /// `dep:line` when the importer's source shows the import line, else `dep`.
-fn import_line_ref(graph: &Graph, dep: &str, basename: &str, stem: &str) -> String {
+fn import_line_ref(graph: &Graph, dep: &str, needles: &ImportNeedles) -> String {
     let Some(node) = graph.node(dep) else {
         return dep.to_string();
     };
-    let importish = regex::Regex::new(r#"(?:^|\W)(?:import|require)\b|\bfrom\s*['"]"#).expect("static pattern");
     let source = node.read();
     for (i, line) in source.lines().iter().enumerate() {
-        if !importish.is_match(line) {
+        if !IMPORTISH_RE.is_match(line) {
             continue;
         }
-        if line.contains(&format!("/{basename}"))
-            || line.contains(&format!("/{stem}"))
-            || line.contains(&format!("'{basename}'"))
-            || line.contains(&format!("\"{basename}\""))
-        {
+        if line.contains(&needles.slash_base) || line.contains(&needles.slash_stem) || line.contains(&needles.sq_base) || line.contains(&needles.dq_base) {
             return format!("{dep}:{}", i + 1);
         }
     }
@@ -431,7 +448,8 @@ pub(super) fn dependents(ctx: &Ctx<'_>) -> Result<String, String> {
     }
     let basename = anchor_rel.rsplit('/').next().unwrap_or(anchor_rel);
     let stem = basename.rsplit_once('.').map_or(basename, |(s, _)| s);
-    let body = all.iter().take(LIST_CAP).map(|dep| import_line_ref(ctx.graph, dep, basename, stem)).collect::<Vec<_>>().join("\n");
+    let needles = ImportNeedles::new(basename, stem);
+    let body = all.iter().take(LIST_CAP).map(|dep| import_line_ref(ctx.graph, dep, &needles)).collect::<Vec<_>>().join("\n");
     let out = match &anchor.note {
         Some(note) => format!("{note}\n{body}"),
         None => body,
@@ -447,7 +465,7 @@ pub(super) fn symbols(ctx: &Ctx<'_>) -> String {
 }
 
 pub(super) fn symbol_search(ctx: &Ctx<'_>) -> Result<String, String> {
-    let limit = ctx.args.limit.unwrap_or(30.0).clamp(1.0, 100.0) as usize;
+    let limit = ctx.args.limit.unwrap_or(30.0).clamp(1.0, 500.0) as usize;
     let mut keywords: Vec<String> = ctx.args.symbols.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     if keywords.is_empty() {
         keywords.extend(ctx.args.symbol.clone());
@@ -560,42 +578,86 @@ fn compare_entries(a: &Entry<'_>, b: &Entry<'_>) -> Ordering {
     }
 }
 
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 fn search_keyword(ctx: &Ctx<'_>, keyword: &str, limit: usize) -> String {
     let clean = keyword.trim();
     if clean.is_empty() {
         return "(no keyword)".to_string();
     }
-    let cap = limit.clamp(1, 100);
+    let cap = limit.clamp(1, 500);
     let lower_key = clean.to_lowercase();
     let key: Vec<char> = lower_key.chars().collect();
     let lead = key.iter().position(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).unwrap_or(key.len());
     let key_tokens = tokenize_keyword(clean);
+    let first_needle = if key_tokens.len() >= 2 { key_tokens[0].as_str() } else { lower_key.as_str() };
+    let ascii_prefilter = first_needle.is_ascii() && !first_needle.is_empty();
     let scope = ctx.scope();
     let language = ctx.language();
     let mut by_name: HashMap<&str, Entry<'_>> = HashMap::new();
-    let nodes = ctx.node.map_or(ctx.graph.nodes.as_slice(), std::slice::from_ref);
-    for node in nodes {
-        if language.is_some_and(|l| node.lang != l) || !scope.contains(&node.rel) {
-            continue;
-        }
-        for sym in &node.symbols {
-            let name = sym.name.trim();
-            let entry = match by_name.entry(name) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    let lower_name = name.to_lowercase();
-                    let found = lower_name.find(&lower_key);
-                    if !(found.is_some() && contiguous_match_token_aligned(name, &lower_name, &key, lead)
-                        || key_tokens.len() >= 2 && ordered_token_match(&lower_name, &key_tokens))
-                    {
-                        continue;
+    if let Some(node) = ctx.node {
+        if language.is_none_or(|l| node.lang == l) && scope.contains(&node.rel) {
+            for sym in &node.symbols {
+                let name = sym.name.trim();
+                let entry = match by_name.entry(name) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        if ascii_prefilter && name.is_ascii() && !contains_ascii_ci(name, first_needle) {
+                            continue;
+                        }
+                        let lower_name = name.to_lowercase();
+                        let found = lower_name.find(&lower_key);
+                        if !(found.is_some() && contiguous_match_token_aligned(name, &lower_name, &key, lead)
+                            || key_tokens.len() >= 2 && ordered_token_match(&lower_name, &key_tokens))
+                        {
+                            continue;
+                        }
+                        let rank = found.map(|idx| (lower_name.chars().count(), usize::from(idx != 0), lower_name[..idx].chars().count()));
+                        entry.insert(Entry { name, lower_name, rank, declaration: None })
                     }
-                    let rank = found.map(|idx| (lower_name.chars().count(), usize::from(idx != 0), lower_name[..idx].chars().count()));
-                    entry.insert(Entry { name, lower_name, rank, declaration: None })
+                };
+                if sym.start_line > 0 && entry.declaration.is_none_or(|current| compare_native_declarations((node, sym), current).is_lt()) {
+                    entry.declaration = Some((node, sym));
                 }
-            };
-            if sym.start_line > 0 && entry.declaration.is_none_or(|current| compare_native_declarations((node, sym), current).is_lt()) {
-                entry.declaration = Some((node, sym));
+            }
+        }
+    } else {
+        // Scan distinct symbol names once via CSR `SymbolIndex` instead of every symbol occurrence
+        // across every node, then inspect only declaring nodes for matching names.
+        let (groups, postings) = ctx.graph.symbol_groups();
+        for group in groups {
+            let raw_name = ctx.graph.nodes[group.rep_node as usize].symbols.get(group.rep_sym as usize).name;
+            let name = raw_name.trim();
+            if ascii_prefilter && name.is_ascii() && !contains_ascii_ci(name, first_needle) {
+                continue;
+            }
+            let lower_name = name.to_lowercase();
+            let found = lower_name.find(&lower_key);
+            if !(found.is_some() && contiguous_match_token_aligned(name, &lower_name, &key, lead)
+                || key_tokens.len() >= 2 && ordered_token_match(&lower_name, &key_tokens))
+            {
+                continue;
+            }
+            let rank = found.map(|idx| (lower_name.chars().count(), usize::from(idx != 0), lower_name[..idx].chars().count()));
+            let group_postings = &postings[group.start as usize..(group.start + group.len) as usize];
+            for &node_idx in group_postings {
+                let node = &ctx.graph.nodes[node_idx as usize];
+                if language.is_some_and(|l| node.lang != l) || !scope.contains(&node.rel) {
+                    continue;
+                }
+                for sym in node.symbols.iter().filter(|s| s.name == raw_name) {
+                    let entry = by_name.entry(name).or_insert_with(|| Entry { name, lower_name: lower_name.clone(), rank, declaration: None });
+                    if sym.start_line > 0 && entry.declaration.is_none_or(|current| compare_native_declarations((node, sym), current).is_lt()) {
+                        entry.declaration = Some((node, sym));
+                    }
+                }
             }
         }
     }
@@ -658,7 +720,7 @@ pub(super) fn find_symbol(ctx: &Ctx<'_>) -> Result<String, String> {
         .symbol
         .clone()
         .ok_or_else(|| "find_symbol: provide \"symbols\" to locate declarations, or use mode:\"symbols\" with \"files\" for a file outline.".to_string())?;
-    let limit = ctx.args.limit.unwrap_or(20.0).clamp(1.0, 50.0) as usize;
+    let limit = ctx.args.limit.unwrap_or(20.0).clamp(1.0, 500.0) as usize;
     let file_rel = ctx.rel.as_deref();
     Ok(find_symbol_across_graph(
         ctx.graph,
@@ -667,6 +729,7 @@ pub(super) fn find_symbol(ctx: &Ctx<'_>) -> Result<String, String> {
         FindOptions {
             language: ctx.language(),
             limit,
+            fixed_limit: false,
             file_rel,
             body: ctx.args.body != Some(false),
             check_outside: file_rel.is_some(),
@@ -682,7 +745,7 @@ pub(super) fn references(ctx: &Ctx<'_>) -> Result<String, String> {
     if let Some(l) = language
         && !ctx.graph.nodes.iter().any(|n| n.lang == l)
     {
-        return Err(format!("code_graph references: language '{l}' has no adapter topLevelTypes and is not in supportedRegexLangs for this project"));
+        return Err(format!("code_graph references: no indexed files with language '{l}' in this project"));
     }
     let narrowed = ctx.rel.is_some() || ctx.scope_prefix.is_some() || language.is_some();
     let lang = match scoped_call_context("references", ctx, &symbol)? {
@@ -690,8 +753,20 @@ pub(super) fn references(ctx: &Ctx<'_>) -> Result<String, String> {
         Err(text) => return Ok(text),
     };
     let limit = ctx.args.user_limit().unwrap_or(200);
-    let list = format_references(ctx.graph, &symbol, lang.as_deref(), ctx.scope(), limit);
-    let list = if narrowed { list } else { super::hits::augment_no_hit(list, "(no references)", ctx.graph, &ctx.cwd_text(), &symbol) };
+    let page = ctx.args.page.map_or(1, |p| if p.is_finite() { p.floor().max(1.0) as usize } else { 1 });
+    let list = format_references(ctx.graph, &symbol, lang.as_deref(), ctx.scope(), limit, page);
+    let list = if list == "(no references)"
+        && let Some(rel) = ctx.rel.as_deref()
+        && ctx.node.is_some_and(|n| n.symbols.iter().any(|s| s.name == symbol))
+    {
+        format!(
+            "(no references in {rel}; note: for references, files narrows where usages are searched — omit files to search project-wide, or use mode:\"callers\" to select a declaration anchor)"
+        )
+    } else if narrowed {
+        list
+    } else {
+        super::hits::augment_no_hit(list, "(no references)", ctx.graph, &ctx.cwd_text(), &symbol)
+    };
     let declaration = find_symbol_across_graph(
         ctx.graph,
         &symbol,
@@ -699,6 +774,7 @@ pub(super) fn references(ctx: &Ctx<'_>) -> Result<String, String> {
         FindOptions {
             language: lang.as_deref(),
             limit: 1,
+            fixed_limit: true,
             file_rel: ctx.rel.as_deref(),
             body: ctx.args.body == Some(true),
             check_outside: false,
@@ -711,28 +787,58 @@ pub(super) fn references(ctx: &Ctx<'_>) -> Result<String, String> {
 }
 
 /// Resolve the language a scoped call query runs with, or the answer when the anchor does
-/// not hold the symbol.
+/// not hold the symbol. Never infers a language from outside the scope that excludes it.
 fn scoped_call_context(mode: &str, ctx: &Ctx<'_>, symbol: &str) -> Result<Result<Option<String>, String>, String> {
     let explicit = ctx.language().map(str::to_string);
-    let narrowed = ctx.rel.is_some() || ctx.scope_prefix.is_some() || explicit.is_some();
-    let resolved: Option<&Node> = if ctx.rel.is_some() {
+    if ctx.rel.is_some() {
         let Some(node) = ctx.node else {
             return Ok(Err(file_not_found(mode, ctx.norm_file, ctx.graph)));
         };
         if node.has_token(symbol) || node.read().text().contains(symbol) {
-            Some(node)
-        } else {
-            return Ok(Err(format!(
-                "Error: code_graph {mode}: symbol \"{symbol}\" not found in {}",
-                ctx.norm_file.map(str::to_string).or(ctx.rel.clone()).unwrap_or_default()
-            )));
+            return Ok(Ok(explicit.or_else(|| Some(node.lang.to_string()))));
         }
-    } else {
-        let hits = find_hits(ctx.graph, symbol, ctx.language());
-        pick_declaration(&hits, None).and_then(|h| ctx.graph.node(&h.rel))
-    };
-    let lang = explicit.or_else(|| (narrowed && resolved.is_some()).then(|| resolved.map(|n| n.lang.to_string())).flatten());
-    Ok(Ok(lang))
+        return Ok(Err(format!(
+            "Error: code_graph {mode}: symbol \"{symbol}\" not found in {}",
+            ctx.norm_file.map(str::to_string).or(ctx.rel.clone()).unwrap_or_default()
+        )));
+    }
+    if explicit.is_some() {
+        return Ok(Ok(explicit));
+    }
+    if ctx.scope_prefix.is_some() {
+        let scope = ctx.scope();
+        let tok_id = ctx.graph.token_id(symbol);
+        let mut token_langs: Vec<&str> = Vec::new();
+        let mut all_langs: Vec<&str> = Vec::new();
+        let mut declared_lang: Option<&str> = None;
+        for node in &ctx.graph.nodes {
+            if !scope.contains(&node.rel) {
+                continue;
+            }
+            if !all_langs.contains(&node.lang) {
+                all_langs.push(node.lang);
+            }
+            if tok_id.is_some_and(|id| node.has_token_id(id)) {
+                if !token_langs.contains(&node.lang) {
+                    token_langs.push(node.lang);
+                }
+                if declared_lang.is_none() && node.symbols.iter().any(|s| s.name == symbol) {
+                    declared_lang = Some(node.lang);
+                }
+            }
+        }
+        let chosen = if let Some(l) = declared_lang {
+            Some(l.to_string())
+        } else if token_langs.len() == 1 {
+            Some(token_langs[0].to_string())
+        } else if token_langs.is_empty() && all_langs.len() == 1 {
+            Some(all_langs[0].to_string())
+        } else {
+            None
+        };
+        return Ok(Ok(chosen));
+    }
+    Ok(Ok(None))
 }
 
 pub(super) fn callers(ctx: &Ctx<'_>) -> Result<String, String> {
@@ -743,7 +849,7 @@ pub(super) fn callers(ctx: &Ctx<'_>) -> Result<String, String> {
         if ctx.node.is_none() {
             return Ok(file_not_found("callers", ctx.norm_file, ctx.graph));
         }
-        let declared = find_hits(ctx.graph, &symbol, ctx.language()).iter().any(|h| &h.rel == rel && h.declaration_like);
+        let declared = find_hits_in_file(ctx.graph, rel, &symbol, ctx.language()).iter().any(|h| h.declaration_like);
         if !declared {
             return Ok(format!(
                 "(no declaration named '{symbol}' found in the requested files)\n# These files select declaration anchors, not caller-search locations. Verify the declaration with find_symbol or grep."
@@ -786,10 +892,12 @@ pub(super) fn callees(ctx: &Ctx<'_>) -> Result<String, String> {
     if ctx.rel.is_some() && ctx.node.is_none() {
         return Ok(file_not_found("callees", ctx.norm_file, ctx.graph));
     }
-    let all = find_hits(ctx.graph, &symbol, ctx.language());
     let hits: Vec<Hit> = match &ctx.rel {
-        Some(rel) => all.into_iter().filter(|h| &h.rel == rel).collect(),
-        None => all,
+        Some(rel) => find_hits_in_file(ctx.graph, rel, &symbol, ctx.language()),
+        None => {
+            let decls = find_declaration_hits(ctx.graph, &symbol, ctx.language());
+            if !decls.is_empty() { decls } else { find_hits(ctx.graph, &symbol, ctx.language()) }
+        }
     };
     let Some(decl) = hits.iter().find(|h| h.declaration_like).or(hits.first()) else {
         let scope_note = ctx.rel.as_ref().map(|r| format!(" file={r}")).unwrap_or_default();

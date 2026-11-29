@@ -13,7 +13,7 @@ type Invoke = (action: () => unknown) => Promise<void>;
 export function updaterOutcomeToast(
   previous: DesktopUpdaterState,
   next: DesktopUpdaterState
-): { text: string; tone: 'success' | 'error' } | null {
+): { text: string; tone: 'success' | 'error'; details?: string } | null {
   if (previous.status !== 'downloading') return null;
   if (next.status === 'ready') {
     return {
@@ -22,7 +22,8 @@ export function updaterOutcomeToast(
     };
   }
   if (next.status === 'error') {
-    return { text: t('Could not download the update: {{error}}', { error: next.message }), tone: 'error' };
+    // The same headline the phone's update banner shows; the cause stays behind "Show details".
+    return { text: t("Couldn't download the update"), tone: 'error', details: next.message };
   }
   return null;
 }
@@ -37,11 +38,22 @@ export function updaterBusyNotice(busyTasks: number | null): string {
 export function useDesktopUpdater(invoke: Invoke) {
   const [state, setStateRaw] = useState<DesktopUpdaterState>({ status: 'disabled' });
   const latest = useRef(state);
+  const invokeRef = useRef(invoke);
+  invokeRef.current = invoke;
   const setState = useCallback((next: DesktopUpdaterState) => {
     const toast = updaterOutcomeToast(latest.current, next);
     latest.current = next;
     setStateRaw(next);
-    if (toast) showDesktopToast(toast.text, toast.tone);
+    if (toast?.details !== undefined) {
+      showDesktopToast(toast.text, toast.tone, {
+        details: toast.details,
+        action: {
+          label: t('Try again'),
+          // The new state arrives through subscribeUpdaterState.
+          run: () => void invokeRef.current(() => window.mixdogDesktop.checkForDesktopUpdate()),
+        },
+      });
+    } else if (toast) showDesktopToast(toast.text, toast.tone);
   }, []);
   const [ready, setReady] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);

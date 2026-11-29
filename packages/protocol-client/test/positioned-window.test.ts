@@ -8,7 +8,7 @@ import { connect } from '../src/client.ts';
 import { MockNetwork } from '../src/mock.ts';
 import { desktopSessionState, sessionReducer, sessionStateOf } from '../src/session-state.ts';
 import type { SessionFold } from '../src/session-state.ts';
-import { moveTranscriptWindow, windowWant, WINDOW_TAIL_MAX_ROWS } from '../src/transcript-window.ts';
+import { moveTranscriptWindow, windowWant } from '../src/transcript-window.ts';
 import { at, cont, end, pos } from './positioned-fixtures.ts';
 
 type O = Record<string, any>;
@@ -153,30 +153,31 @@ test('a rewind cuts what follows its boundary and a clear leaves nothing', () =>
   assert.equal(s.held!.units.size, 0);
 });
 
-test('a followed tail past its bound is read anew: alone for a reader at the end, with the rows around a reader off it', () => {
+test('a followed tail past its bound is read anew, each reader in its stretch keeping the rows in view and a page on each side', () => {
   const ids = (count: number) => Array.from({ length: count }, (_, i) => `g${String(i).padStart(4, '0')}`);
-  const long = snapshot(ids(WINDOW_TAIL_MAX_ROWS + 300));
+  const long = snapshot(ids(2_348));
+  const owed = (move: Parameters<typeof windowWant>[1]) => windowWant(long.held!, move, [], true);
   const anew = { ranges: [], followTail: true, pinned: [] };
-  assert.deepEqual(
-    windowWant(long.held!, { kind: 'follow' }),
-    anew,
-    'no tail range is retained: the core reads the newest records'
-  );
-  assert.deepEqual(windowWant(long.held!, { kind: 'read', first: 'g2300', last: 'g2347', end: true }), anew);
-  // A reader in the tail's stretch off its end keeps the rows in view and a page on each side.
-  assert.deepEqual(windowWant(long.held!, { kind: 'read', first: 'g1000', last: 'g1010' }), {
+  assert.deepEqual(owed({ kind: 'follow' }), anew, 'no tail range is retained: the core reads the newest records');
+  // A reader at the end keeps what it is shown, however many records its view spans.
+  assert.deepEqual(owed({ kind: 'read', first: 'g2300', last: 'g2347', end: true }), {
+    ranges: [{ at: 'around', position: pos('g2300'), before: 96, after: 48 + 96 }],
+    followTail: true,
+    pinned: [],
+  });
+  assert.deepEqual(owed({ kind: 'read', first: 'g1000', last: 'g1010' }), {
     ranges: [{ at: 'around', position: pos('g1000'), before: 96, after: 11 + 96 }],
     followTail: true,
     pinned: [],
   });
   // A record opened elsewhere brings the tail anew beside it.
-  assert.deepEqual(windowWant(long.held!, { kind: 'at', position: pos('a3') })?.ranges, [
+  assert.deepEqual(owed({ kind: 'at', position: pos('a3') })?.ranges, [
     { at: 'around', position: pos('a3'), before: 96, after: 96 },
   ]);
 });
 
 test('following keeps a tail within its bound and the pages joined to it, and asks for nothing', () => {
-  const grownIds = Array.from({ length: WINDOW_TAIL_MAX_ROWS - 100 }, (_, i) => `g${String(i).padStart(4, '0')}`);
+  const grownIds = Array.from({ length: 1_948 }, (_, i) => `g${String(i).padStart(4, '0')}`);
   let s = snapshot(grownIds);
   assert.equal(windowWant(s.held!, { kind: 'follow' }), null, 'a tail within its bound is not read anew');
   // A page read above it is one stretch with it: sending a prompt from there (a follow) lets none of it go.

@@ -10,7 +10,7 @@ use mixdog_js::js_trim;
 use serde_json::Value;
 
 use super::shared::*;
-use super::stdin::format_each;
+use super::stdin::{LineEndings, format_each};
 use crate::tidy::process::ProcessResult;
 
 /// `mago format --stdin-input`: exit 2 for text it cannot parse and for a `mago.toml` it cannot
@@ -19,11 +19,7 @@ async fn format(req: &RunRequest, write: bool) -> RunnerResult {
     let plan = |index: usize| -> Result<Vec<String>, String> {
         Ok(["format", "--stdin-input", "--stdin-filepath", req.files[index].as_str()].map(String::from).to_vec())
     };
-    let mut result = format_each(req, "mago", write, &plan).await;
-    for finding in &mut result.diagnostics {
-        finding.code = "mago/format".to_owned();
-    }
-    result
+    format_each(req, "mago", write, LineEndings::Source, &plan).await
 }
 
 /// The formatter's and the linter's results over the same files: a file counts as checked when
@@ -196,7 +192,7 @@ mod tests {
         let (dir, spawn, req) = project(&[("a.php", "clean"), ("bad.php", "bad"), ("src/c.php", "messy")], &["a.php", "bad.php", "src/c.php"], mago);
         let out = Mago.check(&req).await;
         assert_eq!((out.files_checked, out.changed_files.clone(), out.error.clone()), (Some(2), vec!["src/c.php".to_owned()], None));
-        assert_eq!(out.diagnostics.iter().map(|d| (d.file.as_str(), d.code.as_str(), d.fixable)).collect::<Vec<_>>(), [("src/c.php", "mago/format", true)]);
+        assert!(out.diagnostics.is_empty(), "a file to format is named once, as a file to format");
         assert_eq!(out.unprocessed, [("bad.php".to_owned(), "exit 2: ERROR Failed to parse bad.php: Expected one of `Variable`".to_owned())]);
         let calls = spawn.0.lock().unwrap();
         let formatted = calls.iter().find(|(_, _, source)| source == "messy").unwrap();

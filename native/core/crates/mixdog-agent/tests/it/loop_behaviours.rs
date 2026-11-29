@@ -697,14 +697,15 @@ async fn a_shell_call_waits_for_the_edit_before_it_and_is_skipped_when_that_edit
 }
 
 /// A clean session's reply `[edit, edit, edit, edit, shell]`, streamed or returned whole, the edits of one file and one
-/// argument shape: three failed validations before the fourth edit would let the shape guard answer it, so it is not started
-/// ahead of the batch, and neither is the shell behind it. Once the batch starts the fourth edit, the shell waits for it,
-/// and when it fails the shell is skipped, never run.
+/// argument shape, which lacks a field the edit's declared schema requires: three failed validations before the fourth edit
+/// would let the shape guard answer it, so it is not started ahead of the batch, and neither is the shell behind it. Once the
+/// batch starts the fourth edit, the shell waits for it, and when it fails the shell is skipped, never run.
 #[tokio::test]
 async fn a_changing_call_held_back_from_an_early_start_holds_back_the_changing_calls_after_it() {
     for streamed in [true, false] {
         let (log, (tick, _)) = (Arc::new(Mutex::new(Vec::new())), watch::channel(0usize));
         let mut edit = Logged::new("edit", &log, &tick);
+        edit.spec.input_schema = json!({ "type": "object", "required": ["old_string"] });
         edit.fail_on = Some("e4".into());
         let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(edit), Arc::new(Logged::new("shell", &log, &tick))];
         let of = |id: &str, name: &str, args: JsonValue| ToolCall { id: id.into(), name: name.into(), arguments: args, native_type: None };
@@ -841,6 +842,218 @@ async fn a_call_whose_run_the_calls_between_break_starts_while_its_reply_streams
         let tools = vec![logged("probe", read_only, &log, &tick), logged("shell", false, &log, &tick), logged("scan", true, &log, &tick)];
         let output = finish(h.run(config(), tools, vec![AgentMessage::user("go")])).await;
         assert_eq!(output.response.content, "fin", "read_only={read_only}");
+    }
+}
+
+/// A capped turn (no early start) on a clean session: `[slow, a, b, c, d]`, reads of one tool. No state the unrecorded calls
+/// can leave lets a guard answer the later ones, so all five run while the first is still running.
+#[tokio::test]
+async fn calls_no_guard_could_answer_start_while_an_earlier_call_still_runs() {
+    let (log, (tick, _)) = (Arc::new(Mutex::new(Vec::new())), watch::channel(0usize));
+    let (open, gate) = watch::channel(false);
+    let mut probe = Logged::new("probe", &log, &tick);
+    probe.spec.annotations.read_only_hint = Some(true);
+    probe.hold = Some(("slow".into(), gate));
+    let mut reply: Vec<Step> = ["slow", "a", "b", "c", "d"].iter().enumerate().map(|(n, k)| call(&format!("c{n}"), "probe", json!({ "k": k }))).collect();
+    reply.push(done(StopReason::ToolUse));
+    let h = Harness::new(vec![turn(reply), turn(vec![text("fin"), done(StopReason::EndTurn)])]);
+    let mut cfg = config();
+    cfg.limits = Some(TurnLimits { max_tool_calls: Some(10), ..TurnLimits::default() });
+    let run = tokio::spawn(finish(h.run(cfg, vec![Arc::new(probe)], vec![AgentMessage::user("go")])));
+    let all_started = tokio::time::timeout(Duration::from_secs(30), tick.subscribe().wait_for(|n| *n >= 5)).await.is_ok();
+    open.send_replace(true);
+    run.await.unwrap();
+    assert!(all_started, "the calls after the running one start beside it: {:?}", log.lock().unwrap());
+}
+
+/// A reply streams `[edit a.txt, read a.txt]`, the read only once the edit has settled: the write it reads behind is done, so
+/// the read starts while the reply still streams, reads the edited file, and runs once.
+#[tokio::test]
+async fn a_read_streamed_after_the_write_before_it_settled_starts_at_once_and_runs_once() {
+    struct File {
+        spec: ToolSpec,
+        written: Arc<std::sync::atomic::AtomicBool>,
+        reads: watch::Sender<usize>,
+    }
+    #[async_trait]
+    impl Tool for File {
+        fn spec(&self) -> &ToolSpec {
+            &self.spec
+        }
+        async fn call(&self, _ctx: &ToolContext, _args: JsonValue) -> ToolOutcome {
+            let body = if self.spec.name == "edit" {
+                self.written.store(true, Ordering::Release);
+                "edited"
+            } else {
+                self.reads.send_modify(|n| *n += 1);
+                if self.written.load(Ordering::Acquire) { "post-write" } else { "pre-write" }
+            };
+            Ok(ToolOutput { parts: vec![ToolPart::Text(body.into())], ..ToolOutput::default() })
+        }
+    }
+    let (reads, _) = watch::channel(0usize);
+    let written = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let base = Harness::new(Vec::new());
+    let observer = base.observer.clone();
+    let settled = async move {
+        while !observer.events().iter().any(|e| matches!(e, RunEvent::EarlyResult(m) if m.tool_call_id() == Some("e1"))) {
+            observer.early_arrived.notified().await;
+        }
+    };
+    let h = Harness {
+        provider: Scripted::new(vec![
+            turn(vec![
+                call("e1", "edit", json!({ "file_path": "a.txt", "old_string": "x", "new_string": "y" })),
+                Step::Wire(Box::pin(settled), "the edit to settle"),
+                call("r1", "read", json!({ "file_path": "a.txt" })),
+                Step::Until(reads.subscribe(), 1, "the read to start while the reply streams"),
+                done(StopReason::ToolUse),
+            ]),
+            turn(vec![text("fin"), done(StopReason::EndTurn)]),
+        ]),
+        ..base
+    };
+    let spec = |name: &str, read_only: bool| {
+        let mut spec = Echo::tool().spec().clone();
+        spec.name = name.into();
+        if !read_only {
+            spec.annotations = ToolAnnotations::default();
+        }
+        spec
+    };
+    let tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(File { spec: spec("edit", false), written: written.clone(), reads: reads.clone() }),
+        Arc::new(File { spec: spec("read", true), written, reads: reads.clone() }),
+    ];
+    let output = finish(h.run(config(), tools, vec![AgentMessage::user("go")])).await;
+    let rows = dump(&output.transcript);
+    assert!(rows.iter().any(|row| row == "tool#r1(Normal):post-write"), "{rows:?}");
+    assert_eq!(*reads.borrow(), 1, "the read ran once");
+}
+
+/// A tool with writing calls of its own (`readOnlyHint` unset), as `github` and `todo` are. Its calls whose arguments name a
+/// reading operation run beside each other, in a capped turn too; a read after a write of the tool, streamed or capped,
+/// reads what the write left.
+#[tokio::test]
+async fn calls_that_read_by_their_arguments_run_together_and_after_the_write_before_them() {
+    let (log, (tick, _)) = (Arc::new(Mutex::new(Vec::new())), watch::channel(0usize));
+    let (open, gate) = watch::channel(false);
+    let mut github = Logged::new("github", &log, &tick);
+    github.hold = Some(("v1".into(), gate));
+    let view = |id: &str, number: u64| call(id, "github", json!({ "action": "issue.view", "number": number, "k": id }));
+    let h = Harness::new(vec![
+        turn(vec![view("v1", 1), view("v2", 2), view("v3", 3), done(StopReason::ToolUse)]),
+        turn(vec![text("fin"), done(StopReason::EndTurn)]),
+    ]);
+    let mut cfg = config();
+    cfg.limits = Some(TurnLimits { max_tool_calls: Some(10), ..TurnLimits::default() });
+    let run = tokio::spawn(finish(h.run(cfg, vec![Arc::new(github)], vec![AgentMessage::user("go")])));
+    let together = tokio::time::timeout(Duration::from_secs(30), tick.subscribe().wait_for(|n| *n >= 3)).await.is_ok();
+    open.send_replace(true);
+    run.await.unwrap();
+    assert!(together, "the views run beside the first: {:?}", log.lock().unwrap());
+
+    struct Board {
+        spec: ToolSpec,
+        written: Arc<std::sync::atomic::AtomicBool>,
+        hold: Option<Arc<tokio::sync::Notify>>,
+    }
+    #[async_trait]
+    impl Tool for Board {
+        fn spec(&self) -> &ToolSpec {
+            &self.spec
+        }
+        async fn call(&self, _ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
+            let body = if args["op"] == "view" {
+                if self.written.load(Ordering::Acquire) { "post-write" } else { "pre-write" }
+            } else {
+                if let Some(hold) = &self.hold {
+                    hold.notified().await;
+                }
+                self.written.store(true, Ordering::Release);
+                "advanced"
+            };
+            Ok(ToolOutput { parts: vec![ToolPart::Text(body.into())], ..ToolOutput::default() })
+        }
+    }
+    for limited in [false, true] {
+        let hold = (!limited).then(|| Arc::new(tokio::sync::Notify::new()));
+        let mut steps = vec![call("t1", "todo", json!({ "op": "advance" })), call("t2", "todo", json!({ "op": "view" }))];
+        if let Some(release) = hold.clone() {
+            steps.push(Step::Wire(
+                Box::pin(async move {
+                    release.notify_one();
+                }),
+                "release the write after streaming the read",
+            ));
+        }
+        steps.push(done(StopReason::ToolUse));
+        let h = Harness::new(vec![turn(steps), turn(vec![text("fin"), done(StopReason::EndTurn)])]);
+        let mut cfg = config();
+        if limited {
+            cfg.limits = Some(TurnLimits { max_tool_calls: Some(10), ..TurnLimits::default() });
+        }
+        let mut spec = Echo::tool().spec().clone();
+        spec.name = "todo".into();
+        spec.annotations = ToolAnnotations::default();
+        let board = Board { spec, written: Arc::new(std::sync::atomic::AtomicBool::new(false)), hold };
+        let output = finish(h.run(cfg, vec![Arc::new(board)], vec![AgentMessage::user("go")])).await;
+        let rows = dump(&output.transcript);
+        assert!(rows.iter().any(|row| row == "tool#t2(Normal):post-write"), "limited={limited}: {rows:?}");
+    }
+}
+
+/// A clean session's reply streams four edits of one argument shape, each of its own file, whose arguments the edit's
+/// declared schema accepts: none can fail validation, so no state they leave lets the shape guard answer the next, and all
+/// four start while the reply streams.
+#[tokio::test]
+async fn edits_of_one_shape_that_cannot_fail_validation_all_start_while_their_reply_streams() {
+    let (log, (tick, _)) = (Arc::new(Mutex::new(Vec::new())), watch::channel(0usize));
+    let edit = |n: u32| call(&format!("e{n}"), "edit", json!({ "file_path": format!("f{n}.txt"), "k": format!("e{n}") }));
+    let h = Harness::new(vec![
+        turn(vec![
+            edit(1),
+            edit(2),
+            edit(3),
+            edit(4),
+            Step::Until(tick.subscribe(), 4, "all four edits to start before the reply ended"),
+            done(StopReason::ToolUse),
+        ]),
+        turn(vec![text("fin"), done(StopReason::EndTurn)]),
+    ]);
+    let output = finish(h.run(config(), vec![logged("edit", false, &log, &tick)], vec![AgentMessage::user("go")])).await;
+    assert_eq!(output.response.content, "fin");
+}
+
+/// `load_tool`, `Skill` and `web_search` read no workspace file: a shell before them that still runs holds none of them back,
+/// streamed or in a capped turn, and each runs once.
+#[tokio::test]
+async fn calls_that_read_no_workspace_file_run_beside_a_shell_before_them() {
+    let readers = ["load_tool", "Skill", "web_search"];
+    for limited in [false, true] {
+        let (log, (tick, _)) = (Arc::new(Mutex::new(Vec::new())), watch::channel(0usize));
+        let (open, gate) = watch::channel(false);
+        let mut shell = Logged::new("shell", &log, &tick);
+        shell.hold = Some(("s".into(), gate));
+        let mut reply = vec![call("s1", "shell", json!({ "command": "cargo build", "k": "s" }))];
+        reply.extend(readers.iter().map(|name| call(&format!("{name}1"), name, json!({ "k": name }))));
+        reply.push(done(StopReason::ToolUse));
+        let h = Harness::new(vec![turn(reply), turn(vec![text("fin"), done(StopReason::EndTurn)])]);
+        let mut cfg = config();
+        if limited {
+            cfg.limits = Some(TurnLimits { max_tool_calls: Some(10), ..TurnLimits::default() });
+        }
+        let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(shell)];
+        tools.extend(readers.iter().map(|name| logged(name, true, &log, &tick)));
+        let run = tokio::spawn(finish(h.run(cfg, tools, vec![AgentMessage::user("go")])));
+        let beside = tokio::time::timeout(Duration::from_secs(30), tick.subscribe().wait_for(|n| *n >= 4)).await.is_ok();
+        open.send_replace(true);
+        run.await.unwrap();
+        let ran = log.lock().unwrap().clone();
+        assert!(beside, "limited={limited}: the readers run while the shell does: {ran:?}");
+        for name in readers {
+            assert_eq!(ran.iter().filter(|line| **line == format!("start {name}:{name}")).count(), 1, "limited={limited}: {name} runs once: {ran:?}");
+        }
     }
 }
 

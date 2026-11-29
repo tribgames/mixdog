@@ -341,7 +341,7 @@ impl GoogleCodec {
         };
         if place.account == VertexAccount::Express {
             return Err(invalid(format!(
-                "[vertex-ai] {} needs a service-account key or the gcloud login: a Vertex AI express mode API key serves Gemini models only",
+                "The Vertex AI model {} needs a service-account key or the gcloud login: a Vertex AI express mode API key serves Gemini models only",
                 model.qualified()
             )));
         }

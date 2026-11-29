@@ -2,7 +2,7 @@ import type React from 'react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { DownloadSessionContext } from './project-file-download';
 import { InitialSurface } from './InitialSurface';
-import { sourceControlErrorToastText } from './SourceControlErrorNotice';
+import { sourceControlErrorToast } from './SourceControlErrorNotice';
 import { useErrorToast } from './notifications';
 import { commitImmediateOverlay } from './immediate-overlay';
 import type { DesktopGitFile, DesktopGitLogEntry, DesktopGitStatus } from '../shared/contract';
@@ -127,7 +127,8 @@ export function SourceControlDock({
   const downloadSessionId = useContext(DownloadSessionContext);
   const prOnly = surface === 'prs';
   const [error, setError] = useState('');
-  useErrorToast(error ? sourceControlErrorToastText(error) : '', `scm:${projectPath}`);
+  const errorToast = error ? sourceControlErrorToast(error) : null;
+  useErrorToast(errorToast?.text ?? '', `scm:${projectPath}`, errorToast?.details);
   /** ONE right-click / Menu-key menu shared by every row grammar in the dock
    *  (changed file, history commit, branch) and by the file list's View & Sort
    *  button. */

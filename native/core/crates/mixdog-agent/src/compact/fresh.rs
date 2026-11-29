@@ -387,13 +387,59 @@ fn with_prefix(content: &Content, prefix: &str, suffix: &str) -> Content {
     }
 }
 
+fn strip_todo_state_context(message: &AgentMessage) -> AgentMessage {
+    let Some(stored) = &message.stored else {
+        return message.clone();
+    };
+    let mut row = stored.to_map();
+    let mut meta = row.get("meta").and_then(JsonValue::as_object).cloned().unwrap_or_default();
+    let Some((old_prefix, old_suffix)) = meta
+        .get("runtimeUserContext")
+        .filter(|_| message.role() == Role::User)
+        .and_then(|c| Some((c.get("prefix")?.as_str()?.to_owned(), c.get("suffix")?.as_str()?.to_owned())))
+    else {
+        return message.clone();
+    };
+    let clean_prefix = TODO_STATE_REMINDER.replace_all_with(&old_prefix, |_| String::new());
+    let clean_suffix = TODO_STATE_REMINDER.replace_all_with(&old_suffix, |_| String::new());
+    if clean_prefix == old_prefix && clean_suffix == old_suffix {
+        return message.clone();
+    }
+    let Some(content) = stripped_content(&message.message.content, &old_prefix, &old_suffix) else {
+        return message.clone();
+    };
+    let new_prefix = match mixdog_js::js_trim(&clean_prefix) {
+        "" => String::new(),
+        kept => format!("{kept}\n\n"),
+    };
+    let content = with_prefix(&content, &new_prefix, &clean_suffix);
+    if new_prefix.is_empty() && clean_suffix.is_empty() {
+        meta.shift_remove("runtimeUserContext");
+    } else {
+        meta.insert("runtimeUserContext".to_owned(), serde_json::json!({ "prefix": new_prefix, "suffix": clean_suffix }));
+    }
+    if meta.is_empty() {
+        row.shift_remove("meta");
+    } else {
+        row.insert("meta".to_owned(), JsonValue::Object(meta));
+    }
+    if let Content::Text(body) = &content {
+        row.insert("content".to_owned(), JsonValue::String(body.to_string()));
+    }
+    let mut out = message.clone();
+    out.message.content = content;
+    out.stored = Some(std::sync::Arc::new(row.into()));
+    out
+}
+
 /// `prependLatestUserContext`: the latest request with `prefix` (trimmed) ahead of its own text
 /// as producer-owned runtime context. Its own context comes off first; a Goal or todo snapshot
-/// its suffix carried is replaced by the one the prefix brings.
+/// its suffix carried is replaced by the one the prefix brings, and any stale todo snapshot is
+/// removed even when the new prefix carries none.
 fn prepend_latest_user_context(message: &AgentMessage, prefix: &str) -> AgentMessage {
     let text = mixdog_js::js_trim(prefix);
     if text.is_empty() {
-        return message.clone();
+        return strip_todo_state_context(message);
     }
     // A message the run built has no stored row yet: its text one is the base the meta rides on.
     let mut row = match (&message.stored, &message.message.content) {
@@ -425,9 +471,7 @@ fn prepend_latest_user_context(message: &AgentMessage, prefix: &str) -> AgentMes
     if text.contains("<goal_state>") {
         suffix = GOAL_STATE_REMINDER.replace_all_with(&suffix, |_| String::new());
     }
-    if text.contains("<todo_state>") {
-        suffix = TODO_STATE_REMINDER.replace_all_with(&suffix, |_| String::new());
-    }
+    suffix = TODO_STATE_REMINDER.replace_all_with(&suffix, |_| String::new());
     let prefix = format!("{text}\n\n");
     let content = with_prefix(&content, &prefix, &suffix);
     if message.stored.is_none()

@@ -479,7 +479,9 @@ async fn a_git_batch_rejects_invalid_later_syntax_before_any_spawn() {
     let mut ctx = context(tmp.path(), "worker", "preflight");
     ctx.processes = processes.clone();
     let result = GitTool::new().call(&ctx, json!({"command": ["git init", "git log | head"]})).await;
-    assert!(text_of(result).starts_with("error: git command 2:"));
+    let text = text_of(result);
+    assert!(text.starts_with("error: git command 2:"), "{text}");
+    assert!(text.contains("nothing ran"), "{text}");
     assert!(processes.list().is_empty());
 }
 
@@ -493,8 +495,8 @@ async fn a_git_command_runs_with_or_without_its_git_word_and_a_list_runs_each_in
     assert_eq!(p.run(json!({"command": "[\"git log --format=%s\",\"git branch --list\"]"})).await, "## 1: git log\ninit\n\n## 2: git branch\n* main\n");
     assert_eq!(p.run(json!({"command": "git log --format=%h|%s -n 1"})).await.split_once('|').map(|(_, s)| s), Some("init\n"));
     let failing = p.run(json!({"command": ["git status --short", "git not-a-command", "git log"]})).await;
-    assert!(failing.starts_with(&format!("## 1: git status\n{status}\n## 2: git not-a-command\nexit 1\n")), "{failing}");
-    assert!(failing.ends_with("error: command failed: 2: git not-a-command"), "{failing}");
+    assert!(failing.starts_with("error: command failed: 2: git not-a-command (command 3 not run; command 1 already ran)\n"), "{failing}");
+    assert!(failing.contains(&format!("## 1: git status\n{status}\n## 2: git not-a-command\nerror: git not-a-command failed (exit 1)\n")), "{failing}");
     assert_eq!(p.run(json!({"command": "git add f.txt && git status --short"})).await, "## 1: git add\n\n## 2: git status\n## main\nM  f.txt\n?? u.txt\n");
 }
 
@@ -503,12 +505,12 @@ async fn a_command_that_finds_nothing_or_fails_reports_its_exit_and_a_non_reposi
     let p = plain();
     assert_eq!(p.run(json!({"command": "git grep nomatch"})).await, "exit 1\n[outcome: no-match]");
     assert!(p.run(json!({"command": "git diff --exit-code"})).await.starts_with("exit 1\n[outcome: no-match]\ndiff --git a/f.txt b/f.txt\n"));
-    assert_eq!(p.run(json!({"command": "git config user.name"})).await, "exit 1");
+    assert_eq!(p.run(json!({"command": "git config user.name"})).await, "error: git config failed (exit 1)");
     let capped = p.run(json!({"command": "git status", "output_limit": 1})).await;
     assert!(capped.starts_with("## main\n[output capped at 1 lines; 2 more lines omitted;"), "{capped}");
     let outside = tempfile::tempdir().unwrap();
     let text = text_of(p.tool.call(&context(outside.path(), "worker", "call1"), json!({"command": "git status"})).await);
-    assert!(text.starts_with("exit 128\nfatal: not a git repository"), "{text}");
+    assert!(text.starts_with("error: git status failed (exit 128)\nfatal: not a git repository"), "{text}");
 }
 
 #[tokio::test]
@@ -518,7 +520,7 @@ async fn a_command_that_would_hang_leave_the_repository_or_chain_shell_work_is_r
         (json!({"command": "git config --global user.name x"}), "error: git config --global is outside the local repository scope"),
         (
             json!({"command": "git log | head"}),
-            "error: git command must not contain shell operators or substitution; multiple commands belong in the command array. For | head/tail use output_limit, for | grep use the grep tool",
+            "error: git command must not contain shell operator '|'; multiple commands belong in the command array. For | head/tail use output_limit, for | grep use the grep tool",
         ),
         (
             json!({"command": "git gui"}),
@@ -572,16 +574,16 @@ async fn staged_changes_are_chosen_by_the_ids_a_diff_hands_out() {
 async fn a_stage_request_for_a_gone_changed_or_foreign_diff_is_declined_with_what_to_do() {
     let p = plain();
     let id = diff_id_of(&p.run(json!({"command": "git diff", "include_stage_ids": true})).await);
-    let expired = parsed(&p.run(json!({"action": "stage", "change_ids": ["c1"], "diff_id": "diff_nope"})).await);
-    assert_eq!(expired["reason"], "expired_diff");
-    assert_eq!(expired["staged"], false);
+    let expired = p.run(json!({"action": "stage", "change_ids": ["c1"], "diff_id": "diff_nope"})).await;
+    assert!(expired.starts_with("error: git stage refused (expired_diff):"), "{expired}");
+    assert!(!expired.contains("\"ok\":true"), "{expired}");
     assert_eq!(p.run(json!({"action": "stage", "change_ids": ["c99"], "diff_id": id})).await, "error: git stage change_ids are not present in the diff: c99");
     std::fs::create_dir(p.ws.join("sub")).unwrap();
     let scope = text_of(p.tool.call(&context(&p.ws.join("sub"), "worker", "call1"), json!({"action": "stage", "change_ids": ["c1"], "diff_id": id})).await);
-    assert_eq!(parsed(&scope)["reason"], "scope_mismatch");
+    assert!(scope.starts_with("error: git stage refused (scope_mismatch):"), "{scope}");
     std::fs::write(p.ws.join("f.txt"), "A\nmore\n").unwrap();
-    let stale = parsed(&p.run(json!({"action": "stage", "change_ids": ["c1"], "diff_id": id})).await);
-    assert_eq!(stale["reason"], "stale_diff");
+    let stale = p.run(json!({"action": "stage", "change_ids": ["c1"], "diff_id": id})).await;
+    assert!(stale.starts_with("error: git stage refused (stale_diff):"), "{stale}");
 }
 
 #[tokio::test]
@@ -763,4 +765,66 @@ async fn raw_worktree_add_snapshot_and_remove_route_through_session_worktrees() 
     assert!(seen[0]["repoCommonDir"].as_str().is_some());
     assert!(seen[1]["repoCommonDir"].as_str().is_some());
     assert_eq!(seen[2]["force"], true);
+}
+
+#[tokio::test]
+async fn failed_git_commands_and_arrays_start_with_error_prefix() {
+    let p = plain();
+    let single = p.run(json!({"command": "git not-a-command"})).await;
+    assert!(single.starts_with("error: git not-a-command failed (exit 1)"), "{single}");
+    let array = p.run(json!({"command": ["git status --short", "git not-a-command", "git log -1", "git branch"]})).await;
+    assert!(array.starts_with("error: command failed: 2: git not-a-command (commands 3..4 not run; command 1 already ran)\n"), "{array}");
+    assert!(!array.contains("## 3: git log"), "{array}");
+}
+
+#[tokio::test]
+async fn no_match_outcomes_do_not_stop_a_command_array() {
+    let p = plain();
+    let grep_batch = p.run(json!({"command": ["git grep nomatch", "git log -1 --format=%s"]})).await;
+    assert!(!grep_batch.starts_with("error:"), "{grep_batch}");
+    assert!(grep_batch.contains("## 1: git grep\nexit 1\n[outcome: no-match]"), "{grep_batch}");
+    assert!(grep_batch.contains("## 2: git log\ninit"), "{grep_batch}");
+    let diff_batch = p.run(json!({"command": ["git diff --quiet", "git log -1 --format=%s"]})).await;
+    assert!(!diff_batch.starts_with("error:"), "{diff_batch}");
+    assert!(diff_batch.contains("## 2: git log\ninit"), "{diff_batch}");
+}
+
+#[tokio::test]
+async fn untracked_binary_file_collapses_patch_in_diff_but_stays_stageable() {
+    let p = plain();
+    let png: [u8; 24] =
+        [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01];
+    std::fs::write(p.ws.join("img.png"), png).unwrap();
+    let diff = p.run(json!({"command": "git diff", "include_stage_ids": true})).await;
+    assert!(diff.contains("diff --git a/img.png b/img.png"), "{diff}");
+    assert!(diff.contains("GIT binary patch [binary data omitted, 24 bytes]"), "{diff}");
+    assert!(!diff.contains("literal 0") && !diff.contains("HcmV?d00001"), "{diff}");
+    let img_line = diff.lines().find(|l| l.starts_with("img.png: ")).expect("img.png stage id line");
+    assert!(img_line.ends_with(" [whole file]"), "{img_line}");
+    let change_id = img_line.strip_prefix("img.png: ").unwrap().strip_suffix(" [whole file]").unwrap().to_owned();
+    let id = diff_id_of(&diff);
+    let staged = parsed(&p.run(json!({"action": "stage", "change_ids": [change_id], "diff_id": id})).await);
+    assert_eq!(staged["ok"], true, "{staged}");
+    assert_eq!(staged["staged"], true, "{staged}");
+    let status = p.run(json!({"command": "git status --short"})).await;
+    assert!(status.contains("A  img.png"), "{status}");
+}
+
+#[test]
+fn git_specs_document_quoting_timeout_caps_status_rewrite_and_worker_snapshots() {
+    let tool = GitTool::new();
+    let lead = tool.spec();
+    let agent = tool.agent_spec().expect("agent spec");
+    for spec in [lead, agent] {
+        let props = &spec.input_schema["properties"];
+        assert_eq!(props["action"]["enum"], json!(["command", "stage", "worktree"]));
+        assert_eq!(props["output_limit"]["minimum"], json!(1));
+        assert_eq!(props["output_limit"]["maximum"], json!(1000));
+        for key in ["command", "include_stage_ids", "diff_id", "change_ids", "worktree_action"] {
+            assert!(props.get(key).is_some(), "missing {key}");
+        }
+        assert_eq!(spec.input_schema["additionalProperties"], json!(false));
+    }
+    assert_eq!(lead.input_schema["properties"]["worktree_action"]["enum"], json!(["enter", "return", "merge", "remove", "list", "prune"]));
+    assert_eq!(agent.input_schema["properties"]["worktree_action"]["enum"], json!(["list"]));
 }

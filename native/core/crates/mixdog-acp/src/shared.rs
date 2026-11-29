@@ -3,6 +3,10 @@
 //! tells its sessions apart by their ids, and so does this client: what the agent sends of a session reaches that
 //! session alone, and each session keeps its own tool server, folder and settings.
 //!
+//! A server that advertises no `session/close` keeps what it holds for each session that leaves it until it exits. From the
+//! first such leave it takes no new session: it serves the sessions it has until the last of them leaves, and exits then,
+//! while the sessions after go to the next server it left its place to.
+//!
 //! [`ProcessScope::Shared`]: crate::preset::ProcessScope::Shared
 
 use std::collections::HashMap;
@@ -43,6 +47,7 @@ use crate::session::close_session;
 use crate::session::initialize_with;
 use crate::session::launch;
 use crate::session::not_offered;
+use crate::session::offered;
 use crate::session::unheld;
 
 /// How long a server is given to end after its input ended: it ends the process it keeps for each session first.
@@ -55,15 +60,31 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// What the agents hold of a preset's shared server.
 pub(crate) enum SharedSlot {
-    /// Being started: every open that needs the server meanwhile waits for this one start, which `stop` ends
-    /// gracefully and `cancel` aborts on startup timeout.
+    /// Being started: every open that needs the server meanwhile waits for this one start on `tell`, which `stop` ends
+    /// gracefully. A start no open waits for any more is stopped.
     Starting {
         id: u64,
-        started: watch::Receiver<Option<Started>>,
+        tell: watch::Sender<Option<Started>>,
         stop: CancellationToken,
-        cancel: CancellationToken,
     },
     Running(Arc<SharedServer>),
+}
+
+/// The start `id` of `preset`'s server, held by its task: a task that ends without telling its outcome (it panicked) takes
+/// the start out of the servers, which ends its outcome's channel, so the opens that wait for it are told it ended.
+struct StartSlot {
+    agents: Arc<Agents>,
+    preset: String,
+    id: u64,
+}
+
+impl Drop for StartSlot {
+    fn drop(&mut self) {
+        let mut shared = lock(&self.agents.shared);
+        if matches!(shared.get(&self.preset), Some(SharedSlot::Starting { id, .. }) if *id == self.id) {
+            shared.remove(&self.preset);
+        }
+    }
 }
 
 /// Maximum abandoned session ids retained per shared server while sibling sessions keep it alive.
@@ -132,16 +153,21 @@ struct State {
     prompts: HashMap<u64, String>,
     /// Session ids detached while a prompt or cancel of theirs was still open: this server never resumes them.
     unclosed: HashSet<String>,
-    /// Opens of a session under way on it.
+    /// The leases on it: opens of a session under way, and holds of it for one.
     opening: usize,
+    /// The opens' requests (`session/new`, `session/resume`, `session/load`) by id, each with the session a reopen names,
+    /// until the open takes the answer: the answer to one whose open left first arrives as a response, and what it opened
+    /// all the same is closed.
+    asked: HashMap<u64, Option<String>>,
     /// Active turn/RPC uses of sessions on this server (e.g. handover, `select_model`, prompt turn).
     active_uses: usize,
     /// The threads that had it started ahead of the sessions their sub-agents open: it serves none yet and stays.
     ahead: usize,
     /// The sessions it opened or reopened.
     opened: usize,
-    /// At least one session left this server without `session/close`: retire the server as soon as it is quiescent so
-    /// the server's per-session helper process exits instead of accumulating indefinitely.
+    /// A session left it that it could not release: it advertises no `session/close`, the protocol's one release of a
+    /// session, so what it keeps for that session stays until it exits. It takes no session from here and exits once the
+    /// last session it serves has left; the sessions after go to a new server.
     leaked: bool,
     /// Session ids left behind after a stuck cancel or interrupted setup, never to be reopened on this server.
     abandoned: AbandonedSessions,
@@ -150,8 +176,6 @@ struct State {
     /// What it sent of a session it does not serve while an open is under way, in order: the session being opened
     /// may be that one, which the server tells of before its open is answered.
     parked: Vec<Incoming>,
-    /// The messages it has sent: one that goes on sending is at work, not wedged.
-    heard: u64,
 }
 
 pub(crate) struct SharedServer {
@@ -168,12 +192,36 @@ pub(crate) struct SharedServer {
     state: Mutex<State>,
 }
 
-/// An open of a session under way on a server, which holds the server open until the session is registered with it.
-pub(crate) struct Lease(Arc<SharedServer>);
+/// An open of a session under way on a server (or a hold of it for one), which holds the server open until the session is
+/// registered with it.
+pub(crate) struct Lease {
+    server: Arc<SharedServer>,
+}
 
 impl Lease {
     pub(crate) fn server(&self) -> &Arc<SharedServer> {
-        &self.0
+        &self.server
+    }
+
+    /// The open's request `method`, which reopens the session `reopens` (`None`: it opens a new one). An open that leaves
+    /// before the answer gives the request up ([`Connection::request_handing_on`]), and nothing waits for it from then on:
+    /// a session it opens all the same is closed when its answer arrives ([`SharedServer::answered_late`]). Its leaving
+    /// ends that open alone: the server and the sessions it serves go on.
+    pub(crate) async fn request(&self, method: &str, params: Value, reopens: Option<&str>) -> Result<Value, Fault> {
+        let server = &self.server;
+        let id = server.connection.reserve();
+        {
+            let mut state = lock(&server.state);
+            // An earlier reopen of the same session whose open left is this one's to settle: its late answer is passed over.
+            if let Some(reopens) = reopens {
+                state.asked.retain(|_, asked| asked.as_deref() != Some(reopens));
+            }
+            state.asked.insert(id, reopens.map(str::to_owned));
+        }
+        let answered = server.connection.request_handing_on(id, method, params).await;
+        // Not reached by an open that left first: its request stays asked, and its late answer is told apart by it.
+        lock(&server.state).asked.remove(&id);
+        answered
     }
 }
 
@@ -181,14 +229,14 @@ impl Drop for Lease {
     fn drop(&mut self) {
         // With no open under way, nothing kept is any session's.
         let unclaimed = {
-            let mut state = lock(&self.0.state);
+            let mut state = lock(&self.server.state);
             state.opening -= 1;
             if state.opening == 0 { std::mem::take(&mut state.parked) } else { Vec::new() }
         };
         for message in unclaimed {
-            self.0.unclaimed(message);
+            self.server.unclaimed(message);
         }
-        self.0.settle();
+        self.server.settle();
     }
 }
 
@@ -213,7 +261,8 @@ pub(crate) struct Ahead(Arc<SharedServer>);
 impl Ahead {
     /// The server still takes sessions.
     pub(crate) fn serves(&self) -> bool {
-        !lock(&self.0.state).retired && !self.0.connection.exited().is_cancelled()
+        let state = lock(&self.0.state);
+        !state.retired && !state.leaked && !self.0.connection.exited().is_cancelled()
     }
 }
 
@@ -222,13 +271,6 @@ impl Drop for Ahead {
         lock(&self.0.state).ahead -= 1;
         self.0.settle();
     }
-}
-
-fn is_quiescent(state: &State) -> bool {
-    if state.opening > 0 || state.active_uses > 0 || !state.prompts.is_empty() {
-        return false;
-    }
-    state.sessions.values().all(|weak| weak.upgrade().is_none_or(|session| session.gone.is_cancelled() || session.is_idle()))
 }
 
 /// The open session `id` names among `state`'s.
@@ -247,39 +289,25 @@ fn named_id(message: &Incoming) -> Option<&str> {
 impl SharedServer {
     /// Starts `preset`'s server from `program` in a temporary folder of its own, and has it answer `initialize`; `None` for
     /// a start `stop` ended first, whose server is closed as the end of its input closes it.
-    async fn start(
-        agents: &Arc<Agents>,
-        preset: &AgentPreset,
-        program: &Program,
-        stop: &CancellationToken,
-        cancel: &CancellationToken,
-    ) -> Result<Option<Arc<Self>>, Fault> {
+    async fn start(agents: &Arc<Agents>, preset: &AgentPreset, program: &Program, stop: &CancellationToken) -> Result<Option<Arc<Self>>, Fault> {
         let cwd = AbsPath::new(agents.parts.probe_cwd.clone())
             .ok_or_else(|| Fault::Start(format!("{} is not an absolute folder to start the agent in", agents.parts.probe_cwd.display())))?;
         let files = agents.parts.files.clone();
         let epoch = agents.account_epoch(&preset.id);
         let temp = Temp { folder: agents.server_temp().await?, files: files.clone() };
         let (connection, incoming) = Connection::start_in(agents.parts.processes.clone(), launch(preset, program, cwd), Some(temp)).await?;
-        let abort_init = |connection: Arc<Connection>| {
-            agents.kill_and_track("acp.shared.init_abort", connection);
-            Fault::Start(format!("{} did not initialize in time", preset.label))
-        };
         if stop.is_cancelled() {
             connection.close_gracefully(grace(0)).await;
             return Ok(None);
         }
-        if cancel.is_cancelled() {
-            return Err(abort_init(connection));
-        }
-        // A server that does not answer (or whose startup is cancelled on timeout) is ended, and its temporary folder
-        // goes with its exit; a graceful stop closes its input so it clears what it unpacked.
+        // A server whose `initialize` fails is ended, and its temporary folder goes with its exit; a graceful stop closes
+        // its input so it clears what it unpacked.
         let capabilities = tokio::select! {
             biased;
             () = stop.cancelled() => {
                 connection.close_gracefully(grace(0)).await;
                 return Ok(None);
             }
-            () = cancel.cancelled() => return Err(abort_init(connection)),
             capabilities = initialize_with(&connection, preset.quirks.fs_read_text_file) => match capabilities {
                 Ok(capabilities) => capabilities,
                 Err(fault) => {
@@ -302,24 +330,41 @@ impl SharedServer {
         Ok(Some(server))
     }
 
-    /// The server for one more open of a session; `None` once it takes no more.
+    /// The server held for one more open of a session; `None` once it takes no more: it is closing or has exited, or it
+    /// holds a session it could not release.
     pub(crate) fn lease(self: &Arc<Self>) -> Option<Lease> {
         let mut state = lock(&self.state);
-        if state.retired || self.connection.exited().is_cancelled() {
+        if state.retired || state.leaked || self.connection.exited().is_cancelled() {
             return None;
         }
         state.opening += 1;
-        Some(Lease(self.clone()))
+        Some(Lease { server: self.clone() })
     }
 
-    /// Keeps the server running while it serves no session; `None` once it takes no more.
+    /// Keeps the server running while it serves no session; `None` once it takes no more ([`Self::lease`]).
     pub(crate) fn ahead(self: &Arc<Self>) -> Option<Ahead> {
         let mut state = lock(&self.state);
-        if state.retired || self.connection.exited().is_cancelled() {
+        if state.retired || state.leaked || self.connection.exited().is_cancelled() {
             return None;
         }
         state.ahead += 1;
         Some(Ahead(self.clone()))
+    }
+
+    /// The answer to an open whose owner left before it: a session it opened (or reopened, `reopened`) all the same is
+    /// nobody's, and is closed as one that was never registered.
+    fn answered_late(self: &Arc<Self>, reopened: Option<String>, answer: &Result<Value, RpcError>) {
+        let Ok(answer) = answer else { return };
+        let opened = reopened.or_else(|| answer.get("sessionId").and_then(Value::as_str).map(str::to_owned));
+        if let Some(session_id) = opened {
+            self.close_unregistered(session_id, offered(self.capabilities.pointer("/agentCapabilities/sessionCapabilities/close")));
+        }
+    }
+
+    /// The leases on the server.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn leases(&self) -> usize {
+        lock(&self.state).opening
     }
 
     /// Marks a session on this server as actively in use by a turn or RPC; `None` once the server is retiring or exited.
@@ -357,10 +402,10 @@ impl SharedServer {
             gone.gone.cancel();
         }
         if !routed.is_empty() {
-            let (server, session) = (self.clone(), session.clone());
+            let session = session.clone();
             drop(mixdog_rt::spawn("acp.shared.parked", TaskClass::Work, async move {
                 for routed in routed {
-                    server.act(&session, routed).await;
+                    session.act(routed).await;
                 }
             }));
         }
@@ -392,39 +437,32 @@ impl SharedServer {
         lock(&self.state).abandoned.contains(session_id)
     }
 
-    pub(crate) fn retire_wedged(self: &Arc<Self>) {
-        if let Some(agents) = self.agents.upgrade() {
-            agents.retire_wedged_shared(self);
-        } else {
-            lock(&self.state).retired = true;
-            self.retiring.cancel();
-            self.connection.kill();
-        }
-    }
-
-    /// How many messages the server has sent so far.
-    pub(crate) fn heard(&self) -> u64 {
-        lock(&self.state).heard
-    }
-
     /// Whether `session_id` was detached from this server while a prompt or cancel of it was still open.
     pub(crate) fn is_unclosed(&self, session_id: &str) -> bool {
         lock(&self.state).unclosed.contains(session_id)
     }
 
-    fn take_retirement(state: &mut State) -> Option<Vec<Arc<AgentSession>>> {
+    /// Retires `state`'s server once it serves no session and nothing is being opened on it: a hold ahead keeps it for
+    /// the sessions it is yet to take, of which one that holds a session it could not release takes none. No session is
+    /// on a server this retires, so none is ended or moved by it.
+    fn take_retirement(state: &mut State) -> bool {
         state.sessions.retain(|_, weak| weak.strong_count() > 0);
-        let unused = state.sessions.is_empty() && state.ahead == 0;
-        let retire = !state.retired && state.opening == 0 && (unused || (state.leaked && is_quiescent(state)));
-        if !retire {
-            return None;
+        let unused = state.sessions.is_empty() && (state.ahead == 0 || state.leaked);
+        let retire = !state.retired && state.opening == 0 && unused;
+        if retire {
+            Self::retire_in(state);
         }
-        state.retired = true;
-        state.parked.clear();
-        Some(state.sessions.drain().filter_map(|(_, session)| session.upgrade()).collect())
+        retire
     }
 
-    fn begin_retirement(self: &Arc<Self>, remaining: Vec<Arc<AgentSession>>) {
+    /// Takes `state`'s server out of use: it takes no session from here, and the sessions it served are returned to be told.
+    fn retire_in(state: &mut State) -> Vec<Arc<AgentSession>> {
+        state.retired = true;
+        state.parked.clear();
+        state.sessions.drain().filter_map(|(_, session)| session.upgrade()).collect()
+    }
+
+    fn begin_retirement(self: &Arc<Self>) {
         self.retiring.cancel();
         let server = self.clone();
         let closed = async move {
@@ -435,14 +473,11 @@ impl SharedServer {
             Some(agents) => agents.retire_server(self, closed),
             None => drop(mixdog_rt::spawn("acp.shared.retire", TaskClass::Work, closed)),
         }
-        for session in remaining {
-            session.gone.cancel();
-        }
     }
 
     /// Takes `session` off the server alone: nothing more of it reaches it, and on a server that stays running the agent
-    /// is asked to cancel an open prompt and close the session where it closes sessions. A retiring or stopping server
-    /// skips `session/close` since its stdin is closing.
+    /// is asked to cancel an open prompt and close the session where it closes sessions, both written without waiting.
+    /// A retiring or stopping server skips `session/close` since its stdin is closing.
     pub(crate) fn detach(self: &Arc<Self>, session: &AgentSession) {
         let (held, removed_prompts, retire, already_retired) = {
             let mut state = lock(&self.state);
@@ -463,7 +498,7 @@ impl SharedServer {
                     }
                 });
             }
-            if !removed.is_empty() || session.holds_cancelled_prompt() || session.has_pending_cancel() {
+            if !removed.is_empty() || session.holds_cancelled_prompt() {
                 state.unclosed.insert(session.session_id.clone());
             }
             let retire = Self::take_retirement(&mut state);
@@ -474,32 +509,27 @@ impl SharedServer {
             self.connection.forget_sent(id);
         }
         session.gone.cancel();
-        if let Some(remaining) = retire {
-            self.begin_retirement(remaining);
+        if retire {
+            self.begin_retirement();
             return;
         }
-        let stopping = already_retired || self.agents.upgrade().is_some_and(|agents| agents.stopping.load(Ordering::SeqCst));
-        let cancels = !stopping && prompted;
-        let closes = !stopping && held && session.closes;
-        if cancels || closes {
+        let silent = already_retired || self.agents.upgrade().is_some_and(|agents| agents.stopping.load(Ordering::SeqCst));
+        if !silent && prompted {
+            self.connection.tell_now("session/cancel", json!({ "sessionId": session.session_id }));
+        }
+        if !silent && held && session.closes {
             let (connection, id, retiring) = (self.connection.clone(), session.session_id.clone(), self.retiring.clone());
             drop(mixdog_rt::spawn("acp.shared.close", TaskClass::Work, async move {
-                if cancels {
-                    let _ = connection.notify("session/cancel", json!({ "sessionId": id })).await;
-                }
-                if closes {
-                    tokio::select! {
-                        biased;
-                        () = retiring.cancelled() => {}
-                        () = close_session(&connection, &id) => {}
-                    }
+                tokio::select! {
+                    biased;
+                    () = retiring.cancelled() => {}
+                    () = close_session(&connection, &id) => {}
                 }
             }));
         }
     }
 
-    /// Closes a freshly created remote session that finished `session/new` on this shared server after the
-    /// caller timed out or cancelled before consuming it.
+    /// Closes a session the agent opened or reopened on this shared server for an open that left before its answer.
     pub(crate) fn close_unregistered(self: &Arc<Self>, session_id: String, closes: bool) {
         if !closes {
             {
@@ -539,16 +569,14 @@ impl SharedServer {
         }));
     }
 
-    /// Retires a shared server once nothing is opening on it and either no session remains or an unclosed (`!closes`)
-    /// session left it and every remaining session is idle with no prompt in flight. The remaining sessions of loaded
-    /// threads are reopened on a new server at once ([`Agents::reopen_held`]).
+    /// Retires a shared server once nothing is opening on it and no session remains on it ([`Self::take_retirement`]).
     pub(crate) fn settle(self: &Arc<Self>) {
         let retire = {
             let mut state = lock(&self.state);
             Self::take_retirement(&mut state)
         };
-        if let Some(remaining) = retire {
-            self.begin_retirement(remaining);
+        if retire {
+            self.begin_retirement();
         }
     }
 
@@ -564,31 +592,17 @@ impl SharedServer {
         self.connection.close_gracefully(grace(harnesses)).await;
     }
 
-    /// Answers a request of the server's in a task of its own, bounded by `RefuseBudget::LIMIT` so a stalled stdin
-    /// pipe breaks and retires the shared server instead of hanging forever.
-    fn answer(self: &Arc<Self>, id: Value, result: Result<Value, RpcError>, why: &'static str) {
-        let server = self.clone();
-        drop(mixdog_rt::spawn("acp.shared.answer", TaskClass::Work, async move {
-            server.respond_bounded(id, result, why).await;
-        }));
+    /// Answers the server's request `id`, of no session it holds, behind what was written to it before and without
+    /// waiting ([`Connection::answer_now`]): the router goes on meanwhile.
+    fn answer(&self, id: Value, result: Result<Value, RpcError>) {
+        self.connection.answer_now(id, result);
     }
 
     /// What the server sent of a session it does not serve: a request is answered as one of no open session (a question
     /// cancelled, a read refused), and nothing else of it is kept.
-    fn unclaimed(self: &Arc<Self>, message: Incoming) {
+    fn unclaimed(&self, message: Incoming) {
         if let Incoming::Request { id, method, .. } = message {
-            self.answer(id, unheld(&method), "shared unclaimed request refusal timed out on stalled stdin");
-        }
-    }
-
-    /// Sends `response` for `id` within `RefuseBudget::LIMIT`, breaking and retiring the shared server if stdin stalls.
-    async fn respond_bounded(self: &Arc<Self>, id: Value, response: Result<Value, RpcError>, why: &str) {
-        if self.connection.exited().is_cancelled() {
-            return;
-        }
-        if mixdog_rt::time::timeout(crate::session::RefuseBudget::LIMIT, self.connection.respond(id, response)).await.is_err() {
-            self.connection.break_off(why);
-            self.retire_wedged();
+            self.answer(id, unheld(&method));
         }
     }
 
@@ -598,7 +612,7 @@ impl SharedServer {
         match message {
             Incoming::Request { id, method, params } if method == "fs/read_text_file" => {
                 if !session.preset.quirks.fs_read_text_file {
-                    self.answer(id, Err(not_offered(&method)), "shared unsupported fs/read_text_file refusal timed out on stalled stdin");
+                    session.answer(id, Err(not_offered(&method)));
                     return None;
                 }
                 let (connection, files, cwd) = (self.connection.clone(), self.files.clone(), session.cwd.clone());
@@ -612,23 +626,21 @@ impl SharedServer {
         }
     }
 
-    async fn act(self: &Arc<Self>, session: &AgentSession, routed: Routed) {
-        match routed {
-            Routed::Refuse(id) => {
-                self.answer(id, Ok(json!({ "outcome": { "outcome": "cancelled" } })), "shared permission refusal timed out on stalled stdin");
-            }
-            routed => session.act(routed).await,
-        }
-    }
-
     /// Hands `message` to the session it is of. What names a session that is not open is kept while an open is under
     /// way, for the session being opened may be that one; else it is [`Self::unclaimed`].
     async fn deliver(self: &Arc<Self>, message: Incoming) {
-        lock(&self.state).heard += 1;
         let is_response = matches!(message, Incoming::Response { .. });
+        if let Incoming::Response { id, result } = &message {
+            let asked = lock(&self.state).asked.remove(id);
+            if let Some(reopened) = asked {
+                self.answered_late(reopened, result);
+                self.settle();
+                return;
+            }
+        }
         let named = match &message {
             Incoming::Request { id, method, .. } if method != "fs/read_text_file" && method != "session/request_permission" => {
-                self.answer(id.clone(), Err(not_offered(method)), "shared unsupported method refusal timed out on stalled stdin");
+                self.answer(id.clone(), Err(not_offered(method)));
                 return;
             }
             Incoming::Response { id, .. } => lock(&self.state).prompts.remove(id),
@@ -655,7 +667,7 @@ impl SharedServer {
             }
         };
         if let Some(routed) = self.hand(&session, message) {
-            self.act(&session, routed).await;
+            session.act(routed).await;
         }
         if is_response {
             self.settle();
@@ -667,11 +679,10 @@ impl SharedServer {
     fn ended(self: &Arc<Self>) {
         let sessions: Vec<Arc<AgentSession>> = {
             let mut state = lock(&self.state);
-            state.retired = true;
             state.prompts.clear();
             state.abandoned.clear();
-            state.parked.clear();
-            state.sessions.drain().filter_map(|(_, session)| session.upgrade()).collect()
+            state.asked.clear();
+            Self::retire_in(&mut state)
         };
         self.retiring.cancel();
         if let Some(agents) = self.agents.upgrade() {
@@ -707,51 +718,34 @@ async fn route(server: Arc<SharedServer>, mut incoming: mpsc::UnboundedReceiver<
 
 impl Agents {
     /// `preset`'s running server, started from `program` where none runs: one start at a time, which every open that
-    /// needs the server meanwhile waits for. The lease holds the server open until the session is registered with it.
-    /// The returned boolean is `true` when the lease came from an already-running shared server.
-    pub(crate) async fn shared_server_bounded(
-        self: &Arc<Self>,
-        preset: &AgentPreset,
-        program: &Program,
-        deadline: Option<tokio::time::Instant>,
-    ) -> Result<(Lease, bool), Fault> {
+    /// needs the server meanwhile waits for. The lease, an open's, holds the server open until the session is registered
+    /// with it. The returned boolean is `true` when the lease came from an already-running shared server.
+    pub(crate) async fn shared_server(self: &Arc<Self>, preset: &AgentPreset, program: &Program) -> Result<(Lease, bool), Fault> {
         loop {
-            let (slot_id, mut started) = {
+            let mut started = {
                 let mut shared = lock(&self.shared);
                 // The app's stop drains the servers under this lock after it set `stopping`: none starts behind it.
                 self.may_open(preset)?;
                 let found = match shared.get(&preset.id) {
                     Some(SharedSlot::Running(server)) => Ok(server.clone()),
-                    Some(SharedSlot::Starting { id, started, .. }) => Err(Some((*id, started.clone()))),
+                    Some(SharedSlot::Starting { tell, .. }) => Err(Some(tell.subscribe())),
                     None => Err(None),
                 };
                 match found {
                     Ok(server) => match server.lease() {
                         Some(lease) => return Ok((lease, true)),
-                        // One being closed takes no session: the next is started.
-                        None => self.start_shared(&mut shared, preset, program),
+                        // One being closed takes no session, nor one that holds a session it could not release, which
+                        // serves its own on beside the next: the next is started.
+                        None => {
+                            self.keep_draining(&server);
+                            self.start_shared(&mut shared, preset, program)
+                        }
                     },
                     Err(Some(starting)) => starting,
                     Err(None) => self.start_shared(&mut shared, preset, program),
                 }
             };
-            let outcome = match deadline {
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        self.fail_starting_shared(&preset.id, slot_id);
-                        return Err(Fault::Start(format!("{} did not initialize in time", preset.label)));
-                    }
-                    match mixdog_rt::time::timeout(remaining, started.wait_for(Option::is_some)).await {
-                        Ok(res) => res.ok().and_then(|outcome| outcome.clone()),
-                        Err(_) => {
-                            self.fail_starting_shared(&preset.id, slot_id);
-                            return Err(Fault::Start(format!("{} did not initialize in time", preset.label)));
-                        }
-                    }
-                }
-                None => started.wait_for(Option::is_some).await.ok().and_then(|outcome| outcome.clone()),
-            };
+            let outcome = started.wait_for(Option::is_some).await.ok().and_then(|outcome| outcome.clone());
             match outcome {
                 Some(Started::Up(server)) => {
                     // The switch or the app's stop may have come while it started: it is leased under the lock they are
@@ -776,14 +770,6 @@ impl Agents {
         }
     }
 
-    fn fail_starting_shared(&self, preset_id: &str, id: u64) {
-        let mut shared = lock(&self.shared);
-        let matches = matches!(shared.get(preset_id), Some(SharedSlot::Starting { id: slot, .. }) if *slot == id);
-        if matches && let Some(SharedSlot::Starting { cancel, .. }) = shared.remove(preset_id) {
-            cancel.cancel();
-        }
-    }
-
     /// Whether a session may open on `preset`'s shared server now: the feature is on, the app is not stopping, and the
     /// preset is not being signed out. Asked under the servers' lock.
     fn may_open(&self, preset: &AgentPreset) -> Result<(), Fault> {
@@ -796,55 +782,50 @@ impl Agents {
         Ok(())
     }
 
-    /// Starts `preset`'s server in a task of its own, which no open's end stops: its outcome is told on the returned
-    /// channel. A start whose slot was taken meanwhile (the feature turned off, the app stopping, or timed out) is
-    /// cancelled and closed cleanly.
-    fn start_shared(
-        self: &Arc<Self>,
-        shared: &mut HashMap<String, SharedSlot>,
-        preset: &AgentPreset,
-        program: &Program,
-    ) -> (u64, watch::Receiver<Option<Started>>) {
+    /// Starts `preset`'s server in a task of its own: its outcome is told on the returned channel. A start whose slot was
+    /// taken meanwhile (the feature turned off, the app stopping, an account left) is closed by the stop that took it, and
+    /// one that every open waiting for it left is stopped as one taken.
+    fn start_shared(self: &Arc<Self>, shared: &mut HashMap<String, SharedSlot>, preset: &AgentPreset, program: &Program) -> watch::Receiver<Option<Started>> {
         let id = self.next_check.fetch_add(1, Ordering::Relaxed);
-        let cancel = CancellationToken::new();
         let stop = CancellationToken::new();
         let (tell, started) = watch::channel(None);
-        shared.insert(preset.id.clone(), SharedSlot::Starting { id, started: started.clone(), stop: stop.clone(), cancel: cancel.clone() });
+        shared.insert(preset.id.clone(), SharedSlot::Starting { id, tell: tell.clone(), stop: stop.clone() });
         let (agents, preset, program) = (self.clone(), preset.clone(), program.clone());
         drop(mixdog_rt::spawn("acp.shared.start", TaskClass::Work, async move {
-            let outcome = match SharedServer::start(&agents, &preset, &program, &stop, &cancel).await {
+            let _slot = StartSlot { agents: agents.clone(), preset: preset.id.clone(), id };
+            let start = SharedServer::start(&agents, &preset, &program, &stop);
+            tokio::pin!(start);
+            let started = tokio::select! {
+                biased;
+                started = &mut start => started,
+                () = tell.closed() => {
+                    agents.stop_unwatched(&preset.id, id);
+                    start.await
+                }
+            };
+            let outcome = match started {
                 Ok(Some(server)) => Started::Up(server),
                 Ok(None) => Started::Stopped,
                 Err(fault) => Started::Failed(fault),
             };
             // Held until every open that waited for the start has leased the server or given up: a server none of
             // them leases serves no session, and the hold's end closes it as such.
-            let (held, timed_out_orphan) = {
+            let held = {
                 let mut shared = lock(&agents.shared);
                 let current = matches!(shared.get(&preset.id), Some(SharedSlot::Starting { id: slot, .. }) if *slot == id);
                 match &outcome {
                     Started::Up(server) if current => {
                         shared.insert(preset.id.clone(), SharedSlot::Running(server.clone()));
-                        (server.lease(), None)
+                        server.lease()
                     }
-                    Started::Up(server) if cancel.is_cancelled() => (None, Some(server.clone())),
-                    Started::Up(_) => (None, None),
+                    Started::Up(_) => None,
                     Started::Failed(_) | Started::Stopped => {
                         if current {
                             shared.remove(&preset.id);
                         }
-                        (None, None)
+                        None
                     }
                 }
-            };
-            let outcome = if let Some(server) = timed_out_orphan {
-                server.connection.kill();
-                agents.track_stop(mixdog_rt::spawn("acp.shared.orphan", TaskClass::Work, async move {
-                    server.stop().await;
-                }));
-                Started::Failed(Fault::Start(format!("{} did not initialize in time", preset.label)))
-            } else {
-                outcome
             };
             let _ = tell.send(Some(outcome));
             if held.is_some() {
@@ -852,18 +833,59 @@ impl Agents {
             }
             drop(held);
         }));
-        (id, started)
+        started
+    }
+
+    /// `preset_id`'s start `id` is waited for by no open any more: it leaves the servers and is stopped, so the next open
+    /// starts another.
+    fn stop_unwatched(&self, preset_id: &str, id: u64) {
+        let mut shared = lock(&self.shared);
+        if matches!(shared.get(preset_id), Some(SharedSlot::Starting { id: slot, .. }) if *slot == id)
+            && let Some(slot) = shared.remove(preset_id)
+        {
+            drop(self.stop_slot(&mut shared, slot));
+        }
+    }
+
+    /// The leases on `preset_id`'s running shared server; `None` where none runs.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shared_leases(&self, preset_id: &str) -> Option<usize> {
+        match lock(&self.shared).get(preset_id) {
+            Some(SharedSlot::Running(server)) => Some(server.leases()),
+            _ => None,
+        }
     }
 
     /// `server` serves no more sessions: the next one starts a new server.
     pub(crate) fn forget_shared(&self, server: &Arc<SharedServer>) {
-        Self::forget_in(&mut lock(&self.shared), server);
+        self.forget_in(&mut lock(&self.shared), server);
     }
 
-    fn forget_in(shared: &mut HashMap<String, SharedSlot>, server: &Arc<SharedServer>) {
+    fn forget_in(&self, shared: &mut HashMap<String, SharedSlot>, server: &Arc<SharedServer>) {
         if matches!(shared.get(&server.preset), Some(SharedSlot::Running(held)) if Arc::ptr_eq(held, server)) {
             shared.remove(&server.preset);
         }
+        lock(&self.draining).retain(|held| !Arc::ptr_eq(held, server));
+    }
+
+    /// `server`, which takes no session, leaves its preset's slot to the next server while it serves its own on: it is
+    /// kept among those the app's stop and a sign-out close. Called under the servers' lock, which its retirement and its
+    /// exit forget it under.
+    fn keep_draining(&self, server: &Arc<SharedServer>) {
+        if !lock(&server.state).retired && !server.connection.exited().is_cancelled() {
+            lock(&self.draining).push(server.clone());
+        }
+    }
+
+    /// Whether a server of `preset_id` that takes no session still serves its own.
+    pub(crate) fn draining_of(&self, preset_id: &str) -> bool {
+        lock(&self.draining).iter().any(|server| server.preset == preset_id)
+    }
+
+    /// The servers of `preset_id` that take no session and still serve their own; tests only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn draining_servers(&self, preset_id: &str) -> Vec<Arc<Connection>> {
+        lock(&self.draining).iter().filter(|server| server.preset == preset_id).map(|server| server.connection.clone()).collect()
     }
 
     /// `server` is retired: it leaves the servers in use and is `closed` in a task the app's stop waits for, in one step
@@ -872,7 +894,7 @@ impl Agents {
     fn retire_server(self: &Arc<Self>, server: &Arc<SharedServer>, closed: impl Future<Output = ()> + Send + 'static) {
         {
             let mut shared = lock(&self.shared);
-            Self::forget_in(&mut shared, server);
+            self.forget_in(&mut shared, server);
             self.track_stop(mixdog_rt::spawn("acp.shared.retire", TaskClass::Work, closed));
         }
         self.reopen_held(server);
@@ -906,8 +928,11 @@ impl Agents {
         self.track_stop(mixdog_rt::spawn("acp.shared.stop", TaskClass::Work, async move {
             let server = match slot {
                 SharedSlot::Running(server) => Some(server),
-                SharedSlot::Starting { mut started, stop, .. } => {
+                SharedSlot::Starting { tell, stop, .. } => {
                     stop.cancel();
+                    // Only the start's own task holds its outcome open: a start that ends without one ends this wait.
+                    let mut started = tell.subscribe();
+                    drop(tell);
                     match started.wait_for(Option::is_some).await.ok().and_then(|outcome| outcome.clone()) {
                         Some(Started::Up(server)) => Some(server),
                         _ => None,
@@ -925,7 +950,8 @@ impl Agents {
     /// Closes every shared server, each as the end of its input closes it, in tasks the app's stop waits for.
     pub(crate) fn close_shared(&self) {
         let mut shared = lock(&self.shared);
-        let slots: Vec<SharedSlot> = shared.drain().map(|(_, slot)| slot).collect();
+        let mut slots: Vec<SharedSlot> = shared.drain().map(|(_, slot)| slot).collect();
+        slots.extend(lock(&self.draining).drain(..).map(SharedSlot::Running));
         for slot in slots {
             drop(self.stop_slot(&mut shared, slot));
         }
@@ -949,36 +975,30 @@ impl Agents {
         }
     }
 
-    /// Retires and kills a wedged shared server immediately so the next open starts a fresh process instead of
-    /// hanging behind a stalled stdin pipe. Only removes `server` if it is still the preset's active shared server,
-    /// and removes only sessions belonging to `server` atomically under the sessions lock so a thread that already
-    /// reopened on a healthy replacement server is never terminated.
-    pub(crate) fn retire_wedged_shared(&self, server: &Arc<SharedServer>) {
-        {
-            let mut shared = lock(&self.shared);
-            Self::forget_in(&mut shared, server);
-            lock(&server.state).retired = true;
-            self.kill_and_track("acp.shared.kill", server.connection.clone());
-        }
-        self.end_sessions(|session| session.on_server(server));
-    }
-
-    /// Takes `preset_id`'s shared server out of use and its sessions off it, and begins closing it in a task the app's stop
-    /// waits for: it holds an account the user left. The next session starts a new server. The receiver is told once it
-    /// has exited; `None` where none ran.
-    pub(crate) fn retire_shared(&self, preset_id: &str) -> Option<tokio::sync::oneshot::Receiver<()>> {
-        // Out of use before its sessions leave it: the last to leave does not close it apart from this stop.
+    /// Takes `preset_id`'s shared servers (the one that takes sessions, and those that serve only their own) out of use
+    /// and their sessions off them, and begins closing them in tasks the app's stop waits for: they hold an account the
+    /// user left. The next session starts a new server. Each receiver is told once its server has exited.
+    pub(crate) fn retire_shared(&self, preset_id: &str) -> Vec<tokio::sync::oneshot::Receiver<()>> {
+        // Out of use before their sessions leave them: the last to leave does not close one apart from this stop.
         let stopped = {
             let mut shared = lock(&self.shared);
-            shared.remove(preset_id).map(|slot| self.stop_slot(&mut shared, slot))
+            let mut slots: Vec<SharedSlot> = shared.remove(preset_id).into_iter().collect();
+            lock(&self.draining).retain(|server| {
+                let of_preset = server.preset == preset_id;
+                if of_preset {
+                    slots.push(SharedSlot::Running(server.clone()));
+                }
+                !of_preset
+            });
+            slots.into_iter().map(|slot| self.stop_slot(&mut shared, slot)).collect()
         };
         self.end_sessions(|session| session.preset.id == preset_id);
         stopped
     }
 
-    /// [`Self::retire_shared`], resolving once the server has exited.
+    /// [`Self::retire_shared`], resolving once every one of its servers has exited.
     pub(crate) async fn stop_shared(&self, preset_id: &str) {
-        if let Some(stopped) = self.retire_shared(preset_id) {
+        for stopped in self.retire_shared(preset_id) {
             let _ = stopped.await;
         }
     }
@@ -1308,7 +1328,8 @@ mod tests {
         target.end();
 
         // Drain stdin and verify `session/cancel` for `sess-target` is sent while the sibling keeps server alive.
-        drain_gate.notify_waiters();
+        // A kept permit: the gate's one waiter may not have begun waiting yet.
+        drain_gate.notify_one();
         mixdog_rt::time::timeout(Duration::from_secs(2), async {
             loop {
                 let wait = delivered_notify.notified();
@@ -1323,6 +1344,221 @@ mod tests {
         .await
         .expect("detach must send session/cancel for dropped in-flight prompt");
         assert!(!killed.load(Ordering::SeqCst), "sibling keeps shared server alive");
+    }
+
+    /// Processes whose starts and input ends are told as they happen; none exits on its own.
+    #[derive(Default)]
+    struct Generations {
+        started: std::sync::atomic::AtomicUsize,
+        start: tokio::sync::Notify,
+        ended_input: Mutex<Vec<mixdog_protocol::ProcessHandle>>,
+        input_end: tokio::sync::Notify,
+        killed: std::sync::atomic::AtomicBool,
+    }
+
+    impl Generations {
+        /// Waits until `count` processes were started.
+        async fn started(&self, count: usize) {
+            loop {
+                let start = self.start.notified();
+                tokio::pin!(start);
+                start.as_mut().enable();
+                if self.started.load(Ordering::SeqCst) >= count {
+                    return;
+                }
+                start.await;
+            }
+        }
+
+        /// Waits until the input of `handle`'s process was ended, as a server's stop ends it.
+        async fn input_ended(&self, handle: &mixdog_protocol::ProcessHandle) {
+            loop {
+                let ended = self.input_end.notified();
+                tokio::pin!(ended);
+                ended.as_mut().enable();
+                if lock(&self.ended_input).contains(handle) {
+                    return;
+                }
+                ended.await;
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl mixdog_core_api::domain::process::ProcessManager for Generations {
+        async fn spawn(
+            &self,
+            request: mixdog_core_api::domain::process::SpawnRequest,
+        ) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
+            self.started.fetch_add(1, Ordering::SeqCst);
+            self.start.notify_waiters();
+            Ok(mixdog_core_api::domain::process::SpawnedProcess { handle: request.handle, pid: 1 })
+        }
+
+        fn subscribe(
+            &self,
+            _handle: &mixdog_protocol::ProcessHandle,
+            _from_seq: Option<u64>,
+        ) -> Result<
+            Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+            mixdog_core_api::domain::process::ProcessError,
+        > {
+            Ok(Box::new(SharedTestEvents(tokio::sync::Notify::new())))
+        }
+
+        fn subscribe_holding(
+            &self,
+            handle: &mixdog_protocol::ProcessHandle,
+            from_seq: Option<u64>,
+        ) -> Result<
+            Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+            mixdog_core_api::domain::process::ProcessError,
+        > {
+            self.subscribe(handle, from_seq)
+        }
+
+        async fn write_stdin(&self, _handle: &mixdog_protocol::ProcessHandle, _bytes: Vec<u8>) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+
+        fn close_stdin(&self, handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            lock(&self.ended_input).push(handle.clone());
+            self.input_end.notify_waiters();
+            Ok(())
+        }
+
+        fn resize_pty(
+            &self,
+            _handle: &mixdog_protocol::ProcessHandle,
+            _size: mixdog_core_api::domain::process::PtySize,
+        ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+
+        fn kill(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            self.killed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
+            Vec::new()
+        }
+    }
+
+    /// What 1.5.2 says of its sessions in its `initialize`: no `close` (`server.py:3579-3585`).
+    fn no_close() -> Value {
+        json!({ "agentCapabilities": { "sessionCapabilities": { "list": {}, "resume": {}, "additionalDirectories": {} } } })
+    }
+
+    /// A server that advertises `session/close`.
+    fn closes() -> Value {
+        json!({ "agentCapabilities": { "sessionCapabilities": { "resume": {}, "close": {} } } })
+    }
+
+    /// The running shared server of the official preset in `agents`, over `processes`, that said `capabilities` of itself,
+    /// with the sessions `threads` open on it, each held by its thread.
+    async fn serving(
+        processes: &Arc<Generations>,
+        capabilities: Value,
+        threads: &[&str],
+    ) -> (Arc<Agents>, Arc<SharedServer>, Vec<(ThreadId, Arc<AgentSession>)>) {
+        let _ = mixdog_rt::testing::tokens();
+        let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
+        let (connection, _rx) = Connection::start(
+            processes.clone(),
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd },
+        )
+        .await
+        .expect("connection");
+        let agents = test_agents(processes.clone());
+        let server = Arc::new(SharedServer {
+            connection,
+            capabilities,
+            preset: "antigravity".into(),
+            epoch: 0,
+            agents: Arc::downgrade(&agents),
+            files: Arc::new(DummyFiles),
+            retiring: CancellationToken::new(),
+            state: Mutex::default(),
+        });
+        lock(&agents.shared).insert("antigravity".into(), SharedSlot::Running(server.clone()));
+        let sessions: Vec<(ThreadId, Arc<AgentSession>)> =
+            threads.iter().map(|thread| (ThreadId::from(*thread), AgentSession::test_shared_session_for(server.clone(), &format!("sess-{thread}")))).collect();
+        for (thread, session) in &sessions {
+            server.register(session);
+            lock(&agents.sessions).insert(thread.clone(), session.clone());
+        }
+        (agents, server, sessions)
+    }
+
+    fn official() -> AgentPreset {
+        crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity").expect("official preset")
+    }
+
+    /// (a) A session leaves a server that advertises no close: from then on the server takes no session, and the session
+    /// that stays on it is neither ended nor moved; the server's input ends (its stop, which its exit follows) only once
+    /// that last session leaves too.
+    #[tokio::test]
+    async fn a_server_that_cannot_release_a_session_takes_none_after_it_and_ends_only_after_its_last_session() {
+        let processes = Arc::new(Generations::default());
+        let (agents, server, sessions) = serving(&processes, no_close(), &["left", "live"]).await;
+        let (left, (live_thread, live)) = (&sessions[0].0, &sessions[1]);
+        assert!(server.lease().is_some(), "before any session leaves it, the server takes sessions");
+
+        agents.end_process(left);
+        assert!(server.lease().is_none() && server.ahead().is_none(), "a server that holds a session it could not release takes none");
+        assert!(!live.gone().is_cancelled(), "the session still on the server is not ended");
+        assert!(agents.running(live_thread).is_some_and(|running| Arc::ptr_eq(&running, live)), "nor moved off it");
+        assert!(lock(&processes.ended_input).is_empty() && !processes.killed.load(Ordering::SeqCst), "the server runs on for it");
+
+        agents.end_process(live_thread);
+        processes.input_ended(server.connection.handle()).await;
+        assert!(!processes.killed.load(Ordering::SeqCst), "the server is stopped by the end of its input, which its exit follows");
+    }
+
+    /// (b) The open that comes after a session left a server that advertises no close starts the next server, while the
+    /// one it left serves its own session on until that session leaves it.
+    #[tokio::test]
+    async fn sessions_opened_after_a_release_go_to_a_new_server_while_the_old_one_serves_its_own() {
+        let processes = Arc::new(Generations::default());
+        let (agents, server, sessions) = serving(&processes, no_close(), &["left", "live"]).await;
+        let (left, (live_thread, live)) = (&sessions[0].0, &sessions[1]);
+        agents.end_process(left);
+
+        let program = Program::at("fake");
+        let preset = official();
+        let mut open = Box::pin(agents.shared_server(&preset, &program));
+        tokio::select! {
+            biased;
+            _ = open.as_mut() => panic!("the open is answered by a server that is still starting"),
+            () = processes.started(2) => {}
+        }
+        assert!(
+            agents.draining_servers("antigravity").iter().any(|draining| Arc::ptr_eq(draining, &server.connection)),
+            "the server left serves on beside the next"
+        );
+        assert!(!live.gone().is_cancelled() && agents.running(live_thread).is_some_and(|running| Arc::ptr_eq(&running, live)));
+        assert!(lock(&processes.ended_input).is_empty(), "no server's input ended");
+
+        agents.end_process(live_thread);
+        processes.input_ended(server.connection.handle()).await;
+        assert!(agents.draining_servers("antigravity").is_empty(), "the server whose last session left is gone from the servers");
+    }
+
+    /// (c) A server that advertises `session/close` serves on as the one server of its preset after a session leaves it:
+    /// the next open is on it, and no other server starts.
+    #[tokio::test]
+    async fn a_server_that_closes_its_sessions_never_splits() {
+        let processes = Arc::new(Generations::default());
+        let (agents, server, sessions) = serving(&processes, closes(), &["left", "live"]).await;
+        agents.end_process(&sessions[0].0);
+
+        let (lease, running) = agents.shared_server(&official(), &Program::at("fake")).await.expect("the open's server");
+        assert!(running && Arc::ptr_eq(lease.server(), &server), "the next open is on the same server");
+        assert!(server.ahead().is_some(), "it still takes sessions");
+        assert_eq!(processes.started.load(Ordering::SeqCst), 1, "no other server started");
+        assert!(agents.draining_servers("antigravity").is_empty());
+        assert!(!sessions[1].1.gone().is_cancelled());
     }
 
     /// A server started ahead of the sessions it will serve stays while it serves none, and retires once the hold on
@@ -1365,86 +1601,20 @@ mod tests {
         assert!(server.ahead().is_none(), "a retired server is held by nobody");
     }
 
-    /// `retire_wedged_shared` targets only sessions belonging to the specific wedged server instance
-    /// atomically under the sessions lock and never terminates a healthy replacement session on the same thread.
+    /// A stopped session's cancel, and another stopped session's refusal of the question the agent asked it late, which
+    /// the shared server's input has no room for when they are written, wait behind what it has not taken and go in, in
+    /// order, once it has room: no session is given up, the router goes on, the server is neither killed nor taken out of
+    /// use, and the sibling at work on it gets what the server sends it and has its own answer go in behind them.
     #[tokio::test]
-    async fn retire_wedged_shared_does_not_terminate_replacement_session_on_same_thread() {
-        let _ = mixdog_rt::testing::tokens();
-        let killed_wedged = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let killed_healthy = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let make_procs = |killed: Arc<std::sync::atomic::AtomicBool>| -> Arc<dyn mixdog_core_api::domain::process::ProcessManager> {
-            Arc::new(SharedTestProcesses {
-                killed,
-                gate_prompts: false,
-                prompt_started: Arc::new(tokio::sync::Notify::new()),
-                drain_gate: Arc::new(tokio::sync::Notify::new()),
-                delivered: Arc::new(Mutex::new(Vec::new())),
-                delivered_notify: Arc::new(tokio::sync::Notify::new()),
-            })
-        };
-        let procs_wedged = make_procs(killed_wedged.clone());
-        let procs_healthy = make_procs(killed_healthy.clone());
-        let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
-        let launch = || crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: cwd.clone() };
-        let (conn_wedged, _rx1) = Connection::start(procs_wedged.clone(), launch()).await.expect("wedged conn");
-        let (conn_healthy, _rx2) = Connection::start(procs_healthy.clone(), launch()).await.expect("healthy conn");
-        let agents = test_agents(procs_healthy);
-        let wedged_server = Arc::new(SharedServer {
-            connection: conn_wedged,
-            capabilities: json!({}),
-            preset: "antigravity".into(),
-            epoch: 0,
-            agents: Arc::downgrade(&agents),
-            files: Arc::new(DummyFiles),
-            retiring: CancellationToken::new(),
-            state: Mutex::default(),
-        });
-        let healthy_server = Arc::new(SharedServer {
-            connection: conn_healthy,
-            capabilities: json!({}),
-            preset: "antigravity".into(),
-            epoch: 0,
-            agents: Arc::downgrade(&agents),
-            files: Arc::new(DummyFiles),
-            retiring: CancellationToken::new(),
-            state: Mutex::default(),
-        });
-
-        let thread_replaced = ThreadId::from("thr_replaced");
-        let thread_wedged = ThreadId::from("thr_wedged");
-        let healthy_session = AgentSession::test_shared_session_for(healthy_server.clone(), "sess-healthy");
-        let wedged_session = AgentSession::test_shared_session_for(wedged_server.clone(), "sess-wedged");
-        healthy_server.register(&healthy_session);
-        wedged_server.register(&wedged_session);
-        {
-            let mut sessions = lock(&agents.sessions);
-            sessions.insert(thread_replaced.clone(), healthy_session.clone());
-            sessions.insert(thread_wedged.clone(), wedged_session.clone());
-        }
-
-        agents.retire_wedged_shared(&wedged_server);
-
-        assert!(killed_wedged.load(Ordering::SeqCst), "wedged server must be killed");
-        assert!(agents.running(&thread_wedged).is_none(), "session on wedged server must be removed");
-        assert!(wedged_session.gone().is_cancelled(), "session on wedged server must be ended");
-        let still_running = agents.running(&thread_replaced).expect("healthy replacement session must remain registered");
-        assert!(Arc::ptr_eq(&still_running, &healthy_session));
-        assert!(!healthy_session.gone().is_cancelled(), "healthy replacement session must not be ended");
-        assert!(!killed_healthy.load(Ordering::SeqCst), "healthy replacement server must not be killed");
-    }
-
-    /// A late permission request routed to `Routed::Refuse` (or an unknown session) on a shared server
-    /// with stalled stdin must time out within `RefuseBudget::LIMIT`, break/retire the wedged server, and never
-    /// block the shared router loop indefinitely.
-    #[tokio::test]
-    async fn late_permission_refusal_on_stalled_stdin_times_out_and_retires_wedged_server_without_blocking_router() {
-        struct StalledWriteProcesses {
-            killed: Arc<std::sync::atomic::AtomicBool>,
-            kill_notify: Arc<tokio::sync::Notify>,
+    async fn answers_the_shared_input_has_no_room_for_yet_go_in_in_order_and_give_no_session_up() {
+        struct FullInput {
+            full: tokio::sync::watch::Sender<bool>,
+            killed: std::sync::atomic::AtomicBool,
+            delivered: tokio::sync::mpsc::UnboundedSender<String>,
         }
 
         #[async_trait::async_trait]
-        impl mixdog_core_api::domain::process::ProcessManager for StalledWriteProcesses {
+        impl mixdog_core_api::domain::process::ProcessManager for FullInput {
             async fn spawn(
                 &self,
                 request: mixdog_core_api::domain::process::SpawnRequest,
@@ -1474,13 +1644,22 @@ mod tests {
             async fn write_stdin(
                 &self,
                 _handle: &mixdog_protocol::ProcessHandle,
-                _bytes: Vec<u8>,
+                bytes: Vec<u8>,
             ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
-                if self.killed.load(Ordering::SeqCst) {
-                    return Err(mixdog_core_api::domain::process::ProcessError::StdinClosed);
+                if *self.full.borrow() {
+                    return Err(mixdog_core_api::domain::process::ProcessError::Overloaded { queue: mixdog_core_api::domain::process::ProcessQueue::Input });
                 }
-                self.kill_notify.notified().await;
-                Err(mixdog_core_api::domain::process::ProcessError::StdinClosed)
+                let _ = self.delivered.send(String::from_utf8_lossy(&bytes).into_owned());
+                Ok(())
+            }
+            async fn write_stdin_whole(
+                &self,
+                _handle: &mixdog_protocol::ProcessHandle,
+                bytes: Vec<u8>,
+            ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+                let _ = self.full.subscribe().wait_for(|full| !*full).await;
+                let _ = self.delivered.send(String::from_utf8_lossy(&bytes).into_owned());
+                Ok(())
             }
             fn close_stdin(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
                 Ok(())
@@ -1494,7 +1673,6 @@ mod tests {
             }
             fn kill(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
                 self.killed.store(true, Ordering::SeqCst);
-                self.kill_notify.notify_waiters();
                 Ok(())
             }
             fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
@@ -1503,10 +1681,9 @@ mod tests {
         }
 
         let _ = mixdog_rt::testing::tokens();
-        let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let kill_notify = Arc::new(tokio::sync::Notify::new());
-        let processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager> =
-            Arc::new(StalledWriteProcesses { killed: killed.clone(), kill_notify: kill_notify.clone() });
+        let (delivered, mut written) = tokio::sync::mpsc::unbounded_channel();
+        let input = Arc::new(FullInput { full: tokio::sync::watch::Sender::new(false), killed: std::sync::atomic::AtomicBool::new(false), delivered });
+        let processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager> = input.clone();
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _rx) = Connection::start(
             processes.clone(),
@@ -1525,33 +1702,54 @@ mod tests {
             retiring: CancellationToken::new(),
             state: Mutex::default(),
         });
-        let target = AgentSession::test_shared_session_for(server.clone(), "sess-target");
+        let asked = AgentSession::test_shared_session_for(server.clone(), "sess-asked");
+        let cancelled = AgentSession::test_shared_session_for(server.clone(), "sess-cancelled");
         let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
-        server.register(&target);
-        server.register(&sibling);
+        for session in [&asked, &cancelled, &sibling] {
+            server.register(session);
+        }
         {
             lock(&agents.shared).insert("antigravity".into(), SharedSlot::Running(server.clone()));
             let mut sessions = lock(&agents.sessions);
-            sessions.insert(ThreadId::from("thr_target"), target.clone());
+            sessions.insert(ThreadId::from("thr_asked"), asked.clone());
+            sessions.insert(ThreadId::from("thr_cancelled"), cancelled.clone());
             sessions.insert(ThreadId::from("thr_sibling"), sibling.clone());
         }
-        // Put `target` into the post-Stop unanswered-prompt state so any late permission routes to `Routed::Refuse`.
-        target.cancel(Some(1));
+        let _sibling_use = server.enter_use().expect("the sibling's turn uses the server");
+        let (_, mut stream) = sibling.attach(true);
+        // `asked` was stopped while the input had room: a question the agent asks it later is refused.
+        asked.cancel(Some(1));
 
-        let started = tokio::time::Instant::now();
-        mixdog_rt::time::timeout(
-            Duration::from_secs(2),
-            server.deliver(Incoming::Request { id: json!(99), method: "session/request_permission".into(), params: json!({ "sessionId": "sess-target" }) }),
-        )
-        .await
-        .expect("Routed::Refuse must be bounded by RefuseBudget::LIMIT and never hang shared router");
-        mixdog_rt::time::timeout(Duration::from_secs(2), kill_notify.notified())
-            .await
-            .expect("stalled Routed::Refuse must break/kill the wedged shared server");
-        assert!(started.elapsed() < Duration::from_secs(1), "refusal timeout took {:?}", started.elapsed());
-        assert!(killed.load(Ordering::SeqCst), "stalled Routed::Refuse must break/kill the wedged shared server");
-        assert!(sibling.gone().is_cancelled(), "retiring wedged shared server ends sessions on it so siblings fail fast");
-        assert!(lock(&agents.shared).get("antigravity").is_none(), "wedged shared server must be evicted from active slot");
+        input.full.send_replace(true);
+        cancelled.cancel(Some(2));
+        server.deliver(Incoming::Request { id: json!(99), method: "session/request_permission".into(), params: json!({ "sessionId": "sess-asked" }) }).await;
+        let update = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "still here" } });
+        server
+            .deliver(Incoming::Notification { method: "session/update".into(), params: json!({ "sessionId": "sess-sibling", "update": update }), report: None })
+            .await;
+        server.deliver(Incoming::Request { id: json!(101), method: "session/request_permission".into(), params: json!({ "sessionId": "sess-sibling" }) }).await;
+        assert!(matches!(stream.recv().await, Some(Incoming::Notification { method, .. }) if method == "session/update"));
+        assert!(matches!(stream.recv().await, Some(Incoming::Request { id, .. }) if id == json!(101)));
+        assert!(sibling.answer(json!(101), Ok(json!({ "outcome": { "outcome": "cancelled" } }))), "the sibling's answer is given");
+
+        input.full.send_replace(false);
+        let mut sent = Vec::new();
+        for _ in 0..4 {
+            sent.push(written.recv().await.expect("a line"));
+        }
+        assert!(sent[0].contains("\"session/cancel\"") && sent[0].contains("sess-asked"), "{sent:?}");
+        assert!(sent[1].contains("\"session/cancel\"") && sent[1].contains("sess-cancelled"), "{sent:?}");
+        assert!(sent[2].contains("\"id\":99") && sent[2].contains("\"cancelled\""), "{sent:?}");
+        assert!(sent[3].contains("\"id\":101"), "{sent:?}");
+        assert!(!input.killed.load(Ordering::SeqCst) && !server.connection.exited().is_cancelled(), "an answer the input had no room for ends no server");
+        assert!(
+            [&asked, &cancelled, &sibling].iter().all(|session| !session.gone().is_cancelled()),
+            "no session leaves the server for an answer its input had no room for"
+        );
+        assert!(
+            matches!(lock(&agents.shared).get("antigravity"), Some(SharedSlot::Running(held)) if Arc::ptr_eq(held, &server)),
+            "the server stays the one in use"
+        );
     }
 
     #[tokio::test]

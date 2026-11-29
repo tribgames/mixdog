@@ -139,31 +139,6 @@ impl BrowserEndpoint for NoBrowser {
     }
 }
 
-/// A headless Chrome or Edge the engine's HTML routes lease.
-struct LocalBrowser {
-    child: Mutex<Child>,
-    endpoint: String,
-    profile: PathBuf,
-}
-
-impl Drop for LocalBrowser {
-    fn drop(&mut self) {
-        let _ = self.child.lock().unwrap_or_else(PoisonError::into_inner).kill();
-        let _ = std::fs::remove_dir_all(&self.profile);
-    }
-}
-
-impl BrowserEndpoint for LocalBrowser {
-    fn lease<'life0, 'async_trait>(&'life0 self) -> Pin<Box<dyn Future<Output = Result<(String, BrowserHold), String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        let endpoint = self.endpoint.clone();
-        Box::pin(async move { Ok((endpoint, Box::new(()) as BrowserHold)) })
-    }
-}
-
 /// What the engine runs with here: the real Office transport and the system's fonts, no network and no browser.
 struct LivePlatform {
     lanes: LaneTokens,
@@ -174,7 +149,6 @@ struct LivePlatform {
     environment: DesignEnvironment,
     validator: ValidatorEnvironment,
     machine: Machine,
-    endpoint: Box<dyn BrowserEndpoint>,
 }
 
 impl Platform for LivePlatform {
@@ -201,7 +175,7 @@ impl Platform for LivePlatform {
     }
 
     fn endpoint(&self) -> &dyn BrowserEndpoint {
-        self.endpoint.as_ref()
+        &NoBrowser
     }
 
     fn design_environment(&self) -> &DesignEnvironment {
@@ -456,57 +430,6 @@ impl Drop for ExternalExcel {
 fn enabled() -> bool {
     std::env::var("MIXDOG_TEST_LIVE_OFFICE").is_ok_and(|value| value == "1")
 }
-impl LocalBrowser {
-    /// The installed browser (`PUPPETEER_EXECUTABLE_PATH`, else Chrome, else Edge).
-    fn installed() -> PathBuf {
-        let explicit = std::env::var_os("PUPPETEER_EXECUTABLE_PATH").map(PathBuf::from);
-        let program_files = std::env::var_os("PROGRAMFILES").map_or_else(|| PathBuf::from("C:/Program Files"), PathBuf::from);
-        let program_files_x86 = std::env::var_os("PROGRAMFILES(X86)").map_or_else(|| PathBuf::from("C:/Program Files (x86)"), PathBuf::from);
-        let candidates = [
-            program_files.join("Google/Chrome/Application/chrome.exe"),
-            program_files_x86.join("Google/Chrome/Application/chrome.exe"),
-            program_files.join("Microsoft/Edge/Application/msedge.exe"),
-            program_files_x86.join("Microsoft/Edge/Application/msedge.exe"),
-        ];
-        explicit.into_iter().chain(candidates).find(|path| path.exists()).expect("an installed Chrome or Edge (or PUPPETEER_EXECUTABLE_PATH)")
-    }
-
-    /// Starts the browser with the flags the render browser has and waits (at most 30 seconds) for its DevTools address.
-    fn start(scratch: &Path) -> Self {
-        let profile = scratch.join("browser-profile");
-        std::fs::create_dir_all(&profile).expect("a browser profile folder");
-        let mut command = Command::new(Self::installed());
-        command
-            .args([
-                "--headless=new",
-                "--remote-debugging-port=0",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--force-color-profile=srgb",
-                "--font-render-hinting=none",
-                "--hide-scrollbars",
-                "--mute-audio",
-            ])
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut child = command.spawn().expect("the browser starts");
-        let announced = profile.join("DevToolsActivePort");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            if let Ok(text) = std::fs::read_to_string(&announced) {
-                let mut lines = text.lines();
-                if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
-                    return Self { child: Mutex::new(child), endpoint: format!("ws://127.0.0.1:{port}{path}"), profile };
-                }
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let _ = child.kill();
-        panic!("the browser did not announce its DevTools address");
-    }
-}
 /// The Rust session host: the daemon binary, `mixdogd office-com-host`.
 fn mixdogd() -> PathBuf {
     let program = std::env::var_os("MIXDOG_TEST_MIXDOGD").map(PathBuf::from).unwrap_or_else(|| {
@@ -545,15 +468,6 @@ impl Scratch {
 impl Live {
     /// `None` when the live suite was not asked for (the test then does nothing).
     pub fn start() -> Option<Self> {
-        Self::boot(false)
-    }
-
-    /// As [`Live::start`], with an installed Chrome or Edge started headless for the author routes that print or measure HTML.
-    pub fn start_with_browser() -> Option<Self> {
-        Self::boot(true)
-    }
-
-    fn boot(browser: bool) -> Option<Self> {
         if !enabled() {
             eprintln!("needs Windows with MIXDOG_TEST_LIVE_OFFICE=1: nothing was run");
             return None;
@@ -578,7 +492,6 @@ impl Live {
             environment: DesignEnvironment::process(),
             validator: ValidatorEnvironment::from_process(),
             machine,
-            endpoint: if browser { Box::new(LocalBrowser::start(cwd.path())) } else { Box::new(NoBrowser) },
         };
         Some(Self { engine: Engine::new(platform), runtime, cwd, _serial: serial })
     }

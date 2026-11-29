@@ -183,6 +183,15 @@ export function createBrowserReply(host: BrowserReplyHost) {
     ].filter(Boolean);
   }
 
+  function snapshotDetail(command: BrowserCommand, defaultBrief: boolean): 'none' | 'brief' | 'full' {
+    if (command.snapshot === 'none' || command.snapshot === 'brief' || command.snapshot === 'full') {
+      return command.snapshot;
+    }
+    if (command.brief === true) return 'brief';
+    if (command.brief === false) return 'full';
+    return defaultBrief ? 'brief' : 'full';
+  }
+
   async function snapshotResult(
     guest: WebContents,
     command: BrowserCommand = { action: 'snapshot' },
@@ -192,12 +201,39 @@ export function createBrowserReply(host: BrowserReplyHost) {
     const dialog = dialogResult(guest);
     if (dialog) return dialog;
     const wait = await awaitReplyReady(host, guest, command, options, signal);
-    const payload = await captureSnapshotPayload(guest, command, signal);
     const action = normalizeBrowserAction(command);
+    const detail = snapshotDetail(command, action === 'evaluate');
+    const postconditionFailed = Boolean(wait.expected) && !wait.postconditionMatched;
+    if (detail === 'none' && !postconditionFailed) {
+      const openedPages = state.for(guest).openedPopups.splice(0);
+      const notes = [
+        wait.settleMs && `Explicit settle completed after ${wait.settleMs}ms.`,
+        wait.expected && options.preexistingPostcondition
+          ? 'Postcondition was already true before this action, so it proves nothing about it; the action executed once. Verify with a condition only this action makes true.'
+          : wait.expected && `Postcondition met after ${wait.postconditionElapsed}ms; action executed once.`,
+        openedPages.length > 0 &&
+          `Opened ${openedPages.map((name) => JSON.stringify(name)).join(', ')} as a new page; ` +
+            'act on it with that tab name, or call list_tabs for its URL.',
+      ].filter(Boolean);
+      const report = reportPage(guest);
+      let text = [notes.join(' '), report].filter(Boolean).join('\n\n');
+      if (!text && action && action !== 'wait' && action !== 'evaluate') {
+        text = `Completed ${action}.`;
+      }
+      const result: BrowserCommandResult = {
+        outcome: wait.expected && options.preexistingPostcondition ? 'inconclusive' : 'completed',
+        text,
+      };
+      if (options.includeScreenshot || command.includeScreenshot === true) {
+        await attachScreenshot(host, guest, command, result, options, signal);
+      }
+      return result;
+    }
+    const payload = await captureSnapshotPayload(guest, command, signal);
     const { text: snapshot, downloadsReported } = reportSnapshotWithDownloads(
       guest,
       payload,
-      command.brief === true ? (options.reportBaseline ?? options.baseline) : undefined
+      detail === 'brief' ? (options.reportBaseline ?? options.baseline) : undefined
     );
     if (wait.expected && !wait.postconditionMatched) {
       throw new Error(

@@ -30,6 +30,7 @@ mod kind {
     pub const CREDIT: u8 = 3;
     pub const BROWSER: u8 = 4;
     pub const BYE: u8 = 5;
+    pub const RELEASE: u8 = 6;
     pub const READY: u8 = 16;
     pub const CHUNK: u8 = 17;
     pub const RESULT: u8 = 18;
@@ -177,6 +178,7 @@ impl Worker {
                     self.browser = Some(reply);
                 }
             }
+            kind::RELEASE => {}
             kind::BYE => std::process::exit(0),
             other => fail_protocol(&format!("unknown frame kind {other}")),
         }
@@ -406,8 +408,8 @@ fn main() {
         let Ok(frame) = worker.frames.recv() else { std::process::exit(0) };
         match frame.kind {
             kind::CALL => worker.serve(frame.id, &frame.body),
-            // A late cancel, credit or browser answer of a call that is over.
-            kind::CANCEL | kind::CREDIT | kind::BROWSER => {}
+            // A late cancel, credit, browser answer or thread release.
+            kind::CANCEL | kind::CREDIT | kind::BROWSER | kind::RELEASE => {}
             kind::BYE if mode == "ignore-idle-bye" => {}
             kind::BYE => std::process::exit(0),
             other => fail_protocol(&format!("unknown frame kind {other}")),

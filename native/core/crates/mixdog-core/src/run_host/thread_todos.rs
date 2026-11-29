@@ -93,12 +93,12 @@ mod tests {
         let at: i64 = 1_234_567;
         let two = json!({ "phases": [{ "name": "Tasks", "tasks": [{ "content": "A", "status": "in_progress" }, { "content": "B", "status": "pending" }] }], "updatedAt": 5 });
         let cases = [
-            ("set from nothing", Value::Null, json!({ "op": "set", "items": ["A", "B"] }), Ok("0/2\nTasks\n  [>] A\n  [ ] B")),
-            ("set over open steps", two.clone(), json!({ "op": "set", "items": ["A", "C"], "done": 1 }), Ok("1/2\nTasks\n  [x] A\n  [>] C")),
-            ("advance", two.clone(), json!({ "op": "advance", "note": "ok" }), Ok("1/2 · advance: A · next: B")),
-            ("done by number", two.clone(), json!({ "op": "done", "index": 2 }), Ok("1/2 · done: B · next: A")),
-            ("start by number", two.clone(), json!({ "op": "start", "index": 2 }), Ok("0/2 · start: B · next: B")),
-            ("drop by number", two.clone(), json!({ "op": "drop", "index": 2 }), Ok("0/1 · drop: B · next: A")),
+            ("set from nothing", Value::Null, json!({ "op": "set", "items": ["A", "B"] }), Ok("0/2\nTasks\n  1. [>] A\n  2. [ ] B")),
+            ("set over open steps", two.clone(), json!({ "op": "set", "items": ["A", "C"], "done": 1 }), Ok("1/2\nTasks\n  1. [x] A\n  2. [>] C")),
+            ("advance", two.clone(), json!({ "op": "advance", "note": "ok" }), Ok("1/2 · advance: A · next: 2. B")),
+            ("done by number", two.clone(), json!({ "op": "done", "index": 2 }), Ok("1/2 · done: B · next: 1. A")),
+            ("start by number", two.clone(), json!({ "op": "start", "index": 2 }), Ok("0/2 · start: B · next: 2. B")),
+            ("drop by number", two.clone(), json!({ "op": "drop", "index": 2 }), Ok("0/1 · drop: B · next: 1. A")),
             ("advance with no list", Value::Null, json!({ "op": "advance" }), Err("todo: the list is empty; set it first")),
             ("a number past the list", two.clone(), json!({ "op": "done", "index": 3 }), Err("todo: index is a step number from 1 to 2")),
             (
@@ -107,9 +107,9 @@ mod tests {
                 json!({ "op": "init", "items": ["Z"] }),
                 Err("todo: init would erase unfinished items (\"A\", \"B\"); done or drop each first, or append to add asks"),
             ),
-            ("init over nothing", Value::Null, json!({ "op": "init", "items": ["Z"] }), Ok("0/1\nTasks\n  [>] Z")),
-            ("append", two.clone(), json!({ "op": "append", "items": ["C"] }), Ok("0/3 · append: C · next: A")),
-            ("rm by wording", two.clone(), json!({ "op": "rm", "item": "B" }), Ok("0/1 · rm: B · next: A")),
+            ("init over nothing", Value::Null, json!({ "op": "init", "items": ["Z"] }), Ok("0/1\nTasks\n  1. [>] Z")),
+            ("append", two.clone(), json!({ "op": "append", "items": ["C"] }), Ok("0/3 · append: C · next: 1. A")),
+            ("rm by wording", two.clone(), json!({ "op": "rm", "item": "B" }), Ok("0/1 · rm: B · next: 1. A")),
             (
                 "an unknown operation",
                 two.clone(),

@@ -159,9 +159,18 @@ fn a_surface_names_the_subject_of_a_cancellation_and_a_stall() {
     assert_eq!(stale(r#"Session "sess_x1" closed: aborted during call"#, "agent"), "Agent stopped while waiting for a response.");
     assert_eq!(stale(r#"Session "sess_x1" closed: closed during call"#, ""), "Tool stopped before the response completed.");
     assert_eq!(stale("parent signal aborted", "turn"), "Request was cancelled by its caller.");
-    // A compaction failure shows its own text only where the compaction runs.
+    // A compaction failure keeps its cause on the compaction and agent surfaces, and collapses elsewhere.
     assert_eq!(stale("compaction failed: bad summary", "compact"), "compaction failed: bad summary");
-    assert_eq!(stale("compaction failed: bad summary", "agent"), "Compact failed.");
+    assert_eq!(stale("compaction failed: bad summary", "agent"), "compaction failed: bad summary");
+    assert_eq!(
+        stale("agent compact failed (openai/gpt-5, stage=pre_send): summary timed out", "agent"),
+        "agent compact failed (openai/gpt-5, stage=pre_send): summary timed out"
+    );
+    assert_eq!(
+        stale("agent compact failed (openai/gpt-5, stage=pre_send): summary route returned HTTP 502 upstream", "agent"),
+        "agent compact failed (openai/gpt-5, stage=pre_send): summary route returned HTTP 502 upstream"
+    );
+    assert_eq!(stale("compaction failed: bad summary", "turn"), "Compact failed.");
 }
 
 #[test]
@@ -240,9 +249,9 @@ fn a_transport_fault_without_a_message_names_its_code_and_how_far_the_request_go
     spoken.message = "read ECONNRESET".into();
     assert_eq!(provider_error_text(&spoken, "agent"), "read ECONNRESET", "a message the error carries is shown as it is");
     for (delivery, text) in [
-        (DeliveryState::NotSent, "The provider request failed (unknown, before the request was sent)."),
-        (DeliveryState::Ambiguous, "The provider request failed (unknown, while the request was in flight)."),
-        (DeliveryState::Accepted, "The provider request failed (unknown, after the provider accepted the request)."),
+        (DeliveryState::NotSent, "The request failed before it was sent."),
+        (DeliveryState::Ambiguous, "The provider request failed while in progress."),
+        (DeliveryState::Accepted, "The provider request failed."),
     ] {
         assert_eq!(provider_error_text(&ProviderError::new(ErrorKind::Unknown, delivery), "agent"), text);
     }

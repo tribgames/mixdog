@@ -24,6 +24,7 @@ import { openRemoteScreen, remoteScreenAvailable } from './remote-screen-request
 import { holdBrowserTakeover } from './browser-takeover-input';
 import { MarkdownSessionContext } from './MarkdownLink';
 import type { Approval, TranscriptItem } from './desktop-types';
+import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { ProgressSpinner } from './ProgressSpinner';
 import { useDesktopStatus } from './settings/use-desktop-status';
@@ -358,7 +359,7 @@ function BrowserLoginCard({
   const [status, setStatus] = useState<DesktopBrowserLoginStatus>(() => loginStatuses.get(id) ?? { state: 'idle' });
   const [later, setLater] = useState(() => laterIds.has(id));
   const [resolving, setResolving] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const mounted = useRef(true);
   useApprovalCardEnd(id, ended);
   const endedRef = useRef(ended);
@@ -389,7 +390,7 @@ function BrowserLoginCard({
       (reason) => {
         if (!mounted.current) return;
         setStatus({ state: 'idle' });
-        setError(reason instanceof Error ? reason.message : t('The sign-in window could not open.'));
+        setError({ summary: t('The sign-in window could not open.'), error: reason });
       }
     );
   };
@@ -935,7 +936,7 @@ function useApprovalDecision(id: string, resolve: ApprovalCardProps['resolve'], 
   const [resolving, setResolving] = useState(false);
   const [decided, setDecided] = useState(false);
   useApprovalCardEnd(id, Boolean(settled) || decided);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const resolvingRef = useRef(false);
   const decide = async (decision: ToolApprovalDecision) => {
     if (resolvingRef.current || settled) return;
@@ -1065,7 +1066,7 @@ function ToolApprovalCard({
       tabId,
     });
     if (shown.status === 'gone') setError(t('This tab is no longer open'));
-    else if (shown.status === 'failed') setError(shown.message);
+    else if (shown.status === 'failed') setError({ error: shown.message });
   };
 
   const activate = (row: CardRow) => {

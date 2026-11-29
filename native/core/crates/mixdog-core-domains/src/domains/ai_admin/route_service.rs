@@ -410,9 +410,9 @@ impl RouteService {
             let listed = !self.models.rows(false, false).await?.is_empty();
             if self.route_lacks_model(thread) {
                 return Err(if listed {
-                    "No model selected. Choose a model with /model first.".to_owned()
+                    "No model selected. Choose a model first.".to_owned()
                 } else {
-                    "No provider models available. Open /providers to sign in, then /model to choose a model.".to_owned()
+                    "No provider models available. Sign in or add an API key in Providers, then choose a model.".to_owned()
                 });
             }
         }

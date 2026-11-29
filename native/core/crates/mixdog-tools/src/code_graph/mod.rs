@@ -17,6 +17,7 @@ mod outline;
 mod output;
 mod refs;
 mod roots;
+mod store;
 mod symbols;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
@@ -149,6 +150,10 @@ struct CallRow<'a> {
     total_ms: u64,
 }
 
+/// Calls at or above this wall-clock duration are emitted at `warn` level so slow calls are
+/// visible in logs without enabling debug/info tracing for every call.
+pub(super) const SLOW_CALL_MS: u64 = 1_000;
+
 impl CallRow<'_> {
     /// The durations that are the graph's own.
     fn graph_ms(&self) -> u64 {
@@ -170,35 +175,68 @@ impl CallRow<'_> {
     fn emit(&self) {
         let t = &self.timings;
         let (query_ms, other_ms) = (self.query_ms(), self.other_ms());
-        tracing::info!(
-            target: "code_graph",
-            event = "call",
-            request = self.request,
-            mode = self.mode,
-            outcome = self.outcome,
-            queue_ms = t.queue_ms,
-            root_wait_ms = t.root_wait_ms,
-            inventory_ms = t.inventory_ms,
-            verify_ms = t.verify_ms,
-            resolver_check_ms = t.resolver_check_ms,
-            cache_load_ms = t.cache_load_ms,
-            parse_ms = t.parse_ms,
-            link_ms = t.link_ms,
-            assemble_ms = t.assemble_ms,
-            admission_ms = t.admission_ms,
-            query_ms,
-            prune_ms = t.prune_ms,
-            wrap_ms = t.wrap_ms,
-            other_ms,
-            total_ms = self.total_ms,
-            files_reused = t.files_reused,
-            files_parsed = t.files_parsed,
-            files_omitted = t.files_omitted,
-            files_verified = t.files_verified,
-            retained = ?t.retained,
-            generation = t.generation,
-            "code_graph call"
-        );
+        if self.total_ms >= SLOW_CALL_MS {
+            tracing::warn!(
+                target: "code_graph",
+                event = "call",
+                slow = true,
+                request = self.request,
+                mode = self.mode,
+                outcome = self.outcome,
+                queue_ms = t.queue_ms,
+                root_wait_ms = t.root_wait_ms,
+                inventory_ms = t.inventory_ms,
+                verify_ms = t.verify_ms,
+                resolver_check_ms = t.resolver_check_ms,
+                cache_load_ms = t.cache_load_ms,
+                parse_ms = t.parse_ms,
+                link_ms = t.link_ms,
+                assemble_ms = t.assemble_ms,
+                admission_ms = t.admission_ms,
+                query_ms,
+                prune_ms = t.prune_ms,
+                wrap_ms = t.wrap_ms,
+                other_ms,
+                total_ms = self.total_ms,
+                files_reused = t.files_reused,
+                files_parsed = t.files_parsed,
+                files_omitted = t.files_omitted,
+                files_verified = t.files_verified,
+                retained = ?t.retained,
+                generation = t.generation,
+                "code_graph slow call"
+            );
+        } else {
+            tracing::info!(
+                target: "code_graph",
+                event = "call",
+                request = self.request,
+                mode = self.mode,
+                outcome = self.outcome,
+                queue_ms = t.queue_ms,
+                root_wait_ms = t.root_wait_ms,
+                inventory_ms = t.inventory_ms,
+                verify_ms = t.verify_ms,
+                resolver_check_ms = t.resolver_check_ms,
+                cache_load_ms = t.cache_load_ms,
+                parse_ms = t.parse_ms,
+                link_ms = t.link_ms,
+                assemble_ms = t.assemble_ms,
+                admission_ms = t.admission_ms,
+                query_ms,
+                prune_ms = t.prune_ms,
+                wrap_ms = t.wrap_ms,
+                other_ms,
+                total_ms = self.total_ms,
+                files_reused = t.files_reused,
+                files_parsed = t.files_parsed,
+                files_omitted = t.files_omitted,
+                files_verified = t.files_verified,
+                retained = ?t.retained,
+                generation = t.generation,
+                "code_graph call"
+            );
+        }
     }
 }
 

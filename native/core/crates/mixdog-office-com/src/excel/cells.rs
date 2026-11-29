@@ -1,5 +1,5 @@
-//! A VT_ERROR cell (`#N/A` and the rest) reads as the Int32 of its scode and a VT_NULL as `DBNull`, as PowerShell
-//! presented them; a VT_EMPTY is `$null`.
+//! A VT_ERROR cell holding a standard Excel `CVErr` scode (`#N/A`, `#REF!`, `#DIV/0!`, …) reads as its Excel error
+//! string (other scodes fall back to Int32); a VT_NULL reads as `DBNull`, and a VT_EMPTY is `$null`.
 
 use crate::com::Error;
 use crate::com::Result;
@@ -17,6 +17,27 @@ const COM_OBJECT_TEXT: &str = "System.__ComObject";
 /// A `[ordered]` dictionary of the pairs in this order.
 pub(super) fn ordered(pairs: Vec<(&str, Value)>) -> Value {
     Value::object(ObjectKind::Ordered, pairs)
+}
+
+/// Excel `CVErr` HRESULT (`0x800A07D0..`) as its standard error text, or `None` for any other scode.
+pub(crate) fn excel_error_text(code: i32) -> Option<&'static str> {
+    match code {
+        -2_146_826_288 => Some("#NULL!"),
+        -2_146_826_281 => Some("#DIV/0!"),
+        -2_146_826_273 => Some("#VALUE!"),
+        -2_146_826_265 => Some("#REF!"),
+        -2_146_826_259 => Some("#NAME?"),
+        -2_146_826_252 => Some("#NUM!"),
+        -2_146_826_246 => Some("#N/A"),
+        -2_146_826_245 => Some("#GETTING_DATA"),
+        -2_146_826_243 => Some("#SPILL!"),
+        -2_146_826_242 => Some("#CONNECT!"),
+        -2_146_826_241 => Some("#BLOCKED!"),
+        -2_146_826_240 => Some("#UNKNOWN!"),
+        -2_146_826_239 => Some("#FIELD!"),
+        -2_146_826_238 => Some("#CALC!"),
+        _ => None,
+    }
 }
 
 /// A COM value as the PowerShell value the host sees.
@@ -38,7 +59,7 @@ pub(crate) fn ps_of(value: &Com) -> Value {
         Com::Currency(n) => Value::Decimal(ps::Decimal { negative: *n < 0, mantissa: u128::from(n.unsigned_abs()), scale: 4 }),
         Com::Date(days) => datetime::oa_date_to_ticks(*days).map_or(Value::Null, convert::unspecified_date),
         Com::Str(text) => Value::String(text.clone()),
-        Com::Error(code) => Value::Int(*code),
+        Com::Error(code) => excel_error_text(*code).map_or_else(|| Value::Int(*code), Value::string),
         Com::Decimal(decimal) => Value::Decimal(ps::Decimal {
             negative: decimal.negative,
             mantissa: (u128::from(decimal.hi32) << 64) | u128::from(decimal.lo64),
@@ -310,7 +331,14 @@ mod tests {
 
     #[test]
     fn error_values_and_nulls_read_as_powershell_presented_them() {
-        assert_eq!(ps_of(&Com::Error(-2_146_826_246)), Value::Int(-2_146_826_246));
+        assert_eq!(ps_of(&Com::Error(-2_146_826_246)), Value::string("#N/A"));
+        assert_eq!(ps_of(&Com::Error(-2_146_826_265)), Value::string("#REF!"));
+        assert_eq!(ps_of(&Com::Error(-2_146_826_281)), Value::string("#DIV/0!"));
+        assert_eq!(ps_of(&Com::Error(-2_146_826_273)), Value::string("#VALUE!"));
+        assert_eq!(ps_of(&Com::Error(-2_146_826_259)), Value::string("#NAME?"));
+        assert_eq!(ps_of(&Com::Error(-2_146_826_252)), Value::string("#NUM!"));
+        assert_eq!(ps_of(&Com::Error(-2_146_826_288)), Value::string("#NULL!"));
+        assert_eq!(ps_of(&Com::Error(-1)), Value::Int(-1));
         assert_eq!(ps_of(&Com::Null), Value::DbNull);
         assert_eq!(ps_of(&Com::Empty), Value::Null);
         assert!(is_ps_null(&Com::Empty) && !is_ps_null(&Com::Null) && is_null_or_dbnull(&Com::Null));

@@ -220,7 +220,7 @@ test('a failed delete keeps exactly the failed entry selected and surfaces the m
     api: {
       trashProjectEntry: async (_project, rel) => {
         trashed.push(rel);
-        throw new Error('EBUSY: locked.txt is in use');
+        throw Object.assign(new Error('EBUSY: resource busy or locked, rename locked.txt'), { code: 'EBUSY' });
       },
     },
   });
@@ -236,7 +236,11 @@ test('a failed delete keeps exactly the failed entry selected and surfaces the m
   assert.deepEqual(trashed, ['locked.txt']);
   assert.equal(rowFor('locked.txt').getAttribute('aria-selected'), 'true');
   assert.equal(rowFor('keep.txt').getAttribute('aria-selected'), 'false');
-  assert.match(document.querySelector('.error-notice').textContent, /locked\.txt/);
+  // A held file is a known condition: the headline says so, the OS text is behind Show details.
+  const notice = document.querySelector('.error-notice');
+  assert.match(notice.textContent, /locked\.txt is in use by another program\. Close it, then try again\./);
+  await act(async () => notice.querySelector('[aria-expanded]').click());
+  assert.match(notice.querySelector('.error-notice-details').textContent, /locked\.txt/);
   // The parent folder is re-listed even though the entry survived.
   assert.deepEqual(view.calls, ['']);
 });
@@ -404,7 +408,8 @@ test('the tree shows an error when the host refuses to open the file', async (t)
   await settle();
   assert.equal(toasts.length, 1);
   assert.equal(toasts[0].tone, 'error');
-  assert.match(toasts[0].text, /No application is associated/);
+  assert.equal(toasts[0].text, 'Unable to open file');
+  assert.match(toasts[0].details, /No application is associated/);
 });
 
 test('the tree answers a launch confirmation before the file is opened', async (t) => {

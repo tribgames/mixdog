@@ -10,7 +10,9 @@ use super::federation::{TrustSnapshot, drop_cwd_anchors, plan_federation, run_fe
 use super::graph::Graph;
 use super::modes::{self, Ctx};
 use super::output::Warnings;
-use super::roots::{FileAnchor, abs_from, find_dir_project_root, resolve_aggregate_anchor_root, resolve_directory_root, resolve_file_anchor_root};
+use super::roots::{
+    FileAnchor, abs_from, find_dir_project_root, path_within_root, resolve_aggregate_anchor_root, resolve_directory_root, resolve_file_anchor_root,
+};
 
 const MODES: [&str; 12] =
     ["overview", "imports", "dependents", "related", "impact", "symbols", "find_symbol", "symbol_search", "search", "references", "callers", "callees"];
@@ -173,8 +175,30 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
     }
     let mut root = base.clone();
     let mut args = args;
+    let mut rerooted = false;
     if has_aggregate && base_project_root.is_none() {
         (root, args) = resolve_aggregate_anchor_root("code_graph", &args, &base, explicit)?;
+        rerooted = true;
+    } else if has_aggregate
+        && !explicit
+        && !args.files_is_list_string
+        && let Some(proj_root) = base_project_root.as_deref()
+        && args.files.iter().all(|f| !path_within_root(proj_root, &abs_from(&base, f)))
+    {
+        if args.files.len() == 1 {
+            match resolve_file_anchor_root("code_graph", &args.files[0], &base, explicit)? {
+                FileAnchor::Error(text) => return Ok(Answer { text, dependency_roots: None, complete: true, error: true, warnings: Warnings::default() }),
+                FileAnchor::Root(Some(anchor_root)) => {
+                    root = anchor_root;
+                    args.files[0] = abs_from(&base, &args.files[0]).to_string_lossy().into_owned();
+                    rerooted = true;
+                }
+                FileAnchor::Root(None) => {}
+            }
+        } else {
+            (root, args) = resolve_aggregate_anchor_root("code_graph", &args, &base, explicit)?;
+            rerooted = true;
+        }
     }
     if let Some(file) = args.file.as_deref().filter(|_| !has_aggregate) {
         match resolve_file_anchor_root("code_graph", file, &base, explicit)? {
@@ -182,11 +206,12 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
             FileAnchor::Root(anchor_root) => {
                 if let Some(anchor_root) = anchor_root {
                     root = anchor_root;
+                    rerooted = true;
                 }
             }
         }
     }
-    if !has_file_arg && !explicit {
+    if !has_file_arg && !explicit && !rerooted {
         root = resolve_directory_root("code_graph", &root)?;
     }
     // The roots this query actually executes against: the effective graph root and each
@@ -317,17 +342,68 @@ const BATCHABLE: [&str; 6] = ["symbol", "find_symbol", "symbol_search", "callers
 /// Modes that take `files[]` as separate targets.
 const FILE_BATCHABLE: [&str; 6] = ["overview", "imports", "dependents", "related", "impact", "symbols"];
 
+/// Leading `# ...` disclaimer block on `callers` / `impact` sections, split from the body.
+fn split_disclaimer(body: &str) -> (Option<&str>, &str) {
+    const PREFIXES: [&str; 6] = [
+        "# caller-name matches ",
+        "# May include unrelated ",
+        "# impact: importer-restricted ",
+        "# Counts include ",
+        "# Aliases, namespace ",
+        "# Zero matches ",
+    ];
+    let mut split_at = 0usize;
+    let mut rest = body;
+    while let Some((line, after)) = rest.split_once('\n') {
+        if PREFIXES.iter().any(|p| line.starts_with(p)) {
+            split_at += line.len() + 1;
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    if split_at == 0 { (None, body) } else { (Some(&body[..split_at - 1]), rest) }
+}
+
 /// One `# header` section per item, joined by a blank line (`_fanoutSections`): a section that
 /// is an error body, or itself incomplete, makes the whole answer incomplete.
 fn fanout<T>(items: &[T], header: impl Fn(&T) -> String, run: impl Fn(&T) -> Section) -> Section {
     let mut complete = true;
-    let mut texts = Vec::new();
+    let mut parts: Vec<(String, String)> = Vec::new();
     for item in items {
         let part = run(item);
         complete &= part.complete && !is_error_body(&part.text);
-        texts.push(format!("# {}\n{}", header(item), part.text));
+        parts.push((header(item), part.text));
     }
-    Section { text: texts.join("\n\n"), complete }
+    let mut hoisted: Option<String> = None;
+    if parts.len() > 1 {
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for (_, body) in &parts {
+            if let (Some(disc), _) = split_disclaimer(body) {
+                *counts.entry(disc).or_insert(0) += 1;
+            }
+        }
+        if let Some((&disc, _)) = counts.iter().find(|(_, count)| **count > 1) {
+            hoisted = Some(disc.to_owned());
+        }
+    }
+    let mut texts = Vec::new();
+    for (title, body) in &parts {
+        let body = match hoisted.as_deref() {
+            Some(disc) => match split_disclaimer(body) {
+                (Some(found), rest) if found == disc => rest,
+                _ => body.as_str(),
+            },
+            None => body.as_str(),
+        };
+        texts.push(format!("# {title}\n{body}"));
+    }
+    let joined = texts.join("\n\n");
+    let text = match hoisted {
+        Some(disc) => format!("{disc}\n\n{joined}"),
+        None => joined,
+    };
+    Section { text, complete }
 }
 
 fn answer(

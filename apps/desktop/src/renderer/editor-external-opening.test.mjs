@@ -92,7 +92,8 @@ test('a failed external launch reports the error without opening a blank editor'
   await act(async () => view.current.value.openFileTab('C:/Project/demo', 'image.tiff'));
   assert.equal(notices.length, 1);
   assert.equal(notices[0].tone, 'error');
-  assert.match(notices[0].text, /No application is associated/);
+  assert.equal(notices[0].text, 'Unable to open file');
+  assert.match(notices[0].details, /No application is associated/);
   assert.deepEqual(view.tabs, []);
   assert.deepEqual(view.opened, []);
 });

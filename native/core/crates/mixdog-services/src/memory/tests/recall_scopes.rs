@@ -101,3 +101,67 @@ async fn sorted_by_date_the_newest_comes_first() {
     let at = |id: i64| text.find(&format!("#{id}")).unwrap_or_else(|| panic!("#{id} missing from {text}"));
     assert!(at(new) < at(mid) && at(mid) < at(old), "{text}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn oversize_row_truncates_in_query_and_returns_whole_in_id_lookup() {
+    let pg = TestPg::start().await;
+    let (db, recall) = recall_over(&pg).await;
+    let marker = "UNIQUE_END_SENTINEL_991";
+    let body = format!("staging rollout audit {} {marker}", "detail ".repeat(400));
+    let id = raw(&db, NOW - 1_000, "assistant", &body).await;
+    let queried = ask(&recall, json!({ "query": "staging rollout audit", "projectScope": "all" })).await;
+    assert!(queried.contains(&format!("[truncated — recall id={id}]")), "{queried}");
+    assert!(!queried.contains(marker), "query result should truncate oversize row");
+    let full = ask(&recall, json!({ "id": id, "projectScope": "all" })).await;
+    assert!(full.contains(marker), "id lookup must return the row whole: {full}");
+    assert!(!full.contains("[truncated"), "{full}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn period_last_cursor_starts_page_two_at_first_unshown_session_when_budgeted() {
+    let pg = TestPg::start().await;
+    let (db, recall) = recall_over(&pg).await;
+    for (i, sid) in ["sess-1", "sess-2", "sess-3", "sess-4"].iter().enumerate() {
+        let ts = NOW - ((4 - i) as i64) * 60_000;
+        let summary = format!("Summary payload for {sid} {}", "context ".repeat(35));
+        let id: i64 = db
+            .query_opt(
+                "INSERT INTO entries (ts, role, content, source_ref, session_id, is_root, element, category, summary, status, last_seen_at)
+                 VALUES ($1, 'assistant', $2, $3, $4, 1, $5, 'fact', $2, 'active', $1) RETURNING id",
+                &[&ts, &summary, &format!("last:{sid}"), sid, sid],
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0);
+        db.execute("UPDATE entries SET chunk_root = id WHERE id = $1", &[&id]).await.unwrap();
+    }
+    let page1 = recall
+        .handle_search_budgeted(&json!({ "period": "last", "limit": 4, "projectScope": "all" }), &CancellationToken::new(), Some(900))
+        .await
+        .expect("page 1");
+    assert!(page1.text.len() <= 900, "page1 len {}", page1.text.len());
+    assert!(page1.text.contains("sess-4") && page1.text.contains("sess-3"), "{}", page1.text);
+    assert!(!page1.text.contains("sess-2") && !page1.text.contains("sess-1"), "{}", page1.text);
+    let cursor = page1.next_cursor.flatten().expect("nextCursor after budgeted cut");
+    let page2 = recall
+        .handle_search_budgeted(&json!({ "period": "last", "limit": 4, "cursor": cursor, "projectScope": "all" }), &CancellationToken::new(), Some(2000))
+        .await
+        .expect("page 2");
+    assert!(page2.text.contains("sess-2"), "page 2 must start at first unshown session: {}", page2.text);
+    assert!(page2.text.contains("sess-1"), "{}", page2.text);
+    assert!(!page2.text.contains("sess-3"), "page 2 must not repeat shown sessions: {}", page2.text);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn exact_lane_reranks_candidates_without_full_table_scan() {
+    let pg = TestPg::start().await;
+    let (db, recall) = recall_over(&pg).await;
+    let best = root(&db, NOW - 10_000, None, "pg_trgm exact lane", "Exact phrase pg_trgm exact lane fix verified.").await;
+    let _other = root(&db, NOW - 20_000, None, "unrelated", "Something completely unrelated.").await;
+    let text = ask(&recall, json!({ "query": "pg_trgm exact lane", "projectScope": "all" })).await;
+    assert!(text.contains(&format!("#{best}")), "{text}");
+}

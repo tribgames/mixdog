@@ -162,7 +162,10 @@ mod tests {
             vec!["__future__", "os", "sys", "a.b.c", "pkg.sub", ".rel"]
         );
         assert_eq!(imports("go", "go", "package p\nimport \"fmt\"\nimport (\n\t\"errors\"\n)\n"), vec!["fmt", "errors"]);
-        assert_eq!(imports("rust", "rs", "use std::fmt;\npub use crate::api::X;\nmod helpers;\nmod inline { }\n"), vec!["std::fmt", "mod::helpers"]);
+        assert_eq!(
+            imports("rust", "rs", "use std::fmt;\npub use crate::api::X;\nmod helpers;\nmod inline { }\n"),
+            vec!["std::fmt", "crate::api::X", "mod::helpers"]
+        );
         assert_eq!(
             imports("java", "java", "import static java.util.Collections.emptyList;\nimport java.util.List;\n"),
             vec!["static java.util.Collections.emptyList", "java.util.List"]

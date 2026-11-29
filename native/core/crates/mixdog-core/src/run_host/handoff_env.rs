@@ -268,16 +268,17 @@ mod tests {
         assert_eq!(rig.env.computer_bind(&pc, "not-a-request", "w1", "e1").await, "no_field");
         assert_eq!(rig.env.computer_bind(&pc, "secret_abcdefgh", "w1", "e1").await, "bound");
         // The card's value arrives through `approval/provideSecret`.
-        assert!(rig.slots.provide("secret_abcdefgh", "pw"));
+        assert!(rig.slots.provide("secret_abcdefgh", "s3cr3t"));
         assert_eq!(rig.env.computer_input(&thread("sess_none"), "secret_abcdefgh", "w1", "e1").await, "blocked");
         assert_eq!(rig.env.computer_input(&pc, "secret_abcdefgh", "w2", "e1").await, "page_changed");
         assert_eq!(rig.env.computer_input(&pc, "secret_abcdefgh", "w1", "e1").await, "expired", "a refused fill dropped the value");
         assert!(rig.helper.0.lock().unwrap().is_empty());
         assert_eq!(rig.env.computer_bind(&pc, "secret_abcdefgh", "w1", "e1").await, "bound");
-        assert!(rig.slots.provide("secret_abcdefgh", "pw"));
+        assert!(rig.slots.provide("secret_abcdefgh", "s3cr3t"));
         assert_eq!(rig.env.computer_input(&pc, "secret_abcdefgh", "w1", "e1").await, "entered");
-        assert_eq!(rig.helper.0.lock().unwrap().len(), 2, "the write and the read-back of a two-character value");
-        assert_eq!(rig.fill.redact(&pc, "the pw"), "the [redacted]");
+        assert_eq!(rig.helper.0.lock().unwrap().len(), 2, "the write and the read-back of a multi-character value");
+        assert!(rig.fill.holds(&pc, "s3cr3t"));
+        assert_eq!(rig.fill.redact(&pc, "the s3cr3t"), "the [redacted]");
     }
 
     /// The value the card hands `approval/provideSecret` is the one the bound field is typed with:
@@ -288,12 +289,13 @@ mod tests {
         let pc = thread("sess_pc");
         let provide = SecretInputService::new(rig.slots.clone());
         assert_eq!(rig.env.computer_bind(&pc, "secret_abcdefgh", "w1", "e1").await, "bound");
-        let params = json!({ "opId": "x", "requestId": "secret_abcdefgh", "secret": "pw" });
+        let params = json!({ "opId": "x", "requestId": "secret_abcdefgh", "secret": "s3cr3t" });
         assert_eq!(value(&provide, request("approval/provideSecret", params, Some(1))).await.unwrap(), json!({}));
         assert_eq!(rig.env.computer_input(&pc, "secret_abcdefgh", "w1", "e1").await, "entered");
         let sent = rig.helper.0.lock().unwrap().clone();
-        assert_eq!(sent[0], json!({ "action": "type", "text": "pw", "session_id": "sess_pc", "ref": "e1", "window_id": "w1" }));
+        assert_eq!(sent[0], json!({ "action": "type", "text": "s3cr3t", "session_id": "sess_pc", "ref": "e1", "window_id": "w1" }));
         assert!(!rig.slots.has("secret_abcdefgh"), "the value is taken once");
-        assert_eq!(rig.fill.redact(&pc, "the pw"), "the [redacted]");
+        assert!(rig.fill.holds(&pc, "s3cr3t"));
+        assert_eq!(rig.fill.redact(&pc, "the s3cr3t"), "the [redacted]");
     }
 }

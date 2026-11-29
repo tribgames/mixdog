@@ -49,17 +49,8 @@ use mixdog_protocol::TerminalTabId;
 use tokio::sync::OnceCell;
 use tokio::sync::watch;
 
-pub use bridge::Action;
-pub use bridge::BridgeBackend;
-pub use bridge::BridgeOptions;
-pub use bridge::ExecPolicy;
-pub use bridge::TerminalBridge;
 pub use bridge::TerminalBridgeHost;
-pub use bridge::ToolText;
-pub use bridge::Validated;
-pub use bridge::render;
 pub use bridge::terminal_command_input;
-pub use bridge::validate_args;
 pub use claims::{HELD_FLUSH, SIZE_OWNER_LEASE};
 pub use integration::Integration;
 pub use integration::SpawnPlan;
@@ -732,6 +723,7 @@ impl TerminalTabs {
             }),
             pty_gate: Mutex::new(()),
             flushed: Condvar::new(),
+            output_tx: watch::channel((start, false)).0,
             events: Arc::clone(&self.config.events),
             manager: self.manager.clone(),
         });
@@ -818,6 +810,12 @@ impl TerminalTabs {
             None => Replay { text: state.buffer.read(), cursor: state.buffer.cursor(), reset: state.buffer.trimmed() },
             Some(cursor) => state.buffer.read_since(cursor),
         })
+    }
+
+    /// Subscribes to `(cursor, exited)` updates for a live terminal tab so callers can await
+    /// new output or exit without polling.
+    pub fn subscribe_output(&self, id: &str) -> Option<watch::Receiver<(u64, bool)>> {
+        self.live(id).map(|tab| tab.output_tx.subscribe())
     }
 
     /// Every open tab with who owns its size, ordered by id: the `terminalTabs` section.
@@ -1020,6 +1018,7 @@ impl TerminalTabs {
             }
             let change = state.activity.exit();
             tab.publish(&mut state, change);
+            tab.notify_output(&state);
             (was_paused, state.buffer.cursor())
         };
         self.claims.forget_held(&tab.id);

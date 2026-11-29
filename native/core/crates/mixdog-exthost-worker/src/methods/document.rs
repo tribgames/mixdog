@@ -143,6 +143,13 @@ fn register_over(registry: &mut Registry, engine: Arc<dyn DocumentEngine>, soffi
         let methods = status.clone();
         async move { methods.libre_office_status(ctx).await }
     });
+    let release = methods.clone();
+    registry.on_release(move |thread| {
+        let methods = release.clone();
+        async move {
+            methods.release_thread(&thread);
+        }
+    });
     registry.register("document.installLibreOffice", move |_| {
         let methods = methods.clone();
         async move { methods.install_libre_office().await }
@@ -160,6 +167,10 @@ struct Methods {
 impl Methods {
     fn is_unlocked(&self, thread: &str) -> bool {
         self.unlocked.lock().unwrap_or_else(PoisonError::into_inner).contains(thread)
+    }
+
+    fn release_thread(&self, thread: &str) {
+        self.unlocked.lock().unwrap_or_else(PoisonError::into_inner).remove(thread);
     }
 
     async fn convert(&self, ctx: &CallCtx, root: &str, rel: &str, password: &str) -> Result<PdfPreview, CodedError> {
@@ -773,6 +784,8 @@ mod tests {
         let wrong_type = call(&registry, "document.previewPages", params(json!({"password": 7})), &[base], "v3").await;
         assert_eq!(refused(wrong_type).0, "invalid_params");
         assert!(!call(&registry, "document.previewPages", params(json!({})), &[base], "v2").await.unwrap().pin, "a refused password does not pin");
+        registry.run_release_hooks("viewer").await;
+        assert!(!call(&registry, "document.previewPages", params(json!({})), &[base], "viewer").await.unwrap().pin, "releasing the thread clears its pin");
     }
 
     #[tokio::test]

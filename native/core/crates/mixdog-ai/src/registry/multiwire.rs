@@ -116,7 +116,10 @@ impl ProviderAdapter for MultiWireAdapter {
         let Some(wire) = self.route(model) else {
             let mut err = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
             err.code = Some("MODEL_NOT_ROUTABLE".into());
-            err.message = format!("[{}] model {model} is not routable: no wire it is served on is offered", self.id);
+            err.message = format!(
+                "{} model {model} is not routable: no wire it is served on is offered",
+                crate::service::error_text::provider_display_name(self.id.as_str())
+            );
             return Err(err);
         };
         // Only the OpenAI-compatible wires re-warm per send (`super.send`); a Messages send goes straight to the

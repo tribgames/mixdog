@@ -1042,3 +1042,32 @@ test('a stale in-flight prefetch replay after laneEnd gone is rejected and prese
   assert.equal(store.get('gone-replay')?.items?.[0]?.id, 'u2', 'genuine live frame reopens lane');
   store.clear();
 });
+
+// A shown lane is outside the byte budget and the hidden sweep: its bound is the window its fold holds.
+test('a shown lane holds the rows its positioned window holds: rows the window let go are released', async () => {
+  const sessionId = 'shown-window';
+  const store = createSessionLaneStore();
+  store.setShownSessionIds([sessionId]);
+  const off = store.subscribe(sessionId, () => {});
+  const row = (n) => ({ id: `r${n}`, kind: 'assistant', text: `reply ${n}`.padEnd(4_096, '.') });
+  const frame = (items) =>
+    store.apply({ sessionId, frameSource: 'live', snapshot: { sessionId, items, transcriptPositioned: true } });
+  try {
+    const letGo = (() => {
+      const read = Array.from({ length: 200 }, (_, n) => row(n));
+      frame(read);
+      // The tail read anew: the window holds its newest records and the one that arrived.
+      frame(Array.from({ length: 51 }, (_, n) => row(150 + n)));
+      return read.slice(0, 150).map((item) => new WeakRef(item));
+    })();
+    await settledHeap();
+    assert.deepEqual(
+      store.get(sessionId).items.map((item) => item.id),
+      Array.from({ length: 51 }, (_, n) => `r${150 + n}`)
+    );
+    assert.equal(letGo.filter((ref) => ref.deref() !== undefined).length, 0, 'a row the window let go is still held');
+  } finally {
+    off();
+    store.clear();
+  }
+});

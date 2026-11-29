@@ -62,7 +62,7 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
 pub fn vertex_model(model: &str) -> Result<VertexModel, ProviderError> {
     let raw = mixdog_js::js_trim(model);
     if raw.is_empty() {
-        return Err(invalid("[vertex-ai] model is required"));
+        return Err(invalid("A Vertex AI model is required"));
     }
     let parts: Vec<&str> = raw.split('/').collect();
     let path = match parts.as_slice() {
@@ -78,12 +78,12 @@ pub fn vertex_model(model: &str) -> Result<VertexModel, ProviderError> {
         None if starts_with_ignore_case(raw, "grok-") => ("xai".to_owned(), raw.to_owned()),
         None => {
             return Err(invalid(format!(
-                "[vertex-ai] cannot determine the publisher of model \"{raw}\"; use \"publisher/model\" (for example \"deepseek-ai/deepseek-v3.2-maas\")"
+                "Vertex AI cannot determine the publisher of model \"{raw}\"; use \"publisher/model\" (for example \"deepseek-ai/deepseek-v3.2-maas\")"
             )));
         }
     };
     if !valid_publisher(&publisher) || !valid_id(&id) {
-        return Err(invalid(format!("[vertex-ai] model \"{raw}\" is invalid")));
+        return Err(invalid(format!("The Vertex AI model \"{raw}\" is invalid")));
     }
     let maas_named = id.len() >= 5 && id[id.len() - 5..].eq_ignore_ascii_case("-maas");
     let wire = if publisher == "anthropic" {

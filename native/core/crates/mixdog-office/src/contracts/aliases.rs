@@ -17,6 +17,7 @@ use crate::capabilities::{Signature, capabilities};
 static SINGLE_CELL_REFERENCE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(?:(?:'[^']+'|[^'!]+)!)?\$?[A-Za-z]{1,3}\$?\d{1,7}$", ""));
 static FREEZE_CELL: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\$?([A-Za-z]{1,3})\$?(\d{1,7})$", ""));
 static COLUMN_LETTERS: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^[A-Za-z]{1,3}$", ""));
+static DOCX_PARAGRAPH_TARGET: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^/body/p\[(\d+)\]$", "i"));
 
 /// `String(value || '')`.
 pub(super) fn text_or_empty(value: Option<&Value>) -> String {
@@ -179,6 +180,30 @@ pub(super) fn hoist_compose_sheet_table(format: &str, name: &str, operation: &mu
     operation.shift_remove("table");
 }
 
+/// `hoistDocxParagraphTarget`: the tool schema advertises `target: "/body/p[N]"` for `get`, while DOCX batch operations
+/// name `paragraph: N`. Accept `target` as a `/body/p[N]` path or positive integer whenever the operation takes
+/// `paragraph` and not `target`.
+pub(super) fn hoist_docx_paragraph_target(format: &str, operation: &mut Map<String, Value>, allowed: &[String]) {
+    if format != "docx"
+        || !allowed.iter().any(|field| field == "paragraph")
+        || allowed.iter().any(|field| field == "target")
+        || operation.contains_key("paragraph")
+    {
+        return;
+    }
+    let resolved = match operation.get("target") {
+        Some(Value::String(path)) => {
+            DOCX_PARAGRAPH_TARGET.captures(js_trim(path)).and_then(|caps| caps.get(1)?.parse::<u64>().ok()).filter(|&index| index >= 1)
+        }
+        Some(Value::Number(number)) => number.as_u64().filter(|&index| index >= 1),
+        _ => None,
+    };
+    if let Some(index) = resolved {
+        operation.shift_remove("target");
+        operation.insert("paragraph".to_owned(), Value::from(index));
+    }
+}
+
 /// `hoistGeometryProperties`: geometry sits in `properties` for `add_shape` and at the top level for `add_image` in
 /// the same format, our own inconsistency, so a caller who wrote the fields in the neighbouring operation's place is
 /// taken at their word instead of paying a round trip to move them.
@@ -292,5 +317,17 @@ mod tests {
         let signature = Signature { required: vec!["slide".to_owned()], optional: vec!["text".to_owned()], ..Signature::default() };
         assert_eq!(allowed_operation_fields(&signature, false), ["op", "allowNoChange", "slide", "text"]);
         assert_eq!(allowed_operation_fields(&signature, true), ["op", "allowNoChange", "slide", "text", "slideId"]);
+    }
+
+    #[test]
+    fn docx_target_path_or_index_rewrites_to_paragraph() {
+        let allowed = ["op", "allowNoChange", "paragraph", "text"].map(str::to_owned).to_vec();
+        let mut by_path = object(json!({ "op": "set_paragraph_text", "target": "/body/p[2]", "text": "updated" }));
+        hoist_docx_paragraph_target("docx", &mut by_path, &allowed);
+        assert_eq!(text(&by_path), r#"{"op":"set_paragraph_text","text":"updated","paragraph":2}"#);
+
+        let mut by_num = object(json!({ "op": "set_paragraph_text", "target": 3, "text": "third" }));
+        hoist_docx_paragraph_target("docx", &mut by_num, &allowed);
+        assert_eq!(text(&by_num), r#"{"op":"set_paragraph_text","text":"third","paragraph":3}"#);
     }
 }

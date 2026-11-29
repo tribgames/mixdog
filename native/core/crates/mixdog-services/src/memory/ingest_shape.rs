@@ -199,6 +199,9 @@ pub fn project_session_messages_for_ingest(messages: &Value) -> Vec<Value> {
 pub fn should_exclude_ingest_message(message: &Value) -> bool {
     use mixdog_agent::compact::ingest::{IngestView, should_exclude_ingest_message as excluded};
     use mixdog_core_api::domain::provider::Role;
+    if message.get("memoryEligible") == Some(&Value::Bool(false)) {
+        return true;
+    }
     let role = match normalize_ingest_role(message.get("role")) {
         Some("user") => Role::User,
         Some("assistant") => Role::Assistant,
@@ -206,6 +209,9 @@ pub fn should_exclude_ingest_message(message: &Value) -> bool {
     };
     let meta = message.get("meta");
     let meta_source = meta.and_then(|m| m.get("source")).filter(|s| truthy(Some(s))).map(value_to_string).unwrap_or_default();
+    if meta_source == "memory-cycle" {
+        return true;
+    }
     let first_text = first_text_content(message.get("content"));
     excluded(&IngestView {
         role,
@@ -233,5 +239,11 @@ mod tests {
             }
         }
         assert!(!should_exclude_ingest_message(&json!({ "role": "user", "content": "Steps." })));
+    }
+
+    #[test]
+    fn memory_cycle_and_ineligible_messages_are_excluded() {
+        assert!(should_exclude_ingest_message(&json!({ "role": "user", "content": "Length target: about 60", "memoryEligible": false })));
+        assert!(should_exclude_ingest_message(&json!({ "role": "user", "content": "Length target: about 60", "meta": { "source": "memory-cycle" } })));
     }
 }

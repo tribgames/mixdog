@@ -120,7 +120,8 @@ async fn fetch_listing(
         // Command Code's `requestCommandCodeJson`: a body that does not parse names the path.
         Err(_) if profile.id == "command-code-oauth" => {
             let mut err = ProviderError::new(ErrorKind::Unknown, mixdog_core_api::domain::provider::DeliveryState::Accepted);
-            err.message = format!("[command-code-oauth] {} returned invalid JSON", path());
+            err.lasting = true;
+            err.message = format!("Command Code {} returned invalid JSON", path());
             Err(err)
         }
         // OpenCode Go's `consoleGetJson`: a body that does not parse, or is `null`, is a failure naming the status.
@@ -130,8 +131,10 @@ async fn fetch_listing(
             let scrubbed = crate::oauth::scrub::scrub_oauth_secrets(&text, &secrets);
             let detail = mixdog_js::slice_utf16(mixdog_js::js_trim(&scrubbed), 300);
             let mut err = ProviderError::new(ErrorKind::Unknown, mixdog_core_api::domain::provider::DeliveryState::Accepted);
+            err.lasting = true;
             err.status = Some(200);
-            err.message = format!("[opencode-go-oauth] {} 200{}", path(), if detail.is_empty() { String::new() } else { format!(": {detail}") });
+            err.message =
+                format!("OpenCode Go OAuth {} answered 200 without JSON{}", path(), if detail.is_empty() { String::new() } else { format!(": {detail}") });
             Err(err)
         }
         // `fetchCompatModelItems` (every other gateway, MiMo and Muse Code included) awaits `res.json()`.
@@ -379,9 +382,12 @@ mod site_tests {
         };
         assert_eq!(
             fetch(CompatProfile::command_code_oauth(), "https://api.commandcode.ai/provider/v1/models").await,
-            "[command-code-oauth] /provider/v1/models returned invalid JSON"
+            "Command Code /provider/v1/models returned invalid JSON"
         );
-        assert_eq!(fetch(CompatProfile::opencode_go(), "https://opencode.ai/api/config").await, "[opencode-go-oauth] /api/config 200: <html>no</html>");
+        assert_eq!(
+            fetch(CompatProfile::opencode_go(), "https://opencode.ai/api/config").await,
+            "OpenCode Go OAuth /api/config answered 200 without JSON: <html>no</html>"
+        );
         for profile in [CompatProfile::mimo_oauth(), CompatProfile::muse_code_oauth()] {
             let message = fetch(profile, "https://x.test/v1/models").await;
             assert!(message.contains("Unexpected token '<', \"<html>no</html>\" is not valid JSON"), "{message}");
@@ -421,7 +427,7 @@ pub struct CompatAdapter {
     pub(super) lookup: ListingLookup,
     /// The wire a roster states per model (the console config's `wire`),
     /// published by the last listing; the user's `modelWires` win over it.
-    pub(super) roster_wires: ArcSwap<HashMap<String, Wire>>,
+    pub(super) roster_wires: Arc<ArcSwap<HashMap<String, Wire>>>,
     /// The rows the last listing stored (`provider._enrichedModels`), which `getCachedModelInfo` answers.
     pub(super) rows: crate::catalog::RowStore,
     /// The first-byte ceiling a profile's window is held to (`PROVIDER_MAX_BEFORE_WARN_MS`), from the environment as Node reads it.
@@ -455,7 +461,7 @@ impl CompatAdapter {
             key,
             routing: RouteInputs::default(),
             lookup: ListingLookup::new(),
-            roster_wires: ArcSwap::from_pointee(HashMap::new()),
+            roster_wires: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             rows: crate::catalog::RowStore::default(),
             first_byte: crate::providers::first_byte::FirstByteSettings::process(),
             configured_effort: None,

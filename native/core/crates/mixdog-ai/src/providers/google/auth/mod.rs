@@ -144,6 +144,6 @@ pub fn antigravity_refresh_failure(status: u16, body: &[u8]) -> ProviderError {
     let mut err = ProviderError::new(kind, DeliveryState::NotSent);
     err.status = Some(status);
     err.reauth_required = matches!(status, 400 | 401);
-    err.message = format!("[antigravity-oauth] token refresh {status}: {}", mixdog_js::slice_utf16(&scrubbed, 300));
+    err.message = format!("Antigravity OAuth token refresh failed ({status}): {}", mixdog_js::slice_utf16(&scrubbed, 300));
     err
 }

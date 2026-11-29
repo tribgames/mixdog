@@ -56,23 +56,23 @@ fn integer_field(value: &JsonValue, field: &str) -> Result<i64, LoginFailure> {
         .as_f64()
         .filter(|number| number.fract() == 0.0 && number.abs() < 9e15)
         .map(|number| number as i64)
-        .ok_or_else(|| failed("device_auth", format!("[grok-oauth] device authorization {field} must be an integer")))
+        .ok_or_else(|| failed("device_auth", format!("Grok OAuth device authorization {field} must be an integer")))
 }
 
 /// The Grok CLI's verification-URI rules (`validate_verification_uri`): a string without ASCII control characters that
 /// parses as a URL and is https, or http only for localhost / 127.0.0.1.
 fn verification_uri(value: &JsonValue, field: &str) -> Result<String, LoginFailure> {
     let Some(text) = value.as_str() else {
-        return Err(failed("device_auth", format!("[grok-oauth] device authorization {field} must be a string")));
+        return Err(failed("device_auth", format!("Grok OAuth device authorization {field} must be a string")));
     };
-    let invalid = || failed("device_auth", "[grok-oauth] device authorization returned an invalid verification URI");
+    let invalid = || failed("device_auth", "Grok OAuth device authorization returned an invalid verification URI");
     if text.chars().any(|c| u32::from(c) < 0x20 || u32::from(c) == 0x7f) {
         return Err(invalid());
     }
     let parsed = Url::parse(text).map_err(|_| invalid())?;
     let loopback = parsed.scheme() == "http" && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1"));
     if parsed.scheme() != "https" && !loopback {
-        return Err(failed("device_auth", "[grok-oauth] device authorization returned an unsupported verification URI scheme"));
+        return Err(failed("device_auth", "Grok OAuth device authorization returned an unsupported verification URI scheme"));
     }
     Ok(text.to_owned())
 }
@@ -93,7 +93,7 @@ fn device_of(reply: &Reply) -> Result<Device, LoginFailure> {
     let user_code = body.get("user_code").and_then(JsonValue::as_str).unwrap_or_default();
     let safe = !user_code.is_empty() && user_code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     if device_code.is_empty() || !safe {
-        return Err(failed("device_auth", "[grok-oauth] device authorization response is missing or has invalid required fields"));
+        return Err(failed("device_auth", "Grok OAuth device authorization response is missing or has invalid required fields"));
     }
     // Both addresses are checked on their own: an invalid one fails the login rather than yielding to the other. The
     // complete one (code pre-filled) wins.
@@ -136,7 +136,7 @@ fn classify_poll(reply: &Reply) -> Poll<JsonValue> {
         "authorization_pending" => Poll::Pending,
         _ => {
             let shown = if error.is_empty() { scrubbed_prefix(&text, &[], EXCERPT) } else { error.to_owned() };
-            Poll::Fatal(failed("device_token", format!("[grok-oauth] device token {}: {shown}", reply.status)))
+            Poll::Fatal(failed("device_token", format!("Grok OAuth device token request failed ({}): {shown}", reply.status)))
         }
     }
 }
@@ -228,7 +228,7 @@ mod tests {
         let other = flow(Scripted::new(&[(200, STARTED), (500, r#"{"error":"server_error"}"#)]), &dir).start().await.unwrap();
         assert!(matches!(
             finish(other.as_ref()).await.last(),
-            Some(LoginState::Failed(LoginFailure::Failed { message, .. })) if message == "[grok-oauth] device token 500: server_error"
+            Some(LoginState::Failed(LoginFailure::Failed { message, .. })) if message == "Grok OAuth device token request failed (500): server_error"
         ));
     }
 }
@@ -281,7 +281,7 @@ async fn poll_for_grant(http: &dyn HttpSend, pace: &dyn Pace, endpoint: &str, de
             Ok(reply) => classify_poll(&reply),
             // As in the Grok CLI, a transport failure ends the login at once.
             Err(error) => {
-                Poll::Fatal(failed("device_token", format!("[grok-oauth] device token request failed: {}", scrubbed_prefix(&error.message, &[], EXCERPT))))
+                Poll::Fatal(failed("device_token", format!("Grok OAuth device token request failed: {}", scrubbed_prefix(&error.message, &[], EXCERPT))))
             }
         }
     })
@@ -314,7 +314,7 @@ impl LoginFlow for GrokDeviceLogin {
         if !started.ok() {
             return Err(LoginError::Failed(failed(
                 "device_auth",
-                format!("[grok-oauth] device authorization {}: {}", started.status, scrubbed_prefix(&started.text(), &[], EXCERPT)),
+                format!("Grok OAuth device authorization failed ({}): {}", started.status, scrubbed_prefix(&started.text(), &[], EXCERPT)),
             )));
         }
         let device = device_of(&started).map_err(LoginError::Failed)?;

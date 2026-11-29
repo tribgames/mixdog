@@ -18,7 +18,8 @@ type WebviewRenderProcessGoneEvent = Event & {
 export type BrowserPageFailure = {
   kind: 'load' | 'renderer' | 'unresponsive';
   title: string;
-  detail: string;
+  /** The app's own next step, or the browser's raw cause (shown behind details). */
+  detail: string | { cause: string };
 };
 
 /** Per-guest records the pane keeps, keyed by the guest's webContents id. */
@@ -122,9 +123,9 @@ export function watchBrowserPageEvents(
     setPageFailure({
       kind: 'load',
       title: t('Failed to load page'),
-      detail:
-        `${failure.errorDescription || t('Network or site error')}` +
-        `${failure.errorCode ? ` (${failure.errorCode})` : ''}`,
+      detail: failure.errorDescription
+        ? { cause: `${failure.errorDescription}${failure.errorCode ? ` (${failure.errorCode})` : ''}` }
+        : `${t('Network or site error')}${failure.errorCode ? ` (${failure.errorCode})` : ''}`,
     });
   };
   const onRenderProcessGone = (event: Event) => {
@@ -134,7 +135,7 @@ export function watchBrowserPageEvents(
     setPageFailure({
       kind: 'renderer',
       title: t('Browser crashed'),
-      detail: details?.reason ? `${details.reason}${exitCode}` : t('The page renderer process exited.'),
+      detail: details?.reason ? { cause: `${details.reason}${exitCode}` } : t('The page renderer process exited.'),
     });
   };
   const onUnresponsive = () =>

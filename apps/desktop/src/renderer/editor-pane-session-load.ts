@@ -18,6 +18,7 @@ import {
 import type { DocumentPasswordPrompt } from './use-editor-document-pages';
 import { useBlobPreviewLease, useMediaSessionEpoch } from './remote-file-preview';
 import { reportEditorLoadStage } from './renderer-load-metrics';
+import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 
 export function useEditorSessionLoad({
@@ -74,11 +75,11 @@ export function useEditorSessionLoad({
   load: EditorFileLoad | null;
   preview: FilePreview | null;
   documentPreview: DocumentPreview | null;
-  error: string;
+  error: ScreenNotice;
   setLoad: Dispatch<SetStateAction<EditorFileLoad | null>>;
-  setError: (message: string) => void;
-  setSaveError: (message: string) => void;
-  setRevertError: (message: string) => void;
+  setError: (notice: ScreenNotice) => void;
+  setSaveError: (notice: ScreenNotice) => void;
+  setRevertError: (notice: ScreenNotice) => void;
   setPreview: (preview: FilePreview | null) => void;
   setPreviewLoaded: (loaded: boolean) => void;
   setPreviewError: (message: string) => void;
@@ -88,7 +89,7 @@ export function useEditorSessionLoad({
   resetDocument: () => number;
   documentGeneration: RefObject<number>;
   setDocumentPreview: (preview: DocumentPreview | null) => void;
-  setDocumentError: (message: string) => void;
+  setDocumentError: (notice: ScreenNotice) => void;
   setDocumentOfficeMissing: (missing: boolean) => void;
   setDocumentPassword: (prompt: DocumentPasswordPrompt | null) => void;
 }) {

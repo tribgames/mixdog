@@ -12,49 +12,49 @@ dependencies:
 
 # Video generation (media tool · Media Studio)
 
-Use `media` to generate short video clips; read this guide before the first call. The `media` tool schema and `list` own the controls, lane catalog and sign-in state; nothing here names a lane or a model. A still the clip needs first is the `image` skill's job.
+Use `media` for short video clips; read before first call. Tool schema and `list` own controls, lanes, and sign-in; stills come from the `image` skill.
 
 ## 1. Which route
 
-**Hard rule — video only when motion was asked for**: a deliverable never gets a clip by default; a still that carries the meaning is not turned into a video.
+**Hard rule — video only when motion was asked for**: never add clips by default or animate a still that already works.
 
-- a scene whose identity, exact composition, or continuity must survive the motion → **image first**: load the `image` skill and generate a still at the clip's aspect with the protected subjects and environment composed in one picture; inspect it; then generate the video with that file as the reference
-- several separately supplied subjects that must stay recognizable → references-to-video with each identity as its own reference (index and role, identity first), duration at the short end of the model's range
-- continuing an earlier clip → a new job with the previous clip's last frame as the reference (read `references/prompting.md` first); only the pose carries over
-- a pure text-to-video request with no subject to protect → generate directly from the prompt
+- identity/composition/continuity must survive motion → **image first**: use `image` skill at the clip's aspect, inspect, then animate with it as reference
+- multiple supplied subjects → references-to-video (index + role, identity first), short duration
+- continuing an earlier clip → new job using previous clip's last frame (`references/prompting.md`); only pose carries over
+- pure text-to-video with no protected subject → generate directly
 
-**Hard rule — no signed-in lane, no clip**: when `list` (or a failed `generate`) reports no video lane, say so and stop; never substitute a slideshow, a GIF from stock, or a placeholder.
-**Default — one generation per job, one corrected retry**: a miss is retried once with a single changed variable and every invariant restated; a second miss is reported, not attempted a third time. Several candidates only when the user asks.
+**Hard rule — no lane, no clip**: if no video lane is signed in, say so and stop; never substitute a slideshow, stock GIF, or placeholder.
+**Default — one generation, one corrected retry**: retry a miss once changing one variable with invariants restated; report a second miss. Multiple candidates only if asked.
 
 ## 2. Call order
 
-1. `media action:'list' kind:'video'` once per session: signed-in lanes, models, and `remembered` — the lane/model a generate runs on when none is passed. Add `model:` for that model's controls; pass a control only when that model lists it.
-2. **Hard rule — pick the source in this order**: a source the user names is passed as `lane` (and `model` if named), resolved from `list`; if it is not signed in, say so rather than swap. Otherwise omit `lane`/`model`; the runtime uses the configured default (pinned), else the current Studio selection or last clip's lane/model (remembered), else the signed-in ChatGPT lane if it makes video, else the first signed-in lane, so the clip comes from what the user chose. Choose a lane/model by capability only when the job needs one the selected model lacks (reference count, a duration outside its range).
-3. Before writing the prompt, read `references/prompting.md`.
-4. `media action:'generate' kind:'video', prompt, path, aspect, duration, resolution, references, wait:true`. Use `wait:false` only when background execution is requested or useful independent work remains. The result reports the lane, model, and `laneSource` (`requested` = a lane explicitly selected in the call (a model alone is not), `pinned` = the user's configured default for video, `remembered` = their last choice, `first` = the default lane or the first available signed-in lane) that actually ran.
-5. A background or resumed job: `media action:'status' job:<id> path:<file>` at spaced intervals; the call that sees `done` writes the file. A running job is pending, not completion and not a failure: do not regenerate it or tight-loop status calls; `cancel` only when the user moves on.
-6. **Hard rule — look before using**: frame-sample or play the file; check the opening frame, that the one change happens, the ending frame, and that no text, logo, or extra subject appeared.
-7. The result is also a Studio asset (`assetId`); the file at `path` is the copy the work uses.
+1. `media action:'list' kind:'video'` once per session: signed-in lanes, models, `default` (`lane`, `model`, `laneSource`: `pinned`/`remembered`/`first`, `controls` for bare generate). Add `model:` only for another model's controls; pass a control only if listed.
+2. **Hard rule — source priority**: user-named source → pass `lane` (and `model`) from `list`; if unsigned, say so instead of swapping. `model` alone uses pinned lane if it lists it, else sole lane listing it (else pass `lane`). Otherwise omit `lane`/`model`: runtime uses `pinned` (never falls back), else `remembered`, else ChatGPT video lane, else first signed-in lane. Override for capability only when needed (references, duration).
+3. Read `references/prompting.md` before writing the prompt.
+4. `media action:'generate' kind:'video', prompt, path, aspect, duration, resolution, references, wait:true` (`wait:false` only if background work requested or independent work remains). Returns `output`, `mime`, `lane`, `model`, `laneSource` (`requested` = explicit `lane` or unique `model`, `pinned`, `remembered`, `first`), `options` (input prompt not echoed). Mismatched extension auto-adjusts (`output` is final). Wait timeout returns `ok:true`, `status:'running'`, `nextAction` (`job`, `path`).
+5. Background/resumed job: poll `media action:'status' job:<id> path:<file>` (or `assetId:<id>`, or expired `job` with saved asset) at spaced intervals; `done` writes the file. Running is pending, not done or failed — never regenerate or tight-loop; `cancel` only if user moves on.
+6. **Hard rule — inspect before use**: frame-sample or play `output`; verify opening frame, intended change, ending frame, and no unwanted text/logos/subjects.
+7. Also saved as Studio `assetId`; `output` is the working copy.
 
 ## 3. Prompt and controls
 
-The prompt is an active shot, not a list of elements: labeled items, never keywords or JSON. A detailed user prompt is normalized and nothing is added; a generic one gets only shot design, camera intent, and a concrete environment — never extra characters, props, brands, or story beats. Exclusions: `no text, no logos, no watermarks`; `no faces` only for a field for copy or on request.
+Write an active shot in labeled lines, never keywords or JSON. Normalize detailed prompts without adding; add only shot/camera/concrete environment to generic ones — never extra people, props, brands, or beats. Exclusions: `no text, no logos, no watermarks` (`no faces` only for copy fields or on request).
 
-- `aspect` from the destination (a feed or story clip `9:16`, an embed or presentation `16:9`, a tile `1:1`), a listed value; the still generated first uses the same aspect.
-- `duration` fits the beats and the model's list or range. References beyond one shorten the allowed duration on most models — read the model's controls before promising a length.
-- `resolution`: lowest listed for a draft that checks motion and pacing, highest for delivery.
-- `references:` take file paths (cap: `maxReferences`): the user's own file, a still from the `image` skill, or an earlier clip's frame — never a downloaded third-party image. Each gets an index and a role in the prompt; identity references (face, product, logo) go first.
+- `aspect` from destination (`9:16` feed/story, `16:9` embed/deck, `1:1` tile), listed value; first still matches.
+- `duration`: fits beats and model range (multiple references often shorten max duration — check controls first).
+- `resolution`: lowest listed for motion/pacing drafts, highest for delivery.
+- `references:` paths (cap `maxReferences`): user's, `image` skill still, or prior frame — never downloaded third-party images. Index + role; identity first.
 
 ## 4. Saving, reporting, provenance
 
-- **Never overwrite**: an existing file gets a sibling (`clip-v2.mp4`) unless replacement was asked; output goes beside the work that uses it or where the user named.
-- **Report** the final path, the lane/model that actually ran, duration, resolution, aspect, and the prompt.
-- **Declare generated media where it lands** (caption, note, or message) with lane/model and prompt; never present it as footage of a real event, place, or person.
+- **Never overwrite**: refuses existing target (`MEDIA_TARGET_EXISTS`) without `overwrite:true` (re-copying same asset allowed). Use a sibling (`clip-v2.mp4`) unless replacement was asked; save beside the work or where requested.
+- **Report** `output`, lane/model, duration, resolution, aspect, and prompt.
+- **Declare generated media** where used with lane/model and prompt; never present as real footage.
 
 ## 5. Failure and cost
 
-A `generate` error carries `lanes` (signed in for video) or `available` (models): choose from it and call again, or stop. Video costs far more credit than a still: one call per job, drafts at low resolution, no speculative variants.
+Pre-start errors return `lanes`/`available`: pick or stop. Post-start failures return `job`, `code`, and optional `resetsAt`/`imageRefusal` (`MEDIA_USAGE_LIMIT`: report `resetsAt`; `MEDIA_PROMPT_TOO_LONG`: >8,000 chars). Video is expensive: one call per job, low-res drafts, no speculative variants.
 
 ## Resources
 
-`references/prompting.md` — read before constructing a video prompt, and when extending a clip.
+`references/prompting.md` — read before prompting or extending a clip.

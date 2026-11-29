@@ -11,6 +11,7 @@ use crate::memory::recall::period::{Clock, Window, format_local_minute, format_t
 use crate::memory::recall::row::{Row, compare_newest_first, compare_oldest_first};
 
 const NO_RESULTS: &str = "(no results)";
+pub const DEFAULT_MAX_BODY_CHARS: usize = 2000;
 
 #[derive(Debug, Clone)]
 pub struct RenderOptions {
@@ -31,7 +32,7 @@ impl Default for RenderOptions {
             recency_order: false,
             chronological_order: false,
             pending_marks: true,
-            max_body_chars: Some(8000),
+            max_body_chars: Some(DEFAULT_MAX_BODY_CHARS),
             compact_timestamps: false,
             preserve_source: false,
             include_root_source: false,
@@ -118,16 +119,19 @@ impl Renderer<'_> {
         if Self::collected(row) { String::new() } else { format!("[{}] ", format_local_minute(self.clock, row.ts)) }
     }
 
-    fn bound(&self, text: &str) -> String {
+    fn bound(&self, text: &str, row: &Row) -> String {
         match self.body_limit {
-            Some(limit) if utf16_len(text) > limit => slice_utf16(text, limit),
+            Some(limit) if utf16_len(text) > limit => {
+                let prefix = slice_utf16(text, limit);
+                if !row.core && row.id > 0 { format!("{prefix}… [truncated — recall id={}]", row.id) } else { format!("{prefix}… [truncated]") }
+            }
             _ => text.to_owned(),
         }
     }
 
     fn time_source_mark(&self, row: &Row) -> &'static str {
         if Self::collected(row) {
-            return if self.compact { "" } else { " [time=collected]" };
+            return "";
         }
         if row.time_source.is_none() && LEGACY_SOURCE.is_match(row.source_ref.as_deref().unwrap_or_default()) {
             return " [time=legacy; event-time=unverified]";
@@ -178,7 +182,7 @@ fn row_units(row: &Row, render: &Renderer<'_>, options: &RenderOptions) -> Vec<(
             .enumerate()
             .map(|(index, member)| {
                 let source = member.content();
-                let content = render.bound(&if options.preserve_source { source.to_owned() } else { clean_memory_text(source) });
+                let content = render.bound(&if options.preserve_source { source.to_owned() } else { clean_memory_text(source) }, member);
                 unit(
                     member,
                     format!(
@@ -203,7 +207,7 @@ fn row_units(row: &Row, render: &Renderer<'_>, options: &RenderOptions) -> Vec<(
             "{}{}{}{}{}{} #{}",
             render.stamp(row),
             role_prefix,
-            render.bound(&body),
+            render.bound(&body, row),
             event_mark(row, true),
             pending,
             render.time_source_mark(row),
@@ -370,6 +374,23 @@ pub struct GroupedOptions {
     pub include_root_source: bool,
 }
 
+/// Renders one session's header and rows as a single block.
+pub fn render_session_block(clock: &Clock, sid: &str, group: &[Row], meta: Option<&SessionMeta>, options: &GroupedOptions) -> String {
+    let render_options = RenderOptions {
+        recency_order: options.recency_order,
+        preserve_source: options.preserve_source,
+        include_root_source: options.include_root_source,
+        ..RenderOptions::default()
+    };
+    let current = js_trim(&options.current_session_id);
+    let mark = if !current.is_empty() && sid == current { " (current)" } else { "" };
+    let label = if sid == "(no session)" { sid.to_owned() } else { format!("session {}", short_session_label(sid)) };
+    let suffix = if options.span_headers { span_group_suffix(clock, group, meta) } else { String::new() };
+    let header = format!("## {label}{mark}{suffix}");
+    let body = render_entry_lines(clock, group, &render_options);
+    if body != NO_RESULTS { format!("{header}\n{body}") } else { header }
+}
+
 /// Session-grouped rendering for browses spanning several sessions.
 pub fn render_session_grouped_lines(clock: &Clock, rows: &[Row], session_meta: &[(String, SessionMeta)], options: &GroupedOptions) -> String {
     let render_options = RenderOptions {
@@ -403,19 +424,39 @@ pub fn render_session_grouped_lines(clock: &Clock, rows: &[Row], session_meta: &
     if !options.span_headers && order.len() <= 1 {
         return render_entry_lines(clock, rows, &render_options);
     }
-    let current = js_trim(&options.current_session_id);
-    let mut parts = Vec::new();
+    let mut parts = Vec::with_capacity(order.len());
     for sid in &order {
         let group = &groups[sid];
-        let mark = if !current.is_empty() && sid == current { " (current)" } else { "" };
-        let label = if sid == "(no session)" { sid.clone() } else { format!("session {}", short_session_label(sid)) };
         let meta = session_meta.iter().find(|(id, _)| id == sid).map(|(_, m)| m);
-        let suffix = if options.span_headers { span_group_suffix(clock, group, meta) } else { String::new() };
-        parts.push(format!("## {label}{mark}{suffix}"));
-        let body = render_entry_lines(clock, group, &render_options);
-        if body != NO_RESULTS {
-            parts.push(body);
-        }
+        parts.push(render_session_block(clock, sid, group, meta, options));
     }
     parts.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversize_row_truncates_with_recall_id_marker_and_omits_collected_tag() {
+        let clock = Clock { now_ms: 1_773_543_600_000, zone: chrono_tz::UTC };
+        let long_text = "x".repeat(DEFAULT_MAX_BODY_CHARS + 500);
+        let row = Row {
+            id: 77,
+            ts: 1_773_450_000_000,
+            role: Some("assistant".into()),
+            content: Some(long_text.clone()),
+            time_source: Some("collected".into()),
+            is_root: 0,
+            ..Row::default()
+        };
+        let truncated = render_entry_lines(&clock, std::slice::from_ref(&row), &RenderOptions::default());
+        assert!(truncated.contains("[truncated — recall id=77]"), "{truncated}");
+        assert!(!truncated.contains("[time=collected]"), "{truncated}");
+        assert!(!truncated.contains(&long_text), "body must be truncated");
+
+        let full = render_entry_lines(&clock, &[row], &RenderOptions { max_body_chars: None, ..RenderOptions::default() });
+        assert!(full.contains(&long_text), "uncapped lookup must preserve full body");
+        assert!(!full.contains("[truncated"), "{full}");
+    }
 }

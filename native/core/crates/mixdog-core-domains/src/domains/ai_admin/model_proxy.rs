@@ -1298,6 +1298,21 @@ fn refusal(code: &str, message: String, kind: p::ErrorKind) -> w::ProxyFailure {
     failure_out(&error, w::ProxyOutcome::Provider)
 }
 
+/// The reason this PC's latest listing of a provider stated, as it crosses with the rows: the failure the PC recorded (its
+/// kind, code, status and text), and in `should_retry` whether this PC tells it (`Some(false)`: the user can act on it, and
+/// asking again gives the same answer; [`told_as_on_the_pc`] reads it).
+fn reason_out(reason: &mixdog_ai::catalog::ListingReason) -> w::ProxyFailure {
+    let mut error = reason.failure();
+    error.should_retry = Some(!reason.told);
+    failure_out(&error, w::ProxyOutcome::Provider)
+}
+
+/// A listing failure of the PC, told on this server exactly when the PC tells it ([`reason_out`]).
+fn told_as_on_the_pc(mut error: p::ProviderError) -> p::ProviderError {
+    error.lasting |= error.should_retry == Some(false);
+    error
+}
+
 /// `refusal(message, code, status)` of the host's admission (model-proxy-host.ts `admitPayload`): an `Error` with a code and an
 /// HTTP status, which the sender reads as the kind that status means.
 fn refusal_with_status(code: &str, message: &str, kind: p::ErrorKind, status: u16) -> w::ProxyFailure {
@@ -1423,9 +1438,6 @@ impl ProxyRunner {
         let id = mixdog_protocol::ProviderId::from(provider);
         let models = snapshot.models_of(&id);
         let status = snapshot.status.get(&id);
-        if let (true, Some(mixdog_ai::catalog::ProviderStatus::Missing { message, .. })) = (models.is_empty(), status) {
-            return Err(refusal("MODEL_PROXY_LISTING_FAILED", message.clone(), p::ErrorKind::Transient));
-        }
         let budget = |id: &str| {
             adapter.first_response_budget(id, None).and_then(|b| {
                 Some(w::ProxyBudget {
@@ -1434,9 +1446,12 @@ impl ProxyRunner {
                 })
             })
         };
+        // The listing's outcome as this PC holds it: its rows, whether they are its whole answer, and the reason its latest
+        // answered listing stated (one still running past its deadline has answered nothing yet).
         Ok(w::ProxyAnswer::Models {
             models: models.iter().map(|m| w::ProxyModel { first_response_budget: budget(&m.id), ..catalog_model_out(m) }).collect(),
             complete: Some(matches!(status, Some(mixdog_ai::catalog::ProviderStatus::Ok))),
+            reason: status.and_then(mixdog_ai::catalog::ProviderStatus::reason).filter(|reason| reason.answered).map(reason_out),
         })
     }
 
@@ -1483,7 +1498,7 @@ impl ProxyRunner {
             Err(SendError::Fallback { model, last }) => Err(failure_out(&last, w::ProxyOutcome::Fallback { model })),
             Err(SendError::Admission(e)) => {
                 let mut error = p::ProviderError::new(p::ErrorKind::Transient, p::DeliveryState::NotSent);
-                error.message = format!("{e:?}");
+                error.message = e.to_string();
                 Err(failure_out(&error, w::ProxyOutcome::Admission))
             }
             Err(SendError::Cancelled) => Err(cancelled_failure()),
@@ -1509,6 +1524,13 @@ pub(super) fn transient(message: &str, delivery: p::DeliveryState) -> p::Provide
 
 fn execution_error(error: ProxyError) -> SendError {
     match error {
+        // No PC is there for the call (none connected, or one too old for it): opening or updating the PC app ends it.
+        ProxyError::Absent(message) => {
+            let mut error = transient(&message, p::DeliveryState::NotSent);
+            error.lasting = true;
+            SendError::Provider(error)
+        }
+        // A connected PC that did not take the call up may take the next one.
         ProxyError::Unavailable(message) => SendError::Provider(transient(&message, p::DeliveryState::NotSent)),
         ProxyError::Lost(message) => SendError::Provider(transient(&message, p::DeliveryState::Ambiguous)),
         ProxyError::Cancelled => SendError::Cancelled,
@@ -1653,21 +1675,28 @@ impl ProxyListing {
     async fn ask(&self, refresh: bool) -> Result<p::ListedRoster, p::ProviderError> {
         let call = serde_json::to_value(w::ProxyCall::ListModels { provider: self.provider.clone(), refresh })
             .map_err(|e| transient(&e.to_string(), p::DeliveryState::NotSent))?;
-        let answer = ask_pc(self.transport.as_ref(), call).await?;
+        let answer = ask_pc(self.transport.as_ref(), call).await.map_err(told_as_on_the_pc)?;
         match serde_json::from_value::<w::ProxyAnswer>(answer)
             .map_err(|e| transient(&format!("model proxy answered a listing wrongly: {e}"), p::DeliveryState::Ambiguous))?
         {
-            w::ProxyAnswer::Models { models, complete } => {
+            w::ProxyAnswer::Models { models, complete, reason } => {
                 let complete = complete == Some(true);
                 let mut budgets = self.budgets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if complete {
                     budgets.clear();
                 }
                 budgets.extend(models.iter().filter_map(|m| Some((m.id.clone(), budget_in(m.first_response_budget?)?))));
+                let cause = reason.map(|reason| match failure_in(reason) {
+                    Ok((error, _)) => told_as_on_the_pc(error),
+                    Err(unread) => transient(&format!("model proxy answered a listing reason wrongly: {unread}"), p::DeliveryState::Ambiguous),
+                });
                 Ok(p::ListedRoster {
                     rows: models.into_iter().map(model_in).collect(),
                     provenance: p::Provenance::Proxied { complete },
                     identity: Default::default(),
+                    cause,
+                    rest: None,
+                    on_published: None,
                 })
             }
             _ => Err(transient("model proxy answered a listing with another result", p::DeliveryState::Ambiguous)),
@@ -1731,7 +1760,7 @@ impl AttachmentReader for StoreAttachments {
         let store = self.store.clone();
         let read = mixdog_core_base::support::on_lane_wait(self.interactive, &CancellationToken::new(), move |lane| store.read(lane, &digest))
             .await
-            .map_err(|e| ReadError::Other(format!("{e:?}")))?;
+            .map_err(|e| ReadError::Other(e.to_string()))?;
         match read {
             // A file of no bytes is ATTACHMENT_INVALID (`readAttachmentBuffer`, size <= 0): permanent.
             Ok(bytes) if bytes.is_empty() || bytes.len() > MODEL_PROXY_INLINE_MAX_BYTES => Err(ReadError::Permanent),
@@ -1742,7 +1771,7 @@ impl AttachmentReader for StoreAttachments {
                 let failure = mixdog_core_base::support::FsFailure { error: e.source, step: mixdog_core_base::support::FsStep::Open(e.path) };
                 Err(ReadError::Other(match mixdog_core_base::support::io_failure("attachments", &failure) {
                     mixdog_core_api::error::CoreError::DomainError { message: Some(message), .. } => message.to_string(),
-                    other => format!("{other:?}"),
+                    other => other.to_string(),
                 }))
             }
             Err(e) => Err(ReadError::Other(e.to_string())),

@@ -206,6 +206,108 @@ pub fn quote_unquoted_sheet_references(formula: &str) -> String {
     })
 }
 
+/// Extracts every local worksheet name referenced before `!` outside string literals (splitting 3D `A:B!` ranges when
+/// needed). Error literals (`#REF!`, `#DIV/0!`, …) and explicit external workbook links (`[Book.xlsx]Sheet!`) are skipped.
+fn formula_referenced_sheets(formula: &str) -> Vec<String> {
+    let bytes = formula.as_bytes();
+    let mut sheets = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'"' {
+                            i += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'\'' => {
+                let start = i + 1;
+                i = start;
+                let mut raw = String::new();
+                let mut closed = false;
+                while i < bytes.len() {
+                    let ch = formula[i..].chars().next().unwrap();
+                    if ch == '\'' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'\'' {
+                            raw.push('\'');
+                            i += 1;
+                            continue;
+                        }
+                        closed = true;
+                        break;
+                    }
+                    raw.push(ch);
+                    i += ch.len_utf8();
+                }
+                if closed && i < bytes.len() && bytes[i] == b'!' {
+                    i += 1;
+                    if !raw.is_empty() && !raw.contains('[') && !raw.contains(']') {
+                        sheets.push(raw);
+                    }
+                }
+            }
+            b'!' => {
+                let mut start = i;
+                while start > 0 {
+                    let prev_char = formula[..start].chars().next_back().unwrap();
+                    if matches!(
+                        prev_char,
+                        '=' | '+' | '-' | '*' | '/' | '^' | '&' | '(' | ')' | ',' | ';' | '{' | '}' | '<' | '>' | ' ' | '\t' | '\r' | '\n' | '"' | '\''
+                    ) {
+                        break;
+                    }
+                    start -= prev_char.len_utf8();
+                }
+                let token = &formula[start..i];
+                if !token.is_empty() && !token.starts_with('#') && !token.contains('[') && !token.contains(']') {
+                    sheets.push(token.to_owned());
+                }
+                i += 1;
+            }
+            _ => {
+                let ch = formula[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+            }
+        }
+    }
+    sheets
+}
+
+/// Refuses a formula that references a worksheet not present in `sheet_names` (preventing broken `#REF!` links or
+/// unintended external workbook links in Excel).
+pub fn validate_formula_sheet_references(formula: &str, sheet_names: &[String]) -> Result<(), String> {
+    let known: Vec<String> = sheet_names.iter().map(|name| js_to_lowercase(name)).collect();
+    let exists = |name: &str| {
+        let lower = js_to_lowercase(name);
+        known.iter().any(|candidate| candidate == &lower)
+    };
+    for raw in formula_referenced_sheets(formula) {
+        if exists(&raw) {
+            continue;
+        }
+        if let Some((first, last)) = raw.split_once(':')
+            && !first.is_empty()
+            && !last.is_empty()
+            && exists(first)
+            && exists(last)
+        {
+            continue;
+        }
+        let available = if sheet_names.is_empty() { "(none)".to_owned() } else { sheet_names.join(", ") };
+        return Err(format!("XLSX formula references unknown sheet \"{raw}\". Available sheets: {available}"));
+    }
+    Ok(())
+}
+
 /// `normalizeXlsxFormula(formula, { backend, sheetNames })`: the formula text written to the file, or the message Node
 /// throws. The portable engine (`backend` `mixdog-ooxml`) refuses the spilling functions it cannot evaluate.
 pub fn normalize_xlsx_formula(formula: &Value, backend: &str, sheet_names: Option<&[String]>) -> Result<String, String> {
@@ -224,7 +326,11 @@ pub fn normalize_xlsx_formula(formula: &Value, backend: &str, sheet_names: Optio
     }
     let prefixed =
         PREFIXED.replace_all_with(text, |found| format!("{}_xlfn.{}(", found.get(1).unwrap_or_default(), found.get(2).unwrap_or_default().to_uppercase()));
-    Ok(quote_unquoted_sheet_references(&quote_sheet_references(&prefixed, sheet_names)))
+    let normalized = quote_unquoted_sheet_references(&quote_sheet_references(&prefixed, sheet_names));
+    if let Some(names) = sheet_names {
+        validate_formula_sheet_references(&normalized, names)?;
+    }
+    Ok(normalized)
 }
 
 static QUALIFIED_SOURCE: LazyLock<JsRegex> = regex!(r"^(?:'((?:[^']|'')+)'|([^'!]+))!(.+)$", "");
@@ -635,5 +741,16 @@ mod tests {
         assert_eq!(list_validation_choices(&json!("서울,부산")), "\"서울,부산\"");
         assert_eq!(list_validation_choices(&json!("=\"a,b\"")), "\"a,b\"");
         assert_eq!(list_validation_choices(&json!("Data!$A$1:$A$9")), "Data!$A$1:$A$9");
+    }
+
+    #[test]
+    fn normalize_xlsx_formula_refuses_unknown_sheet_references() {
+        let sheets = vec!["Sheet1".to_owned(), "Q1 Sales".to_owned(), "Sheet3".to_owned()];
+        let err = normalize_xlsx_formula(&json!("=Nope!A1"), "mixdog-ooxml", Some(&sheets)).unwrap_err();
+        assert!(err.contains("unknown sheet \"Nope\""), "{err}");
+        let quoted_err = normalize_xlsx_formula(&json!("='Missing Sheet'!B2"), "excel", Some(&sheets)).unwrap_err();
+        assert!(quoted_err.contains("unknown sheet \"Missing Sheet\""), "{quoted_err}");
+        assert!(normalize_xlsx_formula(&json!("=Sheet1!A1+'Q1 Sales'!B2+SUM(Sheet1:Sheet3!C1)"), "mixdog-ooxml", Some(&sheets)).is_ok());
+        assert!(normalize_xlsx_formula(&json!("=\"Nope!A1\""), "mixdog-ooxml", Some(&sheets)).is_ok());
     }
 }

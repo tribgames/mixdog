@@ -732,7 +732,7 @@ pub(crate) enum RunShown {
     /// One model call's usage (`onUsageDelta`).
     Usage(UsageReport),
     /// The finished `Reasoning` item (`item/completed`).
-    Reasoning(ThreadItem),
+    Reasoning(Box<ThreadItem>),
     /// The assistant text streamed before a tool call, final as the call starts (`settleSegmentBeforeToolCall`): its row
     /// until the assistant row that carries it is committed under the same id.
     TextSettled(ItemId),
@@ -1007,7 +1007,7 @@ impl RunPort {
     /// the thinking text as its `content`, which Node's CLI reads. Live only.
     pub async fn reasoning_completed(&self, item: ItemId, text: String) -> Result<(), RunError> {
         let item = ThreadItem::Reasoning { id: item, summary: Vec::new(), content: vec![text], meta: Default::default() };
-        self.shown(RunShown::Reasoning(item)).await
+        self.shown(RunShown::Reasoning(Box::new(item))).await
     }
 
     /// The assistant text item the run started (`item_started`) is final: a tool call began streaming after it

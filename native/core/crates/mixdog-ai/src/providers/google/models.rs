@@ -31,8 +31,10 @@ fn regex(pattern: &str) -> JsRegex {
     JsRegex::new_static(pattern, "")
 }
 
+/// An answer that is not a model list comes back the same until the endpoint or the account changes.
 fn unreadable(message: impl Into<String>) -> ProviderError {
     let mut err = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
+    err.lasting = true;
     err.message = message.into();
     err
 }
@@ -618,11 +620,11 @@ fn antigravity_rows(raw: &Map<String, Value>, traits: &dyn ModelTraits) -> Vec<A
 /// chat model is a failed listing, never an empty one.
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
 pub fn antigravity_records(body: &[u8], traits: &dyn ModelTraits) -> Result<Vec<ModelRecord>, ProviderError> {
-    let data: Value = serde_json::from_slice(body).map_err(|e| unreadable(format!("[antigravity-oauth] fetchAvailableModels is not JSON: {e}")))?;
-    let raw = data.get("models").and_then(Value::as_object).ok_or_else(|| unreadable("[antigravity-oauth] fetchAvailableModels returned no models"))?;
+    let data: Value = serde_json::from_slice(body).map_err(|e| unreadable(format!("The Antigravity OAuth model list is not JSON: {e}")))?;
+    let raw = data.get("models").and_then(Value::as_object).ok_or_else(|| unreadable("The Antigravity OAuth model list returned no models"))?;
     let rows = antigravity_rows(raw, traits);
     if rows.is_empty() {
-        return Err(unreadable("[antigravity-oauth] fetchAvailableModels listed no chat models"));
+        return Err(unreadable("The Antigravity OAuth model list has no chat models"));
     }
     Ok(rows.into_iter().map(|row| row.record).collect())
 }

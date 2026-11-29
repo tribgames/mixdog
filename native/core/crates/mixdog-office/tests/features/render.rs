@@ -135,6 +135,7 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 }
 
 fn session(format: &str, backend: Backend, mode: Mode, target: &Path) -> SessionHandle {
+    let data_dir = target.parent().map_or_else(PathBuf::new, |parent| parent.join("data"));
     let target = target.to_string_lossy().into_owned();
     let mut session = Session::new(SessionInit {
         id: "preview".to_owned(),
@@ -145,7 +146,7 @@ fn session(format: &str, backend: Backend, mode: Mode, target: &Path) -> Session
         mode,
         backend,
         opened_at: String::new(),
-        data_dir: PathBuf::new(),
+        data_dir,
         created: false,
         created_new_file: None,
         design_state: DesignState::default(),
@@ -423,7 +424,10 @@ fn the_result_names_its_renderer_and_keeps_its_key_order() {
         ["session", "backend", "output", "format", "renderer", "pageCount", "visualCoverage", "images", "_images", "reviewToken", "exportAvailable"]
     );
     assert!(portable["images"][0].get("data").is_none() && portable["_images"][0].get("data").is_some());
-    assert_eq!(portable["output"], json!(dir.path().join("a.docx.mixdog-preview.pdf").to_string_lossy().into_owned()));
+    assert_eq!(
+        portable["output"],
+        json!(dir.path().join("data").join("previews").join("preview").join("a.docx.mixdog-preview.pdf").to_string_lossy().into_owned())
+    );
     for (format, name) in [("docx", "Microsoft Word"), ("xlsx", "Microsoft Excel"), ("pptx", "Microsoft PowerPoint")] {
         let office = office_session(format, &dir.path().join(format!("b.{format}")));
         assert_eq!(draw(&engine, &office, json!({}), dir.path()).expect("office")["renderer"], json!(name));

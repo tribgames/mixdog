@@ -18,6 +18,7 @@ use mixdog_app_protocol::v2::browser_engine::BrowserPointerStep;
 use mixdog_app_protocol::v2::browser_engine::BrowserPressStep;
 use mixdog_app_protocol::v2::browser_engine::BrowserTypeStep;
 use mixdog_app_protocol::v2::browser_engine::HostBrowserInputBatchParams;
+use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotParams;
 use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotResult;
 use mixdog_app_protocol::v2::browser_engine::InputStep;
 use mixdog_app_protocol::v2::browser_engine::Precondition;
@@ -53,6 +54,8 @@ pub struct RefActions {
     pub remember_secret: Arc<dyn Fn(&str) + Send + Sync>,
     /// The snapshot as a reply shows it, for the guidance a covered target's refusal carries.
     pub format_snapshot: Arc<dyn Fn(&HostBrowserSnapshotResult) -> String + Send + Sync>,
+    /// Snapshot parameters honoring the caller's settings, used for covered-element guidance.
+    pub snapshot_params: HostBrowserSnapshotParams,
     /// How long a custom dropdown may take to render its options, and how often it is looked at meanwhile.
     pub dropdown_timeout: Duration,
     pub dropdown_poll: Duration,
@@ -187,6 +190,14 @@ pub(crate) mod tests {
             redact: Arc::new(|text: &str| text.replace("hunter2", "[REDACTED]")),
             remember_secret: Arc::new(|_: &str| {}),
             format_snapshot: Arc::new(|_: &HostBrowserSnapshotResult| "fresh snapshot".to_string()),
+            snapshot_params: HostBrowserSnapshotParams {
+                page_id: "p1".into(),
+                mode: mixdog_app_protocol::v2::browser_engine::BrowserSnapshotMode::Full,
+                query: None,
+                max_elements: Some(crate::limits::SNAPSHOT_MAX_ELEMENTS as u32),
+                text_chars: Some(crate::limits::SNAPSHOT_TEXT_CHARS as u32),
+                frame: None,
+            },
             dropdown_timeout: Duration::from_millis(30),
             dropdown_poll: Duration::from_millis(1),
             timer: None,

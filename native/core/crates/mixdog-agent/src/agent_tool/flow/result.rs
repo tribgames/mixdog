@@ -7,6 +7,7 @@ use serde_json::Map;
 use serde_json::Value;
 
 use super::seams::AssistantText;
+use super::seams::RunningTask;
 use super::seams::TurnResult;
 use crate::response::Termination;
 
@@ -54,6 +55,21 @@ pub fn completion_value(identity: &Map<String, Value>, result: &TurnResult, cano
         value.insert("error".into(), Value::String(error.clone()));
     }
     WorkerResult { value: Value::Object(value), error }
+}
+
+/// The report of a turn that ended while tasks the worker started still run: the answer, then those tasks by id, so it does
+/// not read as all done. Each one's end wakes the worker with its completion, and that turn reports on its own.
+pub fn naming_still_running(mut value: WorkerResult, running: &[RunningTask]) -> WorkerResult {
+    if running.is_empty() {
+        return value;
+    }
+    let mut lines = vec!["Still running (when one ends, this agent is woken with its completion and reports again):".to_owned()];
+    lines.extend(running.iter().map(|task| format!("- {} ({}): {}", task.task_id, task.surface, task.label)));
+    let note = lines.join("\n");
+    let content = js_trim(value.content());
+    let content = if content.is_empty() { note } else { format!("{}\n\n{note}", value.content()) };
+    value.value["content"] = Value::String(content);
+    value
 }
 
 /// `collectSessionAssistantHandoffText`: the assistant text a turn produced, row by row. A row

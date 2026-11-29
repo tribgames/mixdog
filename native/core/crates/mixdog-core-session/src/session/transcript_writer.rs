@@ -525,11 +525,11 @@ mod tests {
     async fn a_value_marked_in_the_same_turn_leaves_no_plain_copy() {
         let r = rig();
         let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-        turn.user(&json!("the code is 4711"));
+        turn.user(&json!("the code is 471189"));
         turn.flushed().await;
-        assert_eq!(texts(&r.path), ["the code is 4711"]);
-        mark(&r.sensitive, "4711");
-        turn.final_text("typed 4711");
+        assert_eq!(texts(&r.path), ["the code is 471189"]);
+        mark(&r.sensitive, "471189");
+        turn.final_text("typed 471189");
         turn.flushed().await;
         assert_eq!(texts(&r.path), ["the code is [redacted]", "typed [redacted]"]);
     }
@@ -540,29 +540,29 @@ mod tests {
         let r = rig();
         let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
         turn.user(&json!("first line"));
-        turn.user(&json!(format!("the pin is 4711 {}", "x".repeat(40_000))));
-        mark(&r.sensitive, "4711");
-        turn.user(&json!("and again 4711"));
+        turn.user(&json!(format!("the pin is 471189 {}", "x".repeat(40_000))));
+        mark(&r.sensitive, "471189");
+        turn.user(&json!("and again 471189"));
         turn.flushed().await;
         let lines = texts(&r.path);
         assert_eq!(
             lines.iter().map(|text| text.chars().take(20).collect::<String>()).collect::<Vec<_>>(),
             ["first line", "the pin is [redacted", "and again [redacted]"]
         );
-        assert!(lines.iter().all(|text| !text.contains("4711")));
+        assert!(lines.iter().all(|text| !text.contains("471189")));
     }
     /// A value marked two turns after the one that wrote it: every earlier line of every turn is
     /// rewritten in place, the rest as they were.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_value_marked_two_turns_later_is_redacted_in_the_earlier_lines() {
         let r = rig();
-        for (prompt, answer) in [("my pin is 4711", "noted 4711"), ("what now", "wait"), ("fill it", "filling")] {
+        for (prompt, answer) in [("my pin is 471189", "noted 471189"), ("what now", "wait"), ("fill it", "filling")] {
             let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
             turn.user(&json!(prompt));
             turn.final_text(answer);
             turn.flushed().await;
         }
-        mark(&r.sensitive, "4711");
+        mark(&r.sensitive, "471189");
         r.files.redact_session(SESSION, &[]).await;
         assert_eq!(texts(&r.path), ["my pin is [redacted]", "noted [redacted]", "what now", "wait", "fill it", "filling"]);
     }
@@ -574,12 +574,12 @@ mod tests {
         let held = Arc::new(HeldIngest(tokio::sync::Semaphore::new(0)));
         r.files.attach_ingest(held.clone());
         let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-        turn.user(&json!("first a1b2"));
+        turn.user(&json!("first a1b2c3"));
         turn.flushed().await;
         // The writer enters the rewrite of the first mark and waits there.
-        mark(&r.sensitive, "a1b2");
-        turn.final_text("then z9y8");
-        mark(&r.sensitive, "z9y8");
+        mark(&r.sensitive, "a1b2c3");
+        turn.final_text("then z9y8x7");
+        mark(&r.sensitive, "z9y8x7");
         held.0.add_permits(16);
         turn.flushed().await;
         assert_eq!(texts(&r.path), ["first [redacted]", "then [redacted]"]);
@@ -930,7 +930,7 @@ impl TranscriptFiles {
                         files: files.clone(),
                         session: thread.to_owned(),
                         cwd,
-                        memory_eligible: !super::thread_switches::agent_owner(header),
+                        memory_eligible: !super::thread_switches::agent_owner(header) && !super::session_options::memory_ingest_off(header),
                         clock: self.clock.clone(),
                         sensitive: self.shared.sensitive.clone(),
                         shared: self.shared.clone(),

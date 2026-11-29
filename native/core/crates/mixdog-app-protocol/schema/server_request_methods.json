@@ -5099,6 +5099,17 @@
               },
               "type": "array"
             },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ProxyFailure"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why `models` are not the PC's whole answer, as its latest listing stated it; `shouldRetry` is `false` when the PC tells it (the user can act on it). Absent when they are, or when no cause is known."
+            },
             "result": {
               "enum": [
                 "models"

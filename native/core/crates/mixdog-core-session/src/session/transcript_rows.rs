@@ -212,6 +212,9 @@ fn failure_fields(value: &Value) -> Row {
     {
         out.insert("quota".into(), quota.clone());
     }
+    if let Some(skipped) = value.get("skippedFallbacks").filter(|s| s.as_array().is_some_and(|a| !a.is_empty())) {
+        out.insert("skippedFallbacks".into(), skipped.clone());
+    }
     out
 }
 
@@ -817,8 +820,8 @@ fn user_rows(record: &ItemRecord, message: &Value, own_end: bool, ids: &mut Ids<
         out.push(Restored::Row { row, source: Some(source.to_owned()) });
         return;
     }
-    if let Some(card) = meta.and_then(|m| m.get("taskCard")).filter(|c| c.is_object()) {
-        let row = task_card_row(card, message, ids);
+    if let Some(card) = mixdog_protocol::message_class::task_card(message) {
+        let row = task_card_row(&card, message, ids);
         out.push(Restored::Row { row, source: Some(source.to_owned()) });
         return;
     }

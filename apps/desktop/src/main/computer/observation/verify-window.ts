@@ -16,6 +16,9 @@ const VERIFY_PROVIDER_MAX_TIMEOUT_MS = 5_000;
 // window that times out this many reads in a row is not worth the rest of a
 // 20-30 s budget: the answer stays unknown and the caller is told why.
 const VERIFY_TIMEOUT_GIVE_UP_READS = 2;
+// An `absent` wait whose reads fail the same completeness check this many times
+// in a row cannot be proven by waiting longer.
+const VERIFY_INCOMPLETE_GIVE_UP_SAMPLES = 2;
 // What an undecided text wait returns of the last read, so the caller sees why
 // the text did not match without spending a capture on it.
 const VERIFY_TEXT_SAMPLE_ENTRIES = 12;
@@ -40,10 +43,38 @@ interface VerifyState {
   exists: boolean;
   observedElements: number;
   textComplete: boolean;
+  incompleteReasons: string[];
   textSample: string[];
   providerError: string;
   /** Provider reads in a row that ended in a timeout. */
   consecutiveTimeouts: number;
+  consecutiveIncomplete: number;
+  lastIncompleteKey: string;
+}
+
+function stringList(record: Record<string, unknown> | undefined, arrayKey: string, singleKey?: string): string[] {
+  const items = record?.[arrayKey];
+  if (Array.isArray(items)) {
+    return items.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  }
+  if (singleKey) {
+    const single = record?.[singleKey];
+    if (typeof single === 'string' && single.length > 0) return [single];
+  }
+  return [];
+}
+
+function predicateMatchTexts(predicates: Predicate[]): string[] {
+  const texts: string[] = [];
+  for (const predicate of predicates) {
+    for (const key of ['present', 'absent'] as const) {
+      const needle = predicate[key];
+      if (typeof needle === 'string' && needle.length > 0 && !texts.includes(needle)) {
+        texts.push(needle);
+      }
+    }
+  }
+  return texts;
 }
 
 function elementTextSample(elements: Array<Record<string, unknown>>): string[] {
@@ -76,6 +107,8 @@ function failSample(state: VerifyState, predicates: Predicate[], message: string
   state.providerError = message;
   state.statuses = predicates.map(() => 'unknown');
   state.consecutive = 0;
+  state.consecutiveIncomplete = 0;
+  state.lastIncompleteKey = '';
   state.consecutiveTimeouts = message.includes('computer_command_timeout') ? state.consecutiveTimeouts + 1 : 0;
   return message.includes(INTEGRITY_BLOCK_CODE) ? 'blocked' : 'retry';
 }
@@ -91,6 +124,7 @@ async function samplePredicates(
 ): Promise<'ok' | 'retry' | 'blocked'> {
   let response: Awaited<ReturnType<VerifyHost['callPowerShell']>>;
   state.attempts += 1;
+  const matchTexts = needsElementText ? predicateMatchTexts(predicates) : [];
   try {
     response = await host.callPowerShell(
       {
@@ -99,6 +133,7 @@ async function samplePredicates(
         window_id: command.window_id ?? null,
         max_elements: 400,
         include_elements: needsElementText,
+        ...(matchTexts.length > 0 ? { match_texts: matchTexts } : {}),
         session_id: host.sessionIdFor(command),
         read_only: true,
       },
@@ -118,14 +153,17 @@ async function samplePredicates(
   >;
   state.observedElements = elements.length;
   state.textComplete = response.result?.text_complete === true && state.observedElements > 0;
+  state.incompleteReasons = stringList(response.result, 'incomplete_reasons', 'incomplete_reason');
   state.title = String(response.result?.title || '');
   state.exists = response.result?.exists !== false;
   state.textSample = elementTextSample(elements);
+  const matchedTexts = stringList(response.result, 'matched_texts');
   const observation = {
     ok: response.ok === true,
     exists: state.exists,
     title: state.title,
     textComplete: state.textComplete,
+    matchedTexts,
     haystack: elements
       .map((element) => `${String(element.name || '')} ${String(element.value || '')}`)
       .join('\n')
@@ -133,6 +171,30 @@ async function samplePredicates(
   };
   state.statuses = predicates.map((predicate) => evaluateVerifyPredicate(predicate, observation));
   state.consecutive = state.statuses.every((status) => status === 'satisfied') ? state.consecutive + 1 : 0;
+  const onlyAbsentUndecided =
+    needsElementText &&
+    state.exists &&
+    !state.textComplete &&
+    state.statuses.includes('unknown') &&
+    predicates.every(
+      (predicate, index) =>
+        state.statuses[index] === 'satisfied' ||
+        (state.statuses[index] === 'unknown' && typeof predicate.absent === 'string')
+    );
+  if (onlyAbsentUndecided) {
+    let key = 'element_text_incomplete';
+    if (state.incompleteReasons.length > 0) key = state.incompleteReasons.join(',');
+    else if (state.observedElements === 0) key = 'element_text_empty';
+    if (state.lastIncompleteKey === key) {
+      state.consecutiveIncomplete += 1;
+    } else {
+      state.lastIncompleteKey = key;
+      state.consecutiveIncomplete = 1;
+    }
+  } else {
+    state.consecutiveIncomplete = 0;
+    state.lastIncompleteKey = '';
+  }
   return 'ok';
 }
 
@@ -166,9 +228,12 @@ export async function verifyWindowState(host: VerifyHost, command: ComputerComma
     exists: true,
     observedElements: 0,
     textComplete: false,
+    incompleteReasons: [],
     textSample: [],
     providerError: '',
     consecutiveTimeouts: 0,
+    consecutiveIncomplete: 0,
+    lastIncompleteKey: '',
   };
   // A text predicate cannot be proven from a tree capture already knows is
   // unusable: read the title once (cheap, no tree) and stop instead of polling.
@@ -208,6 +273,10 @@ export async function verifyWindowState(host: VerifyHost, command: ComputerComma
       gaveUp = 'repeated_timeouts';
       break;
     }
+    if (state.consecutiveIncomplete >= VERIFY_INCOMPLETE_GIVE_UP_SAMPLES) {
+      gaveUp = 'repeated_incomplete';
+      break;
+    }
     if (performance.now() >= deadline) break;
     await sleep(Math.min(VERIFY_POLL_INTERVAL_MS, Math.max(1, deadline - performance.now())));
   }
@@ -220,6 +289,7 @@ export async function verifyWindowState(host: VerifyHost, command: ComputerComma
           needsElementText,
           providerError: state.providerError,
           textComplete: state.textComplete,
+          incompleteReasons: state.incompleteReasons,
           observedElements: state.observedElements,
           gaveUp,
         })
@@ -248,6 +318,9 @@ export async function verifyWindowState(host: VerifyHost, command: ComputerComma
       stable_samples: stableSamples,
       observed_elements: state.observedElements,
       ...(needsElementText ? { text_complete: state.textComplete } : {}),
+      ...(needsElementText && !state.textComplete && state.incompleteReasons.length > 0
+        ? { incomplete_reasons: state.incompleteReasons }
+        : {}),
       ...undecidedFields,
       ...(decision !== 'satisfied' && needsElementText && state.textSample.length
         ? { observed_text_sample: state.textSample }

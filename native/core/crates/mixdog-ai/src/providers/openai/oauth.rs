@@ -38,9 +38,9 @@ use super::adapter::CredentialSource;
 use crate::accounts::validity::normalize_expires_at_ms;
 use crate::oauth::CredentialFile;
 use crate::oauth::Pace;
-use crate::oauth::Probe;
 use crate::oauth::RefreshFailure;
 use crate::oauth::SystemPace;
+use crate::oauth::Unusable;
 use crate::oauth::classify_refresh_failure;
 use crate::oauth::lease::LockProcess;
 use crate::oauth::lease::REFRESH_LEASE;
@@ -330,19 +330,15 @@ impl Inner {
     }
 
     async fn stored_in(&self, file: &CredentialFile) -> Result<Stored, ProviderError> {
-        match file.load::<Stored>().await {
-            Probe::Present(mut stored) => {
+        match file.credential::<Stored>().await {
+            Ok(Some(mut stored)) => {
                 file.keep(&[&stored.access_token, stored.refresh_token.as_deref().unwrap_or_default()]);
                 // `_normalizeExpiresAt(own.expires_at ?? own.expiresAt) || expiryFromAccessToken(own.access_token)`.
                 stored.expires_at = crate::accounts::validity::expiry_or_claim(stored.expires_at, &stored.access_token);
                 Ok(stored)
             }
-            Probe::Absent => Err(login_required("not signed in to ChatGPT")),
-            Probe::Unreadable => {
-                let mut err = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
-                err.message = "the stored ChatGPT login cannot be read right now".into();
-                Err(err)
-            }
+            Ok(None) => Err(login_required("not signed in to ChatGPT")),
+            Err(why) => Err(why.provider_error("the stored ChatGPT login cannot be read right now")),
         }
     }
 
@@ -495,11 +491,7 @@ impl Inner {
             // `expires_at` is the one spelling Node writes: an imported `expiresAt` does not stay beside it.
             .replace_if_without(exchanged, update, &["expiresAt"])
             .await
-            .map_err(|_| {
-                let mut err = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
-                err.message = UNSTORED.into();
-                err
-            })?;
+            .map_err(|error| Unusable::from(&error).provider_error(UNSTORED))?;
         // Published or not, the file now holds the live pair: when another process refreshed first, or another login was
         // stored, that one wins. It is not this exchange's result, so it is not handed out as fresh.
         let latest = self.stored_in(file).await?.attempt();

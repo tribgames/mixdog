@@ -6,7 +6,7 @@
  * folder). Prints one OFFSCREEN_ISOLATION_RESULT line.
  */
 import { subscribe } from 'node:diagnostics_channel';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo, Socket } from 'node:net';
@@ -149,9 +149,11 @@ const PAGE_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.woff': 'font/woff',
 };
 const folders = new Map<string, string>();
 let pageServer: ReturnType<typeof createHttpServer> | undefined;
+let fontOriginHeader: string | null = null;
 
 /** The page server's stand-in: `/<token>/<file>` answers the file of the folder the token names. */
 async function servePage(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -161,6 +163,9 @@ async function servePage(request: IncomingMessage, response: ServerResponse): Pr
   if (!folder || file.startsWith('..')) {
     response.writeHead(404).end();
     return;
+  }
+  if (extname(file) === '.woff') {
+    fontOriginHeader = request.headers.origin ?? null;
   }
   try {
     const body = await readFile(join(folder, file));
@@ -315,6 +320,21 @@ async function run() {
   const match = /state-([^/?#]*)\.png/.exec(reported.at(-1) ?? '');
   const snapshotState = match ? JSON.parse(decodeURIComponent(match[1])) : null;
 
+  // A local @font-face page loaded off screen must load its font with no page problems.
+  const fontPath = process.env.OFFSCREEN_ISOLATION_FONT_PATH as string;
+  await copyFile(fontPath, join(first, 'probe.woff'));
+  await writeFile(
+    join(first, 'font.html'),
+    `<!doctype html><style>@font-face{font-family:'ProbeFont';src:url('probe.woff') format('woff')}body{font-family:'ProbeFont',sans-serif}</style><p>Hello</p>`
+  );
+  const fontUrl = pageA.replace(/page\.html$/, 'font.html');
+  const fontRead = await inspectPageOffscreen(
+    fontUrl,
+    false,
+    `document.fonts.ready.then(() => [...document.fonts].map((f) => f.family.replace(/^['"]|['"]$/g, '') + ':' + f.status))`
+  );
+  const font = { statuses: fontRead.data, problems: fontRead.problems, originHeader: fontOriginHeader };
+
   return {
     written,
     laterOther,
@@ -327,6 +347,7 @@ async function run() {
     thumbnailConnections,
     snapshotState,
     snapshotPicture: picture.slice(0, 22),
+    font,
   };
 }
 

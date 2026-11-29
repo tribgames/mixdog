@@ -12,6 +12,15 @@ const DOM = {
   expose: ['HTMLElement', 'HTMLInputElement', 'Node', 'KeyboardEvent', 'Event', 'CustomEvent', 'MouseEvent'],
 };
 const settle = () => act(async () => new Promise((done) => setTimeout(done, 0)));
+/** A failed list read: the notice's headline and the read's own error behind Show details. */
+async function readFailure(doc) {
+  const notice = doc.querySelector('.error-notice');
+  await act(async () => notice.querySelector('[aria-expanded]').click());
+  return {
+    headline: notice.querySelector('.error-notice-summary').textContent,
+    details: notice.querySelector('.error-notice-details').textContent,
+  };
+}
 
 function makeApi() {
   return {
@@ -424,7 +433,9 @@ test('reopening the page reloads the list and shows a vault error', async (t) =>
   broken = true;
   await render(true);
   await settle();
-  assert.ok(dom.window.document.body.textContent.includes('vault unreadable'));
+  const failure = await readFailure(dom.window.document);
+  assert.match(failure.headline, /Couldn't load saved sign-ins\./);
+  assert.match(failure.details, /vault unreadable/);
 });
 
 test('an older read answering after a newer one never restores its stale list over the newer error', async (t) => {
@@ -446,7 +457,7 @@ test('an older read answering after a newer one never restores its stale list ov
   await act(async () => reads[0].resolve(await makeApi().browserVaultLogins()));
   await settle();
   const doc = dom.window.document;
-  assert.ok(doc.body.textContent.includes('vault unreadable'), 'the newer error stays');
+  assert.match((await readFailure(doc)).details, /vault unreadable/, 'the newer error stays');
   assert.equal(doc.querySelectorAll('.auth-row').length, 0, 'the older list is dropped');
 });
 

@@ -140,6 +140,11 @@ impl SecretFill {
         self.sessions.remember(thread.as_str(), value);
     }
 
+    /// `holds` of the same registry: `value` is, whole, one filled for the session (a field showing it is masked in place).
+    pub fn holds(&self, thread: &ThreadId, value: &str) -> bool {
+        self.sessions.holds(thread.as_str(), value)
+    }
+
     /// The session ended: its secrets and focus leave memory.
     pub fn forget(&self, thread: &ThreadId) {
         self.sessions.forget(thread.as_str());

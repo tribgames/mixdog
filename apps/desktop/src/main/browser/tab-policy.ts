@@ -100,10 +100,12 @@ export function planBackgroundAdmission(request: {
   now: number;
 }): Array<{ sessionId: string; name: string }> {
   const { sessionId, adding, pages, now } = request;
-  const own = pages.filter((page) => page.sessionId === sessionId).length;
-  if (own + adding > MAX_BACKGROUND_TABS_PER_SESSION) {
+  const ownPages = pages.filter((page) => page.sessionId === sessionId).sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+  if (ownPages.length + adding > MAX_BACKGROUND_TABS_PER_SESSION) {
+    const listed = ownPages.map((page) => `${JSON.stringify(page.name)} (${idleAge(now - page.lastUsedAt)})`).join(', ');
+    const openList = listed ? `: ${listed}` : '';
     throw new Error(
-      `this session already has ${own} background tabs open (at most ${MAX_BACKGROUND_TABS_PER_SESSION} per session); call list_tabs and close_tab before opening another`
+      `this session already has ${ownPages.length} background tabs open (at most ${MAX_BACKGROUND_TABS_PER_SESSION} per session)${openList}; close_tab (with tab, tabs, or all:true) before opening another`
     );
   }
   const overflow = pages.length + adding - MAX_BACKGROUND_TABS_GLOBAL;

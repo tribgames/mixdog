@@ -81,7 +81,7 @@ test('a provider whose model list failed gets a row that says why; one with mode
     failures.map((failure) => failure.id),
     ['opencode-go', 'openai']
   );
-  assert.equal(failures[0].text, 'Provider authentication failed Check your sign-in or API key, then try again.');
+  assert.equal(failures[0].text, 'Provider authentication failed. Check your sign-in or API key, then try again.');
   const items = buildCatalogFailureItems(failures, models);
   assert.deepEqual(
     items.map((item) => [item.label, item._failure]),

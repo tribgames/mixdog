@@ -1,7 +1,7 @@
 {
   "name": "tidy",
   "title": "Tidy",
-  "description": "Clean up code across the languages in this project; engine/rule work belongs here, not shell. fix writes only with apply:true. Managed engines auto-download unless tidy.downloads is ask (user approves). results pages the last check/fix without re-running. Files come from git ls-files: a directory that is not a git repository, a failed listing, or a .mixdog/tidy.json that cannot be honoured fails the call. emptyPaths names requested paths that yield no file, with the reason (all empty: the call fails). unprocessed files, and those an engine ran on but could not process, are unchecked, not clean. Rows omit severity and message where they equal byRule's. ok:true with status:partial: engines ran but a structural pass failed, and no structural fix is written for that run. Returns final results in this call.",
+  "description": "Clean up project code here, not shell. fix writes only with apply:true. Managed engines auto-download unless tidy.downloads=ask (user approves). results pages last check/fix without re-running. Files from git ls-files (non-git dir, failed listing, or unhonourable .mixdog/tidy.json fails). emptyPaths lists empty requested paths + reason (all empty fails). unprocessed (missing/failed coverage or engine-unprocessed) = unchecked, not clean. skipped = intentionally excluded (engine config, engines/languages filters, .mixdog/tidy.json structural.exclude; per-engine as ignoredCount). Engines use project settings. Formatted files appear in filesChanged, not diagnostics; lineEndings lists EOL-only files. .mixdog/tidy.json structural:{disable,exclude}. byRule carries message when shared; rows omit matching severity/message. Over budget, file lists shrink before diagnostics. status:partial = engines ran, structural failed, no structural fix written.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -16,58 +16,58 @@
           "rules",
           "results"
         ],
-        "description": "scan: languages, resolved/missing engines and download policy; check: run engines and rules read-only; fix: the change plan (dry run unless apply); install: download missing managed engines; rules: list structural rule packs; results: filter cached diagnostics by rules/paths, then page each engine and structural list (offset/limit, no header or re-run). Filtered summaries/counts of rows reflect the selection; counts/filesChecked retain run totals."
+        "description": "scan: languages/engines/download policy; check: read-only engines+rules; fix: dry-run plan (apply writes); install: download managed engines; rules: list structural packs; results: filter cached rows by rules/paths and page (offset/limit, no re-run; rules filter drops file lists; summaries reflect selection, counts/filesChecked keep run totals)."
       },
       "paths": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "User-selected files or directories; required for scan/check/fix. Ask when the scope is missing; use \".\" only for an explicitly requested whole project. Includes tracked and non-ignored untracked files that exist on disk (a deleted file, nested repository or submodule is not one); never derives scope from a diff or commit. results: optional cached path-prefix filters (directory boundaries, no scope requirement)."
+        "description": "User-selected files/dirs (required for scan/check/fix; ask if missing; \".\" only if whole project requested; tracked + non-ignored untracked existing files, no nested repo/submodule, never from diff/commit). results: optional path-prefix filter."
       },
       "languages": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "Language ids from scan; omitted = every detected language."
+        "description": "From scan; omit=all detected."
       },
       "engines": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "Engine ids from scan; install requires them, the other actions filter by them."
+        "description": "From scan; required for install, filter for others."
       },
       "rules": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "results only: exact rule ids from byRule; matches structural ruleId and engine code/ruleId. OR within rules/paths; AND between the two filters."
+        "description": "results: exact rule ids from byRule (OR within rules/paths, AND between)."
       },
       "apply": {
         "type": "boolean",
-        "description": "fix: write the changes (default false = report what would change)."
+        "description": "fix: write changes (default false)."
       },
       "approveDownloads": {
         "type": "boolean",
-        "description": "When tidy.downloads is ask, the user approved the engines a previous needsApproval result listed; ignored under the default auto policy."
+        "description": "User approved needsApproval engines when tidy.downloads=ask."
       },
       "structural": {
         "type": "boolean",
-        "description": "Run the structural rule packs (default true for check and fix)."
+        "description": "Run structural packs (default true for check/fix)."
       },
       "offset": {
         "type": "integer",
         "minimum": 0,
-        "description": "Skip this many diagnostics/matches per list; default 0."
+        "description": "Entries to skip per list; default 0."
       },
       "limit": {
         "type": "integer",
         "minimum": 1,
         "maximum": 100,
-        "description": "Page size for diagnostics/matches (default 20)."
+        "description": "Page size for diagnostics/matches; default 20."
       }
     },
     "required": [

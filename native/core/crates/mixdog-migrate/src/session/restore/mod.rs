@@ -7,7 +7,7 @@
 //! |---|---|
 //! | nothing (`meta:'skill'\|'hook'`, internal display text, empty text) | `visible: false` |
 //! | a notice (`schedule-result`, `held-request` with an id) | the row as is (`meta.source`, `meta.heldRequest`) |
-//! | a tool card (task notification, completion wrapper, synthetic agent message) | `meta.taskCard{name, args, result, rawResult, isError}` |
+//! | a tool card (task notification, completion wrapper, synthetic agent message) | `meta.taskCard{name, args, result?, rawResult?, isError}` (`result` and `rawResult` left to a plain-text `content`, `message_class::task_card`) |
 //! | the cancel line (`turndone` cancelled) | `meta.turnEnd{status:"cancelled", elapsedMs:0}` |
 //! | a user bubble (own room lines included) | `ItemRecord.prompt` = the bubble text |
 //!

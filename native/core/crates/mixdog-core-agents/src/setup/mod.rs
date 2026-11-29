@@ -239,7 +239,37 @@ fn applies_to(action: &str) -> &'static str {
         | "set_web_search_enabled"
         | "set_builtin_enabled"
         | "install_builtin"
-        | "set_output_style" => NEXT_TURN,
+        | "set_output_style"
+        | "set_autoclear"
+        | "set_compaction"
+        | "set_disabled_skills" => NEXT_TURN,
+        "set_workflow" => "running conversations from their next turn, and new sessions",
+        "set_web_search_route" => "the next web search call; no restart required",
+        "set_auto_effort_base" => "every conversation using Auto effort, from its next turn",
+        "set_local_idle_ttl" => "the local provider runtime now; idle models unload after the new TTL",
+        "set_local_context" => "the next load of that local model",
+        "install_local_model" => "installed local models once the download finishes",
+        "start_local_installation" => "runs in the background; check status local-provider for progress",
+        "cancel_local_installation" => "that local installation job now",
+        "register_hf_model" => "the local model catalog now",
+        "maintain_local_model" => "that local model job in the background",
+        "delete_local_model" => "the local model catalog and disk storage now",
+        "forget_provider_auth" | "set_provider_account" => "subsequent requests to that provider now",
+        "add_mcp_server" | "save_mcp_server" | "remove_mcp_server" | "set_mcp_enabled" | "reconnect_mcp" => {
+            "connectors now; running conversations see tool changes from their next turn"
+        }
+        "connect_connector" => "connectors once authorized; running conversations see tool changes from their next turn",
+        "set_extension_scope" => "sessions in those Projects from their next turn",
+        "add_plugin" | "update_plugin" | "set_plugin_enabled" | "remove_plugin" | "enable_plugin_mcp" => {
+            "extensions now; running conversations see tool changes from their next turn"
+        }
+        "create_definition" | "save_definition" | "delete_definition" => "that definition now; running conversations see changes from their next turn",
+        "set_desktop_settings" => "the Desktop app now",
+        "set_appearance" => "the Desktop UI now",
+        "save_project" | "remove_project" => "the Projects list now",
+        "revoke_linked_device" => "that linked device now",
+        "set_activity_rail_pins" => "the Desktop activity rail now",
+        "set_developer_option" => "the runtime now; some options apply from the next turn or request",
         "set_worktree_settings" => "new tasks and worktrees created afterwards; existing worktrees are unchanged",
         "set_network_proxy" => {
             "the next request of every provider path; pooled connections opened under the old route are closed, and a request already in flight finishes on its connection"
@@ -511,9 +541,14 @@ impl SetupService {
         if self.callers.is_heartbeat(thread).await {
             let pauses = action == "set_automation_enabled" && args.get("enabled") == Some(&Value::Bool(false));
             if action != "run_automation" && !pauses {
-                return Err(PortError::Denied(format!(
-                    "A heartbeat turn only pauses a routine or runs one again (setup {action} is refused); propose other changes with session action suggest"
-                )));
+                let message = if READ_ONLY.contains(&action) {
+                    format!("A heartbeat turn cannot read setup state (setup {action} is refused); inspect routines with session action bots")
+                } else {
+                    format!(
+                        "A heartbeat turn only pauses a routine or runs one again (setup {action} is refused); propose other changes with session action suggest"
+                    )
+                };
+                return Err(PortError::Denied(message));
             }
         }
         Ok(())

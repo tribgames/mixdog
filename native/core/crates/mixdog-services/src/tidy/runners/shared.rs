@@ -13,7 +13,7 @@ use mixdog_rt::DurabilityIo;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::lane::on_lane;
+use crate::lane::{in_lane, on_lane};
 use crate::tidy::process::{ProcessResult, Processes, RunOptions};
 
 pub const DEFAULT_ENGINE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -108,6 +108,8 @@ pub struct RunnerResult {
     /// Requested files the engine could not process (unreadable, unparsable), each with the reason
     /// it gave. `error` is for an engine that could not run; these are files of one that did.
     pub unprocessed: Vec<(String, String)>,
+    /// Files the engine would rewrite for their line endings alone (not in `changed_files`).
+    pub line_endings: Vec<String>,
 }
 
 impl RunnerResult {
@@ -308,13 +310,25 @@ impl Invocation {
     }
 }
 
-/// What an engine reported about the files it processed.
+/// What an engine reported about the files it processed. A file it would reformat is named in
+/// `changed` (or `line_endings`) and nowhere else: a formatter finding is one per file.
 #[derive(Debug, Default)]
 pub struct Findings {
     pub diagnostics: Vec<Diagnostic>,
     pub changed: Vec<String>,
     /// Files its own configuration made it skip.
     pub ignored: Vec<String>,
+    /// Files it would rewrite for their line endings alone.
+    pub line_endings: Vec<String>,
+}
+
+impl Findings {
+    fn extend(&mut self, other: Findings) {
+        self.diagnostics.extend(other.diagnostics);
+        self.changed.extend(other.changed);
+        self.ignored.extend(other.ignored);
+        self.line_endings.extend(other.line_endings);
+    }
 }
 
 /// What one spawn established about its group of files.
@@ -351,6 +365,7 @@ impl Pass {
             files_checked: Some(self.processed.saturating_sub(self.findings.ignored.len())),
             diagnostics: self.findings.diagnostics,
             changed_files: unique_paths(self.findings.changed),
+            line_endings: unique_paths(self.findings.line_endings),
             ignored: self.findings.ignored,
             unprocessed: self.unprocessed,
             error: self.failure,
@@ -362,9 +377,7 @@ impl Pass {
     /// Joins the pass of a second command over the same files (a linter beside a formatter): a file
     /// counts as processed when both commands processed it.
     pub fn and(mut self, other: Pass) -> Pass {
-        self.findings.diagnostics.extend(other.findings.diagnostics);
-        self.findings.changed.extend(other.findings.changed);
-        self.findings.ignored.extend(other.findings.ignored);
+        self.findings.extend(other.findings);
         for (file, reason) in other.unprocessed {
             if !self.unprocessed.iter().any(|(f, _)| *f == file) {
                 self.unprocessed.push((file, reason));
@@ -378,9 +391,7 @@ impl Pass {
 
     /// Joins the pass of the same command over other files.
     pub fn plus(mut self, other: Pass) -> Pass {
-        self.findings.diagnostics.extend(other.findings.diagnostics);
-        self.findings.changed.extend(other.findings.changed);
-        self.findings.ignored.extend(other.findings.ignored);
+        self.findings.extend(other.findings);
         self.unprocessed.extend(other.unprocessed);
         self.failure = self.failure.or(other.failure);
         self.processed += other.processed;
@@ -394,33 +405,31 @@ pub fn ends_lines_with_crlf(text: &[u8]) -> bool {
     text.iter().position(|b| *b == b'\n').is_some_and(|at| at > 0 && text[at - 1] == b'\r')
 }
 
-/// The request's files by how they end their lines.
+/// Files by how they end their lines.
 #[derive(Debug, Default)]
-pub struct ByLineEnding {
-    pub crlf: Vec<String>,
-    /// LF, or no line ending at all.
-    pub lf: Vec<String>,
-    /// Files that could not be read, each with the reason.
-    pub unreadable: Vec<(String, String)>,
+struct ByLineEnding {
+    /// Every line with CR LF.
+    crlf: Vec<String>,
+    /// Every line with LF, or no line ending at all.
+    lf: Vec<String>,
 }
 
+/// `files` that end all their lines one way; a file that ends them both ways, or cannot be read,
+/// is in neither group.
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 fn sort_by_line_ending(cwd: &Path, files: Vec<String>) -> ByLineEnding {
     let mut sorted = ByLineEnding::default();
     for file in files {
-        match std::fs::read(cwd.join(&file)) {
-            Ok(text) if ends_lines_with_crlf(&text) => sorted.crlf.push(file),
-            Ok(_) => sorted.lf.push(file),
-            Err(e) => sorted.unreadable.push((file, format!("could not be read: {e}"))),
+        let Ok(text) = std::fs::read(cwd.join(&file)) else { continue };
+        let crlf = text.windows(2).filter(|pair| *pair == b"\r\n").count();
+        let lf = text.iter().filter(|b| **b == b'\n').count();
+        if crlf == 0 {
+            sorted.lf.push(file);
+        } else if crlf == lf {
+            sorted.crlf.push(file);
         }
     }
     sorted
-}
-
-/// `req.files` by how they end their lines. `Err` when the read never ran.
-pub async fn files_by_line_ending(req: &RunRequest, id: &str) -> Result<ByLineEnding, String> {
-    let (cwd, files) = (req.cwd.clone(), req.files.clone());
-    on_lane(req.lane, move || sort_by_line_ending(&cwd, files)).await.map_err(|_| format!("{id} could not run: its lane did not read the files"))
 }
 
 /// The flags that tell an engine how to end lines.
@@ -429,12 +438,51 @@ pub struct LineEndingFlags {
     pub crlf: &'static [&'static str],
 }
 
-/// One engine command over `req.files`, for an engine that ends lines by its configuration and
-/// not by the file: tidy does not report or rewrite a file for its line endings, so the files are
-/// run by how they end their lines, each group told its own. `plan` builds a spawn from the flags
-/// to add and a group of files. A file tidy cannot read is unprocessed for that reason and is not
-/// handed to the engine.
-pub async fn run_by_line_ending(
+/// Of the files an engine would rewrite under the project's line-ending setting, those it finds
+/// clean when told the line endings each file already has: their only change is their line
+/// endings. `again` runs the engine over a group of them with the flags for that group's line
+/// endings and answers the files it would still rewrite, `None` when it did not complete. A file
+/// whose lines end both ways keeps no one ending, so it stays a file to reformat.
+pub async fn line_endings_only<F, Fut>(req: &RunRequest, id: &str, changed: &[String], flags: &LineEndingFlags, again: F) -> Result<Vec<String>, String>
+where
+    F: Fn(&'static [&'static str], Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Option<Vec<String>>>,
+{
+    if changed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (cwd, files) = (req.cwd.clone(), changed.to_vec());
+    let sorted =
+        on_lane(req.lane, move || sort_by_line_ending(&cwd, files)).await.map_err(|_| format!("{id} could not run: its lane did not read the files"))?;
+    let mut only = Vec::new();
+    for (group, line_ending) in [(sorted.lf, flags.lf), (sorted.crlf, flags.crlf)] {
+        if group.is_empty() {
+            continue;
+        }
+        let Some(still) = again(line_ending, group.clone()).await else { continue };
+        let still: std::collections::HashSet<String> = still.iter().map(|f| to_rel(&req.cwd, f)).collect();
+        only.extend(group.into_iter().filter(|f| !still.contains(&to_rel(&req.cwd, f))));
+    }
+    Ok(only)
+}
+
+fn split_readable(lane: &mixdog_rt::InLane<DurabilityIo>, cwd: &Path, files: Vec<String>) -> (Vec<String>, Vec<(String, String)>) {
+    let (mut readable, mut unreadable) = (Vec::new(), Vec::new());
+    for file in files {
+        match mixdog_fsio::File::open(lane, cwd.join(&file)) {
+            Ok(_) => readable.push(file),
+            Err(e) => unreadable.push((file, format!("could not be read: {e}"))),
+        }
+    }
+    (readable, unreadable)
+}
+
+/// One engine command over `req.files` as the project runs it: the engine ends lines as the
+/// project's configuration says. A reading command then asks [`line_endings_only`] which of the
+/// files it would rewrite differ in their line endings alone, and names those apart. `plan` builds
+/// a spawn from the flags to add and a group of files. A file that cannot be opened is
+/// unprocessed for that reason and is not handed to the engine, which may skip it without a word.
+pub async fn run_with_line_endings(
     req: &RunRequest,
     id: &str,
     command: Command,
@@ -442,15 +490,26 @@ pub async fn run_by_line_ending(
     plan: &(dyn Fn(&[&str], &[String]) -> Invocation + Sync),
     read: &(dyn Fn(&ProcessResult, &[String]) -> Batch + Sync),
 ) -> Pass {
-    let files = match files_by_line_ending(req, id).await {
-        Ok(files) => files,
-        Err(why) => return Pass { failure: Some(why), ..Default::default() },
+    let (cwd, files) = (req.cwd.clone(), req.files.clone());
+    let Ok((readable, unreadable)) = in_lane(req.lane, move |lane| split_readable(lane, &cwd, files)).await else {
+        return Pass { failure: Some(format!("{id} could not run: its lane did not read the files")), ..Default::default() };
     };
-    let mut pass = Pass { unprocessed: files.unreadable, ..Default::default() };
-    for (group, line_ending) in [(&files.lf, flags.lf), (&files.crlf, flags.crlf)] {
-        if pass.failure.is_none() {
-            pass = pass.plus(run_groups(req, id, command, group, req.files_per_spawn, &|some| plan(line_ending, some), read).await);
+    let mut pass = run_groups(req, id, command, &readable, req.files_per_spawn, &|some| plan(&[], some), read).await;
+    pass.unprocessed.extend(unreadable);
+    if command == Command::Writes || pass.failure.is_some() {
+        return pass;
+    }
+    let changed = unique_paths(pass.findings.changed.clone());
+    let again = |line_ending: &'static [&'static str], group: Vec<String>| async move {
+        let rerun = run_groups(req, id, Command::Reads, &group, req.files_per_spawn, &|some| plan(line_ending, some), read).await;
+        (rerun.failure.is_none() && rerun.unprocessed.is_empty()).then_some(rerun.findings.changed)
+    };
+    match line_endings_only(req, id, &changed, flags, again).await {
+        Ok(only) => {
+            pass.findings.changed.retain(|f| !only.contains(f));
+            pass.findings.line_endings.extend(only);
         }
+        Err(why) => pass.failure = Some(why),
     }
     pass
 }
@@ -542,9 +601,7 @@ impl Batches<'_> {
                     false
                 }
                 Attempt::Done { findings, left_out, stderr } => {
-                    pass.findings.diagnostics.extend(findings.diagnostics);
-                    pass.findings.changed.extend(findings.changed);
-                    pass.findings.ignored.extend(findings.ignored);
+                    pass.findings.extend(findings);
                     pass.processed += group.len() - left_out.len();
                     pass.unprocessed.extend(left_out);
                     pass.stderr.push_str(&stderr);
@@ -674,26 +731,9 @@ pub fn parse_pattern_paths(output: &str, pattern: &JsRegex, cwd: &Path) -> Vec<S
     )
 }
 
-pub fn reformat_diagnostics(changed: &[String], id: &str, code: &str) -> Vec<Diagnostic> {
-    changed
-        .iter()
-        .map(|file| {
-            diagnostic(DiagnosticInit {
-                file,
-                code,
-                message: &format!("{id} would reformat this file"),
-                severity: "warning",
-                fixable: true,
-                ..Default::default()
-            })
-        })
-        .collect()
-}
-
 /// What a formatter whose output names the files it would rewrite found.
-pub fn parse_reformat_report(output: &str, pattern: &JsRegex, cwd: &Path, id: &str, code: &str) -> Findings {
-    let changed = parse_pattern_paths(output, pattern, cwd);
-    Findings { diagnostics: reformat_diagnostics(&changed, id, code), changed, ..Default::default() }
+pub fn parse_reformat_report(output: &str, pattern: &JsRegex, cwd: &Path) -> Findings {
+    Findings { changed: parse_pattern_paths(output, pattern, cwd), ..Default::default() }
 }
 
 /// Runner for format-only engines whose check mode lists the files they would rewrite (shfmt -l,
@@ -720,8 +760,7 @@ impl Runner for ListFormatter {
             if !(self.listed)(r) {
                 return Batch::Incomplete(said(r));
             }
-            let changed = parse_path_list(&r.stdout, &req.cwd);
-            Batch::Done(Findings { diagnostics: reformat_diagnostics(&changed, self.id, self.id), changed, ..Default::default() })
+            Batch::Done(Findings { changed: parse_path_list(&r.stdout, &req.cwd), ..Default::default() })
         };
         run_batches(req, self.id, &req.files, req.files_per_spawn, &|files| Invocation::over(req, self.list_args, files), &read).await.into_result()
     }
@@ -803,7 +842,7 @@ mod tests {
         let runner = ListFormatter { id: "shfmt", list_args: &["-l"], write_args: &["-w"], listed: exited_zero };
         let out = runner.check(&req).await;
         assert_eq!((out.changed_files.clone(), out.files_checked), (vec!["a.sh".to_owned()], Some(3)));
-        assert!(out.diagnostics[0].fixable);
+        assert!(out.diagnostics.is_empty(), "a file to format is named in changed_files, not diagnostics");
         assert_eq!(*spawn.0.lock().unwrap(), vec![vec!["-l", "f0.sh", "f1.sh"], vec!["-l", "f2.sh"]]);
         let failing = Arc::new(Scripted(Default::default(), ProcessResult { code: -1, error: "ENOENT".into(), ..Default::default() }));
         req.spawn = failing.clone();

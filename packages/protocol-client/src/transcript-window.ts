@@ -36,10 +36,6 @@ export const WINDOW_LEAD_ROWS = 96;
 /** The most rows held for the reader apart from the tail's range: past it, ranges far from the reader's view are let go.
  *  Wide enough that the way back down an ordinary read shows the rows it already holds, with none read again. */
 export const WINDOW_VIEW_MAX_ROWS = 2_048;
-/** The most rows the followed tail's range holds. It grows with every record stored; past this it is let go and the
- *  core reads the tail anew from its newest records (a want that follows the tail and retains no tail range), together
- *  with the rows around a reader who is in that stretch off its end. What was let go is paged in again from above. */
-export const WINDOW_TAIL_MAX_ROWS = 2_048;
 /** A range is let go only when all of it lies farther than this from the reader's view: a page would not be asked for
  *  there again until the reader moved a page toward it. */
 const WINDOW_KEEP_ROWS = WINDOW_LEAD_ROWS + WINDOW_PAGE_ROWS;
@@ -166,15 +162,18 @@ function standOf(held: HeldWindow, run: WindowRun, move: TranscriptMove): Stand 
   return places.length ? { first: Math.min(...places), last: Math.max(...places) } : null;
 }
 
-/** The window owes a read of its own, whatever its readers do: its followed tail has a hole, has grown past its bound,
- *  or is no longer followed (the core let the window go after a read of its own failed). `fresh`: the rows the tail
- *  held when the core last read it anew. The bound never asks for less than the core gives: a tail whose newest
- *  records alone exceed WINDOW_TAIL_MAX_ROWS is read anew once it holds twice what it was given. */
-export function windowOwes(held: HeldWindow, fresh = 0): boolean {
+/** The window owes a read of its own, whatever its readers do: its followed tail has a hole, is no longer followed (the
+ *  core let the window go after a read of its own failed), or has grown past its bound. The tail grows with every record
+ *  stored, and its bound is what the core gives of it: `fresh`, the rows it held when the core last gave it whole (the
+ *  window first held, or a read anew). Past twice that, the core reads the tail anew from its newest records (a want
+ *  that follows the tail and retains no tail range), each reader keeping the rows around its view; what was let go is
+ *  paged in again from above. Twice: a record is read anew at most once, and the tail never asks for less than the core
+ *  gives. Without `fresh`, the tail is taken as given. */
+export function windowOwes(held: HeldWindow, fresh?: number): boolean {
   return (
     held.gap !== undefined ||
     !held.followTail ||
-    rangeRows(held, TAIL_RANGE) > Math.max(WINDOW_TAIL_MAX_ROWS, 2 * fresh)
+    (fresh !== undefined && rangeRows(held, TAIL_RANGE) > 2 * fresh)
   );
 }
 
@@ -185,10 +184,10 @@ export function windowOwes(held: HeldWindow, fresh = 0): boolean {
  *
  *  What is held: the followed tail's range, and for each reader the ranges nearest its view (`keptNear`), in whichever
  *  stretch it stands; nothing else. A range is kept while any reader holds it, so readers far apart in one stretch
- *  each keep their own rows and the pages between them go. The window is therefore at most WINDOW_TAIL_MAX_ROWS and,
- *  for each reader, WINDOW_VIEW_MAX_ROWS and the page it asks for, however far any of them pages and however long
- *  another stands still. A tail past its bound is read anew all the same: a reader off its end keeps the rows around
- *  its view, as a stretch of its own. */
+ *  each keep their own rows and the pages between them go. The window is therefore at most twice the tail the core
+ *  gave (`windowOwes`) and, for each reader, WINDOW_VIEW_MAX_ROWS and the page it asks for, however far any of them
+ *  pages and however long another stands still. A tail past its bound is read anew all the same: each reader in its
+ *  stretch keeps the rows around its view, the one at its end included, so no row a reader is shown is let go. */
 interface OtherReaderHolds {
   readonly apart: Set<string>;
   readonly tail: Set<string>;
@@ -198,7 +197,7 @@ interface OtherReaderHolds {
 function collectOtherReaderHolds(held: HeldWindow, others: readonly TranscriptMove[]): OtherReaderHolds {
   const holds: OtherReaderHolds = { apart: new Set(), tail: new Set(), stands: [] };
   for (const other of others) {
-    if (other.kind === 'follow' || (other.kind === 'read' && other.end === true)) continue;
+    if (other.kind === 'follow') continue;
     const run = standsIn(held, other);
     const stand = run && standOf(held, run, other);
     if (!run || !stand) continue;
@@ -232,12 +231,11 @@ export function windowWant(
     known ??= collectOtherReaderHolds(held, others);
     return known;
   };
-  // The followed tail's range is the standing hold on what arrives. It is kept while its stretch is within
-  // WINDOW_TAIL_MAX_ROWS, whole and followed; otherwise it is read anew (`grown`: past its bound, with a hole, or
-  // let go by the core).
+  // The followed tail's range is the standing hold on what arrives. It is kept while it is within its bound, whole and
+  // followed; otherwise it is read anew (`grown`: past its bound, with a hole, or let go by the core).
   const tailHeld = held.ranges.some((range) => range.id === TAIL_RANGE);
   const grown = owes;
-  // Through a tail read anew, each reader off its end keeps the rows around its view.
+  // Through a tail read anew, each reader in its stretch keeps the rows around its view.
   const theirRows = (): WindowRangeWant[] => {
     const { stands } = theirs();
     if (!tail || !stands.length) return [];
@@ -278,10 +276,10 @@ export function windowWant(
       if (!at) return grown ? anew([]) : null;
       const { run } = at;
       if (grown) {
-        // A reader at the end is shown the tail read anew; one elsewhere in its stretch keeps the rows around the
-        // view, as a stretch of its own until the tail read anew reaches it; one in a stretch apart keeps its rows there.
+        // A reader in the tail's stretch keeps the rows around its view: at the end, its view may show more than the
+        // newest records the core reads; elsewhere they are a stretch of its own until the tail read anew reaches it.
+        // One in a stretch apart keeps its rows there.
         if (!run.tail) return anew(keptNear(held, run, at));
-        if (move.end === true) return anew([]);
         return anew([], aroundStand(run, at.upTo, at));
       }
       // Near both ends (a short stretch), the older one is paged first; the other is asked by the reader's next move.
@@ -337,8 +335,15 @@ let requests = 0;
  *  a change the core made), or once the tail holds a page more than it did. Until then the window is read as it is:
  *  its rows stay shown in their order, a hole in the tail unread, and a reader's moves page it as they page any. */
 const keepFailed = new WeakMap<object, Map<string, { version: number; rows: number }>>();
-/** The rows the tail held when the core last read it anew, by thread (`windowOwes`). */
+/** The rows the tail held when the core last gave it whole, by thread (`windowOwes`). */
 const freshTail = new WeakMap<object, Map<string, number>>();
+/** `freshTail` of the thread: a window first held is the tail the core gave. */
+function freshOf(client: object, threadId: string, held: HeldWindow): number {
+  const fresh = mapFor(freshTail, client);
+  const rows = fresh.get(threadId) ?? rangeRows(held, TAIL_RANGE);
+  fresh.set(threadId, rows);
+  return rows;
+}
 /** The thread ended (unsubscribed or lost): what the window kept of it goes with it. */
 export function releaseTranscriptWindow(client: object, threadId: string): void {
   standing.get(client)?.delete(threadId);
@@ -351,7 +356,7 @@ export function releaseTranscriptWindow(client: object, threadId: string): void 
 /** `needed`: a reader asks (its move), not a change of the thread. A window that holds no tail has nothing to show and
  *  nothing that grows: whoever needs its rows asks for them, whatever failed before. */
 function owedNow(client: object, threadId: string, held: HeldWindow, needed = false): boolean {
-  if (!windowOwes(held, freshTail.get(client)?.get(threadId))) return false;
+  if (!windowOwes(held, freshOf(client, threadId, held))) return false;
   if (needed && rangeRows(held, TAIL_RANGE) === 0) return true;
   const failed = keepFailed.get(client)?.get(threadId);
   return !(failed?.version === held.version && rangeRows(held, TAIL_RANGE) < failed.rows + WINDOW_PAGE_ROWS);
@@ -490,7 +495,7 @@ export function moveTranscriptWindow(
  *  nothing while the window owes nothing, and a read that failed is asked again by the one rule (`owedNow`). */
 export function keepTranscriptWindow(client: ProtocolClient<SessionFold>, threadId: string): Promise<boolean> {
   const held = client.store.thread(threadId)?.state.held;
-  if (!held || !windowOwes(held, freshTail.get(client)?.get(threadId))) return Promise.resolve(true);
+  if (!held || !windowOwes(held, freshOf(client, threadId, held))) return Promise.resolve(true);
   if (!owedNow(client, threadId, held)) return Promise.resolve(false);
   const lined = driving.get(client)?.get(threadId);
   if (lined?.keeping || lined?.queue.some((asked) => asked.move.kind === 'keep')) return Promise.resolve(true);

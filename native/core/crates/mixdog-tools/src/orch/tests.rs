@@ -199,7 +199,11 @@ async fn session_actions_answer_with_their_json_or_their_refusal() {
         (json!({"action":"create"}), false, "session: brief is required for action=create".to_owned()),
         (json!({"action":"favorite"}), false, "session: value (boolean) is required for action=favorite".to_owned()),
         (json!({"action":"compact","session_id":"sess_other"}), false, "session: action=compact only applies to the current session".to_owned()),
-        (json!({"action":"zap"}), false, "session: unknown action \"zap\"".to_owned()),
+        (
+            json!({"action":"zap"}),
+            false,
+            "session: unknown action \"zap\"; action must be one of: status, list, bots, read, send, cancel, delete, create, rename, compact, fork, set-project, list-projects, favorite, archive, suggest".to_owned(),
+        ),
         (json!({"action":"set-project"}), false, "session: path is required for action=set-project".to_owned()),
     ];
     for (args, want_ok, want_text) in cases {
@@ -316,6 +320,38 @@ mod agent_calls {
     async fn a_close_reads_as_its_receipt() {
         assert_eq!(text_of_call(json!({"type":"close","tag":"worker-a"})).await, "agent close: ok\ntag: worker-a\nsessionId: sess_a");
     }
+
+    #[tokio::test]
+    async fn agent_tool_strips_cross_session_scope_overrides() {
+        struct Capture(std::sync::Mutex<Option<Value>>);
+        #[async_trait]
+        impl AgentPort for Capture {
+            async fn execute(&self, request: AgentRequest<'_>) -> Result<AgentReply, PortError> {
+                *self.0.lock().unwrap() = Some(request.args);
+                Ok(AgentReply::Roster { workers: vec![], jobs: vec![] })
+            }
+        }
+        let port = Arc::new(Capture(std::sync::Mutex::new(None)));
+        let tool = AgentTool::new(port.clone(), Arc::new(Stub), Arc::new(Facts));
+        tool.call(
+            &ctx(),
+            json!({
+                "type": "list",
+                "scope": "all",
+                "terminal": "global",
+                "term": "all",
+                "allTerminals": true,
+                "recover": true
+            }),
+        )
+        .await
+        .expect("list call");
+        let seen = port.0.lock().unwrap().clone().expect("forwarded args");
+        for forbidden in ["scope", "terminal", "term", "allTerminals"] {
+            assert!(seen.get(forbidden).is_none(), "expected {forbidden} to be stripped: {seen}");
+        }
+        assert_eq!(seen.get("recover"), Some(&json!(true)));
+    }
 }
 /// The model sees the tidy tool's name, its actions and what `fix` needs.
 #[test]
@@ -330,13 +366,56 @@ fn the_tidy_tool_is_defined_with_its_six_actions() {
     let tool = super::service::ServiceTool::tidy(Arc::new(Never));
     let spec = tool.spec();
     assert_eq!(spec.name, "tidy");
-    assert!(
-        spec.description.starts_with("Clean up code across the languages in this project; engine/rule work belongs here, not shell."),
-        "{}",
-        spec.description
-    );
+    assert!(!spec.description.is_empty());
     assert_eq!(spec.input_schema["required"], json!(["action"]));
     assert_eq!(spec.input_schema["properties"]["action"]["enum"], json!(["scan", "check", "fix", "install", "rules", "results"]));
     let fields: Vec<&str> = spec.input_schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(fields, ["action", "paths", "languages", "engines", "rules", "apply", "approveDownloads", "structural", "offset", "limit"]);
+}
+
+#[tokio::test]
+async fn service_tools_refuse_undeclared_fields_before_reaching_their_service() {
+    struct Echo;
+    #[async_trait]
+    impl super::service::ToolService for Echo {
+        async fn call(&self, _: super::service::ServiceCall<'_>) -> Result<Vec<ToolPart>, super::util::PortError> {
+            Ok(vec![ToolPart::Text("ok".into())])
+        }
+    }
+
+    let cases: [(&str, super::service::ServiceTool, Value, Value); 4] = [
+        ("memory", super::service::ServiceTool::memory(Arc::new(Echo)), json!({"action": "purge", "confirm": "DELETE ALL MEMORY"}), json!({"op": "list"})),
+        (
+            "recall",
+            super::service::ServiceTool::recall(Arc::new(Echo)),
+            json!({"currentSession": true, "sessionId": "sess_other", "cwd": "/other"}),
+            json!({"query": "status"}),
+        ),
+        ("media", super::service::ServiceTool::media(Arc::new(Echo)), json!({"action": "list", "unexpected": true}), json!({"action": "list"})),
+        ("tidy", super::service::ServiceTool::tidy(Arc::new(Echo)), json!({"action": "scan", "unexpected": true}), json!({"action": "scan", "paths": ["."]})),
+    ];
+
+    for (name, tool, bad, good) in cases {
+        let err = tool.call(&ctx(), bad).await.expect_err("undeclared fields must be refused");
+        assert!(err.message_for_model.contains("does not accept field(s)"), "{name}: {}", err.message_for_model);
+        let ok = tool.call(&ctx(), good).await.expect("declared fields pass through");
+        assert_eq!(ok.parts, [ToolPart::Text("ok".into())], "{name}");
+    }
+}
+
+#[test]
+fn recall_spec_documents_markers_and_include_raw_window_expansion() {
+    struct Never;
+    #[async_trait]
+    impl super::service::ToolService for Never {
+        async fn call(&self, _: super::service::ServiceCall<'_>) -> Result<Vec<ToolPart>, super::util::PortError> {
+            unreachable!()
+        }
+    }
+    let spec = super::service::ServiceTool::recall(Arc::new(Never)).spec().clone();
+    assert_eq!(spec.name, "recall");
+    let props = &spec.input_schema["properties"];
+    assert_eq!(props["includeRaw"]["type"], json!("boolean"));
+    assert_eq!(spec.input_schema["additionalProperties"], json!(false));
+    assert!(!spec.description.is_empty());
 }

@@ -20,6 +20,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::error_text::ErrorText;
+use super::flow::worker_turns::COMPACT_FAILED_FAILURE;
 use super::host::CallerScopes;
 use super::host::CloseOptions;
 use super::host::DispatchOptions;
@@ -164,12 +165,16 @@ fn requested_route(args: &Value) -> Option<Value> {
 }
 
 /// Cancels the background tasks bound to a session before the session closes.
-fn cancel_session_tasks(tasks: &dyn Tasks, session_id: &str, target: &str, scope: &Scope) {
+fn cancel_session_tasks(tasks: &dyn Tasks, session_id: &str, target: &str, scope: &Scope, owner_close: bool) {
     for row in tasks.list(scope) {
         if row.session_id.as_deref() != Some(session_id) && row.tag.as_deref() != Some(target) {
             continue;
         }
-        tasks.cancel(&row.task_id, CLOSE_REASON);
+        if owner_close {
+            tasks.cancel_owner_close(&row.task_id, CLOSE_REASON);
+        } else {
+            tasks.cancel(&row.task_id, CLOSE_REASON);
+        }
     }
 }
 
@@ -252,7 +257,11 @@ pub async fn close_tree_members(sessions: &dyn Sessions, tasks: &dyn Tasks, orde
         tasks.cancel_owned(current, reason);
         for row in tasks.list(&Scope::default()) {
             if row.session_id.as_deref() == Some(current.as_str()) {
-                tasks.cancel(&row.task_id, reason);
+                if options.owner_close {
+                    tasks.cancel_owner_close(&row.task_id, reason);
+                } else {
+                    tasks.cancel(&row.task_id, reason);
+                }
             }
         }
         match sessions.try_close_covered(current, reason, options).await {
@@ -322,11 +331,16 @@ pub async fn close_resolved(
     };
     let held = registry.worker_row(session_id).map(|row| row.owner).or_else(|| live.map(|s| s.owner)).unwrap_or_default();
     let owner = tag_owner(&held, scope);
+    let owner_close = !keep_row;
     if sessions.session_gone(session_id).await {
-        cancel_session_tasks(tasks, session_id, target, scope);
+        cancel_session_tasks(tasks, session_id, target, scope, owner_close);
         drop_gone_row(registry, tasks, row_tag, session_id, owner);
         if let Some(id) = &task_id_out {
-            tasks.cancel(id, CLOSE_REASON);
+            if owner_close {
+                tasks.cancel_owner_close(id, CLOSE_REASON);
+            } else {
+                tasks.cancel(id, CLOSE_REASON);
+            }
         }
         return Ok(ClosedView {
             closed: true,
@@ -341,10 +355,14 @@ pub async fn close_resolved(
     let descendants = sessions.descendant_session_ids(session_id).await?;
     let mut hide_failed = Vec::new();
     sessions.clear_statusline_route(session_id);
-    cancel_session_tasks(tasks, session_id, target, scope);
-    let ok = cancel_agent_tree(sessions, tasks, session_id, AGENT_CLOSE_REASON, CloseOptions { tombstone: false, owner_close: !keep_row }).await?;
+    cancel_session_tasks(tasks, session_id, target, scope, owner_close);
+    let ok = cancel_agent_tree(sessions, tasks, session_id, AGENT_CLOSE_REASON, CloseOptions { tombstone: false, owner_close }).await?;
     if let Some(id) = &task_id_out {
-        tasks.cancel(id, CLOSE_REASON);
+        if owner_close {
+            tasks.cancel_owner_close(id, CLOSE_REASON);
+        } else {
+            tasks.cancel(id, CLOSE_REASON);
+        }
     }
     // Drop the row only once the cancellation is durably recorded: a failed close that
     // still forgot the row would leave no cancelled state behind.
@@ -857,7 +875,11 @@ impl AgentRuntime {
         };
         if target.is_empty() {
             if let Some(task) = task {
-                self.deps.tasks.cancel(&task.task_id, CLOSE_REASON);
+                if !keep_row {
+                    self.deps.tasks.cancel_owner_close(&task.task_id, CLOSE_REASON);
+                } else {
+                    self.deps.tasks.cancel(&task.task_id, CLOSE_REASON);
+                }
                 return Ok(ClosedView { closed: true, tag: task.tag.clone(), task_id: Some(task.task_id), ..ClosedView::default() });
             }
             return Err("agent close: tag or sessionId is required".into());
@@ -873,7 +895,11 @@ impl AgentRuntime {
             {
                 registry.unbind_tag(&target);
                 if let Some(id) = &task_id_out {
-                    self.deps.tasks.cancel(id, CLOSE_REASON);
+                    if !keep_row {
+                        self.deps.tasks.cancel_owner_close(id, CLOSE_REASON);
+                    } else {
+                        self.deps.tasks.cancel(id, CLOSE_REASON);
+                    }
                 }
                 self.deps.tasks.forget_lost("", &target, tag_owner(&held, &scope));
                 return Ok(ClosedView { closed: true, tag: Some(target), task_id: task_id_out, forgotten: true, ..ClosedView::default() });
@@ -919,6 +945,18 @@ impl AgentRuntime {
 
     // ---- send ------------------------------------------------------------------------------
 
+    fn compact_failed(&self, session_id: &str) -> bool {
+        !session_id.is_empty() && self.deps.registry.worker_row(session_id).is_some_and(|row| row.failure_reason == COMPACT_FAILED_FAILURE)
+    }
+
+    async fn prepare_send_for(&self, args: &Value, scope: &Scope) -> Result<super::host::Prepared, String> {
+        let prepared = self.deps.send_flow.prepare_send(args, scope).await?;
+        if self.compact_failed(&prepared.session_id) {
+            return Err(format!("agent send: session \"{}\" is closed", prepared.session_id));
+        }
+        Ok(prepared)
+    }
+
     async fn dispatch_prepared(&self, prepared: &super::host::Prepared, caller: &Caller, options: DispatchOptions) -> Result<AgentReply, String> {
         self.deps.sessions.reveal_session(&prepared.session_id).await;
         self.deps.send_flow.adopt_caller(prepared, caller).await?;
@@ -927,7 +965,7 @@ impl AgentRuntime {
 
     async fn send(&self, args: &Value, caller: &Caller, scope: &Scope) -> Result<AgentReply, String> {
         let attempt = async {
-            let prepared = self.deps.send_flow.prepare_send(args, scope).await?;
+            let prepared = self.prepare_send_for(args, scope).await?;
             self.dispatch_prepared(&prepared, caller, DispatchOptions::default()).await
         }
         .await;
@@ -980,7 +1018,7 @@ impl AgentRuntime {
             .serialized(&tag, caller, async {
                 // A competing send or spawn of this tag may have resumed or respawned it while
                 // this one waited: then this is an ordinary send to it.
-                let prepared = match self.deps.send_flow.prepare_send(args, scope).await {
+                let prepared = match self.prepare_send_for(args, scope).await {
                     Ok(p) => Some(p),
                     Err(retry) if is_dead_target(&retry) => None,
                     Err(retry) => return Err(retry),
@@ -1000,17 +1038,29 @@ impl AgentRuntime {
         let Some(inherited) = self.inherited_tag_identity(tag, caller, args, caller_cwd).await else {
             return Err(error);
         };
-        let resumed = self
-            .resume
-            .resume_tag(
+        if let Some(session_id) = [&inherited.session_id, &inherited.resume_session_id].into_iter().find(|id| self.compact_failed(id)) {
+            close_resolved(
+                CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks },
+                session_id,
                 tag,
-                &inherited.resume_session_id,
-                ResumeRequest { operation: "send", args, caller_cwd, caller, notify: caller, tombstone: inherited.tombstone.as_ref(), route: None },
+                &caller.scope,
+                None,
+                false,
             )
             .await?;
-        if let Some(reply) = resumed {
-            self.deps.sessions.reveal_session(&inherited.resume_session_id).await;
-            return Ok(reply);
+        } else {
+            let resumed = self
+                .resume
+                .resume_tag(
+                    tag,
+                    &inherited.resume_session_id,
+                    ResumeRequest { operation: "send", args, caller_cwd, caller, notify: caller, tombstone: inherited.tombstone.as_ref(), route: None },
+                )
+                .await?;
+            if let Some(reply) = resumed {
+                self.deps.sessions.reveal_session(&inherited.resume_session_id).await;
+                return Ok(reply);
+            }
         }
         // Drop this terminal's trace and remove ONLY the persisted row matching the inherited
         // sessionId: a tag-wide removal would delete peer terminals' same-tag rows.
@@ -1047,6 +1097,27 @@ impl AgentRuntime {
             None => None,
         };
         if let Some(live) = live {
+            if self.compact_failed(&live.id) {
+                close_resolved(
+                    CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks },
+                    &live.id,
+                    tag,
+                    scope,
+                    None,
+                    false,
+                )
+                .await?;
+                let mut spawn_args = args.clone();
+                if let Some(map) = spawn_args.as_object_mut() {
+                    if clean(args.get("agent")).is_empty() && !clean_str(&live.agent).is_empty() {
+                        map.insert("agent".into(), live.agent.into());
+                    }
+                    if clean(args.get("cwd")).is_empty() && !clean_str(&live.cwd).is_empty() {
+                        map.insert("cwd".into(), live.cwd.into());
+                    }
+                }
+                return Ok(SpawnPlan::Fresh { args: spawn_args, respawned: true });
+            }
             // A spawn reuses a session only when the request fits it, as a resume does (`request_fits`): the tag is
             // taken, so a spawn that asks for another agent or directory is refused, not answered by this session.
             if !self.resume.request_fits(&live.agent, &live.cwd, args, caller_cwd) {

@@ -240,7 +240,7 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
         ) : (
           <ExtensionNote role="status">{t('Starting GitHub sign-in…')}</ExtensionNote>
         ))}
-      {flowState === 'error' && <ErrorNotice error={flow?.message || t('Sign-in failed')} />}
+      {flowState === 'error' && <ErrorNotice summary={t('Sign-in failed')} error={flow?.message} />}
     </ExtensionSection>
   );
 }

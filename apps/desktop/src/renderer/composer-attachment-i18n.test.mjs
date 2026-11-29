@@ -45,7 +45,7 @@ test('attachment refusals and numbers follow the UI language', async () => {
 
 test('a send the relay refused, a pull-request age and a context size read in the UI language', async () => {
   await i18n.changeLanguage('ko');
-  assert.match(composerSubmitErrorText(new Error(FRAME_NOT_SENT_MESSAGE)), /연결이 끊겼습니다/);
+  assert.match(composerSubmitErrorText(new Error(FRAME_NOT_SENT_MESSAGE)), /연결이 끊어졌습니다/);
   assert.equal(relativeAge(new Date(Date.now() - 3 * 60_000).toISOString()), '3분');
   await i18n.changeLanguage('en');
   assert.equal(relativeAge(new Date(Date.now() - 3 * 60_000).toISOString()), '3m');

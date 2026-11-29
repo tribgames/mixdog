@@ -244,7 +244,7 @@ pub async fn antigravity_rows(post: &dyn JsonPost, client_version: &str, auth: &
     if !(200..300).contains(&reply.status) {
         let text = mixdog_js::slice_utf16(&scrub_oauth_secrets(&reply.body, &[]), ERROR_TEXT_LIMIT);
         return Err(FetchError {
-            message: format!("[antigravity-oauth] fetchAvailableModels failed: {} {text}", reply.status),
+            message: format!("The Antigravity OAuth model list failed ({}): {text}", reply.status),
             code: Some(catalog_http_code(reply.status, &reply.body).to_owned()),
             status: Some(reply.status),
             timed_out: false,
@@ -278,7 +278,7 @@ pub async fn antigravity_rows(post: &dyn JsonPost, client_version: &str, auth: &
         ));
     }
     let Some(models) = models else {
-        return Err(plain("[antigravity-oauth] fetchAvailableModels returned no models"));
+        return Err(plain("The Antigravity OAuth model list returned no models"));
     };
     // `{ ...row, id }`: a row that is not an object contributes only the id.
     Ok(Value::Array(
@@ -339,7 +339,7 @@ pub struct CodexClient {
 }
 
 /// Node's text when no ChatGPT login is usable (`openai-oauth.mjs` `ensureAuth`).
-pub const CODEX_NOT_AUTHENTICATED: &str = "OpenAI OAuth not authenticated. Open /providers in mixdog to sign in.";
+pub const CODEX_NOT_AUTHENTICATED: &str = "OpenAI OAuth not authenticated. Sign in in Providers.";
 
 /// The ChatGPT-subscription side of the Codex image adapter.
 pub struct CodexProviderSession {

@@ -36,10 +36,21 @@
 //! makes them. They are all in the root, its parents and folders the rules let in: an excluded folder's entries are
 //! never asked about, so it is never a folder ignore loads the rules of.
 
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::io;
+use std::ops::Bound;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Condvar;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
+use super::locked;
 use ignore::IncrementalIgnore;
 use ignore::WalkBuilder;
 use mixdog_core_api::domain::fs::EntryKind;
@@ -50,32 +61,33 @@ use gate::Decision;
 pub use gate::Listed;
 use gate::Told;
 
-/// The filesystem calls a walk makes, each on what [`gate::probe`] hands over: the tests put a gate in front of them.
-pub trait Dirs: Send {
+/// The filesystem calls a walk makes, each on what [`gate::probe`] hands over: the tests put a gate in front of them. A
+/// walk makes them on its own thread and on its helpers' ([`Tree`]).
+pub trait Dirs: Send + Sync {
     /// The root's type (`symlink_metadata`) and whether the walk reads it as a folder (a link to a folder, by
     /// `metadata`, as walkdir follows a root link).
-    fn root(&mut self, root: &Asked<'_>) -> io::Result<(EntryKind, bool)>;
+    fn root(&self, root: &Asked<'_>) -> io::Result<(EntryKind, bool)>;
     /// A folder's entries, as its listing gives them.
-    fn list(&mut self, dir: &Asked<'_>) -> io::Result<Vec<io::Result<Listed>>>;
+    fn list(&self, dir: &Asked<'_>) -> io::Result<Vec<io::Result<Listed>>>;
     /// An entry's type, which its listing did not give.
-    fn kind(&mut self, entry: &Asked<'_>) -> io::Result<EntryKind>;
+    fn kind(&self, entry: &Asked<'_>) -> io::Result<EntryKind>;
 }
 
 /// The real filesystem.
 pub struct RealDirs;
 
 impl Dirs for RealDirs {
-    fn root(&mut self, root: &Asked<'_>) -> io::Result<(EntryKind, bool)> {
+    fn root(&self, root: &Asked<'_>) -> io::Result<(EntryKind, bool)> {
         let kind = std::fs::symlink_metadata(root.path())?.file_type();
         let dir = if kind.is_symlink() { std::fs::metadata(root.path())?.is_dir() } else { kind.is_dir() };
         Ok((super::entry_kind(kind), dir))
     }
 
-    fn list(&mut self, dir: &Asked<'_>) -> io::Result<Vec<io::Result<Listed>>> {
+    fn list(&self, dir: &Asked<'_>) -> io::Result<Vec<io::Result<Listed>>> {
         Ok(std::fs::read_dir(dir.path())?.map(|entry| entry.map(Listed::of)).collect())
     }
 
-    fn kind(&mut self, entry: &Asked<'_>) -> io::Result<EntryKind> {
+    fn kind(&self, entry: &Asked<'_>) -> io::Result<EntryKind> {
         entry.stat()
     }
 }
@@ -224,23 +236,22 @@ pub mod gate {
         }
     }
 
-    /// The rules' decision on `listed`: `None`, dropping it, when they exclude it whatever its type, or by the type its
-    /// listing gave; undecided when they read it differently for a folder than for a file and the listing gave none.
+    /// The rules' decision on `listed`: `None`, dropping it, when they exclude it by the type its listing gave, or
+    /// whatever its type; undecided when they read it differently for a folder than for a file and the listing gave none.
+    /// An entry whose listing gave its type is asked of the rules as that type alone.
     pub fn judge(rules: &mut Rules, listed: Listed) -> Option<Decision> {
         if rules.pruned(&listed.path) {
             return None;
         }
-        let (as_dir, as_file) = (rules.verdict(&listed.path, true), rules.verdict(&listed.path, false));
-        let verdict = match (as_dir == as_file, listed.kind) {
-            (true, _) => as_dir,
-            (false, Some(kind)) => {
-                if kind == EntryKind::Dir {
-                    as_dir
-                } else {
-                    as_file
+        let verdict = match listed.kind {
+            Some(kind) => rules.verdict(&listed.path, kind == EntryKind::Dir),
+            None => {
+                let (as_dir, as_file) = (rules.verdict(&listed.path, true), rules.verdict(&listed.path, false));
+                if as_dir != as_file {
+                    return Some(Decision(State::Undecided { listed, kind: None, as_dir, as_file }));
                 }
+                as_dir
             }
-            (false, None) => return Some(Decision(State::Undecided { listed, kind: None, as_dir, as_file })),
         };
         let kind = listed.kind;
         (!rules.excludes(verdict, &listed.path, listed.hidden)).then_some(Decision(State::Admitted { listed, kind }))
@@ -280,7 +291,7 @@ pub mod gate {
     /// makes it the producer's bounded probe. An entry's type its listing gave, or that the mount table tells (a
     /// mount point is a folder), costs no call. An undecided entry may only be asked its type; the root its type and
     /// its entries; an admitted entry its type and its entries.
-    pub fn probe(dirs: &mut dyn Dirs, volumes: &SharedVolumes, decision: &mut Decision, call: Call) -> io::Result<Told> {
+    pub fn probe(dirs: &dyn Dirs, volumes: &SharedVolumes, decision: &mut Decision, call: Call) -> io::Result<Told> {
         match (&mut decision.0, call) {
             (State::Root(path), Call::Root) => {
                 name(volumes, path)?;
@@ -330,7 +341,9 @@ enum Verdict {
 /// still in as it asks about their entries), so what they keep stays bounded on a tree of any size.
 const FOLDERS_REMEMBERED: usize = 4_096;
 
-/// A walk's exclusion rules ([module docs](self)).
+/// A walk's exclusion rules ([module docs](self)). Each thread a walk lists folders on asks its own copy, which loads the
+/// ignore files it needs as the walk's own does.
+#[derive(Clone)]
 pub struct Rules {
     root: PathBuf,
     fresh: IncrementalIgnore,
@@ -395,73 +408,393 @@ pub struct Entry {
 
 /// The walk ([module docs](self)). A call refused by its volume's bound, or made after the producer was given up, is an
 /// error holding [`super::Halt`].
+///
+/// Once its producer is bound and every call below the root reads on the root's volume ([`super::Volumes::single`]), the
+/// walk lists the folders it is about to enter on helper threads too, each in a place its producer's scheduler gives
+/// ([`super::Producers::read_places`]) and noted with the producer's other threads, so it is cancelled and given up with
+/// them ([`super::cancel_io`]). A helper lists a folder and judges its entries with its own copy of the rules, as this
+/// thread would: the walk gives the same entries in the same order whichever thread listed a folder, taking a folder's
+/// listing when it reaches the folder, or listing it here when no helper has begun it. A helper starts a folder only while
+/// the listings in flight or waiting for the walk are fewer than two per thread listing (one in flight and one ready
+/// each), and waits otherwise, so what the walk holds ahead of where it is stays bounded, and a walk its consumer stops
+/// lists at most that much past where it stopped. A helper ends with the walk, or when a search waits for a slot.
 pub struct Tree {
+    reach: Arc<Reach>,
+    rules: Rules,
+    started: bool,
+    /// The folders the walk is in, each its entries not yet given, in path order.
+    stack: Vec<Frame>,
+    ahead: Arc<Ahead>,
+}
+
+/// What the threads a walk lists folders on share: the calls, the volumes they are named on, and how far the walk goes.
+struct Reach {
     dirs: Box<dyn Dirs>,
     volumes: super::SharedVolumes,
     root: PathBuf,
-    rules: Rules,
     max_depth: Option<usize>,
     /// Folders given but never read: those named here, and dotted ones when `bare_dotted`.
     bare: Vec<String>,
     bare_dotted: bool,
     /// The caller's name rule (`Descent::guard`), compiled: a folder it fails is given and not read.
     guard: Option<Guard>,
-    started: bool,
-    /// The folders the walk is in, each its entries not yet given, in path order.
-    stack: Vec<std::vec::IntoIter<io::Result<Listed>>>,
+    /// Whether the walk lists folders on helper threads ([`Tree::alone`]).
+    helped: bool,
 }
 
-impl Tree {
-    pub fn new(root: &Path, rules: Rules, max_depth: Option<usize>, dirs: Box<dyn Dirs>, volumes: super::SharedVolumes) -> Self {
-        Self { dirs, volumes, root: root.to_path_buf(), rules, max_depth, bare: Vec::new(), bare_dotted: false, guard: None, started: false, stack: Vec::new() }
-    }
+/// An entry of a folder's listing as the walk gives it: one the rules let in, its type, and whether the walk enters it.
+struct Given {
+    path: PathBuf,
+    kind: EntryKind,
+    enters: bool,
+}
 
-    /// The walk gives, and does not read, the folders named `names` (and the dotted ones when `dotted`).
-    pub fn bare(mut self, names: Vec<String>, dotted: bool) -> Self {
-        self.bare = names;
-        self.bare_dotted = dotted;
-        self
-    }
+/// A folder the walk enters: the rules' decision on it, which its listing is asked through, and its entries' depth.
+struct Folder {
+    decision: Decision,
+    depth: usize,
+}
 
-    /// The walk keeps to `guard`: a folder below which it keeps nothing is given and not read. A rule whose patterns do not
-    /// compile is the caller's error.
-    pub fn guard(mut self, guard: Option<&mixdog_core_api::domain::fs::NameGuard>) -> Result<Self, regex::Error> {
-        self.guard = guard.map(Guard::of).transpose()?;
-        Ok(self)
-    }
+/// A folder's listing as the walk gives it ([`Reach::listing`]), and the folders among its entries the walk enters.
+struct Listing {
+    given: Vec<io::Result<Given>>,
+    folders: Vec<Folder>,
+}
 
+impl Reach {
     fn is_bare(&self, dir: &Decision) -> bool {
         let Some(name) = dir.path().file_name().map(|n| n.to_string_lossy()) else { return false };
         (self.bare_dotted && name.starts_with('.'))
-            || self.bare.iter().any(|b| *b == *name)
+            || self.bare.iter().any(|b| if cfg!(windows) { b.eq_ignore_ascii_case(&name) } else { *b == *name })
             || self.guard.as_ref().is_some_and(|guard| guard.fails(&self.root, dir.path()))
     }
 
-    fn probe(&mut self, decision: &mut Decision, call: Call) -> io::Result<Told> {
-        gate::probe(&mut *self.dirs, &self.volumes, decision, call)
+    /// `listed` and its type if `rules` let it in; its type asked to judge it only when they read it differently for a
+    /// folder than for a file and its listing gave none.
+    fn admit(&self, rules: &mut Rules, listed: Listed) -> io::Result<Option<(Decision, EntryKind)>> {
+        let Some(mut decision) = gate::judge(rules, listed) else { return Ok(None) };
+        let Told::Kind(kind) = gate::probe(&*self.dirs, &self.volumes, &mut decision, Call::Kind)? else { unreachable!("a type is told a type") };
+        Ok(gate::decide(rules, decision).map(|decision| (decision, kind)))
     }
 
-    /// Reads `dir`'s entries for the walk to go through: errors first, then the entries in path order (walkdir's
-    /// sort with ignore's `sort_by_file_path`).
-    fn enter(&mut self, dir: &mut Decision) -> io::Result<()> {
-        let Told::Listing(mut entries) = self.probe(dir, Call::List)? else { unreachable!("a listing is told a listing") };
+    /// `dir`'s entries, at `depth`, as the walk gives them, all judged ([`Reach::judge`]).
+    fn listing(&self, rules: &mut Rules, dir: &mut Decision, depth: usize) -> io::Result<Listing> {
+        let mut raw = self.list(rules, dir, depth)?;
+        Ok(self.judge(rules, &mut raw, usize::MAX))
+    }
+
+    /// `dir`'s listing, at `depth`, in path order (walkdir's sort with ignore's `sort_by_file_path`), its errors first;
+    /// not yet judged.
+    fn list(&self, rules: &mut Rules, dir: &mut Decision, depth: usize) -> io::Result<Raw> {
+        let Told::Listing(mut entries) = gate::probe(&*self.dirs, &self.volumes, dir, Call::List)? else { unreachable!("a listing is told a listing") };
         entries.sort_by(|a, b| match (a, b) {
             (Ok(a), Ok(b)) => a.path().cmp(b.path()),
             (Err(_), Err(_)) => std::cmp::Ordering::Equal,
             (Ok(_), Err(_)) => std::cmp::Ordering::Greater,
             (Err(_), Ok(_)) => std::cmp::Ordering::Less,
         });
-        self.stack.push(entries.into_iter());
-        self.rules.entered();
-        Ok(())
+        rules.entered();
+        Ok(Raw { entries: entries.into_iter(), depth })
     }
 
-    /// `listed` and its type if the rules let it in; its type asked to judge it only when they read it differently for a
-    /// folder than for a file and its listing gave none.
-    fn admit(&mut self, listed: Listed) -> io::Result<Option<(Decision, EntryKind)>> {
-        let Some(mut decision) = gate::judge(&mut self.rules, listed) else { return Ok(None) };
-        let Told::Kind(kind) = self.probe(&mut decision, Call::Kind)? else { unreachable!("a type is told a type") };
-        Ok(gate::decide(&mut self.rules, decision).map(|decision| (decision, kind)))
+    /// At most `at_most` more of `raw`'s entries as the walk gives them: its listing's errors, then the entries `rules`
+    /// let in, each with its type, a call's error in its entry's place; and the folders among them the walk enters. A
+    /// refused call, one after the producer was given up, or the producer's stream letting go of it ends the listing
+    /// there, as it ends the walk.
+    fn judge(&self, rules: &mut Rules, raw: &mut Raw, at_most: usize) -> Listing {
+        let depth = raw.depth;
+        let mut given = Vec::with_capacity(raw.entries.len().min(at_most));
+        let mut folders = Vec::new();
+        // Once the producer's stream has let go of it, the rest of a large folder is judged for no one.
+        let ticket = locked(&self.volumes).ticket.clone();
+        let let_go = || ticket.as_ref().is_some_and(|ticket| ticket.state.load(Ordering::SeqCst) != super::RUNNING);
+        for entry in raw.entries.by_ref().take(at_most) {
+            if let_go() {
+                given.push(Err(io::Error::other(super::Halt::Stopped)));
+                raw.entries = Vec::new().into_iter();
+                break;
+            }
+            let (decision, kind) = match entry.and_then(|listed| self.admit(rules, listed)) {
+                Ok(Some(admitted)) => admitted,
+                Ok(None) => continue,
+                Err(error) => {
+                    let halted = super::halt_of(&error).is_some();
+                    given.push(Err(error));
+                    if halted {
+                        raw.entries = Vec::new().into_iter();
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let enters = kind == EntryKind::Dir && self.max_depth.is_none_or(|max| depth < max) && !self.is_bare(&decision);
+            if enters {
+                given.push(Ok(Given { path: decision.path().to_path_buf(), kind, enters }));
+                folders.push(Folder { decision, depth: depth + 1 });
+            } else {
+                given.push(Ok(Given { path: decision.into_path(), kind, enters }));
+            }
+        }
+        Listing { given, folders }
+    }
+}
+
+/// A folder's listing not yet judged ([`Reach::list`]), and the depth of its entries.
+struct Raw {
+    entries: std::vec::IntoIter<io::Result<Listed>>,
+    depth: usize,
+}
+
+/// A folder the walk is in: its entries judged and not yet given, and, when the walk listed it itself, those not yet
+/// judged, judged [`QUEUE`](super::QUEUE) at a time as it reaches them: the stream holds at most that many entries
+/// ahead of its consumer, so a consumer that stops early leaves the rest of a large folder unjudged.
+struct Frame {
+    given: std::vec::IntoIter<io::Result<Given>>,
+    raw: Option<Raw>,
+}
+
+/// The folders a walk lists ahead of where it is ([`Tree`]), shared with its helpers.
+#[derive(Default)]
+struct Ahead {
+    state: Mutex<Lookahead>,
+    changed: Condvar,
+    /// The walk ended or was let go of: its helpers start no other folder.
+    over: AtomicBool,
+}
+
+#[derive(Default)]
+struct Lookahead {
+    /// The folders the walk enters that no thread has begun to list, by path: path order is the order the walk reaches
+    /// them in.
+    pending: BTreeMap<PathBuf, Folder>,
+    /// The folders helpers are listing.
+    listing: usize,
+    /// The folders helpers listed, waiting for the walk to reach them.
+    listed: HashMap<PathBuf, io::Result<Vec<io::Result<Given>>>>,
+    /// The helpers alive.
+    helpers: usize,
+}
+
+impl Lookahead {
+    /// Whether a helper may start a folder: fewer listings in flight or waiting than two per thread listing, this
+    /// walk's own included.
+    fn room(&self) -> bool {
+        self.listing + self.listed.len() < 2 * (self.helpers + 1)
+    }
+}
+
+impl Ahead {
+    fn lock(&self) -> MutexGuard<'_, Lookahead> {
+        locked(&self.state)
+    }
+
+    fn wait<'a>(&self, state: MutexGuard<'a, Lookahead>) -> MutexGuard<'a, Lookahead> {
+        self.changed.wait(state).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn over(&self) -> bool {
+        self.over.load(Ordering::SeqCst)
+    }
+}
+
+impl super::Crew for Ahead {
+    fn began(&self) {
+        self.lock().helpers += 1;
+    }
+
+    fn ended(&self) {
+        self.lock().helpers -= 1;
+        self.changed.notify_all();
+    }
+
+    fn wake(&self) {
+        let _state = self.lock();
+        self.changed.notify_all();
+    }
+}
+
+/// A walk's helper thread ([`Tree`]): lists folders with its own copy of the rules.
+struct Helper {
+    reach: Arc<Reach>,
+    ahead: Arc<Ahead>,
+    rules: Rules,
+    /// Whether a search waits for a slot ([`super::Producers::crowded`]): the helper then gives its place back.
+    crowded: Arc<AtomicBool>,
+}
+
+impl Helper {
+    /// Lists folders until the walk is over or a search waits for a slot, waiting meanwhile while no folder is left to
+    /// start or the listings ahead are at their bound: a helper lives as long as the walk, so its thread and its copy of
+    /// the rules are made once, not for each folder.
+    fn run(mut self) {
+        let mut last: Option<PathBuf> = None;
+        let mut state = self.ahead.lock();
+        loop {
+            if self.ahead.over() || self.crowded.load(Ordering::SeqCst) {
+                return;
+            }
+            let next = if state.room() { next_folder(&state.pending, last.as_deref()) } else { None };
+            let Some(path) = next else {
+                state = self.ahead.wait(state);
+                continue;
+            };
+            let mut folder = state.pending.remove(&path).expect("the folder just found");
+            state.listing += 1;
+            drop(state);
+            let listed = self.reach.listing(&mut self.rules, &mut folder.decision, folder.depth);
+            state = self.ahead.lock();
+            state.listing -= 1;
+            let listed = listed.map(|Listing { given, folders }| {
+                state.pending.extend(folders.into_iter().map(|folder| (folder.decision.path().to_path_buf(), folder)));
+                given
+            });
+            state.listed.insert(path.clone(), listed);
+            self.ahead.changed.notify_all();
+            last = Some(path);
+        }
+    }
+}
+
+/// The folder a helper that listed `last` lists next: the first below it, or else below the nearest folder above it that
+/// has one, so it goes on where its rules have the ignore files loaded; else the first the walk reaches after its next.
+/// The folder the walk reaches next (the first pending in path order) is left to the walk's own thread: a helper only
+/// lists ahead of it, so a walk with nothing else to list (a chain of single folders) hands no folder between threads.
+fn next_folder(pending: &BTreeMap<PathBuf, Folder>, last: Option<&Path>) -> Option<PathBuf> {
+    let mut keys = pending.keys();
+    let walks_next = keys.next()?;
+    let mut under = last;
+    while let Some(dir) = under {
+        let mut below = pending.range::<Path, _>((Bound::Excluded(dir), Bound::Unbounded)).map(|(path, _)| path).take_while(|path| path.starts_with(dir));
+        if let Some(path) = below.find(|path| *path != walks_next) {
+            return Some(path.clone());
+        }
+        under = dir.parent();
+    }
+    keys.next().cloned()
+}
+
+impl Tree {
+    pub fn new(root: &Path, rules: Rules, max_depth: Option<usize>, dirs: Box<dyn Dirs>, volumes: super::SharedVolumes) -> Self {
+        let reach = Reach { dirs, volumes, root: root.to_path_buf(), max_depth, bare: Vec::new(), bare_dotted: false, guard: None, helped: true };
+        Self { reach: Arc::new(reach), rules, started: false, stack: Vec::new(), ahead: Arc::default() }
+    }
+
+    /// The walk lists every folder on its own thread: a text search's, whose reader threads take its producer's places,
+    /// since reading the files is most of its work.
+    pub fn alone(mut self) -> Self {
+        Arc::get_mut(&mut self.reach).expect("a walk not yet started").helped = false;
+        self
+    }
+
+    /// The walk gives, and does not read, the folders named `names` (and the dotted ones when `dotted`).
+    pub fn bare(mut self, names: Vec<String>, dotted: bool) -> Self {
+        let reach = Arc::get_mut(&mut self.reach).expect("a walk not yet started");
+        reach.bare = names;
+        reach.bare_dotted = dotted;
+        self
+    }
+
+    /// The walk keeps to `guard`: a folder below which it keeps nothing is given and not read. A rule whose patterns do not
+    /// compile is the caller's error.
+    pub fn guard(mut self, guard: Option<&mixdog_core_api::domain::fs::NameGuard>) -> Result<Self, regex::Error> {
+        Arc::get_mut(&mut self.reach).expect("a walk not yet started").guard = guard.map(Guard::of).transpose()?;
+        Ok(self)
+    }
+
+    /// `dir`'s listing at `depth`, made on this thread, its entries judged as the walk reaches them ([`Frame`]).
+    fn list_here(&mut self, dir: &mut Decision, depth: usize) -> io::Result<Frame> {
+        let raw = self.reach.list(&mut self.rules, dir, depth)?;
+        Ok(Frame { given: Vec::new().into_iter(), raw: Some(raw) })
+    }
+
+    /// The next [`QUEUE`](super::QUEUE) of `raw`'s entries, judged on this thread; the folders among them left for any
+    /// thread to list.
+    fn judge_here(&mut self, raw: &mut Raw) -> std::vec::IntoIter<io::Result<Given>> {
+        let Listing { given, folders } = self.reach.judge(&mut self.rules, raw, super::QUEUE);
+        if !folders.is_empty() {
+            self.ahead.lock().pending.extend(folders.into_iter().map(|folder| (folder.decision.path().to_path_buf(), folder)));
+            self.ahead.changed.notify_all();
+            self.grow();
+        }
+        given.into_iter()
+    }
+
+    /// The entries of the folder at `path`, which the walk has reached: a helper's listing, waited for while one lists it,
+    /// else listed here.
+    fn take(&mut self, path: &Path) -> io::Result<Frame> {
+        let mut state = self.ahead.lock();
+        loop {
+            if let Some(listed) = state.listed.remove(path) {
+                drop(state);
+                self.ahead.changed.notify_all();
+                self.grow();
+                return listed.map(|given| Frame { given: given.into_iter(), raw: None });
+            }
+            if let Some(mut folder) = state.pending.remove(path) {
+                drop(state);
+                return self.list_here(&mut folder.decision, folder.depth);
+            }
+            state = self.ahead.wait(state);
+        }
+    }
+
+    /// Starts a helper for each folder no thread has begun to list and no helper is alive for, the walk's next left to
+    /// it ([`next_folder`]), while a helper could start one, in the places the producer's scheduler gives: only once the
+    /// producer is bound and every call below the root reads on the root's volume.
+    fn grow(&self) {
+        if !self.reach.helped {
+            return;
+        }
+        let wanted = {
+            let state = self.ahead.lock();
+            if self.ahead.over() || !state.room() {
+                return;
+            }
+            state.pending.len().saturating_sub(1 + state.helpers)
+        };
+        if wanted == 0 {
+            return;
+        }
+        let (ticket, hold) = {
+            let volumes = locked(&self.reach.volumes);
+            if !volumes.single() {
+                return;
+            }
+            (volumes.ticket.clone(), volumes.hold.upgrade())
+        };
+        let (Some(ticket), Some(hold)) = (ticket, hold) else { return };
+        let Some(producers) = locked(&ticket.owner).clone() else { return };
+        let places = producers.read_places(&ticket, wanted);
+        if places.is_empty() {
+            return;
+        }
+        let crew: Arc<dyn super::Crew> = self.ahead.clone();
+        // A helper waiting for a folder is woken when a search starts waiting for a slot, and gives its place back.
+        producers.watch(crew.clone());
+        for id in places {
+            let helper = Helper { reach: self.reach.clone(), ahead: self.ahead.clone(), rules: self.rules.clone(), crowded: producers.crowded.clone() };
+            let end = super::ReaderEnd::new(&ticket, &crew, id).holding(hold.clone());
+            super::spawn_reader(&ticket, end, "mixdog-fs-walk", move || helper.run());
+            #[cfg(test)]
+            producers.helpers_started.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let helpers = {
+            let state = self.ahead.lock();
+            self.ahead.over.store(true, Ordering::SeqCst);
+            self.ahead.changed.notify_all();
+            state.helpers
+        };
+        // A helper's call nothing waits for any more is cancelled, so the place it holds is free as soon as it returns.
+        if helpers > 0
+            && let Some(ticket) = locked(&self.reach.volumes).ticket.clone()
+        {
+            super::cancel_io::readers_until_ended(ticket);
+        }
     }
 }
 
@@ -499,7 +832,9 @@ impl Guard {
             (None, Some(fragment)) => subject.to_lowercase().contains(fragment.as_str()),
             (None, None) => false,
         };
-        let inside_noise = parts[..parts.len() - 1].iter().any(|part| self.noise.iter().any(|noise| noise == part));
+        let inside_noise = parts[..parts.len() - 1]
+            .iter()
+            .any(|part| self.noise.iter().any(|noise| if cfg!(windows) { noise.eq_ignore_ascii_case(part) } else { noise == part }));
         let hidden = self.dotted && own.starts_with('.');
         !named && (inside_noise || hidden)
     }
@@ -511,42 +846,49 @@ impl Iterator for Tree {
     fn next(&mut self) -> Option<io::Result<Entry>> {
         if !self.started {
             self.started = true;
-            let mut root = Decision::root(self.root.clone());
-            let (kind, dir) = match self.probe(&mut root, Call::Root) {
+            let mut root = Decision::root(self.reach.root.clone());
+            let (kind, dir) = match gate::probe(&*self.reach.dirs, &self.reach.volumes, &mut root, Call::Root) {
                 Ok(Told::Root(kind, dir)) => (kind, dir),
                 Ok(_) => unreachable!("the root is told the root"),
                 Err(error) => return Some(Err(error)),
             };
             // A folder the walk cannot read is an error in its place, as walkdir gives it.
-            if dir && let Err(error) = self.enter(&mut root) {
-                return Some(Err(error));
+            if dir {
+                match self.list_here(&mut root, 1) {
+                    Ok(frame) => self.stack.push(frame),
+                    Err(error) => return Some(Err(error)),
+                }
             }
             return Some(Ok(Entry { path: root.into_path(), kind, depth: 0 }));
         }
         loop {
             let depth = self.stack.len();
-            let item = self.stack.last_mut()?.next();
-            let Some(item) = item else {
-                self.stack.pop();
+            let frame = self.stack.last_mut()?;
+            let Some(item) = frame.given.next() else {
+                match frame.raw.take() {
+                    Some(mut raw) if raw.entries.len() > 0 => {
+                        let given = self.judge_here(&mut raw);
+                        let frame = self.stack.last_mut().expect("the folder just judged");
+                        frame.given = given;
+                        frame.raw = Some(raw);
+                    }
+                    _ => {
+                        self.stack.pop();
+                    }
+                }
                 continue;
             };
-            let listed = match item {
-                Ok(listed) => listed,
+            let Given { path, kind, enters } = match item {
+                Ok(given) => given,
                 Err(error) => return Some(Err(error)),
             };
-            let (mut decision, kind) = match self.admit(listed) {
-                Ok(Some(admitted)) => admitted,
-                Ok(None) => continue,
-                Err(error) => return Some(Err(error)),
-            };
-            if kind == EntryKind::Dir
-                && self.max_depth.is_none_or(|max| depth < max)
-                && !self.is_bare(&decision)
-                && let Err(error) = self.enter(&mut decision)
-            {
-                return Some(Err(error));
+            if enters {
+                match self.take(&path) {
+                    Ok(frame) => self.stack.push(frame),
+                    Err(error) => return Some(Err(error)),
+                }
             }
-            return Some(Ok(Entry { path: decision.into_path(), kind, depth }));
+            return Some(Ok(Entry { path, kind, depth }));
         }
     }
 }

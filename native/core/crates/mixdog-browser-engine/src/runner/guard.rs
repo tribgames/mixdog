@@ -13,6 +13,11 @@ pub trait SecretGuard: Send + Sync {
     fn redact(&self, session_id: &str, text: &str) -> String;
     /// Registers a value before a page sees it, so no later reply of the session repeats it.
     fn remember(&self, session_id: &str, secret: &str);
+    /// Whether `value` is, whole, one the session filled as a secret, of any length: a field showing it is shown as a filled
+    /// secret field. A guard that registers nothing holds nothing.
+    fn holds(&self, _session_id: &str, _value: &str) -> bool {
+        false
+    }
 }
 
 /// A reply as it leaves the engine.

@@ -28,6 +28,14 @@ impl LiveRoute for LateLiveRoute {
         }
     }
 
+    /// Unbound, the saved Lead route is unread.
+    fn saved_route(&self) -> Value {
+        match self.0.get() {
+            Some(route) => route.saved_route(),
+            None => Value::Null,
+        }
+    }
+
     /// Unbound, the Lead preset is unread: its chain is absent.
     fn lead_fallbacks(&self) -> Value {
         match self.0.get() {

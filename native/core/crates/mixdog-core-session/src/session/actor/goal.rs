@@ -190,7 +190,7 @@ impl SessionActor {
     /// Idle with nothing queued: queued user work runs first, and a queued Goal entry already
     /// carries the next continuation.
     fn goal_idle(&self) -> bool {
-        !self.turn_busy() && self.projected.queue.is_empty() && !self.deleting && !self.tombstoned && !self.cell.closed.load(SeqCst)
+        !self.turn_busy() && !self.queue_holds_work() && !self.deleting && !self.tombstoned && !self.cell.closed.load(SeqCst)
     }
 
     /// The continuation decision: an active Goal's prompt is queued as the next turn. A decision that queues none is no busy

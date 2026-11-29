@@ -10,7 +10,7 @@
     "compressible": false
   },
   "trigger": "GitHub repos, issues, PRs, Actions, releases; not local Git history, diffs or staging (git).",
-  "description": "GitHub repositories, issues, PRs and reviews, Actions/logs, releases, and notifications through the signed-in GitHub CLI. Local Git history/diffs/staging belong to git. One action per call; writes are serialized and never retried. Obtain user approval before writes; workflow runs and published releases may deploy. repo is owner/name; omit to resolve the current Project. Lists use page/limit and return compact rows; open a row with its *.view action (where supported) for bodies and details. Review/merge requires the current PR head sha. Install/connect in Extensions → Plugin → Git & GitHub. Results are compact; when rows, text or fields were cut, `raw` names a readable file with the full response.",
+  "description": "GitHub via signed-in gh CLI (local Git→git). One action/call; writes serialize, never retry; user approval before writes (incl. cache.delete; workflow runs/releases may deploy). Default repo=Project. Lists page via page/limit. pr.comments=conversation, pr.review_comments=inline. issue.view embeds <=10 comments & is_pr:true for PRs. run.view gives job counts + non-passing jobs (run.jobs=all; run.logs failed:true/job works mid-run). Setup: Extensions → Plugin → Git & GitHub. `raw` only when truncated.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -33,18 +33,27 @@
           "pr.list",
           "pr.view",
           "pr.create",
+          "pr.close",
           "pr.checkout",
           "pr.merge",
           "pr.review",
           "pr.comment",
           "pr.comments",
+          "pr.review_comments",
+          "pr.files",
+          "pr.diff",
+          "pr.checks",
           "workflow.list",
           "workflow.run",
           "run.list",
           "run.view",
+          "run.jobs",
           "run.logs",
+          "run.artifacts",
           "run.rerun",
           "run.cancel",
+          "cache.list",
+          "cache.delete",
           "release.list",
           "release.view",
           "release.create",
@@ -55,21 +64,26 @@
       },
       "repo": {
         "type": "string",
-        "description": "owner/name; required for create, clone, and fork targets."
+        "description": "owner/name; req create/clone/fork."
       },
       "hostname": {
         "type": "string",
-        "description": "GitHub Enterprise DNS name; default github.com."
+        "description": "GHE host (default github.com)."
       },
       "number": {
         "type": "integer",
         "minimum": 1,
-        "description": "Issue or PR number."
+        "description": "Issue/PR #."
       },
       "id": {
         "type": "integer",
         "minimum": 1,
-        "description": "Run, release, or notification thread id."
+        "description": "Run/release/cache/thread id (also tag/job/key)."
+      },
+      "job": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "run.logs job id."
       },
       "page": {
         "type": "integer",
@@ -82,7 +96,7 @@
       },
       "owner": {
         "type": "string",
-        "description": "repo.list owner; omit for authenticated repositories."
+        "description": "repo.list owner (default self)."
       },
       "state": {
         "type": "string",
@@ -91,7 +105,16 @@
           "closed",
           "all"
         ],
-        "description": "issue.list/pr.list only."
+        "description": "issue/pr.list."
+      },
+      "reason": {
+        "type": "string",
+        "enum": [
+          "completed",
+          "not_planned",
+          "duplicate"
+        ],
+        "description": "issue.close."
       },
       "title": {
         "type": "string"
@@ -111,11 +134,11 @@
       },
       "destination": {
         "type": "string",
-        "description": "repo.clone only: explicit absolute new directory with an existing parent."
+        "description": "repo.clone: abs new dir, existing parent."
       },
       "organization": {
         "type": "string",
-        "description": "Optional fork organization."
+        "description": "Fork org."
       },
       "labels": {
         "type": "array",
@@ -139,7 +162,7 @@
       },
       "sha": {
         "type": "string",
-        "description": "Full PR head commit hash; review/merge only."
+        "description": "PR head sha (review/merge)."
       },
       "method": {
         "type": "string",
@@ -151,37 +174,66 @@
       },
       "event": {
         "type": "string",
+        "description": "pr.review: COMMENT|APPROVE|REQUEST_CHANGES; run.list: trigger."
+      },
+      "branch": {
+        "type": "string",
+        "description": "run.list."
+      },
+      "status": {
+        "type": "string",
         "enum": [
-          "COMMENT",
-          "APPROVE",
-          "REQUEST_CHANGES"
-        ]
+          "completed",
+          "action_required",
+          "cancelled",
+          "failure",
+          "neutral",
+          "skipped",
+          "stale",
+          "success",
+          "timed_out",
+          "in_progress",
+          "queued",
+          "requested",
+          "waiting",
+          "pending"
+        ],
+        "description": "run.list."
+      },
+      "head_sha": {
+        "type": "string",
+        "description": "run.list 40-char sha."
       },
       "workflow": {
         "type": "string",
-        "description": "workflow.run target or run.list filter: workflow file name or numeric id as text."
+        "description": "workflow.run/run.list file or id."
       },
       "ref": {
         "type": "string",
-        "description": "Explicit branch/tag to dispatch workflow on."
+        "description": "workflow.run/cache.* ref."
+      },
+      "key": {
+        "type": "string",
+        "description": "cache.* key/prefix."
       },
       "inputs": {
         "type": "object",
         "additionalProperties": {
           "type": "string"
         },
-        "description": "workflow.run named string inputs."
+        "description": "workflow.run."
       },
       "failed": {
         "type": "boolean",
-        "description": "run.logs/rerun: failed jobs only."
+        "description": "run.logs/rerun failed jobs."
       },
       "tag": {
-        "type": "string"
+        "type": "string",
+        "description": "release.create/view."
       },
       "target": {
         "type": "string",
-        "description": "Release target branch or commit."
+        "description": "Release target."
       },
       "draft": {
         "type": "boolean"
@@ -191,7 +243,7 @@
       },
       "all": {
         "type": "boolean",
-        "description": "notification.list: include read threads."
+        "description": "notification.list include read."
       }
     },
     "required": [

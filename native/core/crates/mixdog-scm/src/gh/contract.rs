@@ -40,26 +40,35 @@ pub static ACTIONS: &[ActionDef] = &[
     action!("issue.comments", ["number", "page", "limit"], list = true, required = &["number"]),
     action!("issue.create", ["title", "body", "labels", "assignees"], write = true, required = &["title"]),
     action!("issue.edit", ["number", "title", "body", "labels", "assignees"], write = true, required = &["number"]),
-    action!("issue.close", ["number"], write = true, required = &["number"]),
+    action!("issue.close", ["number", "reason"], write = true, required = &["number"]),
     action!("issue.reopen", ["number"], write = true, required = &["number"]),
     action!("issue.comment", ["number", "body"], write = true, required = &["number", "body"]),
     action!("pr.list", ["state", "page", "limit"], list = true),
     action!("pr.view", ["number"], required = &["number"]),
     action!("pr.create", ["title", "body", "base", "head", "draft"], write = true, required = &["title", "base", "head"]),
+    action!("pr.close", ["number"], write = true, required = &["number"]),
     action!("pr.checkout", ["number"], write = true, required = &["number"]),
     action!("pr.merge", ["number", "method", "sha"], write = true, required = &["number", "sha"]),
     action!("pr.review", ["number", "event", "body", "sha"], write = true, required = &["number", "sha", "event"]),
     action!("pr.comment", ["number", "body"], write = true, required = &["number", "body"]),
     action!("pr.comments", ["number", "page", "limit"], list = true, required = &["number"]),
+    action!("pr.review_comments", ["number", "page", "limit"], list = true, required = &["number"]),
+    action!("pr.files", ["number", "page", "limit"], list = true, required = &["number"]),
+    action!("pr.diff", ["number"], required = &["number"]),
+    action!("pr.checks", ["number", "page", "limit"], list = true, collection = Some("check_runs"), required = &["number"]),
     action!("workflow.list", ["page", "limit"], list = true, collection = Some("workflows")),
     action!("workflow.run", ["workflow", "ref", "inputs"], write = true, required = &["workflow", "ref"]),
-    action!("run.list", ["workflow", "page", "limit"], list = true, collection = Some("workflow_runs")),
+    action!("run.list", ["workflow", "branch", "event", "status", "head_sha", "page", "limit"], list = true, collection = Some("workflow_runs")),
     action!("run.view", ["id"], required = &["id"]),
-    action!("run.logs", ["id", "failed"], required = &["id"]),
+    action!("run.jobs", ["id", "page", "limit"], list = true, collection = Some("jobs"), required = &["id"]),
+    action!("run.logs", ["id", "job", "failed"]),
+    action!("run.artifacts", ["id", "page", "limit"], list = true, collection = Some("artifacts"), required = &["id"]),
     action!("run.rerun", ["id", "failed"], write = true, required = &["id"]),
     action!("run.cancel", ["id"], write = true, required = &["id"]),
+    action!("cache.list", ["ref", "key", "page", "limit"], list = true, collection = Some("actions_caches")),
+    action!("cache.delete", ["id", "key", "ref"], write = true),
     action!("release.list", ["page", "limit"], list = true),
-    action!("release.view", ["id"], required = &["id"]),
+    action!("release.view", ["id", "tag"]),
     action!("release.create", ["tag", "title", "body", "target", "draft", "prerelease"], write = true, required = &["tag", "title"]),
     action!("release.edit", ["id", "title", "body", "draft", "prerelease"], write = true, required = &["id"]),
     action!("notification.list", ["page", "limit", "all"], list = true),
@@ -176,10 +185,20 @@ pub fn validate(input: &Value) -> Result<GithubRequest, ScmFailure> {
     if object.keys().any(|key| !matches!(key.as_str(), "action" | "repo" | "hostname") && !def.fields.contains(&key.as_str())) {
         return Err(type_error(format!("Unsupported field for GitHub {}.", def.name)));
     }
+    let present = |key: &str| !matches!(object.get(key), None | Some(Value::Null)) && object.get(key).and_then(Value::as_str) != Some("");
     for key in def.required {
-        if matches!(object.get(*key), None | Some(Value::Null)) || object.get(*key).and_then(Value::as_str) == Some("") {
+        if !present(key) {
             return Err(type_error(format!("{key} is required for {}.", def.name)));
         }
+    }
+    if def.name == "run.logs" && !present("id") && !present("job") {
+        return Err(type_error("id or job is required for run.logs."));
+    }
+    if def.name == "release.view" && !present("id") && !present("tag") {
+        return Err(type_error("id or tag is required for release.view."));
+    }
+    if def.name == "cache.delete" && !present("id") && !present("key") {
+        return Err(type_error("id or key is required for cache.delete."));
     }
     if let Some(value) = object.get("destination") {
         github_text(value, "destination", 1000, false)?;
@@ -193,7 +212,7 @@ pub fn validate(input: &Value) -> Result<GithubRequest, ScmFailure> {
     {
         return Err(type_error("hostname must be a GitHub or GitHub Enterprise DNS name."));
     }
-    for key in ["number", "id", "page", "limit"] {
+    for key in ["number", "id", "job", "page", "limit"] {
         if let Some(value) = object.get(key) {
             github_number(value, key, if key == "limit" { 100 } else { MAX_SAFE })?;
         }
@@ -242,16 +261,57 @@ pub fn validate(input: &Value) -> Result<GithubRequest, ScmFailure> {
     {
         return Err(type_error("Invalid merge method."));
     }
-    if let Some(event) = object.get("event")
-        && !matches!(event.as_str(), Some("COMMENT" | "APPROVE" | "REQUEST_CHANGES"))
+    if let Some(event) = object.get("event") {
+        if def.name == "pr.review" {
+            if !matches!(event.as_str(), Some("COMMENT" | "APPROVE" | "REQUEST_CHANGES")) {
+                return Err(type_error("Invalid review event."));
+            }
+        } else {
+            let ok = event.as_str().is_some_and(|name| is_name(name, |c| c.is_ascii_alphanumeric(), |c| c.is_ascii_alphanumeric() || c == '_', 100));
+            if !ok {
+                return Err(type_error("Invalid event."));
+            }
+        }
+    }
+    if let Some(status) = object.get("status")
+        && !matches!(
+            status.as_str(),
+            Some(
+                "completed"
+                    | "action_required"
+                    | "cancelled"
+                    | "failure"
+                    | "neutral"
+                    | "skipped"
+                    | "stale"
+                    | "success"
+                    | "timed_out"
+                    | "in_progress"
+                    | "queued"
+                    | "requested"
+                    | "waiting"
+                    | "pending"
+            )
+        )
     {
-        return Err(type_error("Invalid review event."));
+        return Err(type_error("Invalid status."));
+    }
+    if let Some(reason) = object.get("reason")
+        && !matches!(reason.as_str(), Some("completed" | "not_planned" | "duplicate"))
+    {
+        return Err(type_error("Invalid close reason."));
     }
     if let Some(sha) = object.get("sha") {
         // `/^[a-f0-9]{40}$/i.test(sha)` reads the value as a string.
         let sha = mixdog_js::value_to_string(sha);
         if !(sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
             return Err(type_error("sha must be a full commit hash."));
+        }
+    }
+    if let Some(sha) = object.get("head_sha") {
+        let sha = mixdog_js::value_to_string(sha);
+        if !(sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(type_error("head_sha must be a full commit hash."));
         }
     }
     for key in ["owner", "organization"] {
@@ -262,13 +322,19 @@ pub fn validate(input: &Value) -> Result<GithubRequest, ScmFailure> {
             }
         }
     }
-    for key in ["base", "head", "ref", "tag", "target", "workflow"] {
+    for key in ["base", "head", "ref", "tag", "target", "workflow", "branch"] {
         if let Some(value) = object.get(key) {
             github_text(value, key, 512, false)?;
             let text = value.as_str().unwrap_or("");
             if text.starts_with('-') || text.contains(['\r', '\n']) {
                 return Err(type_error(format!("Invalid {key}.")));
             }
+        }
+    }
+    if let Some(value) = object.get("key") {
+        github_text(value, "key", 512, false)?;
+        if value.as_str().is_some_and(|text| text.contains(['\r', '\n'])) {
+            return Err(type_error("Invalid key."));
         }
     }
     if let Some(inputs) = object.get("inputs") {
@@ -313,5 +379,24 @@ mod tests {
         assert!(validate(&ok).is_ok());
         let short = json!({"action": "pr.merge", "repo": "o/n", "number": 3, "sha": "abc"});
         assert!(validate(&short).is_err());
+    }
+
+    #[test]
+    fn new_action_and_field_validations() {
+        assert!(
+            validate(&json!({"action": "run.list", "repo": "o/n", "branch": "main", "event": "push", "status": "failure", "head_sha": "b".repeat(40)})).is_ok()
+        );
+        assert!(validate(&json!({"action": "run.list", "repo": "o/n", "status": "bogus"})).is_err());
+        assert!(validate(&json!({"action": "run.list", "repo": "o/n", "head_sha": "short"})).is_err());
+        assert!(validate(&json!({"action": "pr.review", "repo": "o/n", "number": 1, "sha": "a".repeat(40), "event": "push", "body": "x"})).is_err());
+        assert!(validate(&json!({"action": "issue.close", "repo": "o/n", "number": 1, "reason": "not_planned"})).is_ok());
+        assert!(validate(&json!({"action": "issue.close", "repo": "o/n", "number": 1, "reason": "bogus"})).is_err());
+        assert!(validate(&json!({"action": "release.view", "repo": "o/n", "tag": "v1.5.0"})).is_ok());
+        assert!(validate(&json!({"action": "release.view", "repo": "o/n"})).is_err());
+        assert!(validate(&json!({"action": "run.logs", "repo": "o/n", "job": 99})).is_ok());
+        assert!(validate(&json!({"action": "run.logs", "repo": "o/n"})).is_err());
+        assert!(validate(&json!({"action": "cache.delete", "repo": "o/n", "id": 7})).is_ok());
+        assert!(validate(&json!({"action": "cache.delete", "repo": "o/n", "key": "cargo-v1"})).is_ok());
+        assert!(validate(&json!({"action": "cache.delete", "repo": "o/n"})).is_err());
     }
 }

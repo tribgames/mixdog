@@ -131,6 +131,10 @@ pub(crate) struct Shared {
     fail_close: Vec<String>,
     /// What the tree's cancel answered, or the text it failed with (`treeCancel`).
     pub(crate) tree_cancel: Mutex<Value>,
+    /// The tasks the worker started that still run.
+    pub(crate) running: Mutex<Vec<RunningTask>>,
+    /// The steps of each turn in order (`turns`), in place of `steps`.
+    turns: Vec<Vec<Value>>,
 }
 
 impl Shared {
@@ -165,17 +169,20 @@ impl TurnSessions for Sess {
         if self.0.hold_ask.contains(&n) {
             self.0.hold(n).notified().await;
         }
-        let result = self.script(&request).await;
+        let result = self.script(&request, n).await;
         self.0.in_flight.fetch_sub(1, SeqCst);
         result
     }
     fn unload_runtime(&self, _: &str, reason: &str) {
         log(&self.0.log, json!(format!("unload:{reason}")));
     }
+    fn running_tasks(&self, _: &str) -> Vec<RunningTask> {
+        lock(&self.0.running).clone()
+    }
 }
 impl Sess {
-    async fn script(&self, request: &TurnRequest) -> Result<TurnResult, TurnError> {
-        for step in &self.0.steps {
+    async fn script(&self, request: &TurnRequest, n: usize) -> Result<TurnResult, TurnError> {
+        for step in self.0.turns.get(n - 1).unwrap_or(&self.0.steps) {
             if let Some(diff) = step.get("tool").and_then(Value::as_str) {
                 (request.hooks.on_tool_result)(&ToolResultMessage { ui_diff: Some(diff.to_owned()) });
             } else if let Some(terminal) = step.get("terminal") {
@@ -719,6 +726,8 @@ pub(crate) fn rig(scenario: &Value, host: Option<&Value>) -> Rig {
         children: scenario["tree"]["children"].as_array().map(|rows| rows.iter().map(|c| (s(c, "id"), s(c, "parent"))).collect()).unwrap_or_default(),
         fail_close: scenario["tree"]["failClose"].as_array().map(|ids| ids.iter().map(|id| id.as_str().unwrap().to_owned()).collect()).unwrap_or_default(),
         tree_cancel: Mutex::new(Value::Null),
+        running: Mutex::default(),
+        turns: scenario["turns"].as_array().map(|turns| turns.iter().map(|steps| steps.as_array().cloned().unwrap_or_default()).collect()).unwrap_or_default(),
     };
     // The notifier needs the state (its notices); give it its own handle to the same lists.
     let notices = shared.notices.clone();
@@ -1327,6 +1336,60 @@ async fn waking_an_idle_worker_reveals_its_session_and_runs_its_wake_turn_with_a
     assert!(rig.send.wake_worker("", Box::new(())).await.is_err(), "no session, no wake");
 }
 
+/// A worker whose turn ends while a task it started still runs (a dev server that never ends on its own) is reported
+/// then, not held: its owner hears the answer at once with the task named as still running, in the notice and in what it
+/// reads of the job. The task's end wakes the worker with its completion; that turn is a job of its own, whose report
+/// comes next, and the first report is not repeated.
+#[tokio::test(start_paused = true)]
+async fn a_worker_ending_its_turn_with_a_running_task_is_reported_then_naming_it_and_its_wake_reports_again() {
+    backend();
+    let mut scenario = send_world("dispatch", "unused");
+    scenario["turns"] = json!([
+        [{ "terminal": { "content": "dev server started" } }, { "return": { "content": "dev server started" } }],
+        [{ "terminal": { "content": "dev server exited" } }, { "return": { "content": "dev server exited" } }],
+    ]);
+    let rig = rig(&scenario, None);
+    *lock(&rig.shared.running) = vec![RunningTask { task_id: "task_dev".into(), surface: "shell".into(), label: "npm run dev".into() }];
+    let session = lock(&rig.shared.session).clone();
+    let prepared = Prepared {
+        args: scenario["args"].clone(),
+        session: SessionFacts { id: "sess_w1".into(), agent: s(&session, "agent"), cwd: s(&session, "cwd"), ..SessionFacts::default() },
+        session_id: "sess_w1".into(),
+        prompt: Some("start the dev server".into()),
+        route: None,
+    };
+    rig.send.dispatch_to_existing_session(&prepared, &caller_context(), DispatchOptions::default()).await.expect("dispatched");
+    settle().await;
+    settle().await;
+    let reports = |answer: &str| -> Vec<String> {
+        let notices = lock(&rig.shared.notices);
+        notices.iter().filter(|n| n["session"] == "lead").filter_map(|n| n["text"].as_str()).filter(|t| t.contains(answer)).map(str::to_owned).collect()
+    };
+    let first = rig.shared.board.list_jobs(&Scope::default()).first().map(|t| t.task_id.clone()).expect("the send's job");
+    let state = final_state(&rig, &first, false);
+    assert_eq!(state["status"], "completed", "the turn's end reports the job though its task runs on");
+    let named = "- task_dev (shell): npm run dev";
+    assert!(state["result"]["content"].as_str().is_some_and(|c| c.starts_with("dev server started") && c.contains(named)), "{state}");
+    let started = reports("dev server started");
+    assert_eq!(started.len(), 1, "{:?}", lock(&rig.shared.notices));
+    assert!(started[0].contains(&first) && started[0].contains("Still running") && started[0].contains(named), "{}", started[0]);
+
+    // The task ends: its completion wakes the worker, whose turn is a job and a report of its own.
+    lock(&rig.shared.running).clear();
+    rig.send.wake_worker("sess_w1", Box::new(())).await.expect("woken");
+    settle().await;
+    settle().await;
+    assert_eq!(*lock(&rig.shared.kinds), [TurnKind::Send, TurnKind::Wake]);
+    let jobs = rig.shared.board.list_jobs(&Scope::default());
+    let woken = jobs.iter().find(|job| job.task_id != first).map(|job| job.task_id.clone()).unwrap_or_else(|| panic!("the wake's own job: {jobs:?}"));
+    let state = final_state(&rig, &woken, false);
+    assert_eq!((state["status"].as_str(), state["result"]["content"].as_str()), (Some("completed"), Some("dev server exited")));
+    let exited = reports("dev server exited");
+    assert_eq!(exited.len(), 1, "{:?}", lock(&rig.shared.notices));
+    assert!(exited[0].contains(&woken) && !exited[0].contains("Still running"), "nothing runs any more: {}", exited[0]);
+    assert_eq!(reports("dev server started").len(), 1, "the first report is not repeated");
+}
+
 /// A send and a wake of the same worker, both jobs of its owner, run their own turns one after the other: the wake's
 /// job waits while the send's turn runs, then asks its own turn.
 #[tokio::test(start_paused = true)]
@@ -1389,4 +1452,69 @@ async fn a_foreground_run_ends_with_the_workers_answer_and_closes_its_session() 
     let session = session.expect("the run's session");
     let closed = lock(&rig.shared.log).iter().any(|entry| *entry == json!(format!("close:{session}:routine-executor-finished")));
     assert!(closed, "the agent's session is closed once the run is over");
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_tag_spawn_reuse_marks_task_reused_with_follow_up_note() {
+    backend();
+    let scenario = send_world("dispatch", "reused answer");
+    let rig = rig(&scenario, None);
+    let session = lock(&rig.shared.session).clone();
+    let prepared = Prepared {
+        args: scenario["args"].clone(),
+        session: SessionFacts { id: "sess_w1".into(), agent: s(&session, "agent"), cwd: s(&session, "cwd"), ..SessionFacts::default() },
+        session_id: "sess_w1".into(),
+        prompt: Some("continue here".into()),
+        route: None,
+    };
+    let reply = rig
+        .send
+        .dispatch_to_existing_session(&prepared, &caller_context(), DispatchOptions { reused: true, ..DispatchOptions::default() })
+        .await
+        .expect("reused dispatch");
+    let AgentReply::Task { view, .. } = reply else { panic!("expected Task reply, got {reply:?}") };
+    assert!(view.reused, "reused flag should be set");
+    let note = view.note.as_deref().unwrap_or_default();
+    assert!(note.contains("reused open session") && note.contains("close first for a fresh session"), "{note}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn waking_a_worker_after_a_failed_task_links_prior_failed_task_in_notice() {
+    backend();
+    let mut scenario = send_world("wake", "recovered output");
+    scenario["steps"] = json!([{ "return": { "content": "recovered output" } }]);
+    let rig = rig(&scenario, None);
+    let prior_id = rig
+        .shared
+        .board
+        .register(mixdog_agent::agent_tool::board::NewJob {
+            task_id: Some("task_prior_fail".into()),
+            operation: "send".into(),
+            owner: mixdog_agent::agent_tool::board::JobOwner { caller_session_id: Some("lead".into()), owner_session_id: Some("lead".into()), host_pid: None },
+            meta: mixdog_agent::agent_tool::board::JobMeta {
+                tag: Some("scout".into()),
+                session_id: Some("sess_w1".into()),
+                ..mixdog_agent::agent_tool::board::JobMeta::default()
+            },
+            ..mixdog_agent::agent_tool::board::NewJob::default()
+        })
+        .unwrap();
+    rig.shared.board.complete(
+        &prior_id,
+        mixdog_agent::agent_tool::board::Completion {
+            error: Some("The agent's session was closed.".into()),
+            notify: false,
+            ..mixdog_agent::agent_tool::board::Completion::new("failed")
+        },
+    );
+    rig.send.wake_worker("sess_w1", Box::new(())).await.expect("woken");
+    settle().await;
+    settle().await;
+    let notices = lock(&rig.shared.notices).clone();
+    assert!(
+        notices
+            .iter()
+            .any(|n| n["text"].as_str().is_some_and(|t| t.contains("auto-resumed after failed task task_prior_fail") && t.contains("recovered output"))),
+        "{notices:?}"
+    );
 }

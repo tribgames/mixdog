@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBrowserDisplayHealth } from './browser-display-health.ts';
 
+// A persistent failure the display cannot classify heads with what stopped; its cause stays with it.
+const stalled = 'The browser display stopped updating.';
+
 test("a paired phone's own wording for the same race is treated as a transition, not a broken link", () => {
   const health = createBrowserDisplayHealth();
   const remote = new Error('Remote Browser Use page changed during capture; wait for a fresh frame.');
@@ -11,7 +14,8 @@ test("a paired phone's own wording for the same race is treated as a transition,
   // A genuine transport failure still surfaces on the shorter deadline.
   health.recovered();
   assert.equal(health.failed(new Error('relay disconnected'), 20_000, '390:844'), '');
-  assert.match(health.failed(new Error('relay disconnected'), 23_000, '390:844'), /relay disconnected/);
+  const relay = new Error('relay disconnected');
+  assert.deepEqual(health.failed(relay, 23_000, '390:844'), { failed: stalled, error: relay });
 });
 
 test('ongoing geometry changes do not flash errors but a stalled transition is bounded', () => {
@@ -33,7 +37,7 @@ test('transient compositor capture errors are retried silently and surface only 
     assert.equal(health.failed(error, 0, '600:400'), '');
     assert.equal(health.failed(error, 2600, '600:400'), '');
     assert.equal(health.failed(error, 4999, '600:400'), '');
-    assert.equal(health.failed(error, 5000, '600:400'), error.message);
+    assert.deepEqual(health.failed(error, 5000, '600:400'), { failed: stalled, error });
     health.recovered();
     assert.equal(health.failed(error, 6000, '600:400'), '');
   }
@@ -44,7 +48,7 @@ test('real failures remain visible after the grace window despite changing pane 
   const failure = new Error('Browser connection lost.');
   assert.equal(health.failed(failure, 0, '600:400'), '');
   assert.equal(health.failed(failure, 2499, '700:400'), '');
-  assert.equal(health.failed(failure, 2500, '800:400'), failure.message);
+  assert.deepEqual(health.failed(failure, 2500, '800:400'), { failed: stalled, error: failure });
   health.recovered();
   assert.equal(health.failed(failure, 3000, '800:400'), '');
 });

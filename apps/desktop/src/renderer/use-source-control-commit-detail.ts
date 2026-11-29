@@ -1,5 +1,4 @@
 import type { DesktopGitCommitFile, DesktopGitLogEntry } from '../shared/contract';
-import { describeSourceControlError } from './SourceControlErrorNotice';
 import { t } from './i18n';
 import { errorMessage } from './editor-pane-session-errors';
 import type { useSourceControlHistory } from './use-source-control-history';
@@ -67,7 +66,7 @@ export function useSourceControlCommitDetail({
     } catch (reason) {
       history.setCommitDiffs((current) => ({
         ...current,
-        [file.path]: describeSourceControlError(reason).summary,
+        [file.path]: { error: reason },
       }));
     }
   };

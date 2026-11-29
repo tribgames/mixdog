@@ -313,6 +313,12 @@ impl LiveRoute for SessionLiveRoute {
         facade_properties(&route, header.as_ref().and_then(|header| header.get("contextPercent")))
     }
 
+    fn saved_route(&self) -> Value {
+        let config = (self.positions.config)();
+        let resolved = mixdog_ai::service::admin_route::resolve_route(&config, &Obj::new(), &|_, _| true).unwrap_or_default();
+        facade_properties(&resolved, None)
+    }
+
     /// `listPresets().find(preset => preset?.id === 'workflow-lead')?.fallbacks`; `listPresets` is
     /// the config's `presets` as they are.
     fn lead_fallbacks(&self) -> Value {

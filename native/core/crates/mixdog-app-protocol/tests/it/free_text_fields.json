@@ -2192,6 +2192,15 @@
       }
      }
     },
+    "/result/reason/partialUsage/raw": {
+     "source": "native/core/crates/mixdog-core-domains/src/domains/ai_admin/model_proxy.rs usage_in",
+     "open": {
+      "": {
+       "class": "refused",
+       "reason": "a provider's raw usage object, kept as given"
+      }
+     }
+    },
     "/result/models/*/raw": {
      "source": "native/core/crates/mixdog-core-domains/src/domains/ai_admin/model_proxy.rs",
      "open": {
@@ -2324,6 +2333,8 @@
     "answer model/proxy/execute /result/models/*/picker/modelParameterOptions/*/label",
     "answer model/proxy/execute /result/models/*/picker/modelParameterOptions/*/options/*/label",
     "answer model/proxy/execute /result/models/*/picker/serviceTiers/*/description",
+    "answer model/proxy/execute /result/reason/message",
+    "answer model/proxy/execute /result/reason/notices/*/message",
     "notification model/proxy/event /event/call/arguments/**",
     "notification model/proxy/event /event/calls/*/arguments/**",
     "notification model/proxy/event /event/delta",
@@ -2664,6 +2675,8 @@
     "answer host/capture/fileSnapshot /dataUrl",
     "answer model/proxy/execute /result/failure/transport/transport",
     "answer model/proxy/execute /result/failure/verificationUrl",
+    "answer model/proxy/execute /result/reason/transport/transport",
+    "answer model/proxy/execute /result/reason/verificationUrl",
     "request account/completeOAuthProviderLogin /callbackUrl",
     "request account/discoverCustomProviderModels /input/baseURL",
     "request account/saveCustomProvider /input/baseURL",
@@ -2835,6 +2848,13 @@
     "answer model/proxy/execute /result/models/*/reasoningContentField",
     "answer model/proxy/execute /result/providers/*/authState",
     "answer model/proxy/execute /result/providers/*/type",
+    "answer model/proxy/execute /result/reason/code",
+    "answer model/proxy/execute /result/reason/delivery",
+    "answer model/proxy/execute /result/reason/kind",
+    "answer model/proxy/execute /result/reason/outcome/outcome",
+    "answer model/proxy/execute /result/reason/quotaLimit",
+    "answer model/proxy/execute /result/reason/quotaScope",
+    "answer model/proxy/execute /result/reason/transport/fault",
     "answer model/proxy/execute /result/result",
     "answer model/proxy/execute /result/route/source",
     "notification host/computer/scopeReport /report/admission",
@@ -3207,6 +3227,9 @@
     "answer model/proxy/execute /result/models/*/wire",
     "answer model/proxy/execute /result/models/*/wire/*",
     "answer model/proxy/execute /result/providers/*/hiddenModels/*",
+    "answer model/proxy/execute /result/reason/outcome/model",
+    "answer model/proxy/execute /result/reason/partialModel",
+    "answer model/proxy/execute /result/reason/rejectedTool",
     "answer model/proxy/execute /result/route/wire",
     "notification model/proxy/event /event/call/nativeType",
     "notification model/proxy/event /event/calls/*/nativeType",
@@ -3589,7 +3612,8 @@
    "class": "refused",
    "reason": "a provider's raw usage object, kept as given",
    "fields": [
-    "answer model/proxy/execute /result/failure/partialUsage/raw/**"
+    "answer model/proxy/execute /result/failure/partialUsage/raw/**",
+    "answer model/proxy/execute /result/reason/partialUsage/raw/**"
    ]
   },
   {

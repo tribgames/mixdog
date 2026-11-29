@@ -3795,6 +3795,34 @@
       ],
       "type": "object"
     },
+    "SkippedFallback": {
+      "description": "One fallback route skipped before a turn failed.",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "providerName": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "route": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "provider",
+        "providerName",
+        "reason",
+        "route"
+      ],
+      "type": "object"
+    },
     "SnapshotWindow": {
       "description": "The grant a positioned snapshot installs. Its `windowVersion` is at least the snapshot's feed seq and above every version the subscription held before: a subscription's window version never repeats.\n\nIt is the whole truth from the snapshot on, on a first attach, a reconnect and a lag recovery alike: every range id from before is void and every row held under one is dropped, whatever the subscription had asked for. The core keeps no demand across a snapshot; a client that still wants an older range asks again with `thread/window/set` from this `windowVersion`, and until `thread/window/changed` grants it no change in that range reaches it.\n\n`ranges` names `tail` when the snapshot carries stored records, and `added` holds exactly those: the newest stored records, whole, as a page of them reads. With `followTail` and no range, the first record the subscription is sent makes the range `tail`.",
       "properties": {
@@ -4631,6 +4659,15 @@
               "additionalProperties": true,
               "type": [
                 "object",
+                "null"
+              ]
+            },
+            "skippedFallbacks": {
+              "items": {
+                "$ref": "#/definitions/SkippedFallback"
+              },
+              "type": [
+                "array",
                 "null"
               ]
             },

@@ -76,7 +76,8 @@ export function createBrowserRefPoints(host: BrowserRefPointHost) {
   async function resolveRefPoint(
     guest: WebContents,
     ref: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    snapshotCommand?: BrowserCommand
   ): Promise<{ x: number; y: number }> {
     try {
       return await waitForBrowserActionable(() => probeRefPoint(host, guest, ref, signal), signal);
@@ -84,9 +85,18 @@ export function createBrowserRefPoints(host: BrowserRefPointHost) {
       if (!(error instanceof BrowserActionabilityError) || error.reason !== 'covered') throw error;
       // Capture guidance only after the wait expires. Capturing during each
       // probe would retire the ref we are still waiting to click.
+      const guidanceCommand: BrowserCommand = snapshotCommand
+        ? {
+            action: 'snapshot',
+            ...(snapshotCommand.query !== undefined ? { query: snapshotCommand.query } : {}),
+            ...(snapshotCommand.viewportOnly !== undefined ? { viewportOnly: snapshotCommand.viewportOnly } : {}),
+            ...(snapshotCommand.maxElements !== undefined ? { maxElements: snapshotCommand.maxElements } : {}),
+            ...(snapshotCommand.maxChars !== undefined ? { maxChars: snapshotCommand.maxChars } : {}),
+          }
+        : { action: 'snapshot' };
       let fresh: Awaited<ReturnType<BrowserRefPointHost['captureSnapshotPayload']>> | null;
       try {
-        fresh = await captureSnapshotPayload(guest, { action: 'snapshot', maxElements: 500 }, signal);
+        fresh = await captureSnapshotPayload(guest, guidanceCommand, signal);
       } catch (captureError) {
         if (signal?.aborted) throw signal.reason || captureError;
         fresh = null;

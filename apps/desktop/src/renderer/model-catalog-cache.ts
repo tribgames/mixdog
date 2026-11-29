@@ -385,9 +385,22 @@ export function fetchProviderModels(
 // when the Models page is closed. Keep them separate from the picker's
 // provisional quick answers, which cannot establish removals.
 type ModelManagementApi = ProviderModelsApi & Partial<Pick<DesktopApi, 'invokeCapability'>>;
+
+/** How each provider's latest listing ended, from the same read as the rows. A provider in neither has not answered yet. */
+export interface ModelCatalogState {
+  /** The rows are the provider's whole answer (`completeProviders`). */
+  complete: ReadonlySet<string>;
+  /** The listing answered with a reason its rows are not its whole answer (`failedProviders`): `{ message, errorKind }`
+   *  when the user can act on it, else null (a cause that passes; the core asks again on its schedule). Null for a
+   *  host that states no failures with its rows (v1.5.0): its reason is the provider setup's `catalogError`. */
+  failed: ReadonlyMap<string, unknown> | null;
+}
+
 interface ModelManagementCache {
   scope: string;
   models?: DesktopModelOption[];
+  /** From the last read that stated it. */
+  state?: ModelCatalogState;
   pending?: { generation: number; force: boolean; result: Promise<DesktopModelOption[]> };
   listeners: Set<() => void>;
 }
@@ -405,6 +418,11 @@ function modelManagementCache(api: ModelManagementApi): ModelManagementCache {
 
 export function heldModelManagementCatalog(api: ModelManagementApi): DesktopModelOption[] | undefined {
   return modelManagementCache(api).models;
+}
+
+/** How each provider's listing ended, as the last read said with its rows; undefined when no read said. */
+export function heldModelManagementCatalogState(api: ModelManagementApi): ModelCatalogState | undefined {
+  return modelManagementCache(api).state;
 }
 
 export function subscribeModelManagementCatalog(api: ModelManagementApi, listener: () => void): () => void {
@@ -427,6 +445,7 @@ export function readModelManagementCatalog(api: ModelManagementApi, force: boole
     const rows = Array.isArray(payload.models) ? payload.models : reply?.value;
     const models = Array.isArray(rows) ? normalizedProviderModels(rows) : await fetchProviderModels(api, options);
     const complete = new Set(Array.isArray(payload.completeProviders) ? payload.completeProviders : []);
+    const failed = payload.failedProviders == null ? null : new Map(Object.entries(record(payload.failedProviders)));
     if (modelManagementCache(api) !== cache || generation !== providerModelsGeneration) {
       return heldModelManagementCatalog(api) ?? [];
     }
@@ -439,6 +458,7 @@ export function readModelManagementCatalog(api: ModelManagementApi, force: boole
       ),
     ];
     cache.models = reconciled;
+    cache.state = Array.isArray(payload.completeProviders) ? { complete, failed } : undefined;
     for (const listener of cache.listeners) listener();
     return reconciled;
   });

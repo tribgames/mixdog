@@ -146,6 +146,49 @@ pub fn is_goal_prompt(message: &Value) -> bool {
 
 /// The typed fact of a tool card row (`meta.taskCard`).
 pub const TASK_CARD: &str = "taskCard";
+/// The members of a row's card that its own text gives back: a row whose `content` is that text stores them once, as the
+/// content, and [`task_card`] builds them again on read.
+const CONTENT_CARD_FIELDS: [&str; 2] = ["result", "rawResult"];
+
+/// The card fact `row_facts` stores for `message`: without the members its string `content` gives back.
+fn stored_card(mut card: Value, message: &Value) -> Value {
+    if message.get("content").is_some_and(Value::is_string)
+        && let Some(fields) = card.as_object_mut()
+    {
+        for key in CONTENT_CARD_FIELDS {
+            fields.shift_remove(key);
+        }
+    }
+    card
+}
+
+/// A row's content that is plain text reads no stored part.
+struct NoParts;
+
+impl user_text::Blobs for NoParts {
+    fn text_within(&self, _hex: &str, _max_bytes: u64) -> Result<Option<String>, user_text::ReadError> {
+        Ok(None)
+    }
+}
+
+/// The card a stored row's `meta.taskCard` stands for. A card that holds its `rawResult` is read as stored (every card
+/// written before its texts were left to the content, and one of a row whose content is no plain text); one without it
+/// takes `result` and `rawResult` from the row's own content, by the classification that wrote it ([`user_row`]).
+pub fn task_card(message: &Value) -> Option<Value> {
+    let mut card = message.get("meta")?.get(TASK_CARD).filter(|card| card.is_object())?.clone();
+    if card.get("rawResult").is_some() {
+        return Some(card);
+    }
+    if let Shown::Card(built) = user_row(message, &mut UserText::new(&NoParts)) {
+        for key in CONTENT_CARD_FIELDS {
+            if let Some(value) = built.get(key) {
+                card[key] = value.clone();
+            }
+        }
+    }
+    Some(card)
+}
+
 /// `meta.turnEnd.cause` / a turn-end row's `cause` when a restart or crash cut the turn, not a user's stop.
 pub const RESTART_CAUSE: &str = "restart";
 /// The typed fact of an interrupted turn end (`meta.turnEnd`).
@@ -176,7 +219,10 @@ pub fn row_facts(message: &mut Value, text: &mut UserText<'_>) -> Option<RowFact
         // A Goal entry's prompt shows nothing but stays listed (see [`is_goal_prompt`]), as the live writer lists it.
         Shown::Nothing => facts.visible = is_goal_prompt(message),
         Shown::Notice => {}
-        Shown::Card(card) => set_meta(message, TASK_CARD, card),
+        Shown::Card(card) => {
+            let card = stored_card(card, message);
+            set_meta(message, TASK_CARD, card)
+        }
         Shown::TurnEnd => {
             // The end stays a cancelled one; the restart cause rides beside it and only changes what the row says.
             let mut end = serde_json::json!({ "status": "cancelled", "elapsedMs": 0 });

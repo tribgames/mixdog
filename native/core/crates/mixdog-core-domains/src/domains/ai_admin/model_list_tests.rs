@@ -372,3 +372,59 @@ async fn model_list_serves_fresh_disk_catalogs_without_downloading_and_refreshes
     let refreshed_x = catalog.listing_lookup().enrich_listed("openai", vec![ModelRecord::new("gpt-x")]).remove(0);
     assert_eq!(refreshed_x.context_window, Some(256_000));
 }
+
+/// Regression: `model/list` with its catalog state answers how each provider's listing ended in the same read as the rows:
+/// a whole answer in `completeProviders`, a refusal the user can act on with its text, a cause that passes as `null`.
+#[tokio::test]
+async fn the_catalog_state_answers_each_listing_reason_with_the_rows() {
+    use mixdog_core_api::call::{CoreRequest, Reply};
+    use mixdog_core_api::ids::{ConnectionId, Method};
+    use mixdog_core_api::service::DomainService;
+
+    struct Failing(ProviderError);
+    #[async_trait]
+    impl mixdog_core_api::domain::provider::ModelListing for Failing {
+        async fn list_models(&self) -> Result<Vec<mixdog_core_api::domain::provider::ModelRecord>, ProviderError> {
+            Err(self.0.clone())
+        }
+    }
+    let failed = |kind, message: &str| {
+        let mut error = ProviderError::new(kind, DeliveryState::NotSent);
+        error.message = message.to_owned();
+        error
+    };
+    let sources = vec![
+        ModelSource::new("deepseek".into(), Arc::new(Failing(failed(ErrorKind::Auth, "Sign in to DeepSeek again.")))),
+        ModelSource::new("xai".into(), Arc::new(Failing(failed(ErrorKind::Transient, "The provider did not answer in time.")))),
+        ModelSource::new("openai-oauth".into(), Arc::new(Listed(vec![mixdog_core_api::domain::provider::ModelRecord::new("gpt-x")]))),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+    let metadata = ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
+    let catalog = Arc::new(CatalogService::cold_start(CatalogSnapshot::default(), sources, metadata).await);
+    catalog.refresh().await;
+    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let path = dir.path().join("mixdog-config.json");
+    std::fs::write(&path, serde_json::to_vec(&json!({ "agent": {} })).unwrap()).unwrap();
+    let (config, _) = Config::open(path, Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
+    let service = ModelListService {
+        catalog,
+        config,
+        primary_provider: Arc::new(|| "openai-oauth".to_owned()),
+        unsupported: Arc::new(UnsupportedEfforts::default()),
+        host: None,
+    };
+    let request = CoreRequest {
+        method: Method("model/list"),
+        params: json!({ "withCatalogState": true }),
+        op: None,
+        ctx: mixdog_core_api::CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, tokio_util::sync::CancellationToken::new()),
+    };
+    let Reply::Value(answer) = service.call(request).await.unwrap() else { panic!("not a value") };
+    assert_eq!(answer["completeProviders"], json!(["openai-oauth"]));
+    let failed = answer["failedProviders"].as_object().expect("the reasons ride with the rows");
+    assert_eq!(failed["deepseek"]["message"], json!("Sign in to DeepSeek again."));
+    assert_eq!(failed.get("xai"), Some(&Value::Null), "answered with a cause that passes: told as none");
+    assert!(!failed.contains_key("openai-oauth"));
+}

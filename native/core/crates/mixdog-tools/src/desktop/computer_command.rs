@@ -91,9 +91,10 @@ fn capture_error(input: &Map<String, Value>) -> Result<(), String> {
 }
 
 fn list_error(input: &Map<String, Value>) -> Result<(), String> {
-    let history = text(input, "kind") == "history";
-    if has(input, "limit") && !history {
-        return Err("Computer Use list limit applies to kind=\"history\"".into());
+    let kind = text(input, "kind");
+    let history = kind == "history";
+    if has(input, "limit") && !matches!(kind, "history" | "windows") {
+        return Err("Computer Use list limit applies to kind=\"history\" or kind=\"windows\"".into());
     }
     if has(input, "query") && history {
         return Err("Computer Use list query applies to kind=\"windows\" or kind=\"apps\"".into());
@@ -334,7 +335,8 @@ mod tests {
         let err = |action, value: Value| validate(action, &input(value)).unwrap_err();
         assert_eq!(err(ComputerAction::Window, json!({"operation":"focus"})), "Computer Use window requires exactly one of window_id or app");
         assert_eq!(err(ComputerAction::Capture, json!({"mode":"zoom"})), "Computer Use capture mode=\"zoom\" requires input field(s): frame_id, region");
-        assert_eq!(err(ComputerAction::List, json!({"limit":3})), "Computer Use list limit applies to kind=\"history\"");
+        assert_eq!(err(ComputerAction::List, json!({"kind":"apps","limit":3})), "Computer Use list limit applies to kind=\"history\" or kind=\"windows\"");
+        assert!(validate(ComputerAction::List, &input(json!({"kind":"windows","limit":3}))).is_ok());
         assert!(err(ComputerAction::Launch, json!({"app":"powershell.exe"})).starts_with("Computer Use launch blocks shells"));
         assert!(err(ComputerAction::Launch, json!({"app":"a && b"})).ends_with("without command syntax"));
         assert!(validate(ComputerAction::Launch, &input(json!({"app":"https://example.com/a&&b"}))).is_ok());

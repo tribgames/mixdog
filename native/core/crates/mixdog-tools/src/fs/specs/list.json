@@ -9,31 +9,35 @@
     "openWorldHint": false,
     "compressible": true
   },
-  "description": "Return a known directory's immediate entries (path + type); no wildcard. Only when those entries or metadata are needed, not to re-confirm a known listing or before read/glob.",
+  "description": "Known dir's immediate entries (path+type); no wildcard. Only when entries/metadata needed, not before read/glob.",
   "inputSchema": {
     "type": "object",
     "properties": {
       "path": {
         "type": "string",
-        "description": "Known directory; defaults to the current Project."
+        "description": "Known dir; default Project."
       },
       "hidden": {
         "type": "boolean",
         "description": "Include dotfiles."
       },
+      "include_noise": {
+        "type": "boolean",
+        "description": "Include noise dirs (node_modules, .git, etc.)."
+      },
       "meta": {
         "type": "boolean",
-        "description": "Per-entry size, UTC mtime, and octal mode. Also counts lines for readable text files up to 2 MiB."
+        "description": "Tab size, UTC mtime, Unix octal mode, text line count (<=2 MiB)."
       },
       "stat_only": {
         "type": "boolean",
-        "description": "Add size, UTC mtime, and octal mode without reading file contents. Ignored when meta is true."
+        "description": "Tab size, UTC mtime, Unix octal mode (no read). Ignored if meta:true."
       },
       "limit": {
         "type": "integer",
         "minimum": 0,
         "maximum": 100,
-        "description": "Max entries; default 100; 0 = no page cap (absolute cap still applies)."
+        "description": "Default 100; 0=no page cap (byte cap applies)."
       },
       "offset": {
         "type": "integer",

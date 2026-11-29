@@ -1,7 +1,10 @@
 //! The four web tools over one shared service.
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -44,9 +47,12 @@ use super::http::Redirect;
 use super::lanes::WebLanes;
 use super::pipeline::Attempt;
 use super::pipeline::Failure;
+use super::pipeline::HopResolver;
 use super::pipeline::Page;
 use super::pipeline::PageRenderer;
 use super::pipeline::Pipeline;
+use super::pipeline::PipelineFailure;
+use super::pipeline::StagePage;
 use super::search::NativeSearchError;
 use super::search::NativeWebSearch;
 use super::search::SearchArgs;
@@ -92,6 +98,8 @@ pub struct WebConfig {
     /// Where the page and search caches persist (`cache.local.json` in the data directory);
     /// without it they live in memory only.
     pub cache_file: Option<CacheFile>,
+    /// Data directory for session storage of saved binary responses; falls back to `cache_file`'s parent.
+    pub data_dir: Option<PathBuf>,
     pub lanes: WebLanes,
     /// What extracts a fetched page's text; without one the core extracts it itself.
     pub extractor: Option<Arc<dyn PageExtractor>>,
@@ -107,6 +115,7 @@ impl WebConfig {
             search: None,
             request_timeout: Duration::from_secs(120),
             cache_file: None,
+            data_dir: None,
             extractor: None,
             public_policy: AddressPolicy::PublicOnly,
         }
@@ -116,8 +125,9 @@ impl WebConfig {
 pub struct WebService {
     public: Arc<Fetcher>,
     loopback: Fetcher,
-    pipeline: Pipeline,
+    pipeline: Arc<Pipeline>,
     cache: Arc<NodeCache>,
+    data_dir: Option<PathBuf>,
     search: SearchService,
     timeout: Duration,
 }
@@ -145,16 +155,288 @@ fn text_output(text: String) -> ToolOutput {
     ToolOutput { parts: vec![ToolPart::Text(text)], ..ToolOutput::default() }
 }
 
+type FetchFlightOutcome = Option<Result<Arc<Page>, PipelineFailure>>;
+
+struct FetchFlight {
+    outcome: tokio::sync::watch::Receiver<FetchFlightOutcome>,
+}
+
+#[derive(Default)]
+struct FlightState {
+    inflight: HashMap<String, Arc<FetchFlight>>,
+    /// Directed `from -> to` wait edges for redirect cycle detection across concurrent batch slots.
+    waiting_on: HashMap<String, String>,
+}
+
+struct BatchFlights {
+    pipeline: Arc<Pipeline>,
+    cache: Arc<NodeCache>,
+    timeout: Duration,
+    cancel: CancellationToken,
+    state: Mutex<FlightState>,
+}
+
+struct RemoveEdge<'a> {
+    state: &'a Mutex<FlightState>,
+    from: String,
+}
+
+impl Drop for RemoveEdge<'_> {
+    fn drop(&mut self) {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).waiting_on.remove(&self.from);
+    }
+}
+
+struct RemoveFlight<'a> {
+    state: &'a Mutex<FlightState>,
+    key: String,
+}
+
+impl Drop for RemoveFlight<'_> {
+    fn drop(&mut self) {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).inflight.remove(&self.key);
+    }
+}
+
+impl BatchFlights {
+    fn new(pipeline: Arc<Pipeline>, cache: Arc<NodeCache>, timeout: Duration, cancel: CancellationToken) -> Self {
+        Self { pipeline, cache, timeout, cancel, state: Mutex::new(FlightState::default()) }
+    }
+
+    async fn await_flight(mut outcome: tokio::sync::watch::Receiver<FetchFlightOutcome>, cancel: &CancellationToken) -> Result<Arc<Page>, PipelineFailure> {
+        loop {
+            if let Some(result) = outcome.borrow().clone() {
+                return result;
+            }
+            tokio::select! {
+                () = cancel.cancelled() => {
+                    let error = FetchError::new(FetchKind::Cancelled, "This operation was aborted");
+                    return Err(PipelineFailure { code: error.code(), error });
+                }
+                changed = outcome.changed() => {
+                    if changed.is_err() {
+                        let error = FetchError::new(FetchKind::Cancelled, "This operation was aborted");
+                        return Err(PipelineFailure { code: error.code(), error });
+                    }
+                }
+            }
+        }
+    }
+
+    async fn fetch(&self, target: Url, hops: usize) -> Result<Arc<Page>, PipelineFailure> {
+        let key_url = target.as_str().to_string();
+        let cache_key = node_cache_key("fetch:url", &json!({ "url": key_url, "version": FETCH_CACHE_VERSION }));
+        if let Some(payload) = self.cache.get(&cache_key).await
+            && let Some(page) = Page::from_node(&payload)
+        {
+            return Ok(Arc::new(page));
+        }
+        let flight = {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(existing) = state.inflight.get(&key_url).cloned() {
+                Err(existing.outcome.clone())
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                state.inflight.insert(key_url.clone(), Arc::new(FetchFlight { outcome: rx }));
+                Ok(tx)
+            }
+        };
+        let sender = match flight {
+            Ok(tx) => tx,
+            Err(existing) => return Self::await_flight(existing, &self.cancel).await,
+        };
+        let _cleanup = RemoveFlight { state: &self.state, key: key_url.clone() };
+        let outcome = self.pipeline.run_with_resolver(&target, self.timeout, &self.cancel.clone().into(), hops, Some(self)).await;
+        let result = match outcome {
+            Ok(page) => {
+                if page.binary.is_none() {
+                    self.cache.put(cache_key, page_payload(&page, &key_url), PAGE_CACHE_TTL, excerpt_size_gap(&page)).await;
+                    if page.url != key_url && !page.has_cookies {
+                        let final_key = node_cache_key("fetch:url", &json!({ "url": page.url, "version": FETCH_CACHE_VERSION }));
+                        self.cache.put(final_key, page_payload(&page, &page.url), PAGE_CACHE_TTL, excerpt_size_gap(&page)).await;
+                    }
+                }
+                Ok(Arc::new(page))
+            }
+            Err(failure) => Err(failure),
+        };
+        let _ = sender.send(Some(result.clone()));
+        result
+    }
+}
+
+#[async_trait]
+impl HopResolver for BatchFlights {
+    async fn resolve(&self, from: &str, target: &Url, hops: usize) -> Result<Option<StagePage>, FetchError> {
+        let to = target.as_str().to_string();
+        let cache_key = node_cache_key("fetch:url", &json!({ "url": to, "version": FETCH_CACHE_VERSION }));
+        if let Some(payload) = self.cache.get(&cache_key).await
+            && let Some(page) = Page::from_node(&payload)
+        {
+            return Ok(Some(page.to_stage()));
+        }
+        {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if from == to {
+                return Ok(None);
+            }
+            let mut cur = to.as_str();
+            while let Some(next) = state.waiting_on.get(cur) {
+                if next == from {
+                    return Ok(None);
+                }
+                cur = next.as_str();
+            }
+            state.waiting_on.insert(from.to_string(), to);
+        }
+        let _edge = RemoveEdge { state: &self.state, from: from.to_string() };
+        match Box::pin(self.fetch(target.clone(), hops)).await {
+            Ok(page) => Ok(Some(page.to_stage())),
+            Err(failure) => Err(failure.error),
+        }
+    }
+}
+
+mod binary_store {
+    #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "lane job bodies are the sanctioned home of blocking file I/O (clippy.toml)")]
+
+    use std::io::Write;
+    use std::path::Path;
+    use std::path::PathBuf;
+
+    use mixdog_core_api::ids::ThreadId;
+    use mixdog_rt::DurabilityIo;
+    use mixdog_rt::InLane;
+    use mixdog_rt::LaneToken;
+    use sha2::Digest;
+    use sha2::Sha256;
+    use tokio_util::sync::CancellationToken;
+    use url::Url;
+
+    use super::super::error::FetchError;
+    use super::super::error::FetchKind;
+
+    fn safe_segment(value: &str) -> String {
+        let mapped: String = value.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+        if mapped.is_empty() { "_invalid".to_string() } else { mapped.chars().take(64).collect() }
+    }
+
+    fn extension_for(mime: &str, url: &str) -> String {
+        let from_mime = match mime {
+            "application/pdf" => Some("pdf"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some("docx"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("xlsx"),
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation" => Some("pptx"),
+            "application/msword" => Some("doc"),
+            "application/vnd.ms-excel" => Some("xls"),
+            "application/vnd.ms-powerpoint" => Some("ppt"),
+            "image/png" => Some("png"),
+            "image/jpeg" => Some("jpg"),
+            "image/gif" => Some("gif"),
+            "image/webp" => Some("webp"),
+            "image/svg+xml" => Some("svg"),
+            "application/zip" => Some("zip"),
+            "application/gzip" => Some("gz"),
+            _ => None,
+        };
+        if let Some(ext) = from_mime {
+            return ext.to_string();
+        }
+        if let Ok(parsed) = Url::parse(url)
+            && let Some(segment) = parsed.path_segments().and_then(Iterator::last)
+            && let Some((_, ext)) = segment.rsplit_once('.')
+            && (1..=10).contains(&ext.len())
+            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return ext.to_ascii_lowercase();
+        }
+        "bin".to_string()
+    }
+
+    fn write_bytes(lane: &InLane<DurabilityIo>, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if let Ok(existing) = std::fs::read(path)
+            && existing == bytes
+        {
+            return Ok(());
+        }
+        if let Some(dir) = path.parent() {
+            mixdog_statefile::create_private_dir_all(lane, dir)?;
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let temp = path.with_extension(format!("tmp-{}-{}", std::process::id(), &id[..12]));
+        let mut file = mixdog_statefile::create_new(lane, &temp, mixdog_statefile::Access::OwnerOnly, 0o600)?;
+        let written = file.write_all(bytes).and_then(|()| file.sync_all(lane));
+        drop(file);
+        let published = written.and_then(|()| match std::fs::hard_link(&temp, path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(_) => std::fs::rename(&temp, path),
+        });
+        let _ = std::fs::remove_file(&temp);
+        published
+    }
+
+    pub(super) async fn save(
+        lane: DurabilityIo,
+        cancel: &CancellationToken,
+        data_dir: Option<&Path>,
+        thread_id: &ThreadId,
+        url: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<PathBuf, FetchError> {
+        let dir = match data_dir {
+            Some(data_dir) => crate::exec::session_scratch_dir(data_dir, thread_id.as_str())
+                .unwrap_or_else(|| data_dir.join("scratch").join(safe_segment(thread_id.as_str())))
+                .join("web-fetch"),
+            None => std::env::temp_dir().join("mixdog-web-fetch").join(safe_segment(thread_id.as_str())),
+        };
+        let digest = Sha256::digest(&bytes);
+        let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let ext = extension_for(mime, url);
+        let path = dir.join(format!("{hex}.{ext}"));
+        let target = path.clone();
+        let handle = lane
+            .submit(cancel, move |lane| write_bytes(lane, &target, &bytes))
+            .map_err(|_| FetchError::new(FetchKind::Network, "failed to schedule binary write"))?;
+        match handle.await {
+            Ok(Ok(())) => Ok(path),
+            Ok(Err(error)) => Err(FetchError::new(FetchKind::Network, format!("failed to save binary response: {error}"))),
+            Err(_) => Err(FetchError::new(FetchKind::Cancelled, "binary write cancelled")),
+        }
+    }
+}
+
+fn saved_binary_text(mime: &str, bytes_len: usize, path: &Path) -> String {
+    let mut lines = vec![format!("Saved binary response ({mime}, {bytes_len} bytes) to: {}", path.display())];
+    if mime == "application/pdf" {
+        lines.push("Use the read tool (with pages) or the office tool to inspect this PDF.".to_string());
+    } else if matches!(
+        mime,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            | "application/msword"
+            | "application/vnd.ms-excel"
+            | "application/vnd.ms-powerpoint"
+    ) {
+        lines.push("Use the office tool to inspect this document.".to_string());
+    }
+    lines.join("\n")
+}
+
 impl WebService {
     pub fn new(config: WebConfig) -> Result<Arc<Self>, FetchError> {
+        let data_dir = config.data_dir.or_else(|| config.cache_file.as_ref().and_then(|file| file.path.parent().map(Path::to_path_buf)));
         let public = Arc::new(Fetcher::new(config.public_policy, &config.version, config.lanes)?.extracting_with(config.extractor.clone()));
         let cache = Arc::new(NodeCache::new(config.cache_file));
         Ok(Arc::new(Self {
             loopback: Fetcher::new(AddressPolicy::LoopbackOnly, &config.version, config.lanes)?.extracting_with(config.extractor),
-            pipeline: Pipeline::new(public.clone(), config.renderer),
+            pipeline: Arc::new(Pipeline::new(public.clone(), config.renderer)),
             public,
             search: SearchService::new(config.search, cache.clone()),
             cache,
+            data_dir,
             timeout: config.request_timeout,
         }))
     }
@@ -173,39 +455,53 @@ impl WebService {
         ]
     }
 
-    async fn fetch_one(&self, url: &str, args: &FetchArgs, cancel: &CancellationToken) -> FetchItem {
-        let normalized = Url::parse(url).map_or_else(|_| url.to_string(), |parsed| parsed.to_string());
-        let cache_key = node_cache_key("fetch:url", &json!({ "url": normalized, "version": FETCH_CACHE_VERSION }));
-        if let Some(payload) = self.cache.get(&cache_key).await
-            && let Some(page) = Page::from_node(&payload)
-        {
-            return success_item(&page, args);
-        }
-        let error_item = |error: &FetchError, code: &str, failures, attempts| FetchItem::Error {
-            url: url.to_string(),
-            error: error.message.clone(),
-            error_code: code.to_string(),
-            failures,
-            attempts,
-        };
+    async fn fetch_one(&self, url: &str, args: &FetchArgs, ctx: &ToolContext, flights: &Arc<BatchFlights>) -> FetchItem {
+        let error_item = |error: &FetchError, code: &str| FetchItem::Error { url: url.to_string(), error: error.message.clone(), error_code: code.to_string() };
         // Node's `assertPublicUrl` throws a plain `Error` before the pipeline runs: the item
         // carries the message and the error's name as its code, and no diagnostics.
         let mut target = match self.public.parse_url(url) {
             Ok(target) => target,
-            Err(error) => return error_item(&error, NODE_ERROR_NAME, Vec::new(), Vec::new()),
+            Err(error) => return error_item(&error, NODE_ERROR_NAME),
         };
         target.set_fragment(None);
-        match self.pipeline.run(&target, self.timeout, &cancel.clone().into()).await {
+        let requested_url = target.as_str().to_string();
+        match flights.fetch(target, 0).await {
             Ok(page) => {
-                self.cache.put(cache_key, page_payload(&page, target.as_str()), PAGE_CACHE_TTL, excerpt_size_gap(&page)).await;
-                success_item(&page, args)
+                if let Some(binary) = &page.binary {
+                    return match binary_store::save(
+                        ctx.io.durability,
+                        &ctx.cancel,
+                        self.data_dir.as_deref(),
+                        &ctx.thread_id,
+                        &page.url,
+                        &binary.mime,
+                        binary.bytes.clone(),
+                    )
+                    .await
+                    {
+                        Ok(path) => {
+                            let content = saved_binary_text(&binary.mime, binary.bytes.len(), &path);
+                            FetchItem::Success {
+                                requested_url,
+                                url: page.url.clone(),
+                                title: String::new(),
+                                window: paginate(&content, 0, Some(0)),
+                                truncated: page.truncated,
+                                failures: page.failures.clone(),
+                                attempts: page.attempts.clone(),
+                            }
+                        }
+                        Err(error) => error_item(&error, error.code()),
+                    };
+                }
+                success_item(&requested_url, &page, args)
             }
-            Err(failure) => error_item(&failure.error, failure.code, failure.failures, failure.attempts),
+            Err(failure) => error_item(&failure.error, failure.code),
         }
     }
 
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-    async fn web_fetch(&self, args: FetchArgs, cancel: &CancellationToken) -> ToolOutcome {
+    async fn web_fetch(&self, args: FetchArgs, ctx: &ToolContext) -> ToolOutcome {
         let urls = &args.urls[..args.urls.len().min(fetch_url_cap())];
         let truncated = if args.urls.len() > urls.len() { args.urls.len() } else { 0 };
         // Preserve the request's positions (including repetitions) but only scrape each exact URL once.
@@ -221,10 +517,11 @@ impl WebService {
             })
             .collect();
         let gate = Semaphore::new(fetch_concurrency());
-        let (gate, args) = (&gate, &args);
+        let flights = Arc::new(BatchFlights::new(self.pipeline.clone(), self.cache.clone(), self.timeout, ctx.cancel.clone()));
+        let (gate, args, flights) = (&gate, &args, &flights);
         let fetched = join_all(unique.into_iter().map(|url| async move {
             let _turn = gate.acquire().await;
-            self.fetch_one(url, args, cancel).await
+            self.fetch_one(url, args, ctx, flights).await
         }))
         .await;
         self.cache.flush().await;
@@ -234,12 +531,7 @@ impl WebService {
         match failures {
             0 => Ok(text_output(text)),
             n if n == items.len() => Err(failed(text)),
-            n => {
-                let text = format!("[web_fetch] {n}/{} URL slots failed; successful results are retained.\n\n{text}", items.len());
-                let mut error = failed(text.clone());
-                error.partial = Some(Box::new(text_output(text)));
-                Err(error)
-            }
+            n => Ok(text_output(format!("[web_fetch] {n}/{} failed\n\n{text}", items.len()))),
         }
     }
 
@@ -371,7 +663,7 @@ impl WebService {
                     Err(error) if error.kind == FetchKind::Cancelled => return Err(error),
                     Err(error) => {
                         let message = format!("Fetch failed: {}", failure_text(&error.message, surface));
-                        parts.push(ToolPart::Text(format!("[{url}]\n{message}")));
+                        parts.push(ToolPart::Text(format!("[{url}] {message}")));
                         errors.push(message);
                     }
                 }
@@ -394,9 +686,9 @@ impl WebService {
             Ok(()) if errors.is_empty() => return Ok(ToolOutput { parts, ..ToolOutput::default() }),
             Ok(()) if successes == 0 => return Err(failed(errors.join("\n"))),
             Ok(()) => {
-                let summary = format!("[{surface}] {}/{} URL slots failed; successful results are retained.", errors.len(), args.urls.len());
-                parts.insert(0, ToolPart::Text(summary.clone()));
-                failed(format!("{summary}\n\n{}", errors.join("\n")))
+                let summary = format!("[{surface}] {}/{} failed", errors.len(), args.urls.len());
+                parts.insert(0, ToolPart::Text(summary));
+                return Ok(ToolOutput { parts, ..ToolOutput::default() });
             }
             Err(error) if error.kind == FetchKind::Cancelled => ToolError::new(ToolErrorCode::Cancelled, "Fetch cancelled"),
             Err(error) => failed(format!("Fetch failed: {}", failure_text(&error.message, surface))),
@@ -427,6 +719,9 @@ pub(super) fn page_payload(page: &Page, requested_url: &str) -> serde_json::Valu
     map.insert("httpStatus".into(), json!(200));
     if let Some(redirects) = &page.redirects {
         map.insert("redirects".into(), json!(redirects.iter().map(redirect_record).collect::<Vec<_>>()));
+    }
+    if page.truncated {
+        map.insert("truncated".into(), json!(true));
     }
     map.insert("requestedUrl".into(), json!(requested_url));
     map.insert("triedExtractors".into(), json!(tried));
@@ -465,11 +760,13 @@ pub(super) fn excerpt_size_gap(page: &Page) -> usize {
     page.excerpt_json_len - shown
 }
 
-fn success_item(page: &Page, args: &FetchArgs) -> FetchItem {
+fn success_item(requested_url: &str, page: &Page, args: &FetchArgs) -> FetchItem {
     FetchItem::Success {
+        requested_url: requested_url.to_string(),
         url: page.url.clone(),
         title: page.title.clone(),
         window: paginate(&page.content, args.start_index, args.max_length),
+        truncated: page.truncated,
         failures: page.failures.clone(),
         attempts: page.attempts.clone(),
     }
@@ -481,7 +778,7 @@ fn fetch_schema() -> JsonValue {
         "properties": {
             "url": {
                 "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }],
-                "description": "URL, or an array of up to 10; loopback and public URLs in separate calls.",
+                "description": "URL or <=10 URLs; loopback and public in separate calls.",
             },
             "startIndex": { "type": "integer", "minimum": 0, "description": "Character offset." },
             "maxLength": { "type": "integer", "minimum": 0, "description": "Default 20000; 0 unlimited." },
@@ -546,18 +843,41 @@ web_tool!(
     "web_search",
     "Mixdog Web Search",
     Some("Unfamiliar names, products, models, recent or external facts; search before answering from memory."),
-    "Search the web for recent, external or unfamiliar facts (names, products, models) before answering from memory.",
+    "Search web for recent, external, or unfamiliar facts.",
     json!({
         "type": "object",
         "properties": {
             "query": {
                 "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }],
-                "description": "One query, or an array run as a batch.",
+                "description": "Query or batch.",
             },
-            "site": { "type": "string", "description": "Domain filter." },
+            "site": {
+                "type": "string",
+                "description": "Domain(s); supports OR.",
+            },
             "maxResults": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Default 10." },
-            "locale": { "type": "string", "description": "e.g. ko-KR." },
-            "contextSize": { "type": "string", "enum": ["low", "medium", "high"], "description": "Default low." },
+            "locale": {
+                "anyOf": [
+                    { "type": "string" },
+                    {
+                        "type": "object",
+                        "properties": {
+                            "country": { "type": "string" },
+                            "language": { "type": "string" },
+                            "region": { "type": "string" },
+                            "city": { "type": "string" },
+                            "timezone": { "type": "string" },
+                        },
+                        "additionalProperties": false,
+                    },
+                ],
+                "description": "ko-KR or location.",
+            },
+            "contextSize": {
+                "type": "string",
+                "enum": ["low", "medium", "high"],
+                "description": "OpenAI/ACP; default low.",
+            },
         },
         "required": ["query"],
         "additionalProperties": false,
@@ -572,11 +892,11 @@ web_tool!(
     "web_fetch",
     "Mixdog Web Fetch",
     Some("Page or docs body from a known URL; not discovery (web_search)."),
-    "Fetch the page or docs body of known URLs; to find pages, use web_search.",
+    "Fetch known URLs (binaries saved to session; >10 MB cut); search: web_search.",
     fetch_schema(),
     true,
     false,
-    |service, ctx, args| service.web_fetch(fetch_args(&args)?, &ctx.cancel).await
+    |service, ctx, args| service.web_fetch(fetch_args(&args)?, ctx).await
 );
 
 web_tool!(

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { onStudioAssetsMoved, refreshStudioBoards, type StudioBoard } from './studio-boards';
 import type { StudioMediaJob, useStudioAssetGallery } from './studio-media-state';
 import { MEDIA_KINDS, type MediaAsset, type StudioApi } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
+import { rawNotice, type ScreenNotice } from './ErrorNotice';
 
 type AssetGallery = ReturnType<typeof useStudioAssetGallery>;
 
@@ -37,7 +37,7 @@ export function useStudioBoardSync({
   moveAssets: AssetGallery['moveAssets'];
   refreshAssetKind: AssetGallery['refreshAssetKind'];
   runningKey: string;
-  setError: (message: string) => void;
+  setError: (notice: ScreenNotice) => void;
   setSelected: (asset: MediaAsset | null) => void;
   syncAssetKind: AssetGallery['syncAssetKind'];
 }): StudioMediaJob[] {
@@ -51,7 +51,7 @@ export function useStudioBoardSync({
     setSelected(null);
     if (!active) return;
     Promise.all(MEDIA_KINDS.map((assetKind) => refreshAssetKind(assetKind))).catch((reason) =>
-      setError(errorMessage(reason))
+      setError(rawNotice(reason))
     );
   }, [boardId, active]);
   useEffect(() => onStudioAssetsMoved(moveAssets), [moveAssets]);

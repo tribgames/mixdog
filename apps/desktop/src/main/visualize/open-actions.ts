@@ -423,7 +423,7 @@ async function heldPlacement(
 ): Promise<string> {
   const reach = (await deps.sessionReach?.(sessionId)) ?? 'shown';
   const prepared = `Prepared ${what} as tab ${tabRef(tab)}`;
-  const offscreen = 'check, inspect and capture work on the tab now, off screen.';
+  const offscreen = 'check, inspect, act, capture and export work on the tab now, off screen.';
   if (reach === 'not-open') {
     return `${prepared}, but this session is not open in the Mixdog window, so the user will not see it when this turn ends; tell the user to open this conversation to see it. ${offscreen}`;
   }
@@ -434,7 +434,7 @@ async function heldPlacement(
   if (reach === 'hidden') {
     return `${ends}, but the Mixdog window is minimized or hidden; tell the user to bring the Mixdog window up to see it. ${offscreen}`;
   }
-  return `${ends} (it is left alone until then, so open again freely after edits). ${offscreen}`;
+  return `${ends} (edits reload the tab, so do not re-open it). ${offscreen}`;
 }
 
 /** A verify open (`input.verify`): the agent's own check, never shown to the
@@ -442,7 +442,9 @@ async function heldPlacement(
  *  the result, so no card is drawn. */
 function verifyPlacement(ctx: Pick<OpenContext, 'holds'>, sessionId: string, tab: TabState, what: string): string {
   const ends = tab.verify ? 'it closes when the turn ends' : 'it was already open and stays as it is';
-  const off = offscreen(ctx, sessionId, tab) ? ' check, inspect and capture work on the tab now, off screen.' : '';
+  const off = offscreen(ctx, sessionId, tab)
+    ? ' check, inspect, act, capture and export work on the tab now, off screen.'
+    : '';
   return `Opened ${what} for checking only (tab ${tabRef(tab)}); the user is not shown it, ${ends}.${off}`;
 }
 
@@ -478,10 +480,13 @@ async function heldLoadCheck(
   const inline = panes.some((pane) => pane.kind === 'inline');
   if (pages ? !ctx.deps.inspectOffscreen : !(inline && ctx.deps.exportBytes)) return '';
   try {
-    const { problems } = await checkTabOffscreen(ctx, sessionId, cwd, tab);
-    return problems.length
-      ? `\nPage problems while it loaded off screen:\n${problems.map((line) => `- ${line}`).join('\n')}`
-      : '';
+    const { problems, findingsText } = await checkTabOffscreen(ctx, sessionId, cwd, tab);
+    const sections: string[] = [];
+    if (problems.length) {
+      sections.push(`Page problems while it loaded off screen:\n${problems.map((line) => `- ${line}`).join('\n')}`);
+    }
+    if (findingsText) sections.push(findingsText);
+    return sections.length ? `\n${sections.join('\n')}` : '';
   } catch (error) {
     return `\nThe off-screen load check failed: ${(error as Error).message}`;
   }

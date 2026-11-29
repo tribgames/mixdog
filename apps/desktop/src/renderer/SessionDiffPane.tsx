@@ -275,7 +275,11 @@ function SessionDiffSource({
     />
   );
 
-  const status = sessionDiffStatus(sessionId, { loading, ready, unsupported, error }, () => void refresh(true));
+  const status = sessionDiffStatus(
+    sessionId,
+    { loading, ready, unsupported, error, failed: t("Couldn't read this session's changes.") },
+    () => void refresh(true)
+  );
   if (status) {
     return (
       <SessionDiffFrame>

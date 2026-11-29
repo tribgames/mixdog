@@ -293,7 +293,7 @@ async fn idle_refusal(
         current: deps.deletion.current_session().is_some_and(|current| current == thread.as_str()),
         turn_pending: handle.as_ref().is_some_and(|handle| handle.cell.turn_pending.load(SeqCst)),
         turn_running: handle.as_ref().is_some_and(|handle| handle.cell.run.load().is_some() || handle.cell.turn_held.load(SeqCst)),
-        queued: handle.as_ref().is_some_and(|handle| !handle.cell.queued.load().is_empty()),
+        queued: handle.as_ref().is_some_and(|handle| handle.cell.queue_holds_work.load(SeqCst)),
         hosted_busy: deps.deletion.hosted_busy(thread.as_str()) == Some(true),
     };
     if let Some(refusal) = live_refusal(&live) {

@@ -5,7 +5,7 @@
 //! ```
 //!
 //! `len` counts everything after itself. `id` is the call id, 0 for frames that belong to no call. This side
-//! encodes READY, CHUNK, RESULT and NEED_BROWSER and decodes CALL, CANCEL, CREDIT, BROWSER and BYE.
+//! encodes READY, CHUNK, RESULT and NEED_BROWSER and decodes CALL, CANCEL, CREDIT, BROWSER, BYE and RELEASE.
 
 use bytes::Buf;
 use bytes::Bytes;
@@ -29,6 +29,7 @@ mod kind {
     pub const CREDIT: u8 = 3;
     pub const BROWSER: u8 = 4;
     pub const BYE: u8 = 5;
+    pub const RELEASE: u8 = 6;
     pub const READY: u8 = 16;
     pub const CHUNK: u8 = 17;
     pub const RESULT: u8 = 18;
@@ -103,6 +104,11 @@ struct CallBody {
     cwd: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct ReleaseBody {
+    thread: String,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Inbound {
     Call {
@@ -120,6 +126,9 @@ pub enum Inbound {
     Browser {
         id: u32,
         body: Bytes,
+    },
+    Release {
+        thread: String,
     },
     Bye,
 }
@@ -145,6 +154,10 @@ fn parse(kind: u8, id: u32, body: Bytes) -> Result<Inbound, ProtocolError> {
             None => Err(ProtocolError("ext-host: credit body shorter than 4 bytes".to_owned())),
         },
         kind::BROWSER => Ok(Inbound::Browser { id, body }),
+        kind::RELEASE => {
+            let release: ReleaseBody = serde_json::from_slice(&body).map_err(|e| ProtocolError(format!("ext-host: malformed release body: {e}")))?;
+            Ok(Inbound::Release { thread: release.thread })
+        }
         kind::BYE => Ok(Inbound::Bye),
         other => Err(ProtocolError(format!("ext-host: unknown frame kind {other}"))),
     }

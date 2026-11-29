@@ -115,6 +115,16 @@ pub(super) fn string_guard(p: &str) -> Option<&'static str> {
     )
 }
 
+/// A component holding a character Win32 forbids in filenames (`" < > | ? *`).
+pub(super) fn has_invalid_win32_chars(p: &str) -> bool {
+    if !cfg!(windows) || p.is_empty() {
+        return false;
+    }
+    let bytes = p.as_bytes();
+    let rest = if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() { &p[2..] } else { p };
+    rest.split(['\\', '/']).filter(|part| !part.is_empty()).any(|part| part != "." && part != ".." && part.contains(['"', '<', '>', '|', '?', '*']))
+}
+
 /// Node `guardWritePath` (external-tool-adapters.mjs): the refusal a write target earns.
 pub(super) fn write_guard(p: &str) -> Option<&'static str> {
     guard_in_order(
@@ -126,6 +136,7 @@ pub(super) fn write_guard(p: &str) -> Option<&'static str> {
             "cannot write device file (would block or corrupt a device)",
         ],
     )
+    .or_else(|| has_invalid_win32_chars(p).then_some("cannot write Windows path containing invalid filename characters (\" < > | ? *)"))
 }
 
 /// `posixPathToWindowsPath`: `/c/x`, `/cygdrive/c/x`, `/mnt/c/x` and `//host/x` on Windows.

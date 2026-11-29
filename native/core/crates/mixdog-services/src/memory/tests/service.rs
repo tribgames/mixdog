@@ -221,12 +221,13 @@ async fn a_method_the_service_does_not_have_is_refused() {
     assert_eq!(service.methods(), ["memory/memoryControl", "memory/recall"]);
 }
 
-struct NeverReady;
+/// A memory runtime whose wait for its opening ends with the error it makes.
+struct NeverReady(fn() -> crate::memory::error::MemoryError);
 
 #[async_trait]
 impl MemoryModule for NeverReady {
-    async fn ready(&self) -> Result<(), String> {
-        Err("initdb failed: the real reason".into())
+    async fn ready(&self) -> Result<(), crate::memory::service::NotReady> {
+        Err((self.0)().into())
     }
     async fn memory(&self, _: Value) -> String {
         unreachable!("never reached")
@@ -236,12 +237,34 @@ impl MemoryModule for NeverReady {
     }
 }
 
+/// The code and text of the refusal a call to a memory runtime that is not ready gets.
+async fn refusal(not_ready: fn() -> crate::memory::error::MemoryError) -> (Option<String>, Option<String>) {
+    let service = MemoryService::new(Arc::new(NeverReady(not_ready)), Arc::new(Sessions { session: None, cwd: None, title: String::new() }));
+    match service.call(request(json!({ "query": "harbor" }))).await {
+        Err(mixdog_core_api::CoreError::DomainError { code, message, .. }) => (code.map(|code| code.to_string()), message.map(|text| text.to_string())),
+        other => panic!("a runtime that is not ready refuses with a domain error: {:?}", other.err()),
+    }
+}
+
+/// A call whose memory runtime failed to open is told the opening's cause under a stable code, and one whose opening still runs at the
+/// end of its wait the step it reached and how long it has run, under another.
 #[tokio::test]
-async fn a_memory_runtime_that_never_came_up_is_refused_with_the_proxys_text_not_its_own_error() {
-    let service = MemoryService::new(Arc::new(NeverReady), Arc::new(Sessions { session: None, cwd: None, title: String::new() }));
-    let Err(error) = service.call(request(json!({ "query": "harbor" }))).await else { panic!("a runtime that never came up refuses") };
-    let error = error.to_string();
-    assert!(error.contains("memory runtime did not become ready") && !error.contains("initdb"), "{error}");
+async fn a_memory_runtime_that_is_not_ready_is_refused_with_its_cause_or_its_step() {
+    assert_eq!(
+        refusal(|| crate::memory::error::MemoryError::Runtime("initdb failed: the real reason".into())).await,
+        (Some("MEMORY_RUNTIME_FAILED".into()), Some("memory runtime did not become ready: postgres runtime: initdb failed: the real reason".into()))
+    );
+    let recovering = || crate::memory::error::MemoryError::Starting {
+        phase: crate::memory::error::OpeningPhase::Recovering,
+        elapsed: std::time::Duration::from_millis(95_400),
+    };
+    assert_eq!(refusal(recovering).await, (Some("MEMORY_RUNTIME_RECOVERING".into()), Some("memory runtime is starting (phase: recovering, 95 s)".into())));
+    let unsupported = || crate::memory::error::MemoryError::UnsupportedPath("PostgreSQL cannot use the folder /a$b: rename it.".into());
+    assert_eq!(
+        refusal(unsupported).await,
+        (Some("MEMORY_RUNTIME_UNSUPPORTED_PATH".into()), Some("PostgreSQL cannot use the folder /a$b: rename it.".into())),
+        "a folder only the user can change is told as it is, under its own code"
+    );
 }
 
 #[tokio::test]

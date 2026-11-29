@@ -361,7 +361,11 @@ export function AuthPanel({ api = window.mixdogDesktop, active = true }: { api?:
         }
       >
         <LoginList rows={rows} loaded={logins !== null} noLogins={noLogins} busy={busy} onOpenMenu={openMenu} />
-        {(error || readError) && <ErrorNotice error={error || readError} />}
+        {error ? (
+          <ErrorNotice error={error} />
+        ) : (
+          readError && <ErrorNotice failed={t("Couldn't load saved sign-ins.")} error={readError} />
+        )}
       </Group>
 
       <BrowserSettingToggles api={api} active={active} onError={setError} />

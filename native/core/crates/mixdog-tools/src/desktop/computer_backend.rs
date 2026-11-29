@@ -1712,6 +1712,32 @@ done
         assert_eq!(serde_json::from_str::<Value>(&text_of_first(&listed)).unwrap(), json!({"history": [], "returned": 0}));
     }
 
+    #[tokio::test]
+    async fn list_windows_applies_limit_to_windows_and_text() {
+        let manager = super::super::computer_targets::testing::Scripted::new(|request| {
+            if request["action"] == "list_windows" {
+                Ok(json!({
+                    "text": "Windows:\nhwnd:0x1 | app=a pid=1 class=C | \"One\" | 100x100 at 0,0\nhwnd:0x2 | app=b pid=2 class=C | \"Two\" | 100x100 at 0,0\nhwnd:0x3 | app=c pid=3 class=C | \"Three\" | 100x100 at 0,0",
+                    "windows": [
+                        {"id": "hwnd:0x1", "title": "One", "pid": 1},
+                        {"id": "hwnd:0x2", "title": "Two", "pid": 2},
+                        {"id": "hwnd:0x3", "title": "Three", "pid": 3}
+                    ]
+                }))
+            } else {
+                Ok(json!({"text": "ok"}))
+            }
+        });
+        let backend = ProcessComputerBackend::new(ComputerConfig::new("helper", "list-limit"), manager);
+        let listed = backend
+            .run(ComputerRequest { action: ComputerAction::List, input: json!({"kind": "windows", "limit": 2}) }, CancellationToken::new())
+            .await
+            .unwrap();
+        let text = text_of_first(&listed);
+        assert!(text.contains("hwnd:0x1") && text.contains("hwnd:0x2"), "{text}");
+        assert!(!text.contains("hwnd:0x3"), "third window should be excluded by limit: {text}");
+    }
+
     /// A foreground command arms its session's pointer hold when it ends; another session's foreground command gives it up first, and
     /// the end of a turn gives up the one that is left.
     #[tokio::test]
@@ -2682,6 +2708,8 @@ impl ProcessComputerBackend {
             return Err(ComputerError::Cancelled);
         }
         let lists_windows = matches!(text(&command, "action"), "list_windows" | "window_snapshot");
+        let list_limit =
+            (text(&command, "action") == "list_windows").then(|| command.get("limit").and_then(Value::as_u64).filter(|&n| n > 0).map(|n| n as usize)).flatten();
         let receive = self.send(command, cancel).await?;
         let mut reply = self.wait_reply(receive, timeout, cancel).await?;
         let carried = match &reply {
@@ -2700,6 +2728,9 @@ impl ProcessComputerBackend {
             computer_internal_windows::filter(self, result, cancel).await;
             if narrowed {
                 computer_policy::narrow_window_list(&self.config.session_id, result);
+            }
+            if let Some(limit) = list_limit {
+                apply_window_list_limit(result, limit);
             }
         }
         Ok(reply)
@@ -3185,5 +3216,22 @@ impl DisplayOcr for ProcessComputerBackend {
         command.insert("ocr_language".into(), json!(language));
         command.insert("max_ocr_words".into(), json!(limit));
         self.call_with(command, OCR_IMAGE_TIMEOUT, cancel).await
+    }
+}
+
+fn apply_window_list_limit(result: &mut Map<String, Value>, limit: usize) {
+    let Some(Value::Array(windows)) = result.get_mut("windows") else { return };
+    if windows.len() <= limit {
+        return;
+    }
+    windows.truncate(limit);
+    let visible: std::collections::HashSet<String> = windows
+        .iter()
+        .filter_map(|window| window.get("id").and_then(Value::as_str))
+        .map(computer_internal_windows::normalized)
+        .filter(|id| !id.is_empty())
+        .collect();
+    if let Some(Value::String(listed)) = result.get_mut("text") {
+        *listed = computer_internal_windows::list_text(listed, &visible);
     }
 }

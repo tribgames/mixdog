@@ -4,10 +4,9 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import { describeError } from './ErrorNotice.tsx';
 import {
   describeSourceControlError,
-  sourceControlErrorToastText,
+  sourceControlErrorToast,
   SourceControlErrorNotice,
 } from './SourceControlErrorNotice.tsx';
 
@@ -38,15 +37,16 @@ test('a behind-remote push renders concise guidance with collapsed Git details',
   assert.doesNotMatch(markup, /Error invoking remote method/);
 });
 
-test('short ordinary failures stay compact without redundant details', () => {
+test('an unclassified Git failure heads with fixed copy and keeps Git output behind details', () => {
   const markup = renderToStaticMarkup(
     createElement(SourceControlErrorNotice, {
       error: new Error('Nothing to commit.'),
     })
   );
   assert.match(markup, /Git action failed/);
-  assert.match(markup, /Nothing to commit\./);
-  assert.doesNotMatch(markup, /Show details/);
+  assert.match(markup, /Review the details, then try again\./);
+  assert.doesNotMatch(markup, /Nothing to commit\./);
+  assert.match(markup, /Show details/);
 });
 
 test('authentication failures expose sign-in help without dumping transport noise', () => {
@@ -63,18 +63,15 @@ test('authentication failures expose sign-in help without dumping transport nois
 });
 
 test('a failed push toasts as one classified line with the Git output behind it', () => {
-  const text = sourceControlErrorToastText(rejectedPush);
-  const [headline] = text.split('\n');
-  assert.match(headline, /^Push blocked — /);
-  // The toast renders the FIRST line as its summary; the raw Git output must
-  // stay off it and ride behind the notice's own disclosure.
-  assert.equal(describeError(text).summary, headline);
-  assert.match(text, /\n\nTo https:\/\/github\.com\/tribgames\/mixdog\.git/);
-  assert.doesNotMatch(headline, /rejected|hint:/);
+  const { text, details } = sourceControlErrorToast(rejectedPush);
+  assert.match(text, /^Push blocked — /);
+  // The raw Git output stays off the headline and rides as the toast's details.
+  assert.doesNotMatch(text, /rejected|hint:/);
+  assert.match(details, /^To https:\/\/github\.com\/tribgames\/mixdog\.git/);
 });
 
-test('an ordinary failure toasts as its classified line and carries no empty body', () => {
-  const text = sourceControlErrorToastText(new Error('Nothing to commit.'));
-  assert.equal(text, 'Git action failed — Nothing to commit.');
-  assert.equal(describeError(text).summary, text);
+test('an unclassified failure toasts with the fixed Git line and its output as details', () => {
+  const { text, details } = sourceControlErrorToast(new Error('Nothing to commit.'));
+  assert.equal(text, 'Git action failed — Review the details, then try again.');
+  assert.equal(details, 'Nothing to commit.');
 });

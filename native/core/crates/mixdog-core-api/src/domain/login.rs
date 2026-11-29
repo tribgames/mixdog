@@ -83,6 +83,41 @@ pub enum LoginError {
     Failed(LoginFailure),
 }
 
+impl std::fmt::Display for LoginFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Denied => f.write_str("authorization denied"),
+            Self::Expired => f.write_str("authorization expired"),
+            Self::Unavailable { capability } => write!(f, "{capability} is unavailable"),
+            Self::Failed { message, code } => {
+                if !message.is_empty() {
+                    f.write_str(message)
+                } else if !code.is_empty() {
+                    write!(f, "sign-in failed ({code})")
+                } else {
+                    f.write_str("sign-in failed")
+                }
+            }
+            Self::VerificationRequired { url, .. } => write!(f, "verify the account at {url}"),
+        }
+    }
+}
+
+impl std::error::Error for LoginFailure {}
+
+impl std::fmt::Display for LoginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => f.write_str("another sign-in is already in progress"),
+            Self::InputNotExpected => f.write_str("sign-in input is not expected right now"),
+            Self::Finished => f.write_str("sign-in has already finished"),
+            Self::Failed(failure) => failure.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LoginError {}
+
 /// One running flow, registered by the core under a `LoginFlowId`.
 #[async_trait]
 pub trait LoginSession: Send + Sync {

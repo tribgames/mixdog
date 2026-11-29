@@ -113,7 +113,9 @@ pub fn materialize_working_copy<P: WriteProof>(
     note.note_write(Path::new(&target));
     mixdog_fsio::copy(proof, &source, &target).map_err(|error| error.to_string())?;
     registry.retarget(env, handle, target.clone());
-    lock(handle).reads_source = false;
+    let mut session = lock(handle);
+    session.reads_source = false;
+    session.working_copy_created = true;
     Ok(target)
 }
 

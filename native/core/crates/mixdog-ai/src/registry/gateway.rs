@@ -47,7 +47,7 @@ use crate::transport::BodyStream;
 use crate::providers::compat::adapter::CompatAdapter;
 use crate::providers::compat::creds::OpenCodeGoCredentials;
 use crate::providers::compat::error::opencode_inference_reauth;
-use crate::providers::compat::login::opencode_go::{GATEWAY_AUTH_RECOVERY, GATEWAY_CREDENTIAL, OpenCodeGoAuth, RefreshError};
+use crate::providers::compat::login::opencode_go::{GATEWAY_AUTH_RECOVERY, GATEWAY_CREDENTIAL, OpenCodeGoAuth};
 use crate::providers::compat::profile::Wire;
 use crate::providers::compat::responses::CompatResponsesCodec;
 use crate::providers::compat::xai_transport::{self, XaiSocket};
@@ -269,18 +269,6 @@ impl GoPin {
     }
 }
 
-fn go_auth_error(failure: RefreshError) -> ProviderError {
-    let (kind, status, message) = match failure {
-        RefreshError::Reauth(message, status) => (ErrorKind::Auth, Some(status), format!("OpenCode sign-in expired: {message}")),
-        RefreshError::Failed(message, status) => (ErrorKind::Transient, status, message),
-    };
-    let mut error = ProviderError::new(kind, DeliveryState::NotSent);
-    error.status = status;
-    error.reauth_required = kind == ErrorKind::Auth;
-    error.message = message;
-    error
-}
-
 async fn go_scope<T>(credential: Option<Arc<OpenCodeGoCredentials>>, future: impl std::future::Future<Output = T>) -> T {
     match credential {
         Some(credential) => GATEWAY_CREDENTIAL.scope(credential, GATEWAY_AUTH_RECOVERY.scope((), future)).await,
@@ -331,7 +319,7 @@ impl GatewayReplay {
             }
             Self::OpenCode { pin, engine, headers, inclusive } => {
                 let pin = pin.as_ref().expect("only a pinned sign-in may replay");
-                let credential = pin.auth.refresh_pinned(&pin.credential()).await.map_err(go_auth_error)?;
+                let credential = pin.auth.refresh_pinned(&pin.credential()).await.map_err(ProviderError::from)?;
                 *pin.credentials.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(credential);
                 Self::open_opencode(engine.as_ref(), headers.clone(), request, Some(pin), *inclusive).await.map_err(opencode_inference_reauth)
             }
@@ -978,7 +966,8 @@ impl HttpSend for GatewayHttp {
         if guarded && (300..400).contains(&response.status) {
             if let Some(label) = &self.refusal_label {
                 let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
-                error.message = format!("[{label}] refusing to follow a redirect from {host}");
+                error.message =
+                    format!("{} answered with a redirect from {host}, which is not followed", crate::service::error_text::provider_display_name(label));
                 return Err(error);
             }
             // The SDK reports the refused hop as a connection error caused by the guard.
@@ -1415,7 +1404,10 @@ impl GatewayAdapter {
     fn not_routable(&self, model: &str) -> ProviderError {
         let mut err = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
         err.code = Some("MODEL_NOT_ROUTABLE".into());
-        err.message = format!("[{}] model {model} is not routable: no wire it is served on is offered", self.account.id());
+        err.message = format!(
+            "{} model {model} is not routable: no wire it is served on is offered",
+            crate::service::error_text::provider_display_name(self.account.id().as_str())
+        );
         err
     }
 
@@ -1544,7 +1536,7 @@ impl GatewayAdapter {
 
     async fn pin_go(&self) -> Result<Option<Arc<GoPin>>, ProviderError> {
         let Some(auth) = self.account.opencode_auth() else { return Ok(None) };
-        let (auth, credential) = auth.pin().await.map_err(go_auth_error)?;
+        let (auth, credential) = auth.pin().await.map_err(ProviderError::from)?;
         Ok(Some(Arc::new(GoPin { auth, credentials: Mutex::new(Arc::new(credential)) })))
     }
 

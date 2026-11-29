@@ -53,6 +53,18 @@ pub fn closed_background_tab(name: &str) -> String {
     format!("Closed background tab \"{name}\".")
 }
 
+/// `close_tab` of zero, one, or several background pages: the reply text.
+pub fn closed_background_tabs(names: &[String]) -> String {
+    match names {
+        [] => "No background tabs are open.".to_owned(),
+        [name] => closed_background_tab(name),
+        many => {
+            let quoted: Vec<String> = many.iter().map(|name| format!("\"{name}\"")).collect();
+            format!("Closed {} background tabs: {}.", many.len(), quoted.join(", "))
+        }
+    }
+}
+
 /// `close_tab` aimed at the visible tab: `list_tabs` prints it with the same page id as any other, so a caller naturally aims
 /// close_tab at it. The panel keeps that page for the session, so say what it is instead of sending the caller back to the listing.
 pub fn visible_tab_close_refusal(tab: &str) -> String {

@@ -3,6 +3,7 @@ import { filePreviewTypeForPath } from '../shared/file-preview';
 import type { EditorRecovery } from './editor-pane-model';
 import { errorMessage } from './editor-pane-session-errors';
 import { t } from './i18n';
+import { WordedError } from './worded-error';
 import { beginEditorLoad, editorLoadKey, ensureEditorLoad, now, reportEditorLoadStage } from './renderer-load-metrics';
 
 export interface EditorFileLoad {
@@ -102,7 +103,7 @@ async function readEditorFile(
   retryMissing: boolean
 ): Promise<EditorFileLoad> {
   const reader = api.readProjectFile;
-  if (!reader) throw new Error(t('Desktop file access is unavailable.'));
+  if (!reader) throw new WordedError(t('Desktop file access is unavailable.'));
   const startedAt = now();
   let lastError: unknown;
   const delays = retryMissing ? NEW_FILE_READ_RETRY_DELAYS_MS : ([0] as const);

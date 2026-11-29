@@ -703,7 +703,21 @@ export function LiveActivity({
     // The band repaints once a second (useClock); the reconnect wait is
     // anchored to this clock on first sight and recounted on each repaint.
     retryKey: Number(activity?.retryAt) > 0 ? String(activity?.retryAt) : '',
-    retryInMs: activity?.retryInMs == null ? undefined : Number(activity.retryInMs),
+    retryInMs:
+      activity?.retryInMs != null
+        ? Number(activity.retryInMs)
+        : activity?.waitMs != null
+          ? Number(activity.waitMs)
+          : undefined,
+    // The retry stage's structured fields (`reasonClass`, `attempt`, `max`); an older core sends only its line.
+    retry:
+      activity?.attempt == null
+        ? undefined
+        : {
+            reasonClass: String(activity.reasonClass ?? ''),
+            attempt: Number(activity.attempt),
+            max: activity.max == null ? null : Number(activity.max),
+          },
     anchor: anchorRef.current,
     now: nowMs,
     language,

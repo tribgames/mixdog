@@ -221,8 +221,31 @@ impl ToolSet {
         crate::text::canonical_name(name, self.builtin.iter().map(String::as_str)).unwrap_or(name).to_owned()
     }
 
-    pub(crate) fn read_only(&self, name: &str) -> bool {
+    /// Whether the tool declares every call of it read-only (`readOnlyHint`).
+    pub(crate) fn declares_read_only(&self, name: &str) -> bool {
         self.resolve(name).is_some_and(|t| t.spec().annotations.read_only_hint == Some(true))
+    }
+
+    /// Whether the call changes nothing: its tool declares every call read-only, or its arguments name one of the reading
+    /// operations of a tool that has writing ones too ([`operation_reads`]).
+    pub(crate) fn call_read_only(&self, name: &str, args: &JsonValue) -> bool {
+        self.resolve(name).is_some_and(|tool| tool.spec().annotations.read_only_hint == Some(true) || operation_reads(&tool.spec().name, args))
+    }
+
+    /// Whether the call can record an argument-validation failure ([`RepeatGuards::record`]): its arguments, coerced as it
+    /// runs with them, break its tool's declared input schema. Known from the call alone before its tool runs; a call whose
+    /// tool or schema validator cannot be had can, and one whose arguments did not parse never reaches a tool.
+    pub(crate) fn may_fail_validation(&self, call: &ToolCall) -> bool {
+        if is_invalid_args_marker(&call.arguments) {
+            return false;
+        }
+        let Some(tool) = self.resolve(&call.name) else {
+            return true;
+        };
+        let schema = &self.spec_of(&tool).input_schema;
+        let mut args = call.arguments.clone();
+        crate::coerce::coerce_args_to_schema(&mut args, schema);
+        !jsonschema::validator_for(schema).is_ok_and(|validator| validator.is_valid(&args))
     }
 
     /// The definition of `tool` on this set's surface: a delegated agent's own text and schema where
@@ -252,10 +275,27 @@ impl ToolSet {
     }
 
     /// A read-only result may stand in for an identical call in the same turn
-    /// (`isToolCallDedupEligible`): the tool declares `readOnlyHint`, and the
+    /// (`isToolCallDedupEligible`): the call is read-only ([`Self::call_read_only`]), and the
     /// loaders (`load_tool`, `tool_search`) are read-only but must run to report state.
-    pub(crate) fn dedup_eligible(&self, name: &str) -> bool {
-        !matches!(name, "load_tool" | "tool_search") && self.read_only(name)
+    pub(crate) fn dedup_eligible(&self, name: &str, args: &JsonValue) -> bool {
+        !matches!(name, "load_tool" | "tool_search") && self.call_read_only(name, args)
+    }
+}
+
+/// Whether a call of the tool `name`, whose other calls write, names one of its reading operations, as the tool classifies
+/// its own operations.
+fn operation_reads(name: &str, args: &JsonValue) -> bool {
+    match name {
+        "git" => !mixdog_tools::git::git_call_mutates(args),
+        "github" => !mixdog_tools::github::github_call_mutates(args),
+        "agent" => !mixdog_tools::orch::agent::agent_call_mutates(args),
+        "todo" => !mixdog_tools::state::todo::todo_call_mutates(args),
+        "task" => !mixdog_tools::exec::task_call_mutates(args),
+        "browser" => !mixdog_tools::desktop::browser::browser_call_mutates(args),
+        "memory" => !mixdog_tools::orch::service::memory_call_mutates(args),
+        "tidy" => !mixdog_tools::orch::service::tidy_call_mutates(args),
+        "media" => !mixdog_tools::orch::service::media_call_mutates(args),
+        _ => false,
     }
 }
 
@@ -406,8 +446,8 @@ pub(crate) enum Earlier {
     /// The batch answers it without running it, whatever the guards hold: it records nothing.
     Unrun,
     /// It runs and records its outcome under its guard keys; `guarded` when the repeat guards are asked first and may
-    /// answer it instead.
-    Runs { sig: String, shape_sig: String, guarded: bool },
+    /// answer it instead, `malformed` when it can record a failed validation ([`ToolSet::may_fail_validation`]).
+    Runs { sig: String, shape_sig: String, guarded: bool, malformed: bool },
 }
 
 impl RepeatGuards {
@@ -442,30 +482,25 @@ impl RepeatGuards {
         saved
     }
 
-    /// Whether a guard could fire once `pending_earlier` calls before this one
-    /// finish: a guard needs [`REPEAT_FAIL_LIMIT`] recorded failures.
-    pub(crate) fn could_fire(&self, pending_earlier: usize) -> bool {
-        let limit = REPEAT_FAIL_LIMIT as usize;
-        self.history.len() + pending_earlier >= limit || self.shape.as_ref().is_some_and(|(_, count)| *count as usize + pending_earlier >= limit)
-    }
-
     /// Whether a guard could answer the call keyed `(sig, shape_sig)` when its batch reaches it, once `earlier` (the calls
     /// of the batch before it whose outcomes are not recorded yet) have recorded theirs. Every state the guards can then
     /// be in is judged as [`Self::skip`] judges: each earlier call that runs is recorded by [`Self::record`] as a success,
-    /// a failure or a failed validation, and one the batch answers unrun, or a guard answers in that state, records nothing.
+    /// a failure or, when it is malformed, a failed validation, and one the batch answers unrun, or a guard answers in that
+    /// state, records nothing.
     pub(crate) fn could_answer(&self, earlier: &[Earlier], sig: &str, shape_sig: &str) -> bool {
         let mut states = std::collections::HashSet::from([self.clone()]);
         for call in earlier {
-            let Earlier::Runs { sig: call_sig, shape_sig: call_shape, guarded } = call else { continue };
+            let Earlier::Runs { sig: call_sig, shape_sig: call_shape, guarded, malformed } = call else { continue };
+            let outcomes: &[(bool, bool)] = if *malformed { &[(false, false), (true, false), (true, true)] } else { &[(false, false), (true, false)] };
             states = states
                 .into_iter()
                 .flat_map(|state| {
                     if *guarded && state.answer(call_sig, call_shape).is_some() {
                         return vec![state];
                     }
-                    [(false, false), (true, false), (true, true)]
-                        .into_iter()
-                        .map(|(failed, arg_failure)| {
+                    outcomes
+                        .iter()
+                        .map(|&(failed, arg_failure)| {
                             let mut next = state.clone();
                             next.record(failed, call_sig.clone(), call_shape.clone(), arg_failure);
                             next
@@ -781,7 +816,7 @@ pub(crate) fn intra_turn_duplicates(calls: &[ToolCall], tools: &ToolSet) -> Hash
         if call.id.is_empty() {
             continue;
         }
-        if !tools.dedup_eligible(&call.name) {
+        if !tools.dedup_eligible(&call.name, &call.arguments) {
             first_by_sig.clear();
             continue;
         }
@@ -1409,13 +1444,49 @@ mod tests {
         let call = stuck_call("edit");
         let first = execute_call(call.clone(), Arc::clone(&env)).await;
         assert!(first.conflict);
-        let group: crate::batch::EditGroup = Arc::new(std::sync::Mutex::new((2, 0)));
+        let group: crate::batch::EditGroup = Arc::new(std::sync::Mutex::new(crate::batch::EditGroupState { total: 2, done: 0, skip: 0 }));
         let executed = crate::batch::retry_in_group(call, env, Some(group), first).await;
         assert!(!executed.failed);
-        assert_eq!(*tool.seen.lock().unwrap(), [None, Some(EditOccurrence { expected: 2 })]);
+        assert_eq!(*tool.seen.lock().unwrap(), [None, Some(EditOccurrence { expected: 2, skip: 0 })]);
         let runs = executed.intervals();
         assert_eq!(runs.len(), 2, "{runs:?}");
         assert!(runs[0].1 <= runs[1].0, "the failed run, then the retry: {runs:?}");
+    }
+
+    struct FailingRerun {
+        spec: ToolSpec,
+        calls: std::sync::atomic::AtomicU32,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for FailingRerun {
+        fn spec(&self) -> &ToolSpec {
+            &self.spec
+        }
+        async fn call(&self, _: &ToolContext, _: JsonValue) -> ToolOutcome {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                Err(ToolError::new(ToolErrorCode::Conflict { matches: 2 }, "Error: edit failed (stale first run)"))
+            } else {
+                Err(ToolError::new(ToolErrorCode::Conflict { matches: 3 }, "Error: edit failed (fresh rerun)"))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_group_rerun_returns_fresh_error() {
+        let mut held = stuck_env(None, false, "edit");
+        let tool = Arc::new(FailingRerun { spec: plain("edit", "edit", true, None).spec().clone(), calls: std::sync::atomic::AtomicU32::new(0) });
+        held.env.tools = ToolSet::new(vec![tool as Arc<dyn Tool>]);
+        held.env.clock = Arc::new(Ticking(std::sync::atomic::AtomicI64::new(0)));
+        let env = Arc::new(held.env);
+        let call = stuck_call("edit");
+        let first = execute_call(call.clone(), Arc::clone(&env)).await;
+        assert!(first.conflict);
+        let group: crate::batch::EditGroup = Arc::new(std::sync::Mutex::new(crate::batch::EditGroupState { total: 2, done: 0, skip: 0 }));
+        let executed = crate::batch::retry_in_group(call, env, Some(group), first).await;
+        assert!(executed.failed);
+        assert_eq!(executed.message.text(), "Error: edit failed (fresh rerun)");
     }
 }
 

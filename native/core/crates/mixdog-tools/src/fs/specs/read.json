@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": false
   },
-  "description": "Read file windows or images; tail:N for a file's end. One call per read stage: {file_path, offset, limit} entries for every located site, never a whole large file. Content in context is never read again. Missing paths are reported, never replaced. Directories: list. Binaries: bounded hex. Rows carry no line numbers; `[lines a-b]` gives each block's range. Never count rows: before writing a line number, copy it from grep, code_graph or git diff output; otherwise cite path and symbol.",
+  "description": "Read file windows/images; tail:N for end. One call per stage: {file_path,offset,limit} per site, never whole large files. ~50 KB budget shared across batch entries. Never re-read in-context content. Missing paths reported, never substituted (NFC/NFD matched). Dirs: list. Binaries: bounded hex (offset=bytes). No line numbers; `[lines a-b]` marks ranges. Never count rows: copy line numbers from grep/code_graph/git diff or cite path+symbol.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -46,6 +46,9 @@
                       "type": "integer",
                       "minimum": 1,
                       "maximum": 100000
+                    },
+                    "pages": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -57,7 +60,7 @@
             }
           }
         ],
-        "description": "Overlapping windows of one file merge. A glob fans out to up to 10 newest files; a literal file name takes precedence."
+        "description": "Overlapping windows merge. Glob fans out to <=10 newest files; literal path wins."
       },
       "offset": {
         "type": "integer",
@@ -68,17 +71,17 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 100000,
-        "description": "Maximum line count; default 500 per exact file, at most 25 per glob-expanded file for offset/limit windows. Batch default; PDFs use pages."
+        "description": "Max lines; default 500 (<=25/file on glob); batch default. PDFs use pages."
       },
       "tail": {
         "type": "integer",
         "minimum": 1,
         "maximum": 100000,
-        "description": "Last N lines of each file, not with offset. Overrides limit; very large files may return fewer lines."
+        "description": "Last N lines, not with offset; overrides limit (large files may return fewer)."
       },
       "pages": {
         "type": "string",
-        "description": "PDF page range \"N\" or \"N-M\", 1-based, up to 20 pages per PDF. Applies to every PDF in a batch or glob. Text pages return text; scanned pages in an explicit range return page images or OCR text, depending on model. Without pages, a PDF over 10 pages returns its first 5 pages and page count; a batch may return PDF text only."
+        "description": "PDF \"N\"/\"N-M\", 1-based, <=20 pages; batch/glob default (overridable per entry). Scanned explicit range returns images/OCR. Omitted on >10-page PDF: first 5 pages + count; batch may be text-only."
       }
     },
     "required": [

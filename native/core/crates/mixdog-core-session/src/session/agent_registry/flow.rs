@@ -1748,6 +1748,10 @@ impl TurnSessions for SessionTurns {
         self.directory.deps().side.forget(&thread, crate::session::turn_ops::SideEnd::Unload);
         self.release.release(&thread, reason);
     }
+
+    fn running_tasks(&self, session_id: &str) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
+        mixdog_core_run::run_host::guards::background_tasks(self.directory.deps().work.as_ref(), session_id)
+    }
 }
 
 /// The result a worker's turn hands its owner, with the worker's sensitive values as the marker (its own context keeps
@@ -1923,7 +1927,7 @@ impl SessionTurns {
             .pass(TurnStage::Opening, opening)
             .await
             .map_err(TurnError::new)?
-            .map_err(|error| ended(&stages, format!("agent session {} is unavailable: {error:?}", request.session_id)))?;
+            .map_err(|error| ended(&stages, format!("agent session {} is unavailable: {error}", request.session_id)))?;
         // Where the turn's own rows begin, for the files it produced.
         let message_start = stages.pass(TurnStage::Counting, self.message_count(thread.as_str())).await.map_err(TurnError::new)?;
         // After `entryForSession` (`:108`), and again before the turn is submitted (`:116`, after

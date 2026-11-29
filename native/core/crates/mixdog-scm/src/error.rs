@@ -139,6 +139,19 @@ mod tests {
         assert_eq!(domain(ScmFailure::Io { os_code: None, message: "x".into() }).0.as_deref(), Some("IO_ERROR"));
         assert_eq!(domain(ScmFailure::refused("git-reset-dirty-worktree", "x")).0.as_deref(), Some("git-reset-dirty-worktree"));
     }
+
+    #[test]
+    fn io_failure_display_omits_rust_option_debug_formatting() {
+        assert_eq!(ScmFailure::Io { os_code: None, message: "nothing ran".into() }.to_string(), "nothing ran");
+        assert_eq!(ScmFailure::Io { os_code: Some(5), message: "denied".into() }.to_string(), "denied (os error 5)");
+    }
+}
+
+fn format_io_error(os_code: Option<i32>, message: &str) -> String {
+    match os_code {
+        Some(code) => format!("{message} (os error {code})"),
+        None => message.to_owned(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -184,7 +197,7 @@ pub enum ScmFailure {
         /// Node's own text when one code has several messages; the display stays the code.
         message: Option<Box<str>>,
     },
-    #[error("io error {os_code:?}: {message}")]
+    #[error("{}", format_io_error(*.os_code, .message))]
     Io { os_code: Option<i32>, message: String },
     #[error("object {0:?} is missing")]
     ObjectMissing(ObjectId),

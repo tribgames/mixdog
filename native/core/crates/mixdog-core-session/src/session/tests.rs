@@ -3423,48 +3423,53 @@ async fn the_live_speed_comes_back_after_the_calls_without_a_usage_report_betwee
     assert!(seen[after_calls..].iter().any(|(mode, live)| mode == "requesting" && *live), "the speed comes back after the calls: {seen:?}");
 }
 
+/// The stuck sequence of an agent turn that takes no boundary for a while (an ACP turn whose other calls still run): a
+/// completion is queued while the run's `task wait` is under way and no drain follows. The wait goes on through it, and a
+/// wait begun after it neither ends at once nor is refused. New user input ends a wait and holds the next one off until a
+/// drain delivers it; the drain delivers the completion once with it, and nothing is left that ends or refuses a wait, nor
+/// a turn of its own for the completion.
 #[tokio::test(start_paused = true)]
-async fn input_and_task_notifications_release_the_runs_wait() {
+async fn a_queued_completion_neither_ends_nor_refuses_a_wait_and_input_does_until_delivered() {
     use mixdog_tools::exec::TaskNotifier;
-    use mixdog_tools::exec::WakeReason;
     let rig = Rig::new();
     let wakes = rig.wakes.clone();
-    let reasons: Arc<Mutex<Vec<WakeReason>>> = Arc::default();
-    let seen = reasons.clone();
-    let inputs: Arc<Mutex<Vec<Value>>> = Arc::default();
-    let bodies = inputs.clone();
-    // Told after each wait the run begins, each reason it records and each input it takes.
-    let progress = Arc::new(tokio::sync::Notify::new());
-    let told = progress.clone();
-    // The first run's `task wait`, twice: once released by new input, once by a notification. A queued user message holds every
-    // wait released until a model-call boundary delivers it (`WakeHub::boundary`), so between the two the run takes its boundary,
-    // as the model's next call does, and the queued prompt is delivered into this turn.
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let record = seen.clone();
     let delivered: Arc<Mutex<Vec<Value>>> = Arc::default();
     let given = delivered.clone();
+    // Told after each step the run records; `queued` opens once the completion is in the queue.
+    let progress = Arc::new(tokio::sync::Notify::new());
+    let told = progress.clone();
+    let queued = Arc::new(tokio::sync::Notify::new());
+    let opened = queued.clone();
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = runs.clone();
     rig.set_script(Arc::new(move |run| {
-        let wakes = wakes.clone();
-        let seen = seen.clone();
-        let told = told.clone();
-        let given = given.clone();
-        let first = {
-            let mut bodies = lock(&bodies);
-            bodies.push(run.input_body.clone());
-            bodies.len() == 1
-        };
-        told.notify_waiters();
+        let (wakes, record, given, told, opened) = (wakes.clone(), record.clone(), given.clone(), told.clone(), opened.clone());
+        let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
         Box::pin(async move {
-            for round in 0..usize::from(first) * 2 {
-                let wait = wakes.begin(&run.thread);
-                told.notify_waiters();
-                wait.released().await;
-                lock(&seen).push(wait.wake().expect("released").reason);
-                drop(wait);
-                if round == 0 {
-                    let steers = run.port.take_steers(drain(DrainStage::Terminal)).await.expect("take");
-                    lock(&given).extend(steers.into_iter().map(|steer| steer.content));
-                }
-                told.notify_waiters();
+            if !first {
+                return RunOutcome::Completed(Default::default());
             }
+            run.port.input_durable().await.expect("input durable");
+            let thread = run.thread.clone();
+            let note = |step: String| {
+                lock(&record).push(step);
+                told.notify_waiters();
+            };
+            let wait = wakes.begin(&thread);
+            told.notify_waiters();
+            opened.notified().await;
+            note(format!("completion queued: ended {} refused {}", wait.woken(), wakes.user_pending(&thread)));
+            drop(wait);
+            let wait = wakes.begin(&thread);
+            note(format!("next wait: ended {}", wait.woken()));
+            wait.released().await;
+            note(format!("input: ended {} refused {} next ended {}", wait.woken(), wakes.user_pending(&thread), wakes.begin(&thread).woken()));
+            drop(wait);
+            let steers = run.port.take_steers(drain(DrainStage::Terminal)).await.expect("take");
+            lock(&given).extend(steers.into_iter().map(|steer| steer.content));
+            note(format!("delivered: refused {} next ended {}", wakes.user_pending(&thread), wakes.begin(&thread).woken()));
             RunOutcome::Completed(Default::default())
         })
     }));
@@ -3472,24 +3477,30 @@ async fn input_and_task_notifications_release_the_runs_wait() {
     let handle = start_thread(&directory).await;
     turn(&handle, "build", "op-1").await;
     eventually_on!(&[&progress], || (rig.wakes.active_waits(&handle.id) == 1).then_some(())).await;
-    assert_eq!(turn(&handle, "next", "op-2").await["kind"], "queued");
-    eventually_on!(&[&progress], || (rig.wakes.active_waits(&handle.id) == 1 && lock(&reasons).len() == 1).then_some(())).await;
-    assert_eq!(lock(&delivered).len(), 1, "the boundary delivered the prompt that released the first wait");
-
     directory.finished(&handle.id, "shell", "job-7", "completed", "Async shell task job-7 finished.".into()).await;
-    eventually_on!(&[&progress], || (lock(&reasons).len() == 2).then_some(())).await;
-    assert_eq!(*lock(&reasons), [WakeReason::UserMessage, WakeReason::Notification]);
-
-    // The completion was queued, never a queued prompt; the turn took no boundary after it, so
-    // it runs as its own turn, as a task-notification row.
-    eventually_on!(&[&progress], || (lock(&inputs).len() == 2).then_some(())).await;
-    let bodies = lock(&inputs).clone();
-    assert_eq!(lock(&delivered)[0], "next");
-    assert_eq!(bodies[1]["meta"]["source"], "task-notification");
-    assert_eq!(bodies[1]["meta"]["execution"], json!({ "surface": "shell", "id": "job-7", "status": "completed" }));
-    assert_eq!(bodies[1]["content"], "Async shell task job-7 finished.");
-    assert!(!prompt_list(&handle).iter().any(|p| p.contains("job-7")));
+    eventually_on!(&[&handle.cell.stepped], || {
+        rig.store.records(&handle.id).into_iter().any(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(_))).then_some(())
+    })
+    .await;
+    queued.notify_one();
+    eventually_on!(&[&progress], || (lock(&seen).len() == 2).then_some(())).await;
+    assert_eq!(turn(&handle, "next", "op-2").await["kind"], "queued");
+    eventually_on!(&[&progress], || (lock(&seen).len() == 4).then_some(())).await;
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(
+        *lock(&seen),
+        [
+            "completion queued: ended false refused false",
+            "next wait: ended false",
+            "input: ended true refused true next ended true",
+            "delivered: refused false next ended false",
+        ]
+    );
+    let delivered = lock(&delivered).clone();
+    assert_eq!(delivered.iter().filter(|content| **content == "next").count(), 1, "{delivered:?}");
+    assert_eq!(delivered.iter().filter(|content| **content == "Async shell task job-7 finished.").count(), 1, "{delivered:?}");
+    mixdog_rt::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(runs_started(&rig, &handle.id), 1, "the delivered completion starts no turn of its own");
     assert!(handle.cell.view.load_full().state.queued.as_ref().is_some_and(Vec::is_empty));
 }
 
@@ -3531,6 +3542,66 @@ async fn a_running_turn_takes_a_completion_at_its_next_boundary() {
     assert_eq!(taken[0].content, "job-7 finished.");
     mixdog_rt::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(runs_started(&rig, &handle.id), 1, "a taken completion starts no turn");
+}
+
+/// A completion queued while the run goes on, then consumed by the run's own `task wait` (its `task-completion` row):
+/// neither the run's next boundaries nor a turn of its own deliver it again.
+#[tokio::test(start_paused = true)]
+async fn a_completion_a_wait_consumed_is_not_delivered_again() {
+    use mixdog_tools::exec::TaskNotifier;
+    let rig = Rig::new();
+    let stage = Arc::new(tokio::sync::Notify::new());
+    let done = Arc::new(tokio::sync::Notify::new());
+    let (gate, signal) = (stage.clone(), done.clone());
+    let checks: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let seen = checks.clone();
+    rig.set_script(Arc::new(move |run| {
+        let (gate, signal, seen) = (gate.clone(), signal.clone(), seen.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            signal.notify_one();
+            // Once the completion is queued, the run's wait returns that same task's end as its result row.
+            gate.notified().await;
+            let receipt_row = json!({
+                "role": "tool",
+                "toolCallId": "tc-1",
+                "content": "status: completed",
+                "toolMeta": { "code": "task-completion", "executionId": "job-42", "status": "completed" },
+            });
+            run.port
+                .commit_item(ItemCommit {
+                    iid: mixdog_core_api::ids::ItemId::from("itm-receipt"),
+                    role: Some("tool".into()),
+                    model: true,
+                    visible: true,
+                    body: receipt_row,
+                    prompt: None,
+                })
+                .await
+                .expect("commit receipt");
+            // ACP's answer point peeks; a loop boundary takes.
+            let peeked = run.port.peek_steers(drain(DrainStage::PreSend)).await.expect("peek").len();
+            lock(&seen).push(peeked);
+            let taken = run.port.take_steers(drain(DrainStage::Terminal)).await.expect("take").len();
+            lock(&seen).push(taken);
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "build", "op-1").await;
+    done.notified().await;
+    directory.finished(&handle.id, "shell", "job-42", "completed", "job-42 finished.".into()).await;
+    eventually_on!(&[&handle.cell.stepped], || {
+        rig.store.records(&handle.id).into_iter().any(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(_))).then_some(())
+    })
+    .await;
+    stage.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(*lock(&checks), [0, 0], "no boundary delivers the consumed completion");
+    mixdog_rt::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(runs_started(&rig, &handle.id), 1, "nor does a turn of its own");
+    assert!(handle.cell.view.load_full().state.queued.as_ref().is_some_and(Vec::is_empty));
 }
 
 /// `session-flow/steering.mjs:204` (`drainPendingSteering`, the desktop host's queue): every boundary takes each queued
@@ -7344,7 +7415,17 @@ async fn stage_turn(rig: &Rig, steps: &'static [&'static str], ending: &'static 
                     },
                     "reconnecting" => run
                         .port
-                        .stage("reconnecting".into(), Some(json!({ "message": "Retrying", "retryAt": super::spinner::core_now_ms() + 60_000 })))
+                        .stage(
+                            "reconnecting".into(),
+                            Some(json!({
+                                "reasonClass": "overloaded",
+                                "attempt": 2,
+                                "max": 5,
+                                "waitMs": 60_000,
+                                "message": "Retrying",
+                                "retryAt": super::spinner::core_now_ms() + 60_000,
+                            })),
+                        )
                         .await
                         .expect("shown"),
                     "streaming" => run.port.call_mark(CallMark::Streaming).await.expect("shown"),
@@ -7390,8 +7471,22 @@ async fn a_snapshot_mid_retry_carries_the_wait_left_at_its_delivery() {
     let held = spinner_where(&rig, &run, "reconnecting", |spinner| spinner["mode"] == "reconnecting").await;
     let retry_at = held["retryAt"].as_i64().expect("the deadline is retained");
     assert_eq!(held["verb"], "Retrying");
+    assert_eq!(
+        (held["reasonClass"].as_str(), held["attempt"].as_u64(), held["max"].as_u64(), held["waitMs"].as_u64()),
+        (Some("overloaded"), Some(2), Some(5), Some(60_000))
+    );
     let (before, first, after) = (super::spinner::core_now_ms(), attached_spinner(&run.handle, 1).await, super::spinner::core_now_ms());
-    assert_eq!((first["mode"].as_str(), first["retryAt"].as_i64()), (Some("reconnecting"), Some(retry_at)));
+    assert_eq!(
+        (
+            first["mode"].as_str(),
+            first["retryAt"].as_i64(),
+            first["reasonClass"].as_str(),
+            first["attempt"].as_u64(),
+            first["max"].as_u64(),
+            first["waitMs"].as_u64()
+        ),
+        (Some("reconnecting"), Some(retry_at), Some("overloaded"), Some(2), Some(5), Some(60_000))
+    );
     let first_left = first["retryInMs"].as_i64().expect("the wait left");
     // The wait left is the deadline minus the core's clock at the delivery, which fell between the two readings; the published
     // clock (5) would have made it about 1.7e12.
@@ -7423,7 +7518,18 @@ async fn a_retry_that_succeeds_into_a_tool_only_response_replaces_reconnecting()
     spinner_where(&rig, &run, "reconnecting", |spinner| spinner["mode"] == "reconnecting").await;
     run.gate.notify_one();
     let left = spinner_where(&rig, &run, "responding", |spinner| spinner["mode"] != "reconnecting").await;
-    assert_eq!((left["retryAt"].is_null(), left["retryInMs"].is_null()), (true, true), "{left}");
+    assert_eq!(
+        (
+            left["retryAt"].is_null(),
+            left["retryInMs"].is_null(),
+            left["reasonClass"].is_null(),
+            left["attempt"].is_null(),
+            left["max"].is_null(),
+            left["waitMs"].is_null()
+        ),
+        (true, true, true, true, true, true),
+        "{left}"
+    );
     run.gate.notify_one();
     spinner_where(&rig, &run, "tool-use", |spinner| spinner["mode"] == "tool-use").await;
     run.gate.notify_one();

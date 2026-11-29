@@ -350,21 +350,18 @@ fn refuse(message: impl Into<String>) -> TurnError {
 }
 
 fn preflight_failure_error(failure: PreflightFailure) -> TurnError {
-    let mut message = match &failure.reason {
+    let message = match &failure.reason {
         PreflightReason::QuotaExhausted { refusal } | PreflightReason::Unauthenticated { refusal } | PreflightReason::Unavailable { refusal } => {
             refusal.clone()
         }
     };
-    for line in &failure.skipped {
-        message.push('\n');
-        message.push_str(line);
-    }
+    let data = mixdog_core_session::session::failure_record::with_skipped_fallbacks(json!({}), failure.skipped);
     match failure.reason {
         PreflightReason::QuotaExhausted { .. } => {
-            mixdog_core_session::session::failure_record::quota_turn_error(message, &failure.provider, &failure.model, None, json!({}))
+            mixdog_core_session::session::failure_record::quota_turn_error(message, &failure.provider, &failure.model, None, data)
         }
-        PreflightReason::Unauthenticated { .. } => mixdog_core_session::session::failure_record::auth_turn_error(message, &failure.provider, json!({})),
-        PreflightReason::Unavailable { .. } => refuse(message),
+        PreflightReason::Unauthenticated { .. } => mixdog_core_session::session::failure_record::auth_turn_error(message, &failure.provider, data),
+        PreflightReason::Unavailable { .. } => TurnError { message, data, provider_error: None },
     }
 }
 
@@ -703,7 +700,7 @@ mod unserved_provider_tests {
     fn a_route_that_cannot_run_says_which_provider_why_and_what_to_do() {
         let cause = "[provider] Failed to init \"cursor-oauth\": not signed in — run /login";
         let message = not_available("cursor-oauth", None, None, Some(cause), false).message;
-        assert_eq!(message, "Cursor OAuth is not available: not signed in. Sign in under /providers, or add an API key there.");
+        assert_eq!(message, "Cursor OAuth is not available: not signed in. Sign in or add an API key in Providers.");
 
         let removed_custom = not_available("custom-removed", None, None, None, false).message;
         assert_eq!(removed_custom, "Custom provider \"custom-removed\" is not configured or unavailable in Settings.");

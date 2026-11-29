@@ -97,6 +97,28 @@ mod tests {
         let ask = super::spec_from_def(include_str!("../state/defs/ask_user.json"), false, &[]);
         assert_eq!((ask.annotations.read_only_hint, ask.annotations.idempotent_hint, ask.annotations.agent_hidden), (Some(true), Some(false), Some(true)));
     }
+
+    #[test]
+    fn media_schema_matches_updated_tool_contract() {
+        let spec = super::spec_from_def(include_str!("defs/media.json"), true, &[]);
+        assert!(!spec.description.contains("Returns final results in this call"));
+        let props = spec.input_schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("overwrite"));
+        assert!(props.contains_key("assetId"));
+    }
+
+    #[test]
+    fn port_error_display_formats_human_text_without_debug_syntax() {
+        use super::PortError;
+        assert_eq!(PortError::Failed { capability: "threads".into(), message: "thread not found".into() }.to_string(), "thread not found");
+        assert_eq!(PortError::Failed { capability: "threads".into(), message: String::new() }.to_string(), "threads failed");
+        assert_eq!(PortError::Unavailable { capability: "update".into(), message: String::new() }.to_string(), "update is unavailable");
+        assert_eq!(PortError::NotFound { target: "thread".into(), message: String::new() }.to_string(), "thread not found");
+        assert_eq!(PortError::Invalid { field: "threadId".into(), reason: String::new() }.to_string(), "invalid threadId");
+        assert_eq!(PortError::Denied("not allowed".into()).to_string(), "not allowed");
+        assert_eq!(PortError::Refused { rule: "policy".into(), message: String::new() }.to_string(), "refused by policy");
+        assert_eq!(PortError::Cancelled.to_string(), "cancelled");
+    }
 }
 /// A failure reported by a port (the session, agent, catalog, host and service seams a tool
 /// front end sits on). Mapped to a typed [`ToolError`] in exactly one place.
@@ -130,6 +152,32 @@ pub enum PortError {
     },
     Cancelled,
 }
+
+impl std::fmt::Display for PortError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid { field, reason } if reason.is_empty() => write!(f, "invalid {field}"),
+            Self::Invalid { reason, .. } => f.write_str(reason),
+            Self::Denied(message)
+            | Self::Refused { message, .. }
+            | Self::Unavailable { message, .. }
+            | Self::NotFound { message, .. }
+            | Self::Failed { message, .. }
+                if !message.is_empty() =>
+            {
+                f.write_str(message)
+            }
+            Self::Denied(_) => f.write_str("permission denied"),
+            Self::Refused { rule, .. } => write!(f, "refused by {rule}"),
+            Self::Unavailable { capability, .. } => write!(f, "{capability} is unavailable"),
+            Self::NotFound { target, .. } => write!(f, "{target} not found"),
+            Self::Failed { capability, .. } => write!(f, "{capability} failed"),
+            Self::Cancelled => f.write_str("cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for PortError {}
 
 impl From<PortError> for ToolError {
     fn from(error: PortError) -> Self {

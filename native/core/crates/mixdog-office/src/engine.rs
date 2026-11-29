@@ -114,20 +114,21 @@ impl AuthorReads for AuthoringReads {
 
 /// The finalize stage's `closeSession(session, { save: false })` for the code that creates and authors: the session's Office document
 /// closed, the session released and forgotten.
-pub struct Closer<'a, H> {
+pub struct Closer<'a, P, H> {
+    pub proof: &'a P,
     pub host: &'a H,
     pub registry: &'a Registry,
     pub env: &'a DesignEnvironment,
     pub reviews: &'a ReviewSnapshots,
 }
 
-impl<H: Host> SessionCloser for Closer<'_, H> {
+impl<P: WriteProof, H: Host> SessionCloser for Closer<'_, P, H> {
     async fn close(&self, handle: &SessionHandle) -> Result<(), String> {
         let (id, signal) = {
             let session = lock(handle);
             (session.id.clone(), session.active_signal.clone())
         };
-        crate::actions::finalize::session_save::close_session(self.host, self.registry, self.env, handle, false, signal.as_ref()).await?;
+        crate::actions::finalize::session_save::close_session(self.proof, self.host, self.registry, self.env, handle, false, true, signal.as_ref()).await?;
         self.reviews.forget(&id);
         Ok(())
     }
@@ -248,6 +249,35 @@ impl<P: Platform> Engine<P> {
         self.pins.lock().unwrap_or_else(PoisonError::into_inner).is_pinned(thread)
     }
 
+    /// Releases every session owned by `thread` without saving, clearing any active transaction artifacts,
+    /// its registry entry, review snapshot, and delivery receipt.
+    pub async fn release_thread(&self, thread: &str) {
+        let owned = self.pins.lock().unwrap_or_else(PoisonError::into_inner).release_thread(thread);
+        if owned.is_empty() {
+            return;
+        }
+        let env = self.platform.design_environment();
+        for id in owned {
+            self.reviews.forget(&id);
+            self.deliveries.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+            let Some(handle) = self.registry.get(&id) else { continue };
+            let transaction = {
+                let mut session = lock(&handle);
+                let data_dir = session.data_dir.clone();
+                session.state.close().map(|tx| (data_dir, tx))
+            };
+            if let Some((data_dir, tx)) = transaction {
+                crate::transactions::clear_transaction_artifacts(&Unlaned, &data_dir, &tx.id, &tx.checkpoint, &tx.baseline_pdf);
+            }
+            if crate::actions::finalize::session_save::close_session(&Unlaned, self.platform.office(), &self.registry, env, &handle, false, true, None)
+                .await
+                .is_err()
+            {
+                self.registry.release(env, &handle);
+            }
+        }
+    }
+
     /// `closeOfficeSessions`: every session host of the Office transport gets its cleanup, and this returns once each has gone or
     /// its grace lapsed.
     pub async fn shutdown(&self) {
@@ -346,7 +376,7 @@ impl<P: Platform> Engine<P> {
         let design = mixdog_office_design::library::Context { lane, env: platform.design_environment(), fetch: platform.fetch(), indexer: platform.indexer() };
         let converter = SofficeConverter { soffice: Soffice::process(), proof: lane, cancel: Some(&*abort) };
         let env = SessionEnv { design: &design, note: note.as_ref(), registry: &self.registry, host: office, legacy: &converter, data_dir, cwd, cancel: None };
-        let closer = Closer { host: office, registry: &self.registry, env: platform.design_environment(), reviews: &self.reviews };
+        let closer = Closer { proof: lane, host: office, registry: &self.registry, env: platform.design_environment(), reviews: &self.reviews };
         let render = SystemRender::new(lanes, office.clone(), Arc::clone(&fonts), Arc::clone(note));
         let held = std::mem::take(&mut *self.deliveries.lock().unwrap_or_else(PoisonError::into_inner));
         let author = SystemAuthor {

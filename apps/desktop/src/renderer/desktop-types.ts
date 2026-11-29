@@ -109,11 +109,17 @@ export type Approval = RecordValue & {
   args?: unknown;
   cwd?: string;
 };
+export type ToastAction = { label: string; run(): void };
 export type Toast = RecordValue & {
   id?: string | number;
   text?: string;
   message?: string;
   tone?: string;
+  /** The raw error behind a fixed headline (`text`); shown only under "Show details". */
+  details?: string;
+  /** `text` is the app's own sentence: an error toast heads with it as written. */
+  headline?: boolean;
+  action?: ToastAction;
 };
 export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'abandoned';
 export type TodoTask = {

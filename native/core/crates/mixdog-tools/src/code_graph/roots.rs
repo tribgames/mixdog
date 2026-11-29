@@ -86,6 +86,12 @@ fn within(root: &Path, candidate: &Path) -> bool {
     candidate.starts_with(root)
 }
 
+/// Case-insensitive (on Windows) prefix check using the shared `path_key` rule.
+pub(super) fn path_within_root(root: &Path, candidate: &Path) -> bool {
+    let (r, c) = (path_key(root), path_key(candidate));
+    c == r || c.starts_with(&format!("{r}/"))
+}
+
 fn is_wildcard(file: &str) -> bool {
     file.contains(['*', '?', '[', ']', '{', '}'])
 }
@@ -313,10 +319,17 @@ pub(super) fn resolve_file_anchor_root(name: &str, file_arg: &str, base: &Path, 
     if !abs.exists() {
         return Ok(FileAnchor::Error(format!("Error: {name}: file not found: {file_arg}")));
     }
-    if within(base, &abs) || explicit {
+    if path_within_root(base, &abs) || explicit {
         return Ok(FileAnchor::Root(None));
     }
-    let root = if abs.is_dir() { find_dir_project_root(&abs, true) } else { file_project_root(&abs, true).or_else(|| bounded_exact_file_root(&abs)) };
+    let root = if abs.is_dir() {
+        find_dir_project_root(&abs, true).or_else(|| {
+            let is_home = dirs::home_dir().is_some_and(|h| path_key(&abs_from(Path::new(""), &h.to_string_lossy())) == path_key(&abs));
+            (!is_filesystem_root(&abs) && !is_home && child_project_roots(&abs, 2).is_empty()).then(|| abs.clone())
+        })
+    } else {
+        file_project_root(&abs, true).or_else(|| bounded_exact_file_root(&abs))
+    };
     match root {
         Some(root) => Ok(FileAnchor::Root(Some(root))),
         None => Err(format!(

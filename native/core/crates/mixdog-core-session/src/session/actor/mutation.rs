@@ -323,7 +323,7 @@ impl SessionActor {
             // A patch fenced on where the thread stands (an owner close's stamp for an idle thread, `whileIdle`; a
             // job's cancel for the turn it submitted, `whileTurn`): decided here, where the thread's turns start and
             // end, so it lands on a thread that stands elsewhere in no order of the two.
-            let at_work = self.run.is_some() || self.starting || self.deferred_start.is_some() || !self.projected.queue.is_empty();
+            let at_work = self.run.is_some() || self.starting || self.deferred_start.is_some() || self.queue_holds_work();
             let moved = match req.params.get("whileTurn").and_then(Value::as_str) {
                 Some(turn) => self.run.as_ref().is_none_or(|run| run.turn.as_str() != turn),
                 None => req.params.get("whileIdle") == Some(&Value::Bool(true)) && at_work,
@@ -642,7 +642,7 @@ impl SessionActor {
         let display = Display::Queued(self.deps.transcript.queued(&qid, &entry));
         let records = vec![(record, Class::Normal, display, Vec::new())];
         // New input ends the running turn's passive `task wait` / shell hold, as today.
-        self.deps.wakes.interrupt(&self.id, WakeReason::UserMessage, None);
+        self.deps.wakes.user_input(&self.id);
         Ok(Plan { kind: PlanKind::Records(records, Vec::new()), value, after: None, prompt: user_prompt })
     }
 
@@ -949,7 +949,7 @@ impl SessionActor {
             owner: header.get("ownerSessionId").cloned(),
             parent: header.get("parentSessionId").cloned(),
             busy: self.turn_busy() || self.turn_pending() || self.compactions > 0,
-            queued: !self.projected.queue.is_empty(),
+            queued: self.queue_holds_work(),
             approvals: !self.projected.approvals.is_empty(),
         };
         // The first step only records them: the thread's open or create answers after it, so no preparation held it before.

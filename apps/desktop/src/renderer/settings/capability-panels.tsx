@@ -261,7 +261,7 @@ function OutputStylePanel(context: PanelContext) {
   return (
     <>
       {failure ? (
-        <ErrorNotice error={failure} role="status" />
+        <ErrorNotice failed={t("Couldn't load output styles.")} error={failure} role="status" />
       ) : (
         <ChoicePanel
           title={t('Response style')}
@@ -577,10 +577,7 @@ function DesktopPowerGroup() {
     );
   };
   return (
-    <Group
-      title={t('Power')}
-      description={t('Prevent sleep while agents work so long runs don’t stall.')}
-    >
+    <Group title={t('Power')} description={t('Prevent sleep while agents work so long runs don’t stall.')}>
       <ToggleRow
         title={t('Keep system awake while working')}
         checked={keepAwake}

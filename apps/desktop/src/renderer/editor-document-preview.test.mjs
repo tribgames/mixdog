@@ -142,7 +142,7 @@ test('a desktop Office conversion failure falls back to the binary notice withou
   };
   const { root, session } = await mountSession(api, 'docs/deck.pptx');
   try {
-    assert.match(session.current.documentError, /converter missing/);
+    assert.match(session.current.documentError.error.message, /converter missing/);
     assert.equal(session.current.documentPreview, null);
     assert.equal(session.current.load.binary, true);
     assert.equal(session.current.error, '');
@@ -169,7 +169,7 @@ test('a remote document that cannot be converted keeps the binary notice', async
   };
   const { root, session } = await mountSession(api, 'docs/budget.xlsx');
   try {
-    assert.match(session.current.documentError, /LibreOffice/);
+    assert.match(session.current.documentError.error.message, /LibreOffice/);
     assert.equal(session.current.preview, null);
     assert.equal(session.current.documentPreview, null);
     assert.equal(session.current.load.binary, true, 'the binary notice is what stays on screen');
@@ -526,8 +526,10 @@ test('a failed install shows the error and offers Install again', async (t) => {
   const { root, host } = await mountFallback(api, 'docs/a.docx');
   try {
     await act(async () => installButton(host).click());
-    assert.match(host.textContent, /winget exited with 1/);
+    assert.match(host.textContent, /LibreOffice could not be installed/);
     assert.match(host.textContent, /Extensions → Built-in → Office/);
+    await act(async () => host.querySelector('.error-notice [aria-expanded]').click());
+    assert.match(host.querySelector('.error-notice-details').textContent, /winget exited with 1/);
     assert.match(installButton(host).textContent, /Install again/);
     assert.equal(installButton(host).disabled, false);
     assert.equal(calls.previews, 1, 'a failed install does not retry the preview');

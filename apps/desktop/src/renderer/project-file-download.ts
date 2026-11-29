@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import { showDesktopToast } from './desktop-toasts';
+import { showErrorToast } from './desktop-toasts';
 import { explorerAbsolutePath } from './explorer-tree-model';
 import { fileDownloadBlockedReason, startFileDownload } from './file-download-panel';
 import {
@@ -31,7 +31,7 @@ export async function startProjectFileDownload(
   const rel = relPath.replace(/\\/g, '/').replace(/^\.?\//, '');
   const blocked = await downloadBlockedReason(sessionId);
   if (blocked || !rel) {
-    showDesktopToast(blocked || fileDownloadReasonMessage('unavailable'), 'error');
+    showErrorToast(blocked || fileDownloadReasonMessage('unavailable'));
     return;
   }
   const label = name || rel.split('/').at(-1) || rel;
@@ -46,7 +46,7 @@ export async function startProjectFileDownload(
 export async function startFolderDownload(sessionId: string, path: string, name?: string): Promise<void> {
   const blocked = await downloadBlockedReason(sessionId);
   if (blocked || !path) {
-    showDesktopToast(blocked || fileDownloadReasonMessage('unavailable'), 'error');
+    showErrorToast(blocked || fileDownloadReasonMessage('unavailable'));
     return;
   }
   const base =

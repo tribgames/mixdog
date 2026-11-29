@@ -355,7 +355,7 @@ pub(crate) fn live_end_row(
     // The turn's identity is in every live row (`beginTurn`); a turn whose input row states none takes the one its
     // completion records.
     row.entry("attemptId").or_insert_with(|| json!(facts.attempt()));
-    for key in ["quota", "errorKind"] {
+    for key in ["quota", "errorKind", "skippedFallbacks"] {
         if let Some(value) = record.get(key) {
             row.insert(key.into(), value.clone());
         }

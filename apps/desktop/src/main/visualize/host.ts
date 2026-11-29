@@ -12,6 +12,7 @@ import {
 } from '../../shared/visualize';
 import { INLINE_CHART_RENDERED } from '../../shared/visualize-inline-page';
 import { visualizeInspectScript } from '../../shared/visualize-inspect';
+import { visualizeOverlayScript } from '../../shared/visualize-annotations';
 import { actScriptStillRunning, runActSteps } from './act-steps';
 import {
   actPageOffscreen,
@@ -331,6 +332,24 @@ export function createDesktopVisualize(options: {
         throw error;
       }
       return annotatePanes(window, tab, marks);
+    },
+    async annotateOffscreen(pane, allowNetwork, { marks, viewport, roots }) {
+      const read = await inspectPageOffscreen(pane.url, allowNetwork, visualizeOverlayScript(marks), {
+        ...(viewport ? { viewport } : {}),
+        roots,
+      });
+      const raw = read.data as { invalid?: unknown; marks?: unknown } | null;
+      const result = {
+        invalid: Array.isArray(raw?.invalid) ? raw.invalid.map(String) : [],
+        marks: Array.isArray(raw?.marks)
+          ? raw.marks.map((entry: { selector?: unknown; label?: unknown; count?: unknown }) => ({
+              selector: String(entry?.selector ?? ''),
+              label: String(entry?.label ?? ''),
+              count: Number(entry?.count ?? 0),
+            }))
+          : [],
+      };
+      return { result, problems: read.problems };
     },
     // Screen reading runs in the desktop window's own pane frames.
     async inspect(sessionId, tab, request) {

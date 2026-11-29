@@ -567,7 +567,7 @@ export interface DesktopModelCatalogOptions {
   force?: boolean;
   refresh?: boolean;
   quick?: boolean;
-  /** The reply is `{ models, completeProviders }` instead of the bare rows. */
+  /** The reply is `{ models, completeProviders, failedProviders }` instead of the bare rows. */
   withCatalogState?: boolean;
 }
 

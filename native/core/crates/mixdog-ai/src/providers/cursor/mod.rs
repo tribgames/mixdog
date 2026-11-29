@@ -97,8 +97,10 @@ pub const RUN_PATH: &str = "/agent.v1.AgentService/Run";
 pub const AVAILABLE_MODELS_PATH: &str = "/aiserver.v1.AiService/AvailableModels";
 pub const MODELS_PATH: &str = "/agent.v1.AgentService/GetUsableModels";
 
+/// An answer that does not decode comes back the same until the client or the endpoint changes.
 fn pb_error(detail: &str) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
+    error.lasting = true;
     error.message = format!("Cursor protobuf: {detail}");
     error
 }
@@ -357,7 +359,7 @@ impl CursorAdapter {
         if let Some(models) = self.catalog.load_full() {
             return Ok((*models).clone());
         }
-        let (models, discovery) = self.discover_models(access_token).await;
+        let (models, discovery, _) = self.discover_models(access_token).await;
         // The picker may have installed a live catalog while this send was fetching: it is newer than anything this
         // discovery found, and better than the static list, so it answers first.
         if discovery != Discovery::Live {
@@ -375,25 +377,28 @@ impl CursorAdapter {
     /// The live catalog with Node's backoff (`getCursorModels`): three attempts after 0.5, 1.5 and 3 s, each
     /// `AvailableModels` then the legacy `GetUsableModels`; the static list answers when none gave a row, flagged so
     /// it is never kept. A sign-in the primary call refuses is refused again after any wait, so that refusal answers the
-    /// static list at once.
-    pub async fn discover_models(&self, access_token: &str) -> (Vec<CursorModel>, Discovery) {
+    /// static list at once. The static list comes with the failure that left it standing in: the refusal, else the last
+    /// failure an attempt met.
+    pub async fn discover_models(&self, access_token: &str) -> (Vec<CursorModel>, Discovery, Option<ProviderError>) {
+        let mut failed = None;
         for delay in [None, Some(Duration::from_millis(500)), Some(Duration::from_millis(1_500)), Some(Duration::from_millis(3_000))] {
             if let Some(delay) = delay {
                 mixdog_rt::time::sleep(delay).await;
             }
             // The sign-in is judged by the primary call's answer; the legacy call only stands in for its rows.
             match self.fetch_models(access_token).await {
-                Ok(models) if !models.is_empty() => return (models, Discovery::Live),
-                Err(error) if is_sign_in_refusal(&error) => return (models::fallback_models(), Discovery::Refused),
-                _ => {}
+                Ok(models) if !models.is_empty() => return (models, Discovery::Live, None),
+                Err(error) if is_sign_in_refusal(&error) => return (models::fallback_models(), Discovery::Refused, Some(error)),
+                Err(error) => failed = Some(error),
+                Ok(_) => {}
             }
-            if let Ok(models) = self.fetch_usable_models(access_token).await
-                && !models.is_empty()
-            {
-                return (models, Discovery::Live);
+            match self.fetch_usable_models(access_token).await {
+                Ok(models) if !models.is_empty() => return (models, Discovery::Live, None),
+                Err(error) => failed = Some(error),
+                Ok(_) => {}
             }
         }
-        (models::fallback_models(), Discovery::Fallback)
+        (models::fallback_models(), Discovery::Fallback, failed)
     }
 
     /// One legacy `GetUsableModels` request.
@@ -576,12 +581,13 @@ impl ModelListing for CursorAdapter {
         Ok(self.listed().await?.0)
     }
 
-    /// [`Self::list_models`], with the static list stated as the seed: it is never recorded as the account's answer, so the
-    /// catalog asks again once its backoff passed. A sign-in that needs a new sign-in is the exception: its static list
-    /// is the provider's settled answer until the user signs in again.
+    /// [`Self::list_models`], with the static list stated as the seed and the failure that left it standing in: it is
+    /// never recorded as the account's answer, so the catalog says why and asks again once its backoff passed. A sign-in
+    /// that needs a new sign-in is the exception: its static list is the provider's settled answer until the user signs
+    /// in again.
     async fn list_roster(&self) -> Result<ListedRoster, ProviderError> {
         let before = self.roster_identity().await;
-        let (rows, discovery) = self.listed().await?;
+        let (rows, discovery, cause) = self.listed().await?;
         let identity = self.roster_identity().await;
         if before != identity {
             let mut error = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
@@ -592,7 +598,7 @@ impl ModelListing for CursorAdapter {
             Discovery::Live | Discovery::SignedOut => Provenance::Fetched,
             Discovery::Fallback | Discovery::Refused => Provenance::Seed,
         };
-        Ok(ListedRoster { rows, provenance, identity })
+        Ok(ListedRoster { rows, provenance, identity, cause, rest: None, on_published: None })
     }
 }
 
@@ -600,22 +606,23 @@ impl CursorAdapter {
     /// One listing. A sign-in already refused sends nothing and answers the static list. A refusal of the sign-in this
     /// listing was sent on is acted on as a send's is: that one is renewed, and the listing runs once more on the renewed
     /// token, or it is marked for a new sign-in when its renewal is refused too.
-    async fn listed(&self) -> Result<(Vec<ModelRecord>, Discovery), ProviderError> {
-        let (models, discovery) = match self.tokens.access_token().await {
+    async fn listed(&self) -> Result<(Vec<ModelRecord>, Discovery, Option<ProviderError>), ProviderError> {
+        let (models, discovery, cause) = match self.tokens.access_token().await {
             Ok(access) => match self.discover_models(&access.token).await {
-                (_, Discovery::Refused) => match self.tokens.after_rejection(&access).await {
+                (_, Discovery::Refused, refusal) => match self.tokens.after_rejection(&access).await {
                     Ok(renewed) if renewed.token != access.token => self.discover_models(&renewed.token).await,
-                    Ok(_) => (models::fallback_models(), Discovery::Refused),
+                    Ok(_) => (models::fallback_models(), Discovery::Refused, refusal),
                     // A refused renewal is no proof the stored sign-in is marked (another process may have renewed it
                     // meanwhile): only the token step reading a marked sign-in settles, on the next ask.
                     Err(error) => {
                         tracing::warn!(provider = self.id.as_str(), kind = ?error.kind, "[cursor] the refused sign-in was not renewed");
-                        (models::fallback_models(), Discovery::Refused)
+                        (models::fallback_models(), Discovery::Refused, Some(error))
                     }
                 },
                 discovered => discovered,
             },
-            Err(error) if is_sign_in_refusal(&error) => (models::fallback_models(), Discovery::SignedOut),
+            // A settled answer: nothing stands in for it, so no failure comes with it.
+            Err(error) if is_sign_in_refusal(&error) => (models::fallback_models(), Discovery::SignedOut, None),
             Err(error) => return Err(error),
         };
         let rows: Vec<ModelRecord> = listing::rows(&models, self.id.as_str()).into_iter().map(listing_row::record).collect();
@@ -626,7 +633,7 @@ impl CursorAdapter {
             self.catalog.store(Some(Arc::new(models)));
             self.rows.replace(rows.iter().map(|row| std::sync::Arc::new(crate::catalog::stored_row(&self.id, row.clone()))).collect());
         }
-        Ok((rows, discovery))
+        Ok((rows, discovery, cause))
     }
 }
 #[async_trait]

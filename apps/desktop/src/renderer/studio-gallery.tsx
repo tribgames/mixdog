@@ -97,7 +97,9 @@ function PendingTile({
       {pending.status === 'failed' && (
         <div className="studio-tile-open">
           <ErrorNotice
-            error={pending.error || t('Generation failed')}
+            {...(pending.error && !pending.errorWorded
+              ? { error: pending.error }
+              : { summary: pending.error || t('Generation failed') })}
             onRetry={() => onRetry(pending)}
             onDismiss={() => onDismiss(pending.id)}
           />

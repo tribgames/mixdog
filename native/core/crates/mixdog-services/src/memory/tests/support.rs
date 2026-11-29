@@ -90,7 +90,7 @@ impl TestPg {
     pub async fn db(&self, schema: Schema) -> Db {
         match &self.home {
             Home::Own => Db::open(&self.cluster, schema, crate::memory::lifecycle::Scope::new()).await.expect("db opens"),
-            Home::Shared { port, database } => Db::open_in(*port, database, schema).expect("db opens"),
+            Home::Shared { database, .. } => Db::open_in(&self.cluster.served(), database, schema).expect("db opens"),
         }
     }
 

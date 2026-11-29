@@ -18,7 +18,8 @@ export interface EditorGraphContext {
   applyWorkspaceEdit?: (edit: unknown, confirmationLabel?: string) => Promise<boolean>;
   lspCapabilities?: DesktopLspCapabilities;
   onOutline?: (rows: EditorOutlineItem[]) => void;
-  onLanguageError?: (message: string) => void;
+  /** '' clears; a failure is shown as a notice (a WordedError heads with its sentence). */
+  onLanguageError?: (reason: unknown) => void;
   startCallHierarchy?: () => void;
 }
 

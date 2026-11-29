@@ -313,6 +313,7 @@ fn turn_end_item(row: &Row, ctx: &Ctx<'_>) -> Option<ThreadItem> {
     let error_details = take_str(&mut row, "errorDetails");
     let error_kind = take_as::<serde_json::Map<String, Value>>(&mut row, "errorKind");
     let quota = take_as::<serde_json::Map<String, Value>>(&mut row, "quota");
+    let skipped_fallbacks = take_as::<Vec<mixdog_protocol::SkippedFallback>>(&mut row, "skippedFallbacks").filter(|list| !list.is_empty());
     let meta = meta_of(&mut row, ctx);
     Some(ThreadItem::TurnEnd {
         id: item_id(&id),
@@ -325,6 +326,7 @@ fn turn_end_item(row: &Row, ctx: &Ctx<'_>) -> Option<ThreadItem> {
         error_details,
         error_kind,
         quota,
+        skipped_fallbacks,
         meta: finish(meta, row),
     })
 }
@@ -527,17 +529,19 @@ fn row_bytes(row: &Row) -> usize {
 /// The byte length of the row an imported display record shows (its body, with the id the
 /// item carries).
 pub fn display_bytes(record: &ItemRecord, body: &Value) -> Option<usize> {
-    let mut row = body.as_object()?.clone();
+    let stored = super::transcript_response::stored_row(record.iid.as_str(), body);
+    let mut row = stored.as_ref().unwrap_or(body).as_object()?.clone();
     if !row.get("id").is_some_and(Value::is_string) {
         row.insert("id".into(), json!(record.iid.as_str()));
     }
     Some(row_bytes(&row))
 }
-/// The item of a display record: its body is the row shown, verbatim. A turn's end stored as a display item
-/// ([`TurnEndForm::Display`]) is one: the end row the transcript holds when the turn closes ([`live_end`]), under the
-/// record's turn.
+/// The item of a display record: its body is the row shown, verbatim, or a completion's card stored as the completion it
+/// shows ([`super::transcript_response::stored_row`]). A turn's end stored as a display item ([`TurnEndForm::Display`]) is
+/// one: the end row the transcript holds when the turn closes ([`live_end`]), under the record's turn.
 pub fn display_item(record: &ItemRecord, body: &Value) -> Option<ThreadItem> {
-    let mut row = body.as_object()?.clone();
+    let stored = super::transcript_response::stored_row(record.iid.as_str(), body);
+    let mut row = stored.as_ref().unwrap_or(body).as_object()?.clone();
     if !row.get("id").is_some_and(Value::is_string) {
         row.insert("id".into(), json!(record.iid.as_str()));
     }

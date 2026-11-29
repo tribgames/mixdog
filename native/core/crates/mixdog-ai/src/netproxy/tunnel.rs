@@ -73,15 +73,21 @@ impl AsyncWrite for Conn {
 
 #[derive(Debug)]
 pub enum TunnelError {
-    Dns,
+    /// The proxy's name did not resolve. `definite` when the resolver answered that it has no address (or the proxy URL
+    /// does not parse), rather than giving no answer.
+    Dns {
+        definite: bool,
+    },
     /// The proxy could not be reached.
     Connect(io::Error),
     /// The proxy answered, and did not agree to the tunnel. `code` is the code
-    /// undici's fetch path reports; the raw-socket path reports `EPROXY`.
+    /// undici's fetch path reports; the raw-socket path reports `EPROXY`. `lasting` when the answer says it stays so until
+    /// the proxy settings change, rather than a busy or failing proxy.
     Refused {
         message: String,
         status: Option<u16>,
         code: String,
+        lasting: bool,
     },
     /// The proxy dropped the connection or broke the protocol mid-handshake
     /// (undici's `ProxyConnectionError`).
@@ -107,6 +113,15 @@ impl TlsFailure {
             _ => None,
         }
     }
+
+    /// rustls refused the handshake (a certificate, the protocol) or the host has no TLS name: it stays so until the URL,
+    /// the proxy or the trust settings change, unlike a socket closed or stalled mid-handshake, or the peer's
+    /// `internal_error` alert, which reports a fault of its own unrelated to this client (RFC 8446 §6.2).
+    pub fn refused(&self) -> bool {
+        let peer_fault = |error: &rustls::Error| matches!(error, rustls::Error::AlertReceived(rustls::AlertDescription::InternalError));
+        self.error.get_ref().and_then(|error| error.downcast_ref::<rustls::Error>()).is_some_and(|error| !peer_fault(error))
+            || self.error.kind() == io::ErrorKind::InvalidInput
+    }
 }
 
 impl TunnelError {
@@ -124,7 +139,7 @@ impl TunnelError {
 impl std::fmt::Display for TunnelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TunnelError::Dns => f.write_str("The proxy host could not be resolved"),
+            TunnelError::Dns { .. } => f.write_str("The proxy host could not be resolved"),
             TunnelError::Connect(error) | TunnelError::Io(error) | TunnelError::Dropped(error) => error.fmt(f),
             TunnelError::Refused { message, .. } => f.write_str(message),
             TunnelError::Tls(failure) => failure.error.fmt(f),
@@ -181,7 +196,7 @@ fn credentials(url: &Url) -> Option<(String, String)> {
 /// A TCP connection to `host:port`, the first address the name resolves to
 /// that answers. `host` has no brackets.
 pub async fn dial(host: &str, port: u16, keepalive: &TcpKeepalive) -> Result<TcpStream, TunnelError> {
-    let addrs = tokio::net::lookup_host((host, port)).await.map_err(|_| TunnelError::Dns)?;
+    let addrs = tcp::lookup(host, port).await.map_err(|unresolved| TunnelError::Dns { definite: unresolved.definite })?;
     let mut failure = None;
     for addr in addrs {
         match tcp::connect(addr, keepalive).await {
@@ -189,7 +204,8 @@ pub async fn dial(host: &str, port: u16, keepalive: &TcpKeepalive) -> Result<Tcp
             Err(error) => failure = Some(error),
         }
     }
-    Err(failure.map_or(TunnelError::Dns, TunnelError::Connect))
+    // No address at all is the resolver's answer that the name has none.
+    Err(failure.map_or(TunnelError::Dns { definite: true }, TunnelError::Connect))
 }
 
 fn proxy_endpoint(proxy: &Url) -> (String, u16) {
@@ -209,7 +225,7 @@ async fn reach_proxy(proxy: &Url, proxy_host: &str, stream: TcpStream) -> Result
 
 /// A connection to the proxy itself, for a request it is to forward.
 pub async fn connect_proxy(proxy_url: &str, keepalive: &TcpKeepalive) -> Result<Conn, TunnelError> {
-    let proxy = Url::parse(proxy_url).map_err(|_| TunnelError::Dns)?;
+    let proxy = Url::parse(proxy_url).map_err(|_| TunnelError::Dns { definite: true })?;
     let (proxy_host, proxy_port) = proxy_endpoint(&proxy);
     let stream = dial(&proxy_host, proxy_port, keepalive).await?;
     mixdog_rt::time::timeout(TUNNEL_TIMEOUT, reach_proxy(&proxy, &proxy_host, stream)).await.map_err(|_| TunnelError::TimedOut)?
@@ -224,7 +240,7 @@ pub fn proxy_authorization(proxy_url: &str) -> Option<String> {
 /// A socket tunneled through `proxy_url` to `host:port` (the proxy resolves
 /// `host`). `host` has no brackets. An `https:` proxy is reached over TLS.
 pub async fn open_proxy_tunnel(proxy_url: &str, host: &str, port: u16, keepalive: &TcpKeepalive) -> Result<Conn, TunnelError> {
-    let proxy = Url::parse(proxy_url).map_err(|_| TunnelError::Dns)?;
+    let proxy = Url::parse(proxy_url).map_err(|_| TunnelError::Dns { definite: true })?;
     let (proxy_host, proxy_port) = proxy_endpoint(&proxy);
     let stream = dial(&proxy_host, proxy_port, keepalive).await?;
     let handshake = async {
@@ -263,6 +279,9 @@ async fn connect_request(stream: &mut Conn, proxy: &Url, proxy_url: &str, host: 
     if status == Some(200) { Ok(()) } else { Err(refused(proxy_url, &target, status)) }
 }
 
+/// An HTTP proxy's answer other than 200 to the tunnel request: it lasts as the status says (a refusal of this client or
+/// request, by the status table every provider answer is read with), unlike a proxy that is busy, timed out or whose own
+/// upstream failed. An answer with no status is no HTTP proxy at all.
 fn refused(proxy_url: &str, target: &str, status: Option<u16>) -> TunnelError {
     let code = status.map_or_else(|| "no status".to_owned(), |status| format!("HTTP {status}"));
     TunnelError::Refused {
@@ -270,16 +289,28 @@ fn refused(proxy_url: &str, target: &str, status: Option<u16>) -> TunnelError {
         status,
         // undici's fetch path: `Proxy response (n) !== 200 when HTTP Tunneling`.
         code: "UND_ERR_ABORTED".to_owned(),
+        lasting: status.is_none_or(|status| crate::retry::classify::kind_from_status(status).is_some_and(|kind| kind.is_deterministic())),
     }
+}
+
+/// Whether a SOCKS5 reply code (RFC 1928 §6) states a refusal that stays so: the ruleset does not allow the connection,
+/// nothing listens at the target, or the proxy does not support the command or address type. A server failure, an
+/// unreachable network or host, an expired TTL, or a code the RFC does not assign states no lasting answer.
+fn socks_reply_lasting(reply: u8) -> bool {
+    matches!(reply, 0x02 | 0x05 | 0x07 | 0x08)
 }
 
 async fn socks5(stream: &mut Conn, proxy: &Url, proxy_url: &str, host: &str, port: u16) -> Result<(), TunnelError> {
     let target = authority(host, port);
-    let denied = |reason: &str, code: String| TunnelError::Refused {
+    let refusal = |reason: &str, code: String, lasting: bool| TunnelError::Refused {
         message: format!("The proxy {} refused the tunnel to {target} ({reason})", proxy_display(proxy_url)),
         status: None,
         code,
+        lasting,
     };
+    // A proxy that is no SOCKS5 proxy, refuses these credentials or cannot take this request: it stays so until the proxy
+    // settings change.
+    let denied = |reason: &str, code: String| refusal(reason, code, true);
     let login = credentials(proxy);
     let methods: &[u8] = if login.is_some() { &[0x00, 0x02] } else { &[0x00] };
     let mut greeting = vec![0x05, methods.len() as u8];
@@ -342,7 +373,7 @@ async fn socks5(stream: &mut Conn, proxy: &Url, proxy_url: &str, host: &str, por
         return Err(denied("not a SOCKS5 reply", "UND_ERR_SOCKS5_REPLY_VERSION".into()));
     }
     if reply[1] != 0x00 {
-        return Err(denied(&format!("SOCKS5 reply {}", reply[1]), format!("UND_ERR_SOCKS5_REPLY_{}", reply[1])));
+        return Err(refusal(&format!("SOCKS5 reply {}", reply[1]), format!("UND_ERR_SOCKS5_REPLY_{}", reply[1]), socks_reply_lasting(reply[1])));
     }
     let bound = match reply[3] {
         0x01 => 4,

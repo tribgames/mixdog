@@ -261,7 +261,23 @@ async fn opencode_go_lists_the_console_config_and_the_file_returns_it_whole_with
         "model-two": {"package": "@ai-sdk/openai", "limit": {"context": 100_000, "output": 4_000}},
     }}}});
     let http = Answers::new(vec![(200, config)]);
-    lives_through("opencode-go-oauth", "opencode-go-oauth-models.json", 1, with_cache("opencode-go-oauth", compat(profile, http.clone())), http, true).await;
+    let (_dir, lookup) = go_base(provider_key, &["model-one", "model-two"]).await;
+    let config = CompatConfig::for_profile(&profile);
+    let adapter: Arc<dyn ProviderAdapter> =
+        Arc::new(CompatAdapter::new(CompatChatCodec::new(profile, config), http.clone(), Some(Arc::new(Key))).with_listing_lookup(lookup));
+    lives_through("opencode-go-oauth", "opencode-go-oauth-models.json", 1, with_cache("opencode-go-oauth", adapter), http, true).await;
+}
+
+/// A resident models.dev table whose `provider_key` lists `models`: the base the console config overlays.
+async fn go_base(provider_key: &str, models: &[&str]) -> (tempfile::TempDir, ListingLookup) {
+    let rows: serde_json::Map<String, Value> = models.iter().map(|id| ((*id).to_owned(), json!({"id": id}))).collect();
+    let dir = tempfile::tempdir().unwrap();
+    let metadata =
+        mixdog_ai::catalog::ModelsDevSource::new(Answers::new(vec![(200, json!({ provider_key: {"models": rows} }))]), dir.path().to_path_buf(), io());
+    let service = mixdog_ai::catalog::CatalogService::cold_start(mixdog_ai::catalog::CatalogSnapshot::default(), Vec::new(), metadata).await;
+    let lookup = service.listing_lookup();
+    lookup.load_models_dev().await;
+    (dir, lookup)
 }
 
 /// The console refuses the token the config request carried. The retry asks the source for the credential behind that
@@ -309,7 +325,8 @@ async fn opencode_go_names_the_refused_token_when_the_console_refuses_the_config
     }}}});
     let tokens = Arc::new(Tokens::default());
     let compat_config = CompatConfig::for_profile(&profile);
-    let adapter = CompatAdapter::new(CompatChatCodec::new(profile, compat_config), Arc::new(Console(config)), Some(tokens.clone()));
+    let (_dir, lookup) = go_base(provider_key, &["model-one"]).await;
+    let adapter = CompatAdapter::new(CompatChatCodec::new(profile, compat_config), Arc::new(Console(config)), Some(tokens.clone())).with_listing_lookup(lookup);
     let rows = adapter.models().expect("a listing adapter").list_models().await.expect("the retry is answered");
     assert!(rows.iter().any(|row| row.id == "model-one"), "the config listed after the retry");
     assert_eq!(*tokens.refused.lock().unwrap(), ["token-first"], "the retry names the token the refused request carried");
@@ -402,22 +419,27 @@ async fn the_picker_and_the_cached_row_reader_agree_after_a_seed_fallback() {
     let adapter = mimo_with(http.clone(), Arc::new(Fixed("the-key")));
     let source = mimo_source(&adapter, cache(clock.clone()));
     let fetched = source.listing().await.unwrap();
-    assert!(fetched.stale.is_none());
+    assert!(fetched.complete);
 
     // The next fetch fails: the seed would be the adapter's answer, the file holds the discovery.
     clock.store(T0 + 30 * HOUR, Ordering::SeqCst);
     http.now_refuses();
     let kept = source.listing().await.unwrap();
-    assert!(kept.stale.is_some(), "the picker is told this is the last good list");
+    assert!(!kept.complete, "the picker is told this is the last good list");
+    // Regression: the failure the decorated listing stood its seed in for is carried with the rows, not dropped.
+    assert_eq!(kept.reason.as_ref().and_then(|reason| reason.status), Some(500), "{:?}", kept.reason);
     let flash = kept.rows.iter().find(|r| r.id == "mimo-v2.6-flash").expect("the discovered model stays");
     assert_eq!(flash.context_window, Some(5000));
+    // The catalog publishes the roster it shows: the adapter describes it from then on.
+    kept.on_published.as_ref().expect("the shown roster").run();
     let cached = adapter.cached_row("mimo-v2.6-flash").expect("the cached row of the discovered model");
     assert_eq!(cached["contextWindow"], json!(5000), "the cached-row reader says what the picker shows");
 
     // A fresh process: the adapter has fetched nothing, the file is all there is.
     let fresh = mimo_with(http.clone(), Arc::new(Fixed("the-key")));
     let again = mimo_source(&fresh, cache(clock)).listing().await.unwrap();
-    assert!(again.stale.is_some());
+    assert!(!again.complete);
+    again.on_published.as_ref().expect("the shown roster").run();
     assert_eq!(again.rows.iter().find(|r| r.id == "mimo-v2.6-flash").unwrap().context_window, Some(5000));
     assert_eq!(fresh.cached_row("mimo-v2.6-flash").expect("described from the file")["contextWindow"], json!(5000));
 }

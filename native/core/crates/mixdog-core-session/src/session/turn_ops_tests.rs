@@ -2504,7 +2504,7 @@ async fn a_failed_turn_records_its_completion() {
     assert_eq!(completion["detail"], "Provider usage limit reached.");
     assert_eq!(
         completion["errorKind"],
-        json!({ "kind": "quota_exhausted", "code": "usage_limit_reached", "status": 429, "retryAfterMs": null, "resetAt": 5000 })
+        json!({ "kind": "quota_exhausted", "code": "usage_limit_reached", "status": 429, "retryAfterMs": null, "resetAt": 5000, "providerName": "Anthropic OAuth" })
     );
     assert_eq!(completion["quota"]["resetAt"], 5000);
 }

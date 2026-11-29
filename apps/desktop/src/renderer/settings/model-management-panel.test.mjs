@@ -12,6 +12,9 @@ const { createRoot } = await import('react-dom/client');
 const { ModelManagementPanel } = await import('./model-management-panel.tsx');
 const { readModelManagementCatalog } = await import('../model-catalog-cache.ts');
 
+const REQUEST_REFUSED = { kind: 'invalid_request', code: '', status: 0, retryAfterMs: null, resetAt: null };
+const SIGNED_OUT = { kind: 'auth', code: '', status: 401, retryAfterMs: null, resetAt: null };
+
 const option = (provider, model, extra = {}) => ({
   provider,
   model,
@@ -208,8 +211,8 @@ test('an open card keeps its edits through catalog updates and a missing provide
 test('an incomplete catalog keeps rows and drafts until that provider actually returns an empty list', async (t) => {
   let reply;
   const api = { invokeCapability: async () => ({ value: reply }) };
-  const read = (models, completeProviders) => {
-    reply = { models: models.map(({ model: id, ...row }) => ({ id, ...row })), completeProviders };
+  const read = (models, completeProviders, failedProviders = {}) => {
+    reply = { models: models.map(({ model: id, ...row }) => ({ id, ...row })), completeProviders, failedProviders };
     return act(async () => {
       await readModelManagementCatalog(api, true);
     });
@@ -228,15 +231,13 @@ test('an incomplete catalog keeps rows and drafts until that provider actually r
   assert.ok(checkbox('gpt-5.6'));
   assert.equal(checkbox('gpt-5.4').checked, true);
   assert.match(card().textContent, /1 changed/);
-  await read([], []);
-  await render({
-    providerSetup: {
-      ...setup,
-      oauth: [{ ...setup.oauth[0], catalogError: { message: 'models 403' } }, setup.oauth[1]],
-    },
-  });
+  await read([], [], { 'openai-oauth': { message: 'The organization enables no model.', errorKind: REQUEST_REFUSED } });
   assert.match(provider().textContent, /2 \/ 3 shown/);
-  assert.match(provider().textContent, /403/);
+  // A reason the app has no words for is headed by what failed; its own text is behind Show details.
+  assert.match(provider().textContent, /Couldn't load models/, 'the reason read with the rows');
+  const notice = card().querySelector('.error-notice');
+  await click(notice.querySelector('[aria-expanded]'));
+  assert.match(notice.querySelector('.error-notice-details').textContent, /The organization enables no model\./);
   await render(null);
   await render(settings);
   assert.match(provider().textContent, /2 \/ 3 shown/);
@@ -248,6 +249,58 @@ test('an incomplete catalog keeps rows and drafts until that provider actually r
   assert.match(card().textContent, /0 \/ 0 shown/);
   assert.equal(button('Save', card()).disabled, true);
   assert.match(document.querySelector('[data-model-provider="anthropic-oauth"]').textContent, /1 \/ 1 shown/);
+});
+
+// Regression: the open card's reason comes with its rows from one read, so Refresh moves it into an actionable error and
+// out of it again; the error is never one a different read left behind.
+test('an open card is refreshed into and out of an actionable error with its rows', async (t) => {
+  let reply;
+  const api = { invokeCapability: async () => ({ value: reply }) };
+  const setup = {
+    ...data.providerSetup,
+    oauth: data.providerSetup.oauth.map((provider) => ({ ...provider, authenticated: true })),
+  };
+  const settings = { providerSetup: setup, __loadedSections: ['providerSetup', 'models'] };
+  const answer = (models, completeProviders, failedProviders) => {
+    reply = { models: models.map(({ model: id, ...row }) => ({ id, ...row })), completeProviders, failedProviders };
+  };
+  answer(data.models, ['openai-oauth', 'anthropic-oauth'], {});
+  await act(async () => {
+    await readModelManagementCatalog(api, true);
+  });
+  const opened = [];
+  const root = createRoot(document.querySelector('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+  });
+  await act(async () =>
+    root.render(
+      React.createElement(ModelManagementPanel, {
+        api,
+        data: settings,
+        snapshot: { provider: 'openai-oauth', model: 'gpt-5.5' },
+        pending: '',
+        run: async () => undefined,
+        confirm: () => {},
+        openCategory: (category) => opened.push(category),
+      })
+    )
+  );
+  await click(document.querySelector('[data-model-provider="openai-oauth"]'));
+  assert.ok(checkbox('gpt-5.5'));
+  assert.equal(card().querySelector('.error-notice'), null);
+
+  answer([], ['anthropic-oauth'], { 'openai-oauth': { message: 'Sign in to ChatGPT again.', errorKind: SIGNED_OUT } });
+  await click(button('Refresh models', card()));
+  assert.ok(card().querySelector('.error-notice'), 'the refusal the refresh answered is told');
+  assert.match(card().textContent, /Provider authentication failed/);
+  await click(button('Sign in', card()));
+  assert.deepEqual(opened, ['providers'], 'the sign-in opens the Providers page');
+
+  answer([option('openai-oauth', 'gpt-5.6')], ['openai-oauth', 'anthropic-oauth'], {});
+  await click(button('Refresh models', card()));
+  assert.equal(card().querySelector('.error-notice'), null, 'the answer that cleared it leaves no error behind');
+  assert.ok(checkbox('gpt-5.6'));
 });
 
 test('providers are listed in the Providers page order', async (t) => {

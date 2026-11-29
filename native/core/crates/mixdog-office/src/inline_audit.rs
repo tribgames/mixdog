@@ -125,8 +125,15 @@ pub fn summarize_office_audit(issue_list: &[Value], touched: &[String]) -> Value
     let (top, actionable) = top_actionable(&normalized, &location_keys, touched);
     let locations = location_rows(&groups, touched);
     let truncated = actionable.saturating_sub(top.len());
+    let status = if counts[0] > 0 {
+        "fail"
+    } else if counts[1] > 0 {
+        "warn"
+    } else {
+        "pass"
+    };
     json!({
-        "status": if actionable == 0 { "pass" } else { "fail" },
+        "status": status,
         "counts": { "error": counts[0], "warning": counts[1], "info": counts[2] },
         "locations": locations,
         "top": top,
@@ -234,7 +241,8 @@ fn count_of(audit: &Value, key: &str) -> u64 {
 }
 
 fn next_action_for(audit: &Value, format: &str) -> String {
-    if audit.get("status").and_then(Value::as_str) == Some("pass") {
+    let status = audit.get("status").and_then(Value::as_str);
+    if status == Some("pass") {
         if let Some(outside) = audit.get("outsideEdit").and_then(Value::as_u64).filter(|outside| *outside > 0) {
             return format!(
                 "The edited slides pass. {outside} measured finding{} sit on slides this batch did not touch and belong to the deck as opened; leave them unless the user asked for those pages. Continue to the render and the visual read.",
@@ -242,6 +250,20 @@ fn next_action_for(audit: &Value, format: &str) -> String {
             );
         }
         return "Audit passed: no measured defect remains. Continue to the render and the visual read; finalize needs both.".to_owned();
+    }
+    if status == Some("warn") {
+        let warnings = count_of(audit, "warning");
+        if ["docx", "xlsx", "pdf"].contains(&format) {
+            return format!(
+                "Inspect the {warnings} reported finding{} at their document locations. Fix material defects with targeted edits, then inspect the changed result. Keep automated diagnostics separate from visual judgement; neither a fixed round count nor a diagnostic pass decides design acceptance.",
+                plural(warnings)
+            );
+        }
+        return format!(
+            "Audit passed with {warnings} warning{} (no errors). Review the warning{} and fix any material issue before continuing to the render and the visual read.",
+            plural(warnings),
+            plural(warnings)
+        );
     }
     let count = count_of(audit, "error") + count_of(audit, "warning");
     if ["docx", "xlsx", "pdf"].contains(&format) {
@@ -267,7 +289,7 @@ fn next_action_for(audit: &Value, format: &str) -> String {
 /// counter lives on the session and is carried across a re-author that replaces the session, since the loop belongs to the deck.
 pub fn record_inline_audit_round(session: &mut Session, mut audit: Value) -> Value {
     let previous = session.caches.inline_audit.as_ref().and_then(|record| record.get("rounds")).and_then(Value::as_u64).unwrap_or(0);
-    let rounds = if audit.get("status").and_then(Value::as_str) == Some("pass") { 0 } else { previous + 1 };
+    let rounds = if audit.get("status").and_then(Value::as_str) == Some("fail") { previous + 1 } else { 0 };
     session.caches.inline_audit = Some(json!({ "rounds": rounds }));
     if let Value::Object(fields) = &mut audit {
         fields.insert("round".to_owned(), json!(rounds));
@@ -486,5 +508,17 @@ mod tests {
         let mut audit = summarize_office_audit(&[], &[]);
         audit["outsideEdit"] = json!(2);
         assert!(next_action_for(&audit, "pptx").starts_with("The edited slides pass. 2 measured findings sit on slides this batch did not touch"));
+    }
+
+    #[test]
+    fn warnings_only_report_warn_status_and_do_not_count_as_failing_rounds() {
+        let mut held = session("pptx");
+        let warning_only = summarize_office_audit(&[finding("warning", "low_contrast", "/slide[1]/shape[1]", "dim")], &["/slide[1]".to_owned()]);
+        assert_eq!(warning_only["status"], "warn");
+        assert_eq!(warning_only["counts"], json!({ "error": 0, "warning": 1, "info": 0 }));
+        let recorded = record_inline_audit_round(&mut held, warning_only);
+        assert_eq!(recorded["status"], "warn");
+        assert_eq!(recorded["round"], 0);
+        assert!(recorded["nextAction"].as_str().expect("text").contains("warning"));
     }
 }

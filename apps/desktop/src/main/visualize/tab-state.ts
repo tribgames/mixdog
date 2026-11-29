@@ -36,10 +36,17 @@ export interface VisualizeTabSummary {
   target: string;
 }
 
+export interface VisualizeInlineImage {
+  mimeType: 'image/png' | 'image/jpeg';
+  data: string;
+}
+
 export interface VisualizeResult {
   text: string;
   tabs?: VisualizeTabSummary[];
   path?: string;
+  /** Inline captured screenshot (base64, bounded to the inline result budget). */
+  image?: VisualizeInlineImage;
   /** The tab's page problems, when it has any (the text already lists them). */
   problems?: VisualizeProblem[];
   /** The conversation whose panel the call acted on, when it ran for another

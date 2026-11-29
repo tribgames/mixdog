@@ -220,6 +220,22 @@ const FACTS_KEY: &str = "providerFacts";
 /// The key of a refused image request's blockers in `TurnError.data` and in the failure's `errorKind`.
 const IMAGE_REFUSAL_KEY: &str = "imageRefusal";
 
+/// The key of structured skipped fallback routes in `TurnError.data` and in the failure record.
+pub const SKIPPED_FALLBACKS_KEY: &str = "skippedFallbacks";
+
+/// `data` (null or an object of typed fields) with `skipped` fallbacks added when non-empty.
+pub fn with_skipped_fallbacks(data: Value, skipped: Vec<mixdog_protocol::SkippedFallback>) -> Value {
+    if skipped.is_empty() {
+        return data;
+    }
+    let mut fields = match data {
+        Value::Object(fields) => fields,
+        _ => Map::new(),
+    };
+    fields.insert(SKIPPED_FALLBACKS_KEY.into(), serde_json::to_value(skipped).expect("skipped fallbacks serialize"));
+    Value::Object(fields)
+}
+
 /// The `providerFacts` of a `TurnError` are not facts this crate writes: only [`ProviderFacts::into_data`] puts them
 /// there, so a value of another shape is a bug of whoever built the error, not an error without facts.
 #[derive(Debug)]
@@ -396,11 +412,23 @@ pub(crate) fn failure_record(error: &TurnError, route: &Route<'_>) -> Result<Map
     let reset_at = facts.reset_at.filter(|at| *at > 0).or_else(|| proof.and_then(|p| p.reset_at).filter(|at| *at > 0));
     let mut out = Map::new();
     out.insert("providerKind".into(), json!(kind));
+    let provider_name = provider
+        .map(|p| p.provider.as_str())
+        .filter(|p| !p.is_empty())
+        .or_else(|| proof.and_then(|p| p.provider.as_deref()).filter(|p| !p.is_empty()))
+        .or_else(|| (!route.provider.is_empty()).then_some(route.provider))
+        .map(provider_display_name);
     let mut error_kind = json!({ "kind": kind, "code": code, "status": status, "retryAfterMs": retry_after_ms, "resetAt": reset_at });
+    if let Some(name) = provider_name {
+        error_kind["providerName"] = json!(name);
+    }
     if let Some(refusal) = error.data.get(IMAGE_REFUSAL_KEY) {
         error_kind[IMAGE_REFUSAL_KEY] = refusal.clone();
     }
     out.insert("errorKind".into(), error_kind);
+    if let Some(skipped) = error.data.get(SKIPPED_FALLBACKS_KEY).filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
+        out.insert(SKIPPED_FALLBACKS_KEY.into(), skipped.clone());
+    }
     // `turnFailureRecord`: a quota stop is the pool's proof, or an exhausted quota with the reset the provider named.
     if proof.is_some() || (kind == "quota_exhausted" && reset_at.is_some()) {
         out.insert("quota".into(), quota_record(proof, reset_at, route));
@@ -560,7 +588,7 @@ pub(crate) fn failed_completion(record: &Map<String, Value>, facts: &Facts<'_>) 
             done.insert(key.into(), json!(value));
         }
     }
-    for key in ["detail", "errorDetails", "errorKind", "quota"] {
+    for key in ["detail", "errorDetails", "errorKind", "quota", "skippedFallbacks"] {
         if let Some(value) = record.get(key).filter(|v| !v.as_str().is_some_and(str::is_empty)) {
             done.insert(key.into(), value.clone());
         }
@@ -680,7 +708,7 @@ mod tests {
         let record = failure_record(&error, &Route { provider: "anthropic-oauth", model: "m" }).unwrap();
         assert_eq!(
             record["errorKind"],
-            json!({ "kind": "rate_limited", "code": "rate_limit_exceeded", "status": 429, "retryAfterMs": 4000, "resetAt": 1_900_000_000_000_u64 })
+            json!({ "kind": "rate_limited", "code": "rate_limit_exceeded", "status": 429, "retryAfterMs": 4000, "resetAt": 1_900_000_000_000_u64, "providerName": "Anthropic OAuth" })
         );
         assert!(!record.contains_key("quota"), "a rate limit is no quota stop");
     }
@@ -767,13 +795,37 @@ mod tests {
         }
     }
 
-    /// A failure with neither message nor fault reads from its kind and delivery.
+    /// A failure with neither message nor fault reads from its kind and delivery without leaking internal labels.
     #[test]
     fn an_empty_failure_reads_from_its_kind_and_delivery() {
         use mixdog_core_api::domain::provider::ErrorKind;
 
         let error = provider_turn_error(&ProviderError::new(ErrorKind::Overloaded, DeliveryState::NotSent), "p", Value::Null);
-        assert_eq!(error.message, "The provider request failed (overloaded, before the request was sent).");
+        assert_eq!(error.message, "Provider is busy at capacity.");
+        let unknown = provider_turn_error(&ProviderError::new(ErrorKind::Unknown, DeliveryState::Ambiguous), "p", Value::Null);
+        assert_eq!(unknown.message, "The provider request failed while in progress.");
+    }
+
+    /// Skipped fallback routes travel as a structured list on the failure record and completion, never folded into the headline.
+    #[test]
+    fn skipped_fallbacks_travel_structurally_on_record_and_completion() {
+        let skipped = vec![mixdog_protocol::SkippedFallback {
+            route: "openai-oauth:gpt-6".into(),
+            provider: "openai-oauth".into(),
+            provider_name: "OpenAI OAuth".into(),
+            model: "gpt-6".into(),
+            reason: "OpenAI OAuth is not available: not signed in. Sign in or add an API key in Providers.".into(),
+        }];
+        let data = with_skipped_fallbacks(Value::Null, skipped.clone());
+        let error = TurnError { message: "Provider is busy at capacity.".into(), data, provider_error: None };
+        let route = Route { provider: "anthropic-oauth", model: "claude" };
+        let record = failure_record(&error, &route).unwrap();
+        assert_eq!(record["errorKind"]["providerName"], json!("Anthropic OAuth"));
+        assert_eq!(record["skippedFallbacks"], serde_json::to_value(&skipped).unwrap());
+        let raw = json!({ "attemptId": "a1", "at": 100, "provider": "anthropic-oauth", "modelId": "claude" });
+        let facts = Facts { raw: &raw, started_at: 5, now: 160, attempt_id: "fresh".into(), route };
+        let done = failed_completion(&record, &facts);
+        assert_eq!(done["skippedFallbacks"], serde_json::to_value(&skipped).unwrap());
     }
 
     /// A `providerFacts` value this crate did not write is a typed error, not an error without facts; an error with
@@ -798,7 +850,7 @@ mod tests {
             json!({
                 "status": "failed", "attemptId": "a1", "at": 100, "verb": "Thought", "elapsedMs": 60, "checkpointId": "c1",
                 "modelId": "m", "provider": "p", "detail": "boom", "errorDetails": "boom",
-                "errorKind": { "kind": "unknown", "code": "", "status": 0, "retryAfterMs": null, "resetAt": null },
+                "errorKind": { "kind": "unknown", "code": "", "status": 0, "retryAfterMs": null, "resetAt": null, "providerName": "p" },
             })
         );
         let bare = Facts { raw: &Value::Null, started_at: 5, now: 4, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };

@@ -36,7 +36,7 @@ pub const SCOPE: &str = "openid profile email offline_access api.connectors.read
 /// Bytes of the PKCE verifier (`createOAuthPkce(64)`).
 const VERIFIER_BYTES: usize = 64;
 const PROFILE_CLAIM: &str = "https://api.openai.com/profile";
-const OPERATION: &str = "[openai-oauth] token exchange";
+const OPERATION: &str = "OpenAI OAuth token exchange";
 
 fn failed(code: &str, message: &str) -> LoginFailure {
     LoginFailure::Failed { code: code.into(), message: message.into() }
@@ -145,7 +145,7 @@ impl PkceProvider for OpenAiLogin {
     async fn exchange_checked(&self, code: &str, verifier: &str, redirect_uri: &str) -> Result<Option<String>, Refusal> {
         let code = code.trim();
         if code.is_empty() {
-            return Err(failed("invalid_callback", "[openai-oauth] authorization code is required").into());
+            return Err(failed("invalid_callback", "OpenAI OAuth authorization code is required").into());
         }
         let body = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("grant_type", "authorization_code")
@@ -177,7 +177,7 @@ impl PkceProvider for OpenAiLogin {
         };
         let text = |key: &str| json.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
         let (Some(access), Some(refresh)) = (text("access_token"), text("refresh_token")) else {
-            return Err(failed("token_exchange", "[openai-oauth] token exchange response missing access_token or refresh_token").into());
+            return Err(failed("token_exchange", "OpenAI OAuth token exchange response is missing access_token or refresh_token").into());
         };
         let expires_at = expires_at(&json, access, (self.clock)());
         let identity = identity_of(&[text("id_token").unwrap_or_default(), access]);

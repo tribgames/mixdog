@@ -121,7 +121,8 @@ async fn edit_target(args: &Value, project: Option<&str>, ctx: &CoreContext<'_>)
 
 async fn describe(ctx: &CoreContext<'_>, entry: &store::CoreEntry) -> Result<String> {
     let identity = index::public_identity(ctx.db, entry.project_id.as_deref(), entry.agent_id.as_deref(), entry.id).await?;
-    Ok(format!("({identity}): {} — {}", entry.element, entry.summary))
+    let body = list::format_entry_body(&entry.element, &entry.summary);
+    Ok(format!("({identity}): {body}"))
 }
 
 async fn refresh_snapshot(ctx: &CoreContext<'_>) -> Result<()> {
@@ -231,7 +232,11 @@ fn prepare_write_args(args: &Value, op: Op, project: Option<&str>) -> std::resul
         return Err(ToolReply::error(format!("core {}: {}", op.name(), errors.join("; "))));
     }
     if let Some(object) = write_args.as_object_mut() {
-        object.insert("element".into(), normalized.element.into());
+        if normalized.explicit_element {
+            object.insert("element".into(), normalized.element.into());
+        } else {
+            object.shift_remove("element");
+        }
         object.insert("summary".into(), normalized.summary.into());
         if op == Op::Add {
             object.insert("category".into(), normalized.category.into());
@@ -282,6 +287,8 @@ async fn run_edit(
     Ok(ToolReply::ok(format!("core edited {}", describe(ctx, &entry).await?)))
 }
 
+const DELETE_REMAINING_PREVIEW_CAP: usize = 20;
+
 async fn run_delete(
     ctx: &CoreContext<'_>,
     args: &Value,
@@ -295,12 +302,32 @@ async fn run_delete(
     let record = index::resolve(ctx.db, project, agent, id, args.get("index_revision").unwrap_or(&Value::Null)).await?;
     let removed = store::delete_cancellable(ctx.db, record, project, agent, caller, cancel, settlement).await?;
     refresh_snapshot(ctx).await?;
-    Ok(ToolReply::ok(format!(
-        "core deleted ({} id={}): {}. Remaining indices were compacted; list memories before the next write.",
-        Pool { project_id: project, agent_id: agent }.label(),
-        value_to_string(id),
-        removed.element
-    )))
+    let directory = index::sync(ctx.db).await?;
+    let pool = Pool { project_id: project, agent_id: agent };
+    let pool_label = pool.label();
+    let state = directory.get(&index::scope_key(project, agent));
+    let mut lines = vec![format!("core deleted ({pool_label} id={}): {}", value_to_string(id), removed.element)];
+    if let Some(state) = state {
+        if state.record_ids.is_empty() {
+            lines.push(format!("{pool_label} index_revision={}: empty", state.revision));
+        } else {
+            lines.push(format!("{pool_label} index_revision={}:", state.revision));
+            let preview_ids: Vec<i64> = state.record_ids.iter().copied().take(DELETE_REMAINING_PREVIEW_CAP).collect();
+            let rows = ctx.db.query("SELECT id, element, summary FROM core_entries WHERE id = ANY($1::bigint[])", &[&preview_ids]).await?;
+            let by_id: std::collections::HashMap<i64, (String, String)> =
+                rows.into_iter().map(|r| (r.get::<_, i64>(0), (r.get::<_, String>(1), r.get::<_, String>(2)))).collect();
+            for (pos, rec_id) in preview_ids.iter().enumerate() {
+                if let Some((el, sum)) = by_id.get(rec_id) {
+                    lines.push(format!("id={} {}", pos + 1, list::format_entry_body(el, sum)));
+                }
+            }
+            let extra = state.record_ids.len().saturating_sub(preview_ids.len());
+            if extra > 0 {
+                lines.push(format!("… (+{extra} more; call op=list)"));
+            }
+        }
+    }
+    Ok(ToolReply::ok(lines.join("\n")))
 }
 
 fn truthy(value: &Value) -> bool {

@@ -287,7 +287,7 @@ async fn a_default_route_with_no_model_is_told_to_choose_one_when_the_catalog_li
         host: None,
     });
     let refused = service.ready_default(&thread).await.expect_err("a model-less route is refused");
-    assert_eq!(refused, "No model selected. Choose a model with /model first.");
+    assert_eq!(refused, "No model selected. Choose a model first.");
     assert!(log.lock().unwrap().refreshes.is_empty(), "nothing is readied for it");
 }
 

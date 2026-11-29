@@ -503,6 +503,11 @@ impl TokenDoc {
 #[async_trait]
 pub trait TokenStore: Send + Sync {
     async fn load(&self) -> Option<TokenDoc>;
+    /// [`Self::load`] with a read that failed now told apart from a sign-in that is not there: the failure of the
+    /// read, by what it stated.
+    async fn load_checked(&self) -> Result<Option<TokenDoc>, ProviderError> {
+        Ok(self.load().await)
+    }
     /// Writes `next` only over the credential `spent` was read from: a
     /// sign-out or a new sign-in that landed meanwhile wins. False when the
     /// store no longer holds `spent`.
@@ -521,6 +526,20 @@ impl TokenStore for FileTokenStore {
             self.0.keep(&[&doc.access_token, &doc.refresh_token]);
         }
         doc
+    }
+
+    async fn load_checked(&self) -> Result<Option<TokenDoc>, ProviderError> {
+        let doc = match self.0.load_document_checked().await {
+            Ok(Probe::Present(map)) => TokenDoc::from_json(&Value::Object(map)),
+            Ok(Probe::Absent | Probe::Unreadable) => None,
+            Err(error) => {
+                return Err(crate::oauth::Unusable::from(&error).provider_error(format!("The Antigravity sign-in could not be read: {error}")));
+            }
+        };
+        if let Some(doc) = &doc {
+            self.0.keep(&[&doc.access_token, &doc.refresh_token]);
+        }
+        Ok(doc)
     }
 
     async fn replace_if_current(&self, spent: &TokenDoc, next: &TokenDoc) -> bool {
@@ -552,7 +571,7 @@ impl AntigravityAuth {
     /// The signed-in document, for building the adapter (project binding).
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     pub async fn current(&self) -> Result<TokenDoc, ProviderError> {
-        self.store.load().await.ok_or_else(|| reauth("not signed in — run /login"))
+        self.store.load_checked().await?.ok_or_else(|| reauth("not signed in — sign in in Providers"))
     }
 
     /// [`RequestAuth::authorize`] with the sign-in it authorises.
@@ -597,7 +616,7 @@ impl AntigravityAuth {
         if self.store.replace_if_current(spent, &next).await {
             return Ok(next);
         }
-        self.store.load().await.ok_or_else(|| reauth("credentials were removed during token refresh — run /login"))
+        self.store.load_checked().await?.ok_or_else(|| reauth("credentials were removed during token refresh — sign in in Providers"))
     }
 
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]

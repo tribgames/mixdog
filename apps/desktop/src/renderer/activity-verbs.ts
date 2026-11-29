@@ -65,6 +65,29 @@ const RETRY_REASONS: [RegExp, string][] = [
   [/^No progress\b/, 'Provider stopped sending data…'],
 ];
 
+// The renderer's own words per reason class of a structured retry stage.
+const RETRY_STATUS: Record<string, string> = {
+  rate_limited: 'Waiting on the provider’s request limit…',
+  overloaded: 'Provider overloaded…',
+  server_error: 'Provider server error…',
+  auth: 'Provider rejected the sign-in…',
+  policy: 'Safety filter refused the reply…',
+  first_response_timeout: 'No response from the provider yet…',
+  stalled: 'Provider stopped sending data…',
+};
+
+/** The structured fields a retry stage carries on the spinner (core `reconnecting` stage). */
+export interface RetryStage {
+  reasonClass?: string;
+  /** The core's retry number: 1 is the first retry. */
+  attempt?: number;
+  /** Retries allowed; null when unbounded. */
+  max?: number | null;
+}
+
+/** The first retry the band announces: a single blip (retry 1) is not news. */
+const FIRST_SHOWN_RETRY = 2;
+
 function waitLabel(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
@@ -106,10 +129,37 @@ function remainingWaitSeconds(text: string, { retryKey = '', retryInMs, now = Da
   return tail[2] === 's' ? value : Math.ceil(value / 1_000);
 }
 
-/** The engine authors the reconnect text in English (retry countdown, quota and
- *  rate-limit notices). English shows it as-is with the wait recounted locally;
- *  other languages get the localized "Reconnecting…" plus the attempt counter
- *  and the remaining wait when the text has them. */
+/** Whole seconds left of a structured retry's wait, anchored locally on first sight; 0 when it names none or is over. */
+function stageWaitSeconds({ retryKey = '', retryInMs, now = Date.now() }: ReconnectWait): number {
+  const published = Number(retryInMs);
+  if (!Number.isFinite(published) || published <= 0) return 0;
+  const left = retryKey ? localRetryDeadline(retryKey, published, now) - now : published;
+  return left > 0 ? Math.max(1, Math.round(left / 1_000)) : 0;
+}
+
+/** The live status of a structured provider retry, in the renderer's words
+ *  from its reason class, attempt and limit; null (the band keeps its working
+ *  verb) before FIRST_SHOWN_RETRY. */
+export function retryStageVerb(stage: RetryStage, wait: ReconnectWait = {}): string | null {
+  const attempt = Number(stage.attempt);
+  if (!(attempt >= FIRST_SHOWN_RETRY)) return null;
+  const max = Number(stage.max);
+  const counter = Number.isFinite(max) && max > 0 ? `${attempt}/${max}` : String(attempt);
+  const reason = RETRY_STATUS[String(stage.reasonClass || '')];
+  const seconds = stageWaitSeconds(wait);
+  if (!seconds) return `${t(reason ?? 'Reconnecting…')} ${counter}`;
+  const time = waitLabel(seconds);
+  if (!reason) return t('Reconnecting… {{attempt}} · retry in {{time}}', { attempt: counter, time });
+  if (stage.reasonClass === 'rate_limited') {
+    return t('Waiting on the provider’s request limit… {{attempt}} · retry in {{time}}', { attempt: counter, time });
+  }
+  return `${t(reason)} ${counter} · ${t('retry in {{time}}', { time })}`;
+}
+
+/** A retry stage without structured fields (an older core) shows the engine's
+ *  line: English as authored with the wait recounted locally; other languages
+ *  get the localized "Reconnecting…" plus the attempt counter and the
+ *  remaining wait when the text has them. */
 export function reconnectActivityVerb(
   runtimeVerb: string,
   language: UiLanguage = uiFormatLocale(),
@@ -142,6 +192,7 @@ export function activityVerb({
   runtimeVerb = '',
   retryKey = '',
   retryInMs,
+  retry,
   anchor,
   now,
   language = uiFormatLocale(),
@@ -152,6 +203,8 @@ export function activityVerb({
   retryKey?: string;
   /** That wait's remaining time at publish (runtime-relative ms). */
   retryInMs?: number;
+  /** The retry stage's structured fields; absent from an older core. */
+  retry?: RetryStage;
   anchor: number;
   now: number;
   language?: UiLanguage;
@@ -161,7 +214,11 @@ export function activityVerb({
     const key = MODE_VERB_KEYS[mode] || String(SPINNER_MODE_OVERRIDE_VERBS[mode]);
     return localizedOrFallback(key, language);
   }
-  if (mode === 'reconnecting') return reconnectActivityVerb(runtimeVerb, language, { retryKey, retryInMs, now });
+  if (mode === 'reconnecting') {
+    if (retry?.attempt === undefined) return reconnectActivityVerb(runtimeVerb, language, { retryKey, retryInMs, now });
+    const status = retryStageVerb(retry, { retryKey, retryInMs, now });
+    if (status !== null) return status;
+  }
   return localizedOrFallback(String(spinnerVerbFor(anchor, now, activityVerbPool(language))), language);
 }
 

@@ -275,7 +275,7 @@ pub struct PreflightFailure {
     pub reason: PreflightReason,
     pub provider: String,
     pub model: String,
-    pub skipped: Vec<String>,
+    pub skipped: Vec<mixdog_protocol::SkippedFallback>,
 }
 
 /// Cancellation handle passed from the turn host so cold ACP probes abort immediately when the turn is stopped.
@@ -575,7 +575,7 @@ enum PrimaryRecovery {
 
 enum PreflightSelectOutcome {
     Landed(PreflightLanding),
-    None(Vec<String>),
+    None(Vec<mixdog_protocol::SkippedFallback>),
     Cancelled,
 }
 
@@ -835,7 +835,7 @@ impl RouteHop {
     /// it (a context overflow whose next window is no larger).
     fn annotate(&self, session: &Value, mut error: ProviderError, skipped: Option<&Value>) -> ChainSurface {
         let Some(tried) = session.get("routeFallbackFailures").and_then(Value::as_array).filter(|t| !t.is_empty()) else {
-            return ChainSurface { error, attempts: Vec::new(), stopped_before: None };
+            return ChainSurface { error, attempts: Vec::new(), stopped_before: None, skipped_fallbacks: Vec::new() };
         };
         let mut attempts = tried.clone();
         attempts.push(self.failure(session, &error));
@@ -853,7 +853,7 @@ impl RouteHop {
         };
         error.message = format!("{}\n{head} {lines}", error.message);
         let stopped_before = skipped.map(|n| json!({ "provider": n.get("provider"), "model": n.get("model") }));
-        ChainSurface { error, attempts, stopped_before }
+        ChainSurface { error, attempts, stopped_before, skipped_fallbacks: Vec::new() }
     }
 
     /// Who runs a turn on a route of `provider`, readied: `Ok(None)` when it is not available, a provider the user switched
@@ -1033,7 +1033,7 @@ struct Skipped {
 }
 
 fn plain(error: ProviderError) -> RouteDecision {
-    RouteDecision::Surface(Box::new(ChainSurface { error, attempts: Vec::new(), stopped_before: None }))
+    RouteDecision::Surface(Box::new(ChainSurface { error, attempts: Vec::new(), stopped_before: None, skipped_fallbacks: Vec::new() }))
 }
 
 /// The loop's contract: the decision of [`RouteHop::decide`], and the turn's usage per model.
@@ -1093,22 +1093,13 @@ impl RouteHop {
             Ok(Candidate::Absent(skipped)) if verdict == RouteVerdict::Context => {
                 return RouteDecision::Surface(Box::new(self.annotate(&tried, error, Some(&chain[skipped[0].index]))));
             }
-            // The failure stays the turn's error; every fallback that could not take over is named beside it with its reason:
-            // an agent's in its own words.
+            // The failure stays the turn's error; every fallback that could not take over travels structurally beside it.
             Ok(Candidate::Absent(skipped)) => {
-                let mut surfaced = error;
+                let mut skipped_fallbacks = Vec::with_capacity(skipped.len());
                 for Skipped { index, refusal } in skipped {
-                    let reason = match refusal {
-                        Some(refusal) => refusal,
-                        None => {
-                            let provider = text(chain[index].get("provider"));
-                            let (cause, switched_off) = self.host.unavailable_cause(&provider).await;
-                            unavailable_provider_message(&config, &provider, cause.as_deref(), switched_off)
-                        }
-                    };
-                    surfaced.message = format!("{}\nSkipped fallback {}: {reason}", surfaced.message, self.label(&chain[index]));
+                    skipped_fallbacks.push(self.skipped_fallback(&chain[index], refusal).await);
                 }
-                return plain(surfaced);
+                return RouteDecision::Surface(Box::new(ChainSurface { error, attempts: Vec::new(), stopped_before: None, skipped_fallbacks }));
             }
             Err(message) => return RouteDecision::Fail(message),
         };
@@ -1166,16 +1157,23 @@ impl RouteHop {
         Ok(RouteOutside { header: updated.as_object().cloned().unwrap_or_default(), notice })
     }
 
-    async fn skipped_reason(&self, route: &Value, refusal: Option<String>) -> String {
+    async fn skipped_fallback(&self, route: &Value, refusal: Option<String>) -> mixdog_protocol::SkippedFallback {
+        let provider = text(route.get("provider"));
+        let model = text(route.get("model"));
         let reason = match refusal {
             Some(refusal) => refusal,
             None => {
-                let provider = text(route.get("provider"));
                 let (cause, switched_off) = self.host.unavailable_cause(&provider).await;
                 unavailable_provider_message(&self.host.config(), &provider, cause.as_deref(), switched_off)
             }
         };
-        format!("Skipped fallback {}: {reason}", self.label(route))
+        mixdog_protocol::SkippedFallback {
+            route: self.label(route),
+            provider_name: mixdog_ai::service::error_text::provider_display_name(&provider),
+            provider,
+            model,
+            reason,
+        }
     }
 
     /// Unified single-pass pre-flight decision for a turn:
@@ -1299,7 +1297,7 @@ impl RouteHop {
             }
             if let Some(failure) = standing.iter().rev().find(|f| same_route_model(Some(f), Some(route))) {
                 let detail = failure.get("error").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-                skipped.push(self.skipped_reason(route, detail).await);
+                skipped.push(self.skipped_fallback(route, detail).await);
                 continue;
             }
             let provider = text(route.get("provider"));
@@ -1313,7 +1311,7 @@ impl RouteHop {
                         return Ok(PreflightSelectOutcome::Cancelled);
                     };
                     if eligibility == RouteEligibility::Exhausted {
-                        skipped.push(self.skipped_reason(route, Some("usage limit reached".to_owned())).await);
+                        skipped.push(self.skipped_fallback(route, Some("usage limit reached".to_owned())).await);
                         continue;
                     }
                     landing = Some((index, Runner::Loop(adapter)));
@@ -1324,12 +1322,12 @@ impl RouteHop {
                         landing = Some((index, Runner::Agent));
                         break;
                     }
-                    Ok(Err(refusal)) => skipped.push(self.skipped_reason(route, Some(refusal)).await),
+                    Ok(Err(refusal)) => skipped.push(self.skipped_fallback(route, Some(refusal)).await),
                     Err(()) => return Ok(PreflightSelectOutcome::Cancelled),
                 },
                 Ok(Some(Runner::Agent)) => {}
-                Ok(None) => skipped.push(self.skipped_reason(route, None).await),
-                Err(refusal) if provider.starts_with("acp-") => skipped.push(self.skipped_reason(route, Some(refusal)).await),
+                Ok(None) => skipped.push(self.skipped_fallback(route, None).await),
+                Err(refusal) if provider.starts_with("acp-") => skipped.push(self.skipped_fallback(route, Some(refusal)).await),
                 Err(err) => return Err(err),
             }
         }
@@ -2195,9 +2193,13 @@ mod reconsider_tests {
         let (route, host) = hop_over(stub(fresh(), &["openai-oauth", "google"], &[]));
         let RouteDecision::Surface(surface) = route.decide(error, None).await else { panic!("the original failure surfaces") };
         assert_eq!(surface.error.status, Some(503));
-        assert!(surface.error.message.starts_with("overloaded\nSkipped fallback "), "{}", surface.error.message);
-        assert!(surface.error.message.contains("OpenAI OAuth is not available"), "{}", surface.error.message);
-        assert_eq!(surface.error.message.matches("Skipped fallback ").count(), 2, "every skipped fallback is named: {}", surface.error.message);
+        assert_eq!(surface.error.message, "overloaded", "skipped fallbacks travel structurally, never appended to the headline");
+        assert_eq!(surface.skipped_fallbacks.len(), 2, "every skipped fallback is recorded: {:?}", surface.skipped_fallbacks);
+        assert_eq!(surface.skipped_fallbacks[0].provider, "openai-oauth");
+        assert_eq!(surface.skipped_fallbacks[0].provider_name, "OpenAI OAuth");
+        assert!(surface.skipped_fallbacks[0].reason.contains("OpenAI OAuth is not available"), "{:?}", surface.skipped_fallbacks[0]);
+        assert_eq!(surface.skipped_fallbacks[1].provider, "google");
+        assert_eq!(surface.skipped_fallbacks[1].provider_name, "Gemini API");
         assert!(host.writes.lock().unwrap().is_empty());
     }
 
@@ -2245,9 +2247,11 @@ mod reconsider_tests {
         host.agents = vec![("openai-oauth", Err(refusal.to_owned()))];
         let (route, host) = hop_over(host);
         let RouteDecision::Surface(surface) = route.decide(quota_out(), None).await else { panic!("the failure surfaces") };
-        let lines: Vec<&str> = surface.error.message.lines().collect();
-        let skipped = format!("Skipped fallback astra: {refusal}");
-        assert_eq!(lines[..2], ["All connected accounts have exhausted their quota.", skipped.as_str()], "{lines:?}");
+        assert_eq!(surface.error.message, "All connected accounts have exhausted their quota.");
+        assert_eq!(surface.skipped_fallbacks.len(), 2, "{:?}", surface.skipped_fallbacks);
+        assert_eq!(surface.skipped_fallbacks[0].route, "astra");
+        assert_eq!(surface.skipped_fallbacks[0].provider_name, "OpenAI OAuth");
+        assert_eq!(surface.skipped_fallbacks[0].reason, refusal);
         assert!(host.writes.lock().unwrap().is_empty());
 
         let mut host = stub(fresh(), &[], &[]);

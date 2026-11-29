@@ -11,7 +11,7 @@ use crate::memory::error::{MemoryError, Result};
 use crate::memory::pg::db::Db;
 use crate::memory::recall::filters::{ScopeOptions, VALID_CATEGORIES, append_project_scope, is_valid_category, project_scope_predicate, scope_filter};
 use crate::memory::recall::format::{
-    GroupedOptions, RenderOptions, SessionMeta, compact_digest_rows, render_entry_lines, render_session_grouped_lines, search_haystack,
+    GroupedOptions, RenderOptions, SessionMeta, compact_digest_rows, render_entry_lines, render_session_block, render_session_grouped_lines, search_haystack,
 };
 use crate::memory::recall::period::Clock;
 use crate::memory::recall::plan::{RECALL_WINDOW_CAP, SearchArgs, SearchPlan, resolve_query_project_scope};
@@ -385,7 +385,7 @@ async fn select_session_page(
     session_count: usize,
     cat_list: &[String],
     context: &serde_json::Value,
-) -> Result<(Vec<tokio_postgres::Row>, Option<String>)> {
+) -> Result<(Vec<tokio_postgres::Row>, bool)> {
     let (sel_where, mut sel_params) = session_page_filters(plan, cat_list);
     let cursor = match args.get("cursor").map(mixdog_js::value_to_string).filter(|c| !c.is_empty()) {
         Some(value) => Some(decode_cursor(&value, context)?),
@@ -437,11 +437,7 @@ async fn select_session_page(
     let selected = query_pg(db, &sql, &sel_params).await?;
     let has_more = selected.len() > session_count;
     let page: Vec<tokio_postgres::Row> = selected.into_iter().take(session_count).collect();
-    let next = match (has_more, page.last()) {
-        (true, Some(last)) => Some(encode_cursor(last.get::<_, i64>("last_ts"), &last.get::<_, String>("session_id"), context)),
-        _ => None,
-    };
-    Ok((page, next))
+    Ok((page, has_more))
 }
 
 async fn session_raw_rows(db: &Db, clock: &Clock, sid: &str, project_scope: &str, query_terms: &[String], fetch_cap: usize) -> Vec<Row> {
@@ -495,7 +491,9 @@ async fn fill_session(db: &Db, clock: &Clock, plan: &SearchPlan, sid: &str, quer
 }
 
 /// `period='last'`: the most recently active sessions, each with its newest rows.
-pub async fn browse_last_sessions(db: &Db, clock: &Clock, args: &SearchArgs, plan: &SearchPlan) -> Result<(String, Option<String>)> {
+/// When `max_bytes` is set, stops before a session that would overflow the budget and
+/// points `nextCursor` at the last fully shown session so page 2 never skips sessions.
+pub async fn browse_last_sessions(db: &Db, clock: &Clock, args: &SearchArgs, plan: &SearchPlan, max_bytes: Option<usize>) -> Result<(String, Option<String>)> {
     let session_count = if plan.requested_limit.is_some() { plan.limit } else { 5 };
     let query_terms = session_recall_terms(&plan.query);
     let cat_list = requested_category_list(plan.category.as_ref());
@@ -508,40 +506,48 @@ pub async fn browse_last_sessions(db: &Db, clock: &Clock, args: &SearchArgs, pla
         include_raw: plan.include_raw,
     }
     .json();
-    let (sessions, next_cursor) = select_session_page(db, plan, args, session_count, &cat_list, &context).await?;
-    let mut all_rows = Vec::new();
-    let mut meta: Vec<(String, SessionMeta)> = Vec::new();
-    for session in &sessions {
-        let sid = js_trim(&session.get::<_, String>("session_id")).to_owned();
-        if sid.is_empty() {
-            continue;
+    let (sessions, has_more) = select_session_page(db, plan, args, session_count, &cat_list, &context).await?;
+    let candidates: Vec<(String, i64, i64)> = sessions
+        .iter()
+        .filter_map(|session| {
+            let sid = js_trim(&session.get::<_, String>("session_id")).to_owned();
+            (!sid.is_empty()).then(|| (sid, session.get::<_, i64>("first_ts"), session.get::<_, i64>("last_ts")))
+        })
+        .collect();
+    let grouped = GroupedOptions {
+        current_session_id: args.text("currentSessionId"),
+        recency_order: true,
+        span_headers: true,
+        preserve_source: plan.include_members || plan.include_raw,
+        include_root_source: plan.include_members,
+    };
+    let mut blocks: Vec<String> = Vec::new();
+    let mut body_bytes = 0usize;
+    let mut next_cursor: Option<String> = None;
+    for (idx, (sid, first_ts, last_ts)) in candidates.iter().enumerate() {
+        let (rows, fetched, query_filtered) = fill_session(db, clock, plan, sid, &query_terms, &cat_list).await?;
+        let meta = SessionMeta { min_ts: *first_ts, max_ts: *last_ts, fetched_count: fetched, shown_count: rows.len(), query_filtered };
+        let block = render_session_block(clock, sid, &rows, Some(&meta), &grouped);
+        let more_after = has_more || idx + 1 < candidates.len();
+        let candidate_cursor = more_after.then(|| encode_cursor(*last_ts, sid, &context));
+        if let Some(budget) = max_bytes
+            && !blocks.is_empty()
+        {
+            let cursor_len = candidate_cursor.as_ref().map_or(0, |c| format!("[nextCursor: {c}]\n").len());
+            let projected = plan.cap_prefix.len() + cursor_len + body_bytes + 1 + block.len();
+            if projected > budget {
+                break;
+            }
         }
-        let (rows, fetched, query_filtered) = fill_session(db, clock, plan, &sid, &query_terms, &cat_list).await?;
-        meta.push((
-            sid,
-            SessionMeta {
-                min_ts: session.get::<_, i64>("first_ts"),
-                max_ts: session.get::<_, i64>("last_ts"),
-                fetched_count: fetched,
-                shown_count: rows.len(),
-                query_filtered,
-            },
-        ));
-        all_rows.extend(rows);
+        if !blocks.is_empty() {
+            body_bytes += 1;
+        }
+        body_bytes += block.len();
+        blocks.push(block);
+        next_cursor = candidate_cursor;
     }
     let cursor_prefix = next_cursor.as_ref().map(|c| format!("[nextCursor: {c}]\n")).unwrap_or_default();
-    let body = render_session_grouped_lines(
-        clock,
-        &all_rows,
-        &meta,
-        &GroupedOptions {
-            current_session_id: args.text("currentSessionId"),
-            recency_order: true,
-            span_headers: true,
-            preserve_source: plan.include_members || plan.include_raw,
-            include_root_source: plan.include_members,
-        },
-    );
+    let body = if blocks.is_empty() { "(no results)".to_owned() } else { blocks.join("\n") };
     Ok((format!("{}{cursor_prefix}{body}", plan.cap_prefix), next_cursor))
 }
 
@@ -712,7 +718,7 @@ pub async fn recall_session_rows(db: &Db, clock: &Clock, args: &SearchArgs, opti
             pending_marks: !compact_digest && !compact_handoff,
             chronological_order: compact_handoff,
             compact_timestamps: compact_handoff,
-            max_body_chars: if compact_handoff { None } else { Some(8000) },
+            max_body_chars: if compact_handoff { None } else { RenderOptions::default().max_body_chars },
             preserve_source: args.flag("includeMembers") || args.flag("includeRaw"),
             include_root_source: !compact_handoff && args.flag("includeMembers"),
             ..RenderOptions::default()
@@ -768,7 +774,11 @@ pub async fn search_by_ids(db: &Db, clock: &Clock, args: &SearchArgs, ids: &[i64
     let by_id: HashMap<i64, &Row> = rows.iter().map(|r| (r.id, r)).collect();
     let ordered: Vec<Row> =
         ids.iter().filter_map(|id| by_id.get(id).map(|r| (*r).clone())).filter(|r| !(r.is_root == 0 && member_leaf_ids.contains(&r.id))).collect();
-    Ok(render_entry_lines(clock, &ordered, &RenderOptions { preserve_source: true, include_root_source: true, ..RenderOptions::default() }))
+    Ok(render_entry_lines(
+        clock,
+        &ordered,
+        &RenderOptions { preserve_source: true, include_root_source: true, max_body_chars: None, ..RenderOptions::default() },
+    ))
 }
 
 /// Gives each root among `rows` its member leaves; answers the ids of those leaves.

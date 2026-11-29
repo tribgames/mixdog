@@ -781,11 +781,12 @@ mod liveness {
         assert_eq!((rows[0].name.as_deref(), rows[0].context_window, rows[0].max_output_tokens), (Some("Dev Model"), Some(1000), Some(100)));
 
         let error = go_listing(json!({"providers": {}}), dev).list_models().await.unwrap_err();
-        assert!(error.message.contains("has no OpenCode Go provider"), "{}", error.message);
+        assert!(error.message.contains("isn't set up in your OpenCode organization") && error.kind.is_deterministic(), "{}", error.message);
 
+        // A config that lists none over a catalog with none of the provider's models leaves nothing usable: the user's to fix.
         let none = json!({ provider_key: {"models": {}} });
         let error = go_listing(json!({"providers": {provider_key: {"models": {}}}}), none).list_models().await.unwrap_err();
-        assert!(error.message.contains("lists no models") && error.message.contains("unavailable"), "{}", error.message);
+        assert!(error.message.contains("has no available OpenCode Go models") && error.kind.is_deterministic(), "{}", error.message);
     }
 
     /// `if (!choice) return null`: a response without a choice fails the re-issue.

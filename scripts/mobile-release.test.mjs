@@ -168,33 +168,7 @@ test('the relay links the newest release whose APK downloads, else the releases 
 // Inspect the checked-in workflow graph without publishing an APK or uploading to TestFlight.
 const workflow = (name) => parseYaml(readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8'));
 
-function testFlightRuns(
-  condition,
-  { cancelled = false, prepared = 'success', release = 'success', planned = true } = {}
-) {
-  const expression = /^\$\{\{([\s\S]+)\}\}$/.exec(condition);
-  assert.ok(expression, 'TestFlight needs an explicit workflow condition');
-  const clauses = new Map([
-    ['!cancelled()', !cancelled],
-    ["needs.prepare-app.result == 'success'", prepared === 'success'],
-    ["needs.release.result == 'success'", release === 'success'],
-    ["needs.plan.outputs.mobile_release == 'true'", planned],
-  ]);
-  // Interpret the supported boolean clauses, not arbitrary workflow expressions.
-  const alternatives = expression[1].split('||').map((alternative) =>
-    alternative.split('&&').map((part) => {
-      const clause = part
-        .trim()
-        .replace(/\s+/g, ' ')
-        .replace(/\s*==\s*/g, ' == ');
-      assert.ok(clauses.has(clause), `Unhandled TestFlight condition: ${clause}`);
-      return clauses.get(clause);
-    })
-  );
-  return alternatives.some((parts) => parts.every(Boolean));
-}
-
-test('Deploy plans the mobile release from its inputs', () => {
+test('Deploy plans the mobile release from its inputs and refuses fresh dispatch on an already-public version', () => {
   const deploy = workflow('deploy.yml');
   const inputs = deploy.on.workflow_dispatch.inputs;
   assert.deepEqual(inputs.mobile.options, ['auto', 'force', 'skip']);
@@ -204,43 +178,66 @@ test('Deploy plans the mobile release from its inputs', () => {
   assert.equal(planStep.run, 'node scripts/mobile-release.mjs plan');
   assert.equal(deploy.jobs.plan.outputs.mobile_release, '${{ steps.mobile.outputs.mobile_release }}');
   assert.equal(deploy.jobs.plan.outputs.mobile_version, '${{ steps.mobile.outputs.mobile_version }}');
+  const appPlanStep = deploy.jobs.plan.steps.find((step) => step.id === 'plan');
+  assert.match(
+    appPlanStep.run,
+    /is already public\. A deploy that failed after publishing is finished with 'Re-run failed jobs' on that Deploy run \(within 7 days\); to release the next version, add Unreleased entries\./
+  );
+  assert.equal(deploy.jobs['mobile-ios'], undefined, 'iOS ships through release.yml beside the desktop builds');
+  assert.equal(deploy.jobs.release.with.mobile_version, '${{ needs.plan.outputs.mobile_version }}');
 });
 
-test('TestFlight uploads only after a successful gated release', () => {
-  const deploy = workflow('deploy.yml');
-  // TestFlight mutates external state, so it runs after the gated release.
-  const iosJob = deploy.jobs['mobile-ios'];
-  assert.equal(iosJob.uses, './.github/workflows/mobile-ios.yml');
-  for (const job of ['plan', 'prepare-app', 'release']) assert.ok(iosJob.needs.includes(job));
-  assert.equal(testFlightRuns(iosJob.if), true, 'upload when mobile is planned and the release succeeds');
-  assert.equal(
-    testFlightRuns(iosJob.if, { release: 'failure' }),
-    false,
-    'skip TestFlight after a failed release even when mobile was planned'
-  );
-  assert.equal(testFlightRuns(iosJob.if, { planned: false }), false, 'skip TestFlight when mobile was not planned');
-  assert.equal(testFlightRuns(iosJob.if, { prepared: 'failure' }), false, 'skip TestFlight without a prepared app');
-  assert.equal(testFlightRuns(iosJob.if, { cancelled: true }), false, 'skip TestFlight on cancellation');
-  assert.equal(iosJob.with.version, '${{ needs.plan.outputs.mobile_version }}');
-  assert.equal(iosJob.with.ref, '${{ needs.prepare-app.outputs.sha }}');
-  assert.deepEqual(Object.keys(iosJob.secrets).sort(), [
+test('Release archives iOS beside the desktop and gates TestFlight upload and review submission on the gate, ref push and desktop publish', () => {
+  const release = workflow('release.yml');
+  const iosArchive = release.jobs['mobile-ios'];
+  assert.equal(iosArchive.uses, './.github/workflows/mobile-ios.yml');
+  assert.deepEqual(iosArchive.needs, ['identity'], 'the iOS archive builds while the desktop packages build');
+  assert.equal(iosArchive.permissions.contents, 'read');
+  assert.equal(iosArchive.if, "${{ !inputs.rehearsal && inputs.mobile_version != '' }}");
+  assert.equal(iosArchive.with.version, '${{ inputs.mobile_version }}');
+  assert.equal(iosArchive.with.ref, '${{ inputs.ref }}');
+  assert.equal(iosArchive.with.rehearsal, '${{ inputs.rehearsal }}');
+  assert.deepEqual(Object.keys(iosArchive.secrets).sort(), [
     'APPLE_API_ISSUER',
     'APPLE_API_KEY_ID',
     'APPLE_API_KEY_P8',
     'IOS_DIST_P12_BASE64',
     'IOS_DIST_P12_PASSWORD',
-    'TESTFLIGHT_EXTERNAL_GROUP_ID',
   ]);
-  assert.equal(deploy.jobs.release.with.mobile_version, '${{ needs.plan.outputs.mobile_version }}');
-  assert.ok(!(deploy.jobs.release.needs || []).includes('mobile-ios'));
+
+  const publishIos = release.jobs['publish-mobile-ios'];
+  for (const job of ['coverage-gate', 'push-release-refs', 'publish', 'mobile-ios'])
+    assert.ok(publishIos.needs.includes(job), `nothing of iOS is uploaded before ${job}`);
+  assert.equal(publishIos.if, "${{ !inputs.rehearsal && inputs.mobile_version != '' }}");
+  const download = publishIos.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(download.with.name, 'Mixdog-${{ inputs.mobile_version }}-ios-archive');
+  assert.ok(publishIos.steps.some((step) => /xcodebuild -exportArchive/.test(step.run ?? '')));
+
+  const submitIos = release.jobs['submit-mobile-ios-review'];
+  for (const job of ['coverage-gate', 'push-release-refs', 'publish-mobile-ios'])
+    assert.ok(submitIos.needs.includes(job), `TestFlight review submission waits on ${job}`);
+  assert.equal(submitIos.if, "${{ !inputs.rehearsal && inputs.mobile_version != '' }}");
+  assert.ok(submitIos.steps.some((step) => /testflight-submit\.py/.test(step.run ?? '')));
+
+  for (const job of ['mobile-ios', 'publish-mobile-ios', 'submit-mobile-ios-review']) {
+    assert.ok(!release.jobs.publish.needs.includes(job), 'the desktop publish never waits for iOS');
+    assert.ok(!release.jobs['deploy-relay'].needs.includes(job), 'the relay deploy never waits for iOS');
+  }
 });
 
-test('Release builds Android behind its gates and gives the relay the resolved APK link', () => {
+test('Release builds Android beside the desktop, publishes it after the desktop and gives the relay the resolved APK link', () => {
   const release = workflow('release.yml');
   const androidJob = release.jobs['mobile-android'];
   assert.equal(androidJob.uses, './.github/workflows/mobile-android.yml');
-  for (const job of ['coverage-gate', 'push-release-refs']) assert.ok(androidJob.needs.includes(job));
+  assert.deepEqual(androidJob.needs, ['identity'], 'the APK is built and signed while the desktop packages build');
+  assert.equal(androidJob.permissions.contents, 'read');
   assert.equal(androidJob.if, "${{ inputs.mobile_version != '' }}");
+  const publishAndroid = release.jobs['publish-mobile-android'];
+  for (const job of ['coverage-gate', 'push-release-refs', 'publish', 'mobile-android'])
+    assert.ok(publishAndroid.needs.includes(job), `nothing of Android is public before ${job}`);
+  assert.equal(publishAndroid.if, "${{ !inputs.rehearsal && inputs.mobile_version != '' }}");
+  const download = publishAndroid.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(download.with.name, 'Mixdog-${{ inputs.mobile_version }}-apk');
   assert.equal(androidJob.with.version, '${{ inputs.mobile_version }}');
   assert.equal(androidJob.with.ref, '${{ inputs.ref }}');
   assert.deepEqual(Object.keys(androidJob.secrets).sort(), [
@@ -251,11 +248,12 @@ test('Release builds Android behind its gates and gives the relay the resolved A
     'FIREBASE_GOOGLE_SERVICES_JSON_B64',
   ]);
   const link = release.jobs['android-link'];
-  assert.deepEqual(link.needs, ['mobile-android']);
+  assert.deepEqual(link.needs, ['publish-mobile-android']);
   assert.equal(link.if, '${{ !cancelled() }}', 'resolve a working APK link even if Android fails or is skipped');
   assert.equal(link.outputs.url, '${{ steps.link.outputs.url }}');
   assert.match(link.steps.find((step) => step.id === 'link').run, /^ *node scripts\/mobile-release\.mjs link$/m);
-  assert.ok(!release.jobs.publish.needs.includes('mobile-android'), 'the desktop publish never waits for Android');
+  for (const job of ['mobile-android', 'publish-mobile-android'])
+    assert.ok(!release.jobs.publish.needs.includes(job), 'the desktop publish never waits for Android');
   const relay = release.jobs['deploy-relay'];
   assert.deepEqual(relay.needs, ['publish', 'stage-relay', 'android-link']);
   assert.match(relay.if, /needs\.android-link\.result == 'success'/);
@@ -271,17 +269,18 @@ test('the mobile workflows run only when called and publish Android through the 
   const release = workflow('release.yml');
   const android = workflow('mobile-android.yml');
   const ios = workflow('mobile-ios.yml');
-  const androidJob = release.jobs['mobile-android'];
   // A tag push or a manual run must not bypass the caller's release gate.
   for (const mobile of [android, ios]) {
     assert.deepEqual(Object.keys(mobile.on), ['workflow_call']);
     assert.equal(mobile.on.workflow_call.inputs.ref.required, true);
   }
-  const androidInputs = android.on.workflow_call.inputs;
-  assert.equal(androidJob.with.publish ?? androidInputs.publish.default, true);
-  assert.equal(androidJob.with.draft ?? androidInputs.draft.default, false, "Deploy's Android release is public");
-  const publish = android.jobs.apk.steps.find((step) => step.name === 'Attach to GitHub Release').run;
+  assert.equal(android.permissions.contents, 'read', 'the build attaches the APK to no release');
+  assert.equal(ios.permissions.contents, 'read', 'the archive uploads nothing to TestFlight');
+  assert.deepEqual(Object.keys(ios.jobs), ['archive']);
+  for (const step of ios.jobs.archive.steps) {
+    assert.doesNotMatch(step.run ?? '', /xcodebuild -exportArchive|testflight-submit\.py/);
+  }
+  const publish = release.jobs['publish-mobile-android'].steps.find((step) => step.name === 'Attach the APK to its mobile release').run;
   assert.match(publish, /node scripts\/publish-asset-release\.mjs create "\$TAG"/);
   assert.doesNotMatch(publish, /gh release create/, 'every create goes through the Latest guard');
-  assert.equal(ios.on.workflow_call.inputs.submit_review.default, true);
 });

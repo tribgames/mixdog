@@ -581,7 +581,7 @@ test('inspect treats the page answer as untrusted data', async () => {
   service.dispose();
 });
 
-test('check adds a one-line layout findings summary, only when there are findings', async () => {
+test('check lists computed layout findings directly, only when there are findings', async () => {
   let findingCount = 3;
   const { service } = pageSetup({
     inspect: async (_s, tab) => [
@@ -593,9 +593,15 @@ test('check adds a one-line layout findings summary, only when there are finding
   });
   await open(service, { content: { kind: 'html', source: '<p>x</p>', title: 'Sketch' } });
   const check = () => service.execute({ sessionId: 's1', cwd, action: 'check', input: { tab: 'v1' } });
-  assert.equal((await check()).text, 'No page problems on tab v1.\n3 layout findings — run inspect');
+  assert.equal(
+    (await check()).text,
+    'No page problems on tab v1.\nLayout findings (3):\n- [warning] small-target: tap target is 100x20px (WCAG minimum 24x24) · #save (10,20 100×20)\n- …and 2 more — run inspect for the full list'
+  );
   findingCount = 1;
-  assert.match((await check()).text, /\n1 layout finding — run inspect$/);
+  assert.equal(
+    (await check()).text,
+    'No page problems on tab v1.\nLayout findings (1):\n- [warning] small-target: tap target is 100x20px (WCAG minimum 24x24) · #save (10,20 100×20)'
+  );
   findingCount = 0;
   assert.equal((await check()).text, 'No page problems on tab v1.');
   service.dispose();

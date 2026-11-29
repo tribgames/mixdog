@@ -258,6 +258,7 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
     }
     // The session reads the file itself; the first edit gives it a working copy so the user's document is never written in place.
     session.reads_source = reads;
+    session.working_copy_created = copies;
     session.converted_from = converted_from;
     if selected.backend == Backend::MicrosoftOfficeCom {
         attach_microsoft_office(env.host, &mut session, None, env.cancel).await?;

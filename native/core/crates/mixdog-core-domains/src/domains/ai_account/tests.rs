@@ -113,7 +113,7 @@ async fn a_providers_login_deadline_ends_its_flow_before_the_registry_expiry() {
     tokio::time::sleep(std::time::Duration::from_secs(121)).await;
     let status = flows.cancel(&id).await.unwrap();
     assert_eq!(status["state"], "failed");
-    assert_eq!(status["error"], "[command-code-oauth] login timed out after 120s");
+    assert_eq!(status["error"], "Command Code login timed out after 120s");
     flows.cancel_all();
 }
 /// The flow's kind is fixed when it was created: a device login registered after its first state moved on still has

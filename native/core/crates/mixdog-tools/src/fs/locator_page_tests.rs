@@ -92,7 +92,7 @@ async fn stat_only_list_does_not_read_the_selected_file() {
     let (error, stat) = text_of(list.call(&ctx, json!({"meta": false, "stat_only": true})).await);
     assert!(!error, "{stat}");
     assert!(stat.starts_with("a.txt\tfile\t8\t"), "{stat}");
-    assert_eq!(stat.split('\t').count(), 5, "{stat}");
+    assert_eq!(stat.split('\t').count(), if cfg!(windows) { 4 } else { 5 }, "{stat}");
     assert!(io.reads.as_ref().unwrap().lock().unwrap().is_empty());
 
     let (error, full) = text_of(list.call(&ctx, json!({"meta": true})).await);

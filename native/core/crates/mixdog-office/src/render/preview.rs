@@ -6,7 +6,7 @@
 //! drawn page by page, `changedPages`, `reusedPages` and `pageIdentities`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mixdog_js::{json_number, json_stringify, to_number_of, value_to_string};
 use mixdog_office_base::data_dir::resolve_path;
@@ -32,6 +32,7 @@ pub struct View {
     pub backend: Backend,
     pub mode: Mode,
     pub target: String,
+    pub data_dir: PathBuf,
     pub snapshot_version: u64,
     pub cancel: Option<CancellationToken>,
     /// `cacheable(session)`: owned and not on screen, so a render of an unchanged version is still true.
@@ -47,6 +48,7 @@ impl View {
             backend: session.backend,
             mode: session.mode,
             target: session.target.clone(),
+            data_dir: session.data_dir.clone(),
             snapshot_version: session.snapshot_version,
             cancel: session.active_signal.clone(),
             cacheable: session.mode != Mode::Visible
@@ -73,7 +75,7 @@ impl Request {
     fn of(view: &View, args: &Value, cwd: &Path) -> Self {
         let output = match args.get("output").filter(|output| truthy(output)) {
             Some(output) => resolve_path(cwd, Path::new(&value_to_string(output))).to_string_lossy().into_owned(),
-            None => default_render_output(&view.target),
+            None => default_render_output_in(&view.data_dir, &view.id, &view.target),
         };
         let pages: Option<Vec<f64>> = args
             .get("pages")
@@ -95,6 +97,16 @@ impl Request {
 
 fn pages_value(pages: Option<&[f64]>) -> Value {
     pages.map_or(Value::Null, |pages| Value::Array(pages.iter().map(|page| json_number(*page)).collect()))
+}
+
+/// Default preview PDF path under the session's data folder (`<dataDir>/previews/<session>/<name>.mixdog-preview.pdf`),
+/// keeping previews out of the user's document folder.
+pub fn default_render_output_in(data_dir: &Path, session_id: &str, source: &str) -> String {
+    let path = Path::new(source);
+    let name = format!("{}.mixdog-preview.pdf", path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+    let root = if data_dir.as_os_str().is_empty() { std::env::temp_dir().join("mixdog-office-previews") } else { data_dir.join("previews") };
+    let folder = if session_id.is_empty() { root } else { root.join(session_id) };
+    folder.join(name).to_string_lossy().into_owned()
 }
 
 /// `defaultRenderOutput(source)`: `<name>.mixdog-preview.pdf` beside the source.

@@ -1202,7 +1202,13 @@ async fn a_foreground_only_shell_rejects_background_options_before_starting() {
 async fn held_command_moves_to_background_and_task_cancels_it() {
     let rig = rig();
     let text = body(rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(text.contains("\nstarted in the background; still running. Its result is delivered automatically when it finishes; use task wait only if no other work remains.\n\n[progress] no new output since you last saw it — still running, not an error\n\n(no new output)"), "{text}");
+    assert!(
+        text.ends_with(
+            "\nstarted in the background; still running. Its result is delivered automatically when it finishes; use task wait only if no other work remains."
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("since you last saw it"), "{text}");
     let c = ctx(&rig, "c2");
     let cancelled = body(rig.task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-c1"})).await);
     assert_eq!(cancelled, "status: completed\ntask_id: task-c1\ncancelled: shell/shell");
@@ -1220,8 +1226,11 @@ async fn a_background_command_is_work_its_owner_waits_on_until_it_ends() {
     assert!(rig.runtime.has_active(&owner, true));
     assert!(rig.runtime.has_active(&owner, false));
     assert!(!rig.runtime.has_active(&ThreadId::from("other"), false));
+    assert_eq!(rig.runtime.active(&owner, true), [("task-c1".to_owned(), "sleep 100".to_owned())], "named by its id and what it runs");
+    assert!(rig.runtime.active(&ThreadId::from("other"), true).is_empty());
     rig.task.call(&ctx(&rig, "c2"), serde_json::json!({"action": "cancel", "task_id": "task-c1"})).await.unwrap();
     assert!(!rig.runtime.has_active(&owner, false), "an ended task is not work");
+    assert!(rig.runtime.active(&owner, false).is_empty());
 }
 /// Starts a background command with `notify` in its call options and cancels it through `task`,
 /// the end the detached job reports.
@@ -1260,45 +1269,28 @@ async fn a_wait_ends_the_moment_the_session_reports_user_input() {
         while hub.active_waits(&ThreadId::from("t")) == 0 {
             tokio::task::yield_now().await;
         }
-        hub.interrupt(&ThreadId::from("t"), WakeReason::UserMessage, None);
+        hub.user_input(&ThreadId::from("t"));
     };
     let (waited, ()) = tokio::join!(waiter, wake);
     assert!(body(waited).ends_with("\n\nWait ended by new user input; task still running in the background. Handle the new message first."));
 }
-/// A wait does not start while a user message waits unanswered, nor again right after a notification cut one
-/// short; a boundary the model passed through other work lets it start.
-#[tokio::test]
-async fn a_wait_refuses_an_unanswered_message_and_an_unhandled_notification() {
+/// A wait does not start while a user message waits undelivered; once the session reports it delivered, a wait
+/// starts and runs to its ceiling.
+#[tokio::test(start_paused = true)]
+async fn a_wait_refuses_only_while_a_user_message_is_undelivered() {
     let rig = rig();
     rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
     let hub = rig.runtime.config.wake.clone();
     let t = ThreadId::from("t");
     let wait = |id: &'static str| async {
         let c = ctx(&rig, id);
-        rig.task.call(&c, serde_json::json!({"action": "wait", "task_id": "task-c1", "timeout_ms": 3_600_000})).await
+        rig.task.call(&c, serde_json::json!({"action": "wait", "task_id": "task-c1", "timeout_ms": 10_000})).await
     };
-    hub.interrupt(&t, WakeReason::UserMessage, None);
+    hub.user_input(&t);
     assert!(body(wait("w1").await).starts_with("Not waiting: a user message is waiting"));
-    hub.boundary(&t, false, None);
-    // A notification queued before the wait starts ends it at once, though no wait was active when it arrived.
-    hub.interrupt(&t, WakeReason::Notification, Some("task-y".into()));
-    assert!(body(wait("w1b").await).contains("a notification arrived"));
-    hub.boundary(&t, false, None);
-    hub.boundary(&t, false, None);
-    let waiter = wait("w2");
-    let wake = async {
-        while hub.active_waits(&t) == 0 {
-            tokio::task::yield_now().await;
-        }
-        hub.interrupt(&t, WakeReason::Notification, Some("task-x".into()));
-    };
-    let (cut, ()) = tokio::join!(waiter, wake);
-    assert!(body(cut).contains("a notification arrived"));
-    hub.boundary(&t, false, None);
-    assert!(body(wait("w3").await).starts_with("Not waiting: the last wait ended because a notification"));
-    hub.boundary(&t, false, None);
-    hub.reset(&t);
-    assert_eq!(hub.refuse_wait(&t), None);
+    hub.sync_pending(&t, false);
+    let waited = body(wait("w2").await);
+    assert!(waited.contains("status: running") && waited.contains("Wait ceiling reached"), "{waited}");
 }
 #[tokio::test]
 async fn cwd_must_be_an_existing_directory() {
@@ -1353,13 +1345,11 @@ async fn a_powershell_command_gets_the_utf8_preamble_and_the_skill_function() {
     let CommandSpec::Shell { script, shell: Some(program) } = spec else { panic!("{spec:?}") };
     assert_eq!(program, "powershell.exe");
     assert_eq!(script, super::invocation::POWERSHELL_BOOTSTRAP);
+    assert!(script.contains("[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)"));
+    assert!(script.contains("$OutputEncoding=[System.Text.UTF8Encoding]::new($false)"));
     assert_eq!(
         rig.processes.fed.lock().unwrap()[0],
-        super::invocation::frame_powershell_script(&format!(
-            "{}\n{}\necho hi",
-            super::invocation::POWERSHELL_UTF8_PREFIX,
-            super::invocation::render_powershell_skill_function(&skill_runtime())
-        ))
+        super::invocation::frame_powershell_with_setup(&super::invocation::render_powershell_skill_function(&skill_runtime()), "echo hi")
     );
     // The launcher files exist for this installation and their directory leads PATH.
     let installed = std::path::PathBuf::from(super::invocation::skill_launcher_dir(&skill_runtime(), &rig.dir.path().join("data").to_string_lossy()));
@@ -2439,13 +2429,13 @@ async fn a_timeout_a_cancel_a_hold_and_a_background_start_each_answer_with_their
     let held = body(rig.shell.call(&ctx(&rig, "g3"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "wait_ms": 1000})).await);
     assert_eq!(
         normalize(&held),
-        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nmoved to background after the 1s hold; still running. Its result is delivered automatically when it finishes; use task wait only if no other work remains.\n\n[progress] +0.0 KB, +1 lines since you last saw it · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
+        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nmoved to background after the 1s hold; still running. Its result is delivered automatically when it finishes; use task wait only if no other work remains.\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
     );
 
     let started = body(rig.shell.call(&ctx(&rig, "g4"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "background": true})).await);
     assert_eq!(
         normalize(&started),
-        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nstarted in the background; still running. Its result is delivered automatically when it finishes; use task wait only if no other work remains.\n\n[progress] +0.0 KB, +1 lines since you last saw it · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
+        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nstarted in the background; still running. Its result is delivered automatically when it finishes; use task wait only if no other work remains.\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
     );
 
     let c = ctx(&rig, "g5");
@@ -3429,5 +3419,198 @@ async fn hanging_spawn_honours_user_cancel_and_leaves_no_process_behind() {
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), local_pm.shutdown()).await.expect("shutdown settled");
     if cfg!(windows) {
         assert_eq!(outcome, mixdog_spawn::ShutdownOutcome::Clean);
+    }
+}
+
+/// Finding 1: PowerShell bootstrap and filter-tee rewrite preserve formatted output and native exit codes.
+#[cfg(windows)]
+#[test]
+fn powershell_bootstrap_preserves_formatted_output_and_native_exit_code() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let run = |setup: &str, body: &str| {
+        let mut child = std::process::Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", super::invocation::POWERSHELL_BOOTSTRAP])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(super::invocation::frame_powershell_with_setup(setup, body).as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    let out = run("", r"Get-Item C:\Windows | Select-Object Name; cmd /c exit 4");
+    assert_eq!(out.status.code(), Some(4), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Windows"), "stdout: {}", String::from_utf8_lossy(&out.stdout));
+
+    let guided = run("", r#"Get-Item C:\Windows | Select-Object Name; cmd /c exit 4; if ($LASTEXITCODE) { return }; "after""#);
+    assert_eq!(guided.status.code(), Some(4), "stderr: {}", String::from_utf8_lossy(&guided.stderr));
+    let guided_out = String::from_utf8_lossy(&guided.stdout);
+    assert!(guided_out.contains("Windows") && !guided_out.contains("after"), "stdout: {guided_out}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path().to_string_lossy().into_owned();
+    let ok_plan =
+        super::invocation::build_powershell_filter_tee_plan(r"Get-ChildItem C:\Windows -Directory | Select-Object -First 2 Name", "11223344", &tmp, '\\')
+            .expect("recognised filter pipeline");
+    let tee_ok = run("", &ok_plan.command);
+    assert_eq!(tee_ok.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&tee_ok.stderr));
+    assert!(String::from_utf8_lossy(&tee_ok.stdout).contains("Name"), "stdout: {}", String::from_utf8_lossy(&tee_ok.stdout));
+
+    let fail_plan = super::invocation::build_powershell_filter_tee_plan(r#"cmd /c "echo boom & exit 4" | Select-String nope"#, "55667788", &tmp, '\\')
+        .expect("recognised failing pipeline");
+    let tee_fail = run("", &fail_plan.command);
+    assert_eq!(tee_fail.status.code(), Some(4), "stderr: {}", String::from_utf8_lossy(&tee_fail.stderr));
+    let raw_tee = std::fs::read(&fail_plan.tee_path).unwrap();
+    let utf16 = raw_tee.starts_with(&[0xff, 0xfe]);
+    let decoded = super::invocation::decode_tee_capture(if utf16 { &raw_tee[2..] } else { &raw_tee }, utf16).unwrap_or_default();
+    assert!(decoded.contains("boom"), "tee: {decoded}");
+}
+
+/// Finding 9: setup code runs in its own scriptblock so errors in a one-line user command report line 1.
+#[cfg(windows)]
+#[test]
+fn powershell_error_in_one_line_command_reports_line_one() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let setup = super::invocation::render_powershell_skill_function(&skill_runtime());
+    let mut child = std::process::Command::new("powershell.exe")
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", super::invocation::POWERSHELL_BOOTSTRAP])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(super::invocation::frame_powershell_with_setup(&setup, "1 / 0").as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("At line:1"), "expected line 1 in stderr: {stderr}");
+}
+
+/// Another background task ending during a foreground shell hold or a `task wait` ends neither: only the waited
+/// command or task, or new user input, does.
+#[tokio::test]
+async fn another_tasks_end_does_not_cut_a_shell_hold_or_a_task_wait() {
+    let rig = rig();
+    let hub = rig.runtime.config.wake.clone();
+    let t = ThreadId::from("t");
+    let exit = |id: &str| {
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.get_mut(&ProcessHandle(id.into())).unwrap();
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+    };
+
+    rig.shell.call(&ctx(&rig, "peer1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    let fg1 = ctx(&rig, "fg1");
+    let shell_call = rig.shell.call(&fg1, serde_json::json!({"command": "npm run dev", "wait_ms": 5000}));
+    let drive_shell = async {
+        while hub.active_waits(&t) == 0 {
+            tokio::task::yield_now().await;
+        }
+        exit("task-peer1");
+        tokio::task::yield_now().await;
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.get_mut(&ProcessHandle("task-fg1".into())).unwrap();
+        send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"done\n".to_vec() });
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+    };
+    let (shell_res, ()) = tokio::join!(shell_call, drive_shell);
+    assert_eq!(body(shell_res), "[exit code: 0]\n\ndone\n");
+
+    rig.shell.call(&ctx(&rig, "peer2"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    rig.shell.call(&ctx(&rig, "bg1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    let w1 = ctx(&rig, "w1");
+    let wait_call = rig.task.call(&w1, serde_json::json!({"action": "wait", "task_id": "task-bg1", "timeout_ms": 60_000}));
+    let drive_wait = async {
+        while hub.active_waits(&t) == 0 {
+            tokio::task::yield_now().await;
+        }
+        exit("task-peer2");
+        tokio::task::yield_now().await;
+        exit("task-bg1");
+    };
+    let (wait_res, ()) = tokio::join!(wait_call, drive_wait);
+    let waited = body(wait_res);
+    assert!(waited.contains("task_id: task-bg1") && waited.contains("status: completed"), "{waited}");
+}
+
+/// Finding 4: `background: true` skips wake checks and always reports "started in the background".
+#[tokio::test]
+async fn background_start_reports_started_in_the_background_even_with_pending_wakes() {
+    let rig = rig();
+    let hub = rig.runtime.config.wake.clone();
+    let t = ThreadId::from("t");
+    hub.user_input(&t);
+    let out = body(rig.shell.call(&ctx(&rig, "bg1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
+    assert!(out.contains("started in the background; still running."), "{out}");
+    assert!(!out.contains("on new user input"), "{out}");
+}
+
+/// Finding 6: a fresh background start omits empty progress/body and never says "since you last saw it".
+#[tokio::test]
+async fn fresh_background_start_has_no_since_you_last_saw_it_noise() {
+    let rig = rig();
+    let silent = body(rig.shell.call(&ctx(&rig, "s1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
+    assert!(!silent.contains("since you last saw it"), "{silent}");
+    assert!(!silent.contains("[progress]"), "{silent}");
+    assert!(!silent.contains("(no new output)"), "{silent}");
+
+    let chatty = body(rig.shell.call(&ctx(&rig, "s2"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "background": true})).await);
+    assert!(!chatty.contains("since you last saw it"), "{chatty}");
+    assert!(chatty.contains("so far"), "{chatty}");
+}
+
+/// Finding 7: a waited task whose own completion ends the wait leaves nothing that refuses the next wait.
+#[tokio::test]
+async fn waited_task_whose_completion_ends_the_wait_does_not_refuse_next_wait() {
+    let rig = rig();
+    let hub = rig.runtime.config.wake.clone();
+    let t = ThreadId::from("t");
+    rig.shell.call(&ctx(&rig, "b1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    rig.shell.call(&ctx(&rig, "b2"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    let w1 = ctx(&rig, "w1");
+    let wait_call = rig.task.call(&w1, serde_json::json!({"action": "wait", "task_id": "task-b1", "timeout_ms": 60_000}));
+    let settle = async {
+        while hub.active_waits(&t) == 0 {
+            tokio::task::yield_now().await;
+        }
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.get_mut(&ProcessHandle("task-b1".into())).unwrap();
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+    };
+    let (res, ()) = tokio::join!(wait_call, settle);
+    assert!(body(res).contains("status: completed"));
+    let mut c2 = ctx(&rig, "w2");
+    c2.options.answer_by = Some(std::time::Instant::now() + std::time::Duration::from_millis(20));
+    let next = body(rig.task.call(&c2, serde_json::json!({"action": "wait", "task_id": "task-b2", "timeout_ms": 60_000})).await);
+    assert!(!next.starts_with("Not waiting:"), "{next}");
+}
+
+/// Findings 5, 10, 11: shell and task schemas remain valid and expose their action, output, and timeout contracts.
+#[test]
+fn shell_and_task_specs_match_exit_hold_and_budget_contracts() {
+    for raw in [include_str!("specs/task.json"), include_str!("specs/task.agent.json")] {
+        let spec: JsonValue = serde_json::from_str(raw).unwrap();
+        let props = &spec["inputSchema"]["properties"];
+        assert_eq!(props["action"]["enum"], serde_json::json!(["list", "read", "wait", "cancel"]));
+        assert_eq!(props["output"]["enum"], serde_json::json!(["new", "tail"]));
+        assert!(props.get("timeout_ms").is_some());
+    }
+    for raw in [include_str!("specs/shell.powershell.json"), include_str!("specs/shell.posix.json")] {
+        let spec: JsonValue = serde_json::from_str(raw).unwrap();
+        let props = &spec["inputSchema"]["properties"];
+        for key in ["command", "cwd", "background", "wait_ms", "timeout_ms"] {
+            assert!(props.get(key).is_some(), "missing {key}");
+        }
+    }
+    for raw in [include_str!("specs/shell.powershell.foreground.json"), include_str!("specs/shell.posix.foreground.json")] {
+        let spec: JsonValue = serde_json::from_str(raw).unwrap();
+        let props = &spec["inputSchema"]["properties"];
+        assert!(props.get("command").is_some());
+        assert!(props.get("timeout_ms").is_some());
+        assert!(props.get("background").is_none());
+        assert!(props.get("wait_ms").is_none());
     }
 }

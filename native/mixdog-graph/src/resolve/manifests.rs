@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -72,15 +72,41 @@ thread_local! {
 pub(crate) type InputStamp = (PathBuf, Option<(u64, u64)>);
 
 /// The observation actually used by the resolver, not a timestamp proxy for its contents or access.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ObservedInput(PathBuf, Observation);
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Observation {
     Text(Result<[u8; 32], std::io::ErrorKind>),
     IsFile(bool),
     IsDir(bool),
     Entries(Result<[u8; 32], std::io::ErrorKind>),
+}
+
+fn err_kind_to_u8(kind: std::io::ErrorKind) -> u8 {
+    use std::io::ErrorKind;
+    match kind {
+        ErrorKind::NotFound => 1,
+        ErrorKind::PermissionDenied => 2,
+        ErrorKind::NotADirectory => 3,
+        ErrorKind::IsADirectory => 4,
+        ErrorKind::InvalidInput => 5,
+        ErrorKind::InvalidData => 6,
+        _ => 255,
+    }
+}
+
+fn u8_to_err_kind(code: u8) -> std::io::ErrorKind {
+    use std::io::ErrorKind;
+    match code {
+        1 => ErrorKind::NotFound,
+        2 => ErrorKind::PermissionDenied,
+        3 => ErrorKind::NotADirectory,
+        4 => ErrorKind::IsADirectory,
+        5 => ErrorKind::InvalidInput,
+        6 => ErrorKind::InvalidData,
+        _ => ErrorKind::Other,
+    }
 }
 
 impl ObservedInput {
@@ -98,6 +124,84 @@ impl ObservedInput {
         };
         now == self.1
     }
+
+    /// Compact binary encoding for persisting resolver observations across restarts.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        let path_bytes = self.0.to_string_lossy();
+        let bytes = path_bytes.as_bytes();
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(bytes);
+        match &self.1 {
+            Observation::Text(Ok(digest)) => {
+                out.push(0);
+                out.extend_from_slice(digest);
+            }
+            Observation::Text(Err(kind)) => {
+                out.push(1);
+                out.push(err_kind_to_u8(*kind));
+            }
+            Observation::IsFile(v) => {
+                out.push(2);
+                out.push(u8::from(*v));
+            }
+            Observation::IsDir(v) => {
+                out.push(3);
+                out.push(u8::from(*v));
+            }
+            Observation::Entries(Ok(digest)) => {
+                out.push(4);
+                out.extend_from_slice(digest);
+            }
+            Observation::Entries(Err(kind)) => {
+                out.push(5);
+                out.push(err_kind_to_u8(*kind));
+            }
+        }
+    }
+
+    /// Decodes one observation from `cursor`; returns `None` on malformed bytes.
+    pub fn decode(bytes: &[u8], cursor: &mut usize) -> Option<Self> {
+        let len = u32::from_le_bytes(bytes.get(*cursor..*cursor + 4)?.try_into().ok()?) as usize;
+        *cursor += 4;
+        let path = std::str::from_utf8(bytes.get(*cursor..*cursor + len)?).ok()?;
+        *cursor += len;
+        let tag = *bytes.get(*cursor)?;
+        *cursor += 1;
+        let obs = match tag {
+            0 => {
+                let digest: [u8; 32] = bytes.get(*cursor..*cursor + 32)?.try_into().ok()?;
+                *cursor += 32;
+                Observation::Text(Ok(digest))
+            }
+            1 => {
+                let code = *bytes.get(*cursor)?;
+                *cursor += 1;
+                Observation::Text(Err(u8_to_err_kind(code)))
+            }
+            2 => {
+                let v = *bytes.get(*cursor)?;
+                *cursor += 1;
+                Observation::IsFile(v != 0)
+            }
+            3 => {
+                let v = *bytes.get(*cursor)?;
+                *cursor += 1;
+                Observation::IsDir(v != 0)
+            }
+            4 => {
+                let digest: [u8; 32] = bytes.get(*cursor..*cursor + 32)?.try_into().ok()?;
+                *cursor += 32;
+                Observation::Entries(Ok(digest))
+            }
+            5 => {
+                let code = *bytes.get(*cursor)?;
+                *cursor += 1;
+                Observation::Entries(Err(u8_to_err_kind(code)))
+            }
+            _ => return None,
+        };
+        Some(ObservedInput(PathBuf::from(path), obs))
+    }
 }
 
 fn text_digest(text: &std::io::Result<String>) -> Result<[u8; 32], std::io::ErrorKind> {
@@ -111,6 +215,13 @@ fn entries_digest(entries: &std::io::Result<Vec<fs::DirEntry>>) -> Result<[u8; 3
     for entry in entries.as_ref().map_err(std::io::Error::kind)? {
         let name = entry.file_name();
         let bytes = name.as_encoded_bytes();
+        let kind: u8 = match entry.file_type() {
+            Ok(ft) if ft.is_dir() => 1,
+            Ok(ft) if ft.is_file() => 2,
+            Ok(ft) if ft.is_symlink() => 3,
+            _ => 0,
+        };
+        digest.update([kind]);
         digest.update(bytes.len().to_le_bytes());
         digest.update(bytes);
     }
@@ -148,7 +259,9 @@ pub(crate) fn recording<T>(work: impl FnOnce() -> T) -> (T, Vec<InputStamp>) {
 pub(crate) fn observing<T>(work: impl FnOnce() -> T) -> (T, Vec<ObservedInput>) {
     INPUTS.with(|inputs| *inputs.borrow_mut() = Some(Vec::new()));
     let out = work();
-    let inputs = INPUTS.with(|inputs| inputs.borrow_mut().take()).unwrap_or_default();
+    let mut inputs = INPUTS.with(|inputs| inputs.borrow_mut().take()).unwrap_or_default();
+    inputs.sort();
+    inputs.dedup();
     (out, inputs)
 }
 
@@ -196,31 +309,54 @@ pub(crate) fn by_key_length_desc(left: &str, right: &str) -> std::cmp::Ordering 
     right.len().cmp(&left.len()).then_with(|| left.cmp(right))
 }
 
-fn visit_shallow_files(root: &Path, names: &[&str], mut on_file: impl FnMut(PathBuf, String)) {
+fn visit_shallow_files(root: &Path, names: &[&str], on_file: impl FnMut(PathBuf, String)) {
+    visit_shallow_files_depth(root, 3, names, on_file);
+}
+
+fn visit_shallow_files_depth(root: &Path, max_depth: usize, names: &[&str], mut on_file: impl FnMut(PathBuf, String)) {
     fn walk(dir: &Path, rel: &str, depth: usize, names: &[&str], on_file: &mut dyn FnMut(PathBuf, String)) {
-        for name in names {
-            let path = dir.join(name);
-            if is_file(&path) {
-                on_file(path, rel.to_string());
+        // When `recording()` is active (legacy stamp reporting API), record each probed manifest path.
+        if STAMPS.with(|stamps| stamps.borrow().is_some()) {
+            for wanted in names {
+                note_stamp(&dir.join(wanted));
             }
         }
-        if depth == 0 {
-            return;
-        }
-        for entry in sorted_dir_entries(dir) {
+        // One `sorted_dir_entries` observation covers every non-symlink entry's name and file type
+        // in `dir`, so probing absent names or non-symlink subdirectories needs no separate stat.
+        let entries = sorted_dir_entries(dir);
+        let mut subdirs: Vec<(PathBuf, String)> = Vec::new();
+        for entry in entries {
+            let name_os = entry.file_name();
+            let name = name_os.to_string_lossy();
+            let ft = entry.file_type().ok();
+            let is_symlink = ft.as_ref().is_some_and(fs::FileType::is_symlink);
             let path = entry.path();
-            if !is_dir(&path) {
+            if names.iter().any(|&wanted| name.as_ref() == wanted) {
+                let matched_file = if is_symlink { is_file(&path) } else { ft.as_ref().is_some_and(fs::FileType::is_file) };
+                if matched_file {
+                    on_file(path, rel.to_string());
+                    continue;
+                }
+            }
+            if depth == 0 {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().replace('\\', "/");
-            if name.starts_with('.') || name == "node_modules" || name == "target" || name == "dist" || name == "vendor" {
+            let matched_dir = if is_symlink { is_dir(&path) } else { ft.as_ref().is_some_and(fs::FileType::is_dir) };
+            if !matched_dir {
                 continue;
             }
-            let child_rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            let name_norm = name.replace('\\', "/");
+            if name_norm.starts_with('.') || name_norm == "node_modules" || name_norm == "target" || name_norm == "dist" || name_norm == "vendor" {
+                continue;
+            }
+            let child_rel = if rel.is_empty() { name_norm } else { format!("{rel}/{name_norm}") };
+            subdirs.push((path, child_rel));
+        }
+        for (path, child_rel) in subdirs {
             walk(&path, &child_rel, depth - 1, names, on_file);
         }
     }
-    walk(root, "", 3, names, &mut on_file);
+    walk(root, "", max_depth, names, &mut on_file);
 }
 
 fn parse_pubspec_name(text: &str) -> Option<String> {
@@ -239,32 +375,14 @@ fn parse_pubspec_name(text: &str) -> Option<String> {
 
 pub(crate) fn load_dart_packages(root: &Path) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let mut consider = |yaml: PathBuf, lib_dir: String| {
+    visit_shallow_files_depth(root, 2, &["pubspec.yaml"], |yaml, dir| {
         if let Ok(text) = read_input(&yaml) {
             if let Some(name) = parse_pubspec_name(&text) {
+                let lib_dir = if dir.is_empty() { "lib".to_string() } else { format!("{dir}/lib") };
                 out.insert(name, lib_dir);
             }
         }
-    };
-    consider(root.join("pubspec.yaml"), "lib".to_string());
-    for entry in sorted_dir_entries(root) {
-        let path = entry.path();
-        if !is_dir(&path) {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().replace('\\', "/");
-        let yaml = path.join("pubspec.yaml");
-        if is_file(&yaml) {
-            consider(yaml, format!("{name}/lib"));
-        }
-        for child in sorted_dir_entries(&path) {
-            let yaml = child.path().join("pubspec.yaml");
-            if is_file(&yaml) {
-                let rel = format!("{name}/{}", child.file_name().to_string_lossy());
-                consider(yaml, format!("{rel}/lib"));
-            }
-        }
-    }
+    });
     out
 }
 
@@ -294,7 +412,7 @@ fn parse_composer_psr4(text: &str) -> Vec<(String, String)> {
 
 pub(crate) fn load_php_psr4(root: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut consider = |path: PathBuf, base: String| {
+    visit_shallow_files_depth(root, 1, &["composer.json"], |path, base| {
         let Ok(text) = read_input(&path) else {
             return;
         };
@@ -303,14 +421,7 @@ pub(crate) fn load_php_psr4(root: &Path) -> Vec<(String, String)> {
             let dir = if joined.is_empty() || joined.ends_with('/') { joined } else { format!("{joined}/") };
             out.push((ns, dir));
         }
-    };
-    consider(root.join("composer.json"), String::new());
-    for entry in sorted_dir_entries(root) {
-        let path = entry.path().join("composer.json");
-        if is_file(&path) {
-            consider(path, entry.file_name().to_string_lossy().replace('\\', "/"));
-        }
-    }
+    });
     // Longest namespace first, so `resolve_php_use` takes the most specific
     // PSR-4 root and never depends on which composer.json was read first.
     out.sort_by(|left, right| by_key_length_desc(&left.0, &right.0));
@@ -470,13 +581,121 @@ fn parse_js_imports_field(value: &serde_json::Value) -> Vec<(String, String)> {
     out
 }
 
-pub(crate) fn load_rust_crate_srcs(root: &Path) -> Vec<String> {
-    let mut out = Vec::new();
+#[derive(Default)]
+pub(crate) struct RustCrates {
+    pub(crate) crate_srcs: Vec<String>,
+    /// Rust crate identifier (`-` normalized to `_`) → repo-relative `src` directory.
+    pub(crate) crates_by_name: HashMap<String, String>,
+}
+
+fn parse_toml_string_field(line: &str, key: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix(key)?;
+    let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+    let quote = rest.as_bytes().first().copied().filter(|b| matches!(b, b'"' | b'\''))?;
+    let after = &rest[1..];
+    let end = after.find(quote as char)?;
+    let val = after[..end].trim();
+    (!val.is_empty()).then(|| val.to_owned())
+}
+
+fn parse_cargo_crate(text: &str) -> Option<(String, Option<String>)> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Other,
+        Package,
+        Lib,
+    }
+    let mut section = Section::Other;
+    let mut pkg_name: Option<String> = None;
+    let mut lib_name: Option<String> = None;
+    let mut lib_path: Option<String> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            let header = rest.split(']').next().unwrap_or("").trim();
+            section = match header {
+                "package" => Section::Package,
+                "lib" => Section::Lib,
+                _ => Section::Other,
+            };
+            continue;
+        }
+        match section {
+            Section::Package => {
+                if pkg_name.is_none() {
+                    pkg_name = parse_toml_string_field(line, "name");
+                }
+            }
+            Section::Lib => {
+                if lib_name.is_none() {
+                    lib_name = parse_toml_string_field(line, "name");
+                }
+                if lib_path.is_none() {
+                    lib_path = parse_toml_string_field(line, "path");
+                }
+            }
+            Section::Other => {}
+        }
+    }
+    let name = lib_name.or(pkg_name)?;
+    Some((name.replace('-', "_"), lib_path))
+}
+
+pub(crate) fn load_rust_crates(root: &Path, file_set: &HashSet<String>) -> RustCrates {
+    let mut dirs: Vec<String> = Vec::new();
     visit_shallow_files(root, &["Cargo.toml"], |_, dir| {
-        out.push(if dir.is_empty() { "src".to_string() } else { format!("{dir}/src") });
+        dirs.push(dir);
     });
-    if !out.iter().any(|src| src == "src") {
-        out.push("src".to_string());
+    // Also discover crates at arbitrary nesting depth (e.g. `native/core/crates/<crate>/Cargo.toml`)
+    // directly from indexed `.rs` paths without walking the whole tree.
+    for rel in file_set {
+        if !rel.ends_with(".rs") {
+            continue;
+        }
+        if let Some(idx) = rel.find("/src/") {
+            dirs.push(rel[..idx].to_string());
+        } else if rel.starts_with("src/") {
+            dirs.push(String::new());
+        } else if rel.ends_with("/lib.rs") || rel.ends_with("/main.rs") {
+            dirs.push(rel_dir(rel).to_string());
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+
+    let mut out = RustCrates::default();
+    for dir in dirs {
+        let cargo = if dir.is_empty() { root.join("Cargo.toml") } else { root.join(&dir).join("Cargo.toml") };
+        let Ok(text) = read_input(&cargo) else {
+            continue;
+        };
+        let Some((crate_ident, lib_path)) = parse_cargo_crate(&text) else {
+            continue;
+        };
+        let src_dir = match lib_path {
+            Some(path) => {
+                let norm = path.replace('\\', "/");
+                let lib_dir = rel_dir(&norm);
+                if lib_dir.is_empty() { dir.clone() } else { path_join_norm(&dir, lib_dir) }
+            }
+            None => {
+                if dir.is_empty() {
+                    "src".to_string()
+                } else {
+                    format!("{dir}/src")
+                }
+            }
+        };
+        if !out.crate_srcs.iter().any(|s| s == &src_dir) {
+            out.crate_srcs.push(src_dir.clone());
+        }
+        out.crates_by_name.entry(crate_ident).or_insert(src_dir);
+    }
+    if !out.crate_srcs.iter().any(|src| src == "src") {
+        out.crate_srcs.push("src".to_string());
     }
     out
 }

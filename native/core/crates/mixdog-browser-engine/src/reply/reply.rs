@@ -359,7 +359,35 @@ pub async fn build_reply(
     screenshot: Option<ScreenshotInput<'_>>,
 ) -> Result<ToolReply, ReplyError> {
     let Some(capture) = snapshot else {
-        let mut reply = ToolReply::text(page_report_text(ctx, page, ledgers));
+        page.state.observe_facts(page.facts);
+        let effect = &request.effect;
+        let opened = page.state.take_new_popups(page.facts);
+        let mut notes = Vec::new();
+        if let Some(settle_ms) = effect.settle_ms.filter(|ms| *ms != 0) {
+            notes.push(format!("Explicit settle completed after {settle_ms}ms."));
+        }
+        if effect.expected.is_some() {
+            if effect.preexisting_postcondition {
+                notes.push(
+                    "Postcondition was already true before this action, so it proves nothing about it; the action executed once. \
+                     Verify with a condition only this action makes true."
+                        .to_owned(),
+                );
+            } else {
+                notes.push(format!("Postcondition met after {}ms; action executed once.", effect.postcondition_elapsed_ms));
+            }
+        }
+        if !opened.is_empty() {
+            let names: Vec<String> = opened.iter().map(|name| json_string(name)).collect();
+            notes.push(format!("Opened {} as a new page; act on it with that tab name, or call list_tabs for its URL.", names.join(", ")));
+        }
+        let report = page_report_text(ctx, page, ledgers);
+        let text = [notes.join(" "), report].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let mut reply = ToolReply {
+            text,
+            outcome: Some(if effect.expected.is_some() && effect.preexisting_postcondition { ReplyOutcome::Inconclusive } else { ReplyOutcome::Completed }),
+            ..ToolReply::default()
+        };
         if let Some(input) = screenshot {
             attach_screenshot(ctx.files, &mut reply, input).await?;
         }

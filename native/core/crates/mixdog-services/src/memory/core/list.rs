@@ -129,21 +129,87 @@ fn indexed(directory: &Directory, row: &tokio_postgres::Row) -> ListEntry {
     }
 }
 
-/// The text listing: one line per entry, then a continuation hint.
+/// Omits `element` when it is already a prefix of `summary` (the common derived case).
+pub(crate) fn format_entry_body(element: &str, summary: &str) -> String {
+    if element.is_empty() || summary.starts_with(element) { summary.to_owned() } else { format!("{element} — {summary}") }
+}
+
+/// The text listing: one pool header (with `index_revision` once per pool), one line per entry
+/// (omitting `element` when it is a prefix of `summary`), then a continuation hint.
 pub fn format(page: &Page) -> String {
-    let mut lines: Vec<String> = page
-        .entries
-        .iter()
-        .map(|row| {
+    let mut lines: Vec<String> = Vec::new();
+    let mut idx = 0;
+    while idx < page.entries.len() {
+        let pool_key = (page.entries[idx].project_id.as_deref(), page.entries[idx].agent_id.as_deref());
+        let pool = Pool { project_id: pool_key.0, agent_id: pool_key.1 }.label();
+        let mut end = idx + 1;
+        while end < page.entries.len() && (page.entries[end].project_id.as_deref(), page.entries[end].agent_id.as_deref()) == pool_key {
+            end += 1;
+        }
+        let group = &page.entries[idx..end];
+        let rev = group.iter().find_map(|row| row.index_revision.as_deref());
+        match rev {
+            Some(rev) => lines.push(format!("{pool} index_revision={rev}:")),
+            None => lines.push(format!("{pool}:")),
+        }
+        for row in group {
             let id = row.id.map_or_else(|| format!("archived_id={}", row.record_id), |id| format!("id={id}"));
-            let version = row.index_revision.as_ref().map_or(String::new(), |rev| format!(" index_revision={rev}"));
-            let pool = Pool { project_id: row.project_id.as_deref(), agent_id: row.agent_id.as_deref() }.label();
             let injection = if row.injection_enabled { "enabled" } else { "disabled" };
-            format!("{id} source=curated {pool} status={} injection={injection}{version} {} — {}", row.status, row.element, row.summary)
-        })
-        .collect();
+            let body = format_entry_body(&row.element, &row.summary);
+            lines.push(format!("{id} source=curated {pool} status={} injection={injection} {body}", row.status));
+        }
+        idx = end;
+    }
     if let Some(next) = page.next_offset {
         lines.push(format!("More memories: call list with offset={next} and the same project scope/include_inactive."));
     }
     if lines.is_empty() { "memory: empty".to_owned() } else { lines.join("\n") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_format_emits_revision_once_per_pool_and_omits_prefix_element() {
+        let page = Page {
+            entries: vec![
+                ListEntry {
+                    source: "curated",
+                    id: Some(1),
+                    element: "Always run cargo-gate before merging".into(),
+                    summary: "Always run cargo-gate before merging any crate change".into(),
+                    status: "active".into(),
+                    injection_enabled: true,
+                    record_id: 10,
+                    index_revision: Some("rev-common".into()),
+                    project_id: None,
+                    agent_id: None,
+                },
+                ListEntry {
+                    source: "curated",
+                    id: Some(2),
+                    element: "Short label".into(),
+                    summary: "Different full summary text".into(),
+                    status: "active".into(),
+                    injection_enabled: true,
+                    record_id: 11,
+                    index_revision: Some("rev-common".into()),
+                    project_id: None,
+                    agent_id: None,
+                },
+            ],
+            next_offset: None,
+            project_scopes: None,
+        };
+        let rendered = format(&page);
+        assert_eq!(rendered.matches("index_revision=rev-common").count(), 1, "{rendered}");
+        assert!(rendered.starts_with("project=COMMON index_revision=rev-common:\n"), "{rendered}");
+        assert!(
+            rendered.contains("id=1 source=curated project=COMMON status=active injection=enabled Always run cargo-gate before merging any crate change"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("Always run cargo-gate before merging — "), "prefix element must not repeat: {rendered}");
+        assert!(rendered.contains("Short label — Different full summary text"), "distinct explicit element stays visible: {rendered}");
+    }
 }

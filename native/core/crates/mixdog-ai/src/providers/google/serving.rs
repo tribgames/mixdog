@@ -257,38 +257,38 @@ pub fn env_location(get: impl Fn(&str) -> Option<String>, claude_id: &str) -> Op
 pub fn serving_problem(route: &Route<'_>, location: &str, tier: Tier) -> Option<String> {
     if tier == Tier::Flex {
         if route.wire != Wire::Gemini || !FLEX_MODELS.contains(&route.id) {
-            return Some(format!("[vertex-ai] Flex PayGo is not available for {}", route.id));
+            return Some(format!("Vertex AI Flex PayGo is not available for {}", route.id));
         }
         if location != "global" {
-            return Some("[vertex-ai] Flex PayGo is only available with the global location".into());
+            return Some("Vertex AI Flex PayGo is only available with the global location".into());
         }
     }
     if tier == Tier::Priority {
         if route.wire != Wire::Gemini || !PRIORITY_MODELS.contains(&route.id) {
-            return Some(format!("[vertex-ai] Priority PayGo is not available for {}", route.id));
+            return Some(format!("Vertex AI Priority PayGo is not available for {}", route.id));
         }
         if !PRIORITY_LOCATIONS.contains(&location) {
-            return Some("[vertex-ai] Priority PayGo is only available with the global, us or eu location".into());
+            return Some("Vertex AI Priority PayGo is only available with the global, us or eu location".into());
         }
     }
     let served = (route.wire == Wire::Maas).then(|| listed_locations(&format!("{}/{}", route.publisher, route.id))).flatten();
     if let Some(served) = served
         && !served.contains(&location)
     {
-        return Some(format!("[vertex-ai] {}/{} is served only in: {} (location is {location})", route.publisher, route.id, served.join(", ")));
+        return Some(format!("Vertex AI serves {}/{} only in: {} (location is {location})", route.publisher, route.id, served.join(", ")));
     }
     let claude_id = if route.wire == Wire::Claude { claude_base(route.id) } else { "" };
     let earlier = EARLIER_CLAUDE.contains(&claude_id);
     if MULTI_REGIONS.contains(&location) && (earlier || CLAUDE_4_5_TO_4_6.contains(&claude_id)) {
         return Some(format!(
-            "[vertex-ai] {} is not served on the {location} multi-region endpoint (Claude 4.7 and later only); use the global location or a region",
+            "Vertex AI does not serve {} on the {location} multi-region endpoint (Claude 4.7 and later only); use the global location or a region",
             route.id
         ));
     }
     if location == "global" && earlier && !GLOBAL_EARLIER_CLAUDE.contains(&claude_id) {
         let variable = claude_region_env(claude_id).into_iter().next().unwrap_or_else(|| "undefined".into());
         return Some(format!(
-            "[vertex-ai] {} is not served on the global endpoint; set the location to a region that serves it \
+            "Vertex AI does not serve {} on the global endpoint; set the location to a region that serves it \
              (for example us-east5), or with no location set, {variable}",
             route.id
         ));
@@ -359,11 +359,11 @@ impl VertexPlace {
         let pinned = configured.is_some();
         let requested = configured.or(self.environment.as_deref()).unwrap_or("global").trim().to_lowercase();
         if !valid_location(&requested) {
-            return Err(invalid("[vertex-ai] location is invalid"));
+            return Err(invalid("The Vertex AI location is invalid"));
         }
         let express = matches!(self.account, VertexAccount::Express);
         if express && pinned && requested != "global" {
-            return Err(invalid("[vertex-ai] a Vertex AI express mode API key serves only the global location; set the location to global"));
+            return Err(invalid("A Vertex AI express mode API key serves only the global location; set the location to global"));
         }
         let mut location = if express { "global".to_owned() } else { requested };
         let serves = |at: &str| serving_problem(route, at, tier).is_none();
@@ -416,17 +416,17 @@ mod tests {
         assert!(serving_problem(&gemini("gemini-3.6-flash"), "global", Tier::Flex).is_none());
         assert_eq!(
             serving_problem(&gemini("gemini-3.6-flash"), "us-central1", Tier::Flex).unwrap(),
-            "[vertex-ai] Flex PayGo is only available with the global location"
+            "Vertex AI Flex PayGo is only available with the global location"
         );
-        assert_eq!(serving_problem(&gemini("gemini-2.5-pro"), "global", Tier::Flex).unwrap(), "[vertex-ai] Flex PayGo is not available for gemini-2.5-pro");
+        assert_eq!(serving_problem(&gemini("gemini-2.5-pro"), "global", Tier::Flex).unwrap(), "Vertex AI Flex PayGo is not available for gemini-2.5-pro");
         assert_eq!(
             serving_problem(&claude("claude-opus-4-6"), "global", Tier::Priority).unwrap(),
-            "[vertex-ai] Priority PayGo is not available for claude-opus-4-6"
+            "Vertex AI Priority PayGo is not available for claude-opus-4-6"
         );
         assert!(serving_problem(&gemini("gemini-3.6-flash"), "eu", Tier::Priority).is_none());
         assert_eq!(
             serving_problem(&gemini("gemini-3.6-flash"), "us-east5", Tier::Priority).unwrap(),
-            "[vertex-ai] Priority PayGo is only available with the global, us or eu location"
+            "Vertex AI Priority PayGo is only available with the global, us or eu location"
         );
     }
 
@@ -435,7 +435,7 @@ mod tests {
         assert!(serving_problem(&maas("zai-org", "glm-5-maas"), "global", Tier::Standard).is_none());
         assert_eq!(
             serving_problem(&maas("meta", "llama-4-scout-17b-16e-instruct-maas"), "global", Tier::Standard).unwrap(),
-            "[vertex-ai] meta/llama-4-scout-17b-16e-instruct-maas is served only in: us-east5 (location is global)"
+            "Vertex AI serves meta/llama-4-scout-17b-16e-instruct-maas only in: us-east5 (location is global)"
         );
         // The last catalog row is found too, and an unlisted id is unchecked.
         assert!(serving_problem(&maas("xai", "grok-4.20-non-reasoning"), "us", Tier::Standard).is_some());
@@ -447,7 +447,7 @@ mod tests {
         let on = |id: &str, at: &str| serving_problem(&claude(id), at, Tier::Standard);
         assert!(on("claude-3-5-haiku", "global").unwrap().contains("VERTEX_REGION_CLAUDE_3_5_HAIKU"));
         assert!(on("claude-3-7-sonnet", "global").is_none());
-        assert!(on("claude-opus-4-6", "us").unwrap().contains("not served on the us multi-region endpoint"));
+        assert!(on("claude-opus-4-6", "us").unwrap().contains("on the us multi-region endpoint (Claude 4.7 and later only)"));
         assert!(on("claude-opus-4-7", "eu").is_none());
         // A snapshot suffix and `@version` do not change the model.
         assert!(on("claude-opus-4-1-20250805", "global").is_some());
@@ -497,7 +497,7 @@ mod tests {
         let from_env = VertexPlace::project("p", None, Some("us-east5"));
         assert_eq!(from_env.choose(&llama, Tier::Standard).unwrap(), "us-east5");
         let other = VertexPlace::project("p", None, Some("europe-west1"));
-        assert!(other.choose(&llama, Tier::Standard).unwrap_err().message.contains("served only in: us-east5"));
+        assert!(other.choose(&llama, Tier::Standard).unwrap_err().message.contains("serves meta/llama-4-scout-17b-16e-instruct-maas only in: us-east5"));
         // The default is global.
         assert_eq!(VertexPlace::project("p", None, None).choose(&flex, Tier::Standard).unwrap(), "global");
         assert!(VertexPlace::project("p", Some("us/../x"), None).choose(&flex, Tier::Standard).is_err());

@@ -31,7 +31,9 @@ use crate::oauth::PkceProvider;
 use crate::oauth::Probe;
 use crate::oauth::RefreshFailure;
 use crate::oauth::Refusal;
+use crate::oauth::Unusable;
 use crate::oauth::classify_refresh_failure;
+use crate::oauth::granted_no_token;
 use crate::oauth::http;
 use crate::oauth::lease::LockProcess;
 use crate::oauth::lease::REFRESH_LEASE;
@@ -55,8 +57,8 @@ pub const CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 pub const SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
 pub const DISCOVERY_URL: &str = "https://auth.x.ai/.well-known/openid-configuration";
 pub const REFRESH_SKEW_MS: u64 = 5 * 60_000;
-pub const REAUTH_GUIDANCE: &str = "open /providers in mixdog to sign in again";
-const OPERATION: &str = "[grok-oauth] token exchange";
+pub const REAUTH_GUIDANCE: &str = "sign in again in Providers";
+const OPERATION: &str = "Grok OAuth token exchange";
 
 /// `grok-oauth.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -153,7 +155,7 @@ pub fn now_ms() -> u64 {
 pub fn trusted_xai_endpoint(endpoint: &str) -> Result<Url, ProviderError> {
     let untrusted = || {
         let mut error = ProviderError::new(ErrorKind::Auth, DeliveryState::NotSent);
-        error.message = format!("[grok-oauth] untrusted token endpoint: {endpoint}");
+        error.message = format!("Grok OAuth token endpoint is not trusted: {endpoint}");
         error
     };
     let url = Url::parse(endpoint).map_err(|_| untrusted())?;
@@ -294,7 +296,7 @@ async fn discover_token_endpoint(http: &dyn HttpSend) -> Result<(String, Box<dyn
         _ => {
             let mut error = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
             error.status = response.status;
-            error.message = "[grok-oauth] discovery returned no token endpoint".to_owned();
+            error.message = "Grok OAuth discovery returned no token endpoint".to_owned();
             Err(error)
         }
     }
@@ -311,15 +313,16 @@ enum Stored {
     /// The file is gone, or reads and holds no sign-in (one of its two tokens is missing or empty).
     SignedOut,
     /// The file cannot be read now, or holds a sign-in that does not decode: no evidence of a sign-out.
-    Unreadable,
+    Unreadable(Unusable),
 }
 
 /// What `file` says now; the one place its three states are told apart.
 async fn stored_in(file: &CredentialFile) -> Stored {
-    let document = match file.load_document().await {
-        Probe::Present(document) => document,
-        Probe::Absent => return Stored::SignedOut,
-        Probe::Unreadable => return Stored::Unreadable,
+    let document = match file.load_document_checked().await {
+        Ok(Probe::Present(document)) => document,
+        Ok(Probe::Absent) => return Stored::SignedOut,
+        Ok(Probe::Unreadable) => return Stored::Unreadable(Unusable::Broken),
+        Err(error) => return Stored::Unreadable(Unusable::from(&error)),
     };
     let holds = |token: &str| document.get(token).and_then(Value::as_str).is_some_and(|text| !text.is_empty());
     if !(holds("access_token") && holds("refresh_token")) {
@@ -330,7 +333,7 @@ async fn stored_in(file: &CredentialFile) -> Stored {
             file.keep(&[&tokens.access_token, &tokens.refresh_token]);
             Stored::Tokens(tokens)
         }
-        Err(_) => Stored::Unreadable,
+        Err(_) => Stored::Unreadable(Unusable::Broken),
     }
 }
 
@@ -395,10 +398,8 @@ impl RefreshProcess {
     }
 }
 
-fn storage_error(message: &str) -> ProviderError {
-    let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
-    error.message = format!("[grok-oauth] {message}");
-    error
+fn unreadable_file(why: Unusable) -> ProviderError {
+    why.provider_error("The Grok OAuth credential file cannot be read")
 }
 
 fn not_connected() -> ProviderError {
@@ -895,7 +896,7 @@ mod tests {
     }
 }
 
-/// A failed refresh (`_postRefresh`, `grok-oauth-tokens.mjs:339`): `[grok-oauth] token refresh <status>: <the body,
+/// A failed refresh (`_postRefresh`, `grok-oauth-tokens.mjs:339`): `Grok OAuth token refresh failed (<status>): <the body,
 /// secrets redacted, its first 200 characters>`; the body's OAuth `error`, lower-cased, is its code (none when it names
 /// none); `invalid_grant` and `invalid_client` are terminal (no further attempt, a new sign-in), everything else
 /// leaves the refresh token valid and is tried again.
@@ -914,7 +915,7 @@ pub fn refresh_error(status: u16, headers: &[(String, String)], body: &[u8], sec
     let mut error = provider_error(
         ConnectFailure {
             code: String::new(),
-            message: format!("[grok-oauth] token refresh {status}: {}", crate::oauth::scrub::scrubbed_prefix(&text, secrets, 200)),
+            message: format!("Grok OAuth token refresh failed ({status}): {}", crate::oauth::scrub::scrubbed_prefix(&text, secrets, 200)),
             http_status: Some(status),
             retry_after: advice::from_headers(headers, SystemTime::now()),
         },
@@ -963,9 +964,7 @@ pub async fn refresh(http: &dyn HttpSend, pace: &dyn Pace, tokens: &StoredTokens
     }
     let json: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
     let Some(access) = json.get("access_token").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-        let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
-        error.message = "[grok-oauth] token refresh returned no access token".to_owned();
-        return Err(error);
+        return Err(granted_no_token("Grok OAuth token refresh returned no access token"));
     };
     let text = |key: &str, fallback: &str| json.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(fallback).to_owned();
     let now = pace.now_ms();
@@ -992,7 +991,7 @@ pub(super) fn tokens_from_grant(grant: &Value, token_endpoint: &str, now_ms: u64
     let text = |key: &str| grant.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or_default();
     let (access, refresh) = (text("access_token"), text("refresh_token"));
     if access.is_empty() || refresh.is_empty() {
-        return Err(failed("token_exchange", "[grok-oauth] token exchange response missing access_token or refresh_token".to_owned()));
+        return Err(failed("token_exchange", "Grok OAuth token exchange response is missing access_token or refresh_token".to_owned()));
     }
     let identity = identity_of(access);
     let first = |own: &str, claimed: String| if own.is_empty() { claimed } else { own.to_owned() };
@@ -1027,14 +1026,14 @@ async fn post_refresh(http: &dyn HttpSend, pace: &dyn Pace, file: &CredentialFil
             saved_document(&fresh),
         )
         .await
-        .map_err(|_| Unrefreshed::Exchange(storage_error("the refreshed tokens could not be stored")))?;
+        .map_err(|error| Unrefreshed::Exchange(Unusable::from(&error).provider_error("The refreshed Grok OAuth tokens could not be stored")))?;
     if written {
         return Ok(Refreshed::Tokens(fresh));
     }
     match stored_in(file).await {
         Stored::Tokens(stored) => Ok(Refreshed::Replaced(with_claimed_expiry(stored))),
         Stored::SignedOut => Ok(Refreshed::SignedOut),
-        Stored::Unreadable => Err(Unrefreshed::Unread(storage_error("the credential file cannot be read"))),
+        Stored::Unreadable(why) => Err(Unrefreshed::Unread(unreadable_file(why))),
     }
 }
 /// `_postRefreshWithRetry` (`grok-oauth-tokens.mjs:376`): three exchanges (each saved) at most. A terminal refusal
@@ -1075,7 +1074,7 @@ async fn refresh_tokens(
     if tokens.refresh_token.is_empty() {
         let mut error = ProviderError::new(ErrorKind::Auth, DeliveryState::NotSent);
         error.reauth_required = true;
-        error.message = format!("[grok-oauth] refresh token not available: {REAUTH_GUIDANCE}");
+        error.message = format!("Grok OAuth refresh token not available: {REAUTH_GUIDANCE}");
         return Err(error);
     }
     // The file read and written now, held for the whole refresh: a handle that follows the selected account and one
@@ -1087,7 +1086,7 @@ async fn refresh_tokens(
             Stored::Tokens(disk) => Some(with_claimed_expiry(disk)),
             // Signed out before anything was exchanged: nothing is, and that is how the refresh ends.
             Stored::SignedOut => return Ok(Refreshed::SignedOut),
-            Stored::Unreadable => None,
+            Stored::Unreadable(_) => None,
         };
         if let Some(disk) = &disk
             && !disk.same_login(&tokens)
@@ -1104,7 +1103,7 @@ async fn refresh_tokens(
                 }
                 // The sign-in the grant was refused for is gone: the refresh ends as that sign-out, not as the refusal.
                 Stored::SignedOut => Ok(Refreshed::SignedOut),
-                Stored::Tokens(_) | Stored::Unreadable => Err(error),
+                Stored::Tokens(_) | Stored::Unreadable(_) => Err(error),
             },
             outcome => outcome,
         }
@@ -1160,7 +1159,7 @@ impl GrokCredential {
         match self.probe().await {
             Stored::Tokens(tokens) => Ok(tokens),
             Stored::SignedOut => Err(self.signed_out()),
-            Stored::Unreadable => self.held(),
+            Stored::Unreadable(why) => self.held(why),
         }
     }
 
@@ -1168,10 +1167,10 @@ impl GrokCredential {
         stored_in(&self.file).await
     }
 
-    fn held(&self) -> Result<StoredTokens, ProviderError> {
+    fn held(&self, why: Unusable) -> Result<StoredTokens, ProviderError> {
         match self.current.load_full() {
             Some(held) => Ok((*held).clone()),
-            None => Err(storage_error("the credential file cannot be read")),
+            None => Err(unreadable_file(why)),
         }
     }
 
@@ -1350,7 +1349,7 @@ impl PkceProvider for GrokLogin {
     async fn exchange_checked(&self, code: &str, verifier: &str, redirect_uri: &str) -> Result<Option<String>, Refusal> {
         let code = code.trim();
         if code.is_empty() {
-            return Err(failed("invalid_callback", "authorization code is required".to_owned()).into());
+            return Err(failed("invalid_callback", "Grok OAuth authorization code is required".to_owned()).into());
         }
         // xAI re-validates the PKCE challenge at the exchange, not only the
         // verifier: it is echoed back like the Grok CLI does.

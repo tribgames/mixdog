@@ -13,8 +13,8 @@ import {
   useState,
 } from 'react';
 import { t } from './i18n';
-import { ErrorNotice, errorMessageText } from './ErrorNotice';
-import { showDesktopToast } from './desktop-toasts';
+import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
+import { showDesktopToast, showNoticeToast } from './desktop-toasts';
 import { publishReviewInvalidation } from './review-invalidation';
 import { SetiFileIcon } from './SetiFileIcon';
 import { requestSessionDiffTurn } from './session-diff-focus';
@@ -397,7 +397,7 @@ function useTurnChangesMutation({
 }) {
   const [confirmFile, setConfirmFile] = useState('');
   const [mutating, setMutating] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const mutate = (revision: number, capability: TurnChangesCapability, file: string | null, success: string) => {
     if (mutating || busy) return;
     setMutating(true);
@@ -414,7 +414,14 @@ function useTurnChangesMutation({
       .catch((reason: unknown) => {
         // The runtime refuses a stale revision (another client changed the
         // turn): keep the message and reread, so a retry uses the current one.
-        setError(errorMessageText(reason));
+        setError(
+          caughtNotice(
+            reason,
+            capability === REVERT_TURN_CHANGES_CAPABILITY
+              ? t("Couldn't undo these changes.")
+              : t("Couldn't reapply these changes.")
+          )
+        );
         invalidate();
       })
       .finally(() => setMutating(false));
@@ -703,7 +710,11 @@ function TurnChangesCardBody({
         </span>
       </div>
       {mutation.error && (
-        <ErrorNotice className="turn-changes-error" error={mutation.error} onDismiss={() => mutation.setError('')} />
+        <ErrorNotice
+          className="turn-changes-error"
+          {...screenNoticeProps(mutation.error)}
+          onDismiss={() => mutation.setError('')}
+        />
       )}
       <TurnChangesFileList
         files={listed}
@@ -806,7 +817,7 @@ function TurnChangesUndoBody({
   const { error, setError } = mutation;
   useEffect(() => {
     if (!error) return;
-    showDesktopToast(errorMessageText(error), 'error');
+    showNoticeToast(error);
     setError('');
   }, [error, setError]);
   // Drawn with the preview card from the reply the turn's cards stand on: its records' until the changes card

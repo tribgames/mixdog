@@ -9,7 +9,6 @@
 //! Each call is one probe. The wait that repeats a probe while the element is covered, moving or hidden belongs to the settle
 //! module (`settle::actionability`) and hands its last refusal to [`with_covered_guidance`].
 
-use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotMode;
 use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotParams;
 use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotResult;
 use mixdog_rt::CancellationToken;
@@ -25,7 +24,6 @@ use super::probes::rect_from_report;
 use super::probes::ref_point_declaration;
 use super::probes::ref_rect_declaration;
 use crate::error::HostCallError;
-use crate::limits::SNAPSHOT_TOOL_MAX_ELEMENTS;
 use crate::port::BrowserHost;
 
 /// `resolveRefPoint` for one attempt: the hit-tested point of the ref, or the reason it has none.
@@ -57,20 +55,12 @@ fn covered_message(base: &str, snapshot_text: Option<&str>) -> String {
 /// other error comes back unchanged.
 pub async fn with_covered_guidance(
     host: &dyn BrowserHost,
-    page_id: &str,
+    params: HostBrowserSnapshotParams,
     error: RefError,
     format: &(dyn Fn(&HostBrowserSnapshotResult) -> String + Sync),
     cancel: &CancellationToken,
 ) -> RefError {
     let RefError::Refused { reason: ActionabilityReason::Covered, message } = &error else { return error };
-    let params = HostBrowserSnapshotParams {
-        page_id: page_id.to_string(),
-        mode: BrowserSnapshotMode::Full,
-        query: None,
-        max_elements: u32::try_from(SNAPSHOT_TOOL_MAX_ELEMENTS).ok(),
-        text_chars: None,
-        frame: None,
-    };
     match host.snapshot(params, cancel).await {
         Ok(fresh) => RefError::Failed(covered_message(message, Some(&format(&fresh)))),
         Err(HostCallError::Cancelled) => RefError::Host(HostCallError::Cancelled),
@@ -154,12 +144,23 @@ mod tests {
         )
     }
 
+    fn default_params() -> HostBrowserSnapshotParams {
+        HostBrowserSnapshotParams {
+            page_id: "p1".into(),
+            mode: mixdog_app_protocol::v2::browser_engine::BrowserSnapshotMode::Full,
+            query: None,
+            max_elements: Some(40),
+            text_chars: Some(800),
+            frame: None,
+        }
+    }
+
     #[tokio::test]
     async fn a_covered_refusal_carries_a_fresh_snapshot() {
-        let host = FakeHost::scripted(vec![snapshot_answer().with_params(json!({"pageId": "p1", "mode": "full", "maxElements": 500}))]);
+        let host = FakeHost::scripted(vec![snapshot_answer().with_params(json!({"pageId": "p1", "mode": "full", "maxElements": 40, "textChars": 800}))]);
         let covered = RefError::Refused { reason: ActionabilityReason::Covered, message: "ref r is covered by div; input was not dispatched.".into() };
         let format = |fresh: &HostBrowserSnapshotResult| format!("snapshot {}", fresh.snapshot_id);
-        let error = with_covered_guidance(&host, "p1", covered, &format, &CancellationToken::new()).await;
+        let error = with_covered_guidance(&host, default_params(), covered, &format, &CancellationToken::new()).await;
         assert_eq!(
             error,
             RefError::Failed(
@@ -174,10 +175,10 @@ mod tests {
         let host = FakeHost::scripted(vec![Expect::err("host/browser/snapshot", HostCallError::Failed { message: "boom".into() })]);
         let covered = RefError::Refused { reason: ActionabilityReason::Covered, message: "covered.".into() };
         let format = |_: &HostBrowserSnapshotResult| String::new();
-        let error = with_covered_guidance(&host, "p1", covered, &format, &CancellationToken::new()).await;
+        let error = with_covered_guidance(&host, default_params(), covered, &format, &CancellationToken::new()).await;
         assert!(error.to_string().ends_with("A fresh snapshot could not be captured."), "{error}");
         let moving = RefError::Refused { reason: ActionabilityReason::Moving, message: "moving".into() };
-        assert_eq!(with_covered_guidance(&host, "p1", moving.clone(), &format, &CancellationToken::new()).await, moving);
+        assert_eq!(with_covered_guidance(&host, default_params(), moving.clone(), &format, &CancellationToken::new()).await, moving);
         host.finish().expect("one snapshot call, none for the moving ref");
     }
 
@@ -188,6 +189,6 @@ mod tests {
         cancel.cancel();
         let covered = RefError::Refused { reason: ActionabilityReason::Covered, message: "covered.".into() };
         let format = |_: &HostBrowserSnapshotResult| String::new();
-        assert_eq!(with_covered_guidance(&host, "p1", covered, &format, &cancel).await, RefError::Host(HostCallError::Cancelled));
+        assert_eq!(with_covered_guidance(&host, default_params(), covered, &format, &cancel).await, RefError::Host(HostCallError::Cancelled));
     }
 }

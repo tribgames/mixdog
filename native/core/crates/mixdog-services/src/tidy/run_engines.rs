@@ -19,7 +19,7 @@ use super::languages::files_for_languages;
 use super::process::{Processes, map_limit};
 use super::resolve::Resolved;
 use super::runners::runner_for;
-use super::runners::shared::{DEFAULT_ENGINE_TIMEOUT, RunRequest, Runner, RunnerResult, Spawn, SystemSpawn};
+use super::runners::shared::{DEFAULT_ENGINE_TIMEOUT, RunRequest, Runner, RunnerResult, Spawn, SystemSpawn, unique_paths};
 
 const CHECK_CONCURRENCY: usize = 3;
 
@@ -52,12 +52,13 @@ async fn digests(lane: DurabilityIo, cwd: &Path, files: &[String]) -> Result<Has
         .collect())
 }
 
-/// Files an engine's check pass says it would rewrite, plus fixable findings.
+/// Files an engine's check pass says it would rewrite (for their line endings too), plus fixable findings.
 pub fn fix_candidates(check: &RunnerResult) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     check
         .changed_files
         .iter()
+        .chain(&check.line_endings)
         .cloned()
         .chain(check.diagnostics.iter().filter(|d| d.fixable && !d.file.is_empty()).map(|d| d.file.clone()))
         .filter(|f| seen.insert(f.clone()))
@@ -79,6 +80,12 @@ pub struct SuiteOptions {
     pub spawn: Arc<dyn Spawn>,
     /// The lane the files an engine rewrites are read on.
     pub lane: DurabilityIo,
+    /// An apply pass after a check of the same files: each engine's check by id, so the pass
+    /// writes what that check found instead of checking again.
+    pub prior: Option<Arc<HashMap<String, RunnerResult>>>,
+    /// Files rewritten since the prior check (structural fixes): candidates of every engine whose
+    /// scope holds them, since the check could not see what they became.
+    pub touched: Vec<String>,
 }
 
 impl SuiteOptions {
@@ -95,6 +102,8 @@ impl SuiteOptions {
             host: None,
             spawn: Arc::new(SystemSpawn(processes.clone())),
             lane: processes.durability(),
+            prior: None,
+            touched: Vec::new(),
         }
     }
 }
@@ -131,6 +140,8 @@ fn unprocessed_json(unprocessed: &[(String, String)]) -> Value {
 struct Ran {
     result: Value,
     stopped: bool,
+    /// The engine's check, when it ran one.
+    check: Option<RunnerResult>,
 }
 
 fn engine_result(engine: &Resolved, extra: Value) -> Value {
@@ -143,6 +154,9 @@ fn engine_result(engine: &Resolved, extra: Value) -> Value {
 }
 
 fn put_check_findings(result: &mut Value, engine_id: &str, check: &RunnerResult) {
+    if !check.line_endings.is_empty() {
+        put(result, "lineEndings", json!(check.line_endings));
+    }
     if !check.ignored.is_empty() {
         put(result, "ignored", json!(check.ignored));
     }
@@ -174,15 +188,23 @@ async fn run_one(engine: &Resolved, o: &SuiteOptions) -> Ran {
                 json!({"filesChecked": 0, "filesChanged": [], "diagnostics": [], "skipped": "no runner for this engine in this build"}),
             ),
             stopped: false,
+            check: None,
         };
     };
     let scope = files_for_languages(&o.files, &engine.languages, o.extensions.as_ref());
     if scope.is_empty() {
-        return Ran { result: engine_result(engine, json!({"filesChecked": 0, "filesChanged": [], "diagnostics": []})), stopped: false };
+        return Ran { result: engine_result(engine, json!({"filesChecked": 0, "filesChanged": [], "diagnostics": []})), stopped: false, check: None };
     }
-    let check = runner.check(&request(engine, scope.clone(), o)).await;
+    let check = match o.prior.as_ref().and_then(|prior| prior.get(&engine.id)) {
+        Some(prior) => {
+            let mut check = prior.clone();
+            check.changed_files = unique_paths(check.changed_files.into_iter().chain(o.touched.iter().filter(|f| scope.contains(f)).cloned()));
+            check
+        }
+        None => runner.check(&request(engine, scope.clone(), o)).await,
+    };
     if check.thrown {
-        return Ran { result: thrown(engine, check.error.as_deref().unwrap_or_default()), stopped: true };
+        return Ran { result: thrown(engine, check.error.as_deref().unwrap_or_default()), stopped: true, check: None };
     }
     let checked = check.files_checked.unwrap_or(if check.error.is_some() { 0 } else { scope.len() });
     let mut result = engine_result(
@@ -198,14 +220,16 @@ async fn run_one(engine: &Resolved, o: &SuiteOptions) -> Ran {
         if o.mode == "fix" {
             put(&mut result, "dryRun", json!(true));
         }
-        return Ran { result, stopped: unusable };
+        return Ran { result, stopped: unusable, check: Some(check) };
     }
-    apply_fix(engine, o, runner.as_ref(), &scope, &check, result).await
+    let mut ran = apply_fix(engine, o, runner.as_ref(), &scope, &check, result).await;
+    ran.check = Some(check);
+    ran
 }
 
 async fn apply_fix(engine: &Resolved, o: &SuiteOptions, runner: &dyn Runner, scope: &[String], check: &RunnerResult, mut result: Value) -> Ran {
-    let done = |result: Value| Ran { result, stopped: false };
-    let halted = |result: Value| Ran { result, stopped: true };
+    let done = |result: Value| Ran { result, stopped: false, check: None };
+    let halted = |result: Value| Ran { result, stopped: true, check: None };
     // Only a file this engine was given is a file it may write: a path it names beyond those (a
     // file it followed an include into, a path printed in another form) was not asked for.
     let (candidates, unrequested): (Vec<String>, Vec<String>) =
@@ -257,7 +281,9 @@ async fn apply_fix(engine: &Resolved, o: &SuiteOptions, runner: &dyn Runner, sco
     if let Some(host) = &o.host {
         record_written(host.as_ref(), o, &changed_paths, baselines, &mut result).await;
     }
+    // What the engine wrote, line endings included, is what it changed.
     put(&mut result, "filesChanged", json!(changed));
+    result.as_object_mut().expect("object").shift_remove("lineEndings");
     let stopped = fixed.error.is_some() || fixed.truncated;
     // A file the check could not process and one the fix could not are both unprocessed files of this run.
     let unprocessed: Vec<(String, String)> = check.unprocessed.iter().chain(&fixed.unprocessed).cloned().collect();
@@ -277,7 +303,7 @@ async fn apply_fix(engine: &Resolved, o: &SuiteOptions, runner: &dyn Runner, sco
     if !fixed.diagnostics.is_empty() {
         put(&mut result, "diagnostics", json!(fixed.diagnostics.iter().map(|d| d.to_json()).collect::<Vec<_>>()));
     }
-    Ran { result, stopped }
+    Ran { result, stopped, check: None }
 }
 
 /// The engine wrote in place: run the invalidation a pipeline write would have run, and hand the
@@ -305,6 +331,8 @@ async fn record_written(host: &dyn WriteHost, o: &SuiteOptions, changed_paths: &
 pub struct SuiteRun {
     pub results: Vec<Value>,
     pub failed: Vec<bool>,
+    /// Each engine's check by id, for an apply pass over the same files to start from.
+    pub checks: HashMap<String, RunnerResult>,
 }
 
 impl SuiteRun {
@@ -332,8 +360,17 @@ pub async fn run_engine_suite(engines: &[&Resolved], options: &SuiteOptions) -> 
         let owned: Vec<Resolved> = engines.iter().map(|e| (*e).clone()).collect();
         map_limit(owned, CHECK_CONCURRENCY, |engine| async move { run_one(&engine, options).await }).await
     };
-    let (results, failed) = ran.into_iter().map(|r| (r.result, r.stopped)).unzip();
-    SuiteRun { results, failed }
+    let mut checks = HashMap::new();
+    let mut results = Vec::new();
+    let mut failed = Vec::new();
+    for (engine, r) in engines.iter().zip(ran) {
+        if let Some(check) = r.check {
+            checks.insert(engine.id.clone(), check);
+        }
+        results.push(r.result);
+        failed.push(r.stopped);
+    }
+    SuiteRun { results, failed, checks }
 }
 
 #[cfg(test)]

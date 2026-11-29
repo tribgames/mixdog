@@ -819,8 +819,8 @@ for (const [pipeline, render] of Object.entries(renderers)) {
     await f.click(1);
     await f.click(2);
     assert.deepEqual(f.opened, [[other, 'Assets/Scripts/Server/ServerConnectionRecovery.cs', 8]]);
-    assert.match(f.toasts[0].text, /Several files/);
-    assert.match(f.toasts[1].text, /File not found/);
+    assert.match(f.toasts[0].details, /Several files/);
+    assert.match(f.toasts[1].details, /File not found/);
   });
 
   test(`${pipeline}: missing external, traversal and network files report not found without a namesake fallback`, async (t) => {
@@ -851,7 +851,7 @@ for (const [pipeline, render] of Object.entries(renderers)) {
       ['//server/share/missing.ts'],
     ]);
     assert.equal(f.toasts.length, 4);
-    assert.ok(f.toasts.every((toast) => /File not found/.test(toast.text)));
+    assert.ok(f.toasts.every((toast) => /File not found/.test(toast.details)));
     assert.equal(f.opened.length + f.local.length + f.popups.length, 0);
   });
 
@@ -870,9 +870,9 @@ for (const [pipeline, render] of Object.entries(renderers)) {
     );
     installProjectFiles(f, { [PROJECT]: [], [other]: ['favicon.svg'], [third]: ['favicon.svg'] });
     await f.click(0);
-    assert.match(f.toasts[0].text, /Several files/);
-    assert.ok(f.toasts[0].text.includes(`${other}/favicon.svg`));
-    assert.ok(f.toasts[0].text.includes(`${third}/favicon.svg`));
+    assert.match(f.toasts[0].details, /Several files/);
+    assert.ok(f.toasts[0].details.includes(`${other}/favicon.svg`));
+    assert.ok(f.toasts[0].details.includes(`${third}/favicon.svg`));
     await f.click(1);
     await f.click(2);
     await f.click(3);
@@ -891,7 +891,7 @@ for (const [pipeline, render] of Object.entries(renderers)) {
       throw new Error('Path resolves outside the project.');
     };
     await f.click();
-    assert.match(f.toasts[0].text, /Path resolves outside/);
+    assert.match(f.toasts[0].details, /Path resolves outside/);
     assert.equal(f.opened.length + f.local.length, 0);
   });
 
@@ -951,7 +951,7 @@ for (const [pipeline, render] of Object.entries(renderers)) {
     ]);
     assert.equal(f.links()[3].getAttribute('title'), 'C:/Project/conversation/src/app.ts:42');
     assert.equal(f.toasts.length, 1);
-    assert.match(f.toasts[0].text, /File not found/);
+    assert.match(f.toasts[0].details, /File not found/);
     assert.equal(f.external.length, 0);
   });
 
@@ -1340,8 +1340,8 @@ for (const [pipeline, render] of Object.entries(renderers)) {
       );
     };
     assert.equal((await f.click()).defaultPrevented, true);
-    assert.match(f.toasts.at(-1).text, /The file no longer exists: output\/archive\.zip/);
-    assert.doesNotMatch(f.toasts.at(-1).text, /invoking remote method|Error:/);
+    assert.match(f.toasts.at(-1).details, /The file no longer exists: output\/archive\.zip/);
+    assert.doesNotMatch(f.toasts.at(-1).details, /invoking remote method|Error:/);
     delete f.dom.window.mixdogDesktop.openLocalFileLink;
     await f.click();
     assert.equal(f.toasts.length, 2);
@@ -1470,7 +1470,8 @@ for (const [pipeline, render] of Object.entries(renderers)) {
     // The desktop bridge exists, so no tab is opened by the page; the failure is shown.
     assert.deepEqual(f.popups, []);
     assert.equal(f.toasts.length, 1);
-    assert.match(f.toasts[0].text, /Unable to open file: .*browser unavailable/);
+    assert.equal(f.toasts[0].text, 'Unable to open file');
+    assert.match(f.toasts[0].details, /browser unavailable/);
     // Only a surface without the bridge opens a tab itself.
     delete f.dom.window.mixdogDesktop.openExternal;
     await f.click();

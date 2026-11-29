@@ -302,6 +302,6 @@ test('code step on a phone: the form group is bottom-anchored and follows the vi
 });
 
 test('codes unavailable names the connection server, not a PC update', () => {
-  assert.match(STRINGS.ko.outdatedSub, /연결 서버에서는 아직 코드를 쓸 수 없습니다\. QR 코드를 사용하세요\./);
+  assert.match(STRINGS.ko.outdatedSub, /서버에서는 아직 코드를 사용할 수 없습니다\. QR 코드를 사용해 주세요\./);
   assert.doesNotMatch(STRINGS.ko.outdatedSub + STRINGS.en.outdatedSub, /업데이트|update/iu);
 });

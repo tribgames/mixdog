@@ -49,8 +49,7 @@ import { WorkbenchProblemsPane } from '../WorkbenchProblems';
 import type { EditorSaveHandle } from '../use-pane-tab-close';
 import { cleanDiffTarget, sessionChangesCwd, sessionOwnsWorkspace } from './workspace-targets';
 import { useSessionLane } from '../session-lane-store';
-import { showDesktopToast } from '../desktop-toasts';
-import { errorMessageText } from '../ErrorNotice';
+import { showErrorToast } from '../desktop-toasts';
 import { t } from '../i18n';
 import { resolveLocalLink } from '../local-link-resolver';
 import { useSessionDiffTurnLifetime } from '../session-diff-focus';
@@ -216,7 +215,7 @@ function openSessionDiffFile(
       if (!target.directory) open(target.project, target.path, target.accessToken);
     })
     .catch((error: unknown) => {
-      showDesktopToast(t('Unable to open file: {{error}}', { error: errorMessageText(error) }), 'error');
+      showErrorToast(t('Unable to open file'), error);
     });
 }
 

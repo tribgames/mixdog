@@ -32,7 +32,7 @@ impl SessionActor {
                 Some("turn-waiting")
             } else if self.turn_held() {
                 Some("busy")
-            } else if !self.projected.queue.is_empty() {
+            } else if self.queue_holds_work() {
                 Some("queued")
             } else {
                 None
@@ -53,7 +53,7 @@ impl SessionActor {
                 || guard.cancel.is_cancelled()
                 || moved
                 || self.turn_busy()
-                || !self.projected.queue.is_empty()
+                || self.queue_holds_work()
                 || !self.projected.approvals.is_empty()
                 || peers_changed
             {
@@ -170,7 +170,7 @@ impl SessionActor {
             || self.goal_checking
             || self.goal_scheduled
             || self.compactions > 0
-            || ((self.starts_gated() || self.core_hold() == StartHold::Open) && !self.projected.queue.is_empty())
+            || ((self.starts_gated() || self.core_hold() == StartHold::Open) && self.queue_holds_work())
     }
 
     /// The session's hold on the core follows [`Self::core_busy`], after every step.
@@ -219,7 +219,7 @@ impl SessionActor {
             || self.goal_checking
             || self.cell.attached() != 0
             || self.run.is_some()
-            || !self.projected.queue.is_empty()
+            || self.queue_holds_work()
             || !self.projected.approvals.is_empty())
     }
 
@@ -331,7 +331,7 @@ impl SessionActor {
             (self.goal_checking, "goal-checking"),
             (self.cell.attached() != 0, "attached"),
             (self.run.is_some(), "run"),
-            (!self.projected.queue.is_empty(), "queued"),
+            (self.queue_holds_work(), "queued"),
             (!self.projected.approvals.is_empty(), "approvals"),
             (self.turn_busy(), "turn-busy"),
             (self.goal_scheduled, "goal-scheduled"),

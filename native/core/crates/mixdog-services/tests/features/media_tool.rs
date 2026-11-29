@@ -23,6 +23,7 @@ struct Graph {
     start_answer: Mutex<Option<Result<Value, MediaFailure>>>,
     canceled: Mutex<Vec<String>>,
     original: Mutex<Option<PathBuf>>,
+    assets: Mutex<HashMap<String, Value>>,
     remembered: Mutex<HashMap<String, Value>>,
     pins: Mutex<HashMap<String, Value>>,
     account_provider: Mutex<String>,
@@ -69,6 +70,14 @@ impl MediaGraph for Graph {
     }
     async fn pin(&self, kind: &str) -> Option<Value> {
         self.pins.lock().unwrap().get(kind).cloned()
+    }
+    async fn asset_for(&self, id: &str) -> Option<Value> {
+        self.assets
+            .lock()
+            .unwrap()
+            .values()
+            .find(|a| a.get("jobId").and_then(Value::as_str) == Some(id) || a.get("id").and_then(Value::as_str) == Some(id))
+            .cloned()
     }
 }
 
@@ -153,6 +162,17 @@ async fn listing_without_a_kind_shows_the_signed_in_lanes_with_their_default_mod
 #[tokio::test]
 async fn listing_a_kind_names_each_lanes_models_and_what_a_generate_without_a_lane_would_use() {
     let r = rig();
+    let (first, _) = r.run(json!({"action": "list", "kind": "image"})).await;
+    assert_eq!(
+        first["default"],
+        json!({
+            "lane": "openai-oauth",
+            "model": "gpt-image-2",
+            "laneSource": "first",
+            "controls": {"maxReferences": 5, "background": ["auto", "transparent", "opaque"]},
+            "description": "ChatGPT engine"
+        })
+    );
     r.graph.remembered.lock().unwrap().insert("image".into(), json!({"lane": "xai", "model": "grok-imagine-image"}));
     let (body, _) = r.run(json!({"action": "list", "kind": "image"})).await;
     assert_eq!(
@@ -160,13 +180,32 @@ async fn listing_a_kind_names_each_lanes_models_and_what_a_generate_without_a_la
         json!({"ok": true, "kind": "image", "lanes": [
             {"id": "openai-oauth", "label": "OpenAI Images", "defaultModel": "gpt-image-2", "models": ["gpt-image-2"]},
             {"id": "xai", "label": "Grok Imagine", "defaultModel": "grok-imagine-image", "models": ["grok-imagine-image"]},
-        ], "remembered": {"lane": "xai", "model": "grok-imagine-image"}, "signedOut": ["gemini"]})
+        ], "default": {
+            "lane": "xai",
+            "model": "grok-imagine-image",
+            "laneSource": "remembered",
+            "controls": {"aspectRatio": ["auto", "16:9", "1:1"], "resolution": ["1k", "2k"], "maxReferences": 5}
+        }, "signedOut": ["gemini"]})
     );
+    assert!(body.get("remembered").is_none());
     r.graph.pins.lock().unwrap().insert("image".into(), json!({"lane": "openai-oauth"}));
     let (pinned, _) = r.run(json!({"action": "list", "kind": "image"})).await;
-    assert_eq!(pinned["remembered"], json!({"lane": "openai-oauth", "model": ""}), "a pin outranks the remembered choice");
+    assert_eq!(
+        pinned["default"],
+        json!({
+            "lane": "openai-oauth",
+            "model": "gpt-image-2",
+            "laneSource": "pinned",
+            "controls": {"maxReferences": 5, "background": ["auto", "transparent", "opaque"]},
+            "description": "ChatGPT engine"
+        }),
+        "a pin outranks the remembered choice and reports laneSource: pinned with its controls"
+    );
+    assert!(pinned.get("remembered").is_none());
     let (video, _) = r.run(json!({"action": "list", "kind": "video"})).await;
     assert_eq!(video["lanes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(video["default"]["lane"], "xai");
+    assert_eq!(video["default"]["controls"]["durationRange"], json!([1, 15]));
     let bad = failed(&r, json!({"action": "list", "kind": "audio"})).await;
     assert_eq!(bad["error"], "kind must be one of image, video");
 }
@@ -250,12 +289,28 @@ async fn a_generate_runs_the_job_waits_for_it_and_copies_the_asset_to_the_path_w
 }
 
 #[tokio::test]
-async fn a_path_that_names_an_extension_is_kept_as_it_is() {
+async fn a_mismatched_extension_is_replaced_with_the_real_format_and_mime_is_returned() {
     let r = rig();
-    *r.graph.original.lock().unwrap() = Some(r.source_file("a.png", b"x"));
+    *r.graph.original.lock().unwrap() = Some(r.source_file("a.jpg", b"\xFF\xD8\xFF\xE0\x00\x10JFIF"));
     r.job("j1", vec![json!({"id": "j1", "status": "done", "assetId": "a"})]);
-    let (body, _) = r.run(json!({"action": "generate", "kind": "image", "prompt": "p", "path": "x.bin"})).await;
-    assert!(r.dir.path().join("x.bin").exists(), "{body}");
+    let (body, is_error) = r.run(json!({"action": "generate", "kind": "image", "prompt": "p", "path": "x.png"})).await;
+    assert!(!is_error, "{body}");
+    let jpg = r.dir.path().join("x.jpg");
+    assert!(jpg.exists(), "{body}");
+    assert!(!r.dir.path().join("x.png").exists());
+    assert_eq!(body["output"], jpg.to_string_lossy().as_ref());
+    assert_eq!(body["mime"], "image/jpeg");
+
+    let (jpeg_kept, is_error) = r.run(json!({"action": "generate", "kind": "image", "prompt": "p", "path": "photo.jpeg"})).await;
+    assert!(!is_error, "{jpeg_kept}");
+    assert_eq!(jpeg_kept["output"], r.dir.path().join("photo.jpeg").to_string_lossy().as_ref());
+    assert_eq!(jpeg_kept["mime"], "image/jpeg");
+
+    *r.graph.original.lock().unwrap() = Some(r.source_file("b.webp", b"RIFF\x00\x00\x00\x00WEBP"));
+    let (webp, is_error) = r.run(json!({"action": "generate", "kind": "image", "prompt": "p", "path": "y.png"})).await;
+    assert!(!is_error, "{webp}");
+    assert_eq!(webp["output"], r.dir.path().join("y.webp").to_string_lossy().as_ref());
+    assert_eq!(webp["mime"], "image/webp");
 }
 
 #[tokio::test]
@@ -269,7 +324,7 @@ async fn without_waiting_a_generate_returns_the_job_and_how_to_poll_it() {
 }
 
 #[tokio::test]
-async fn a_job_that_fails_or_never_ends_is_an_error_naming_the_job() {
+async fn a_job_that_fails_is_an_error_naming_the_job() {
     let r = rig();
     r.job("j1", vec![json!({"id": "j1", "status": "failed", "error": "upstream said no"})]);
     let error = failed(&r, json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await;
@@ -279,15 +334,80 @@ async fn a_job_that_fails_or_never_ends_is_an_error_naming_the_job() {
         failed(&r, json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await["error"],
         "generation failed on openai-oauth/gpt-image-2: cancelled"
     );
+}
+
+#[tokio::test]
+async fn a_wait_deadline_returns_running_with_next_action_and_not_an_error() {
+    let r = rig();
     r.job("j1", vec![json!({"id": "j1", "status": "running"})]);
     let clock = r.clock.clone();
     let ticking = MediaToolService::new(r.graph.clone(), mixdog_rt::testing::tokens().durability_io, Arc::new(|_| String::new()))
         .with_timing(Arc::new(move || clock.fetch_add(60_000, Ordering::SeqCst)), Duration::from_millis(1));
     let envelope =
-        ticking.execute(&json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"}), r.dir.path(), "s", &CancellationToken::new()).await;
+        ticking.execute(&json!({"action": "generate", "kind": "image", "prompt": "p", "path": "out/pic"}), r.dir.path(), "s", &CancellationToken::new()).await;
+    assert_ne!(envelope["isError"], json!(true), "{envelope}");
     let body: Value = serde_json::from_str(envelope["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(body["error"], "generation is still running after 180s on openai-oauth; poll media status job:j1");
-    assert_eq!(body["job"], "j1");
+    assert_eq!((body["ok"].clone(), body["status"].clone(), body["job"].clone()), (json!(true), json!("running"), json!("j1")));
+    let next = body["nextAction"].as_str().unwrap();
+    assert!(next.contains("job:j1") && next.contains("path:out/pic"), "{next}");
+    assert!(r.graph.canceled.lock().unwrap().is_empty(), "deadline must not cancel the running job");
+}
+
+#[tokio::test]
+async fn failed_job_preserves_error_code_resets_at_and_image_refusal_in_generate_and_status() {
+    let r = rig();
+    let refusal = json!({"blockers": [{"reference": 0, "name": "ref.png", "message": "bad image"}], "message": "Nothing was sent."});
+    r.job(
+        "j1",
+        vec![json!({
+            "id": "j1",
+            "status": "failed",
+            "error": "usage limit reached",
+            "errorCode": "MEDIA_USAGE_LIMIT",
+            "resetsAt": "2026-11-26T03:36:00.000Z",
+            "imageRefusal": refusal
+        })],
+    );
+    let gen_err = failed(&r, json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await;
+    assert_eq!(gen_err["code"], "MEDIA_USAGE_LIMIT");
+    assert_eq!(gen_err["resetsAt"], "2026-11-26T03:36:00.000Z");
+    assert_eq!(gen_err["imageRefusal"], refusal);
+
+    let (status_body, is_error) = r.run(json!({"action": "status", "job": "j1"})).await;
+    assert!(!is_error);
+    assert_eq!(status_body["ok"], false);
+    assert_eq!(status_body["code"], "MEDIA_USAGE_LIMIT");
+    assert_eq!(status_body["resetsAt"], "2026-11-26T03:36:00.000Z");
+    assert_eq!(status_body["imageRefusal"], refusal);
+}
+
+#[tokio::test]
+async fn responses_are_compact_json_without_prompt_echo_and_keep_changed_revised_prompt() {
+    let r = rig();
+    *r.graph.original.lock().unwrap() = Some(r.source_file("a.png", b"\x89PNG\r\n\x1a\nDATA"));
+    let prompt = "a unique prompt marker 987654321";
+
+    let list_env = r.service.execute(&json!({"action": "list", "kind": "image"}), r.dir.path(), "sess_1", &CancellationToken::new()).await;
+    let list_text = list_env["content"][0]["text"].as_str().unwrap();
+    assert!(!list_text.contains('\n'), "list reply must be compact JSON: {list_text}");
+
+    r.job("j1", vec![json!({"id": "j1", "status": "done", "assetId": "a1", "revisedPrompt": prompt})]);
+    let env = r
+        .service
+        .execute(&json!({"action": "generate", "kind": "image", "prompt": prompt, "path": "out/same"}), r.dir.path(), "sess_1", &CancellationToken::new())
+        .await;
+    let raw = env["content"][0]["text"].as_str().unwrap();
+    assert!(!raw.contains('\n'), "generate reply must be compact JSON: {raw}");
+    assert!(!raw.contains(prompt), "generate reply must not echo the prompt: {raw}");
+    let same: Value = serde_json::from_str(raw).unwrap();
+    assert!(same.get("prompt").is_none());
+    assert!(same.get("revisedPrompt").is_none(), "unchanged revisedPrompt must be omitted");
+
+    r.job("j1", vec![json!({"id": "j1", "status": "done", "assetId": "a2", "revisedPrompt": "provider refined prompt"})]);
+    let (changed, is_error) = r.run(json!({"action": "generate", "kind": "image", "prompt": prompt, "path": "out/revised"})).await;
+    assert!(!is_error, "{changed}");
+    assert!(changed.get("prompt").is_none());
+    assert_eq!(changed["revisedPrompt"], "provider refined prompt");
 }
 
 #[tokio::test]
@@ -386,6 +506,34 @@ async fn a_pinned_default_applies_unless_the_call_names_a_lane_or_model_and_a_pi
     assert!(refused["error"].as_str().unwrap().contains("lane \"gemini\" is not signed in"), "a pin never falls back to another lane");
 }
 
+#[tokio::test]
+async fn model_only_call_prefers_pinned_lane_or_unique_lane_and_refuses_ambiguity() {
+    let r = rig();
+    r.graph.pins.lock().unwrap().insert("image".into(), json!({"lane": "openai-oauth"}));
+    r.graph.remembered.lock().unwrap().insert("image".into(), json!({"lane": "xai", "model": "grok-imagine-image"}));
+
+    // Pin = openai-oauth, last-used = xai: model-only for gpt-image-2 must run on openai-oauth.
+    let (pinned_model, is_error) =
+        r.run(json!({"action": "generate", "kind": "image", "model": "gpt-image-2", "prompt": "p", "path": "o", "wait": false})).await;
+    assert!(!is_error, "{pinned_model}");
+    assert_eq!((pinned_model["lane"].as_str(), pinned_model["laneSource"].as_str()), (Some("openai-oauth"), Some("pinned")));
+
+    // Model not on pinned lane, unique on xai -> runs on xai.
+    let (unique_model, is_error) =
+        r.run(json!({"action": "generate", "kind": "image", "model": "grok-imagine-image", "prompt": "p", "path": "o", "wait": false})).await;
+    assert!(!is_error, "{unique_model}");
+    assert_eq!((unique_model["lane"].as_str(), unique_model["laneSource"].as_str()), (Some("xai"), Some("requested")));
+
+    // Model present on two signed-in lanes (neither pinned) -> refused listing each lane/model pair.
+    r.graph.lanes.lock().unwrap().push(json!({
+        "id": "openrouter", "label": "OpenRouter", "authType": "api-key", "authenticated": true, "kinds": ["image"],
+        "image": {"defaultModel": "shared-model", "models": [{"id": "shared-model", "label": "Shared", "controls": {}}]}, "video": null
+    }));
+    r.graph.lanes.lock().unwrap()[1]["image"]["models"].as_array_mut().unwrap().push(json!({"id": "shared-model", "label": "Shared", "controls": {}}));
+    let ambiguous = failed(&r, json!({"action": "generate", "kind": "image", "model": "shared-model", "prompt": "p", "path": "o"})).await;
+    assert_eq!(ambiguous["available"], json!(["xai/shared-model", "openrouter/shared-model"]));
+}
+
 // ---- generate: the options ----
 
 async fn started_options(r: &Rig, args: Value) -> Value {
@@ -403,7 +551,11 @@ async fn the_placement_words_become_the_lanes_options_checked_against_the_models
         started_options(&r, json!({"kind": "image", "lane": "xai", "aspect": "16:9", "resolution": "1k"})).await,
         json!({"aspectRatio": "16:9", "resolution": "1k"})
     );
-    assert_eq!(started_options(&r, json!({"kind": "image", "lane": "xai"})).await, json!({"resolution": "2k"}), "a lane that lists 2k gets it by default");
+    assert_eq!(
+        started_options(&r, json!({"kind": "image", "lane": "xai"})).await,
+        json!({}),
+        "omitting resolution keeps the provider default instead of silently injecting 2k"
+    );
     assert_eq!(started_options(&r, json!({"kind": "image", "lane": "openai-oauth", "background": "transparent"})).await, json!({"background": "transparent"}));
     assert_eq!(started_options(&r, json!({"kind": "image", "lane": "openai-oauth", "background": "auto"})).await, json!({}), "auto is the lane's own default");
     assert_eq!(
@@ -472,8 +624,11 @@ async fn reference_images_are_read_as_base64_with_their_mime_and_counted_against
 #[tokio::test]
 async fn status_reports_a_job_and_writes_the_file_of_a_finished_one() {
     let r = rig();
-    assert_eq!(failed(&r, json!({"action": "status"})).await["error"], "status requires job");
-    assert_eq!(failed(&r, json!({"action": "status", "job": "x"})).await["error"], "job \"x\" is not known (finished jobs expire after 10 minutes)");
+    assert_eq!(failed(&r, json!({"action": "status"})).await["error"], "status requires job or assetId");
+    assert_eq!(
+        failed(&r, json!({"action": "status", "job": "x"})).await["error"],
+        "job \"x\" is not known (finished jobs expire after 10 minutes unless saved as an asset)"
+    );
     r.job("run", vec![json!({"id": "run", "status": "running", "kind": "video", "lane": "xai", "model": "m", "progress": 40, "startedAt": 100, "endedAt": 0})]);
     let (running, is_error) = r.run(json!({"action": "status", "job": "run"})).await;
     assert!(!is_error);
@@ -490,10 +645,78 @@ async fn status_reports_a_job_and_writes_the_file_of_a_finished_one() {
     let (done, _) = r.run(json!({"action": "status", "job": "ok", "path": "clips/v"})).await;
     let output = r.dir.path().join("clips").join("v.mp4");
     assert_eq!(done["output"], output.to_string_lossy().as_ref());
+    assert_eq!(done["mime"], "video/mp4");
     assert_eq!((std::fs::read(&output).unwrap(), done["elapsedMs"].clone()), (b"MP4".to_vec(), json!(2)));
     *r.graph.original.lock().unwrap() = None;
     let unreadable = failed(&r, json!({"action": "status", "job": "ok", "path": "clips/w"})).await;
     assert_eq!(unreadable["error"], "the generated asset is not readable from the media store");
+}
+
+#[tokio::test]
+async fn status_recovers_expired_job_by_job_id_or_asset_id() {
+    let r = rig();
+    *r.graph.original.lock().unwrap() = Some(r.source_file("clip.mp4", b"\x00\x00\x00\x18ftypmp42"));
+    r.graph.assets.lock().unwrap().insert(
+        "asset-9".into(),
+        json!({"id": "asset-9", "jobId": "expired-j", "kind": "video", "lane": "xai", "model": "grok-imagine-video", "options": {}, "prompt": "orig"}),
+    );
+    let (by_job, is_error) = r.run(json!({"action": "status", "job": "expired-j", "path": "recovered/by-job"})).await;
+    assert!(!is_error, "{by_job}");
+    let out1 = r.dir.path().join("recovered").join("by-job.mp4");
+    assert_eq!((by_job["status"].as_str(), by_job["assetId"].as_str(), by_job["mime"].as_str()), (Some("done"), Some("asset-9"), Some("video/mp4")));
+    assert_eq!(by_job["output"], out1.to_string_lossy().as_ref());
+    assert_eq!(std::fs::read(&out1).unwrap(), b"\x00\x00\x00\x18ftypmp42");
+
+    let (by_asset, is_error) = r.run(json!({"action": "status", "assetId": "asset-9", "path": "recovered/by-asset"})).await;
+    assert!(!is_error, "{by_asset}");
+    let out2 = r.dir.path().join("recovered").join("by-asset.mp4");
+    assert_eq!(by_asset["output"], out2.to_string_lossy().as_ref());
+    assert_eq!(by_asset["assetId"], "asset-9");
+}
+
+#[tokio::test]
+async fn existing_target_is_refused_unless_overwrite_is_true_and_recopying_same_asset_is_allowed() {
+    let r = rig();
+    let bytes = b"\x89PNG\r\n\x1a\nNEW";
+    *r.graph.original.lock().unwrap() = Some(r.source_file("a.png", bytes));
+    let existing = r.dir.path().join("hero.png");
+    std::fs::write(&existing, b"EXISTING").unwrap();
+
+    // Generate refuses pre-flight before starting a paid job when target exists and overwrite is not true.
+    let refused = failed(&r, json!({"action": "generate", "kind": "image", "prompt": "p", "path": "hero.png"})).await;
+    assert_eq!(refused["code"], "MEDIA_TARGET_EXISTS");
+    assert!(r.started().is_empty(), "pre-flight refusal must not start a job");
+    assert_eq!(std::fs::read(&existing).unwrap(), b"EXISTING");
+
+    // overwrite: true allows replacing the existing file.
+    r.job("j1", vec![json!({"id": "j1", "status": "done", "assetId": "a1"})]);
+    let (replaced, is_error) = r.run(json!({"action": "generate", "kind": "image", "prompt": "p", "path": "hero.png", "overwrite": true})).await;
+    assert!(!is_error, "{replaced}");
+    assert_eq!(std::fs::read(&existing).unwrap(), bytes);
+
+    // Re-copying the same asset via status without overwrite succeeds.
+    let (recopied, is_error) = r.run(json!({"action": "status", "job": "j1", "path": "hero.png"})).await;
+    assert!(!is_error, "{recopied}");
+    assert_eq!(recopied["output"], existing.to_string_lossy().as_ref());
+
+    // Copying onto a different existing file via status is refused unless overwrite: true.
+    let other = r.dir.path().join("other.png");
+    std::fs::write(&other, b"DIFFERENT").unwrap();
+    let status_refused = failed(&r, json!({"action": "status", "job": "j1", "path": "other.png"})).await;
+    assert_eq!(status_refused["code"], "MEDIA_TARGET_EXISTS");
+    assert_eq!(std::fs::read(&other).unwrap(), b"DIFFERENT");
+
+    // Post-generate extension resolution collision refuses while preserving job + assetId.
+    let (status_ok, is_error) = r.run(json!({"action": "status", "job": "j1", "path": "other.png", "overwrite": true})).await;
+    assert!(!is_error, "{status_ok}");
+    assert_eq!(std::fs::read(&other).unwrap(), bytes);
+
+    let collision = r.dir.path().join("pic.png");
+    std::fs::write(&collision, b"OLD").unwrap();
+    let post_refused = failed(&r, json!({"action": "generate", "kind": "image", "prompt": "p", "path": "pic"})).await;
+    assert_eq!(post_refused["code"], "MEDIA_TARGET_EXISTS");
+    assert_eq!((post_refused["job"].as_str(), post_refused["assetId"].as_str()), (Some("j1"), Some("a1")));
+    assert_eq!(std::fs::read(&collision).unwrap(), b"OLD");
 }
 
 #[tokio::test]

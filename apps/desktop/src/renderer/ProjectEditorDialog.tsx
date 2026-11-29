@@ -12,7 +12,15 @@ import { displayProjectTitle } from './project-folder-label';
 import { ExtensionDetailDialog, ExtensionField, ExtensionSection } from './settings/extension-detail';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
 import './desktop/extension-dialog.css';
-import { ProjectEditorCache, readProjectMemories, type ProjectMemoryCatalog } from './project-editor-data';
+import {
+  memoryFailedCopy,
+  memoryRuntimeState,
+  memoryStartingText,
+  ProjectEditorCache,
+  readProjectMemories,
+  type MemoryRuntimeState,
+  type ProjectMemoryCatalog,
+} from './project-editor-data';
 import { emptyStateHost } from './empty-state-host';
 
 type ProjectEditTarget = { path: string | null; title: string };
@@ -119,6 +127,7 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
     const memoriesCache = useRef(new ProjectEditorCache<ProjectMemoryCatalog>()).current;
     const [memoryCatalog, setMemoryCatalog] = useState<ProjectMemoryCatalog>();
     const [memoriesLoading, setMemoriesLoading] = useState(false);
+    const [memoryRuntime, setMemoryRuntime] = useState<MemoryRuntimeState & { seconds: number }>();
     const [memoryBusy, setMemoryBusy] = useState(false);
     const [memoryDrafts, setMemoryDrafts] = useState<Record<number, string>>({});
     const [addingMemory, setAddingMemory] = useState(false);
@@ -131,6 +140,43 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
     const memories = memoryScope?.entries ?? [];
     const readMemories = (control: MemoryControl, refresh = false) =>
       memoriesCache.read(projectPathsKey, () => readProjectMemories(JSON.parse(projectPathsKey), control), refresh);
+    // The core holds each read until the memory database opens or the read's own wait ends, so a read the opening outlasted
+    // is sent again at once: the pane shows the opening's step and how long it has waited for it meanwhile, and the rows once
+    // it is open.
+    const loadCatalog = (
+      control: MemoryControl,
+      current: () => boolean,
+      failed: (reason: unknown) => void,
+      since = Date.now()
+    ): void => {
+      void readMemories(control).then(
+        (catalog) => {
+          if (!current()) return;
+          setMemoryRuntime(undefined);
+          setMemoryCatalog(catalog);
+          setMemoriesLoading(false);
+        },
+        (reason) => {
+          if (!current()) return;
+          const runtime = memoryRuntimeState(reason);
+          setMemoryRuntime(runtime && { ...runtime, seconds: Math.round((Date.now() - since) / 1000) });
+          if (runtime?.kind === 'starting') {
+            loadCatalog(control, current, failed, since);
+            return;
+          }
+          setMemoriesLoading(false);
+          if (!runtime) failed(reason);
+        }
+      );
+    };
+    const retryMemories = () => {
+      if (!onMemoryControl) return;
+      const requestId = editOpenRequestRef.current;
+      const current = () => editOpenRequestRef.current === requestId;
+      setMemoryRuntime((state) => (state?.kind === 'starting' ? state : undefined));
+      setMemoriesLoading(true);
+      loadCatalog(onMemoryControl, current, (reason) => setEditError(errorMessage(reason)));
+    };
     const refreshMemories = async (afterWrite = false) => {
       if (!onMemoryControl) return;
       const requestId = ++editOpenRequestRef.current;
@@ -141,6 +187,7 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
       try {
         const catalog = await readMemories(onMemoryControl);
         if (editOpenRequestRef.current !== requestId) return;
+        setMemoryRuntime(undefined);
         setMemoryCatalog(catalog);
         setMemoryDrafts({});
         setMoveTargets({});
@@ -165,6 +212,7 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
       setConfirmDeleteMemory(null);
       setMoveTargets({});
       setEditTarget({ path, title });
+      setMemoryRuntime(undefined);
       const current = () => editOpenRequestRef.current === requestId;
       const reportError = (reason: unknown) => {
         if (!current()) return;
@@ -172,17 +220,7 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
         setEditError((previous) => (previous ? `${previous}\n${message}` : message));
       };
       setMemoriesLoading(Boolean(onMemoryControl) && cachedCatalog === undefined);
-      if (onMemoryControl) {
-        void readMemories(onMemoryControl)
-          .then((catalog) => {
-            if (!current()) return;
-            setMemoryCatalog(catalog);
-          })
-          .catch(reportError)
-          .finally(() => {
-            if (current()) setMemoriesLoading(false);
-          });
-      }
+      if (onMemoryControl) loadCatalog(onMemoryControl, current, reportError);
     };
     const resetEdit = () => {
       editOpenRequestRef.current += 1;
@@ -195,6 +233,7 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
       setAddingMemory(false);
       setAddMemoryDraft('');
       setConfirmDeleteMemory(null);
+      setMemoryRuntime(undefined);
     };
     const closeEdit = () => {
       if (editBusy || memoryBusy) return;
@@ -300,7 +339,15 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
                     setMoveTargets({});
                     setConfirmDeleteMemory(null);
                     void refreshMemories()
-                      .catch((reason) => setEditError(errorMessage(reason)))
+                      .catch((reason) => {
+                        const runtime = memoryRuntimeState(reason);
+                        if (!runtime) {
+                          setEditError(errorMessage(reason));
+                          return;
+                        }
+                        setMemoryRuntime({ ...runtime, seconds: 0 });
+                        if (runtime.kind === 'starting') retryMemories();
+                      })
                       .finally(() => setMemoryBusy(false));
                   }}
                 >
@@ -346,10 +393,23 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
                     setEditError,
                     setMemoryBusy,
                   })}
-                {memoriesLoading && (
+                {memoriesLoading && memoryRuntime?.kind !== 'starting' && (
                   <p className="projects-memory-empty mx-empty-state" ref={emptyStateHost}>
                     {t('Loading…')}
                   </p>
+                )}
+                {memoryRuntime?.kind === 'starting' && (
+                  <p className="projects-memory-empty mx-empty-state" role="status" ref={emptyStateHost}>
+                    {memoryStartingText(memoryRuntime)}
+                  </p>
+                )}
+                {!memoriesLoading && memoryRuntime?.kind === 'failed' && (
+                  <ErrorNotice
+                    error={memoryRuntime.cause}
+                    {...memoryFailedCopy(memoryRuntime)}
+                    onRetry={memoryRuntime.retry ? retryMemories : undefined}
+                    retryDisabled={memoryBusy}
+                  />
                 )}
                 {!memoriesLoading && memoryCatalog && memoryScope && memories.length > 0 && (
                   <div className="core-memory-list">

@@ -2,8 +2,9 @@ import { Code, Download, ExternalLink, History, Loader, Save, Undo2 } from 'luci
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
 import type { VisualizePaneView, VisualizeSessionState } from '../shared/visualize';
-import { dismissDesktopToast, showDesktopToast } from './desktop-toasts';
-import { fileDownloadFailureMessage } from './file-download-transfer';
+import { dismissDesktopToast, showDesktopToast, showNoticeToast } from './desktop-toasts';
+import { type ScreenNotice, WordedError } from './ErrorNotice';
+import { fileDownloadFailureMessage, fileDownloadFailureNotice } from './file-download-transfer';
 import { confirmAction } from './app-confirm';
 import { t } from './i18n';
 import type { DockAction } from './pane-dock-chrome';
@@ -23,22 +24,28 @@ import {
 
 type Tab = VisualizeSessionState['tabs'][number];
 
-interface Notice {
-  error: boolean;
-  text: string;
-}
+type Notice = { error: false; text: string } | { error: true; notice: ScreenNotice };
 
 /** "v3": the number of versions an entry kept (not a sentence to translate). */
 const versionTag = (count: number): string => 'v'.concat(String(count));
 
 /** The reason of a failed command, without Electron's "Error invoking remote
  *  method '…': Error:" wrapper (the panel's notices and the chat cards). */
-export const visualizeFailureMessage = (reason: unknown): string => {
-  const message = fileDownloadFailureMessage(reason).replace(/^\w*Error:\s*/, '');
-  // The main process words a deleted target for the model; say it in the UI language.
-  const missing = /^target not found: (.+)$/.exec(message);
-  return missing ? t('File not found (it may have been deleted or moved): {{file}}', { file: missing[1] }) : message;
+export const visualizeFailureMessage = (reason: unknown): string =>
+  missingTargetMessage(reason) || fileDownloadFailureMessage(reason).replace(/^\w*Error:\s*/, '');
+
+/** The main process words a deleted target for the model; say it in the UI language. */
+const missingTargetMessage = (reason: unknown): string => {
+  const missing = /^target not found: (.+)$/.exec(fileDownloadFailureMessage(reason).replace(/^\w*Error:\s*/, ''));
+  return missing ? t('File not found (it may have been deleted or moved): {{file}}', { file: missing[1] }) : '';
 };
+
+/** A failed command as a toast notice: a worded cause as is, else the raw
+ *  failure headed by the command that failed. */
+const visualizeFailureNotice = (reason: unknown, failed: string): Notice => ({
+  error: true,
+  notice: missingTargetMessage(reason) || fileDownloadFailureNotice(reason, failed),
+});
 
 /** Download pane `index` to this device (paired remote clients): inline
  *  content and HTML pages as text, everything else as the bytes the pane
@@ -64,7 +71,7 @@ async function downloadPane(
     );
     return;
   }
-  if (!source?.url) throw new Error(t('Source unavailable'));
+  if (!source?.url) throw new WordedError(t('Source unavailable'));
   try {
     const blob = await (await fetch(source.url)).blob();
     // An Office document is served as its PDF conversion.
@@ -88,7 +95,7 @@ export function visualizeVersionActions(
   if (!position) return null;
   const snapshot = tab.version ?? null;
   const liveUnkept = tab.liveUnkept === true;
-  const refused = (reason: unknown) => setNotice({ error: true, text: visualizeFailureMessage(reason) });
+  const refused = (reason: unknown) => setNotice(visualizeFailureNotice(reason, t("Couldn't switch versions.")));
   const showLive = () => {
     void requestVisualizeVersion(sessionId, tab.id, null).catch(refused);
   };
@@ -194,7 +201,9 @@ export function useVisualizePanelExtras(
       toast.current = undefined;
       return;
     }
-    toast.current = showDesktopToast(notice.text, notice.error ? 'error' : 'info', { scope: 'visualize' });
+    toast.current = notice.error
+      ? showNoticeToast(notice.notice, { scope: 'visualize' })
+      : showDesktopToast(notice.text, 'info', { scope: 'visualize' });
   }, []);
   // A file just saved to the project, offered as "Open" in the ⋯ menu.
   const [saved, setSaved] = useState<string | null>(null);
@@ -231,8 +240,8 @@ export function useVisualizePanelExtras(
 
   const index = tab ? visualizeExportPane(tab) : 0;
   const pane = tab?.panes[index];
-  const run = (task: Promise<unknown>) =>
-    task.catch((reason: unknown) => setNotice({ error: true, text: visualizeFailureMessage(reason) }));
+  const run = (task: Promise<unknown>, failed: string) =>
+    task.catch((reason: unknown) => setNotice(visualizeFailureNotice(reason, failed)));
   const exportTo = (format: 'png' | 'pdf' | 'project') => {
     // The render after the save dialog takes a moment: say so, and never
     // leave an earlier notice standing for a finished or canceled export.
@@ -243,11 +252,12 @@ export function useVisualizePanelExtras(
           setNotice(null);
           return;
         }
-        if (!result?.path) throw new Error(t('The export did not produce a file'));
+        if (!result?.path) throw new WordedError(t('The export did not produce a file'));
         const path = format === 'project' ? result.path : (result.path.split(/[\\/]/).pop() ?? result.path);
         setNotice({ error: false, text: t('Saved to {{path}}', { path }) });
         if (format === 'project' && result.openable) setSaved(result.path);
-      })
+      }),
+      t("Couldn't export this view.")
     );
   };
   if (tab && pane) {
@@ -256,13 +266,17 @@ export function useVisualizePanelExtras(
         id: 'download',
         label: t('Download'),
         icon: Download,
-        onSelect: () => void run(downloadPane(sessionId, tabId, tab.revision, index, pane)),
+        onSelect: () =>
+          void run(downloadPane(sessionId, tabId, tab.revision, index, pane), t("Couldn't download this view.")),
       });
       // PNG / PDF: rendered on the host, then this device's own download.
       if (visualizeRemoteExportAvailable()) {
         const exportRemote = (format: 'png' | 'pdf') => {
           setNotice({ error: false, text: t('Exporting…') });
-          return run(downloadVisualizeExport(sessionId, tabId, format, index).then(() => setNotice(null)));
+          return run(
+            downloadVisualizeExport(sessionId, tabId, format, index).then(() => setNotice(null)),
+            t("Couldn't export this view.")
+          );
         };
         actions.push({
           id: 'export-png',
@@ -308,7 +322,7 @@ export function useVisualizePanelExtras(
       icon: ExternalLink,
       onSelect: () => {
         setSaved(null);
-        void run(reopenVisualizeTargets(sessionId, tabId, [file], ''));
+        void run(reopenVisualizeTargets(sessionId, tabId, [file], ''), t("Couldn't open {{name}}.", { name: file }));
       },
     });
   }

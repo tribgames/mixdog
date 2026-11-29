@@ -1,4 +1,5 @@
 import { BrowserLoadingPlaceholder } from './BrowserLoadingPlaceholder';
+import type { BrowserPageFailure } from './browser-pane-page-state';
 import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { emptyStateHost } from './empty-state-host';
@@ -13,7 +14,7 @@ export function BrowserPageOverlays({
   onRetry,
 }: {
   painted: boolean;
-  pageFailure: { title: string; detail: string } | null;
+  pageFailure: Pick<BrowserPageFailure, 'title' | 'detail'> | null;
   currentUrl: string;
   initialUrl?: string;
   onRetry(): void;
@@ -30,7 +31,13 @@ export function BrowserPageOverlays({
       )}
       {pageFailure && (
         <div className="browser-pane-failure">
-          <ErrorNotice error={pageFailure.detail} title={pageFailure.title} role="status" onRetry={onRetry} />
+          <ErrorNotice
+            summary={pageFailure.title}
+            recovery={typeof pageFailure.detail === 'string' ? pageFailure.detail : ''}
+            error={typeof pageFailure.detail === 'string' ? undefined : pageFailure.detail.cause}
+            role="status"
+            onRetry={onRetry}
+          />
         </div>
       )}
     </>

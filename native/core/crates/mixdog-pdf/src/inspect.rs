@@ -46,7 +46,11 @@ pub struct InspectOptions {
     pub max_pages: Option<u64>,
     /// `Number(maxOutputBytes)`; zero and `NaN` mean the default, and the budget is at least one byte.
     pub max_output_bytes: f64,
+    /// Optional character budget (Unicode scalar values); when set, takes precedence over `max_output_bytes`.
+    pub max_output_chars: Option<usize>,
     pub page_range: Option<PageRange>,
+    /// Explicit 1-based page numbers to extract in order; when set, takes precedence over `page_range`.
+    pub pages: Option<Vec<u64>>,
     /// Empty or absent: the empty user password is tried.
     pub password: Option<String>,
     /// The deadline in milliseconds when it is above zero.
@@ -62,7 +66,9 @@ impl Default for InspectOptions {
             measure_text: false,
             max_pages: Some(MAX_PDF_PAGES),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            max_output_chars: None,
             page_range: None,
+            pages: None,
             password: None,
             timeout_ms: None,
             cancel: None,
@@ -402,6 +408,32 @@ fn char_boundary_from(text: &str, mut end: usize) -> usize {
     end
 }
 
+/// `value` cut to at most `max_chars` Unicode scalar values.
+fn bounded_chars(value: &str, max_chars: usize) -> (String, usize, bool) {
+    if max_chars == 0 {
+        return (String::new(), 0, !value.is_empty());
+    }
+    for (count, (byte_idx, _)) in value.char_indices().enumerate() {
+        if count == max_chars {
+            return (value[..byte_idx].to_owned(), max_chars, true);
+        }
+    }
+    let count = value.chars().count();
+    (value.to_owned(), count, false)
+}
+
+/// The page heading and the page's text cut to `remaining` characters of the output budget.
+fn page_chunk_chars(body: &str, page: u64, remaining: usize) -> (String, usize, bool) {
+    let head = format!("--- Page {page} ---\n");
+    let text = if body.is_empty() { "(no extractable text on this page)" } else { body };
+    let head_chars = head.chars().count();
+    if remaining <= head_chars {
+        return bounded_chars(&head, remaining);
+    }
+    let (body_cut, body_chars, truncated) = bounded_chars(text, remaining - head_chars);
+    (format!("{head}{body_cut}"), head_chars + body_chars, truncated)
+}
+
 /// The page heading and the page's text cut to `remaining` bytes of the output budget, without copying the whole page.
 fn page_chunk(body: &str, page: u64, remaining: f64) -> Bounded {
     let head = format!("--- Page {page} ---\n");
@@ -410,25 +442,84 @@ fn page_chunk(body: &str, page: u64, remaining: f64) -> Bounded {
     bounded_utf8(&(head + &text[..end]), remaining)
 }
 
-fn extract(document: &Document, page_count: u64, options: &InspectOptions, watch: &Watch, bound_page_text: bool) -> Result<Inspection, InspectError> {
+fn target_pages(page_count: u64, options: &InspectOptions) -> Result<Vec<u64>, InspectError> {
+    if let Some(requested) = &options.pages {
+        for &page in requested {
+            if page < 1 || page > page_count {
+                return Err(InspectError::InvalidPage);
+            }
+        }
+        return Ok(requested.clone());
+    }
     let count = page_count as f64;
     let (range_from, range_to) = options.page_range.map_or((f64::NAN, f64::NAN), |range| (range.from, range.to));
     let from = number_or(range_from, 1.0).max(1.0);
     let to = count.min(from.max(number_or(range_to, count)));
-    let byte_limit = number_or(options.max_output_bytes, DEFAULT_MAX_OUTPUT_BYTES).max(1.0);
+    let mut numbers = Vec::new();
+    let mut number = from;
+    while number <= to {
+        if number.fract() != 0.0 {
+            return Err(InspectError::InvalidPage);
+        }
+        numbers.push(number as u64);
+        number += 1.0;
+    }
+    Ok(numbers)
+}
+
+fn extract(document: &Document, page_count: u64, options: &InspectOptions, watch: &Watch, bound_page_text: bool) -> Result<Inspection, InspectError> {
+    let page_numbers = target_pages(page_count, options)?;
     let fonts = font_loader(document);
     let mut chunks: Vec<String> = Vec::new();
     // Each page's own text (before the output budget cuts it), so a caller can tell text pages from scanned ones.
     let mut pages: Vec<PageText> = Vec::new();
-    let mut bytes = 0usize;
     let mut truncated = false;
-    let mut number = from;
-    while number <= to {
-        watch.check()?;
-        if number.fract() != 0.0 {
-            return Err(InspectError::InvalidPage);
+
+    if let Some(char_limit) = options.max_output_chars {
+        let limit = char_limit.max(1);
+        let mut used_chars = 0usize;
+        for page in page_numbers {
+            watch.check()?;
+            let mut body = page_text(document, &fonts, page, watch)?;
+            let has_text_layer = page_has_text_layer(&body);
+            let separator_chars = if chunks.is_empty() { 0 } else { 2 };
+            let remaining = limit.saturating_sub(used_chars.saturating_add(separator_chars));
+            let bounded = (remaining > 0).then(|| page_chunk_chars(&body, page, remaining));
+            if bound_page_text {
+                let (cut, _, did_cut) = bounded_chars(&body, limit.saturating_add(1));
+                if did_cut {
+                    body = cut;
+                }
+            }
+            pages.push(PageText { page, text: body, has_text_layer });
+            let Some((chunk_text, chunk_chars, chunk_truncated)) = bounded else {
+                truncated = true;
+                break;
+            };
+            if !chunks.is_empty() {
+                chunks.push("\n\n".to_owned());
+                used_chars = used_chars.saturating_add(2);
+            }
+            used_chars = used_chars.saturating_add(chunk_chars);
+            chunks.push(chunk_text);
+            if chunk_truncated {
+                truncated = true;
+                break;
+            }
         }
-        let page = number as u64;
+        let joined = chunks.concat();
+        if truncated {
+            let room = limit.saturating_sub(TRUNCATION_SUFFIX.chars().count());
+            let (cut, _, _) = bounded_chars(&joined, room);
+            return Ok(Inspection { page_count, detail: Detail::Text { text: format!("{cut}{TRUNCATION_SUFFIX}"), truncated: true, pages } });
+        }
+        return Ok(Inspection { page_count, detail: Detail::Text { text: joined, truncated: false, pages } });
+    }
+
+    let byte_limit = number_or(options.max_output_bytes, DEFAULT_MAX_OUTPUT_BYTES).max(1.0);
+    let mut bytes = 0usize;
+    for page in page_numbers {
+        watch.check()?;
         let mut body = page_text(document, &fonts, page, watch)?;
         let has_text_layer = page_has_text_layer(&body);
         let separator_bytes = if chunks.is_empty() { 0 } else { 2 };
@@ -455,7 +546,6 @@ fn extract(document: &Document, page_count: u64, options: &InspectOptions, watch
             truncated = true;
             break;
         }
-        number += 1.0;
     }
     let joined = chunks.concat();
     if truncated {
@@ -600,6 +690,63 @@ mod tests {
         assert_eq!(inspect_pdf_input(Input(&cancelled), &options, false), Err(InspectError::Cancelled));
         cancelled.store(false, Ordering::Relaxed);
         assert_eq!(inspect_pdf_input(Input(&cancelled), &options, false), Err(InspectError::Cancelled));
+    }
+
+    #[test]
+    fn explicit_pages_budget_only_requested_pages_and_count_characters() {
+        let (cut, count, truncated) = bounded_chars("가나다라마", 3);
+        assert_eq!(cut, "가나다");
+        assert_eq!(count, 3);
+        assert!(truncated);
+        assert_eq!(bounded_chars("가나다", 3), ("가나다".to_owned(), 3, false));
+
+        // Build a 4-page PDF where page 2 alone exceeds max_output_chars.
+        let page_texts = ["PageOneMarker".to_owned(), "Filler ".repeat(300), "PageThreeMarker".to_owned(), "PageFourMarker".to_owned()];
+        let mut objects: Vec<(u32, Vec<u8>)> = Vec::new();
+        let font_id = 3 + (page_texts.len() as u32) * 2;
+        let kids: Vec<String> = (0..page_texts.len()).map(|i| format!("{} 0 R", 3 + (i as u32) * 2)).collect();
+        objects.push((1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()));
+        objects.push((2, format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), page_texts.len()).into_bytes()));
+        for (i, text) in page_texts.iter().enumerate() {
+            let page_id = 3 + (i as u32) * 2;
+            let content_id = page_id + 1;
+            let stream_body = format!("BT /F1 12 Tf 20 100 Td ({text}) Tj ET");
+            objects.push((
+                page_id,
+                format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {content_id} 0 R /Resources << /Font << /F1 {font_id} 0 R >> >> >>")
+                    .into_bytes(),
+            ));
+            objects.push((content_id, format!("<< /Length {} >>\nstream\n{stream_body}\nendstream", stream_body.len()).into_bytes()));
+        }
+        objects.push((font_id, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec()));
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize; (font_id as usize) + 1];
+        for (id, body) in &objects {
+            offsets[*id as usize] = pdf.len();
+            pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", font_id + 1).as_bytes());
+        for off in &offsets[1..] {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", font_id + 1).as_bytes());
+
+        let result =
+            inspect_pdf_buffer(&pdf, &InspectOptions { extract_text: true, pages: Some(vec![1, 4]), max_output_chars: Some(200), ..InspectOptions::default() })
+                .expect("inspect");
+        match result.detail {
+            Detail::Text { pages, truncated, .. } => {
+                assert!(!truncated);
+                let numbers: Vec<u64> = pages.iter().map(|p| p.page).collect();
+                assert_eq!(numbers, [1, 4]);
+                assert!(pages[0].text.contains("PageOneMarker"));
+                assert!(pages[1].text.contains("PageFourMarker"));
+            }
+            other => panic!("unexpected detail: {other:?}"),
+        }
     }
 }
 

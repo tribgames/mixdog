@@ -92,7 +92,7 @@ impl SystemProxyResolver for HostResolver {
             .host
             .request(HostCapability::SystemProxy, Method("host/systemProxy/resolve"), serde_json::json!({ "url": origin }))
             .await
-            .map_err(|error| format!("{error:?}"))?;
+            .map_err(|error| error.to_string())?;
         answer.get("rules").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "no rules in the answer".to_owned())
     }
 }

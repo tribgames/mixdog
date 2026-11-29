@@ -3,6 +3,7 @@ import { type FormEvent, useState } from 'react';
 
 import type { DesktopCapability, DesktopModelOption } from '../shared/contract';
 import { AgentInstructionEditors } from './agent-instruction-editors';
+import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { RouteChainEditor, routeChainComplete } from './RouteChainEditor';
 import { record } from './record-utils';
@@ -102,7 +103,7 @@ export function WorkflowEditorDialog({
   pack: RecordValue | null;
   deletable: boolean;
   busy: boolean;
-  error?: string;
+  error?: ScreenNotice;
   onCancel(): void;
   onSave(payload: RecordValue): void;
   onDelete(): void;
@@ -133,7 +134,7 @@ export function WorkflowEditorDialog({
             const text = (name: string) => String(data.get(name) || '').trim();
             const body = String(data.get('workflow-body') || '').trim();
             if (!body) {
-              setFormError('WORKFLOW.md must not be empty.');
+              setFormError(t('WORKFLOW.md must not be empty.'));
               return;
             }
             setFormError('');
@@ -215,7 +216,7 @@ export function AgentEditorDialog({
   models: DesktopModelOption[];
   providerNames?: Record<string, string>;
   busy: boolean;
-  error?: string;
+  error?: ScreenNotice;
   onCancel(): void;
   onSave(payload: RecordValue): void;
   onToggle?(enabled: boolean, route: RecordValue): void;
@@ -351,7 +352,7 @@ export function RouteEditorDialog({
   models: DesktopModelOption[];
   providerNames?: Record<string, string>;
   busy: boolean;
-  error?: string;
+  error?: ScreenNotice;
   onCancel(): void;
   onSave(route: RecordValue): void;
   onToggle?(enabled: boolean, route: RecordValue): void;

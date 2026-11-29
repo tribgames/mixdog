@@ -1,7 +1,7 @@
 {
   "name": "media",
   "title": "Mixdog Media Studio",
-  "description": "Generate an image or a video through the Media Studio lanes the user signed in to, and write it to a file. Load the image skill before the first image call and the video skill before the first video call. generate needs kind, prompt, and path. Returns final results in this call.",
+  "description": "Generate image/video via signed-in Media Studio lanes and save to file. Load image/video skill first. generate needs kind, prompt, path; waits by default, returning status:running + job/nextAction if wait:false or wait deadline hits.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -14,7 +14,7 @@
           "status",
           "cancel"
         ],
-        "description": "list: signed-in lanes (narrow with kind, then model); generate: one image or video; status/cancel: a job by id."
+        "description": "list: signed-in lanes (kind adds models + active default controls; +model for other controls); generate: create media; status/cancel: job id (status also takes assetId)."
       },
       "kind": {
         "type": "string",
@@ -22,39 +22,43 @@
           "image",
           "video"
         ],
-        "description": "generate: required. list: filter."
+        "description": "generate: required; list: filter + default controls."
       },
       "lane": {
         "type": "string",
-        "description": "Lane id from list; pass it when the user names a source. Omitted = the lane the user last chose for the kind, else the default signed-in lane."
+        "description": "From list; pass if user names source. Default: pinned→last-used→default lane (model-only uses pinned or sole lane listing it)."
       },
       "model": {
         "type": "string",
-        "description": "Model id from list; omitted = the remembered model on that lane, else the lane default. list: return that model's controls."
+        "description": "From list; default: pinned/remembered→lane default. list: return controls."
       },
       "prompt": {
         "type": "string",
-        "description": "generate: the brief, in the form the image/video skill gives."
+        "description": "generate: brief (<=8,000 chars) per image/video skill."
       },
       "path": {
         "type": "string",
-        "description": "generate: output file (png/jpg/mp4); relative to the project. status: copy a finished asset here."
+        "description": "generate: output file (png/jpg/webp/mp4; ext auto-matched), project-relative. status: copy finished asset here."
+      },
+      "overwrite": {
+        "type": "boolean",
+        "description": "generate/status: replace existing path (default false; re-copying same asset allowed)."
       },
       "aspect": {
         "type": "string",
-        "description": "Aspect ratio, e.g. 16:9, 9:16, 1:1; only when the model lists aspectRatio, else omit."
+        "description": "e.g. 16:9, 1:1; omit unless model lists aspectRatio."
       },
       "resolution": {
         "type": "string",
-        "description": "Resolution token (1k, 2k, 720p, 1080p); only when the model lists it, else omit."
+        "description": "e.g. 1k, 2k, 720p, 1080p; omit unless listed."
       },
       "duration": {
         "type": "number",
-        "description": "video: seconds, within the model's listed durations."
+        "description": "video seconds within model's listed durations."
       },
       "quality": {
         "type": "string",
-        "description": "Quality token; only when the model lists one, else omit."
+        "description": "Omit unless model lists it."
       },
       "background": {
         "type": "string",
@@ -63,22 +67,26 @@
           "transparent",
           "opaque"
         ],
-        "description": "image: transparent for real alpha; only when the model lists background, else omit."
+        "description": "image: transparent for alpha; omit unless listed."
       },
       "references": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "Reference image file paths (image-to-image, start frame); capped by the model."
+        "description": "Reference image paths; capped by model."
       },
       "wait": {
         "type": "boolean",
-        "description": "generate: wait for completion (default true); false returns a job id for status."
+        "description": "generate: default true; false returns job id."
       },
       "job": {
         "type": "string",
-        "description": "status/cancel: job id."
+        "description": "status/cancel id."
+      },
+      "assetId": {
+        "type": "string",
+        "description": "status: saved Studio asset id (works after job expiry)."
       }
     },
     "required": [

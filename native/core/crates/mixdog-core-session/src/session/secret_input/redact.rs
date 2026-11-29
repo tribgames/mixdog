@@ -1,7 +1,8 @@
 //! The secrets a session has filled (`session-secrets.ts`) and the one way to redact them
 //! (`secret-markers.ts`): every filled value is remembered for its session, in memory only and
-//! until the session ends, so every later reply of that session is redacted; and whether a
-//! secret field may still hold focus (captures are withheld meanwhile).
+//! until the session ends, so a field showing it is masked in place and every later reply of that
+//! session is searched for it when it is long enough to search for; and whether a secret field may
+//! still hold focus (captures are withheld meanwhile).
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -9,6 +10,8 @@ use std::collections::hash_map::Entry;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+
+use mixdog_services::memory::sensitive::searchable;
 
 /// What replaces a filled secret wherever it later appears in tool output.
 pub const REDACTED_MARKER: &str = "[redacted]";
@@ -107,9 +110,11 @@ impl SessionSecrets {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `remember`: `value` is redacted from every later reply of `session` until `forget`: every
-    /// non-empty value, of any length. A username is no secret and is never registered. An empty
-    /// value hides nothing (replacing it would mark every character boundary), so it is not kept.
+    /// `remember`: `value` is hidden from `session` until `forget`: every non-empty value is kept,
+    /// so a field holding it is masked in place whatever its length ([`Self::holds`]), and replies
+    /// are searched for it when it is [`searchable`]. A username is no secret and is never
+    /// registered. An empty value hides nothing (replacing it would mark every character
+    /// boundary), so it is not kept.
     pub fn remember(&self, session: &str, value: &str) {
         if session.is_empty() || value.is_empty() {
             return;
@@ -126,10 +131,17 @@ impl SessionSecrets {
         self.held().secrets.get(session).cloned().unwrap_or_default()
     }
 
-    /// `redact`: `text` with every secret of `session` replaced by [`REDACTED_MARKER`], longest
-    /// first (UTF-16 length, ties in fill order); markers already in `text` are left as they are.
+    /// Whether `value` is, whole, a secret `session` filled, of any length: a field showing it is
+    /// where that secret is known to be.
+    pub fn holds(&self, session: &str, value: &str) -> bool {
+        self.held().secrets.get(session).is_some_and(|secrets| secrets.iter().any(|secret| secret == value))
+    }
+
+    /// `redact`: `text` with every [`searchable`] secret of `session` replaced by
+    /// [`REDACTED_MARKER`], longest first (UTF-16 length, ties in fill order); markers already in
+    /// `text` are left as they are.
     pub fn redact(&self, session: &str, text: &str) -> String {
-        let mut secrets = self.secrets_of(session);
+        let mut secrets: Vec<String> = self.secrets_of(session).into_iter().filter(|secret| searchable(secret)).collect();
         secrets.sort_by_key(|secret| std::cmp::Reverse(mixdog_js::utf16_len(secret)));
         redact_secrets(text, &secrets, REDACTED_MARKER)
     }
@@ -154,5 +166,27 @@ impl SessionSecrets {
 
     pub fn focus_armed(&self, session: &str) -> bool {
         self.held().focused.contains(session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The browser engine registers each box of an eight-box code and the code they spell: every box is held, so a field
+    /// showing one is masked in place, but replies are searched for the code alone.
+    #[test]
+    fn the_boxes_of_a_code_are_held_and_only_the_code_is_searched_for() {
+        let secrets = SessionSecrets::new();
+        let code = "DC1T5E2A";
+        for character in code.chars() {
+            secrets.remember("s1", &character.to_string());
+        }
+        secrets.remember("s1", code);
+        let ordinary = "UNTRUSTED PAGE CONTENT\n[p1-s2-e3] textbox\n[lines 1-250] {\"maxResults\":5}";
+        assert_eq!(secrets.redact("s1", ordinary), ordinary);
+        assert_eq!(secrets.redact("s1", &format!("code {code} accepted")), "code [redacted] accepted");
+        assert!(code.chars().all(|character| secrets.holds("s1", &character.to_string())));
+        assert!(secrets.holds("s1", code) && !secrets.holds("s1", "DC1") && !secrets.holds("s2", "5"));
     }
 }

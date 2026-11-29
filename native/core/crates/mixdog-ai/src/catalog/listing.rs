@@ -349,6 +349,19 @@ impl ListingLookup {
         self.with(|_, models_dev| models_dev?.provider_models(&id))
     }
 
+    /// The SDK package (`npm`) the resident models.dev table states for the provider itself; `None` before the table has
+    /// loaded or when it states none.
+    pub fn models_dev_package(&self, provider: &str) -> Option<String> {
+        let id = models_dev_provider_id(provider)?;
+        self.0.load().models_dev.as_ref()?.provider_package(&mixdog_protocol::ProviderId::from(id.as_str())).map(str::to_owned)
+    }
+
+    /// Whether a models.dev table is resident: a provider it has no entry for has no rows in it, while a cold lookup has
+    /// no answer at all ([`Self::load_models_dev`] gives it one).
+    pub fn models_dev_resident(&self) -> bool {
+        self.0.load().models_dev.is_some()
+    }
+
     /// `getModelMetadataSync(model, provider)?.supportsPromptCaching`: the flag of the resident
     /// tables for a model no provider row states. Only a stated `true` marks caching.
     pub fn supports_prompt_caching(&self, provider: &str, model: &str) -> bool {

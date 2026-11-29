@@ -13,7 +13,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use common::*;
 use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_api::domain::process::PtySize;
@@ -21,7 +20,6 @@ use mixdog_spawn::LocalProcessManager;
 use mixdog_spawn::terminal::*;
 use serde_json::Value;
 use serde_json::json;
-use tokio_util::sync::CancellationToken;
 
 // ----- the output pipeline, against the Node twin ----------------------------------------------
 
@@ -250,125 +248,12 @@ fn shell_startup_files_match_the_node_twin() {
     }
 }
 
-// ----- the terminal tool's formatting and commands, against the Node twin ----------------------
-
 #[test]
-fn terminal_tool_arguments_validate_like_the_node_twin() {
-    let recorded = fixture("tests/fixtures/terminal-bridge.json");
-    for case in recorded["validate"].as_array().unwrap() {
-        let args = &case["args"];
-        let node = &case["result"];
-        let got = validate_args(args);
-        if node["ok"] == json!(false) {
-            assert_eq!(got.unwrap_err(), node["error"].as_str().unwrap(), "{args}");
-            continue;
-        }
-        let v = got.unwrap_or_else(|e| panic!("{args}: {e}"));
-        assert_eq!(format!("{:?}", v.action).to_lowercase(), node["action"].as_str().unwrap(), "{args}");
-        assert_eq!(v.tab.map(u64::from), node["tab"].as_u64(), "{args}");
-        assert_eq!(v.since, node["since"].as_u64(), "{args}");
-        assert_eq!(v.grep.as_deref(), node["grep"].as_str(), "{args}");
-        assert_eq!(v.offset_lines.map(|n| n as u64), node["offset_lines"].as_u64(), "{args}");
-        assert_eq!(v.command.as_deref(), node["command"].as_str(), "{args}");
-        if node.get("lines").is_some() {
-            assert_eq!(v.lines as u64, node["lines"].as_u64().unwrap(), "{args}");
-        }
-    }
-}
-
-#[test]
-fn terminal_tool_output_is_shaped_like_the_node_twin() {
-    let recorded = fixture("tests/fixtures/terminal-bridge.json");
-    let cases = recorded["client"].as_array().unwrap();
-    assert!(cases.len() >= 20);
-    for case in cases {
-        let validated = validate_args(&case["args"]).unwrap();
-        let text = render(&validated, &case["value"], 50 * 1024);
-        assert_eq!(text, case["text"].as_str().unwrap(), "{}", case["args"]);
-    }
-}
-
-struct ScriptedBackend {
-    tabs: Vec<SessionTab>,
-    snapshots: HashMap<String, Replay>,
-    start: Option<SessionTab>,
-    shown: bool,
-    writes: Mutex<Vec<(String, String)>>,
-}
-
-fn tab_of(value: &Value) -> SessionTab {
-    SessionTab {
-        tab: value["tab"].as_u64().unwrap() as u32,
-        id: value["id"].as_str().unwrap().to_owned(),
-        shell: value["shell"].as_str().unwrap().to_owned(),
-        running: value["running"].as_bool().unwrap(),
-        cwd: value["cwd"].as_str().map(str::to_owned),
-    }
-}
-
-#[async_trait]
-impl BridgeBackend for ScriptedBackend {
-    async fn session_tabs(&self, _: &str) -> Vec<SessionTab> {
-        self.tabs.clone()
-    }
-
-    async fn write(&self, id: &str, data: &str) {
-        self.writes.lock().unwrap().push((id.to_owned(), data.to_owned()));
-    }
-
-    async fn start_terminal(&self, _: &str) -> Result<SessionTab, String> {
-        self.start.clone().ok_or_else(|| "the terminal did not start".to_owned())
-    }
-
-    async fn reveal_terminal(&self, _: &str, _: &SessionTab, _: &[SessionTab]) -> bool {
-        self.shown
-    }
-
-    async fn snapshot(&self, id: &str, _since: Option<u64>) -> Option<Replay> {
-        self.snapshots.get(id).cloned()
-    }
-}
-
-#[tokio::test]
-async fn terminal_commands_behave_like_the_node_twin() {
-    let recorded = fixture("tests/fixtures/terminal-bridge.json");
-    for case in recorded["commands"].as_array().unwrap() {
-        let command = &case["command"];
-        let backend = Arc::new(ScriptedBackend {
-            tabs: case["tabs"].as_array().unwrap().iter().map(tab_of).collect(),
-            snapshots: case["snapshots"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(id, s)| {
-                    (
-                        id.clone(),
-                        Replay { text: s["text"].as_str().unwrap().to_owned(), cursor: s["cursor"].as_u64().unwrap(), reset: s["reset"].as_bool().unwrap() },
-                    )
-                })
-                .collect(),
-            start: case["start"].is_object().then(|| tab_of(&case["start"])),
-            shown: case["shown"].as_bool().unwrap(),
-            writes: Mutex::new(Vec::new()),
-        });
-        let mut args = serde_json::Map::new();
-        for key in ["action", "tab", "since", "command"] {
-            if let Some(v) = command.get(key) {
-                args.insert(key.to_owned(), v.clone());
-            }
-        }
-        let validated = validate_args(&Value::Object(args)).unwrap();
-        let bridge = TerminalBridge::with_backend(backend.clone());
-        let got = bridge.command(&validated, command["session_id"].as_str().unwrap(), None).await;
-        match (&case["error"], got) {
-            (Value::String(error), Err(got)) => assert_eq!(&got, error, "{command}"),
-            (Value::String(error), Ok(v)) => panic!("{command}: expected error {error}, got {v}"),
-            (_, Ok(v)) => assert_eq!(v, case["value"], "{command}"),
-            (_, Err(e)) => panic!("{command}: unexpected error {e}"),
-        }
-        let writes: Vec<Value> = backend.writes.lock().unwrap().iter().map(|(id, d)| json!([id, d])).collect();
-        assert_eq!(Value::Array(writes), case["writes"], "{command}");
-    }
+fn terminal_command_input_normalizes_line_endings() {
+    assert_eq!(terminal_command_input("echo hi"), "echo hi\r");
+    assert_eq!(terminal_command_input("echo a\r\necho b\r\n"), "echo a\recho b\r");
+    assert_eq!(terminal_command_input("echo a\necho b\n\n"), "echo a\recho b\r");
+    assert_eq!(terminal_command_input("echo a\recho b\r"), "echo a\recho b\r");
 }
 
 // ----- live tabs -------------------------------------------------------------------------------
@@ -561,60 +446,6 @@ impl Rig {
 
     fn pty(&self, id: &str) -> Option<PtySize> {
         self.manager.info(&mixdog_protocol::ProcessHandle::from(id)).unwrap().pty
-    }
-
-    /// Returns once the feed shows `needle` and, after it, the complete prompt ConPTY draws for
-    /// the idle shell. Eight recorded runs ended the prompt in one of three ways, each followed
-    /// directly by the next input's echo and nothing else:
-    /// - a repaint, `ESC[?25l \n PS <cwd>>` + padding + `ESC[<row>;<col>H ESC[?25h`: closed by the
-    ///   cursor show after a cursor position;
-    /// - plain text `\r\n PS <cwd>> ` ending in a space;
-    /// - plain text `\r\n PS <cwd>>` + `ESC[1C` (the space as a cursor move).
-    /// The shell writes its prompt as the last thing before it blocks reading input and the
-    /// screen does not change again, so ConPTY has nothing further to paint until the next input
-    /// arrives. Elsewhere there is no ConPTY and no prompt is awaited: the command prints
-    /// the [`UNIX_SENTINEL`] line and then blocks reading input with nothing more to write ([`print_lines`]).
-    /// The feed carries the replay window's text and the window is appended first, so what this saw
-    /// is already visible to `snapshot`. The deadline fails a frame that never comes.
-    async fn wait_prompt_frame_after(&self, id: &str, needle: &str) {
-        use mixdog_core_api::domain::process::ProcessEvent;
-        const HIDE: &str = "\u{1b}[?25l";
-        const SHOW: &str = "\u{1b}[?25h";
-        let mut events = self.manager.subscribe(&mixdog_protocol::ProcessHandle::from(id), Some(0)).expect("subscribe");
-        let mut text = String::new();
-        let drawn = tokio::time::timeout(EVENT_DEADLINE, async {
-            loop {
-                match events.next().await.expect("the shell outlives the wait") {
-                    ProcessEvent::Output { bytes, .. } => text.push_str(&String::from_utf8_lossy(&bytes)),
-                    ProcessEvent::Exited { .. } => panic!("the shell exited before it drew its prompt"),
-                }
-                let Some(after) = text.rfind(needle).map(|at| &text[at..]) else { continue };
-                if !cfg!(windows) {
-                    // The whole line, its end included: only then is the command waiting for input.
-                    if after.contains(&format!("{UNIX_SENTINEL}\n")) || after.contains(&format!("{UNIX_SENTINEL}\r\n")) {
-                        return;
-                    }
-                    continue;
-                }
-                // A cursor-hide with no show after it is a frame still being drawn.
-                if after.rfind(HIDE) > after.rfind(SHOW) {
-                    continue;
-                }
-                let Some(prompt) = after.rfind("\nPS ").map(|at| &after[at + 1..]) else { continue };
-                let repainted = prompt.strip_suffix(SHOW).is_some_and(|body| {
-                    body.rfind("\u{1b}[").is_some_and(|at| {
-                        body[at + 2..].strip_suffix('H').is_some_and(|rc| {
-                            rc.split_once(';').is_some_and(|(r, c)| !r.is_empty() && !c.is_empty() && r.bytes().chain(c.bytes()).all(|b| b.is_ascii_digit()))
-                        })
-                    })
-                });
-                if repainted || prompt.ends_with("> ") || prompt.ends_with(">\u{1b}[1C") {
-                    return;
-                }
-            }
-        })
-        .await;
-        assert!(drawn.is_ok(), "{id}: no prompt after {needle:?} within {EVENT_DEADLINE:?}");
     }
 
     /// Returns once the tab's output feed has carried `needle` (its exit line included: the exit hook's bytes are the feed's last output).
@@ -1212,145 +1043,41 @@ async fn terminal_corpus_replays_on_a_real_tab() {
     assert_eq!(seen, 14);
 }
 
-// ----- DS-PROC-8: the terminal tool over the tabs, in process ----------------------------------
-
-struct Host {
-    cwd: String,
-    reveals: AtomicUsize,
-}
-
-#[async_trait]
-impl TerminalBridgeHost for Host {
-    async fn session_cwd(&self, _: &str) -> Option<String> {
-        Some(self.cwd.clone())
-    }
-
-    async fn reveal(&self, _: &str, _: &SessionTab, _: &[SessionTab]) -> bool {
-        self.reveals.fetch_add(1, Ordering::SeqCst);
-        true
-    }
-}
-
-/// The line the bridge test's command prints on Unix after its last line (`printf 'bridge %s\n' sentinel`: the echo of the command
-/// line does not contain it), without its end: the PTY writes it `\r\n`, or `\n` when the shell's startup turned `onlcr` off.
-const UNIX_SENTINEL: &str = "bridge sentinel";
-
-/// On Unix the command ends by waiting for a line of input (`head -n 1`), so after its sentinel the terminal is quiet whatever the
-/// interactive shell (`$SHELL`: bash, zsh, fish …) would paint at its next prompt; the shell gets its prompt back only at the next
-/// Enter.
-fn print_lines(count: u32) -> String {
-    if cfg!(windows) {
-        format!("1..{count} | ForEach-Object {{ \"bridge line $_\" }}")
-    } else {
-        format!("seq 1 {count} | sed 's/^/bridge line /'; printf 'bridge %s\\n' sentinel; head -n 1 >/dev/null")
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn terminal_tool_answers_a_session_without_tabs() {
-    let rig = rig("bridge-empty").await;
-    let host = Arc::new(Host { cwd: rig.dir.display().to_string(), reveals: AtomicUsize::new(0) });
-    let bridge = TerminalBridge::new(rig.tabs.clone(), host);
-    let options = BridgeOptions::default();
-    let call = |args: Value| {
-        let (bridge, options) = (&bridge, &options);
-        async move { bridge.execute(&args, "sess8", options).await }
-    };
-    let listed = call(json!({ "action": "list" })).await;
-    assert_eq!(listed, ToolText { text: "No terminal tabs open for this session.".into(), is_error: false });
-    assert_eq!(call(json!({ "action": "read" })).await.text, "Error: no terminal tabs are open for this session");
-    assert_eq!(call(json!({ "action": "run", "tab": 2, "command": "x" })).await.text, "Error: no terminal tab 2; no terminal tabs are open");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn terminal_tool_lists_runs_and_reads_in_process() {
-    let rig = rig("bridge").await;
-    let host = Arc::new(Host { cwd: rig.dir.display().to_string(), reveals: AtomicUsize::new(0) });
-    // The default profile of this machine is what `ensure` resolves when none is given.
-    let bridge = TerminalBridge::new(rig.tabs.clone(), host.clone());
-    let options = BridgeOptions::default();
-    let call = |args: Value| {
-        let bridge = &bridge;
-        let options = &options;
-        async move { bridge.execute(&args, "sess8", options).await }
-    };
-
-    // `run` with no tab open starts the session's first terminal and types into it.
-    let run = call(json!({ "action": "run", "command": print_lines(500) })).await;
-    assert!(!run.is_error, "{}", run.text);
-    assert!(run.text.starts_with("Terminal run: session-terminal:sess8 · 1 "), "{}", run.text);
-    assert!(run.text.contains("The terminal is shown in the desktop window."), "{}", run.text);
-    assert_eq!(host.reveals.load(Ordering::SeqCst), 1);
-    let cursor: u64 = run.text.split("cursor=").nth(1).unwrap().lines().next().unwrap().parse().unwrap();
-    rig.wait_text("session-terminal:sess8", "bridge line 500").await;
-    // The shell stays live; this is the barrier after which it is quiet until the next input.
-    rig.wait_prompt_frame_after("session-terminal:sess8", "bridge line 500").await;
-
-    let listed = call(json!({ "action": "list" })).await.text;
-    assert!(listed.starts_with("1 ") && listed.contains(" running "), "{listed}");
-
-    // A plain read: the newest 40 lines, bounded and labeled.
-    let read = call(json!({ "action": "read" })).await;
-    assert!(read.text.starts_with("UNTRUSTED TERMINAL OUTPUT"), "{}", read.text);
-    assert!(read.text.contains("\nTerminal: session-terminal:sess8 · "), "{}", read.text);
-    let body_rows = read.text.lines().filter(|l| l.starts_with("bridge line ")).count();
-    assert!(body_rows <= 40 && body_rows > 20, "{body_rows} rows\n{}", read.text);
-    assert!(read.text.contains("bridge line 500"));
-
-    // The 400-line cap: asking for more still gets exactly 400, the newest.
-    let capped = call(json!({ "action": "read", "lines": 100000 })).await;
-    let rows = capped.text.lines().filter(|l| l.starts_with("bridge line ")).count();
-    assert!(rows >= 380 && rows <= 400, "{rows} rows");
-    assert!(capped.text.contains("bridge line 500") && !capped.text.contains("bridge line 50\n"), "{}", &capped.text[..300]);
-    assert!(capped.text.lines().count() <= 404);
-
-    // grep: case-insensitive, with two lines of context and line numbers.
-    let grep = call(json!({ "action": "read", "grep": "BRIDGE LINE 250", "lines": 1 })).await;
-    assert!(grep.text.contains("Terminal (partial)"), "{}", grep.text);
-    assert!(grep.text.contains("1 of 1 matches for \"BRIDGE LINE 250\""), "{}", grep.text);
-    assert!(grep.text.contains(": bridge line 250"), "{}", grep.text);
-    assert!(grep.text.contains(": bridge line 248") && grep.text.contains(": bridge line 252"), "{}", grep.text);
-
-    // since: only what came after the run's cursor, nothing when asked again at the new cursor.
-    let since = call(json!({ "action": "read", "since": cursor, "lines": 400 })).await;
-    assert!(since.text.contains("Terminal (partial)") && since.text.contains("new lines"), "{}", since.text);
-    // Everything after the cursor (the 500 lines and the prompt), capped to the newest 400.
-    assert!(since.text.contains("bridge line 500") && !since.text.contains("bridge line 1\n"), "{}", &since.text[..400]);
-    let new_cursor: u64 = since.text.split("cursor=").nth(1).unwrap().lines().next().unwrap().parse().unwrap();
-    assert!(new_cursor > cursor);
-    let nothing = call(json!({ "action": "read", "since": new_cursor })).await;
-    assert!(nothing.text.contains("no new output"), "{}", nothing.text);
-
-    // Refusals: bad arguments, a stale cursor, the exec policy, a cancelled caller.
-    assert_eq!(call(json!({ "action": "read", "lines": 0 })).await.text, "Error: lines must be an integer >= 1");
-    let stale = call(json!({ "action": "read", "since": 1 })).await;
-    assert!(stale.text.contains("[gap: older output was not retained]") || stale.text.contains("lines "), "{}", stale.text);
-    let refusing = BridgeOptions {
-        policy: Some(Arc::new(|command, elevated| {
-            assert!(!elevated);
-            command.contains("rm -rf").then(|| "Error: destructive command".to_owned())
-        })),
-        ..BridgeOptions::default()
-    };
-    let blocked = bridge.execute(&json!({ "action": "run", "command": "rm -rf /" }), "sess8", &refusing).await;
-    assert_eq!(blocked, ToolText { text: "Error: destructive command".into(), is_error: true });
-    let cancel = CancellationToken::new();
-    cancel.cancel();
-    let cancelled = BridgeOptions { cancel: Some(cancel), ..BridgeOptions::default() };
-    let before = rig.tabs.snapshot("session-terminal:sess8", None).unwrap().cursor;
-    let result = bridge.execute(&json!({ "action": "run", "command": "echo never" }), "sess8", &cancelled).await;
-    assert_eq!(result.text, "Error: terminal run cancelled");
-    assert_eq!(rig.tabs.snapshot("session-terminal:sess8", None).unwrap().cursor, before, "nothing was typed");
-    assert_eq!(host.reveals.load(Ordering::SeqCst), 1, "a refused run reveals nothing");
-
-    // Another session never sees this session's tabs.
-    assert_eq!(call(json!({ "action": "list" })).await.text.starts_with("1 "), true);
-    let other = bridge.execute(&json!({ "action": "list" }), "other-session", &options).await;
-    assert_eq!(other.text, "No terminal tabs open for this session.");
-    // Only now does the shell leave, on its own (on Unix the first Enter ends the command's wait for input).
-    let _ = rig.tabs.write("session-terminal:sess8", if cfg!(windows) { "exit\r" } else { "\rexit\r" });
-    let (_, exit) = collect(&rig.manager, &mixdog_protocol::ProcessHandle::from("session-terminal:sess8")).await;
-    assert!(exit.killed.is_none(), "the shell left on its own");
+async fn subscribe_output_notifies_on_output_and_exit() {
+    let rig = rig("subscribe-output").await;
+    let id = "session-terminal:sub-test";
+    rig.tabs.ensure(Some(id), EnsureRequest { cwd: Some(rig.dir.display().to_string()), ..Default::default() }).await.unwrap();
+    let mut rx = rig.tabs.subscribe_output(id).expect("live tab subscription");
+    let before = rx.borrow_and_update().0;
+    rig.tabs.write(id, &terminal_command_input("echo sub-marker-99")).unwrap();
+    let advanced = tokio::time::timeout(EVENT_DEADLINE, async {
+        loop {
+            rx.changed().await.expect("sender stays alive");
+            let (cursor, _exited) = *rx.borrow_and_update();
+            if cursor > before {
+                return cursor;
+            }
+        }
+    })
+    .await
+    .expect("cursor advances on output");
+    assert!(advanced > before);
+    rig.tabs.write(id, &terminal_command_input("exit")).unwrap();
+    let exited = tokio::time::timeout(EVENT_DEADLINE, async {
+        loop {
+            let (_, exited) = *rx.borrow_and_update();
+            if exited {
+                return true;
+            }
+            if rx.changed().await.is_err() {
+                return false;
+            }
+        }
+    })
+    .await
+    .expect("exit notification");
+    assert!(exited);
     rig.tabs.dispose_all();
 }
 

@@ -319,7 +319,7 @@ fn normalize_search_args(raw: &Value) -> Value {
         return raw.clone();
     };
     let mut args = map.clone();
-    for key in ["keywords", "site", "locale", "contextSize"] {
+    for key in ["query", "site", "locale", "contextSize"] {
         if let Some(Value::String(text)) = args.get(key) {
             let trimmed = mixdog_js::js_trim(text).to_string();
             if trimmed.is_empty() {
@@ -329,7 +329,7 @@ fn normalize_search_args(raw: &Value) -> Value {
             }
         }
     }
-    if let Some(Value::Array(items)) = args.get("keywords") {
+    if let Some(Value::Array(items)) = args.get("query") {
         let trimmed: Vec<Value> = items
             .iter()
             .map(|item| match item {
@@ -337,14 +337,14 @@ fn normalize_search_args(raw: &Value) -> Value {
                 other => other.clone(),
             })
             .collect();
-        args.insert("keywords".into(), Value::Array(trimmed));
+        args.insert("query".into(), Value::Array(trimmed));
     }
     Value::Object(args)
 }
 
 pub(super) const PATTERN_ONLY: &str = "Error: web search requires query; use glob(pattern=...) for file paths.";
 
-/// `handleToolCall('web_search')` up to the schema: the `query` alias, then `webSearchArgsSchema`.
+/// `handleToolCall('web_search')` up to the schema: accepts `keywords` as a legacy alias for `query`.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 pub(super) fn search_args(raw: &Value) -> Result<SearchInput, ToolError> {
     let mut raw = raw.clone();
@@ -352,16 +352,16 @@ pub(super) fn search_args(raw: &Value) -> Result<SearchInput, ToolError> {
         if map.contains_key("pattern") && !map.contains_key("query") && !map.contains_key("keywords") {
             return Err(ToolError::new(ToolErrorCode::InvalidArgs { field: "query".into(), reason: PATTERN_ONLY.into() }, PATTERN_ONLY));
         }
-        if !map.contains_key("keywords")
-            && let Some(query) = map.shift_remove("query")
+        if !map.contains_key("query")
+            && let Some(keywords) = map.shift_remove("keywords")
         {
-            map.insert("keywords".into(), query);
+            map.insert("query".into(), keywords);
         }
     }
     let empty = json!({});
     let args = normalize_search_args(if truthy(&raw) { &raw } else { &empty });
     let issues = object(&args, |map| {
-        let mut issues = field(map, "keywords", false, |v| union([string(v, true, false), array(v, true, |item| string(item, true, false))]));
+        let mut issues = field(map, "query", false, |v| union([string(v, true, false), array(v, true, |item| string(item, true, false))]));
         issues.extend(field(map, "site", true, |v| string(v, false, false)));
         issues.extend(field(map, "maxResults", true, |v| int(v, 1, Some(20))));
         issues.extend(field(map, "locale", true, |v| {
@@ -385,7 +385,7 @@ pub(super) fn search_args(raw: &Value) -> Result<SearchInput, ToolError> {
     if !issues.is_empty() {
         return Err(rejection(issues));
     }
-    let (queries, listed) = match args.get("keywords") {
+    let (queries, listed) = match args.get("query") {
         Some(Value::Array(items)) => (items.iter().filter_map(Value::as_str).map(str::to_string).collect(), true),
         Some(Value::String(text)) => (vec![text.clone()], false),
         _ => (Vec::new(), false),

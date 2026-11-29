@@ -7,9 +7,10 @@
 //! store. Saving never embeds: entries are injected verbatim and recalled by
 //! term match.
 
-use mixdog_js::{js_trim, slice_utf16, value_to_string};
+use mixdog_js::{js_trim, js_words, slice_utf16, value_to_string};
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Row};
 use tokio_util::sync::CancellationToken;
 
@@ -21,7 +22,8 @@ use crate::memory::pg::db::{Db, transaction};
 /// score table, in display order.
 pub const VALID_CATEGORIES: [&str; 8] = ["rule", "constraint", "decision", "fact", "goal", "preference", "task", "issue"];
 
-const ELEMENT_DERIVE_LENGTH: usize = 40;
+const DERIVED_ELEMENT_MAX_BYTES: usize = 512;
+const DERIVED_ELEMENT_PREFIX_BYTES: usize = 480;
 const LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '5s'";
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,10 +73,29 @@ fn trim_or_null(value: Option<&Value>) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// Normalized summary key for duplicate detection: trimmed, whitespace-collapsed, lowercased.
+pub(crate) fn normalize_summary_key(text: &str) -> String {
+    js_words(text).collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn derive_element(summary: &str) -> String {
+    if summary.len() <= DERIVED_ELEMENT_MAX_BYTES {
+        return summary.to_owned();
+    }
+    let mut end = DERIVED_ELEMENT_PREFIX_BYTES.min(summary.len());
+    while !summary.is_char_boundary(end) {
+        end -= 1;
+    }
+    let digest = Sha256::digest(normalize_summary_key(summary).as_bytes());
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("{}#{hex}", &summary[..end])
+}
+
 /// Fields of a curated entry, as callers spell them.
 #[derive(Debug, Default)]
 pub struct CoreInput {
     pub element: Option<String>,
+    pub explicit_element: bool,
     pub summary: Option<String>,
     pub category: String,
     pub supplied_category: Option<String>,
@@ -90,11 +111,15 @@ pub struct Require {
 
 /// `summary` also arrives as `content`, `text`, `value` or `note`: callers send
 /// the synonym they would use in prose, and accepting them removes a measured
-/// class of bounced calls. The element defaults to the first 40 characters.
+/// class of bounced calls. When `element` is omitted it is derived from the full
+/// summary (bounded with a hash suffix only above Postgres btree limits) so
+/// distinct entries sharing a 40-char prefix never collide.
 pub fn normalize_input(input: &Value, require: Require) -> CoreInput {
     let first = ["summary", "content", "text", "value", "note"].iter().find_map(|key| input.get(*key).filter(|value| !value.is_null()));
     let summary = trim_or_null(first);
-    let element = trim_or_null(input.get("element")).or_else(|| summary.as_deref().map(|text| slice_utf16(text, ELEMENT_DERIVE_LENGTH)));
+    let explicit = trim_or_null(input.get("element"));
+    let explicit_element = explicit.is_some();
+    let element = explicit.or_else(|| summary.as_deref().map(derive_element));
     let supplied_category = trim_or_null(input.get("category"));
     let category = supplied_category.clone().unwrap_or_else(|| "fact".to_owned()).to_lowercase();
     let mut errors = Vec::new();
@@ -110,7 +135,7 @@ pub fn normalize_input(input: &Value, require: Require) -> CoreInput {
     if supplied_category.is_some() && !VALID_CATEGORIES.contains(&category.as_str()) {
         errors.push(format!("invalid category \"{category}\". Valid: {}", VALID_CATEGORIES.join(", ")));
     }
-    CoreInput { element, summary, category, supplied_category, errors }
+    CoreInput { element, explicit_element, summary, category, supplied_category, errors }
 }
 
 async fn lock_pool(tx: &Client, keys: &[String]) -> Result<()> {
@@ -121,15 +146,15 @@ async fn lock_pool(tx: &Client, keys: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Rows already holding `element` in the pool (`findCoreKeyRows`, core-memory-uniqueness.mjs:37, its statement text).
-/// Called under the pool lock; this also protects writes while a legacy store still has key conflicts and cannot
-/// carry the unique index.
+/// Active rows already holding `element` in the pool. Archived rows are excluded
+/// so they are never overwritten by later adds or edits.
 async fn key_rows(tx: &Client, project_id: Option<&str>, agent_id: Option<&str>, element: &str, except_id: Option<i64>) -> Result<Vec<(i64, Option<String>)>> {
     let rows = tx
         .query(
             "
     SELECT id, status FROM core_entries
     WHERE project_id IS NOT DISTINCT FROM $1 AND agent_id IS NOT DISTINCT FROM $4 AND element = $2
+      AND (status IS NULL OR status = 'active')
       AND ($3::bigint IS NULL OR id <> $3)
     ORDER BY id LIMIT 2 FOR UPDATE
   ",
@@ -137,6 +162,25 @@ async fn key_rows(tx: &Client, project_id: Option<&str>, agent_id: Option<&str>,
         )
         .await?;
     Ok(rows.iter().map(|row| (row.get(0), row.get::<_, Option<String>>(1))).collect())
+}
+
+/// Active rows in the pool whose normalized summary matches `summary`.
+async fn summary_collision(tx: &Client, project_id: Option<&str>, agent_id: Option<&str>, summary: &str, except_id: Option<i64>) -> Result<bool> {
+    let norm = normalize_summary_key(summary);
+    let rows = tx
+        .query(
+            "
+    SELECT 1 FROM core_entries
+    WHERE project_id IS NOT DISTINCT FROM $1 AND agent_id IS NOT DISTINCT FROM $4
+      AND (status IS NULL OR status = 'active')
+      AND lower(regexp_replace(btrim(summary), E'\\\\s+', ' ', 'g')) = $2
+      AND ($3::bigint IS NULL OR id <> $3)
+    LIMIT 1 FOR UPDATE
+  ",
+            &[&project_id, &norm, &except_id, &agent_id],
+        )
+        .await?;
+    Ok(!rows.is_empty())
 }
 
 fn already_exists(pool: Pool<'_>, element: &str) -> MemoryError {
@@ -147,7 +191,7 @@ fn already_exists(pool: Pool<'_>, element: &str) -> MemoryError {
     ))
 }
 
-/// Adds an entry to a pool; an archived entry of the same key is revived.
+/// Adds an active entry to a pool; archived entries are never overwritten.
 pub async fn add(db: &Db, input: &Value, project_id: Option<&str>, agent_id: Option<&str>, caller: &MemoryCaller) -> Result<CoreEntry> {
     add_cancellable(db, input, project_id, agent_id, caller, None).await
 }
@@ -178,27 +222,15 @@ pub(crate) async fn add_cancellable(
         return Err(MemoryError::rejected(normalized.errors.join("; ")));
     }
     let (element, summary) = (normalized.element.unwrap_or_default(), normalized.summary.unwrap_or_default());
+    let explicit_element = normalized.explicit_element;
     let now = now_ms();
-    // `_addCoreImpl` (core-memory-store.mjs:132), its statement text.
     transaction(db, async |tx| {
         lock_pool(tx, &[pool_lock_key(project_id, agent_id)]).await?;
         let collisions = key_rows(tx, project_id, agent_id, &element, None).await?;
+        let dup_summary = !explicit_element && summary_collision(tx, project_id, agent_id, &summary, None).await?;
         check_write_start(cancel)?;
-        if !collisions.is_empty() {
-            let revivable = collisions.len() == 1 && collisions[0].1.as_deref() == Some("archived");
-            if !revivable {
-                return Err(MemoryError::rejected(format!("{}; use an explicit edit/delete", already_exists(pool, &element).message())));
-            }
-            let revived = tx
-                .query_one(
-                    "UPDATE core_entries SET summary = $1, category = $2,
-           status = 'active', archived_at = NULL, updated_at = $3
-         WHERE id = $4
-         RETURNING id, element, summary, category, project_id, agent_id, created_at, updated_at",
-                    &[&summary, &normalized.category, &now, &collisions[0].0],
-                )
-                .await?;
-            return Ok(CoreEntry::from_row(&revived));
+        if !collisions.is_empty() || dup_summary {
+            return Err(MemoryError::rejected(format!("{}; use an explicit edit/delete", already_exists(pool, &element).message())));
         }
         let inserted = tx
             .query_one(
@@ -229,6 +261,7 @@ pub async fn edit(db: &Db, id: i64, request: Edit<'_>) -> Result<CoreEntry> {
 
 struct EditPlan<'a> {
     element: String,
+    explicit_element: bool,
     summary: String,
     category: String,
     target_project: Option<&'a str>,
@@ -247,6 +280,7 @@ fn plan_edit<'a>(request: &Edit<'a>, current: &CoreEntry) -> Result<EditPlan<'a>
     }
     let agent_id = current.agent_id.as_deref();
     let incoming = normalize_input(request.input, Require::default());
+    let explicit_element = incoming.explicit_element;
     let element = incoming.element.unwrap_or_else(|| current.element.clone());
     let summary = incoming.summary.unwrap_or_else(|| current.summary.clone());
     let category = if incoming.supplied_category.is_some() { incoming.category } else { current.category.clone() };
@@ -270,7 +304,7 @@ fn plan_edit<'a>(request: &Edit<'a>, current: &CoreEntry) -> Result<EditPlan<'a>
     if !text_changed && !project_changed && category == current.category {
         return Err(MemoryError::rejected("no change"));
     }
-    Ok(EditPlan { element, summary, category, target_project, project_changed, text_changed })
+    Ok(EditPlan { element, explicit_element, summary, category, target_project, project_changed, text_changed })
 }
 
 /// A category-only change: guarded by the snapshot the patch was computed against, without the pool lock.
@@ -294,8 +328,8 @@ async fn update_category_guarded(db: &Db, current: &CoreEntry, plan: &EditPlan<'
 async fn update_under_lock(db: &Db, current: &CoreEntry, plan: &EditPlan<'_>, now: i64, cancel: Option<&CancellationToken>) -> Result<()> {
     let id = current.id;
     let agent_id = current.agent_id.as_deref();
-    let EditPlan { element, summary, category, target_project, project_changed, .. } = plan;
-    let (target_project, project_changed) = (*target_project, *project_changed);
+    let EditPlan { element, explicit_element, summary, category, target_project, project_changed, .. } = plan;
+    let (target_project, project_changed, explicit_element) = (*target_project, *project_changed, *explicit_element);
     let mut lock_keys = vec![pool_lock_key(current.project_id.as_deref(), agent_id), pool_lock_key(target_project, agent_id)];
     lock_keys.sort();
     lock_keys.dedup();
@@ -318,7 +352,10 @@ async fn update_under_lock(db: &Db, current: &CoreEntry, plan: &EditPlan<'_>, no
         {
             return Err(MemoryError::rejected(format!("core entry id={id} changed concurrently — re-read and retry")));
         }
-        if (*element != current.element || project_changed) && !key_rows(tx, target_project, agent_id, element, Some(id)).await?.is_empty() {
+        let dup_elem = (*element != current.element || project_changed) && !key_rows(tx, target_project, agent_id, element, Some(id)).await?.is_empty();
+        let dup_summary =
+            !explicit_element && (*summary != current.summary || project_changed) && summary_collision(tx, target_project, agent_id, summary, Some(id)).await?;
+        if dup_elem || dup_summary {
             return Err(already_exists(Pool { project_id: target_project, agent_id }, element));
         }
         check_write_start(cancel)?;

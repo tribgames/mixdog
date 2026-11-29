@@ -73,6 +73,82 @@ fn item(row: Row) -> ThreadItem {
     item_of(row, &Ctx { turn: None, message: None, counts_prompt: false, source: None })
 }
 
+/// The member of a stored card body that holds the completion the card was built from (`{id, completion}`), and the only
+/// member of an amend body that extends a card by one more completion (`{completion}`). A card stored so is no row: every
+/// reader builds the row from it as [`agent_response_row`] built it live, so the completion's text is stored once and a
+/// later completion adds its own record only. Any other body is a row as it shows (every card an earlier build stored).
+const COMPLETION: &str = "completion";
+/// The members of a completion's meta that its card is built from.
+const CARD_META: [&str; 3] = ["execution_id", "execution_surface", "status"];
+
+fn stored_completion(completion: &Completion<'_>, now: i64) -> Value {
+    let meta: serde_json::Map<String, Value> =
+        CARD_META.iter().filter_map(|key| completion.meta.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
+    json!({ "content": completion.content, "meta": meta, "at": now })
+}
+
+/// The stored body of the new card `id` that `completion` shows at `now`.
+pub fn stored_card(completion: &Completion<'_>, id: &str, now: i64) -> Value {
+    json!({ "id": id, COMPLETION: stored_completion(completion, now) })
+}
+
+/// The stored body of the amend by which `completion`, arriving at `now`, extends the card it joins.
+pub fn stored_extension(completion: &Completion<'_>, now: i64) -> Value {
+    json!({ COMPLETION: stored_completion(completion, now) })
+}
+
+/// Whether an amend body extends the card it names rather than replacing its body.
+pub fn is_extension(body: &Value) -> bool {
+    body.as_object().is_some_and(|body| body.len() == 1 && body.contains_key(COMPLETION))
+}
+
+/// Whether `body` is a card stored as the completion it was built from.
+fn is_stored_card(body: &Value) -> bool {
+    body.get(COMPLETION).is_some() && body.get("kind").is_none()
+}
+
+/// The completion a stored body holds, and when it arrived.
+fn completion_of(body: &Value) -> Option<(&str, &Value, i64)> {
+    let completion = body.get(COMPLETION)?;
+    Some((completion.get("content")?.as_str()?, completion.get("meta")?, completion.get("at")?.as_i64()?))
+}
+
+/// The row of a card stored as its completion ([`stored_card`]); `None` for any other body, which is the row it shows.
+pub fn stored_row(iid: &str, body: &Value) -> Option<Value> {
+    if !is_stored_card(body) {
+        return None;
+    }
+    let (content, meta, at) = completion_of(body)?;
+    let id = body.get("id").and_then(Value::as_str).unwrap_or(iid);
+    agent_response_row(&Completion { content, meta }, id, None, at).map(|(row, _)| Value::Object(row))
+}
+
+/// The body row `iid` reads as: `body` is its own body or the newest amend that replaced it whole, `extensions` the bodies of
+/// the amends after that one, oldest first. Each extension is applied as the live card took its completion: onto the card as
+/// it then showed.
+pub fn amended_body(iid: &str, body: Value, extensions: &[Value]) -> Value {
+    let mut row = stored_row(iid, &body).unwrap_or(body);
+    for extension in extensions {
+        row = extended(iid, row, extension);
+    }
+    row
+}
+
+fn extended(iid: &str, row: Value, extension: &Value) -> Value {
+    let (Some((content, meta, at)), Some(fields)) = (completion_of(extension), row.as_object()) else { return row };
+    let mut fields = fields.clone();
+    if !fields.get("id").is_some_and(Value::is_string) {
+        fields.insert("id".into(), json!(iid));
+    }
+    let mut shown = item(fields);
+    super::super::reads::mark_history_position(&mut shown, iid, 0);
+    match agent_response_row(&Completion { content, meta }, iid, Some(&shown), at) {
+        Some((merged, true)) => Value::Object(merged),
+        // The card no longer takes the completion as it did live: it shows as it stood.
+        _ => row,
+    }
+}
+
 /// `taskNotificationHasBody(text)`.
 pub(in crate::session) fn has_body(text: &str) -> bool {
     match parse_task_notification(text) {
@@ -146,36 +222,63 @@ fn response_row(text: &str, id: &str, response_key: &str, surface: &str, status:
     row.insert("startedAt".into(), num_value(now as f64));
     row.insert("completedAt".into(), num_value(now as f64));
     if is_agent {
+        let raw = js_trim(&raw_result);
+        let at = raw_result.find(raw).filter(|_| !raw.is_empty()).map(|start| (start, start + raw.len()));
+        let response = Response { key: key.clone(), raw: raw.to_owned(), has_body: body, is_error: is_error == Value::Bool(true) };
         row.insert("agentDirection".into(), json!("inbound"));
         row.insert("agentResponseKey".into(), json!(key));
         row.insert("agentResponseHasBody".into(), json!(body));
         row.insert("agentResponseAggregate".into(), json!(false));
-        row.insert(
-            "agentResponseEntries".into(),
-            json!([{
-                "key": key,
-                "raw": js_trim(&raw_result),
-                "result": synthetic.result,
-                "hasBody": body,
-                "isError": is_error == Value::Bool(true),
-            }]),
-        );
+        row.insert("agentResponseEntries".into(), json!([response.entry(at)]));
     }
     Some(row)
 }
 
-/// `responseEntry(response)` of a response or a stored entry.
-fn response_entry(response: &Value, key: &Value, raw: &[&str]) -> Value {
-    let raw = raw.iter().find_map(|name| response.get(*name).filter(|v| !v.is_null())).map(|v| js_trim(&value_to_string(v)).to_owned()).unwrap_or_default();
-    let mut entry = serde_json::Map::new();
-    entry.insert("key".into(), json!(or_str(Some(key), "")));
-    entry.insert("raw".into(), json!(raw));
-    if let Some(result) = response.get("result") {
-        entry.insert("result".into(), result.clone());
+/// One response of an agent card (`responseEntry(response)`): its key, raw text and flags.
+struct Response {
+    key: String,
+    raw: String,
+    has_body: bool,
+    is_error: bool,
+}
+
+impl Response {
+    /// The response a card row or a stored entry states; its raw text is the first of `raw` that is set.
+    fn of(response: &Value, key: &Value, raw: &[&str]) -> Self {
+        let raw = raw.iter().find_map(|name| response.get(*name).filter(|v| !v.is_null())).map(|v| js_trim(&value_to_string(v)).to_owned());
+        Self::flagged(response, key, raw.unwrap_or_default())
     }
-    entry.insert("hasBody".into(), json!(response.get("hasBody") == Some(&Value::Bool(true))));
-    entry.insert("isError".into(), json!(response.get("isError") == Some(&Value::Bool(true))));
-    Value::Object(entry)
+
+    /// An entry of `card`'s `agentResponseEntries`: its raw text is its own (`raw`, as an earlier build stored it), else the
+    /// span `rawAt` names of the card's `rawResult`.
+    fn listed(entry: &Value, card: &Row) -> Self {
+        const OWN: [&str; 2] = ["rawResult", "raw"];
+        if OWN.iter().any(|name| entry.get(*name).is_some_and(|raw| !raw.is_null())) {
+            return Self::of(entry, entry.get("key").unwrap_or(&Value::Null), &OWN);
+        }
+        let text = card.get("rawResult").and_then(Value::as_str).unwrap_or_default();
+        let span = entry.get("rawAt").and_then(Value::as_array).and_then(|at| Some((at.first()?.as_u64()? as usize, at.get(1)?.as_u64()? as usize)));
+        let raw = span.and_then(|(start, end)| text.get(start..end)).unwrap_or_default().to_owned();
+        Self::flagged(entry, entry.get("key").unwrap_or(&Value::Null), raw)
+    }
+
+    fn flagged(response: &Value, key: &Value, raw: String) -> Self {
+        Self {
+            key: or_str(Some(key), ""),
+            raw,
+            has_body: response.get("hasBody") == Some(&Value::Bool(true)),
+            is_error: response.get("isError") == Some(&Value::Bool(true)),
+        }
+    }
+
+    /// Its entry: the raw text is the card's `rawResult` at the byte span `at`, never a copy of it.
+    fn entry(&self, at: Option<(usize, usize)>) -> Value {
+        let mut entry = json!({ "key": self.key, "hasBody": self.has_body, "isError": self.is_error });
+        if let Some((start, end)) = at {
+            entry["rawAt"] = json!([start, end]);
+        }
+        entry
+    }
 }
 
 /// `appendAgentResponseTail(previous, response, now)`: the patch that adds `response` (a card
@@ -193,12 +296,10 @@ fn append_to_tail(previous: &Row, response: &Row, now: i64) -> Option<Row> {
             "hasBody": response.get("agentResponseHasBody"),
             "isError": response.get("isError"),
         });
-        response_entry(&view, &fields("agentResponseKey"), &["rawResult", "raw"])
+        Response::of(&view, &fields("agentResponseKey"), &["rawResult", "raw"])
     };
-    let mut entries: Vec<Value> = match previous.get("agentResponseEntries") {
-        Some(Value::Array(list)) if !list.is_empty() => {
-            list.iter().map(|entry| response_entry(entry, &entry.get("key").cloned().unwrap_or(Value::Null), &["rawResult", "raw"])).collect()
-        }
+    let mut entries: Vec<Response> = match previous.get("agentResponseEntries") {
+        Some(Value::Array(list)) if !list.is_empty() => list.iter().map(|entry| Response::listed(entry, previous)).collect(),
         _ => {
             let view = json!({
                 "result": previous.get("result"),
@@ -206,45 +307,50 @@ fn append_to_tail(previous: &Row, response: &Row, now: i64) -> Option<Row> {
                 "hasBody": previous.get("agentResponseHasBody"),
                 "isError": previous.get("isError"),
             });
-            vec![response_entry(&view, &previous.get("agentResponseKey").cloned().unwrap_or(Value::Null), &["rawResult", "raw"])]
+            vec![Response::of(&view, &previous.get("agentResponseKey").cloned().unwrap_or(Value::Null), &["rawResult", "raw"])]
         }
     };
-    let next_key = next["key"].as_str().unwrap_or("").to_owned();
-    let existing = (!next_key.is_empty()).then(|| entries.iter().position(|e| e["key"] == next_key)).flatten();
+    let existing = (!next.key.is_empty()).then(|| entries.iter().position(|e| e.key == next.key)).flatten();
     match existing {
         // A preview, final or retry of one execution is one response.
-        Some(index) => entries[index] = next.clone(),
+        Some(index) => entries[index] = next,
         None => {
-            if previous.get("agentResponseHasBody") != Some(&next["hasBody"]) {
+            if previous.get("agentResponseHasBody") != Some(&Value::Bool(next.has_body)) {
                 return None;
             }
-            entries.push(next.clone());
+            entries.push(next);
         }
     }
-    let raw = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            let raw = entry["raw"].as_str().unwrap_or("");
-            (!raw.is_empty()).then(|| format!("{}. agent\n{raw}", index + 1))
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let flag = |entry: &Value, name: &str| entry[name] == Value::Bool(true);
+    // Each response's text once, numbered, in the card's `rawResult`; its entry names its span there.
+    let mut raw = String::new();
+    let mut listed = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.raw.is_empty() {
+            listed.push(entry.entry(None));
+            continue;
+        }
+        if !raw.is_empty() {
+            raw.push_str("\n\n");
+        }
+        raw.push_str(&format!("{}. agent\n", index + 1));
+        let start = raw.len();
+        raw.push_str(&entry.raw);
+        listed.push(entry.entry(Some((start, raw.len()))));
+    }
     let mut patch = Row::new();
     patch.insert("args".into(), fields("args"));
     if let Some(result) = response.get("result") {
         patch.insert("result".into(), result.clone());
     }
     patch.insert("rawResult".into(), if raw.is_empty() { Value::Null } else { json!(raw) });
-    patch.insert("isError".into(), json!(entries.iter().any(|e| flag(e, "isError"))));
+    patch.insert("isError".into(), json!(entries.iter().any(|e| e.is_error)));
     patch.insert("count".into(), json!(entries.len()));
     patch.insert("completedCount".into(), json!(entries.len()));
     patch.insert("completedAt".into(), num_value(now as f64));
-    patch.insert("agentResponseKeys".into(), json!(entries.iter().filter_map(|e| e["key"].as_str().filter(|k| !k.is_empty())).collect::<Vec<_>>()));
-    patch.insert("agentResponseHasBody".into(), json!(entries.iter().all(|e| flag(e, "hasBody"))));
+    patch.insert("agentResponseKeys".into(), json!(entries.iter().map(|e| e.key.as_str()).filter(|k| !k.is_empty()).collect::<Vec<_>>()));
+    patch.insert("agentResponseHasBody".into(), json!(entries.iter().all(|e| e.has_body)));
     patch.insert("agentResponseAggregate".into(), json!(entries.len() > 1));
-    patch.insert("agentResponseEntries".into(), Value::Array(entries));
+    patch.insert("agentResponseEntries".into(), Value::Array(listed));
     Some(patch)
 }
 

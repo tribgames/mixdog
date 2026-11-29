@@ -26,10 +26,13 @@ use super::result::WorkerResult;
 use super::seams::TurnKind;
 use super::turn::TurnPlan;
 use super::turn::TurnRunner;
+use super::worker_turns::COMPACT_FAILED_FAILURE;
+use super::worker_turns::QueuedFollowup;
 use super::worker_turns::TurnOwner;
 use super::world::SendWorld;
 use super::world::SpawnContext;
 use crate::agent_tool::board::JobMeta;
+use crate::agent_tool::board::JobOwner;
 use crate::agent_tool::dispatch::wants_session_scan;
 use crate::agent_tool::host::DispatchOptions;
 use crate::agent_tool::host::Environment;
@@ -232,7 +235,7 @@ fn route_to_set(keys: &[&str], preset: &Value, clear_context_tokens: bool) -> Va
     Value::Object(route)
 }
 
-fn send_job_meta(session: &Value, id: &str, tag: Option<String>, resumed: bool) -> JobMeta {
+fn send_job_meta(session: &Value, id: &str, tag: Option<String>, reused: bool, resumed: bool, continues_task_id: Option<String>) -> JobMeta {
     JobMeta {
         tag: tag.filter(|t| !t.is_empty()),
         session_id: Some(id.to_owned()),
@@ -242,10 +245,22 @@ fn send_job_meta(session: &Value, id: &str, tag: Option<String>, resumed: bool) 
         preset: text(session, "presetName"),
         effort: text(session, "effort"),
         fast: Some(session.get("fast") == Some(&Value::Bool(true))),
+        reused,
         respawned: false,
         resumed,
         effort_auto: mixdog_ai::effort::EffortAuto::read_explicit_value(session),
+        continues_task_id,
     }
+}
+
+fn send_identity(session: &Value, id: &str, tag: &str) -> Map<String, Value> {
+    let mut identity = Map::new();
+    identity.insert("tag".into(), tag.into());
+    identity.insert("sessionId".into(), id.into());
+    identity.insert("agent".into(), if truthy(session.get("agent")) { session["agent"].clone() } else { Value::Null });
+    identity.insert("provider".into(), session.get("provider").cloned().unwrap_or(Value::Null));
+    identity.insert("model".into(), session.get("model").cloned().unwrap_or(Value::Null));
+    identity
 }
 
 fn send_start_context(notify: &SpawnContext) -> StartContext {
@@ -327,7 +342,12 @@ impl SendFlowImpl {
             .resolve_tag(&target, scope, ResolveOptions { scan_sessions: scan, exclude_terminal_traces: false, skip_released: false })
             .await?
             .ok_or_else(|| format!("agent send: target \"{target}\" not found"))?;
-        let session = self.world.session(&session_id).await.filter(|s| s.get("closed") != Some(&Value::Bool(true)));
+        let session = self
+            .world
+            .session(&session_id)
+            .await
+            .filter(|s| s.get("closed") != Some(&Value::Bool(true)))
+            .filter(|_| self.registry.worker_row(&session_id).is_none_or(|row| row.failure_reason != COMPACT_FAILED_FAILURE));
         let Some(session) = session else {
             return Err(format!("agent send: session \"{session_id}\" is closed"));
         };
@@ -467,10 +487,28 @@ impl SendFlowImpl {
         let tag = self.registry.tag_for_session(&id).await;
         let busy = self.world.is_busy(&id).await;
         // Queued work runs as the worker's own later turn (or steers into the running one): the
-        // owner follows it from that turn's start.
-        if busy {
+        // owner follows it from that turn's start and receives its result if it runs as a later turn.
+        let queued_watch = if busy {
             self.turns.observe(&id);
-        }
+            let caller = Some(notify.caller_id()).filter(|c| !c.is_empty());
+            let owner = Some(notify.owner_id()).filter(|c| !c.is_empty()).or_else(|| caller.clone());
+            let agent = text(&session, "agent").unwrap_or_else(|| normalize_agent_name(&clean(prepared.args.get("agent"))));
+            let tag_str = tag.as_deref().unwrap_or_default();
+            Some(self.turns.watch_queued(
+                &id,
+                QueuedFollowup {
+                    board: self.starter.board(),
+                    owner: JobOwner { caller_session_id: caller, owner_session_id: owner, host_pid: notify.client_host_pid.filter(|p| *p > 0) },
+                    hop: notify.hop,
+                    meta: send_job_meta(&session, &id, tag.clone(), options.reused, options.resumed, None),
+                    identity: send_identity(&session, &id, tag_str),
+                    canonical: self.world.canonical_surface(),
+                    agent,
+                },
+            ))
+        } else {
+            None
+        };
         let attachments = prepared.args.get("attachmentParts").and_then(Value::as_array).cloned().unwrap_or_default();
         let context = prepared.args.get("context").filter(|c| truthy(Some(c)));
         let queued_view = |queue_depth: Option<u64>| {
@@ -488,17 +526,24 @@ impl SendFlowImpl {
             && busy
             && let Some(queued) = self.world.enqueue_turn(&session, &prompt, &attachments, context).await?
         {
+            if let Some(watch) = queued_watch {
+                watch.commit();
+            }
             return Ok(queued_view(queued.get("queueDepth").and_then(Value::as_u64)));
         }
         if !runs && busy {
             // The queued follow-up keeps the forwarded files, as the canonical queue does.
             if let Some(depth) = self.world.enqueue_pending(&id, &prompt, &attachments) {
+                if let Some(watch) = queued_watch {
+                    watch.commit();
+                }
                 return Ok(queued_view(Some(depth)));
             }
         }
-        let job = self.start_send_job(prepared, &session, tag, notify, options.resumed, TurnKind::Send, None)?;
+        drop(queued_watch);
+        let job = self.start_send_job(prepared, &session, tag, notify, options.reused, options.resumed, None, TurnKind::Send, None)?;
         let mut card = self.views.card(job.task_id(), &Scope::default(), false).await.ok_or_else(|| "agent job did not start".to_owned())?;
-        card.view.reused = options.reused;
+        card.view.reused = options.reused || card.view.reused;
         card.view.resumed = options.resumed || card.view.resumed;
         Ok(AgentReply::Task { view: card.view, diagnostics: false })
     }
@@ -512,11 +557,13 @@ impl SendFlowImpl {
         session: &Value,
         tag: Option<String>,
         notify: &SpawnContext,
+        reused: bool,
         resumed: bool,
+        continues_task_id: Option<String>,
         kind: TurnKind,
         held: Option<Box<dyn Send>>,
     ) -> Result<Arc<JobHandle>, String> {
-        let meta = send_job_meta(session, &prepared.session_id, tag, resumed);
+        let meta = send_job_meta(session, &prepared.session_id, tag, reused, resumed, continues_task_id);
         let (flow, prepared) = (self.clone(), prepared.clone());
         self.starter.start_job("send", meta, send_start_context(notify), move |job, owner_context| async move {
             let _held = held;
@@ -532,12 +579,7 @@ impl SendFlowImpl {
         let id = prepared.session_id.clone();
         let send_agent = text(&session, "agent").unwrap_or_else(|| normalize_agent_name(&clean(prepared.args.get("agent"))));
         let tag = self.registry.tag_for_session(&id).await.unwrap_or_default();
-        let mut identity = Map::new();
-        identity.insert("tag".into(), tag.clone().into());
-        identity.insert("sessionId".into(), id.clone().into());
-        identity.insert("agent".into(), if truthy(session.get("agent")) { session["agent"].clone() } else { Value::Null });
-        identity.insert("provider".into(), session.get("provider").cloned().unwrap_or(Value::Null));
-        identity.insert("model".into(), session.get("model").cloned().unwrap_or(Value::Null));
+        let identity = send_identity(&session, &id, &tag);
         TurnPlan {
             kind: super::seams::TurnKind::Send,
             session_id: id,
@@ -581,7 +623,8 @@ impl SendFlowImpl {
         let prepared = Prepared { args: Value::Object(Map::new()), session: facts_of(&session), session_id: id, prompt: Some(String::new()), route: None };
         let session = self.settle_route(&prepared, session).await?;
         let tag = self.registry.tag_for_session(&prepared.session_id).await;
-        self.start_send_job(&prepared, &session, tag, &notify, false, TurnKind::Wake, Some(handoff)).map(drop)
+        let continues_task_id = self.starter.board().latest_failed_for_session(&prepared.session_id);
+        self.start_send_job(&prepared, &session, tag, &notify, false, false, continues_task_id, TurnKind::Wake, Some(handoff)).map(drop)
     }
 }
 

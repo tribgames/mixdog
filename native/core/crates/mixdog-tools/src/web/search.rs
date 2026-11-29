@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 use super::cache::NodeCache;
 use super::cache::node_cache_key;
 use super::format::clip;
+use super::hosted_search::allowed_domains;
+use super::hosted_search::url_matches_domains;
 
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const NODE_PROVIDER: &str = "native-web-search";
@@ -86,6 +88,11 @@ impl NativeSearchError {
 #[async_trait]
 pub trait NativeWebSearch: Send + Sync {
     async fn search(&self, request: NativeSearchRequest, cancel: CancellationToken) -> Result<NativeSearchResult, NativeSearchError>;
+
+    /// Whether the active route for `thread` honours `contextSize` (OpenAI and ACP routes).
+    async fn honours_context_size(&self, _thread: &ThreadId) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -198,9 +205,10 @@ fn build_prompt(args: &SearchArgs) -> String {
 }
 
 /// Node `webSearchArgsForCacheKey`: `site` and `locale` are null when empty, the context size
-/// defaults to `low` and the result cap is clamped to 1..=20.
-fn cache_args(args: &SearchArgs) -> Value {
+/// defaults to `low` (and is collapsed to `low` when the active route ignores it) and the result cap is clamped to 1..=20.
+fn cache_args(args: &SearchArgs, include_context_size: bool) -> Value {
     let query = mixdog_js::js_trim(&args.query);
+    let context_size = if !include_context_size || args.context_size.is_empty() { "low" } else { args.context_size.as_str() };
     json!({
         "keywords": if args.listed { json!([query]) } else { json!(query) },
         "site": match args.site.as_deref() {
@@ -208,23 +216,28 @@ fn cache_args(args: &SearchArgs) -> Value {
             _ => Value::Null,
         },
         "locale": args.locale.clone().unwrap_or(Value::Null),
-        "contextSize": if args.context_size.is_empty() { "low" } else { args.context_size.as_str() },
+        "contextSize": context_size,
         "maxResults": args.max_results.clamp(1, 20),
     })
 }
 
 /// Node `buildCacheKey('web_search', { provider, ...cacheArgs })`.
-pub(super) fn cache_key(args: &SearchArgs) -> String {
+pub(super) fn cache_key_for(args: &SearchArgs, include_context_size: bool) -> String {
     let mut payload = json!({ "provider": NODE_PROVIDER });
-    if let (Some(base), Value::Object(rest)) = (payload.as_object_mut(), cache_args(args)) {
+    if let (Some(base), Value::Object(rest)) = (payload.as_object_mut(), cache_args(args, include_context_size)) {
         base.extend(rest);
     }
     node_cache_key("web_search", &payload)
 }
 
+#[cfg(test)]
+pub(super) fn cache_key(args: &SearchArgs) -> String {
+    cache_key_for(args, false)
+}
+
 /// The payload Node caches for a search, as far as its size goes.
 pub(super) fn node_payload(payload: &SearchPayload, args: &SearchArgs, duration_ms: u64) -> Value {
-    let cache = cache_args(args);
+    let cache = cache_args(args, false);
     let query = json!(mixdog_js::js_trim(&args.query));
     let results: Vec<Value> = payload
         .results
@@ -264,7 +277,9 @@ pub(super) fn collapse(text: &str) -> String {
     mixdog_js::js_words(text).collect::<Vec<_>>().join(" ")
 }
 
-pub(super) fn normalize(result: NativeSearchResult, max_results: usize) -> SearchPayload {
+pub(super) fn normalize_for_site(result: NativeSearchResult, site: Option<&str>, max_results: usize) -> SearchPayload {
+    let domains = site.map(allowed_domains).unwrap_or_default();
+    let call_queries: HashSet<&str> = result.calls.iter().map(|call| mixdog_js::js_trim(&call.query)).filter(|query| !query.is_empty()).collect();
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut add = |source: &NativeSource, fallback_title: &str, from_call: bool| {
         let url = mixdog_js::js_trim(&source.url).to_string();
@@ -276,7 +291,12 @@ pub(super) fn normalize(result: NativeSearchResult, max_results: usize) -> Searc
             .find(|candidate| !candidate.is_empty())
             .unwrap_or("(untitled)")
             .to_string();
-        hits.push(SearchHit { title, url, snippet: collapse(&source.snippet), from_call, published_date: source.published_date.clone() });
+        if !url_matches_domains(&url, &title, &domains) {
+            return;
+        }
+        let snippet = collapse(&source.snippet);
+        let from_call = from_call || (snippet.is_empty() && call_queries.contains(title.as_str()));
+        hits.push(SearchHit { title, url, snippet, from_call, published_date: source.published_date.clone() });
     };
     for citation in &result.citations {
         add(citation, "", false);
@@ -315,7 +335,11 @@ impl SearchService {
     /// asks it, as the cache key names no thread either); the provider call is cancelled once every
     /// caller waiting on it has left.
     pub async fn search(&self, args: &SearchArgs, thread: &ThreadId, cancel: &CancellationToken) -> Result<Arc<SearchPayload>, NativeSearchError> {
-        let key = cache_key(args);
+        let include_context_size = match &self.core.provider {
+            Some(provider) => provider.honours_context_size(thread).await,
+            None => false,
+        };
+        let key = cache_key_for(args, include_context_size);
         if let Some(stored) = self.core.cache.get(&key).await
             && let Some(hit) = SearchPayload::from_node(&stored)
         {
@@ -369,7 +393,7 @@ impl SearchService {
                 };
                 let started = Instant::now();
                 let found = provider.search(request, flight_cancel).await?;
-                let payload = Arc::new(normalize(found, max_results));
+                let payload = Arc::new(normalize_for_site(found, args.site.as_deref(), max_results));
                 let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 core.cache.put(key, node_payload(&payload, &args, duration_ms), CACHE_TTL, 0).await;
                 Ok(payload)
@@ -399,18 +423,6 @@ impl Drop for Leave<'_> {
     }
 }
 
-fn text_cites_url(text: &str, url: &str) -> bool {
-    text.match_indices(url).any(|(at, _)| {
-        let mut rest = text[at + url.len()..].chars();
-        let follows = match rest.next() {
-            Some(c) if c.is_ascii_alphanumeric() || "/?#&=%_~-".contains(c) => true,
-            Some('.') => rest.next().is_some_and(|c| c.is_ascii_alphanumeric()),
-            _ => false,
-        };
-        !follows
-    })
-}
-
 /// `isInvalidWebSearchResult` (`web-search/index.mjs`): a "page not found" / "404 … not found" title is an error page, not a result.
 /// `\b` is ASCII-only and `.` stops at a JS line terminator, as in JavaScript.
 fn is_invalid_result(hit: &SearchHit) -> bool {
@@ -438,7 +450,7 @@ fn result_entries(results: &[&SearchHit], shown_answer: &str) -> Vec<String> {
         let query_labelled =
             hit.title.is_empty() || hit.title == hit.url || hit.from_call || urls_by_title.get(hit.title.as_str()).is_some_and(|urls| urls.len() > 1);
         if !hit.url.is_empty() && snippet.is_empty() && query_labelled {
-            if !text_cites_url(shown_answer, &hit.url) {
+            if shown_answer.is_empty() {
                 entries.push(format!("{}. {url_part}", entries.len() + 1));
             }
             continue;

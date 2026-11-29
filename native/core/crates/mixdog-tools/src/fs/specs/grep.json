@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": true
   },
-  "description": "Search literal/regex file contents (single-line ripgrep); returns path:line blocks with context, patch-ready. Broad reconnaissance: mode:files; locating: context:0; every pattern and scope in one call, and the anchors are the windows for one read. Symbol relations: code_graph.",
+  "description": "Ripgrep search (single-line default; multiline:true for cross-line); patch-ready path:line blocks. Broad: mode:files; locate: context:0; batch all patterns/scopes in one call to feed one read. Symbols: code_graph.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -26,7 +26,7 @@
             "maxItems": 10
           }
         ],
-        "description": "Ripgrep regex(es); escape literal metacharacters."
+        "description": "Ripgrep regex(es); escape literals."
       },
       "path": {
         "anyOf": [
@@ -42,11 +42,11 @@
             }
           }
         ],
-        "description": "Plain file/directory scopes; omit for Project root. Every pattern searches every path; pattern/path pairs need separate calls."
+        "description": "File/dir scopes; omit for project root. Cross-multiplies with pattern."
       },
       "glob": {
         "type": "string",
-        "description": "Relative glob filter evaluated inside path, e.g. \"*.cs\" or \"src/**/*.ts\"; for exact/absolute paths use path instead."
+        "description": "Relative filter inside path (e.g. \"*.cs\"); use path for exact/absolute."
       },
       "mode": {
         "type": "string",
@@ -55,12 +55,12 @@
           "files",
           "count"
         ],
-        "description": "content default; files lists matching paths; count totals all patterns together per file."
+        "description": "Default content; files=paths; count=totals across patterns per file."
       },
       "limit": {
         "type": "integer",
         "minimum": 0,
-        "description": "Requested results; default 250; 0 unlimited. In content mode, an explicit positive limit caps at 40; continue via the returned offset."
+        "description": "Default 250; 0 unlimited. With context, explicit >0 caps at 40; page with offset."
       },
       "offset": {
         "type": "integer",
@@ -69,21 +69,29 @@
       "section": {
         "type": "integer",
         "minimum": 0,
-        "description": "Resume a multi-path or multi-pattern result at this section (paths in order, each with the patterns in order); offset then counts that section's results only. Use the call a capped result prints."
+        "description": "Resume multi-path/pattern section (paths then patterns); offset counts that section. Pass both with same call."
       },
       "context": {
         "type": "integer",
         "minimum": 0,
         "maximum": 200,
-        "description": "Omit for automatic context; 0 for matches only."
+        "description": "Omit for auto; 0 matches only."
+      },
+      "-i": {
+        "type": "boolean",
+        "description": "Case-insensitive."
+      },
+      "multiline": {
+        "type": "boolean",
+        "description": "Cross-line (. matches \\n)."
       },
       "include_noise": {
         "type": "boolean",
-        "description": "Also search gitignored trees."
+        "description": "Include gitignored."
       },
       "text": {
         "type": "boolean",
-        "description": "Search binary data as text (archives/Git objects not decoded)."
+        "description": "Search binaries as text (no archive/Git decode)."
       }
     },
     "required": [

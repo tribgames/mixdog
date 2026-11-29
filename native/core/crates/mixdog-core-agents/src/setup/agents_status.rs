@@ -51,19 +51,30 @@ impl StatusReader for AgentsStatus {
         &["agents"]
     }
 
-    async fn read(&self, domain: &str, _detail: bool, thread: &ThreadId) -> Result<Value, PortError> {
+    async fn read(&self, domain: &str, detail: bool, thread: &ThreadId) -> Result<Value, PortError> {
         if domain != "agents" {
             return Err(PortError::Unavailable { capability: format!("setup.status.{domain}"), message: format!("{domain} is not the agents status domain") });
         }
-        let agents = self.agents.catalog().await.map_err(|error| PortError::Failed { capability: "setup".into(), message: error.to_string() })?;
+        let mut agents = self.agents.catalog().await.map_err(|error| PortError::Failed { capability: "setup".into(), message: error.to_string() })?;
+        if let Some(rows) = agents.as_array_mut() {
+            for row in rows {
+                if let Some(def) = row.get_mut("definition").and_then(Value::as_object_mut) {
+                    def.shift_remove("body");
+                    def.shift_remove("frontmatter");
+                    def.shift_remove("persona");
+                }
+            }
+        }
         let mode = self.get("config/getOrchestrationMode", json!({ "threadId": thread.as_str() })).await?;
         let order = self.get("config/getBotOrder", json!({})).await?;
+        let sessions = self.positions.others(thread).await?;
+        let sessions = if detail { sessions } else { sessions.into_iter().filter(|row| row.get("onPrimary") == Some(&Value::Bool(false))).collect() };
         let mut out = Map::new();
         out.insert("agents".into(), agents);
         out.insert("orchestrationMode".into(), mode);
         out.insert("orchestrationModes".into(), json!(ORCHESTRATION_MODES));
         out.insert("botOrder".into(), order.get("order").cloned().unwrap_or(Value::Null));
-        out.insert("sessions".into(), Value::Array(self.positions.others(thread).await?));
+        out.insert("sessions".into(), Value::Array(sessions));
         Ok(Value::Object(out))
     }
 }

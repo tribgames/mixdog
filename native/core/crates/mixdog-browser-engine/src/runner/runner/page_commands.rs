@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 use crate::actions::diagnostics;
 use crate::actions::forms;
@@ -43,6 +45,7 @@ use crate::reply::screenshot::read_capture;
 use crate::reply::snapshot_format::SnapshotDiagnostics;
 use crate::reply::snapshot_format::SnapshotExtras;
 use crate::reply::snapshot_format::format_snapshot;
+use crate::reply::snapshot_format::hide_filled_secrets;
 use crate::settle::actionability::ACTIONABILITY_TIMEOUT;
 use crate::settle::actionability::ActionabilityError;
 use crate::settle::actionability::ProbeFailure;
@@ -56,6 +59,27 @@ use crate::settle::settle::StepKind;
 use crate::settle::settle::settle_after_action;
 use crate::settle::settle::step_settle_result;
 use mixdog_browser_policy::timing::Phase;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapshotDetail {
+    None,
+    Brief,
+    Full,
+}
+
+fn snapshot_detail(command: &Value, default_brief: bool) -> SnapshotDetail {
+    match command.get("snapshot").and_then(Value::as_str) {
+        Some("none") => SnapshotDetail::None,
+        Some("brief") => SnapshotDetail::Brief,
+        Some("full") => SnapshotDetail::Full,
+        _ => match command.get("brief") {
+            Some(Value::Bool(true)) => SnapshotDetail::Brief,
+            Some(Value::Bool(false)) => SnapshotDetail::Full,
+            _ if default_brief => SnapshotDetail::Brief,
+            _ => SnapshotDetail::Full,
+        },
+    }
+}
 
 impl PageCtx {
     pub(super) fn host(&self) -> &dyn BrowserHost {
@@ -88,17 +112,46 @@ impl PageCtx {
         self.inner.ports.secrets.redact(self.session(), &redact_browser_text(text))
     }
 
+    /// The snapshot with every field holding a value the session filled as a secret shown as a filled secret field.
+    fn hide_filled<'a>(&self, payload: &'a BrowserSnapshotPayload) -> Cow<'a, BrowserSnapshotPayload> {
+        hide_filled_secrets(payload, |value| self.inner.ports.secrets.holds(self.session(), value))
+    }
+
+    /// Single choke point for recording a host snapshot result as this page's latest refs.
+    pub(super) fn record_snapshot(&self, result: &HostBrowserSnapshotResult) -> RefSet {
+        let refs = RefSet::from_payload(&result.snapshot_id, &result.payload)
+            .with_document(&result.document_id, result.revision)
+            .with_observation(result.observation.as_deref());
+        let mut state = self.state_lock();
+        state.refs = Some(refs.clone());
+        state.grounding = None;
+        state.scroll_y = Some(result.payload.scroll_y);
+        state.refs_version = self.inner.store.current_version();
+        refs
+    }
+
     /// The latest observation; one of a document that has since been replaced holds no refs.
     pub(super) fn latest_refs(&self) -> Option<RefSet> {
         let document_id = self.page_facts().document_id;
+        let latest = self.inner.store.latest_observation(&self.page_id);
         let mut state = self.state_lock();
+        if let Some(observation) = latest
+            && observation.version > state.refs_version
+        {
+            state.refs = Some(observation.refs.clone());
+            state.grounding = None;
+            state.scroll_y = Some(observation.scroll_y);
+            state.refs_version = observation.version;
+        }
         if let Some(refs) = state.refs.as_mut() {
             refs.invalidate_on(&document_id);
         }
         state.refs.clone()
     }
 
-    pub(super) fn page_precondition(&self) -> Precondition {
+    /// Precondition bound to the current document/URL/frames without tying to a snapshot id
+    /// (for ref-less observations and scripts).
+    pub(super) fn document_precondition(&self) -> Precondition {
         let facts = self.page_facts();
         let origin = origin_of_url(&facts.url);
         Precondition {
@@ -107,8 +160,12 @@ impl PageCtx {
             url: (!facts.url.is_empty()).then(|| facts.url.clone()),
             child_sessions: Some(facts.child_sessions.iter().map(|child| child.session_id.clone()).collect()),
             receiver_key: None,
-            snapshot_id: self.latest_refs().map(|refs| refs.snapshot_id),
+            snapshot_id: None,
         }
+    }
+
+    pub(super) fn page_precondition(&self) -> Precondition {
+        Precondition { snapshot_id: self.latest_refs().map(|refs| refs.snapshot_id), ..self.document_precondition() }
     }
 
     /// The wire has no guard without a document, so a move between documents names only the document.
@@ -147,6 +204,7 @@ impl PageCtx {
         let mut state = self.state_lock();
         state.refs = None;
         state.grounding = None;
+        state.refs_version = self.inner.store.current_version();
     }
 
     /// Runs `read` on the page's ledgers (a page the mirror never heard of reads empty ones).
@@ -272,7 +330,8 @@ impl PageCtx {
         };
         let max_elements = command.get("maxElements").filter(|value| truthy(Some(value))).and_then(Value::as_f64).filter(|number| number.is_finite());
         let max_elements = max_elements.map_or(SNAPSHOT_MAX_ELEMENTS as i64, |number| number.trunc() as i64).clamp(1, SNAPSHOT_TOOL_MAX_ELEMENTS as i64);
-        // An evaluate's reply keeps page text short: the script result already occupies it.
+        // For evaluate, maxChars caps the script result (EVALUATE_DEFAULT_CHARS), not the appended snapshot's page text,
+        // which stays at SNAPSHOT_TEXT_CHARS.
         let text_chars = if command.get("action").and_then(Value::as_str) == Some("evaluate") {
             SNAPSHOT_TEXT_CHARS as i64
         } else {
@@ -298,7 +357,7 @@ impl PageCtx {
                 pending_file_chooser: facts.pending_file_chooser.as_ref(),
                 ledgers,
             };
-            self.redact(&format_snapshot(&snapshot.payload, &mut diagnostics, &SnapshotExtras { downloads: &[], brief_against: None }))
+            self.redact(&format_snapshot(&self.hide_filled(&snapshot.payload), &mut diagnostics, &SnapshotExtras { downloads: &[], brief_against: None }))
         })
     }
 
@@ -324,7 +383,7 @@ impl PageCtx {
     }
 
     /// The handles one command acts on its page's elements with.
-    pub(super) fn ref_actions(&self) -> RefActions {
+    pub(super) fn ref_actions(&self, command: &Value) -> RefActions {
         let host: Arc<dyn BrowserHost> = self.inner.host.clone();
         let redacting = self.clone();
         let formatting = self.clone();
@@ -338,6 +397,7 @@ impl PageCtx {
             redact: Arc::new(move |text: &str| redacting.redact(text)),
             remember_secret: Arc::new(move |secret: &str| secrets.remember(&session, secret)),
             format_snapshot: Arc::new(move |snapshot: &HostBrowserSnapshotResult| formatting.format_snapshot_text(snapshot)),
+            snapshot_params: self.snapshot_params(command),
             dropdown_timeout: CUSTOM_DROPDOWN_TIMEOUT,
             dropdown_poll: CUSTOM_DROPDOWN_POLL,
             timer: Some(self.timer.clone()),
@@ -422,41 +482,43 @@ impl PageCtx {
         if let Some(fault) = facts.fault.as_deref().filter(|fault| !fault.is_empty()) {
             return Err(RunError::Failed(format!("{fault}; navigate to reload this page or choose another tab")));
         }
-        let params = self.snapshot_params(command);
-        let result = self.timer.phase(Phase::Snapshot, self.host().snapshot(params, self.token())).await?;
-        let refs = RefSet::from_payload(&result.snapshot_id, &result.payload)
-            .with_document(&result.document_id, result.revision)
-            .with_observation(result.observation.as_deref());
-        {
-            let mut state = self.state_lock();
-            state.refs = Some(refs.clone());
-            state.grounding = None;
-            state.scroll_y = Some(result.payload.scroll_y);
-        }
-        let facts = self.page_facts();
-        let downloads = self.session_downloads().await;
-        let brief = command.get("brief") == Some(&Value::Bool(true));
-        let brief_against = options.report_baseline.clone().or_else(|| options.baseline.clone());
-        let request = ReplyRequest {
-            action: &action,
-            brief,
-            brief_against: brief_against.as_ref(),
-            effect: ReplyEffect {
-                settle_ms: u64::try_from(wait.settle.as_millis()).ok(),
-                expected: wait.expected.as_ref().map(|expected| describe(expected.expected())),
-                postcondition_matched: wait.postcondition_matched,
-                postcondition_elapsed_ms: u64::try_from(wait.postcondition_elapsed.as_millis()).unwrap_or(u64::MAX),
-                preexisting_postcondition: options.preexisting,
-                settle_action: options.settle_action,
-                baseline: options.baseline.as_ref().map(EffectBaseline::of),
-            },
+        let detail = snapshot_detail(command, action == "evaluate");
+        let postcondition_failed = wait.expected.is_some() && !wait.postcondition_matched;
+        let effect = ReplyEffect {
+            settle_ms: u64::try_from(wait.settle.as_millis()).ok(),
+            expected: wait.expected.as_ref().map(|expected| describe(expected.expected())),
+            postcondition_matched: wait.postcondition_matched,
+            postcondition_elapsed_ms: u64::try_from(wait.postcondition_elapsed.as_millis()).unwrap_or(u64::MAX),
+            preexisting_postcondition: options.preexisting,
+            settle_action: options.settle_action,
+            baseline: options.baseline.as_ref().map(EffectBaseline::of),
         };
         let redact = |text: &str| self.redact(text);
         let ctx = ReplyContext { redact: &redact, files: &*self.inner.ports.files };
-        let capture = SnapshotCapture { payload: &result.payload, observation: result.observation.as_deref() };
-        let mut reply = self.with_reply_page(&facts, &downloads, |page| {
-            self.with_ledgers(|ledgers| finish_now(build_reply(&ctx, &request, page, ledgers, Some(capture), None)))
-        })?;
+        let mut reply = if detail == SnapshotDetail::None && !postcondition_failed {
+            let downloads = self.session_downloads().await;
+            let request = ReplyRequest { action: &action, brief: false, brief_against: None, effect };
+            let mut reply = self
+                .with_reply_page(&facts, &downloads, |page| self.with_ledgers(|ledgers| finish_now(build_reply(&ctx, &request, page, ledgers, None, None))))?;
+            if reply.text.is_empty() && !matches!(action.as_str(), "wait" | "evaluate") {
+                reply.text = format!("Completed {action}.");
+            }
+            reply
+        } else {
+            let params = self.snapshot_params(command);
+            let result = self.timer.phase(Phase::Snapshot, self.host().snapshot(params, self.token())).await?;
+            self.record_snapshot(&result);
+            let facts = self.page_facts();
+            let downloads = self.session_downloads().await;
+            let brief = detail == SnapshotDetail::Brief;
+            let brief_against = options.report_baseline.clone().or_else(|| options.baseline.clone());
+            let request = ReplyRequest { action: &action, brief, brief_against: brief_against.as_ref(), effect };
+            let payload = self.hide_filled(&result.payload);
+            let capture = SnapshotCapture { payload: &payload, observation: result.observation.as_deref() };
+            self.with_reply_page(&facts, &downloads, |page| {
+                self.with_ledgers(|ledgers| finish_now(build_reply(&ctx, &request, page, ledgers, Some(capture), None)))
+            })?
+        };
         if command.get("includeScreenshot") == Some(&Value::Bool(true)) {
             self.attach_shot(command, &mut reply).await?;
         }
@@ -623,7 +685,7 @@ impl PageCtx {
             Action::Status => Ok(self.with_ledgers(|ledgers| diagnostics::status(&facts, ledgers))),
             Action::Console => Ok(self.with_ledgers(|ledgers| diagnostics::console(ledgers, &command))?),
             Action::Network => self.network_boxed(&command).await,
-            Action::Wait => self.wait_boxed(&command).await,
+            Action::Wait => self.wait_boxed(&command, &report_baseline).await,
             Action::Navigate | Action::Back => self.navigate_boxed(action, &command, &options(true, &baseline)).await,
             Action::Evaluate => self.evaluate_boxed(&command, expected.is_some(), has_screenshot_options, &options(true, &baseline)).await,
             Action::Emulate => self.emulate_boxed(&command, &options(true, &baseline)).await,
@@ -681,7 +743,7 @@ impl PageCtx {
     #[inline(never)]
     pub(super) fn read_boxed<'a>(&'a self, command: &'a Value) -> BoxedFuture<'a, Result<ToolReply, RunError>> {
         Box::pin(async move {
-            let precondition = self.page_precondition();
+            let precondition = self.document_precondition();
             let redact = |text: &str| self.redact(text);
             Ok(observe::read(&self.observe_call(Some(&precondition)), command, &redact).await?)
         })
@@ -690,15 +752,15 @@ impl PageCtx {
     #[inline(never)]
     pub(super) fn extract_boxed<'a>(&'a self, command: &'a Value) -> BoxedFuture<'a, Result<ToolReply, RunError>> {
         Box::pin(async move {
-            let precondition = self.page_precondition();
+            let precondition = self.document_precondition();
             Ok(observe::extract(&self.observe_call(Some(&precondition)), command).await?)
         })
     }
 
     #[inline(never)]
-    pub(super) fn wait_boxed<'a>(&'a self, command: &'a Value) -> BoxedFuture<'a, Result<ToolReply, RunError>> {
+    pub(super) fn wait_boxed<'a>(&'a self, command: &'a Value, report_baseline: &'a Option<RefSet>) -> BoxedFuture<'a, Result<ToolReply, RunError>> {
         Box::pin(async move {
-            let report = WaitSnapshot { page: self, command };
+            let report = WaitSnapshot { page: self, command, report_baseline: report_baseline.clone() };
             Ok(self.timer.phase(Phase::Wait, flow::wait(&self.settle_page(), &self.cancel, command, &report)).await?)
         })
     }
@@ -948,13 +1010,8 @@ impl PageCtx {
     ) -> Result<ToolReply, RunError> {
         let input = command.as_object().cloned().unwrap_or_default();
         let refs = self.latest_refs();
-        let request = page::EvaluateRequest {
-            input: &input,
-            refs: refs.as_ref(),
-            precondition: Some(self.page_precondition()),
-            has_postcondition,
-            has_screenshot_options,
-        };
+        let precondition = if truthy(command.get("ref")) { self.page_precondition() } else { self.document_precondition() };
+        let request = page::EvaluateRequest { input: &input, refs: refs.as_ref(), precondition: Some(precondition), has_postcondition, has_screenshot_options };
         let redact = |text: &str| self.redact(text);
         let ctx = ReplyContext { redact: &redact, files: &*self.inner.ports.files };
         match page::evaluate(&self.call(), &ctx, &request).await {

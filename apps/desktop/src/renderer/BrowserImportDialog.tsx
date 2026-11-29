@@ -8,7 +8,7 @@ import type {
   DesktopBrowserImportSource,
 } from '../shared/contract';
 import { t, uiFormatLocale } from './i18n';
-import { ErrorNotice, errorMessageText } from './ErrorNotice';
+import { ErrorNotice, errorMessageText, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { watchBrowserDialogFocus } from './browser-dialog-focus';
 import { useMobileBack } from './mobile-back';
 import { scrimDismiss } from './scrim-dismiss';
@@ -159,8 +159,8 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [finished, setFinished] = useState(false);
-  const [errors, setErrors] = useState<string[]>([]);
-  const setError = (text: string) => setErrors(text ? [text] : []);
+  const [errors, setErrors] = useState<ScreenNotice[]>([]);
+  const setError = (notice: ScreenNotice) => setErrors(notice ? [notice] : []);
   const [progress, setProgress] = useState<Partial<Record<DesktopBrowserImportItem, DesktopBrowserImportProgress>>>({});
 
   busyRef.current = busy;
@@ -202,7 +202,7 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
         if (!source || !profile) setError(t('Could not find any importable Chrome profiles.'));
       })
       .catch((reason) => {
-        if (live) setError(reason instanceof Error ? reason.message : String(reason));
+        if (live) setError({ error: reason });
       })
       .finally(() => {
         if (live) setLoading(false);
@@ -296,7 +296,7 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
             ])
           )
         );
-        setErrors([failed.length ? itemFailure(failed, message) : message]);
+        setErrors([failed.length ? itemFailure(failed, message) : { error: reason }]);
       })
       .finally(() => {
         activeJobRef.current = '';
@@ -411,8 +411,9 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
             </span>
           </label>
         )}
-        {errors.map((text) => (
-          <ErrorNotice key={text} error={text} />
+        {errors.map((notice, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: one notice per failed kind, replaced as a whole on each run.
+          <ErrorNotice key={index} {...screenNoticeProps(notice)} />
         ))}
         <footer>
           <button type="button" className="browser-import-secondary" disabled={busy} onClick={requestClose}>

@@ -46,38 +46,59 @@ pub fn walk_classified_files_with_meta<T: Send>(
     classify: impl Fn(&Path) -> Option<T> + Sync,
     skip_dir: impl Fn(&Path) -> bool + Sync,
 ) -> Result<Vec<(PathBuf, T, std::fs::Metadata)>, String> {
+    walk_classified_files_and_dirs(root, classify, skip_dir).map(|(files, _)| files)
+}
+
+/// Like [`walk_classified_files_with_meta`], also returning every non-ignored directory
+/// traversed under `root` (including `root` itself) so callers can incrementally verify
+/// the directory tree on subsequent reconciles.
+pub fn walk_classified_files_and_dirs<T: Send>(
+    root: &Path,
+    classify: impl Fn(&Path) -> Option<T> + Sync,
+    skip_dir: impl Fn(&Path) -> bool + Sync,
+) -> Result<(Vec<(PathBuf, T, std::fs::Metadata)>, Vec<PathBuf>), String> {
     use std::sync::Mutex;
 
     struct Flush<'a, T> {
-        local: Vec<(PathBuf, T, std::fs::Metadata)>,
-        out: &'a Mutex<Vec<(PathBuf, T, std::fs::Metadata)>>,
+        local_files: Vec<(PathBuf, T, std::fs::Metadata)>,
+        local_dirs: Vec<PathBuf>,
+        out_files: &'a Mutex<Vec<(PathBuf, T, std::fs::Metadata)>>,
+        out_dirs: &'a Mutex<Vec<PathBuf>>,
     }
 
     impl<T> Drop for Flush<'_, T> {
         fn drop(&mut self) {
-            if !self.local.is_empty() {
-                self.out.lock().unwrap_or_else(std::sync::PoisonError::into_inner).append(&mut self.local);
+            if !self.local_files.is_empty() {
+                self.out_files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).append(&mut self.local_files);
+            }
+            if !self.local_dirs.is_empty() {
+                self.out_dirs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).append(&mut self.local_dirs);
             }
         }
     }
 
-    let out: Mutex<Vec<(PathBuf, T, std::fs::Metadata)>> = Mutex::new(Vec::new());
+    let out_files: Mutex<Vec<(PathBuf, T, std::fs::Metadata)>> = Mutex::new(Vec::new());
+    let out_dirs: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let first_err: Mutex<Option<String>> = Mutex::new(None);
     ignore::WalkBuilder::new(root).standard_filters(true).hidden(false).build_parallel().run(|| {
-        let mut flush = Flush { local: Vec::new(), out: &out };
+        let mut flush = Flush { local_files: Vec::new(), local_dirs: Vec::new(), out_files: &out_files, out_dirs: &out_dirs };
         let first_err = &first_err;
         let classify = &classify;
         let skip_dir = &skip_dir;
         Box::new(move |entry| match entry {
             Ok(dir_entry) => {
-                if dir_entry.depth() > 0 && dir_entry.file_type().is_some_and(|kind| kind.is_dir()) && skip_dir(dir_entry.path()) {
-                    return ignore::WalkState::Skip;
+                if dir_entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                    if dir_entry.depth() > 0 && skip_dir(dir_entry.path()) {
+                        return ignore::WalkState::Skip;
+                    }
+                    flush.local_dirs.push(dir_entry.path().to_path_buf());
+                    return ignore::WalkState::Continue;
                 }
                 if dir_entry.file_type().is_some_and(|kind| kind.is_file()) {
                     let path = dir_entry.path();
                     if let Some(lang) = classify(path) {
                         if let Ok(meta) = dir_entry.metadata() {
-                            flush.local.push((path.to_path_buf(), lang, meta));
+                            flush.local_files.push((path.to_path_buf(), lang, meta));
                         }
                     }
                 }
@@ -95,7 +116,7 @@ pub fn walk_classified_files_with_meta<T: Send>(
     if let Some(err) = first_err.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
         return Err(err);
     }
-    Ok(out.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner))
+    Ok((out_files.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner), out_dirs.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)))
 }
 
 /// Write one JSON line per item. Every serialization and write failure is

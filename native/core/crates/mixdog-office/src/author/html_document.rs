@@ -275,7 +275,9 @@ async fn stage_and_land<H: AuthorHost>(
         answer.insert("ok".into(), json!(false));
         answer.insert("reason".into(), json!("html_failed"));
         answer.insert("output".into(), json!(target));
-        answer.insert("htmlSource".into(), json!(source_path));
+        if host.exists(Path::new(source_path)).await {
+            answer.insert("htmlSource".into(), json!(source_path));
+        }
         if let Some(error) = run.get("error") {
             answer.insert("error".into(), error.clone());
         }

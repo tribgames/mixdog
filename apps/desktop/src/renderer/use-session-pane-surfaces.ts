@@ -8,7 +8,6 @@ import { releaseFullToolOutputs } from './tool-full-output';
 import { releaseSessionSkillCatalog } from './composer-skill-mentions';
 import { releaseVisualizeSession } from './visualize-store';
 import { releaseComposerSkill } from './composer-skill';
-import { releaseQuotaSession } from './quota-continue';
 import { releaseUiOpenSeen } from './app-shell-ui-open-request';
 import { releaseTurnChangesEpoch } from './turn-changes-model';
 import { releaseTurnReviewRequests } from './turn-review-prefetch';
@@ -401,7 +400,6 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
       releaseSessionSkillCatalog(sessionId);
       releaseVisualizeSession(sessionId);
       releaseComposerSkill(sessionId);
-      releaseQuotaSession(sessionId);
       releaseUiOpenSeen(sessionId);
       releaseTurnChangesEpoch(sessionId);
       releaseTurnReviewRequests(sessionId);

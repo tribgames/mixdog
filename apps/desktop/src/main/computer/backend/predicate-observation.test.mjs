@@ -88,10 +88,12 @@ $complete = Get-WindowPredicates $req
 $script:ValueUnavailable = $true
 $unavailable = Get-WindowPredicates $req
 $script:ValueUnavailable = $false
-$script:FixtureValue = 'x' * 201
+$script:FixtureValue = 'x' * 201 + ' needle-at-tail'
 $truncated = Get-WindowPredicates $req
+$matchedLong = Get-WindowPredicates @{ window_id = 'hwnd:fixture'; max_elements = 400; match_texts = @('needle-at-tail', 'absent-text') }
+$script:FixtureValue = 'short'
 $limited = Get-WindowPredicates @{ window_id = 'hwnd:fixture'; max_elements = 1 }
-@{ complete = $complete; unavailable = $unavailable; truncated = $truncated; limited = $limited } | ConvertTo-Json -Depth 8 -Compress
+@{ complete = $complete; unavailable = $unavailable; truncated = $truncated; matchedLong = $matchedLong; limited = $limited } | ConvertTo-Json -Depth 8 -Compress
 `
     );
     const { stdout } = await promisify(execFile)(
@@ -99,17 +101,24 @@ $limited = Get-WindowPredicates @{ window_id = 'hwnd:fixture'; max_elements = 1 
       ['-NoProfile', '-NonInteractive', '-File', fixture],
       { windowsHide: true, timeout: 30_000 }
     );
-    const { complete, unavailable, truncated, limited } = JSON.parse(stdout);
+    const { complete, unavailable, truncated, matchedLong, limited } = JSON.parse(stdout);
     assert.equal(complete.text_complete, true);
+    assert.deepEqual(complete.incomplete_reasons, []);
     assert.equal(complete.elements[0].name, '검색 "정확"');
     assert.equal(complete.elements[0].value, '한글 "정확" \'따옴표\' C:\\test\\file.txt');
     assert.equal(complete.elements[1].name, 'MSAA "label"');
     assert.equal(complete.elements[1].value, 'C:\\test\\file.txt');
     assert.equal(unavailable.text_complete, false);
+    assert.deepEqual(unavailable.incomplete_reasons, ['value_read_failed']);
     assert.equal(unavailable.elements[0].value, '');
     assert.equal(truncated.text_complete, false);
+    assert.deepEqual(truncated.incomplete_reasons, ['text_truncated']);
     assert.equal(truncated.elements[0].value.length, 200);
+    assert.equal(matchedLong.text_complete, true);
+    assert.deepEqual(matchedLong.incomplete_reasons, []);
+    assert.deepEqual(matchedLong.matched_texts, ['needle-at-tail']);
     assert.equal(limited.text_complete, false);
+    assert.deepEqual(limited.incomplete_reasons, ['element_cap_reached']);
     assert.equal(limited.elements.length, 1);
   } finally {
     await rm(directory, { recursive: true, force: true });

@@ -284,7 +284,12 @@ fn footer(args: &Args, kept: &[&str], cap: usize) -> String {
         Some(target) => format!("remainder for {}={} omitted", &label[..label.len() - 1], Value::from(target.as_str())),
         None => "remainder omitted".to_owned(),
     };
-    cap_marker(&limit, &shown, None, "add file/path scope, a narrower mode, or a smaller depth/limit")
+    let hint = if matches!(args.mode.as_str(), "symbols" | "references") {
+        "add file/path scope, a narrower mode, or use page with a smaller limit"
+    } else {
+        "add file/path scope, a narrower mode, or a smaller depth/limit"
+    };
+    cap_marker(&limit, &shown, None, hint)
 }
 
 #[cfg(test)]
@@ -352,8 +357,7 @@ mod tests {
         let answer = numbered_lines(20);
         let args = Args::parse(&json!({ "mode": "symbols", "files": "src/a.mjs" }));
         let capped = cap_to(answer.clone(), 400, &args);
-        let footer =
-            "[output capped at 400 bytes; remainder for file=\"src/a.mjs\" omitted; narrow: add file/path scope, a narrower mode, or a smaller depth/limit]";
+        let footer = "[output capped at 400 bytes; remainder for file=\"src/a.mjs\" omitted; narrow: add file/path scope, a narrower mode, or use page with a smaller limit]";
         let kept = capped.strip_suffix(footer).and_then(|body| body.strip_suffix('\n')).expect("the footer closes the answer");
         assert!(capped.len() <= 400);
         assert!(answer.starts_with(kept) && kept.lines().count() >= 1 && kept.lines().count() < 20, "{capped}");

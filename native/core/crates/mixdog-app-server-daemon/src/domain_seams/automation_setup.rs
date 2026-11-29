@@ -78,8 +78,8 @@ impl StatusReader for AutomationActions {
         &["schedules", "webhooks"]
     }
 
-    async fn read(&self, domain: &str, _detail: bool, _thread: &mixdog_core_api::ids::ThreadId) -> Result<Value, PortError> {
-        self.setup.status(domain).await
+    async fn read(&self, domain: &str, detail: bool, _thread: &mixdog_core_api::ids::ThreadId) -> Result<Value, PortError> {
+        self.setup.status_with_detail(domain, detail).await
     }
 }
 

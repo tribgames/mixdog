@@ -461,8 +461,12 @@ test('a load failure replaces the placeholder with the error state', async () =>
     await flush();
     await flush();
     assert.equal(view.host.querySelector('.browser-pane-loading'), null);
-    assert.ok(view.host.querySelector('.browser-pane-failure'));
-    assert.match(view.host.querySelector('.browser-pane-failure').textContent, /ERR_NAME_NOT_RESOLVED/);
+    const failure = view.host.querySelector('.browser-pane-failure');
+    assert.ok(failure);
+    // The page's own cause is behind Show details, under the failed action.
+    assert.match(failure.textContent, /Failed to load page/);
+    await act(async () => failure.querySelector('[aria-expanded]').click());
+    assert.match(failure.querySelector('.error-notice-details').textContent, /ERR_NAME_NOT_RESOLVED/);
   } finally {
     await view.unmount();
   }

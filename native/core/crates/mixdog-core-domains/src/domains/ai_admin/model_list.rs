@@ -31,7 +31,7 @@ use mixdog_core_api::call::{CoreRequest, Reply};
 use mixdog_core_api::error::CoreError;
 use mixdog_core_api::ids::{ConnectionId, Method};
 use mixdog_core_api::service::{Admit, DomainService};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use mixdog_core_config::config::Config;
 
@@ -83,11 +83,17 @@ struct CatalogRead {
     models: Vec<Value>,
     /// Providers whose listing answered, including successful zero-model listings.
     complete_providers: Vec<String>,
+    /// Providers whose latest listing answered with a reason their rows are not its whole answer, from the same snapshot as
+    /// the rows: the reason's `{ message, errorKind }` when the user can act on it, else `null` (a cause that passes, asked
+    /// again on the catalog's schedule). A provider in neither list has not answered yet.
+    /// `None` when this read did not ask the providers: it states no failures, and the reason a provider's setup
+    /// carries stands.
+    failed_providers: Option<Map<String, Value>>,
 }
 
 impl CatalogRead {
     fn empty() -> Self {
-        Self { models: Vec::new(), complete_providers: Vec::new() }
+        Self { models: Vec::new(), complete_providers: Vec::new(), failed_providers: None }
     }
 }
 
@@ -543,7 +549,11 @@ impl ModelListService {
                     // (`warmProviderModelCache({ loadSecrets: true })`, joining a load already in flight).
                     self.warm_cache(true);
                     let Loaded { agent, providers } = host.loaded().await?;
-                    return Ok(CatalogRead { models: self.quick_rows(&snapshot, &providers, &agent, &(host.route)()), complete_providers: Vec::new() });
+                    return Ok(CatalogRead {
+                        models: self.quick_rows(&snapshot, &providers, &agent, &(host.route)()),
+                        complete_providers: Vec::new(),
+                        failed_providers: None,
+                    });
                 }
                 // The one load in flight is joined, never raced (`startSharedLoad`); a read that finds none starts it.
                 match host.shared_load(&self.catalog, true, false).await? {
@@ -569,15 +579,26 @@ impl ModelListService {
     fn read_rows(&self, authoritative_read: bool, quick: bool, force: bool) -> CatalogRead {
         let snapshot = self.catalog.snapshot();
         let mut rows = self.from_cache_rows(&snapshot, &self.cache_rows(&snapshot));
-        let complete_providers = if authoritative_read {
-            snapshot
-                .status
-                .iter()
-                .filter(|(_, status)| matches!(status, mixdog_ai::catalog::ProviderStatus::Ok))
-                .map(|(id, _)| id.as_str().to_owned())
-                .collect()
+        let (complete_providers, failed_providers) = if authoritative_read {
+            (
+                snapshot
+                    .status
+                    .iter()
+                    .filter(|(_, status)| matches!(status, mixdog_ai::catalog::ProviderStatus::Ok))
+                    .map(|(id, _)| id.as_str().to_owned())
+                    .collect(),
+                Some(
+                    snapshot
+                        .status
+                        .iter()
+                        .filter_map(|(id, status)| {
+                            status.reason().filter(|reason| reason.answered).map(|reason| (id.as_str().to_owned(), reason.view().unwrap_or(Value::Null)))
+                        })
+                        .collect(),
+                ),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
         if snapshot.partial() {
             let missing: Vec<String> = snapshot.missing().iter().map(|id| id.as_str().to_owned()).collect();
@@ -593,7 +614,7 @@ impl ModelListService {
                 }
             }
         }
-        CatalogRead { models: rows, complete_providers }
+        CatalogRead { models: rows, complete_providers, failed_providers }
     }
 
     /// `warmProviderModelCache({ loadSecrets })`: the load in the background. Nothing starts when the cache is loaded
@@ -700,7 +721,7 @@ impl DomainService for ModelListService {
             detail: None,
         })?;
         let value = if params.with_catalog_state == Some(true) {
-            json!({ "models": read.models, "completeProviders": read.complete_providers })
+            json!({ "models": read.models, "completeProviders": read.complete_providers, "failedProviders": read.failed_providers })
         } else {
             Value::Array(read.models)
         };

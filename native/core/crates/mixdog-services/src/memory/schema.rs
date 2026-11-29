@@ -166,11 +166,13 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 ";
 
-/// A pool is keyed by (project, agent, element). The index is installed only
-/// when no stored rows collide: a store with legacy duplicate keys keeps them
-/// editable rather than choosing a winner at start-up.
+/// An active pool is keyed by (project, agent, element). Archived rows are
+/// excluded so they are never overwritten by later adds. The index is installed
+/// only when no stored active rows collide: a store with legacy duplicate keys
+/// keeps them editable rather than choosing a winner at start-up.
 const CORE_KEY_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS core_entries_unique_pool_elem \
-     ON core_entries (project_id, agent_id, element) NULLS NOT DISTINCT";
+     ON core_entries (project_id, agent_id, element) NULLS NOT DISTINCT \
+     WHERE status IS NULL OR status = 'active'";
 
 /// Creates or updates the `memory` schema for `dims`-dimensional vectors. When the
 /// stored vectors were made by another model (different dimension or
@@ -241,18 +243,32 @@ tokio::task_local! {
 }
 
 async fn install_core_key_index(db: &Db) -> Result<()> {
-    let conflict = db.query_opt("SELECT 1 FROM core_entries GROUP BY project_id, agent_id, element HAVING COUNT(*) > 1 LIMIT 1", &[]).await?;
+    let conflict = db
+        .query_opt(
+            "SELECT 1 FROM core_entries WHERE status IS NULL OR status = 'active' GROUP BY project_id, agent_id, element HAVING COUNT(*) > 1 LIMIT 1",
+            &[],
+        )
+        .await?;
     if conflict.is_some() {
         mixdog_rt::memory_stderr!("[core-memory] duplicate keys preserved; resolve them with explicit edits/deletes before installing the unique index");
         return Ok(());
     }
+    let existing_def: Option<String> = db
+        .query_opt(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'core_entries' AND indexname = 'core_entries_unique_pool_elem'",
+            &[],
+        )
+        .await?
+        .map(|row| row.get(0));
+    let drop_old_full =
+        if existing_def.as_deref().is_some_and(|def| !def.contains(" WHERE ")) { "DROP INDEX IF EXISTS core_entries_unique_pool_elem;\n" } else { "" };
     // The pool key replaces the legacy (project_id, element) key, which would refuse an agent
     // memory sharing an element with a common one.
     #[cfg(test)]
     if let Ok(gate) = BEFORE_KEY_BUILD.try_with(std::sync::Arc::clone) {
         gate().await;
     }
-    match db.batch(&format!("{CORE_KEY_INDEX};\nDROP INDEX IF EXISTS core_entries_unique_proj_elem")).await {
+    match db.batch(&format!("{drop_old_full}{CORE_KEY_INDEX};\nDROP INDEX IF EXISTS core_entries_unique_proj_elem")).await {
         Err(crate::memory::error::MemoryError::Pg(error)) if error.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) => {
             // A write raced the conflict check: keep both rows, install the index later.
             mixdog_rt::memory_stderr!("[core-memory] concurrent key conflict preserved; unique index deferred until explicit resolution");

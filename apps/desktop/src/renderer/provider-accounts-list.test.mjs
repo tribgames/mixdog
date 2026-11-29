@@ -407,7 +407,11 @@ test('a rejected reorder keeps the saved order and displays the failure', async 
     [...document.querySelectorAll('[data-account-id]')].map((row) => row.dataset.accountId),
     ['a', 'b']
   );
-  assert.match(document.querySelector('[role="alert"]').textContent, /Save failed/);
+  // An unworded failure heads with the fixed line; its own text is behind Show details.
+  const notice = document.querySelector('[role="alert"]');
+  assert.match(notice.textContent, /Something went wrong\./);
+  await act(async () => notice.querySelector('[aria-expanded]').click());
+  assert.match(notice.querySelector('.error-notice-details').textContent, /Save failed/);
 });
 
 test('add account starts a separate login instead of reconnecting the existing credential', async (t) => {

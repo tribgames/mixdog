@@ -258,8 +258,9 @@ async fn a_bad_save_is_refused_with_the_reason() {
         let admin = e.admin.clone();
         async move { message(admin.save_schedule(&entry).await.unwrap_err()) }
     };
-    assert_eq!(refuse(json!({})).await, "schedule name must be 1-64 letters, digits, spaces, dots, underscores, or hyphens");
-    assert_eq!(refuse(json!({"name": "a/b", "instructions": "x"})).await, "schedule name must be 1-64 letters, digits, spaces, dots, underscores, or hyphens");
+    assert!(refuse(json!({})).await.contains("schedule name is required"));
+    let bad_char = refuse(json!({"name": "a/b", "instructions": "x"})).await;
+    assert!(bad_char.contains("\"/\"") && bad_char.contains("middle dots (·)"), "{bad_char}");
     assert_eq!(refuse(json!({"name": "a"})).await, "schedule instructions are required");
     assert_eq!(refuse(json!({"name": "a", "instructions": "x"})).await, "either `time` (recurring cron) or `at` (one-shot datetime) is required");
     assert_eq!(
@@ -285,6 +286,17 @@ async fn a_bad_save_is_refused_with_the_reason() {
     *e.host.owner_problem.lock().unwrap() = Some(OwnerProblem::NoMixy);
     assert_eq!(refuse(recurring("a")).await, "Create the representative bot first.");
     assert!(e.schedules.list().await.unwrap().is_empty(), "nothing was stored");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn schedule_name_allows_middle_dot_and_names_invalid_character_and_rule() {
+    let e = env().await;
+    let saved = e.admin.save_schedule(&recurring("지원사업·정책자금")).await.unwrap();
+    assert_eq!(saved["name"], "지원사업·정책자금");
+    let bad = message(e.admin.save_schedule(&recurring("a/b")).await.unwrap_err());
+    assert!(bad.contains("\"/\"") && bad.contains("1-64 letters") && bad.contains("·"), "{bad}");
+    let leading = message(e.admin.save_schedule(&recurring("-bad")).await.unwrap_err());
+    assert!(leading.contains("\"-\"") && leading.contains("starting with a letter or digit"), "{leading}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

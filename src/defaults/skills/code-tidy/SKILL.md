@@ -58,95 +58,33 @@ fields; this file owns scope, order, and boundaries.
 
 ## 3. Deterministic layers
 
-1. `tidy action:'scan'` first (languages, engines used/missing,
-   `installHint`); it never downloads. Files come from `git ls-files`: outside
-   a git repository, or with a `.mixdog/tidy.json` tidy cannot honour, the
-   call fails with the reason; report it, never treat it as clean.
-2. Read `emptyPaths` (a requested path that yields no file: nested
-   repository or submodule, letter case, nothing listed) and `unprocessed`
-   (per language, files no formatter or linter processed, with the reason).
-   Those files are unchecked, not clean; structural rules do not stand in
-   for a formatter. An engine result's own `unprocessed` lists files it ran
-   on but could not process; its `error` summarizes them.
-3. Downloads are automatic under the default `auto` policy, and only for
-   engines that would run on a file in scope. Only when `tidy.downloads` is
-   `ask` does a result carry `needsApproval`: ask once, listing engines and
-   bytes, then re-call with `approveDownloads:true`; if declined, skip those
-   engines and say so.
-4. Engines run only through `tidy`, never installed by hand; report
-   `installHint` and continue other checks. An ad-hoc `npx <engine>`, global
-   binary, or package script is not verification. An engine `tidy` cannot
-   resolve, or an unavailable structural engine (`check`/`fix` fail with a
-   rebuild remedy; `scan` still works; retry with `structural:false`), leaves that check blocked,
-   never clean.
-5. Plan with `fix` without `apply:true`: the dry run is diagnostics and
-   candidate files, not a frozen patch. For a restricted focus, avoid a
-   combined apply that touches unrelated code.
-6. Apply with `apply:true` once the plan is settled (skip it when the dry run
-   proposes nothing), then review the actual changes. Rules without a fix are
-   diagnostics for the agent layer. Keep the engine pass a distinct change set
-   from semantic edits. On engine or structural failure, truncation, or a
-   rejected edit, stop affected writes; a partial result is not success. An
-   engine reported `not run` after an apply stop wrote nothing. A structural
-   fix is written only where the file still holds the text its rule matched,
-   and no file whose real path leaves the project is written; such files are
-   rejected or listed in `unprocessed`.
+1. `tidy action:'scan'` first (languages, engines, `installHint`; never downloads). Files come from `git ls-files`: non-git dirs or unhonourable `.mixdog/tidy.json` fail — report, never treat as clean.
+2. Read `emptyPaths` (empty requested path + reason) and `unprocessed` (missing/failed coverage, or engine-unprocessed incl. unparseable; `error` summarizes). Unprocessed files are unchecked, not clean; structural rules don't replace a formatter. `skipped` = intentionally excluded (engine config `ignoredCount`, `languages`/`engines` filters, `structural.exclude`): neither unchecked nor clean, no report line needed. `.mixdog/tidy.json` `structural` takes `disable` (rule/pack ids) and `exclude` (project paths); editing it is a config change (§1).
+3. `filesChanged` = formatting changes; `lineEndings` = EOL-only changes. Report apart: EOL changes aren't formatting findings.
+4. Managed engines auto-download under `auto` for engines that will run. Under `tidy.downloads=ask`, `needsApproval` lists engines/bytes — ask once, re-call with `approveDownloads:true` (if declined, skip and report).
+5. Run engines only via `tidy`, never install manually or verify via ad-hoc `npx`/global/package scripts; report `installHint` and continue. Unresolved engines or unavailable structural engine (`check`/`fix` fail with rebuild remedy; `scan` works; retry `structural:false`) leave checks blocked, not clean.
+6. Plan with `fix` without `apply:true` (diagnostics + candidates, not a frozen patch). Avoid combined apply touching unrelated code on restricted focus.
+7. Apply with `apply:true` when settled (skip if dry run proposes nothing), then review; apply writes what its check found, EOL changes included. Keep engine changes distinct from semantic edits. Stop affected writes on failure, truncation, or rejected edit (partial != success; `not run` wrote nothing). Structural fixes only write matching text inside project; others are rejected or `unprocessed`.
 
 ## 4. Agent-level cleanup
 
-Read `references/principles.md` (what quality means here: reader load,
-subtraction, the smallest change, guards at the edge, knowing over guessing,
-types as proof, one path, tools for repeated edits, mechanisms over
-instructions, shown equivalence) and `references/agent-cleanup.md` (the ladder, lenses, slop, risk
-tiers, source-text guards, structural findings, language-specific checks and
-prose tells) first; also `references/test-suite-slop.md` when tests are in
-scope and `references/cleanup-report.md` for the report.
+Read `references/principles.md` and `references/agent-cleanup.md` first (plus `references/test-suite-slop.md` for tests, `references/cleanup-report.md` for the report).
 
-1. **Pin behavior.** Find the source-text guards a planned move can affect
-   and the tests covering each unit. A structural change to an uncovered unit
-   is pinned first ("Equivalence is shown" in `references/principles.md`);
-   without a pin, SAFE changes only.
-2. **Ladder, then lenses, then structure** on each selected source unit,
-   then every principle's test; structural findings need evidence and a
-   reader benefit, and rank first. Engine diagnostics
-   point at units, not coverage. Findings need path+symbol evidence. Use
-   history only when code, contracts, and tests leave intent unclear;
-   unresolved intent blocks deletion.
-3. **Apply by tier.** SAFE as one batch; CAREFUL one source unit at a time,
-   each wired into its callers (never leave a new module nothing imports);
-   RISKY is reported with its evidence and applied only after the user
-   approves that item. Dead code follows `references/dead-code.md`.
-4. Report correctness defects and out-of-scope changes; never fix them here.
-   When principles cannot pick between two rewrites, apply neither and record
-   both.
+1. **Pin behavior.** Find affected source-text guards and tests. Pin uncovered units before structural changes (`references/principles.md`); without a pin, SAFE changes only.
+2. **Ladder → lenses → structure → principles** per unit; structural findings need evidence + reader benefit and rank first. Findings need path+symbol evidence. Check history only when intent is unclear; unresolved intent blocks deletion.
+3. **Apply by tier.** SAFE in one batch; CAREFUL one unit at a time wired into callers; RISKY reported with evidence and applied only after approval. Dead code: `references/dead-code.md`.
+4. Report defects and out-of-scope changes without fixing. If principles tie between two rewrites, apply neither and record both.
 
 ## 5. Verify
 
-Use the shared evidence budget: scoped `tidy check`, plus behavioral checks
-and typechecking only where the edits can invalidate their contracts. Reuse
-valid passes. Attribute failures from evidence, not from whether the failing
-file was edited. A broken runner, or a skipped, failed or blocked check,
-leaves its scope unverified; say so, never count it as passed.
+Use scoped `tidy check` plus behavioral/type checks only where edits can break contracts. Reuse valid passes. Attribute failures from evidence. Broken, skipped, failed, or blocked checks leave scope unverified — never count as passed.
 
-Only if checks fail and cannot be fixed: undo this run's edits with targeted
-patches that preserve prior or concurrent work, never `git checkout`, `reset`,
-`restore`, or `stash`; if the edits cannot be separated safely, leave them and
-report the blocker.
+If unfixable failures remain, undo this run's edits with targeted patches preserving other work (never `git checkout`/`reset`/`restore`/`stash`); if inseparable, leave and report blocker.
 
 ## 6. Keep: never remove or rename
 
-Trust-boundary validation, contracts (exports, routes, flags, columns, keys,
-event and wire names; a rename is RISKY even when the name is bad), the
-never-dead list, intentional complexity, directives and public or
-security docs, and the project's own idioms. The full list is in
-`references/agent-cleanup.md`.
+Trust-boundary validation, contracts (exports, routes, flags, columns, keys, event/wire names — renaming is RISKY), never-dead list, intentional complexity, directives/public/security docs, project idioms (`references/agent-cleanup.md`).
 
 ## 7. Reporting
 
-Report once, after the last partition, using `references/cleanup-report.md`,
-with everything needing the user's decision in one list. The run is not done
-until that report is delivered: never call the cleanup finished before it,
-and answer a progress question with the steps still open. Deliver it as soon
-as the last partition is verified; later work (CI failures, a release) does
-not postpone it. Pause only for a blocker or a required approval. No report
-file unless requested.
+Report once after the last partition using `references/cleanup-report.md`, listing all user decisions together. Don't declare done before delivering it or postpone for later work; pause only for blockers/approvals. No report file unless asked.

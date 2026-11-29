@@ -25,6 +25,10 @@ use super::workflow_status::WorkflowFacts;
 pub trait LiveRoute: Send + Sync {
     /// An object holding those properties as the conversation `thread` has them (absent when unset).
     fn route(&self, thread: &ThreadId) -> Value;
+    /// The saved Main/Lead route resolved from config, independent of the calling thread (`Value::Null` when unavailable).
+    fn saved_route(&self) -> Value {
+        Value::Null
+    }
     /// `listPresets().find(preset => preset.id === 'workflow-lead')?.fallbacks`: the Lead route's fallback chain (absent: none).
     fn lead_fallbacks(&self) -> Value;
     /// `routePositionsStatus({ caller, config, keep })` for the Lead conversations (lead) or for the bot chats and sub-agents: an
@@ -52,12 +56,25 @@ impl StatusReader for ModelStatus {
 
     async fn read(&self, _domain: &str, _detail: bool, thread: &ThreadId) -> Result<Value, PortError> {
         let live = self.route.route(thread);
-        let mut route = main_route(&live);
-        mixdog_ai::effort::EffortAuto::carry_field(&live, &mut route);
+        let saved_raw = self.route.saved_route();
+        let saved_src = if saved_raw.is_object() { &saved_raw } else { &live };
         let fallbacks = self.route.lead_fallbacks();
-        route.insert("fallbacks".into(), if truthy(Some(&fallbacks)) { fallbacks } else { Value::Array(Vec::new()) });
+        let fallbacks_val = if truthy(Some(&fallbacks)) { fallbacks } else { Value::Array(Vec::new()) };
+
+        let mut this_session = main_route(&live);
+        mixdog_ai::effort::EffortAuto::carry_field(&live, &mut this_session);
+
+        let mut route = this_session.clone();
+        route.insert("fallbacks".into(), fallbacks_val.clone());
+
+        let mut saved = main_route(saved_src);
+        mixdog_ai::effort::EffortAuto::carry_field(saved_src, &mut saved);
+        saved.insert("fallbacks".into(), fallbacks_val);
+
         let mut out = Map::new();
         out.insert("route".into(), Value::Object(route));
+        out.insert("saved".into(), Value::Object(saved));
+        out.insert("thisSession".into(), Value::Object(this_session));
         out.insert("effortOptions".into(), or(&live, "effortOptions", Value::Array(Vec::new())));
         if let Value::Object(positions) = self.route.positions(thread, true).await? {
             out.extend(positions);
@@ -117,7 +134,12 @@ impl StatusReader for SummaryStatus {
     }
 
     async fn read(&self, _domain: &str, _detail: bool, thread: &ThreadId) -> Result<Value, PortError> {
-        let route = Value::Object(main_route(&self.route.route(thread)));
+        let live = self.route.route(thread);
+        let saved_raw = self.route.saved_route();
+        let saved_src = if saved_raw.is_object() { &saved_raw } else { &live };
+        let route = Value::Object(main_route(&live));
+        let saved = Value::Object(main_route(saved_src));
+        let this_session = Value::Object(main_route(&live));
         let workflows = self.facts.workflows().await?;
         let workflow = workflows.as_array().and_then(|rows| rows.iter().find(|row| truthy(row.get("active")))).cloned().unwrap_or(Value::Null);
         let style = self.domains.call("config/getOutputStyle", json!({})).await.map_err(refused)?;
@@ -137,6 +159,8 @@ impl StatusReader for SummaryStatus {
         let onboarding = if truthy(Some(&onboarding)) { onboarding } else { Value::Null };
         Ok(json!({
             "route": route,
+            "saved": saved,
+            "thisSession": this_session,
             "workflow": workflow,
             "outputStyle": output_style,
             "profile": Value::Object(shown),

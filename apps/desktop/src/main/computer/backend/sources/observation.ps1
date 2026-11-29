@@ -181,7 +181,7 @@ function Get-ElementObservation($el, [bool]$readText = $false, $deadline = $null
     }
     $value = Get-CachedSupported $el ([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty)
     $selectable = $null -ne $value -or (Get-CachedFlag $el $AE::IsSelectionItemPatternAvailableProperty)
-    if ($selectable) { $observation.Selected = [string]$value }
+    if ($selectable -and $null -ne $value) { $observation.Selected = ([bool]$value).ToString().ToLowerInvariant() }
     $value = Get-CachedSupported $el ([System.Windows.Automation.ExpandCollapsePattern]::ExpandCollapseStateProperty)
     if ($null -ne $value -or (Get-CachedFlag $el $AE::IsExpandCollapsePatternAvailableProperty)) {
         $observation.Expanded = [string]$value
@@ -492,11 +492,8 @@ function Snapshot-Window($req) {
     if ($bounded -and ($modernChromium -or ($found.Count -gt 0 -and -not (Test-UnproxiedNativeControls $win $deadline)))) {
         $msaaNodes = @()
         $msaaCandidates = 0
-        $msaaWarning = if ($found.Count -gt 0) {
-            'MSAA enrichment skipped: UIA supplied the bounded capture'
-        }
-        else {
-            'MSAA enrichment skipped: Chromium capture will use pixels or OCR'
+        if ($found.Count -eq 0) {
+            $msaaWarning = 'MSAA enrichment skipped: Chromium capture will use pixels or OCR'
         }
     }
     else {

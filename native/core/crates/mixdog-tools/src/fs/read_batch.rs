@@ -51,6 +51,10 @@ pub(super) struct BEntry {
     /// The window is the public guard's default (the caller named neither an offset nor a limit), so a notebook,
     /// which refuses a named range, still reads.
     pub injected: bool,
+    /// The caller explicitly supplied `offset` (or top-level default `offset`).
+    pub explicit_offset: bool,
+    /// The caller explicitly supplied a non-zero `limit` (or top-level default `limit`).
+    pub explicit_limit: bool,
 }
 
 impl BEntry {
@@ -106,6 +110,7 @@ fn overlap_runs(mut items: Vec<(usize, u64, u64)>) -> Vec<(u64, u64, Vec<usize>)
 pub(super) fn merge_overlapping(entries: Vec<BEntry>, key: &dyn Fn(&str) -> String) -> Vec<BEntry> {
     let explicit = |e: &BEntry| {
         e.tail.is_none()
+            && e.pages.is_none()
             && !super::common::has_glob_magic(&e.path)
             && e.is_full_mode()
             && e.full != Some(true)
@@ -210,7 +215,7 @@ pub(super) fn coalesce_object(entries: Vec<BEntry>, key: &dyn Fn(&str) -> String
     let mut out: Vec<Option<BEntry>> = vec![None; entries.len()];
     let mut groups: Vec<(String, Vec<Item>)> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
-        if entry.tail.is_some() || super::common::has_glob_magic(&entry.path) || !entry.is_full_mode() {
+        if entry.tail.is_some() || entry.pages.is_some() || super::common::has_glob_magic(&entry.path) || !entry.is_full_mode() {
             out[index] = Some(entry.clone());
             continue;
         }
@@ -255,7 +260,7 @@ pub(super) fn coalesce_object(entries: Vec<BEntry>, key: &dyn Fn(&str) -> String
 
 /// `dedupeUnionWindows`: the entries that need their own disk read, and for each entry the read it
 /// is served from (an index into the first list).
-pub(super) fn dedupe(entries: &[BEntry]) -> (Vec<usize>, Vec<usize>) {
+pub(super) fn dedupe(entries: &[BEntry], key: &dyn Fn(&str) -> String) -> (Vec<usize>, Vec<usize>) {
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut firsts = Vec::new();
     let mut map = Vec::with_capacity(entries.len());
@@ -264,15 +269,16 @@ pub(super) fn dedupe(entries: &[BEntry]) -> (Vec<usize>, Vec<usize>) {
             Some((o, l)) => (js_num(o as f64), js_num(l as f64)),
             None => (js_opt(e.offset), js_opt(e.limit)),
         };
-        let key = format!(
-            "{}|{offset}|{limit}|{}|{}|{}|{:?}",
-            e.path,
+        let k = format!(
+            "{}|{offset}|{limit}|{}|{}|{}|{:?}|{}",
+            key(&e.path),
             e.mode.clone().unwrap_or_default(),
             e.n.as_ref().map(js_str).unwrap_or_default(),
             e.full.map(|f| f.to_string()).unwrap_or_default(),
             e.tail,
+            e.pages.as_ref().map(js_str).unwrap_or_default(),
         );
-        let at = *seen.entry(key).or_insert_with(|| {
+        let at = *seen.entry(k).or_insert_with(|| {
             firsts.push(i);
             firsts.len() - 1
         });
@@ -293,7 +299,7 @@ pub(super) fn primary_reads(entries: &[BEntry], key: &dyn Fn(&str) -> String) ->
             firsts.len() - 1
         } else {
             let k = format!(
-                "{}|{}|{}|{}|{}|{}|{:?}",
+                "{}|{}|{}|{}|{}|{}|{:?}|{}",
                 key(&e.path),
                 e.mode.clone().unwrap_or_default(),
                 js_opt(e.offset),
@@ -301,6 +307,7 @@ pub(super) fn primary_reads(entries: &[BEntry], key: &dyn Fn(&str) -> String) ->
                 e.n.as_ref().map(js_str).unwrap_or_default(),
                 e.full.map(|f| f.to_string()).unwrap_or_default(),
                 e.tail,
+                e.pages.as_ref().map(js_str).unwrap_or_default(),
             );
             *seen.entry(k).or_insert_with(|| {
                 firsts.push(i);
@@ -398,6 +405,9 @@ fn wanted_interval(first_line: u64, last_line: Option<u64>) -> (String, String) 
 /// `sliceReadBodyByLines`: cut one caller's window `[off+1, off+lim]` out of a union read's body.
 /// `lim` is `None` for an unbounded window (`limit:0`).
 pub(super) fn slice_read_body(body: &str, off: u64, lim: Option<u64>, base: u64) -> String {
+    if body.starts_with("(empty file, ") {
+        return body.to_owned();
+    }
     let first_line = off + 1;
     let last_line = lim.map(|l| off.saturating_add(l));
     let mut kept: Vec<&str> = Vec::new();
@@ -539,10 +549,12 @@ pub(super) fn rows_for_model(text: &str) -> String {
                 _ => break,
             }
         }
-        let mark = format!("[lines {start}-{}]", start + bodies.len() as u64 - 1);
+        let end = start + bodies.len() as u64 - 1;
+        let mark = format!("[lines {start}-{end}]");
+        let mark_of_end = format!("[lines {start}-{end} of {end}]");
         out.push(mark.clone());
         out.extend(bodies);
-        if i < lines.len() && lines[i] == mark {
+        if i < lines.len() && (lines[i] == mark || lines[i] == mark_of_end) {
             i += 1;
         }
         changed = true;
@@ -702,7 +714,7 @@ pub(super) fn text_incomplete(text: &str) -> bool {
 
 /// `renderBatchResults` when no entry is structured: one string, numbered rows still in it.
 pub(super) fn render_text(results: &[Resolved]) -> String {
-    let mut seen: Vec<(usize, &str, String, String)> = Vec::new();
+    let mut seen: Vec<(usize, String, String, String)> = Vec::new();
     let blocks: Vec<String> = results
         .iter()
         .enumerate()
@@ -710,10 +722,11 @@ pub(super) fn render_text(results: &[Resolved]) -> String {
             let text = r.body.text();
             let st = status(&r.body);
             let (label, tag) = (r.label(), r.tag());
-            if let Some((idx, _, _, _)) = seen.iter().find(|(_, p, l, b)| *p == r.path && *l == label && *b == text) {
+            let path_key = super::read_state::canonical_key(&r.path);
+            if let Some((idx, _, _, _)) = seen.iter().find(|(_, p, l, b)| *p == path_key && *l == label && *b == text) {
                 return format!("{}{tag} [{st}] [= entry #{}, identical result omitted]", r.path, idx + 1);
             }
-            seen.push((i, &r.path, label, text.clone()));
+            seen.push((i, path_key, label, text.clone()));
             format!("{}{tag} [{st}]{}\n{text}", r.path, truncated_suffix(&text))
         })
         .collect();
@@ -723,16 +736,17 @@ pub(super) fn render_text(results: &[Resolved]) -> String {
 /// `renderRichBatch`: a batch holding a structured result stays structured.
 pub(super) fn render_rich(results: &[Resolved]) -> Vec<ToolPart> {
     let mut parts = vec![ToolPart::Text(header(results))];
-    let mut seen_text: Vec<(usize, &str, String, String)> = Vec::new();
-    let mut seen_rich: Vec<(usize, usize, &str, String)> = Vec::new();
+    let mut seen_text: Vec<(usize, String, String, String)> = Vec::new();
+    let mut seen_rich: Vec<(usize, usize, String, String)> = Vec::new();
     for (i, r) in results.iter().enumerate() {
         let text = r.body.text();
         let (label, tag) = (r.label(), r.tag());
+        let path_key = super::read_state::canonical_key(&r.path);
         let entry_header = format!("{}{tag} [{}]{}", r.path, status(&r.body), truncated_suffix(&text));
         let prior = match &r.body {
-            CBody::Rich { .. } => seen_rich.iter().find(|(_, p, path, l)| *p == r.producer && *path == r.path && *l == label).map(|(idx, _, _, _)| *idx),
+            CBody::Rich { .. } => seen_rich.iter().find(|(_, p, path, l)| *p == r.producer && *path == path_key && *l == label).map(|(idx, _, _, _)| *idx),
             CBody::Str(s) | CBody::Nested { text: s, .. } => {
-                seen_text.iter().find(|(_, path, l, b)| *path == r.path && *l == label && b == s).map(|(idx, _, _, _)| *idx)
+                seen_text.iter().find(|(_, path, l, b)| *path == path_key && *l == label && b == s).map(|(idx, _, _, _)| *idx)
             }
         };
         if let Some(idx) = prior {
@@ -741,12 +755,12 @@ pub(super) fn render_rich(results: &[Resolved]) -> Vec<ToolPart> {
         }
         match &r.body {
             CBody::Rich { parts: blocks, .. } => {
-                seen_rich.push((i, r.producer, &r.path, label));
+                seen_rich.push((i, r.producer, path_key, label));
                 parts.push(ToolPart::Text(entry_header));
                 parts.extend(blocks.iter().cloned());
             }
             CBody::Str(s) | CBody::Nested { text: s, .. } => {
-                seen_text.push((i, &r.path, label, s.clone()));
+                seen_text.push((i, path_key, label, s.clone()));
                 parts.push(ToolPart::Text(entry_header));
                 parts.push(ToolPart::Text(rows_for_model(s)));
             }
@@ -762,7 +776,15 @@ mod tests {
     #[test]
     fn rows_for_model_drops_a_footer_that_repeats_its_marker() {
         assert_eq!(rows_for_model("1→a\n2→b\n[lines 1-2]"), "[lines 1-2]\na\nb");
+        assert_eq!(rows_for_model("1→a\n2→b\n[lines 1-2 of 2]"), "[lines 1-2]\na\nb");
+        assert_eq!(rows_for_model("1→a\n2→b\n[lines 1-2 of 5; offset:3 for more]"), "[lines 1-2]\na\nb\n[lines 1-2 of 5; offset:3 for more]");
         assert_eq!(rows_for_model("1→a\n3→c\n[lines 1-1; offset:2 for more]"), "[lines 1-1]\na\n[lines 3-3]\nc\n[lines 1-1; offset:2 for more]");
+    }
+
+    #[test]
+    fn batch_budget_stays_within_single_cap() {
+        let base = 50 * 1024;
+        assert!(body_budget(&["a.txt", "b.txt", "c.txt"], base) < base as f64);
     }
 
     #[test]

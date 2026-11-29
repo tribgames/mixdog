@@ -1,7 +1,7 @@
 {
   "name": "visualize",
   "title": "Mixdog Visualize",
-  "description": "Show the user a finished deliverable you produced or changed (mockups, docs, decks, sheets, PDFs, images, video, local dev pages) in the desktop side panel beside the chat. A summary, plan or report of your own work stays in the chat. Your own check screenshots are not deliverables: look at them with read; open with verify: true only to run check/inspect/act/capture/export. Tabs reload when a file changes, so do not re-open after edits. open: input.targets or input.content, optional label, version, verify. close: optional tab. annotate: tab + add | remove | clear; HTML pages only, never edits the file. capture: tab + output. export: tab + format + output, optional version and overwrite; a single HTML page is rendered whole off screen (PDF: HTML pages only; PNG has a pixel cap, over it export pdf), any other tab exports as capture does; paths outside the working directory are refused. check: tab; the page's runtime problems. inspect: tab, optional viewport and selector; a text read-out of the rendered page (landmarks, interactive elements with selectors and boxes, layout findings); run it at desktop and, for responsive designs, a mobile width, and fix the findings before reporting. act: tab + steps (15 s in total), optional pane and output; operates an HTML page with synthetic DOM events and stops at the first failing step. Any result about a tab ends with a \"Page problems\" section when the page has problems: fix them in the file and re-check; never report a page with unresolved problems as done. HTML pages run their scripts, but outside network is blocked unless the user allows it for the tab, so pages must be self-contained. input.content {kind, source, title?} renders mermaid, svg and markdown (static, sanitized) or chart (ECharts option JSON) and html (scripts run) with no file written, max 512 KiB; a render error is returned as a page problem. Adjustable parameters are declared in an mx-tweaks block (form: the visualize skill's feedback reference). To check a local HTML page, open it here and operate it with act; never serve it yourself to drive it in browser. Returns final results in this call.",
+  "description": "Show files, inline diagrams/charts/HTML/Markdown, or a web URL in the desktop side panel. Tabs reload on file edits, so do not re-open after edits. open: input.targets or input.content ({kind, source, title?}, max 512 KiB; mermaid/svg/markdown static, chart ECharts JSON, html runs scripts), optional label, version, verify (true = check only, hidden from user, closes when turn ends); off-screen HTML opens already report load problems and layout findings. close: optional tab. annotate: tab + add | remove | clear; HTML only, never edits the file. capture: tab, optional output (.png in project or session scratch; omit to return the image inline). export: tab + format (png|pdf) + output (project path), optional version and overwrite (design/ only); single HTML renders whole off screen (PDF: HTML only; PNG has a pixel cap). check: tab; page runtime problems and layout findings. inspect: tab, optional viewport and selector; rendered DOM landmarks, interactive elements and layout findings. act: tab + steps (15 s total), optional pane, viewport (off screen), output (.png) or capture (inline); synthetic DOM events, stops on first failure; off screen each call loads a fresh page, so put dependent steps in one call. Any result about a tab reports page problems when present; fix them and re-check before reporting done. Outside network is blocked in HTML tabs unless the user allows it. Returns final results in this call.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -110,7 +110,11 @@
           },
           "output": {
             "type": "string",
-            "description": "capture: project path ending .png. export: project path ending .png or .pdf (matching format). act: optional project path ending .png for a capture of the final state."
+            "description": "capture: optional project or session-scratch path ending .png (omit to return the image inline). export: project path ending .png or .pdf (matching format). act: optional project or session-scratch path ending .png for a capture of the final state."
+          },
+          "capture": {
+            "type": "boolean",
+            "description": "act: true to return a capture of the final state inline (ignored when output is set)."
           },
           "steps": {
             "type": "array",
@@ -176,7 +180,7 @@
               ],
               "additionalProperties": false
             },
-            "description": "act: the steps, run in order; the first failure stops the rest."
+            "description": "act: the steps, run in order; the first failure stops the rest. Off screen, each act call starts from a fresh page, so put dependent steps in one call."
           },
           "pane": {
             "type": "integer",
@@ -214,7 +218,7 @@
               "width"
             ],
             "additionalProperties": false,
-            "description": "inspect: size to lay the page out at (height defaults to 800); omit for the panel's current size."
+            "description": "inspect, act: size to lay the page out at (height defaults to 800; act applies it off screen); omit for the panel's current size."
           },
           "selector": {
             "type": "string",

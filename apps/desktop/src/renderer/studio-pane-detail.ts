@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { laneSpec, type MediaAsset, type MediaKind, type MediaLane } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
+import { rawNotice, type ScreenNotice } from './ErrorNotice';
 
 export function useStudioDetailPaging({
   selected,
@@ -15,14 +15,14 @@ export function useStudioDetailPaging({
   lanes: readonly MediaLane[];
   kind: MediaKind;
   loadMoreAssets(kind: MediaKind): Promise<unknown>;
-  setError(error: string): void;
+  setError(error: ScreenNotice): void;
 }) {
   const selectedIndex = selected ? visibleAssets.findIndex((asset) => asset.id === selected.id) : -1;
   const selectedLane = selected ? lanes.find((entry) => entry.id === selected.lane) || null : null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: setError is a state setter
   useEffect(() => {
     if (selectedIndex < 0 || selectedIndex < visibleAssets.length - 3) return;
-    void loadMoreAssets(kind).catch((reason) => setError(errorMessage(reason)));
+    void loadMoreAssets(kind).catch((reason) => setError(rawNotice(reason)));
   }, [kind, loadMoreAssets, selectedIndex, visibleAssets.length]);
   return {
     previousAsset: selectedIndex > 0 ? visibleAssets[selectedIndex - 1] || null : null,

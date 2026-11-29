@@ -503,7 +503,7 @@ async fn initialize(runtime: &Path, profile: &Path) -> PgCluster {
         drop(client);
         let _ = driver.await;
     }
-    Db::bootstrap_database(port, TEMPLATE).await.expect("the template's schemas");
+    Db::bootstrap_database(&cluster.served(), TEMPLATE).await.expect("the template's schemas");
     cluster
 }
 /// `pg_ctl stop -m immediate` on a data directory (only the postmaster of that directory), when it holds a cluster.

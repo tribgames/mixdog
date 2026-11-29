@@ -24,7 +24,11 @@ async function runFixture() {
     });
     const main = join(directory, 'index.cjs');
     await writeFile(main, outputFiles[0].contents);
-    const env = { ...process.env, OFFSCREEN_ISOLATION_DIRECTORY: directory };
+    const env = {
+      ...process.env,
+      OFFSCREEN_ISOLATION_DIRECTORY: directory,
+      OFFSCREEN_ISOLATION_FONT_PATH: fileURLToPath(new URL('../../renderer/seti.woff', import.meta.url)),
+    };
     delete env.ELECTRON_RUN_AS_NODE;
     const run = await promisify(execFile)(electron, [main], {
       env,
@@ -91,4 +95,11 @@ test('off-screen renders and snapshots keep origin-scoped storage to themselves 
   wrote(result.snapshotState.after, 'artifact-b');
   assert.deepEqual(result.snapshotState.before, NOTHING, 'a snapshot of another project after one that wrote');
   assert.equal(result.snapshotPicture, 'data:image/png;base64,');
+
+  assert.deepEqual(result.font.problems, [], 'off-screen @font-face load reports no page problems');
+  assert.ok(
+    Array.isArray(result.font.statuses) && result.font.statuses.includes('ProbeFont:loaded'),
+    `expected ProbeFont:loaded, got ${JSON.stringify(result.font.statuses)}`
+  );
+  assert.equal(result.font.originHeader, null, 'synthetic origin header is not forwarded to loopback page server');
 });

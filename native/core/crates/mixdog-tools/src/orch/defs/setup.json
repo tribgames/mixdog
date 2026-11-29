@@ -1,7 +1,7 @@
 {
   "name": "setup",
   "title": "Setup",
-  "description": "Read or change this Mixdog installation's settings through the runtime. Load the setup skill first (local-provider for managed local-model installation). status reads one domain; open navigates the attached app to a settings surface; list_models returns a provider index, then one provider's paged compact rows, then one model's full options (catalog.model). Results are compact JSON. Secrets (API keys, OAuth) are never accepted. Changes apply to new sessions unless the result says otherwise.",
+  "description": "Read or change Mixdog settings. Load the setup skill first (local-provider for local models). Secrets are never accepted.",
   "annotations": {
     "title": "Setup",
     "readOnlyHint": false,
@@ -147,11 +147,11 @@
           "hooks",
           "media"
         ],
-        "description": "status: which domain to read; default summary."
+        "description": "status domain; default summary."
       },
       "detail": {
         "type": "boolean",
-        "description": "status providers: full rows for every provider (key URLs, expiry, account ids) instead of configured providers only."
+        "description": "status: include full details (providers, agents, schedules)."
       },
       "target": {
         "type": "string",
@@ -178,7 +178,7 @@
           "voice",
           "connection"
         ],
-        "description": "open: settings surface, named by its slash command or settings section."
+        "description": "open target surface."
       },
       "route": {
         "type": "object",
@@ -198,7 +198,7 @@
           },
           "autoEffort": {
             "type": "boolean",
-            "description": "Main and agent routes only: Auto reasoning for this route; omitted = preserved."
+            "description": "Main/agent Auto reasoning."
           },
           "modelParameters": {
             "type": "object",
@@ -210,20 +210,20 @@
             "type": "integer",
             "minimum": 10,
             "maximum": 100,
-            "description": "A multiple of 10."
+            "description": "Multiple of 10."
           },
           "contextTokens": {
             "type": "integer",
             "minimum": 1,
-            "description": "Exact context window in tokens; overrides contextPercent, clamped to 10%-100% of the model window."
+            "description": "Exact context tokens; overrides contextPercent."
           },
           "disabled": {
             "type": "boolean",
-            "description": "Agent routes only: true disables without losing the route; false re-enables."
+            "description": "set_agent_route only: disable/re-enable agent."
           },
           "fallbacks": {
             "type": "array",
-            "description": "Lead (set_route), agent (bots included) and Web Search routes only: ordered fallback models tried when the model hits its usage limit or is unavailable, each on another provider; [] clears the list. Running sessions on that route read it at their next hop.",
+            "description": "Fallback chain (each on another provider); [] clears.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -245,8 +245,7 @@
                   "type": "boolean"
                 },
                 "autoEffort": {
-                  "type": "boolean",
-                  "description": "Main and agent routes only: Auto reasoning for this route; omitted = preserved."
+                  "type": "boolean"
                 },
                 "modelParameters": {
                   "type": "object",
@@ -257,31 +256,29 @@
                 "contextPercent": {
                   "type": "integer",
                   "minimum": 10,
-                  "maximum": 100,
-                  "description": "A multiple of 10."
+                  "maximum": 100
                 },
                 "contextTokens": {
                   "type": "integer",
-                  "minimum": 1,
-                  "description": "Exact context window in tokens; overrides contextPercent, clamped to 10%-100% of the model window."
+                  "minimum": 1
                 }
               }
             }
           }
         },
-        "description": "Partial route update; omitted fields are preserved. Agent or Web Search provider \"\" restores Main inheritance. contextPercent and contextTokens apply to Main and agent routes only."
+        "description": "Partial route patch; provider \"\" inherits Main (agent/websearch)."
       },
       "agent": {
         "type": "string",
-        "description": "Agent or bot id (lead = Mixy): set_agent_route, read_agent_settings, set_agent_permission, set_agent_connector(_tool); reset_route_fallback: every chat of that bot."
+        "description": "Agent/bot id (lead = Mixy)."
       },
       "workflow": {
         "type": "string",
-        "description": "set_workflow: pack id."
+        "description": "Workflow pack id."
       },
       "style": {
         "type": "string",
-        "description": "set_output_style: style id."
+        "description": "Output style id."
       },
       "profile": {
         "type": "object",
@@ -297,7 +294,7 @@
             "type": "string"
           }
         },
-        "description": "set_profile: only the given fields change. language and experienceLevel take ids from status profile; experienceLevel \"\" clears it."
+        "description": "Partial profile patch; ids from status profile."
       },
       "autoclear": {
         "type": "object",
@@ -308,19 +305,17 @@
           },
           "duration": {
             "type": "string",
-            "description": "Idle window such as \"45m\" or \"2h\" (minimum 1m), or \"unlimited\"/\"never\" to stop idle clearing. Without provider, \"unlimited\" applies to the current route provider."
+            "description": "Idle window (e.g. \"45m\", \"2h\", \"unlimited\")."
           },
           "provider": {
             "type": "string",
-            "description": "Scope the duration to one provider; \"default\" is the fallback for providers without a built-in window."
+            "description": "Provider scope or \"default\"."
           },
           "reset": {
-            "type": "boolean",
-            "description": "Restore the global idle duration default."
+            "type": "boolean"
           },
           "resetProvider": {
-            "type": "boolean",
-            "description": "Restore the given provider idle duration default."
+            "type": "boolean"
           },
           "minContextPercent": {
             "type": "number",
@@ -343,8 +338,7 @@
             "maximum": 100
           },
           "onModelChange": {
-            "type": "boolean",
-            "description": "Auto-compact a conversation on its current model before it switches to another one."
+            "type": "boolean"
           },
           "summaryMode": {
             "type": "string",
@@ -352,27 +346,26 @@
               "smart",
               "maintainer",
               "self"
-            ],
-            "description": "Which model writes compaction summaries: smart (default), maintainer (the Maintainer), self (the conversation model)."
+            ]
           }
         },
-        "description": "set_compaction: reserved Main context budget (give tokens OR percent, not both), onModelChange and summaryMode; read back with status compaction."
+        "description": "Compaction settings (tokens OR percent, not both)."
       },
       "enabled": {
         "type": "boolean",
-        "description": "Boolean setters (set_*_enabled, set_compaction, set_auto_update, set_ai_session_titles, set_quota_auto_resume, set_heartbeat_enabled, set_mcp_enabled, set_plugin_enabled, set_agent_connector, set_project_connector)."
+        "description": "Toggle state."
       },
       "provider": {
         "type": "string",
-        "description": "set_model_preferences: provider id."
+        "description": "Provider id."
       },
       "hidden": {
         "type": "boolean",
-        "description": "set_model_preferences: false lists the model in /model, true hides it; omitted = unchanged."
+        "description": "Hide model in /model."
       },
       "favorite": {
         "type": "boolean",
-        "description": "set_model_preferences: favorite star on or off; omitted = unchanged."
+        "description": "Favorite model."
       },
       "instructionFiles": {
         "type": "string",
@@ -382,7 +375,7 @@
           "claude",
           "off"
         ],
-        "description": "set_instruction_files: which user instruction files new sessions load (global ~/.codex/AGENTS.md, ~/.claude/CLAUDE.md, then the Project root's AGENTS.md/CLAUDE.md)."
+        "description": "Instruction files to load."
       },
       "autoEffortBase": {
         "type": "string",
@@ -391,27 +384,25 @@
           "medium",
           "high"
         ],
-        "description": "set_auto_effort_base: the reasoning effort Auto works around (global; default medium). Auto moves one step down to two steps up from it, within the model's supported efforts."
+        "description": "Auto reasoning base level."
       },
       "name": {
         "type": "string",
-        "description": "set_builtin_enabled: git|office|tidy|localProvider|autoEffort|browser|computer|voice|visualize|media; install_builtin also accepts memory. Memory toggles use set_memory_enabled. revoke_linked_device: client id from status connection, not its display name; set_developer_option: option id from status developer; read_definition/delete_definition: the definition id; reconnect_mcp: optional MCP server name (omit for all); set_agent_connector(_tool)/set_project_connector: connector (MCP server) id from read_agent_settings; restore_definition: archived agent id; else MCP/plugin/provider id."
+        "description": "Target id (builtin feature, MCP server, plugin, provider, definition, option, or client)."
       },
       "accountId": {
         "type": "string",
-        "description": "forget_provider_auth: OAuth account id from status providers with detail:true; required when the provider has several accounts. set_media_default: optional account of the OAuth lane to pin; omitted = the lane provider's selected account."
+        "description": "OAuth account id (status providers detail:true)."
       },
       "providerAccount": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "selectedId": {
-            "type": "string",
-            "description": "Account to use now."
+            "type": "string"
           },
           "auto": {
-            "type": "boolean",
-            "description": "Automatic switching to another account when one is exhausted."
+            "type": "boolean"
           },
           "policy": {
             "type": "string",
@@ -419,19 +410,16 @@
               "manual",
               "limit",
               "headroom"
-            ],
-            "description": "Account switching: manual = selected account only; limit = switch when it reaches a limit; headroom = each new session starts on the account with the most headroom."
+            ]
           },
           "useCredits": {
-            "type": "boolean",
-            "description": "Allow paid credits once plan limits are reached."
+            "type": "boolean"
           },
           "order": {
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "description": "Every connected account id exactly once."
+            }
           },
           "rename": {
             "type": "object",
@@ -451,11 +439,11 @@
             }
           }
         },
-        "description": "set_provider_account: OAuth account change; account ids from status providers with detail:true."
+        "description": "OAuth account update."
       },
       "modelId": {
         "type": "string",
-        "description": "install_local_model: exact model id from status domain local-provider; runtime must already be installed."
+        "description": "Local model id."
       },
       "phase": {
         "type": "string",
@@ -463,17 +451,17 @@
           "runtime",
           "model"
         ],
-        "description": "start_local_installation: which managed asset to install or resume. Model phase requires modelId."
+        "description": "Local install phase."
       },
       "jobId": {
         "type": "string",
-        "description": "cancel_local_installation: current jobId from local-provider status."
+        "description": "Local install jobId."
       },
       "idleTtlSeconds": {
         "type": "integer",
         "minimum": 0,
         "maximum": 86400,
-        "description": "set_local_idle_ttl: unload after this many idle seconds, 0 disables; default 3600."
+        "description": "Idle unload seconds (0 = never)."
       },
       "minutes": {
         "type": "integer",
@@ -483,61 +471,54 @@
           120,
           240
         ],
-        "description": "set_heartbeat_interval: minutes between Mixy's heartbeat checks; default 60."
+        "description": "Heartbeat interval in minutes."
       },
       "query": {
         "type": "string",
-        "description": "search_local_models: Hugging Face GGUF search query."
+        "description": "Hugging Face GGUF query."
       },
       "repository": {
         "type": "string",
-        "description": "inspect_hf_model: public Hugging Face owner/model repository."
+        "description": "HF owner/model repo."
       },
       "filename": {
         "type": "string",
-        "description": "inspect_hf_model: exact GGUF filename from the repository listing; omit to list files."
+        "description": "GGUF filename (omit to list)."
       },
       "contextWindow": {
         "type": "integer",
         "minimum": 16384,
-        "maximum": 32768,
-        "description": "inspect_hf_model: runtime context allocation; default 32768 when the GPU holds it, else 16384."
+        "maximum": 32768
       },
       "previewId": {
-        "type": "string",
-        "description": "register_hf_model: unexpired read-only inspection receipt."
+        "type": "string"
       },
       "licenseAccepted": {
-        "type": "boolean",
-        "description": "register_hf_model: explicit acceptance of the inspected license and installation plan."
+        "type": "boolean"
       },
       "operation": {
         "type": "string",
         "enum": [
           "verify",
           "repair"
-        ],
-        "description": "maintain_local_model: verify SHA-256 or redownload the pinned model; returns a background job."
+        ]
       },
       "confirmationToken": {
-        "type": "string",
-        "description": "delete_local_model: unexpired token from local_model_details."
+        "type": "string"
       },
       "command": {
         "type": "string",
-        "description": "set_system_shell: required shell command; \"\" restores automatic selection."
+        "description": "Shell command; \"\" = auto."
       },
       "server": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "name": {
-            "type": "string",
-            "description": "Server name. For edits, omit to keep originalName."
+            "type": "string"
           },
           "originalName": {
-            "type": "string",
-            "description": "Existing server identity when editing or renaming; defaults to name."
+            "type": "string"
           },
           "type": {
             "type": "string",
@@ -550,8 +531,7 @@
             ]
           },
           "command": {
-            "type": "string",
-            "description": "stdio executable. Never include credentials in command or args."
+            "type": "string"
           },
           "args": {
             "type": "array",
@@ -563,8 +543,7 @@
             "type": "string"
           },
           "url": {
-            "type": "string",
-            "description": "HTTP(S)/WS(S) endpoint without embedded credentials."
+            "type": "string"
           },
           "env": {
             "type": "object",
@@ -573,8 +552,7 @@
                 "string",
                 "null"
               ]
-            },
-            "description": "Patch non-secret environment values; null removes a key. Omitted keys, including credentials, are preserved."
+            }
           },
           "headers": {
             "type": "object",
@@ -583,19 +561,16 @@
                 "string",
                 "null"
               ]
-            },
-            "description": "Patch non-secret HTTP headers; null removes a header. Omitted headers are preserved."
+            }
           },
           "env_vars": {
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "description": "Names of existing environment variables to forward; never their secrets."
+            }
           },
           "bearer_token_env_var": {
-            "type": "string",
-            "description": "Name of an existing environment variable containing the bearer token."
+            "type": "string"
           },
           "env_http_headers": {
             "type": "object",
@@ -604,30 +579,27 @@
                 "string",
                 "null"
               ]
-            },
-            "description": "HTTP header names mapped to existing environment variable names."
+            }
           },
           "startupTimeoutSec": {
-            "type": "number",
-            "description": "Connect/handshake timeout in seconds (>0, default 30)."
+            "type": "number"
           },
           "toolTimeoutSec": {
-            "type": "number",
-            "description": "Per tool-call timeout in seconds (>0, default 120)."
+            "type": "number"
           }
         },
-        "description": "Add: name plus command or url. Save: name (or originalName) plus changed fields; omitted settings and credentials are preserved."
+        "description": "MCP server config (no inline secrets; null removes env/header key)."
       },
       "skills": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "set_disabled_skills: full list of disabled skills. `<source>:<name>` turns off one source's skill, source being `global` (the user's own), `plugin:<plugin id>` or `builtin` (e.g. `plugin:acme:setup`); the next source's skill of that name is then used. A bare `<name>` turns off that name in every source. status skills gives each row's `key` and `state`."
+        "description": "Full disabled skills list (<source>:<name> or bare <name>)."
       },
       "source": {
         "type": "string",
-        "description": "add_plugin: Git URL, owner/repo, or local path."
+        "description": "Plugin Git URL, owner/repo, or local path."
       },
       "connector": {
         "type": "string",
@@ -649,7 +621,7 @@
           "trello",
           "vercel"
         ],
-        "description": "connect_connector: catalog service to connect. Shows the user a connect card in this conversation (one-click sign-in or a key sheet in Desktop); it never connects by itself."
+        "description": "Catalog service; shows connect card to user."
       },
       "kind": {
         "type": "string",
@@ -660,7 +632,7 @@
           "image",
           "video"
         ],
-        "description": "set_extension_scope: which extension list `name` belongs to (skills|mcp|plugins). set_media_default: media kind."
+        "description": "Extension kind or media kind."
       },
       "projects": {
         "type": "array",
@@ -669,7 +641,7 @@
           "minLength": 1,
           "pattern": "\\S"
         },
-        "description": "set_extension_scope: required project roots; [] = every project."
+        "description": "Project roots; [] = every project."
       },
       "worktree": {
         "type": "object",
@@ -680,44 +652,36 @@
             "enum": [
               "branch",
               "worktree"
-            ],
-            "description": "branch = new tasks use the current branch (default); worktree = a new worktree."
+            ]
           },
           "branchPrefix": {
-            "type": "string",
-            "description": "Optional ref prefix ending with \"/\", e.g. \"mixdog/\"; \"\" (default) names branches after the task alone."
+            "type": "string"
           },
           "sizeWarnBytes": {
             "type": "integer",
-            "minimum": 0,
-            "description": "Repository size that asks for confirmation first; 0 never asks."
+            "minimum": 0
           },
           "autoCleanup": {
-            "type": "boolean",
-            "description": "Remove clean, merged worktrees when their task ends."
+            "type": "boolean"
           },
           "maxWorktrees": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 1000,
-            "description": "With autoCleanup: keep at most this many worktrees, least recently used cleaned first; 0 = no limit. Default 15."
+            "maximum": 1000
           },
           "unusedDays": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 3650,
-            "description": "With autoCleanup: clean up worktrees unused this many days; 0 = never. Default 30."
+            "maximum": 3650
           },
           "cleanupArchived": {
-            "type": "boolean",
-            "description": "With autoCleanup: archiving a session cleans up its worktrees. Default true."
+            "type": "boolean"
           },
           "deleteBranch": {
-            "type": "boolean",
-            "description": "With autoCleanup: also delete the cleaned-up worktree's branch when Mixdog created it and git considers it merged (its commits stay reachable). Default false: the branch stays."
+            "type": "boolean"
           }
         },
-        "description": "set_worktree_settings: only the given fields change."
+        "description": "Partial worktree settings patch."
       },
       "networkProxy": {
         "type": "object",
@@ -729,23 +693,20 @@
               "system",
               "manual",
               "off"
-            ],
-            "description": "system = follow the proxy variables and the Windows/macOS proxy (default); manual = the url below for everything except the exceptions; off = always direct, ignoring both."
+            ]
           },
           "url": {
-            "type": "string",
-            "description": "Proxy address with its scheme: http://, https:// or socks5://, e.g. http://proxy.company.com:8080. Required for manual; \"\" forgets it."
+            "type": "string"
           },
           "exceptions": {
-            "type": "string",
-            "description": "Comma-separated hosts that connect without the proxy in manual mode: names (with subdomains), .domain / *.domain, IPs, CIDR ranges. Default \"localhost, 127.0.0.1, ::1\"."
+            "type": "string"
           }
         },
-        "description": "set_network_proxy: only the given fields change; takes effect on the next request: pooled connections opened under the old route are closed, and a request already in flight finishes on its connection. A manual proxy that fails fails the request; it never falls back to a direct connection."
+        "description": "Partial proxy patch (http/https/socks5 url for manual)."
       },
       "sessionId": {
         "type": "string",
-        "description": "reset_route_fallback (default: this session), continue_in_model, schedule_quota_resume, cancel_quota_resume: session id from status model/agents or the session tool. The last three take another session."
+        "description": "Target session id."
       },
       "actionKind": {
         "type": "string",
@@ -762,8 +723,7 @@
           "browser_submit",
           "browser_post",
           "browser_upload"
-        ],
-        "description": "set_agent_permission: the action kind row of the agent's permission table."
+        ]
       },
       "permissionMode": {
         "type": "string",
@@ -772,11 +732,11 @@
           "allow",
           "block"
         ],
-        "description": "set_agent_permission: block or ask; allow (and any change that lets an agent do more without asking) is made by the person in the desktop app."
+        "description": "block or ask (allow is desktop-only)."
       },
       "tool": {
         "type": "string",
-        "description": "set_agent_connector_tool: tool name within the connector `name`."
+        "description": "Tool name in connector."
       },
       "permission": {
         "type": "string",
@@ -785,7 +745,7 @@
           "needs_approval",
           "disabled"
         ],
-        "description": "set_agent_connector_tool: a narrowing (toward disabled) applies at once; a widening (disabled → needs_approval/auto, needs_approval → auto) waits on an approval card the user answers (needs_approval, auto or deny, whatever was asked) and the result says what was applied."
+        "description": "Widening prompts user approval card."
       },
       "botOrder": {
         "type": "array",
@@ -795,40 +755,35 @@
           "pattern": "\\S"
         },
         "maxItems": 500,
-        "description": "set_bot_order: bot ids in display order (Mixy is always first and not listed); [] = default order."
+        "description": "Bot display order (omit Mixy); [] = default."
       },
       "catalog": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "provider": {
-            "type": "string",
-            "description": "list_models: omit for the provider index; set for that provider's compact model rows."
+            "type": "string"
           },
           "model": {
-            "type": "string",
-            "description": "list_models: one model id; returns its full options (efforts, fast, service tiers, modelParameterOptions, parameterVariants) for set_route. Add provider when several offer the id."
+            "type": "string"
           },
           "page": {
             "type": "integer",
-            "minimum": 1,
-            "description": "list_models with provider: 1-based page; default 1."
+            "minimum": 1
           },
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 100,
-            "description": "list_models with provider: rows per page; default 25."
+            "maximum": 100
           },
           "webSearch": {
-            "type": "boolean",
-            "description": "list_models: native-search capable models only."
+            "type": "boolean"
           },
           "refresh": {
-            "type": "boolean",
-            "description": "list_models: refresh the catalog first."
+            "type": "boolean"
           }
-        }
+        },
+        "description": "list_models query: omit for provider index, provider for rows, model for full options."
       },
       "localContextWindow": {
         "type": [
@@ -836,7 +791,7 @@
           "null"
         ],
         "minimum": 16384,
-        "description": "Managed local model context tokens (32768+ recommended for agent work); null restores automatic allocation. Maximum comes from the model status."
+        "description": "Local model context tokens; null = auto."
       },
       "mode": {
         "type": "string",
@@ -846,7 +801,7 @@
           "balanced",
           "swarm"
         ],
-        "description": "set_orchestration_mode: execution mode; independent of workflow instructions."
+        "description": "Orchestration mode."
       },
       "definitionKind": {
         "type": "string",
@@ -854,8 +809,7 @@
           "workflow",
           "agent",
           "skill"
-        ],
-        "description": "Definition owner. Skill deletion is not supported; disable it instead."
+        ]
       },
       "definition": {
         "type": "object",
@@ -882,11 +836,11 @@
               "bot",
               "agent"
             ],
-            "description": "Agent create only: \"bot\" (a contact the user chats with) or \"agent\" (a workflow sub-agent). Omitted: a bot when created from the representative bot's chat, else a workflow agent. Fixed after creation."
+            "description": "Agent create only (fixed after creation)."
           },
           "whenToUse": {
             "type": "string",
-            "description": "Skill only: the SKILL.md when_to_use trigger line shown in the model's skill listing; \"\" clears it."
+            "description": "Skill trigger line; \"\" clears."
           },
           "toolDependencies": {
             "type": [
@@ -928,11 +882,12 @@
         "additionalProperties": false,
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "Schedule: 1-64 letters, digits, spaces, ., ·, _, - (starts with letter/digit); webhook: ^[a-z0-9][a-z0-9-]{0,63}$."
           },
           "newName": {
             "type": "string",
-            "description": "Schedule only, with overwrite: rename the schedule `name` to this; its history is kept."
+            "description": "Schedule rename with overwrite."
           },
           "description": {
             "type": "string"
@@ -942,18 +897,18 @@
           },
           "time": {
             "type": "string",
-            "description": "Schedule cron expression. Mutually exclusive with at."
+            "description": "Cron expression (not with at)."
           },
           "at": {
             "type": "string",
-            "description": "One-shot schedule datetime. Mutually exclusive with time."
+            "description": "One-shot datetime (not with time)."
           },
           "timezone": {
             "type": "string"
           },
           "days": {
             "type": "string",
-            "description": "Schedule day selector, e.g. weekdays or mon,wed,fri."
+            "description": "Day selector (e.g. weekdays, mon,wed,fri)."
           },
           "parser": {
             "type": "string",
@@ -991,7 +946,7 @@
                 },
                 "data": {
                   "type": "string",
-                  "description": "Plain text for text attachments; base64 for image/PDF. Prefer existing attachments when editing."
+                  "description": "Plain text or base64 (image/PDF)."
                 }
               },
               "required": [
@@ -1005,18 +960,18 @@
           },
           "owner": {
             "type": "string",
-            "description": "The bot id that owns the schedule or webhook; each run is a turn in that bot's chat, where it replies with the result. The bot must exist (no representative bot yet = refused). New entries default to the bot of the calling thread (the representative bot = lead); on overwrite, omission keeps the owner."
+            "description": "Owner bot id (lead = Mixy); default caller bot."
           },
           "executorAgentId": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The workflow sub-agent id (Worker, …) that carries out each run first, on its own model; only its final report goes to the owner bot, which relays it in its own words. Must be an enabled workflow sub-agent: never a bot (the representative bot included); unknown or turned-off ids are refused. Set it for recurring work that suits a sub-agent; leave it unset for trivial chat-only routines (the owner bot then does the work itself). null or \"\" clears it; on overwrite, omission keeps it."
+            "description": "Enabled workflow sub-agent id (never a bot); null/\"\" clears."
           },
           "overwrite": {
             "type": "boolean",
-            "description": "Explicitly update an existing entry; omitted fields are preserved."
+            "description": "Update existing entry; omitted fields preserved."
           }
         },
         "required": [
@@ -1080,8 +1035,7 @@
           "notificationVolume": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 400,
-            "description": "Windows only: notification sound volume percent."
+            "maximum": 400
           },
           "sessionAutoArchiveDays": {
             "type": "integer",
@@ -1092,8 +1046,7 @@
               14,
               30,
               90
-            ],
-            "description": "Days without conversation before a session is archived; 0 = never (default 7)."
+            ]
           },
           "sessionAutoDeleteDays": {
             "type": "integer",
@@ -1102,16 +1055,14 @@
               7,
               30,
               90
-            ],
-            "description": "Days archived before a session is deleted; 0 = never (default 90)."
+            ]
           },
           "botOverlay": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
               "enabled": {
-                "type": "boolean",
-                "description": "Show the representative bot overlay; refused while no representative bot exists."
+                "type": "boolean"
               },
               "position": {
                 "type": "string",
@@ -1120,24 +1071,19 @@
                   "pinnedHere",
                   "free",
                   "onScreen"
-                ],
-                "description": "pinned = pin above the message box (default); pinnedHere = pin here; free = free in the app window; onScreen = free on screen."
+                ]
               },
               "keepAbove": {
-                "type": "boolean",
-                "description": "Keep above other windows (default off)."
+                "type": "boolean"
               },
               "collapsed": {
-                "type": "boolean",
-                "description": "Collapse the bubble so only the bot shows (default off)."
+                "type": "boolean"
               },
               "autoAdvance": {
-                "type": "boolean",
-                "description": "Auto-advance long replies (default on)."
+                "type": "boolean"
               },
               "autoClose": {
-                "type": "boolean",
-                "description": "Close replies automatically once read (default on)."
+                "type": "boolean"
               },
               "scale": {
                 "type": "integer",
@@ -1158,8 +1104,7 @@
                   180,
                   190,
                   200
-                ],
-                "description": "Bot size in percent (default 100)."
+                ]
               }
             }
           }
@@ -1178,8 +1123,7 @@
             ]
           },
           "displayLanguage": {
-            "type": "string",
-            "description": "Desktop UI language id from status appearance; independent of profile language."
+            "type": "string"
           },
           "sidePanels": {
             "type": "string",
@@ -1196,8 +1140,7 @@
               "right",
               "bottom",
               "auto"
-            ],
-            "description": "Where the side dock sits on desktop: beside the chat, below it, or by window shape (default right)."
+            ]
           },
           "timeFormat": {
             "type": "string",
@@ -1205,24 +1148,20 @@
               "system",
               "12h",
               "24h"
-            ],
-            "description": "Clock style for every time of day shown (default system = the UI language own clock)."
+            ]
           },
           "uiScale": {
             "type": "number",
             "minimum": 0.85,
-            "maximum": 1.5,
-            "description": "UI size multiplier, 0.85-1.5 in steps of 0.05 (default 1)."
+            "maximum": 1.5
           },
           "codeSize": {
             "type": "integer",
             "minimum": 10,
-            "maximum": 20,
-            "description": "Code text size in px, 10-20 (default 13)."
+            "maximum": 20
           },
           "codeLigatures": {
-            "type": "boolean",
-            "description": "Join symbols such as => into one glyph in code (default on)."
+            "type": "boolean"
           },
           "chatTextSize": {
             "type": "string",
@@ -1231,8 +1170,7 @@
               "default",
               "large",
               "extra-large"
-            ],
-            "description": "Conversation and composer text size (default default)."
+            ]
           },
           "markdownDefaultView": {
             "type": "string",
@@ -1259,42 +1197,34 @@
               "simple",
               "basic",
               "detail"
-            ],
-            "description": "How much the composer shows: simple = the model only; basic (UI label \"Normal\") = plus usage; detail = plus workflow and delegation (default detail)."
+            ]
           },
           "questionAnswerConfirm": {
-            "type": "boolean",
-            "description": "On: picking a single-choice question option only selects it until Send/Next; off: the pick answers at once (default off)."
+            "type": "boolean"
           },
           "uiFont": {
-            "type": "string",
-            "description": "Installed font family for the UI; \"\" restores the built-in font."
+            "type": "string"
           },
           "codeFont": {
-            "type": "string",
-            "description": "Installed font family for code; \"\" restores the built-in font."
+            "type": "string"
           },
           "skinTransparency": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 100,
-            "description": "Sets both skin transparency sliders at once, 0-100 (defaults: outer 20, main 40)."
+            "maximum": 100
           },
           "skinOuterTransparency": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 100,
-            "description": "How much of the skin picture shows through the outer panels (window frame, titlebar, rail, sidebar, side dock), 0-100 (default 20)."
+            "maximum": 100
           },
           "skinMainTransparency": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 100,
-            "description": "How much of the skin picture shows through the main panel (conversation area, composer card, status island), 0-100 (default 40)."
+            "maximum": 100
           },
           "colorTheme": {
-            "type": "string",
-            "description": "Imported JSON color theme id from status appearance colorThemes; \"builtin\" turns themes off."
+            "type": "string"
           }
         }
       },
@@ -1305,8 +1235,7 @@
           "tool": {
             "type": "string",
             "minLength": 1,
-            "pattern": "\\S",
-            "description": "Tool name, prefix* pattern, or * (default)."
+            "pattern": "\\S"
           },
           "action": {
             "type": "string",
@@ -1322,14 +1251,12 @@
           "match": {
             "type": "string",
             "minLength": 1,
-            "pattern": "\\S",
-            "description": "Substring the tool arguments or cwd must contain."
+            "pattern": "\\S"
           },
           "cwd": {
             "type": "string",
             "minLength": 1,
-            "pattern": "\\S",
-            "description": "Substring the working directory must contain."
+            "pattern": "\\S"
           },
           "reason": {
             "type": "string",
@@ -1337,12 +1264,10 @@
             "pattern": "\\S"
           },
           "patch": {
-            "type": "object",
-            "description": "modify/rewrite: fields merged into the tool arguments."
+            "type": "object"
           },
           "args": {
-            "type": "object",
-            "description": "modify/rewrite: arguments that replace the tool arguments."
+            "type": "object"
           },
           "enabled": {
             "type": "boolean"
@@ -1355,17 +1280,17 @@
       "ruleIndex": {
         "type": "integer",
         "minimum": 0,
-        "description": "set_hook_rule_enabled/delete_hook_rule: rule index from status hooks."
+        "description": "Hook rule index from status hooks."
       },
       "lane": {
         "type": "string",
-        "description": "set_media_default: lane id from the media catalog to pin as the default generator for the kind; \"\" clears the pin (back to Auto)."
+        "description": "Media lane id; \"\" = Auto."
       },
       "model": {
         "type": "string",
         "minLength": 1,
         "pattern": "\\S",
-        "description": "set_media_default: model id offered by the lane for the kind; omitted = the lane default. set_model_preferences: model id of the provider."
+        "description": "Model id."
       },
       "project": {
         "type": "object",
@@ -1384,7 +1309,7 @@
       },
       "projectPath": {
         "type": "string",
-        "description": "Exact registered Project root."
+        "description": "Registered Project root."
       },
       "activityRailPins": {
         "type": "array",
@@ -1404,11 +1329,11 @@
             "studio"
           ]
         },
-        "description": "set_activity_rail_pins: complete ordered list of pinned activity rail items; it replaces the current list."
+        "description": "Ordered pinned activity rail items."
       },
       "riskAccepted": {
         "type": "boolean",
-        "description": "set_developer_option: the user's explicit acceptance of the option warning; required to enable an option that has one. Exception: allowAllActions (allow all actions except payments and permanent deletes) can only be turned on by the person in the desktop app; it is rejected regardless of riskAccepted, and remote enablement is rejected too."
+        "description": "User accepted developer option warning (allowAllActions is desktop-only)."
       }
     }
   }

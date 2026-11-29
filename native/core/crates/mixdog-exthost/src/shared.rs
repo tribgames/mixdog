@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicU64;
 use bytes::Bytes;
 use mixdog_core_api::domain::ext::ExtCall;
 use mixdog_core_api::domain::ext::ExtFrame;
+use mixdog_protocol::ThreadId;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
@@ -83,6 +84,8 @@ pub(crate) enum Event {
     },
     Exited(u32),
     Stop(u32),
+    /// A thread's session unloaded or was deleted: drop its pin and release its worker-side state.
+    ReleaseThread(ThreadId),
     /// The grace after a cancel for `call` on `worker` has passed.
     CancelGrace {
         worker: u32,

@@ -3,11 +3,22 @@ import test from 'node:test';
 
 import { createSavedLoginRegistry } from '../saved-login-registry.ts';
 import { createSecretInputs, REDACTED_MARKER, SAVED_LOGIN_MARKER, secretInputs } from '../secret-input.ts';
+import { redactSecrets } from '../secret-markers.ts';
 import { createSessionSecrets } from '../session-secrets.ts';
 import { guardBrowserSecrets } from './agent-bridge.ts';
 
 const PASSWORD = 'S3NT1NEL-echoed-password-61';
 const signal = new AbortController().signal;
+/** The marker rule itself (secret-markers.ts), longest secret first as the registries order them, for secrets of any
+ *  length: the saved-login registry holds short ones. */
+const redactWith =
+  (...secrets) =>
+  (text) =>
+    redactSecrets(
+      text,
+      [...secrets].sort((a, b) => b.length - a.length),
+      REDACTED_MARKER
+    );
 
 test('a page that echoes the filled password returns [redacted] to the model, whichever tab it reads', async () => {
   assert.equal(REDACTED_MARKER, '[redacted]');
@@ -47,25 +58,34 @@ test('a page that echoes the filled password returns [redacted] to the model, wh
   assert.equal(after.text, PASSWORD);
 });
 
-test('the registry keeps every non-empty secret of a session, of any length and count, until it ends', () => {
+test('the registry keeps every non-empty secret of a session until it ends and searches replies for those long enough', () => {
   const inputs = createSecretInputs();
   inputs.remember('s1', '731');
   inputs.remember('s1', '');
   assert.deepEqual(inputs.secretsOf('s1'), ['731'], 'a three-character value is kept, an empty one is not');
-  assert.equal(inputs.redact('s1', 'cvv 731 ok'), 'cvv [redacted] ok');
+  assert.equal(inputs.redact('s1', 'cvv 731 ok, [lines 1-731]'), 'cvv 731 ok, [lines 1-731]', 'too short to search for');
   // The 65th value (and every later one) leaves the first in place.
   for (let n = 1; n < 100; n += 1) inputs.remember('s1', `secret-${String(n).padStart(3, '0')}`);
   assert.equal(inputs.secretsOf('s1').length, 100);
   assert.equal(
     inputs.redact('s1', 'x 731 y secret-001 z secret-064 w secret-099'),
-    'x [redacted] y [redacted] z [redacted] w [redacted]'
+    'x 731 y [redacted] z [redacted] w [redacted]'
   );
   // A secret holding a shorter one is replaced whole, whichever came first.
-  inputs.remember('s1', '7314242');
-  assert.equal(inputs.redact('s1', 'n 7314242 m'), 'n [redacted] m');
+  inputs.remember('s1', 'secret-0012');
+  assert.equal(inputs.redact('s1', 'n secret-0012 m'), 'n [redacted] m');
   inputs.forget('s1');
   assert.deepEqual(inputs.secretsOf('s1'), []);
-  assert.equal(inputs.redact('s1', 'cvv 731'), 'cvv 731');
+  assert.equal(inputs.redact('s1', 'n secret-0012'), 'n secret-0012');
+});
+
+test('the boxes of a code filled one character each are kept but only the code they spell is searched for', () => {
+  const inputs = createSecretInputs();
+  for (const character of 'DC1T5E2A') inputs.remember('s1', character);
+  inputs.remember('s1', 'DC1T5E2A');
+  const ordinary = 'UNTRUSTED PAGE CONTENT\n[p1-s2-e3] textbox\n[lines 1-250] {"maxResults":5}';
+  assert.equal(inputs.redact('s1', ordinary), ordinary);
+  assert.equal(inputs.redact('s1', 'code DC1T5E2A accepted'), 'code [redacted] accepted');
 });
 
 import { createBrowserCredentialFill } from './credential-autofill.ts';
@@ -125,13 +145,13 @@ test("the toolkit's credential fill registers a typed secret with the owning ses
 test('saved-login passwords are redacted whole, longest first, before session secrets; forget clears focus', () => {
   const inputs = createSecretInputs();
   const turn = { sessionId: 's2', turnId: 1, ownerId: '0123456789abcdef0123456789abcdef0123' };
-  inputs.remember('s1', 'Pa55');
+  inputs.remember('s1', 'Pa55wo');
   assert.equal(inputs.rememberSavedLogin(turn, ['Pa55word', 'Pa55word-long']), true);
   assert.equal(
-    inputs.redact('s1', 'a Pa55word-long b Pa55word c Pa55'),
+    inputs.redact('s1', 'a Pa55word-long b Pa55word c Pa55wo'),
     'a [saved login] b [saved login] c [redacted]'
   );
-  assert.equal(inputs.redact('s3', 'Pa55word Pa55'), '[saved login] Pa55', 'saved logins for every session');
+  assert.equal(inputs.redact('s3', 'Pa55word Pa55wo'), '[saved login] Pa55wo', 'saved logins for every session');
   // A short password is held too; an empty spelling hides nothing and is skipped.
   assert.equal(inputs.rememberSavedLogin(turn, ['abc', '']), true);
   assert.equal(inputs.redact('s3', 'abc and more'), '[saved login] and more');
@@ -154,17 +174,13 @@ test('a marker is opaque to every redaction: redacting twice is redacting once, 
   };
 
   // A one-character secret: the letters of a marker already written are not the secret.
-  const single = createSessionSecrets();
-  single.remember('s1', 'e');
-  const redactSingle = (text) => single.redact('s1', text);
+  const redactSingle = redactWith('e');
   assert.equal(twice(redactSingle, 'e [redacted] e'), '[redacted] [redacted] [redacted]');
   assert.equal(twice(redactSingle, 'see [saved login]'), 's[redacted][redacted] [saved login]');
   assert.equal(redactSingle(redactSingle(redactSingle('e'))), '[redacted]');
 
   // Overlapping secrets: a later one never matches inside the marker an earlier one wrote.
-  const overlapping = createSessionSecrets();
-  for (const secret of ['abc', 'bcd', 'red', 'cted']) overlapping.remember('s1', secret);
-  const redactOverlapping = (text) => overlapping.redact('s1', text);
+  const redactOverlapping = redactWith('abc', 'bcd', 'red', 'cted');
   assert.equal(twice(redactOverlapping, 'abcd red'), '[redacted]d [redacted]');
   assert.equal(twice(redactOverlapping, 'abc red [redacted] cted'), '[redacted] [redacted] [redacted] [redacted]');
   const registry = createSavedLoginRegistry();
@@ -175,12 +191,12 @@ test('a marker is opaque to every redaction: redacting twice is redacting once, 
   // A marker written by one redactor survives the other, in either order.
   assert.equal(redactSaved('[redacted] [saved login] ed'), '[redacted] [saved login] [saved login]');
   const inputs = createSecretInputs();
-  inputs.remember('s1', 'e');
-  inputs.remember('s1', 'in');
-  assert.equal(inputs.rememberSavedLogin(turn, ['ed', 'Pa55word']), true);
+  inputs.remember('s1', 'saved login');
+  inputs.remember('s1', 'redacted');
+  assert.equal(inputs.rememberSavedLogin(turn, ['ac', 'Pa55word']), true);
   const redactAll = (text) => inputs.redact('s1', text);
   assert.equal(
-    twice(redactAll, 'Pa55word [redacted] [saved login] e ed'),
+    twice(redactAll, 'Pa55word [redacted] [saved login] saved login ac'),
     '[saved login] [redacted] [saved login] [redacted] [saved login]'
   );
 });
@@ -188,10 +204,10 @@ test('a marker is opaque to every redaction: redacting twice is redacting once, 
 test('a secret next to a marker is still redacted', () => {
   const inputs = createSecretInputs();
   const turn = { sessionId: 's2', turnId: 1, ownerId: '0123456789abcdef0123456789abcdef0123' };
-  inputs.remember('s1', 'e');
-  inputs.remember('s1', 'x');
-  assert.equal(inputs.redact('s1', 'e[redacted]e'), '[redacted][redacted][redacted]');
-  assert.equal(inputs.redact('s1', 'x[saved login]x'), '[redacted][saved login][redacted]');
+  inputs.remember('s1', 'secret');
+  inputs.remember('s1', 'cipher');
+  assert.equal(inputs.redact('s1', 'secret[redacted]secret'), '[redacted][redacted][redacted]');
+  assert.equal(inputs.redact('s1', 'cipher[saved login]cipher'), '[redacted][saved login][redacted]');
   assert.equal(inputs.rememberSavedLogin(turn, ['pw']), true);
   assert.equal(
     inputs.redact('s1', 'pw[redacted]pw[saved login]pw'),
@@ -207,11 +223,11 @@ test('a secret that contains or spans marker text is still redacted, and redacti
   };
   const secrets = createSessionSecrets();
   secrets.remember('s1', 'prefix[redacted]suffix');
-  secrets.remember('s1', 'e');
+  secrets.remember('s1', 'secret');
   secrets.remember('s1', 'k[saved');
   const redact = (text) => secrets.redact('s1', text);
   assert.equal(twice(redact, 'pw=prefix[redacted]suffix'), 'pw=[redacted]');
-  assert.equal(twice(redact, 'pw=prefix[redacted]suffix e [redacted]'), 'pw=[redacted] [redacted] [redacted]');
+  assert.equal(twice(redact, 'pw=prefix[redacted]suffix secret [redacted]'), 'pw=[redacted] [redacted] [redacted]');
   assert.equal(twice(redact, 'k[saved login]'), '[redacted]', 'a marker the secret overlaps is taken in whole');
 
   const registry = createSavedLoginRegistry();
@@ -253,21 +269,18 @@ test('a replacement that rebuilds a secret is redacted again until none shows ou
   );
 
   // A secret that only partly overlaps a marker takes it in whole; none is left broken.
-  const partial = createSessionSecrets();
-  partial.remember('s1', 'd]x');
-  const redactPartial = (text) => partial.redact('s1', text);
+  const redactPartial = redactWith('d]x');
   assert.equal(twice(redactPartial, 'a [redacted]x'), 'a [redacted]');
   assert.equal(twice(redactPartial, 'a [saved login]d]x'), 'a [saved login][redacted]');
   // A secret found only across two adjacent markers is made of marker text, not of a secret.
-  partial.remember('s1', 'd][r');
-  assert.equal(twice(redactPartial, '[redacted][redacted]'), '[redacted][redacted]');
+  assert.equal(twice(redactWith('d]x', 'd][r'), '[redacted][redacted]'), '[redacted][redacted]');
 
   // A secret that starts with a marker.
   const prefixed = createSessionSecrets();
   prefixed.remember('s1', '[redacted]suffix');
-  prefixed.remember('s1', 'e');
+  prefixed.remember('s1', 'secret');
   const redactPrefixed = (text) => prefixed.redact('s1', text);
-  assert.equal(twice(redactPrefixed, 'x [redacted]suffix e [redacted]'), 'x [redacted] [redacted] [redacted]');
+  assert.equal(twice(redactPrefixed, 'x [redacted]suffix secret [redacted]'), 'x [redacted] [redacted] [redacted]');
   // The marker written for the secret joins the text after it into the secret again.
   assert.equal(twice(redactPrefixed, '[redacted]suffixsuffix'), '[redacted]');
 

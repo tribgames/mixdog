@@ -17,7 +17,7 @@ import {
 } from './editor-language-store';
 import { t } from './i18n';
 import { scrimDismiss } from './scrim-dismiss';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 import { acquireModalLayer } from './modal-layer';
 import { acquireTitleBarDim } from './titlebar-dim';
@@ -220,7 +220,7 @@ export function WorkbenchQuickAccess({
   const [projectSymbols, setProjectSymbols] = useState<ProjectSymbolRow[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const searchGeneration = useRef(0);
   const commandMode = mode === 'commands' || /^\s*>/.test(query);
   const commandQuery = query.replace(/^\s*>\s*/, '').trim();
@@ -298,13 +298,17 @@ export function WorkbenchQuickAccess({
             if (searchGeneration.current !== generation) return;
             setProjectSymbols(projectSymbolRows(projectPath, response.result));
             setLoading(false);
-            setError(response.available ? '' : response.detail || t('Project symbols are unavailable.'));
+            setError(
+              response.available
+                ? ''
+                : { summary: t('Project symbols are unavailable.'), error: response.detail || undefined }
+            );
           })
           .catch((reason) => {
             if (searchGeneration.current !== generation) return;
             setProjectSymbols([]);
             setLoading(false);
-            setError(reason instanceof Error ? reason.message : String(reason));
+            setError(rawNotice(reason));
           });
       }, 120);
       return () => window.clearTimeout(timer);
@@ -340,7 +344,7 @@ export function WorkbenchQuickAccess({
           if (searchGeneration.current !== generation) return;
           setFiles([]);
           setLoading(false);
-          setError(reason instanceof Error ? reason.message : String(reason));
+          setError(rawNotice(reason));
         });
     }, 90);
     return () => window.clearTimeout(timer);
@@ -458,7 +462,7 @@ export function WorkbenchQuickAccess({
     if (fileQuery.query) return t('No files match.');
     return projectPath ? t('No recently opened files.') : t('Open a project to search files.');
   };
-  const listMessage = loading ? t('Searching…') : error || emptyListMessage();
+  const listMessage = loading ? t('Searching…') : (typeof error === 'string' && error) || emptyListMessage();
 
   return createPortal(
     // Backdrop click-away layer; the dialog inside carries the semantics.
@@ -596,7 +600,7 @@ export function UnsavedChangesDialog({
           <h3 id="workbench-unsaved-title">{t('Save changes to {{title}}?', { title })}</h3>
         </header>
         <p id="workbench-unsaved-description">{t('Your changes will be lost if you don’t save them.')}</p>
-        {error && <ErrorNotice error={error} />}
+        {error && <ErrorNotice {...screenNoticeProps(error)} />}
         <footer>
           <button type="button" disabled={busy} onClick={onCancel}>
             {t('Cancel')}

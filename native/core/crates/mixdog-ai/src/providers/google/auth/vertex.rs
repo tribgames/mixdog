@@ -204,11 +204,11 @@ pub fn project_base(project: &str, location: &str) -> Result<String, ProviderErr
         && location.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && location.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !valid_location {
-        return Err(invalid("[vertex-ai] location is invalid"));
+        return Err(invalid("The Vertex AI location is invalid"));
     }
     let valid_project = (1..=128).contains(&project.len()) && project.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'));
     if !valid_project {
-        return Err(invalid("[vertex-ai] project ID override is invalid"));
+        return Err(invalid("The Vertex AI project ID override is invalid"));
     }
     let host = match location {
         "global" => "aiplatform.googleapis.com".to_owned(),

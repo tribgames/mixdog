@@ -201,10 +201,7 @@ async fn a_mimo_key_the_regions_reject_redirects_to_the_platforms_error_page_wit
     let pairs: Vec<(String, String)> = location.query_pairs().into_owned().collect();
     assert_eq!(
         pairs,
-        [
-            ("status".to_owned(), "error".to_owned()),
-            ("message".to_owned(), "[mimo-oauth] API key rejected (401) \u{2014} open /providers in mixdog to sign in again: bad".to_owned()),
-        ]
+        [("status".to_owned(), "error".to_owned()), ("message".to_owned(), "MiMo API key rejected (401) \u{2014} sign in again in Providers: bad".to_owned()),]
     );
     assert!(matches!(terminal(session.as_ref()).await, LoginState::Failed(_)));
 }

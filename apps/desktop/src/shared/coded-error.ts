@@ -6,12 +6,13 @@
 // on the message text.
 import { appendCodedTrailer, carriedErrorDetails, readCodedTrailer } from './error-trailer';
 import { fileErrorCode } from './file-error-codes';
+import { MEMORY_RUNTIME_CODES, memoryErrorCode } from './memory-error-codes';
 import { remoteErrorCode } from './remote-error-codes';
 import { ROOM_CODE_PARAMS, ROOM_CODES, roomErrorCode } from './room-error-codes';
 import { SCHEDULE_CODE_PARAMS, SCHEDULE_CODES, scheduleErrorCode } from './schedule-error-codes';
 
 /** The codes a page translates, so the only ones whose message carries a trailer. */
-const TRAILER_CODES: ReadonlySet<string> = new Set([...ROOM_CODES, ...SCHEDULE_CODES]);
+const TRAILER_CODES: ReadonlySet<string> = new Set([...ROOM_CODES, ...SCHEDULE_CODES, ...MEMORY_RUNTIME_CODES]);
 
 /** The display params each code declares public; only these codes forward
  *  params, and only these names. Params travel in clear and nothing here
@@ -34,9 +35,9 @@ export function codedErrorParams(code: unknown, value: unknown): CodedErrorParam
   return Object.keys(params).length ? params : undefined;
 }
 
-/** The structured code an error carries (file, room, remote or schedule), or undefined. */
+/** The structured code an error carries (file, room, remote, schedule or memory runtime), or undefined. */
 export function codedErrorCode(error: unknown): string | undefined {
-  return fileErrorCode(error) ?? roomErrorCode(error) ?? remoteErrorCode(error) ?? scheduleErrorCode(error);
+  return fileErrorCode(error) ?? roomErrorCode(error) ?? remoteErrorCode(error) ?? scheduleErrorCode(error) ?? memoryErrorCode(error);
 }
 
 /** The params an error carries in `details`, whitelisted. */

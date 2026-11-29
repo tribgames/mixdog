@@ -653,7 +653,7 @@ impl AccountSender<Option<String>> for KeyEngines {
         match self.broker.send(engine.as_ref(), send, &mut Discard, &CancellationToken::new()).await {
             Ok(_) => Ok(None),
             Err(SendError::Provider(error) | SendError::Exhausted(error) | SendError::Fallback { last: error, .. }) => Err(Failed::new(error)),
-            Err(SendError::Admission(error)) => Err(Failed::new(plain_error(format!("{error:?}")))),
+            Err(SendError::Admission(error)) => Err(Failed::new(plain_error(error.to_string()))),
             Err(SendError::Cancelled) => Err(Failed::new(plain_error("This operation was aborted".into()))),
         }
     }

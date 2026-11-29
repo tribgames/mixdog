@@ -24,8 +24,6 @@ use super::jobs::Job;
 use super::jobs::JobStatus;
 use super::jobs::ReadOptions;
 use super::jobs::label_of;
-use super::wake::WaitRefusal;
-use super::wake::WakeReason;
 use crate::orch::util::spec_from_def;
 
 const WAIT_DEFAULT_MS: u64 = 300_000;
@@ -204,22 +202,24 @@ fn wait_ceiling_ms(timeout: Option<f64>, default: u64) -> u64 {
     }
 }
 
+/// How a wait that did not see its task end stopped: new user input, or else its ceiling.
 #[derive(Default)]
 struct WaitEnd {
     interrupted: bool,
-    notified: Option<Option<String>>,
 }
 
 impl WaitEnd {
-    fn note(self, id: &str) -> Option<String> {
-        if self.interrupted {
-            Some("\n\nWait ended by new user input; task still running in the background. Handle the new message first.".to_owned())
-        } else {
-            self.notified.map(|detail| {
-                let from = detail.filter(|d| d != id).map_or(String::new(), |d| format!(" (task_id: {d})"));
-                format!("\n\nWait ended because a notification arrived{from}; it is delivered to you now. This task ({id}) is still running in the background.")
-            })
-        }
+    fn note(&self) -> Option<&'static str> {
+        self.interrupted.then_some("\n\nWait ended by new user input; task still running in the background. Handle the new message first.")
+    }
+}
+
+/// The note of a wait that reached its ceiling for the first time: an agent waits again once nothing else is left.
+fn ceiling_note(surface: SurfaceKind) -> &'static str {
+    if surface == SurfaceKind::Agent {
+        "\n\nWait ceiling reached; task still running and its result is delivered automatically. Continue independent work, or wait again if nothing else is left."
+    } else {
+        "\n\nWait ceiling reached; task still running and its result is delivered automatically. If periodic reports were requested, write the user-facing report now; otherwise continue independent work or end the turn."
     }
 }
 
@@ -230,23 +230,15 @@ async fn hold_wait(runtime: &ExecRuntime, ctx: &ToolContext, settled: impl std::
     // A caller that must have the answer sooner gets it when the ceiling would come then.
     let ceiling = ctx.options.answer_by.map_or(ceiling, |by| ceiling.min(by.saturating_duration_since(std::time::Instant::now())));
     let wait = runtime.config.wake.begin(&ctx.thread_id);
+    let mut end = WaitEnd::default();
     tokio::select! {
+        biased;
         _ = settled => {}
-        () = mixdog_rt::time::sleep(ceiling) => {}
-        () = wait.released() => {}
         () = ctx.cancel.cancelled() => {
             return Err(refused(ToolErrorCode::Cancelled, "Error: wait cancelled".into()));
         }
-    }
-    let mut end = WaitEnd::default();
-    if let Some(wake) = wait.wake() {
-        match wake.reason {
-            WakeReason::UserMessage => end.interrupted = true,
-            WakeReason::Notification => {
-                runtime.config.wake.cut_by_notification(&ctx.thread_id);
-                end.notified = Some(wake.detail);
-            }
-        }
+        () = mixdog_rt::time::sleep(ceiling) => {}
+        () = wait.released() => end.interrupted = true,
     }
     Ok(end)
 }
@@ -278,20 +270,21 @@ async fn read_or_wait(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, w
             tail,
             terminal: !running,
             digest: waiting && running,
+            initial: false,
             hung: if waiting && running { job.silence_note(runtime.now_ms()) } else { None },
         })
     });
     let silence = if running { job.silence_note(runtime.now_ms()) } else { None };
     let mut rendered = job.render_with(false, Some(&body), silence.as_deref());
     if waiting && running {
-        if let Some(note) = end.note(&job.id) {
-            rendered.push_str(&note);
+        if let Some(note) = end.note() {
+            rendered.push_str(note);
         } else {
             let hits = job.wait_hits.fetch_add(1, Ordering::Relaxed) + 1;
             rendered.push_str(&if hits > 1 {
                 format!("\n\nWait ceiling reached again ({hits} times); task still running. Check whether it is progressing (task read output:tail, or the log file) and cancel it if it is stuck; otherwise continue other work — its result is delivered automatically.")
             } else {
-                "\n\nWait ceiling reached; task still running and its result is delivered automatically. If periodic reports were requested, write the user-facing report now; otherwise continue independent work or end the turn.".to_owned()
+                ceiling_note(ctx.surface).to_owned()
             });
         }
     }
@@ -303,7 +296,7 @@ async fn read_or_wait(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, w
 }
 
 /// `executeTaskTool` for a task of the agent tool (`task-tool.mjs:466-514`, the non-shell branches): a read shows it, a wait ends
-/// as a shell wait does (the task is over, the ceiling, the turn cancelled, new input or a notification), a cancel stops it.
+/// as a shell wait does (the task is over, the ceiling, the turn cancelled, or new user input), a cancel stops it.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn agent_task(
     runtime: &ExecRuntime,
@@ -333,7 +326,7 @@ async fn agent_task(
     let Some(AgentTaskView { status, text: mut rendered, images, .. }) = tasks.view(&ctx.thread_id, id) else { return not_found(id) };
     let running = status == "running";
     if waiting && running {
-        rendered.push_str(&end.note(id).unwrap_or_else(|| "\n\nWait ceiling reached; task still running and its result is delivered automatically. If periodic reports were requested, write the user-facing report now; otherwise continue independent work or end the turn.".to_owned()));
+        rendered.push_str(end.note().unwrap_or_else(|| ceiling_note(ctx.surface)));
     }
     let answer = if running {
         ok(rendered)
@@ -491,6 +484,12 @@ pub(crate) fn normalize_string_list_args(a: &mut serde_json::Map<String, JsonVal
     }
 }
 
+/// Whether a `task` call may change something: every action but `list`, as [`TaskTool::execute`] reads it. `read` and
+/// `wait` move the output cursors and acknowledge a finished task, `cancel` stops it.
+pub fn task_call_mutates(args: &JsonValue) -> bool {
+    args.get("action").and_then(JsonValue::as_str).map(str::to_lowercase).as_deref() != Some("list")
+}
+
 fn task_action(value: Option<&JsonValue>) -> String {
     value.and_then(JsonValue::as_str).map(|s| mixdog_js::js_trim(s).to_ascii_lowercase()).unwrap_or_default()
 }
@@ -578,13 +577,8 @@ impl TaskTool {
             let got = serde_json::to_string(&args["action"]).unwrap_or_default();
             return invalid("action", format!("Error: task action must be one of list|read|wait|cancel (got {got})"));
         }
-        if action == "wait"
-            && let Some(refusal) = self.runtime.config.wake.refuse_wait(&ctx.thread_id)
-        {
-            return ok(match refusal {
-                WaitRefusal::UserMessage => "Not waiting: a user message is waiting and must be answered first. It is delivered to you right after this result; reply to it, then wait only if nothing else is left.".to_owned(),
-                WaitRefusal::Notification => "Not waiting: the last wait ended because a notification arrived and it is still unhandled. Handle it first (it was delivered to you after that wait); call wait again only after another tool call or a reply. If nothing else is left, end your turn: results and messages start your next one.".to_owned(),
-            });
+        if action == "wait" && self.runtime.config.wake.user_pending(&ctx.thread_id) {
+            return ok("Not waiting: a user message is waiting and must be answered first. It is delivered to you right after this result; reply to it, then wait only if nothing else is left.".to_owned());
         }
         let tail = args.get("output").and_then(JsonValue::as_str) == Some("tail");
         let Some(job) = self.runtime.get(&ctx.thread_id, id) else {

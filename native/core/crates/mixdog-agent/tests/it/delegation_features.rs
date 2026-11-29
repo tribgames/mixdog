@@ -338,7 +338,7 @@ async fn a_worker_that_ends_leaves_no_owner_and_is_observed_again_when_it_return
 }
 
 fn ended(done: bool, stalled: bool, result: Option<TurnResult>) -> TurnOutcome {
-    TurnOutcome { turn_id: String::new(), done, result, stalled }
+    TurnOutcome { turn_id: String::new(), done, result, stalled, compact_failed: false }
 }
 
 /// A worker's row says `running` from the real start of a turn (carrying the job that runs it) and settles on how the
@@ -359,6 +359,10 @@ async fn a_workers_row_runs_while_its_turn_does_and_settles_on_how_the_turn_ende
 
     let settled = |rows: &[RowUpdate]| (rows[1].status.clone().unwrap(), rows[1].failure_reason.clone());
     assert_eq!(settled(&t.run(None, ended(false, false, None))), ("error".into(), None));
+    assert_eq!(
+        settled(&t.run(None, TurnOutcome { done: false, compact_failed: true, ..TurnOutcome::default() })),
+        ("error".into(), Some("compact-failed".into()))
+    );
     assert_eq!(settled(&t.run(None, ended(false, true, None))), ("failed".into(), Some("stalled".into())));
     let empty = Some(TurnResult { termination: Some(Termination::Empty), ..TurnResult::default() });
     assert_eq!(settled(&t.run(None, ended(true, false, empty))), ("error".into(), None));
@@ -896,7 +900,7 @@ async fn the_roster_and_the_status_cards_read_the_jobs_the_way_the_rules_say() {
     let spawning = ask(json!({ "type": "read", "task_id": "task_d" })).await;
     assert_eq!(
         spawning,
-        "agent task: task_d\nstatus: running\ntype: spawn\ntarget: x\nworker_stage: spawning\nlast_progress: spawning worker session\ndiagnostic: worker session not started yet\nstarted: 2026-03-01 10:00:00Z\nelapsed: 0s (running)\nnotification: completion will be delivered; end the turn."
+        "agent task: task_d\nstatus: running\ntype: spawn\ntarget: x\nworker: running/spawning\nlast_progress: spawning worker session\ndiagnostic: worker session not started yet\nstarted: 2026-03-01 10:00:00Z\nelapsed: 0s (running)\nnotification: completion will be delivered; end the turn."
     );
     let respawned = ask(json!({ "type": "read", "task_id": "task_b" })).await;
     assert!(
@@ -1549,4 +1553,150 @@ async fn a_stall_with_no_output_names_the_shell_jobs_on_the_error() {
     let (_, row) = spawned(spawn_scenario(json!([{ "say": "half done" }, { "stall": stale }])), none, args("t"), false).await;
     let content = result_json(&row)["content"].as_str().unwrap().to_owned();
     assert!(!content.contains("shell jobs") && content.ends_with("\n\nhalf done"), "{content}");
+}
+
+/// Finding 2: a backend "session was closed" failure clarifies that the worker's Mixdog session
+/// and tag stay open and pending background work may still wake it.
+#[tokio::test(start_paused = true)]
+async fn session_closed_turn_failure_notes_that_worker_session_stays_open() {
+    let (rig, row) = spawned(spawn_scenario(json!([{ "throw": { "message": "The agent's session was closed." } }])), host(), args("t"), false).await;
+    let err = row.error.as_deref().unwrap_or_default();
+    assert!(err.contains("The agent's session was closed."), "{err}");
+    assert!(err.contains("Mixdog session and tag stay open"), "{err}");
+    let notices = told(&rig);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("Mixdog session and tag stay open"), "{}", notices[0]);
+}
+
+/// Finding 5: an owner's own close suppresses header-only cancel notifications when the run
+/// produced no output, while still delivering partial output when present.
+#[tokio::test(start_paused = true)]
+async fn owner_close_suppresses_header_only_cancel_notice_but_delivers_partial_output() {
+    backend();
+    let owner = Arc::new(Owner::default());
+    let board = JobBoard::new(Arc::new(TestClock(AtomicI64::new(START))), Some(owner.clone()), None);
+    let make = |id: &str| {
+        board
+            .register(NewJob {
+                task_id: Some(id.into()),
+                operation: "spawn".into(),
+                owner: JobOwner { caller_session_id: Some("lead".into()), owner_session_id: Some("lead".into()), host_pid: None },
+                meta: JobMeta { tag: Some(id.into()), session_id: Some(format!("sess_{id}")), ..JobMeta::default() },
+                notify_on_cancel: true,
+                ..NewJob::default()
+            })
+            .unwrap();
+    };
+    make("empty_close");
+    board.cancel("empty_close", "cancelled by agent close", CancelNotice::PartialOnly);
+    board.settle_cancelled("empty_close", None);
+    settle().await;
+    assert!(lock(&owner.0).is_empty(), "empty owner-close must not send a header-only notice: {:?}", lock(&owner.0));
+
+    make("partial_close");
+    board.cancel("partial_close", "cancelled by agent close", CancelNotice::PartialOnly);
+    board.settle_cancelled("partial_close", Some(TaskResult::Json(json!({ "tag": "partial_close", "content": "partial findings" }))));
+    settle().await;
+    let notices = lock(&owner.0).clone();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("<status>cancelled</status>") && notices[0].contains("partial findings"), "{}", notices[0]);
+}
+
+/// Finding 7: a follow-up queued behind a busy worker that runs as its own later unclaimed turn
+/// registers on the job board and delivers its completion notification to the owner; if a later
+/// claimed turn starts instead (meaning the follow-up was absorbed as steering), no spurious
+/// notification is sent.
+#[tokio::test(start_paused = true)]
+async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
+    use mixdog_agent::agent_tool::flow::worker_turns::QueuedFollowup;
+
+    backend();
+    let probe = Arc::new(Probe::default());
+    let clock: Arc<dyn Clock> = Arc::new(TestClock(AtomicI64::new(START)));
+    let owner = Arc::new(Owner::default());
+    let board = JobBoard::new(clock.clone(), Some(owner.clone()), None);
+    let turns = WorkerTurns::new(Arc::new(Source(probe.clone())), Arc::new(Rows(probe.clone())), Arc::new(Names), clock, Arc::new(|| {}));
+
+    // Turn 1 is claimed by an initial job.
+    let job1 = watched(&board, "task_1");
+    let claim1 = turns.claim("sess_w1", Some(job1));
+    let listener = lock(&probe.listener).clone().expect("observed");
+    listener.turn_started(TurnStart { turn_id: "turn-1".into(), started_at_ms: START, submission_ids: vec![claim1.submission_id.clone()] });
+
+    // While turn 1 is busy, a follow-up is queued and watched.
+    let mut identity = serde_json::Map::new();
+    identity.insert("tag".into(), json!("scout"));
+    identity.insert("sessionId".into(), json!("sess_w1"));
+    identity.insert("agent".into(), json!("worker"));
+    let watch = turns.watch_queued(
+        "sess_w1",
+        QueuedFollowup {
+            board: board.clone(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), owner_session_id: Some("lead".into()), host_pid: None },
+            hop: 0,
+            meta: JobMeta { tag: Some("scout".into()), session_id: Some("sess_w1".into()), agent: Some("worker".into()), ..JobMeta::default() },
+            identity: identity.clone(),
+            canonical: true,
+            agent: "worker".into(),
+        },
+    );
+    watch.commit();
+
+    // Turn 1 finishes without absorbing the follow-up.
+    listener.turn_settled(TurnOutcome {
+        turn_id: "turn-1".into(),
+        done: true,
+        result: Some(TurnResult { content: "first answer".into(), iterations: 1, ..TurnResult::default() }),
+        stalled: false,
+        compact_failed: false,
+    });
+    claim1.release(FinalStatus::Idle);
+
+    // Turn 2 drains the queued follow-up as its own unclaimed turn (submission id not in claims).
+    listener.turn_started(TurnStart { turn_id: "turn-2".into(), started_at_ms: START + 1000, submission_ids: vec!["agent-message-queued".into()] });
+    listener.turn_settled(TurnOutcome {
+        turn_id: "turn-2".into(),
+        done: true,
+        result: Some(TurnResult { content: "queued follow-up answer".into(), iterations: 1, ..TurnResult::default() }),
+        stalled: false,
+        compact_failed: false,
+    });
+    settle().await;
+
+    let notices = lock(&owner.0).clone();
+    assert_eq!(notices.len(), 1, "queued follow-up turn must notify owner once: {notices:?}");
+    assert!(
+        notices[0].contains("<status>completed</status>") && notices[0].contains("<tag>scout</tag>") && notices[0].contains("queued follow-up answer"),
+        "{}",
+        notices[0]
+    );
+
+    // A queued follow-up absorbed as steering (no unclaimed turn runs before the next claimed turn)
+    // does not fire on the next claimed turn.
+    let watch2 = turns.watch_queued(
+        "sess_w1",
+        QueuedFollowup {
+            board: board.clone(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), owner_session_id: Some("lead".into()), host_pid: None },
+            hop: 0,
+            meta: JobMeta { tag: Some("scout".into()), session_id: Some("sess_w1".into()), agent: Some("worker".into()), ..JobMeta::default() },
+            identity,
+            canonical: true,
+            agent: "worker".into(),
+        },
+    );
+    watch2.commit();
+    let job3 = watched(&board, "task_3");
+    let claim3 = turns.claim("sess_w1", Some(job3));
+    listener.turn_started(TurnStart { turn_id: "turn-3".into(), started_at_ms: START + 2000, submission_ids: vec![claim3.submission_id.clone()] });
+    listener.turn_settled(TurnOutcome {
+        turn_id: "turn-3".into(),
+        done: true,
+        result: Some(TurnResult { content: "claimed turn".into(), iterations: 1, ..TurnResult::default() }),
+        stalled: false,
+        compact_failed: false,
+    });
+    claim3.release(FinalStatus::Idle);
+    settle().await;
+    assert_eq!(lock(&owner.0).len(), 1, "claimed turn must not trigger stale queued watch: {:?}", lock(&owner.0));
 }

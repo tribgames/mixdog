@@ -27,7 +27,8 @@ use super::Access;
 use super::AccessToken;
 use crate::oauth::CredentialFile;
 use crate::oauth::Pace;
-use crate::oauth::Probe;
+use crate::oauth::Unusable;
+use crate::oauth::granted_no_token;
 use crate::oauth::lease::LockProcess;
 use crate::oauth::lease::REFRESH_LEASE;
 use crate::oauth::lease::lease_error;
@@ -46,7 +47,7 @@ pub const OAUTH_CLIENT_ID: &str = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB";
 pub const REFRESH_SKEW: Duration = Duration::from_secs(5 * 60);
 /// A token without a readable expiry is assumed to live an hour.
 const DEFAULT_TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
-pub const REAUTH_GUIDANCE: &str = "Open /providers in Mixdog to sign in again.";
+pub const REAUTH_GUIDANCE: &str = "Sign in again in Providers.";
 
 /// `cursor-oauth.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,7 +204,7 @@ fn reauth(message: &str) -> ProviderError {
 
 fn storage(message: &str) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
-    error.message = format!("[cursor-oauth] {message}");
+    error.message = format!("Cursor OAuth {message}");
     error
 }
 
@@ -379,6 +380,32 @@ mod tests {
         use crate::oauth::CredentialIo;
         let rt = mixdog_rt::testing::tokens();
         CredentialFile::new(dir.path().join("cursor-oauth.json"), CredentialIo { read: rt.interactive_io, write: rt.durability_io })
+    }
+
+    /// Answers every request with success and no token.
+    struct Tokenless;
+
+    #[async_trait]
+    impl HttpSend for Tokenless {
+        async fn send(&self, _request: WireRequest, _exchange: crate::transport::Exchange) -> Result<HttpResponse, ProviderError> {
+            Ok(HttpResponse { status: 200, headers: Vec::new(), body: Box::new(Once(Some(Bytes::from_static(b"{}")))) })
+        }
+    }
+
+    /// Regression: a credential file that does not decode, and a token endpoint that answers success without an access
+    /// token, stay so until the user repairs the file or signs in again: each is a cause the user is told, as Grok's are.
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "test: writes a fixture credential file synchronously")]
+    async fn an_unreadable_file_and_a_grant_without_a_token_are_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = file_in(&dir);
+        std::fs::write(file.path(), "{ not json").unwrap();
+        let unreadable = stored_in(&file).await.unwrap_err();
+        assert!(unreadable.user_can_act() && unreadable.message.contains("cannot be read"), "{unreadable:?}");
+        let refreshed = refresh_oauth_token(&Tokenless, "refresh-token").await.unwrap_err();
+        assert!(refreshed.user_can_act(), "{refreshed:?}");
+        let exchanged = exchange_token(&Tokenless, "api-key").await.unwrap_err();
+        assert!(exchanged.user_can_act(), "{exchanged:?}");
     }
     /// `CURSOR_ACCESS_TOKEN` stands in for the file (`loadStoredCredentials`): it is served without any exchange.
     #[tokio::test]
@@ -692,9 +719,7 @@ pub async fn exchange_token(http: &dyn HttpSend, token: &str) -> Result<StoredTo
     }
     let data: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
     let Some(access) = data.get("accessToken").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-        let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
-        error.message = "Cursor token exchange returned no access token".to_owned();
-        return Err(error);
+        return Err(granted_no_token("Cursor token exchange returned no access token"));
     };
     let refresh = data.get("refreshToken").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(token);
     Ok(StoredTokens::from_exchange(access.to_owned(), Some(refresh.to_owned()), now_ms()))
@@ -734,9 +759,7 @@ pub async fn refresh_oauth_token(http: &dyn HttpSend, refresh_token: &str) -> Re
         return Err(error);
     }
     let Some(access) = data.get("access_token").or_else(|| data.get("accessToken")).and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-        let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
-        error.message = "Cursor token refresh returned no access token".to_owned();
-        return Err(error);
+        return Err(granted_no_token("Cursor token refresh returned no access token"));
     };
     let refresh = data.get("refresh_token").or_else(|| data.get("refreshToken")).and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(refresh_token);
     Ok(StoredTokens::from_exchange(access.to_owned(), Some(refresh.to_owned()), now_ms()))
@@ -834,14 +857,14 @@ impl FileAccess {
 
 /// The tokens `file` holds, as every send reads them.
 async fn stored_in(file: &CredentialFile) -> Result<StoredTokens, ProviderError> {
-    match file.load::<StoredTokens>().await {
+    match file.credential::<StoredTokens>().await {
         // The service refused this sign-in and its renewal: nothing is sent on it until the user signs in again.
-        Probe::Present(tokens) if tokens.reauth_required => {
+        Ok(Some(tokens)) if tokens.reauth_required => {
             let mut error = reauth("Cursor refused this sign-in.");
             error.status = Some(401);
             Err(error)
         }
-        Probe::Present(mut tokens) => {
+        Ok(Some(mut tokens)) => {
             file.keep(&[&tokens.access_token, tokens.refresh_token.as_deref().unwrap_or_default()]);
             // `Number(raw.expires_at) || cursorTokenExpiry(raw.access_token)`: a file that records no expiry
             // still expires when its token's own claim says so.
@@ -850,8 +873,8 @@ async fn stored_in(file: &CredentialFile) -> Result<StoredTokens, ProviderError>
             }
             Ok(tokens)
         }
-        Probe::Absent => Err(reauth("Cursor OAuth is not connected.")),
-        Probe::Unreadable => Err(storage("the credential file cannot be read")),
+        Ok(None) => Err(reauth("Cursor OAuth is not connected.")),
+        Err(why) => Err(why.provider_error("The Cursor OAuth credential file cannot be read")),
     }
 }
 
@@ -912,6 +935,6 @@ async fn exchange_stored(http: &dyn HttpSend, file: &CredentialFile, old: Stored
             document(&next)?,
         )
         .await
-        .map_err(|_| storage("the refreshed tokens could not be stored"))?;
+        .map_err(|error| Unusable::from(&error).provider_error("The refreshed Cursor OAuth tokens could not be stored"))?;
     if published { Ok(next) } else { stored_in(file).await }
 }

@@ -1,5 +1,4 @@
-import { errorMessageText } from './ErrorNotice';
-import { showDesktopToast } from './desktop-toasts';
+import { showErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';
 import { linkOpenTarget } from './link-open-target';
@@ -8,7 +7,7 @@ import type { ScmContextMenuState } from './ScmContextMenu';
 import { copyTextToClipboard, linkFileName } from './text-format';
 
 export function reportOpenFailure(error: unknown) {
-  showDesktopToast(t('Unable to open file: {{error}}', { error: errorMessageText(error) }), 'error');
+  showErrorToast(t('Unable to open file'), error);
 }
 
 /** Open a web page (a web URL or a served local page) where linkOpenTarget

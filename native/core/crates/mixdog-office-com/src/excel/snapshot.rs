@@ -23,6 +23,7 @@ use super::cells::count_of;
 use super::cells::dimension_count;
 use super::cells::double_of;
 use super::cells::drawing_anchor;
+use super::cells::excel_error_text;
 use super::cells::frozen_split;
 use super::cells::get_with;
 use super::cells::int_of;
@@ -696,6 +697,9 @@ fn read_block(sheet: &Com, base: &Com, row0: i32, rows: i32, columns: i32, keep:
             cell.set("path", Value::String(format!("/sheet[{sheet_name}]/cell[{address}]")));
             cell.set("ref", Value::String(address));
             cell.set("value", ps_of(&value));
+            if matches!(value, Com::Error(code) if excel_error_text(code).is_some()) {
+                cell.set("dataType", Value::string("error"));
+            }
             cell.set("formula", formula);
             cell.set("style", Value::Null);
             cells.push(cell);

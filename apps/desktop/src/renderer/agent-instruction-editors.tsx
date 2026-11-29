@@ -73,7 +73,7 @@ function InstructionEditor({
         aria-label={ariaLabel}
         onChange={(event) => onChange(event.currentTarget.value)}
       />
-      {error && <ErrorNotice error={error} />}
+      {error && <ErrorNotice summary={error} />}
     </div>
   );
 }

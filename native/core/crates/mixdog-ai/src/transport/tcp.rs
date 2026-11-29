@@ -33,3 +33,36 @@ pub fn apply(stream: &TcpStream, keepalive: &TcpKeepalive) -> io::Result<()> {
 pub fn is_enabled(stream: &TcpStream) -> io::Result<bool> {
     SockRef::from(stream).keepalive()
 }
+
+/// A name lookup that gave no address: `definite` when the resolver answered that the name does not exist (so until the
+/// name or the network settings change), otherwise no answer came, which may pass by itself.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Unresolved {
+    pub definite: bool,
+}
+
+/// The addresses `host` resolves to for `port`, through the system resolver (`tokio::net::lookup_host`). An empty list is
+/// the resolver's answer that the name has no address. A lookup that fails states no definite answer on any OS: Linux
+/// and macOS report no resolver code through std, and Winsock's `WSAHOST_NOT_FOUND` is also what an offline PC gets.
+pub async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, Unresolved> {
+    tokio::net::lookup_host((host, port)).await.map(|addrs| addrs.collect()).map_err(|_| Unresolved { definite: false })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: a lookup that fails is not a definite answer (an offline PC fails the same way), so it is never told
+    /// as the user's to fix.
+    #[tokio::test]
+    async fn a_failed_lookup_states_no_definite_answer() {
+        assert_eq!(lookup("bad\0name", 443).await, Err(Unresolved { definite: false }));
+    }
+
+    /// A literal address is its own answer, with no resolver asked.
+    #[tokio::test]
+    async fn a_literal_address_resolves_to_itself() {
+        assert_eq!(lookup("127.0.0.1", 9).await, Ok(vec!["127.0.0.1:9".parse().unwrap()]));
+        assert_eq!(lookup("::1", 9).await, Ok(vec!["[::1]:9".parse().unwrap()]));
+    }
+}

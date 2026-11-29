@@ -1,3 +1,10 @@
+import { codedErrorCode, displayErrorMessage } from '../shared/coded-error';
+import {
+  MEMORY_RUNTIME_FAILED,
+  MEMORY_RUNTIME_PHASES,
+  MEMORY_RUNTIME_UNSUPPORTED_PATH,
+  type MemoryOpeningPhase,
+} from '../shared/memory-error-codes';
 import { t } from './i18n';
 
 /** Successful reads stay available while a panel refresh runs in the background. */
@@ -103,6 +110,49 @@ export function memoryResultError(value: unknown): string {
   )
     ? text
     : '';
+}
+
+/** The memory runtime's refusal of a read, by its code (shared/memory-error-codes.ts): its opening still runs (the step it reached), or it
+ *  ended without the database (its cause, and whether another opening can succeed: a folder the database cannot use stays so until the
+ *  user changes it). */
+export type MemoryRuntimeState =
+  | { kind: 'starting'; phase: MemoryOpeningPhase }
+  | { kind: 'failed'; cause: string; retry: boolean };
+
+export function memoryRuntimeState(reason: unknown): MemoryRuntimeState | undefined {
+  const code = codedErrorCode(reason);
+  if (code && Object.hasOwn(MEMORY_RUNTIME_PHASES, code)) return { kind: 'starting', phase: MEMORY_RUNTIME_PHASES[code] };
+  if (code !== MEMORY_RUNTIME_FAILED && code !== MEMORY_RUNTIME_UNSUPPORTED_PATH) return undefined;
+  return { kind: 'failed', cause: displayErrorMessage(reason), retry: code === MEMORY_RUNTIME_FAILED };
+}
+
+/** What the pane says when the memory runtime's opening ended without the database: a headline and the user's next step. The refusal's own
+ *  text (every step that failed, with the database's own words) stays behind the notice's details. */
+export function memoryFailedCopy({ retry }: { retry: boolean }): { summary: string; recovery: string } {
+  return retry
+    ? { summary: t('Memory could not start.'), recovery: t('See the details for the reason, then try again.') }
+    : {
+        summary: t('Memory cannot use its data folder.'),
+        recovery: t(
+          'Rename the folder the details name, or set MIXDOG_DATA_DIR to a folder elsewhere (Mixdog then starts with empty memory; your memories stay in the old folder), then restart Mixdog.'
+        ),
+      };
+}
+
+/** What the pane says while the memory runtime's opening runs, by the step it reached and how long the pane has waited for it. */
+export function memoryStartingText({ phase, seconds }: { phase: MemoryOpeningPhase; seconds: number }): string {
+  switch (phase) {
+    case 'installing':
+      return t('Memory is installing its database runtime ({{seconds}} s)…', { seconds });
+    case 'creating':
+      return t('Memory is creating its database ({{seconds}} s)…', { seconds });
+    case 'recovering':
+      return t('Memory is recovering its database after an unclean shutdown ({{seconds}} s)…', { seconds });
+    case 'preparing':
+      return t('Memory is preparing its database ({{seconds}} s)…', { seconds });
+    default:
+      return t('Memory is starting its database ({{seconds}} s)…', { seconds });
+  }
 }
 
 type ProjectMemoryScope = { projectId: string | null; entries: CoreMemoryEntry[] };

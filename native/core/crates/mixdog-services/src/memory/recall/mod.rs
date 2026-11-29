@@ -38,6 +38,7 @@ use crate::memory::recall::ranking::{
 };
 use crate::memory::recall::row::{Row, by_diff, compare_by_score, compare_newest_first, unique_rows_by_id};
 const FAN_OUT_QUERIES_CAP: usize = 5;
+const FAN_OUT_CONCURRENCY: usize = 2;
 const FAN_OUT_DEADLINE: Duration = Duration::from_secs(180);
 
 /// The vector of a recall query, when the embedding model can answer in time; `cancel` is the request's signal and a cancelled
@@ -172,10 +173,143 @@ fn format_cap_size(bytes: usize) -> String {
 }
 
 fn cap_marker(limit: usize, shown: &str) -> String {
-    format!(
-        "[output capped at {}; {shown}; narrow: narrow query[]/category/period, lower limit, or page with the cursor/offset shown in the results]",
-        format_cap_size(limit)
-    )
+    format!("[output capped at {}; {shown}; narrow query/category/period, lower limit, or use offset (cursor for period=last)]", format_cap_size(limit))
+}
+
+fn trailing_entry_id(line: &str) -> Option<&str> {
+    let idx = line.rfind(" #")?;
+    let id = &line[idx + 2..];
+    let valid = if let Some(rest) = id.strip_prefix("core:") {
+        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+    };
+    valid.then_some(id)
+}
+
+fn cap_section_lines(header: &str, body_lines: &[String], budget: usize) -> (String, bool) {
+    let full = format!("{header}\n{}", body_lines.join("\n"));
+    if full.len() <= budget {
+        return (full, false);
+    }
+    let total = body_lines.len();
+    let note = |kept: usize| format!("… ({kept} of {total} lines shown)");
+    let (mut lo, mut hi) = (0usize, total);
+    let mut best: Option<String> = None;
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let mut candidate = String::from(header);
+        if mid > 0 {
+            candidate.push('\n');
+            candidate.push_str(&body_lines[..mid].join("\n"));
+        }
+        candidate.push('\n');
+        candidate.push_str(&note(mid));
+        if candidate.len() <= budget {
+            best = Some(candidate);
+            lo = mid + 1;
+        } else {
+            if mid == 0 {
+                break;
+            }
+            hi = mid - 1;
+        }
+    }
+    (best.unwrap_or_else(|| header.to_owned()), true)
+}
+
+fn fan_out_cap_footer(limit: usize, truncated: &[&str]) -> String {
+    format!("[output capped at {}; truncated queries: {}; narrow query/period/category or lower limit]", format_cap_size(limit), truncated.join(", "))
+}
+
+/// Formats fan-out sub-query results: deduplicates `#id` rows across sections with
+/// `#id (see [q1])` stubs, and when `max_bytes` is exceeded allocates the byte budget
+/// fairly across sub-queries so every `[query]` header survives.
+pub fn format_fan_out_output(sections: &[(String, String)], total_received: usize, max_bytes: Option<usize>) -> String {
+    if sections.is_empty() {
+        return String::new();
+    }
+    let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut prepared: Vec<(String, Vec<String>)> = Vec::with_capacity(sections.len());
+    for (query, raw) in sections {
+        let text = if raw.is_empty() { "(no results)" } else { raw.as_str() };
+        let mut lines = Vec::new();
+        for line in text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
+            if let Some(id) = trailing_entry_id(line) {
+                if let Some(first_query) = seen.get(id) {
+                    if first_query != query {
+                        lines.push(format!("#{id} (see [{first_query}])"));
+                    } else {
+                        lines.push(line.to_owned());
+                    }
+                } else {
+                    seen.insert(id.to_owned(), query.clone());
+                    lines.push(line.to_owned());
+                }
+            } else {
+                lines.push(line.to_owned());
+            }
+        }
+        prepared.push((format!("[{query}]"), lines));
+    }
+    let dropped = total_received.saturating_sub(sections.len());
+    let top_header = if dropped > 0 {
+        format!("note: {total_received} queries received, {} processed, {dropped} dropped (cap {FAN_OUT_QUERIES_CAP})\n\n", sections.len())
+    } else {
+        String::new()
+    };
+    let full_sections: Vec<String> = prepared.iter().map(|(h, lines)| format!("{h}\n{}", lines.join("\n"))).collect();
+    let full = format!("{top_header}{}", full_sections.join("\n\n"));
+    let Some(cap) = max_bytes else {
+        return full;
+    };
+    if full.len() <= cap {
+        return full;
+    }
+    let all_names: Vec<&str> = sections.iter().map(|(q, _)| q.as_str()).collect();
+    let worst_footer = fan_out_cap_footer(cap, &all_names);
+    let separators = sections.len().saturating_sub(1) * 2;
+    let overhead = top_header.len() + separators + 1 + worst_footer.len();
+    let available = cap.saturating_sub(overhead);
+    let full_lens: Vec<usize> = full_sections.iter().map(String::len).collect();
+    let n = sections.len();
+    let mut budgets = vec![0usize; n];
+    let mut open: Vec<usize> = (0..n).collect();
+    let mut remaining = available;
+    while !open.is_empty() {
+        let share = remaining / open.len();
+        let mut settled = Vec::new();
+        for &idx in &open {
+            if full_lens[idx] <= share {
+                budgets[idx] = full_lens[idx];
+                remaining = remaining.saturating_sub(full_lens[idx]);
+                settled.push(idx);
+            }
+        }
+        if settled.is_empty() {
+            let extra = remaining % open.len();
+            for (pos, &idx) in open.iter().enumerate() {
+                budgets[idx] = share + usize::from(pos < extra);
+            }
+            break;
+        }
+        open.retain(|idx| !settled.contains(idx));
+    }
+    let mut rendered = Vec::with_capacity(n);
+    let mut truncated_names: Vec<&str> = Vec::new();
+    for (idx, (header, lines)) in prepared.iter().enumerate() {
+        let (text, cut) = cap_section_lines(header, lines, budgets[idx]);
+        if cut {
+            truncated_names.push(sections[idx].0.as_str());
+        }
+        rendered.push(text);
+    }
+    let mut out = format!("{top_header}{}", rendered.join("\n\n"));
+    if !truncated_names.is_empty() {
+        out.push('\n');
+        out.push_str(&fan_out_cap_footer(cap, &truncated_names));
+    }
+    if out.len() > cap { utf8_prefix(&out, cap).to_owned() } else { out }
 }
 
 /// Complete leading lines that fit `max_bytes` together with a continuation footer.
@@ -342,9 +476,10 @@ impl Recall {
     /// reply text. The daemon's own `recall failed: …` answer (`tool-call-handler.mjs:78-80`) reaches nobody. A search that fails while
     /// the request is cancelled is therefore `cancelled`, not an error reply; one that failed first, with the request still live, is the reply.
     pub async fn recall_cancellable(&self, args: &Value, cancel: &CancellationToken) -> RecallOutcome {
-        match self.handle_search(&recall_search_args(args), cancel).await {
+        let max_bytes = recall_output_max_bytes();
+        match self.handle_search_budgeted(&recall_search_args(args), cancel, Some(max_bytes)).await {
             Ok(mut outcome) => {
-                outcome.text = cap_recall_text(&outcome.text, recall_output_max_bytes());
+                outcome.text = cap_recall_text(&outcome.text, max_bytes);
                 outcome
             }
             Err(error) => {
@@ -363,6 +498,10 @@ impl Recall {
 
     /// `handleSearch(args, signal)` (`query-handlers.mjs:49`).
     pub async fn handle_search(&self, args: &Value, cancel: &CancellationToken) -> Result<RecallOutcome> {
+        self.handle_search_budgeted(args, cancel, None).await
+    }
+
+    pub(crate) async fn handle_search_budgeted(&self, args: &Value, cancel: &CancellationToken, max_bytes: Option<usize>) -> Result<RecallOutcome> {
         throw_if_aborted(cancel)?;
         let mut args = args.clone();
         if let Some(object) = args.as_object_mut()
@@ -373,12 +512,12 @@ impl Recall {
         }
         let search = SearchArgs::new(args);
         if let Some(queries) = search.query_list() {
-            return self.fan_out(&search, queries, cancel).await;
+            return self.fan_out(&search, queries, cancel, max_bytes).await;
         }
-        self.dispatch(&search, cancel).await
+        self.dispatch(&search, cancel, max_bytes).await
     }
 
-    async fn fan_out(&self, args: &SearchArgs, queries: Vec<String>, cancel: &CancellationToken) -> Result<RecallOutcome> {
+    async fn fan_out(&self, args: &SearchArgs, queries: Vec<String>, cancel: &CancellationToken, max_bytes: Option<usize>) -> Result<RecallOutcome> {
         let mut dedup: Vec<String> = Vec::new();
         for q in queries.iter().map(|q| js_trim(q).to_owned()).filter(|q| !q.is_empty()) {
             if !dedup.contains(&q) {
@@ -389,35 +528,28 @@ impl Recall {
             return Ok(RecallOutcome::ok(String::new()));
         }
         let selected: Vec<String> = dedup.iter().take(FAN_OUT_QUERIES_CAP).cloned().collect();
-        let dropped = dedup.len() - selected.len();
-        // The sub-searches are driven by this call's own future, not spawned: they belong to the work that owns the recall, so its end (or its
-        // revocation by the database's scope) drops them with it.
-        let mut set = futures::stream::FuturesUnordered::new();
-        for (index, query) in selected.iter().enumerate() {
-            let mut sub = args.raw.clone();
-            sub["query"] = json!(query);
-            let (this, cancel) = (self.clone(), cancel.clone());
-            set.push(futures::FutureExt::boxed(async move { (index, this.dispatch(&SearchArgs::new(sub), &cancel).await) }));
-        }
+        // Bound sub-query concurrency so fan-out leaves DB pool slots for background writers.
         let gather = async {
-            let mut parts: Vec<Option<String>> = vec![None; selected.len()];
-            while let Some((index, outcome)) = futures::StreamExt::next(&mut set).await {
-                let text = outcome?.text;
-                parts[index] = Some(format!("[{}]\n{}", selected[index], if text.is_empty() { "(no results)" } else { &text }));
+            use futures::StreamExt as _;
+            let mut results: Vec<Option<(String, String)>> = vec![None; selected.len()];
+            let mut stream = futures::stream::iter(selected.iter().cloned().enumerate().map(|(index, query)| {
+                let mut sub = args.raw.clone();
+                sub["query"] = json!(query);
+                let (this, cancel) = (self.clone(), cancel.clone());
+                async move { (index, query, this.dispatch(&SearchArgs::new(sub), &cancel, None).await) }
+            }))
+            .buffer_unordered(FAN_OUT_CONCURRENCY);
+            while let Some((index, query, outcome)) = stream.next().await {
+                results[index] = Some((query, outcome?.text));
             }
-            Ok::<_, MemoryError>(parts.into_iter().flatten().collect::<Vec<_>>())
+            Ok::<_, MemoryError>(results.into_iter().flatten().collect::<Vec<_>>())
         };
-        let parts =
+        let sections =
             mixdog_rt::time::timeout(FAN_OUT_DEADLINE, gather).await.map_err(|_| MemoryError::rejected("memory fan-out deadline exceeded (180s)"))??;
-        let header = if dropped > 0 {
-            format!("note: {} queries received, {} processed, {dropped} dropped (cap {FAN_OUT_QUERIES_CAP})\n\n", dedup.len(), selected.len())
-        } else {
-            String::new()
-        };
-        Ok(RecallOutcome::ok(format!("{header}{}", parts.join("\n\n"))))
+        Ok(RecallOutcome::ok(format_fan_out_output(&sections, dedup.len(), max_bytes)))
     }
 
-    async fn dispatch(&self, args: &SearchArgs, cancel: &CancellationToken) -> Result<RecallOutcome> {
+    async fn dispatch(&self, args: &SearchArgs, cancel: &CancellationToken, max_bytes: Option<usize>) -> Result<RecallOutcome> {
         let db = &self.deps.db;
         let clock = self.clock();
         if args.raw.get("currentSession") == Some(&Value::Bool(true)) || !args.text("sessionId").is_empty() || !args.text("session_id").is_empty() {
@@ -437,7 +569,7 @@ impl Recall {
             return Ok(RecallOutcome::ok(self.search_by_query(&clock, args, &plan, cancel).await?));
         }
         if plan.is_last() {
-            let (text, cursor) = read("last", cancel, browse_last_sessions(db, &clock, args, &plan)).await??;
+            let (text, cursor) = read("last", cancel, browse_last_sessions(db, &clock, args, &plan, max_bytes)).await??;
             return Ok(RecallOutcome { text, next_cursor: Some(cursor), is_error: false, cancelled: false });
         }
         Ok(RecallOutcome::ok(read("browse", cancel, browse_entries(db, &clock, args, &plan)).await??))
@@ -673,5 +805,35 @@ impl Recall {
         }
         let filtered = annotate_root_context(filtered);
         Ok(bound_rows_to_temporal(filtered, window.as_ref()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fan_out_keeps_all_headers_within_cap_and_dedupes_shared_ids() {
+        let body = |prefix: &str, start_id: usize| {
+            (0..8)
+                .map(|i| format!("[2026-03-14 10:0{i} +09:00] {prefix} item {i} with detailed context payload #{}", start_id + i))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let sections = vec![
+            ("q1".to_owned(), format!("{}\n[2026-03-14 10:09 +09:00] shared finding #42", body("alpha", 100))),
+            ("q2".to_owned(), format!("[2026-03-14 10:09 +09:00] shared finding #42\n{}", body("beta", 200))),
+            ("q3".to_owned(), body("gamma", 300)),
+        ];
+        let full = format_fan_out_output(&sections, 3, None);
+        assert!(full.contains("shared finding #42"), "{full}");
+        assert!(full.contains("#42 (see [q1])"), "shared row in q2 should collapse to a stub: {full}");
+
+        let capped = format_fan_out_output(&sections, 3, Some(650));
+        assert!(capped.len() <= 650, "len {} exceeded cap: {capped}", capped.len());
+        for header in ["[q1]", "[q2]", "[q3]"] {
+            assert!(capped.contains(header), "missing header {header}: {capped}");
+        }
+        assert!(capped.contains("truncated queries:"), "{capped}");
     }
 }

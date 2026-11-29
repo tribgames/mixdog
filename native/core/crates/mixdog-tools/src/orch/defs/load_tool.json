@@ -1,7 +1,7 @@
 {
   "name": "load_tool",
   "title": "load_tool",
-  "description": "Load full schemas for missing deferred tool names/aliases; a connector name loads all its tools; batch needed names in one call.",
+  "description": "Load schemas for deferred tool names/aliases or mcp__<server>; batch in one call.",
   "annotations": {
     "title": "load_tool",
     "readOnlyHint": true,
@@ -26,7 +26,7 @@
             "minItems": 1
           }
         ],
-        "description": "Exact name(s)/aliases."
+        "description": "Name(s), aliases, or mcp__<server> (bridge matches keywords)."
       }
     },
     "required": [

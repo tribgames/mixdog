@@ -3,6 +3,7 @@ import { REMOTE_DESKTOP_ONLY, remoteErrorCode } from '../../shared/remote-error-
 import { t } from '../i18n';
 import { isRemoteHostOpenAccess } from '../remote-host-access';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
+import { WordedError } from '../worded-error';
 
 // Lanes an older host still refuses to every paired client. A current host
 // announces `remoteOpenAccess` in its handshake and serves them all.
@@ -55,7 +56,7 @@ const BLOCKED_MESSAGE = /capability \S+ is not available over remote access\.?/;
 /** Replaces the host's raw "capability X is not available over remote
  *  access." rejection with a friendly message; other errors pass through. */
 export function friendlyCapabilityError(reason: unknown): unknown {
-  if (remoteErrorCode(reason) === REMOTE_DESKTOP_ONLY) return new Error(t('Turn this on in the desktop app.'));
+  if (remoteErrorCode(reason) === REMOTE_DESKTOP_ONLY) return new WordedError(t('Turn this on in the desktop app.'));
   const message = reason instanceof Error ? reason.message : String(reason);
-  return BLOCKED_MESSAGE.test(message) ? new Error(t('This can only be managed on the host computer.')) : reason;
+  return BLOCKED_MESSAGE.test(message) ? new WordedError(t('This can only be managed on the host computer.')) : reason;
 }

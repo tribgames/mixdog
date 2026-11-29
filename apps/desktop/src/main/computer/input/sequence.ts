@@ -39,15 +39,20 @@ export async function executeComputerSequenceSteps(
       // User input interrupts only this step: the row stands, the input may
       // already have landed, and the steps after it never run.
       const userInput = explicitCode === 'user_input_active';
+      const recapture =
+        userInput ||
+        explicitCode === 'stale_frame' ||
+        explicitCode === 'input_observation_unavailable' ||
+        message.includes('frame_id is required');
       payload = {
         ok: false,
         action: stepAction,
         message,
-        code: explicitCode || 'step_failed',
+        code: explicitCode || (message.includes('frame_id is required') ? 'stale_frame' : 'step_failed'),
         effect: 'unverifiable',
         verified: false,
         ...(userInput ? { input_may_have_executed: true } : {}),
-        verdict: { decision: 'escalate', recommended: userInput ? 'recapture' : 'inspect_failed_step' },
+        verdict: { decision: 'escalate', recommended: recapture ? 'recapture' : 'inspect_failed_step' },
       };
     }
     // A step that hands the desktop back to the user is not a step outcome: it

@@ -72,7 +72,7 @@ test('a quota fallback renders a switch divider with the localized reason and bo
     const row = JSDOM.fragment(renderToStaticMarkup(React.createElement(TranscriptRow, { item })));
     const divider = row.querySelector('.compaction-divider[role="status"]');
     assert.ok(divider?.querySelector('svg.lucide-arrow-left-right'));
-    assert.match(divider.textContent, /^Claude Fable 5\.2 한도 소진 — GPT-6\.2-Astra.*로 전환합니다\.$/);
+    assert.match(divider.textContent, /^Claude Fable 5\.2 \(사용 한도 도달\) — GPT-6\.2-Astra.*로 전환했습니다\.$/);
   } finally {
     await i18n.changeLanguage(previousLang);
   }

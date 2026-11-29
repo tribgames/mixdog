@@ -3,14 +3,16 @@
 //! unqualified table names resolve there; a query that touches another schema
 //! qualifies the name.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime};
 use futures::future::BoxFuture;
+use mixdog_rt::DurabilityIo;
 use tokio_postgres::{Config, NoTls, Row, ToStatement, types::ToSql};
 
-use crate::memory::error::{MemoryError, Result};
+use crate::memory::error::{MemoryError, OpeningPhase, Result};
 use crate::memory::lifecycle::Scope;
 use crate::memory::pg::cluster::PgCluster;
 
@@ -28,7 +30,8 @@ pub(crate) const POOL_IDLE: Duration = Duration::from_secs(120);
 /// Every wait on the memory database is bounded by one budget (hang audit F14).
 struct PgBudget {
     /// TCP connect, and the whole of opening one pooled connection: Node `pg.Pool`
-    /// `connectionTimeoutMillis` 10_000 (`runtime/memory/lib/pg/adapter.mjs:545`).
+    /// `connectionTimeoutMillis` 10_000 (`runtime/memory/lib/pg/adapter.mjs:545`). The new connection's proof that
+    /// its server serves the cluster's data directory has the same bound.
     connect: Duration,
     /// Waiting for a free pooled connection. In Node the same `connectionTimeoutMillis`
     /// covers it (`adapter.mjs:545`).
@@ -153,9 +156,44 @@ impl deadpool_postgres::Connect for OwnedConnect {
     }
 }
 
-fn build_pool(config: Config, size: usize, scope: &Scope) -> Result<Pool> {
+/// The cluster a pool's connections must reach: the server on `port` that serves `data_dir` ([`super::cluster::serves`]).
+#[derive(Clone)]
+pub(crate) struct Served {
+    pub(crate) port: u16,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) lane: DurabilityIo,
+}
+
+impl Served {
+    /// The cluster of the shared test run or of a test of its own, as a test names it.
+    #[cfg(test)]
+    pub(crate) fn at(port: u16, data_dir: &std::path::Path) -> Self {
+        Self { port, data_dir: data_dir.to_owned(), lane: mixdog_rt::testing::tokens().durability_io }
+    }
+}
+
+/// Every connection a pool opens, at any time in the pool's life, proves that its server serves the cluster's data directory before the pool
+/// hands it out: a connection to a port another profile's postmaster took is closed unused, and the use that asked for it fails with why.
+fn build_pool(config: Config, size: usize, scope: &Scope, served: &Served) -> Result<Pool> {
     let manager = Manager::from_connect(config, OwnedConnect { transport: scope.transport() }, ManagerConfig { recycling_method: RecyclingMethod::Fast });
+    let served = served.clone();
+    let proven = deadpool_postgres::Hook::async_fn(move |client: &mut deadpool_postgres::ClientWrapper, _| {
+        let served = served.clone();
+        Box::pin(async move {
+            let proof = super::cluster::serves(client, served.port, &served.data_dir, served.lane);
+            match mixdog_rt::time::timeout(BUDGET.connect, proof).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(why)) => Err(deadpool_postgres::HookError::message(why)),
+                Err(_) => Err(deadpool_postgres::HookError::message(format!(
+                    "the server on port {} did not name its data directory within {} s",
+                    served.port,
+                    BUDGET.connect.as_secs()
+                ))),
+            }
+        })
+    });
     Pool::builder(manager)
+        .post_create(proven)
         .max_size(size)
         // The connection used last serves the next query: a query that repeats keeps one connection in use and leaves the others to idle out,
         // where taking them in turn kept every one of them recent.
@@ -283,7 +321,8 @@ pub async fn transaction<T>(db: &Db, work: impl AsyncFnOnce(&Object) -> Result<T
 /// Creates the database and the cluster-wide extension once per call; both
 /// statements are idempotent and serialised by cluster advisory locks.
 async fn bootstrap(cluster: &PgCluster, scope: &Scope) -> Result<()> {
-    let admin = build_pool(config(cluster.port(), "postgres", None), 1, scope)?;
+    let served = cluster.served();
+    let admin = build_pool(config(cluster.port(), "postgres", None), 1, scope, &served)?;
     with_cluster_lock(&admin, LOCK_CREATE_DB, async |client| {
         let exists = client.query_opt("SELECT 1 FROM pg_database WHERE datname = $1", &[&DATABASE]).await?;
         if exists.is_none() {
@@ -293,12 +332,12 @@ async fn bootstrap(cluster: &PgCluster, scope: &Scope) -> Result<()> {
     })
     .await?;
     admin.close();
-    bootstrap_schemas(cluster.port(), DATABASE, scope).await
+    bootstrap_schemas(&served, DATABASE, scope).await
 }
 
 /// The extension and the schemas of `database` (idempotent, serialised by the cluster advisory lock of first-boot DDL).
-async fn bootstrap_schemas(port: u16, database: &str, scope: &Scope) -> Result<()> {
-    let setup = build_pool(config(port, database, None), 1, scope)?;
+async fn bootstrap_schemas(served: &Served, database: &str, scope: &Scope) -> Result<()> {
+    let setup = build_pool(config(served.port, database, None), 1, scope, served)?;
     with_cluster_lock(&setup, LOCK_SCHEMA_BOOTSTRAP, async |client| {
         client
             .batch_execute(
@@ -317,8 +356,8 @@ async fn bootstrap_schemas(port: u16, database: &str, scope: &Scope) -> Result<(
 /// What opens a deferred [`Db`]'s pool: the cluster start, and everything that must precede the first query.
 pub type PoolOpener = Arc<dyn Fn() -> BoxFuture<'static, Result<Pool>> + Send + Sync>;
 
-/// When the opening a deferred [`Db`]'s use waits on was launched (Node's spawn of the memory child, which every request that arrives while it runs shares).
-pub type OpeningSince = Arc<dyn Fn() -> Option<tokio::time::Instant> + Send + Sync>;
+/// When the opening a deferred [`Db`]'s use waits on was launched and the step it has reached, while one runs.
+pub type OpeningProgress = Arc<dyn Fn() -> Option<(tokio::time::Instant, OpeningPhase)> + Send + Sync>;
 
 /// The pool of a [`Db`]: open from the start, or asked of its opener at every use. A deferred handle keeps no pool of its own: its opener (the memory
 /// stack's) shares one opening among the uses that arrive while it runs, forgets a failed one, and refuses every use once the stack stops, as Node's
@@ -326,7 +365,7 @@ pub type OpeningSince = Arc<dyn Fn() -> Option<tokio::time::Instant> + Send + Sy
 #[derive(Clone)]
 enum PoolSource {
     Open(Pool),
-    Deferred(PoolOpener, OpeningSince),
+    Deferred(PoolOpener, OpeningProgress),
 }
 
 /// A bounded pool of connections with the schema's `search_path`, and the lifecycle owner every task working through it registers in
@@ -344,7 +383,7 @@ impl Db {
     pub async fn open(cluster: &PgCluster, schema: Schema, scope: Scope) -> Result<Self> {
         bootstrap(cluster, &scope).await?;
         let path = format!("{}, public", schema.name());
-        let pool = build_pool(config(cluster.port(), DATABASE, Some(&path)), POOL_SIZE, &scope)?;
+        let pool = build_pool(config(cluster.port(), DATABASE, Some(&path)), POOL_SIZE, &scope, &cluster.served())?;
         Ok(Self { pool: PoolSource::Open(pool), schema, scope })
     }
 
@@ -360,30 +399,30 @@ impl Db {
         &self.scope
     }
 
-    /// A handle over `database` of the cluster on `port`, which already holds the extension and the schemas of a bootstrap
+    /// A handle over `database` of the cluster `served` names, which already holds the extension and the schemas of a bootstrap
     /// (a database made from the shared test cluster's template): no cluster start, no bootstrap.
     #[cfg(test)]
-    pub(crate) fn open_in(port: u16, database: &str, schema: Schema) -> Result<Self> {
+    pub(crate) fn open_in(served: &Served, database: &str, schema: Schema) -> Result<Self> {
         let path = format!("{}, public", schema.name());
         let scope = Scope::new();
-        Ok(Self { pool: PoolSource::Open(build_pool(config(port, database, Some(&path)), POOL_SIZE, &scope)?), schema, scope })
+        Ok(Self { pool: PoolSource::Open(build_pool(config(served.port, database, Some(&path)), POOL_SIZE, &scope, served)?), schema, scope })
     }
 
     /// What `open` makes of a new cluster's `database`: the extension and the schemas.
     #[cfg(test)]
-    pub(crate) async fn bootstrap_database(port: u16, database: &str) -> Result<()> {
-        bootstrap_schemas(port, database, &Scope::new()).await
+    pub(crate) async fn bootstrap_database(served: &Served, database: &str) -> Result<()> {
+        bootstrap_schemas(served, database, &Scope::new()).await
     }
 
     /// An open handle of `scope` whose pool has not connected (a pool connects at its first use).
     #[cfg(test)]
-    pub(crate) fn unconnected(port: u16, schema: Schema, scope: Scope) -> Self {
-        Self { pool: PoolSource::Open(build_pool(config(port, DATABASE, None), POOL_SIZE, &scope).expect("pool")), schema, scope }
+    pub(crate) fn unconnected(served: &Served, schema: Schema, scope: Scope) -> Self {
+        Self { pool: PoolSource::Open(build_pool(config(served.port, DATABASE, None), POOL_SIZE, &scope, served).expect("pool")), schema, scope }
     }
 
-    /// A handle whose pool `opener` hands over at each use; `since` tells when the opening a use waits on was launched.
-    pub fn deferred(schema: Schema, opener: PoolOpener, since: OpeningSince) -> Self {
-        Self { pool: PoolSource::Deferred(opener, since), schema, scope: Scope::new() }
+    /// A handle whose pool `opener` hands over at each use; `progress` tells how far the opening a use waits on has come.
+    pub fn deferred(schema: Schema, opener: PoolOpener, progress: OpeningProgress) -> Self {
+        Self { pool: PoolSource::Deferred(opener, progress), schema, scope: Scope::new() }
     }
 
     /// The pool of a handle that is already open (what a deferred handle's opener hands over).
@@ -401,19 +440,16 @@ impl Db {
         }
     }
 
-    /// Waits for the handle's pool until `limit` after the launch of the opening it waits on (opening it when nobody has): `Err` when the opening failed
-    /// or was still running then. The opening itself goes on; a later use finds it open.
+    /// Waits for the handle's pool until `limit` after this call (opening it when nobody has): `Err` when the opening failed, and
+    /// [`MemoryError::Starting`] with its step and running time when it was still running then. The opening itself goes on; a later use finds it open.
     pub async fn ready_within(&self, limit: std::time::Duration) -> Result<()> {
-        let PoolSource::Deferred(open, since) = &self.pool else { return Ok(()) };
-        let mut opening = open();
-        // The first poll joins or launches the opening, so its launch time is known after it.
-        if let std::task::Poll::Ready(outcome) = futures::poll!(&mut opening) {
-            return outcome.map(drop);
-        }
-        let deadline = since().unwrap_or_else(tokio::time::Instant::now) + limit;
-        match mixdog_rt::time::timeout_at(deadline, opening).await {
+        let PoolSource::Deferred(open, progress) = &self.pool else { return Ok(()) };
+        match mixdog_rt::time::timeout(limit, open()).await {
             Ok(outcome) => outcome.map(drop),
-            Err(_) => Err(MemoryError::Runtime(format!("the memory database did not open within {} s of its opening", limit.as_secs()))),
+            Err(_) => Err(match progress() {
+                Some((since, phase)) => MemoryError::Starting { phase, elapsed: since.elapsed() },
+                None => MemoryError::Runtime(format!("the memory database did not open within {} s", limit.as_secs())),
+            }),
         }
     }
 
@@ -505,48 +541,66 @@ mod tests {
                 held.push(socket);
             }
         });
-        let pool = build_pool(config(port, DATABASE, Some("memory, public")), 1, &Scope::new()).unwrap();
+        let pool = build_pool(config(port, DATABASE, Some("memory, public")), 1, &Scope::new(), &Served::at(port, std::path::Path::new("pgdata"))).unwrap();
         let outcome = mixdog_rt::time::timeout(BUDGET.connect * 3, pool.get()).await;
         assert!(matches!(outcome, Ok(Err(_))), "the budget ends the checkout, the test timeout does not");
         silent.abort();
     }
 
-    /// A use waiting for a deferred opening gets the pool when the opening ends inside the limit counted from its launch, and an error at the limit when
-    /// it has not; a use that joins later is held to the same launch.
+    /// Once this cluster's postmaster has ended, another profile's can take its port and answer there as it did: a connection the pool opens
+    /// then, at any point of the pool's life, is refused before any use reaches it, and the use is told why.
+    #[tokio::test]
+    async fn a_pool_reconnect_to_a_port_another_profile_took_is_refused() {
+        use crate::memory::tests::fakes::{as_postgres_names, serve_data_directory};
+        let (ours, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let named = Arc::new(std::sync::Mutex::new(as_postgres_names(ours.path())));
+        let server = tokio::spawn(serve_data_directory(listener, named.clone()));
+        let db = Db::open_in(&Served::at(port, ours.path()), DATABASE, Schema::Memory).unwrap();
+        let read = "SELECT current_setting('data_directory')";
+
+        let first = db.query(read, &[]).await.expect("this cluster's server");
+        assert_eq!(first[0].get::<_, String>(0).into_bytes(), as_postgres_names(ours.path()));
+        *named.lock().unwrap() = as_postgres_names(theirs.path());
+        assert_eq!(db.close_idle(Duration::ZERO), 1, "the connection to the ended postmaster is gone");
+        let refused = db.query(read, &[]).await.expect_err("another profile's server is never used");
+        assert!(refused.message().contains(&format!("the server on port {port} serves another data directory")), "{}", refused.message());
+        assert_eq!(db.open_connections(), 0, "the refused connection is not kept");
+        server.abort();
+    }
+
+    /// A use waits for a deferred opening until the limit counted from its own arrival: at that limit it is told the opening's step and
+    /// running time, and a use that arrived later during the same opening still has the rest of its own limit and gets the pool.
     #[tokio::test(start_paused = true)]
-    async fn a_use_waits_for_the_opening_until_the_limit_after_its_launch() {
-        use std::sync::Mutex;
+    async fn a_use_waits_for_the_opening_until_the_limit_after_its_own_arrival() {
         const LIMIT: Duration = Duration::from_secs(90);
+        const LATER: Duration = Duration::from_secs(50);
         let launched = tokio::time::Instant::now();
-        let gate: Arc<Mutex<Option<tokio::sync::watch::Receiver<bool>>>> = Arc::new(Mutex::new(None));
         let (open_up, opened) = tokio::sync::watch::channel(false);
-        *gate.lock().unwrap() = Some(opened);
-        let waiting = gate.clone();
         let opener: PoolOpener = Arc::new(move || {
-            let mut opened = waiting.lock().unwrap().clone().expect("the gate");
+            let mut opened = opened.clone();
             Box::pin(async move {
                 let _ = opened.wait_for(|open| *open).await;
-                build_pool(config(1, DATABASE, None), 1, &Scope::new())
+                build_pool(config(1, DATABASE, None), 1, &Scope::new(), &Served::at(1, std::path::Path::new("pgdata")))
             })
         });
-        let db = Db::deferred(Schema::Memory, opener, Arc::new(move || Some(launched)));
+        let db = Db::deferred(Schema::Memory, opener, Arc::new(move || Some((launched, OpeningPhase::Recovering))));
 
-        // Inside the limit: the opening ends 1 ms before it, the use gets the pool.
         let mut first = Box::pin(db.ready_within(LIMIT));
         assert!(futures::poll!(&mut first).is_pending());
-        tokio::time::advance(LIMIT - Duration::from_millis(1)).await;
-        assert!(futures::poll!(&mut first).is_pending(), "still within the limit");
-        open_up.send(true).unwrap();
-        assert!(matches!(futures::poll!(&mut first), std::task::Poll::Ready(Ok(()))), "the opening ended inside the limit");
-
-        // Past the limit of the same launch: a use that arrives now is not given a new 90 s.
-        open_up.send(false).unwrap();
+        tokio::time::advance(LATER).await;
         let mut late = Box::pin(db.ready_within(LIMIT));
         assert!(futures::poll!(&mut late).is_pending());
+        tokio::time::advance(LIMIT - LATER - Duration::from_millis(1)).await;
+        assert!(futures::poll!(&mut first).is_pending(), "still within the first use's limit");
         tokio::time::advance(Duration::from_millis(1)).await;
-        match futures::poll!(&mut late) {
-            std::task::Poll::Ready(Err(error)) => assert!(error.message().contains("did not open within 90 s"), "{}", error.message()),
-            other => panic!("the use is answered at the launch's limit: {:?}", other.map(|outcome| outcome.is_ok())),
+        match futures::poll!(&mut first) {
+            std::task::Poll::Ready(Err(MemoryError::Starting { phase, elapsed })) => assert_eq!((phase, elapsed), (OpeningPhase::Recovering, LIMIT)),
+            other => panic!("the first use is told the opening's step at its limit: {:?}", other.map(|outcome| outcome.map_err(|error| error.message()))),
         }
+        assert!(futures::poll!(&mut late).is_pending(), "the later use has its own limit");
+        open_up.send(true).unwrap();
+        assert!(matches!(futures::poll!(&mut late), std::task::Poll::Ready(Ok(()))), "the opening ended inside the later use's limit");
     }
 }

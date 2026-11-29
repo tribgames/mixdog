@@ -53,7 +53,7 @@ export type VisualizeRequest =
     }
   | { sessionId: string; cwd: string; action: 'close'; tab?: string }
   | { sessionId: string; cwd: string; action: 'annotate'; tab: string; op: VisualizeAnnotateOp }
-  | { sessionId: string; cwd: string; action: 'capture'; tab: string; output: string }
+  | { sessionId: string; cwd: string; action: 'capture'; tab: string; output?: string; scratchDir?: string }
   | {
       sessionId: string;
       cwd: string;
@@ -82,9 +82,14 @@ export type VisualizeRequest =
       tab: string;
       /** The displayed pane (0-based) the steps run in; absent = the first HTML pane. */
       pane?: number;
+      /** Lay the page out at this size when operating off screen; absent = panel/default size. */
+      viewport?: { width: number; height: number };
       steps: VisualizeActStep[];
       /** A `.png` capture of the final state, as `capture` writes one. */
       output?: string;
+      /** Return a capture of the final state inline when `output` is omitted. */
+      capture?: boolean;
+      scratchDir?: string;
     };
 
 export type VisualizeTarget =
@@ -213,6 +218,14 @@ function parseVersion(version: unknown): number | undefined {
   return version;
 }
 
+function parseOptionalScratchDir(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string') throw new Error('scratchDir must be an absolute path');
+  const clean = raw.trim();
+  if (!clean || !isAbsolute(clean) || clean.includes('\0')) throw new Error('scratchDir must be an absolute path');
+  return resolve(clean);
+}
+
 /** Validate one bridge request `{ sessionId, cwd, action, input }`. */
 export function parseVisualizeRequest(raw: unknown): VisualizeRequest {
   if (!isRecord(raw)) throw new Error('visualize request must be an object');
@@ -223,6 +236,7 @@ export function parseVisualizeRequest(raw: unknown): VisualizeRequest {
   const input = raw.input === undefined || raw.input === null ? {} : raw.input;
   if (!isRecord(input)) throw new Error('input must be an object');
   const base = { sessionId, cwd: resolve(cwd) };
+  const scratchDir = parseOptionalScratchDir(raw.scratchDir ?? input.scratchDir);
   switch (raw.action) {
     case 'open': {
       const content = parseInlineContent(input);
@@ -256,13 +270,17 @@ export function parseVisualizeRequest(raw: unknown): VisualizeRequest {
     }
     case 'annotate':
       return { ...base, action: 'annotate', tab: text(input.tab, 'tab', 64), op: parseAnnotateOp(input) };
-    case 'capture':
+    case 'capture': {
+      const output = optionalText(input.output, 'output', 4096);
+      if (output && !/\.png$/i.test(output)) throw new Error('output must be a .png path');
       return {
         ...base,
         action: 'capture',
         tab: text(input.tab, 'tab', 64),
-        output: text(input.output, 'output', 4096),
+        ...(output ? { output } : {}),
+        ...(scratchDir ? { scratchDir } : {}),
       };
+    }
     case 'export': {
       const format = input.format;
       if (format !== 'png' && format !== 'pdf') throw new Error('format must be png or pdf');
@@ -296,6 +314,9 @@ export function parseVisualizeRequest(raw: unknown): VisualizeRequest {
     case 'act': {
       const output = optionalText(input.output, 'output', 4096);
       if (output && !/\.png$/i.test(output)) throw new Error('output must be a .png path');
+      if (input.capture !== undefined && input.capture !== null && typeof input.capture !== 'boolean') {
+        throw new Error('capture must be a boolean');
+      }
       let pane: number | undefined;
       if (input.pane !== undefined && input.pane !== null) {
         if (typeof input.pane !== 'number' || !Number.isInteger(input.pane) || input.pane < 1 || input.pane > 6) {
@@ -308,8 +329,13 @@ export function parseVisualizeRequest(raw: unknown): VisualizeRequest {
         action: 'act',
         tab: text(input.tab, 'tab', 64),
         ...(pane === undefined ? {} : { pane }),
+        ...(input.viewport === undefined || input.viewport === null
+          ? {}
+          : { viewport: parseInspectViewport(input.viewport) }),
         steps: parseActSteps(input.steps),
         ...(output ? { output } : {}),
+        ...(input.capture === true ? { capture: true } : {}),
+        ...(scratchDir ? { scratchDir } : {}),
       };
     }
     default:
@@ -397,11 +423,20 @@ export async function resolveTargetWithin(cwd: string, raw: string, roots: reado
   });
 }
 
-/** Resolve a `capture` output: a `.png` path inside `cwd`, with its folder
- *  created. A symlinked folder or file must still land inside `cwd`, and no
- *  folder is created until the nearest existing ancestor resolves inside it. */
-export async function resolveCaptureOutput(cwd: string, raw: string): Promise<string> {
+/** Resolve a `capture` output: a `.png` path inside `cwd` (or `scratchDir`, the
+ *  session's scratch folder), with its folder created. A symlinked folder or
+ *  file must still land inside the chosen root, and no folder is created until
+ *  the nearest existing ancestor resolves inside it. */
+export async function resolveCaptureOutput(cwd: string, raw: string, scratchDir?: string): Promise<string> {
   if (!/\.png$/i.test(raw)) throw new Error('output must be a .png path');
+  if (scratchDir) {
+    const root = resolve(scratchDir);
+    const requested = isAbsolute(raw) ? resolve(raw) : resolve(cwd, raw);
+    if (insidePath(root, requested) && requested !== root) {
+      await mkdir(root, { recursive: true });
+      return resolveProjectOutput(root, requested);
+    }
+  }
   return resolveProjectOutput(cwd, raw);
 }
 

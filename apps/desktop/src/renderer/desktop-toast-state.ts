@@ -1,4 +1,4 @@
-import type { Toast } from './desktop-types';
+import type { Toast, ToastAction as ToastButton } from './desktop-types';
 // @ts-expect-error Shared runtime module is plain ESM.
 import { describeError, safeErrorDetails } from '../../../../packages/protocol-client/src/rows/error-presentation.mjs';
 
@@ -8,6 +8,9 @@ type ToastRecord = {
   tone: string;
   text: string;
   details: string[];
+  /** `text` is the caller's fixed headline; `details` hold the raw errors. */
+  headline: boolean;
+  action?: ToastButton;
   count: number;
   source: 'host' | 'renderer';
   stateful: boolean;
@@ -18,6 +21,8 @@ type ToastGroup = {
   tone: string;
   text: string;
   details: string[];
+  headline: boolean;
+  action?: ToastButton;
   count: number;
   ids: string[];
 };
@@ -31,13 +36,16 @@ function recordOf(toast: Toast, source: ToastRecord['source']): ToastRecord | nu
   const text = safeErrorDetails(toast.text || toast.message || '');
   if (!text) return null;
   const tone = String(toast.tone || 'info').toLowerCase();
-  const identity = tone === 'error' ? describeError(text).fingerprint : text;
+  const details = safeErrorDetails(toast.details || '');
+  const identity = tone === 'error' && !details ? describeError(text).fingerprint : text;
   return {
     id: `${source}:${String(toast.id ?? `${tone}:${text}`)}`,
     group: `${tone}:${String(toast.scope || '')}:${String(toast.groupKey || identity)}`,
     tone,
     text,
-    details: [text],
+    details: [details || text],
+    headline: Boolean(details) || toast.headline === true,
+    ...(toast.action ? { action: toast.action } : {}),
     count: 1,
     source,
     stateful: toast.lifetime === 'state',
@@ -54,7 +62,8 @@ function receive(records: readonly ToastRecord[], next: ToastRecord): ToastRecor
     {
       ...next,
       count: previous && previous.group === next.group ? previous.count + 1 : 1,
-      details: previous && previous.group === next.group ? [...previous.details, next.text].slice(-20) : next.details,
+      details:
+        previous && previous.group === next.group ? [...previous.details, ...next.details].slice(-20) : next.details,
     },
   ].slice(-80);
 }
@@ -87,6 +96,8 @@ export function groupToasts(records: readonly ToastRecord[]): ToastGroup[] {
       key: record.group,
       tone: record.tone,
       text: record.text,
+      headline: record.headline,
+      ...(record.action ? { action: record.action } : {}),
       count: (previous?.count || 0) + record.count,
       details: [...(previous?.details || []), ...record.details].slice(-20),
       ids: [...(previous?.ids || []), record.id],

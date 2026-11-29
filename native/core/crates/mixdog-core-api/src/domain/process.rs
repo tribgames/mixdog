@@ -238,6 +238,31 @@ pub fn unended_start(program: &str, pid: u32, error: &str, ending: &str) -> Stri
     format!("{program} could not be started: {error}; its suspended process {pid} could not be ended either ({ending}) and may still exist")
 }
 
+impl std::fmt::Display for ProcessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownHandle => f.write_str("process handle not found"),
+            Self::HandleInUse => f.write_str("process handle is already in use"),
+            Self::ProgramNotFound { program } => write!(f, "program \"{program}\" not found"),
+            Self::PermissionDenied { program, os_code } => write!(f, "cannot start \"{program}\": {}", refusal_reason(*os_code)),
+            Self::StartUnended { program, pid, error, ending } => f.write_str(&unended_start(program, *pid, error, ending)),
+            Self::LimitReached { limit } => write!(f, "process limit reached ({limit})"),
+            Self::NotPty => f.write_str("process does not use a PTY"),
+            Self::StdinClosed => f.write_str("process standard input is closed"),
+            Self::AlreadyExited => f.write_str("process has already exited"),
+            Self::ReplayUnavailable { .. } => f.write_str("earlier process output is no longer available"),
+            Self::Overloaded { queue: ProcessQueue::Spawn } => f.write_str("process start queue is full; try again shortly"),
+            Self::Overloaded { queue: ProcessQueue::Input } => f.write_str("process input queue is full; try again shortly"),
+            Self::Revoked => f.write_str("process scope was revoked"),
+            Self::CleanupIncomplete => f.write_str("process cleanup did not finish"),
+            Self::Io { os_code: Some(code) } => write!(f, "{}", std::io::Error::from_raw_os_error(*code)),
+            Self::Io { os_code: None } => f.write_str("process I/O error"),
+        }
+    }
+}
+
+impl std::error::Error for ProcessError {}
+
 /// The full queue of [`ProcessError::Overloaded`]. Callers act differently: a full spawn
 /// queue answers the spawning request (`queueFull`), while a full input queue pauses the
 /// sending connection's reader for `process/input` notifications (`Admit::Pause`) and

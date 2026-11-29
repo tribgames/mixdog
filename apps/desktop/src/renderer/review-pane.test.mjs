@@ -142,5 +142,9 @@ test('a failed file diff read renders as an error, never as patch text', async (
   assert.ok(body);
   // Booleans and text only: inspecting a jsdom node on failure never ends.
   assert.equal(body.querySelector('.diff-fallback') === null, true, 'no raw patch fallback');
-  assert.match(body.querySelector('.review-empty')?.textContent ?? '', /bad object/);
+  // A Git failure notice: the fixed Git headline, Git's output behind Show details.
+  const notice = body.querySelector('.error-notice');
+  assert.match(notice?.textContent ?? '', /Git action failed/);
+  await act(async () => notice.querySelector('[aria-expanded]').click());
+  assert.match(notice.querySelector('.error-notice-details')?.textContent ?? '', /bad object/);
 });

@@ -127,13 +127,22 @@ pub fn packs_for_languages<'a>(packs: &'a [RulePack], languages: &[String]) -> V
         .collect()
 }
 
-/// Files one structural language group should scan; never an unfiltered tree.
+/// The rule groups without the packs `disabled` names: a rule id turns off that rule in every
+/// language, a pack id (`<language>/<rule>`) in one.
+pub fn enabled_groups(packs: &[RulePack], disabled: &[String]) -> Vec<RuleGroup> {
+    let kept: Vec<RulePack> = packs.iter().filter(|p| !disabled.iter().any(|d| *d == p.id || p.rules.contains(d))).cloned().collect();
+    group_rule_packs(&kept)
+}
+
+/// Files one structural language group should scan; never an unfiltered tree. The scanner parses
+/// a `.tsx` file with the tsx grammar only, so the typescript group never gets one.
 pub fn files_for_structural_group(files: &[String], group: &RuleGroup, extensions: Option<&HashMap<String, String>>) -> Vec<String> {
+    let is_tsx = |f: &String| f.to_lowercase().ends_with(".tsx");
     if group.language == "tsx" {
-        return files.iter().filter(|f| f.to_lowercase().ends_with(".tsx")).cloned().collect();
+        return files.iter().filter(|f| is_tsx(f)).cloned().collect();
     }
     let wanted: Vec<String> = std::iter::once(group.language.clone()).chain(group_aliases(&group.language).iter().map(|s| (*s).to_owned())).collect();
-    files_for_languages(files, &wanted, extensions)
+    files_for_languages(files, &wanted, extensions).into_iter().filter(|f| group.language != "typescript" || !is_tsx(f)).collect()
 }
 
 fn one_based(v: &Value) -> i64 {
@@ -507,7 +516,70 @@ mod tests {
         let files: Vec<String> = ["a.ts", "b.tsx", "c.TSX"].iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(files_for_structural_group(&files, tsx, None), ["b.tsx", "c.TSX"]);
         let ts = groups.iter().find(|g| g.language == "typescript").unwrap();
-        assert_eq!(files_for_structural_group(&files, ts, None), files, "the detection id for .tsx is typescript");
+        assert_eq!(files_for_structural_group(&files, ts, None), ["a.ts"], "a .tsx file is the tsx group's alone");
+    }
+
+    /// The 1-based lines the shipped pack `pack` reports in `source`, run by the scanner itself.
+    fn reported(pack: &str, file: &str, source: &str) -> Vec<u64> {
+        let (packs, _) = load_rule_packs();
+        let rules = mixdog_graph::scan::parse_rules(&packs.iter().find(|p| p.id == pack).unwrap().text).unwrap();
+        let lang = mixdog_graph::scan_lang::scan_lang_for_path(Path::new(file)).unwrap();
+        let records = mixdog_graph::scan::scan_source(file, lang, source, &rules, false).unwrap();
+        records.iter().map(|r| serde_json::to_value(r).unwrap()["range"]["start"]["line"].as_u64().unwrap() + 1).collect()
+    }
+
+    /// A ternary nests only directly in another's branch, parenthesized or not; one in a call, a
+    /// function or the condition does not, and a chain is one finding.
+    #[test]
+    fn a_nested_ternary_is_one_directly_in_a_branch_reported_once_per_chain() {
+        let c_like = "x ? 1 : 2;\nx ? 1 : y ? 2 : 3;\nx ? 1 : y ? 2 : z ? 3 : 4;\n(x ? y : z) ? 1 : 2;\nx ? f(y ? 1 : 2) : 3;\nx ? (y ? 1 : 2) : 3;\n";
+        let js = c_like.lines().map(|l| format!("v = {l}\n")).collect::<String>() + "v = x ? () => (y ? 1 : 2) : 3;\n";
+        for (pack, file) in [("javascript/no-nested-ternary", "a.js"), ("typescript/no-nested-ternary", "a.ts"), ("tsx/no-nested-ternary", "a.tsx")] {
+            assert_eq!(reported(pack, file, &js), [2, 3, 6], "{pack}");
+        }
+        let jsx = "const A = () => <div className={x ? 'a' : 'b'}>{y ? <B c={z ? 1 : 2} /> : null}</div>;\n";
+        assert!(reported("tsx/no-nested-ternary", "a.tsx", jsx).is_empty());
+        let body = |f: &str| format!("{f} {{\n{}}}\n", c_like.lines().map(|l| format!("  v = {l}\n")).collect::<String>());
+        for (pack, file, source) in [("c/no-nested-ternary", "a.c", body("void f(void)")), ("cpp/no-nested-ternary", "a.cpp", body("void f()"))] {
+            assert_eq!(reported(pack, file, &source), [3, 4, 7], "{pack}");
+        }
+        for (pack, file) in [("java/no-nested-ternary", "A.java"), ("csharp/no-nested-ternary", "A.cs")] {
+            assert_eq!(reported(pack, file, &format!("class A {{\n{}}}\n", body("void F()"))), [4, 5, 8], "{pack}");
+        }
+        let python = "a = 1 if x else 2\nb = 1 if x else 2 if y else 3\nc = 1 if (2 if y else 3) else 4\nd = f(1 if y else 2) if x else 3\ne = (1 if y else 2) if x else 3\n";
+        assert_eq!(reported("python/no-nested-ternary", "a.py", python), [2, 5]);
+    }
+
+    /// console.log is how a script prints; debug and trace are what an investigation leaves behind.
+    #[test]
+    fn console_log_is_not_a_debug_statement() {
+        for (pack, file) in [("javascript/no-debug-statement", "a.js"), ("typescript/no-debug-statement", "a.ts"), ("tsx/no-debug-statement", "a.tsx")] {
+            assert_eq!(reported(pack, file, "console.log(1);\nconsole.debug(2);\nconsole.trace();\n"), [2, 3], "{pack}");
+        }
+    }
+
+    /// A catch that holds only a comment says why it ignores the error.
+    #[test]
+    fn a_catch_holding_a_comment_is_not_empty() {
+        let js = "try { a(); } catch (e) {}\ntry { a(); } catch (e) { /* optional */ }\ntry { a(); } catch (e) {\n  // best effort\n}\ntry { a(); } catch { b(); }\n";
+        for (pack, file) in [("javascript/no-empty-catch", "a.js"), ("typescript/no-empty-catch", "a.ts"), ("tsx/no-empty-catch", "a.tsx")] {
+            assert_eq!(reported(pack, file, js), [1], "{pack}");
+        }
+        let typed = js.replace("(e)", "(Exception e)").replace("catch {", "catch (Exception e) {");
+        let class = format!("class A {{ void F() {{\n{typed}}} }}\n");
+        assert_eq!(reported("java/no-empty-catch", "A.java", &class), [2]);
+        assert_eq!(reported("csharp/no-empty-catch", "A.cs", &class), [2]);
+        assert_eq!(reported("php/no-empty-catch", "a.php", &format!("<?php\n{}", typed.replace(" e)", " $e)"))), [2]);
+    }
+
+    #[test]
+    fn a_disabled_rule_id_leaves_every_language_and_a_pack_id_one() {
+        let (packs, _) = load_rule_packs();
+        let has = |groups: &[RuleGroup], pack: &str| groups.iter().any(|g| g.packs.iter().any(|p| p == pack));
+        let by_rule = enabled_groups(&packs, &["no-debug-statement".to_owned()]);
+        assert!(!has(&by_rule, "javascript/no-debug-statement") && !has(&by_rule, "rust/no-debug-statement") && has(&by_rule, "javascript/no-debugger"));
+        let by_pack = enabled_groups(&packs, &["tsx/no-any-cast".to_owned()]);
+        assert!(!has(&by_pack, "tsx/no-any-cast") && has(&by_pack, "typescript/no-any-cast"));
     }
 
     #[test]

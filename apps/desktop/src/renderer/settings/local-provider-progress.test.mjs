@@ -482,7 +482,12 @@ test('background hardware checks stay silent while real hardware failures remain
     assert.doesNotMatch(detail().textContent, /Checking hardware/);
     current = status({ hardware: { checking: false, error: 'GPU driver unavailable' } });
     await mounted.render(current);
-    assert.match(detail().textContent, /GPU driver unavailable/);
+    // The core's hardware error is unworded: the check that failed heads it, its text is behind Show details.
+    const notice = detail().querySelector('.error-notice');
+    assert.ok(notice, 'the hardware failure is noticed');
+    assert.match(notice.textContent, /Couldn't check this PC's GPU\./);
+    await act(async () => notice.querySelector('[aria-expanded]').click());
+    assert.match(notice.querySelector('.error-notice-details').textContent, /GPU driver unavailable/);
   } finally {
     await mounted.dispose();
   }

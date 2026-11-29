@@ -94,7 +94,11 @@ test('a version step, Back to current and Compare the host refuses each show its
       const control = items().find((item) => item.textContent.startsWith(label));
       await act(async () => control.click());
       assert.equal(m.sent.at(-1).action, 'version', label);
-      assert.deepEqual(notices.at(-1), { error: true, text: refusal }, label);
+      // An uncoded refusal heads with the switch that failed; the host's reason rides along for Show details.
+      const { error, notice } = notices.at(-1);
+      assert.equal(error, true, label);
+      assert.equal(notice.failed, "Couldn't switch versions.", label);
+      assert.match(String(notice.error?.message), new RegExp(refusal.slice(0, 40)), label);
     }
     assert.equal(notices.length, 3, 'one notice per refused control');
   } finally {

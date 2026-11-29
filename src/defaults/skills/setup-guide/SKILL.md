@@ -71,7 +71,7 @@ done. Take the first open step, explain it in a sentence or two, ask, then act.
    the user names.
 3. workflow: done when `onboarding` lists `workflow` as visited. Explain that a
    workflow sets how work gets done and agents are helpers behind a task, then
-   `open workflows` so the user can turn agents on and pick models
+   `open workflow` so the user can turn agents on and pick models
    (`set_agent_route` once they name a model). Read
    `references/workflow-models.md` before recommending any model, mode, roster
    or Auto reasoning.

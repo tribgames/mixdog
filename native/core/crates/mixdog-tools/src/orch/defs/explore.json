@@ -1,7 +1,7 @@
 {
   "name": "explore",
   "title": "Explore",
-  "description": "Read-only code search in parallel explorers outside your context; returns locations with path:line evidence. Asks where, never how or why. Use for independent questions or searches one batched call cannot cover; a known file or one lookup: read/grep. Returns final results in this call.",
+  "description": "Parallel read-only explorers outside context (~25s, unverified; known file/name→grep/read); path:line evidence. Ask where, not how/why. For searches one batch can't cover. 120s/10 rounds each, 24k chars shared. Final results returned.",
   "annotations": {
     "title": "Explore",
     "readOnlyHint": true,
@@ -28,7 +28,7 @@
             "maxItems": 8
           }
         ],
-        "description": "One self-contained question, or an array of independent ones (one explorer each)."
+        "description": "Self-contained question(s); one explorer each."
       }
     },
     "required": [

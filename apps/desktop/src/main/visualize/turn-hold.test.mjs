@@ -1062,3 +1062,119 @@ test('updating or closing an inline virtual page during a held turn defers revok
     t.cleanup();
   }
 });
+
+test('held open and check list computed layout findings directly and state consistent edit-reload guidance', async () => {
+  const t = setup({
+    async inspectOffscreen() {
+      return {
+        result: {
+          viewport: { width: 1280, height: 900 },
+          page: { width: 1280, height: 900 },
+          outline: [],
+          elements: [],
+          elementCount: 0,
+          findings: [
+            {
+              severity: 'warning',
+              kind: 'clipped-text',
+              message: 'text clipped horizontally',
+              selector: '.badge',
+              x: 10,
+              y: 20,
+              w: 40,
+              h: 18,
+            },
+          ],
+          findingCount: 1,
+        },
+        problems: [],
+      };
+    },
+  });
+  try {
+    await t.service.setTurnActive(SESSION, true);
+    const opened = await t.run('open', { targets: ['site/a.html'] });
+    assert.match(opened.text, /edits reload the tab, so do not re-open it/);
+    assert.doesNotMatch(opened.text, /open again freely/);
+    assert.match(opened.text, /check, inspect, act, capture and export work on the tab now, off screen/);
+    assert.match(
+      opened.text,
+      /Layout findings \(1\):\n- \[warning\] clipped-text: text clipped horizontally · \.badge \(10,20 40×18\)/
+    );
+
+    const checked = await t.run('check', { tab: 'v1' });
+    assert.match(
+      checked.text,
+      /Layout findings \(1\):\n- \[warning\] clipped-text: text clipped horizontally · \.badge \(10,20 40×18\)/
+    );
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('annotate during a held turn checks selectors off screen, reports zero matches, and drops invalid selectors', async () => {
+  const checkedOffscreen = [];
+  const t = setup({
+    async annotateOffscreen(pane, _allowNetwork, { marks, viewport }) {
+      checkedOffscreen.push({ pane: pane.label, marks, viewport });
+      return {
+        result: {
+          invalid: ['[bad'],
+          marks: [
+            { selector: '#ok', label: 'Hero', count: 1 },
+            { selector: '#missing', label: 'Ghost', count: 0 },
+          ],
+        },
+        problems: [],
+      };
+    },
+  });
+  try {
+    await t.service.setTurnActive(SESSION, true);
+    await t.run('open', { targets: ['site/a.html'] });
+    const annotated = await t.run('annotate', {
+      tab: 'v1',
+      add: [
+        { selector: '#ok', label: 'Hero' },
+        { selector: '#missing', label: 'Ghost' },
+        { selector: '[bad', label: 'Invalid' },
+      ],
+    });
+    assert.equal(checkedOffscreen.length, 1);
+    assert.match(annotated.text, /#ok "Hero" → 1 match/);
+    assert.match(annotated.text, /#missing "Ghost" → 0 matches/);
+    assert.match(annotated.text, /invalid selector\(s\): \[bad/);
+    assert.match(annotated.text, /checked off screen/);
+    assert.equal(t.shown().length, 0, 'annotating mid-turn keeps the panel held');
+    const kept = t.service.tabView(SESSION, 'v1').annotations.map((mark) => mark.selector);
+    assert.deepEqual(kept, ['#ok', '#missing']);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('capture without output returns an inline image within the size cap and refuses oversized buffers', async () => {
+  const { MAX_INLINE_CAPTURE_BYTES } = await import('./read-actions.ts');
+  let payload = Buffer.from('SMALL-PNG');
+  const t = setup({
+    async exportBytes() {
+      return payload;
+    },
+  });
+  try {
+    await t.service.setTurnActive(SESSION, true);
+    await t.run('open', { content: { kind: 'mermaid', source: 'graph TD; A-->B', title: 'Flow' } });
+    const inline = await t.run('capture', { tab: 'v1' });
+    assert.equal(inline.path, undefined);
+    assert.deepEqual(inline.image, { mimeType: 'image/png', data: payload.toString('base64') });
+    assert.match(
+      inline.text,
+      /Captured tab v1, drawn off screen \(the side panel shows the tab when this turn ends\)\./
+    );
+
+    payload = Buffer.alloc(MAX_INLINE_CAPTURE_BYTES + 1, 7);
+    await assert.rejects(t.run('capture', { tab: 'v1' }), /exceeds the inline size limit/);
+  } finally {
+    t.cleanup();
+  }
+});

@@ -8,7 +8,7 @@ import { scrimDismiss } from '../scrim-dismiss';
 import { useMobileBack } from '../mobile-back';
 import { useRemoteHostOpenAccess } from '../remote-host-access';
 import { capabilityBlockedRemotely, manageOnHostNote } from './remote-capability-guard';
-import { ErrorNotice } from '../ErrorNotice';
+import { ErrorNotice, screenNoticeProps } from '../ErrorNotice';
 import { OpenSelect } from '../OpenSelect';
 import { PaneSurfaceGate } from '../PaneSurfaceGate';
 import { providerDisplayName } from '../provider-display';
@@ -267,7 +267,7 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
                 {meta.id === 'git' && <GitStep api={api} />}
                 {meta.id === 'star' && <StarStep api={api} />}
               </div>
-              {error && <ErrorNotice error={error} />}
+              {error && <ErrorNotice {...screenNoticeProps(error)} />}
             </div>
           </PaneSurfaceGate>
         </div>
@@ -664,7 +664,8 @@ function GitStep({ api }: { api: DesktopApi }) {
           {t('Starting GitHub sign-in…')}
         </p>
       )}
-      <ErrorNotice errors={[flowState === 'error' ? flow?.message || t('unknown error') : '', gitError]} />
+      {flowState === 'error' && <ErrorNotice summary={t('Sign-in failed')} error={flow?.message} />}
+      <ErrorNotice errors={[gitError]} />
     </div>
   );
 }

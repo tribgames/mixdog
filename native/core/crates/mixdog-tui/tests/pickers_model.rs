@@ -408,7 +408,7 @@ fn a_provider_whose_model_list_failed_gets_a_row_that_says_why_one_with_models_d
     let mut fake = Fake::new(&json!({"store": {"getProviderSetup": setup}}));
     let failures = options::load_provider_catalog_failures(&mut fake);
     assert_eq!(failures.iter().map(|failure| failure.id.as_str()).collect::<Vec<_>>(), ["opencode-go", "openai"]);
-    assert_eq!(failures[0].text, "Provider authentication failed Check your sign-in or API key, then try again.");
+    assert_eq!(failures[0].text, "Provider authentication failed. Check your sign-in or API key, then try again.");
     let items = options::build_catalog_failure_items(&failures, &provider_models(), None);
     let rows: Vec<(String, String)> = items.iter().map(|row| (row.item.label.clone(), row.tag_text("_failure").to_owned())).collect();
     assert_eq!(rows, [(options::provider_display_name("opencode-go"), failures[0].text.clone())]);

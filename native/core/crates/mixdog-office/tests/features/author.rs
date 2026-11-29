@@ -677,13 +677,13 @@ fn a_word_document_is_written_landed_and_opened_with_its_html_source_named() {
 }
 
 #[test]
-fn an_excel_run_that_failed_lands_nothing_and_names_the_html() {
+fn an_excel_run_that_failed_lands_nothing_and_omits_absent_html_source() {
     let directory = tempfile::tempdir().expect("folder");
     let result =
         author_with(&Fake::new(), json!({ "path": "book.xlsx", "script": "<!doctype html><p>x</p>" }), &folder(&directory)).expect("a refusal is an answer");
     assert_eq!(result["reason"], json!("html_failed"));
     assert_eq!(result["error"]["message"], json!("no data-sheet"));
-    assert!(result["htmlSource"].as_str().expect("source").ends_with("book.xlsx.mixdog-source.html"));
+    assert!(result.get("htmlSource").is_none(), "must not advertise htmlSource when no source file was written");
     assert_eq!(names(directory.path()), Vec::<String>::new());
 }
 

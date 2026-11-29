@@ -33,11 +33,13 @@ impl Outcome {
 pub type HandlerResult = Result<Outcome, CodedError>;
 pub(crate) type Handler = Arc<dyn Fn(CallCtx) -> BoxFuture<HandlerResult> + Send + Sync>;
 pub(crate) type ExitHook = Box<dyn Fn() -> BoxFuture<()> + Send + Sync>;
+pub(crate) type ReleaseHook = Box<dyn Fn(String) -> BoxFuture<()> + Send + Sync>;
 
 #[derive(Default)]
 pub struct Registry {
     handlers: BTreeMap<String, Handler>,
     on_exit: Vec<ExitHook>,
+    on_release: Vec<ReleaseHook>,
 }
 
 impl Registry {
@@ -88,6 +90,15 @@ impl Registry {
         self.on_exit.push(Box::new(move || -> BoxFuture<()> { Box::pin(hook()) }));
     }
 
+    /// Runs when the pool reports a thread's session unloaded or was deleted: handlers drop any state they kept for that thread.
+    pub fn on_release<F, Fut>(&mut self, hook: F)
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_release.push(Box::new(move |thread| -> BoxFuture<()> { Box::pin(hook(thread)) }));
+    }
+
     /// The names served, sorted.
     pub fn methods(&self) -> Vec<&str> {
         self.handlers.keys().map(String::as_str).collect()
@@ -100,6 +111,12 @@ impl Registry {
     pub(crate) async fn run_exit_hook(&self) {
         for hook in &self.on_exit {
             hook().await;
+        }
+    }
+
+    pub(crate) async fn run_release_hooks(&self, thread: &str) {
+        for hook in &self.on_release {
+            hook(thread.to_owned()).await;
         }
     }
 }

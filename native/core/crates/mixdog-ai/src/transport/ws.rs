@@ -260,7 +260,7 @@ async fn open_stream(host: &str, port: u16, target: &str, schedule: &KeepaliveSc
         if let Some(proxy) = route.proxy {
             let bare = host.trim_start_matches('[').trim_end_matches(']');
             return open_proxy_tunnel(&proxy, bare, port, &schedule.tcp).await.map_err(|err| match err {
-                TunnelError::Dns => ConnectError::Transport(TransportFault::Dns),
+                TunnelError::Dns { .. } => ConnectError::Transport(TransportFault::Dns),
                 TunnelError::Connect(io) => ConnectError::Transport(fault_from_io(&io, true)),
                 TunnelError::Io(io) => ConnectError::Transport(fault_from_io(&io, false)),
                 TunnelError::Tls(failure) => ConnectError::Proxy { code: tls_code(&failure).to_owned(), message: failure.error.to_string() },
@@ -272,7 +272,7 @@ async fn open_stream(host: &str, port: u16, target: &str, schedule: &KeepaliveSc
             });
         }
     }
-    let addrs = tokio::net::lookup_host((host, port)).await.map_err(|_| ConnectError::Transport(TransportFault::Dns))?;
+    let addrs = tcp::lookup(host, port).await.map_err(|_| ConnectError::Transport(TransportFault::Dns))?;
     let mut failure = TransportFault::Dns;
     for addr in addrs {
         match tcp::connect(addr, &schedule.tcp).await {

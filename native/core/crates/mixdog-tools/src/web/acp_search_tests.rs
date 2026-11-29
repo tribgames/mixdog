@@ -363,22 +363,22 @@ async fn acp_search_normalizes_results_accounts_ledger_and_reports_usage_delta()
             model: Some("gemini-3-flash-high".into()),
             citations: vec![
                 NativeSource {
-                    url: "https://grounding.example/1".into(),
+                    url: "https://rust-lang.org/1".into(),
                     title: "rust-lang.org".into(),
                     snippet: "  Official  notes ".into(),
                     published_date: None,
                 },
-                NativeSource { url: "https://grounding.example/1".into(), title: "duplicate".into(), snippet: String::new(), published_date: None },
+                NativeSource { url: "https://rust-lang.org/1".into(), title: "duplicate".into(), snippet: String::new(), published_date: None },
             ],
             calls: vec![SearchCall {
                 query: "rust release".into(),
                 sources: vec![NativeSource {
-                    url: "https://grounding.example/2".into(),
+                    url: "https://blog.rust-lang.org/2".into(),
                     title: "blog.rust-lang.org".into(),
                     snippet: "Announcement".into(),
                     published_date: None,
                 }],
-                urls: vec!["https://grounding.example/3".into(), "https://grounding.example/4".into()],
+                urls: vec!["https://docs.rust-lang.org/3".into(), "https://crates.rust-lang.org/4".into()],
             }],
             usage: Some(Usage { input_tokens: 120, output_tokens: 45, cache_read_tokens: 30, ..Usage::default() }),
             input_excludes_cache: true,
@@ -427,7 +427,7 @@ async fn acp_search_normalizes_results_accounts_ledger_and_reports_usage_delta()
     assert_eq!(first.model.as_deref(), Some("gemini-3-flash-high"));
     // Deduplicated and truncated to max_results (3).
     let urls: Vec<&str> = first.results.iter().map(|hit| hit.url.as_str()).collect();
-    assert_eq!(urls, ["https://grounding.example/1", "https://grounding.example/2", "https://grounding.example/3"]);
+    assert_eq!(urls, ["https://rust-lang.org/1", "https://blog.rust-lang.org/2", "https://docs.rust-lang.org/3"]);
     assert_eq!(first.results[0].snippet, "Official notes");
     assert!(first.warnings.is_empty());
     assert_eq!(first.usage.as_ref().unwrap()["promptTokens"], json!(150));

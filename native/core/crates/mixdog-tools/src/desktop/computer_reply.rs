@@ -182,7 +182,7 @@ fn recommended_recovery(effect: &str, code: Option<&str>, delivery: &str, next_t
         return Some("switch_target");
     }
     match code {
-        Some("target_mismatch" | "stale_target" | "stale_frame" | "user_input_active") => return Some("recapture"),
+        Some("target_mismatch" | "stale_target" | "stale_frame" | "user_input_active" | "input_observation_unavailable") => return Some("recapture"),
         Some("foreground_unavailable" | "foreground_changed") => return Some("user"),
         // A target class that cannot take posted input is not helped by another observation.
         Some("background_unsupported") => return Some("foreground"),

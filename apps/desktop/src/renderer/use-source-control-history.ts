@@ -2,6 +2,7 @@
 // selected commit's detail state.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopGitCommitDetails, DesktopGitLogEntry } from '../shared/contract';
+import type { CommitDiffState } from './source-control-commit-detail';
 import {
   HISTORY_PAGE_SIZE,
   HISTORY_PREFETCH_ROWS,
@@ -43,7 +44,7 @@ export function useSourceControlHistory({
    *  NOT read as "Copied". */
   const [shaCopy, setShaCopy] = useState<{ hash: string; ok: boolean } | null>(null);
   const [openCommitFile, setOpenCommitFile] = useState('');
-  const [commitDiffs, setCommitDiffs] = useState<Record<string, string | null>>({});
+  const [commitDiffs, setCommitDiffs] = useState<Record<string, CommitDiffState>>({});
 
   const loadHistory = useCallback(
     async (reset = true) => {

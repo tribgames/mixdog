@@ -404,7 +404,17 @@ export function OAuthLoginDialog({
             )}
           </div>
           {children}
-          <ErrorNotice errors={[flow.error, error]} />
+          {flow.state === 'expired' ? (
+            <ErrorNotice
+              summary={t('This sign-in expired before it was finished.')}
+              recovery={t('Close this dialog and sign in again.')}
+              errors={[flow.error]}
+            />
+          ) : (
+            <ErrorNotice failed={t("Sign-in didn't finish.")} errors={[flow.error]} />
+          )}
+          {/* While a flow is open the hook's error is its own status or refresh sentence. */}
+          {error && <ErrorNotice summary={error} />}
         </div>
         <footer>
           {/* Dismissal writes nothing, so a settings mutation or provider refresh in flight (`disabled`) must never lock it. */}

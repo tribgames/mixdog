@@ -475,7 +475,8 @@ fn custom_request_config(cfg: &Value, entry: &Value, base_url: &str) -> Result<C
 /// key would instead report the provider as not configured. A read that ran and found nothing is
 /// not an error here.
 fn unread_key(provider: &str, error: &super::keys::VaultError) -> String {
-    format!("The API key for {provider} could not be read: {error}.")
+    let name = crate::service::error_text::provider_display_name(provider);
+    format!("The API key for {name} could not be read: {error}.")
 }
 
 fn key_config(cfg: &Value) -> KeyConfig {
@@ -515,23 +516,23 @@ struct StoredKey {
 impl FileKey {
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     async fn read(&self) -> Result<String, ProviderError> {
-        match self.file.load::<StoredKey>().await {
-            Probe::Present(stored) => {
+        match self.file.credential::<StoredKey>().await {
+            Ok(Some(stored)) => {
                 let held: Vec<&str> = [stored.api_key.as_deref(), stored.access_token.as_deref()].into_iter().flatten().collect();
+                let name = crate::service::error_text::provider_display_name(self.provider);
                 let key = stored
                     .api_key
                     .clone()
                     .or_else(|| stored.access_token.clone())
                     .filter(|k| !k.is_empty())
-                    .ok_or_else(|| reauth(&format!("not signed in to {}", self.provider)))?;
+                    .ok_or_else(|| reauth(&format!("not signed in to {name}")))?;
                 self.file.keep(&held);
                 Ok(key)
             }
-            Probe::Absent => Err(reauth(&format!("not signed in to {}", self.provider))),
-            Probe::Unreadable => {
-                let mut err = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
-                err.message = format!("the stored {} login cannot be read right now", self.provider);
-                Err(err)
+            Ok(None) => Err(reauth(&format!("not signed in to {}", crate::service::error_text::provider_display_name(self.provider)))),
+            Err(why) => {
+                Err(why
+                    .provider_error(format!("the stored {} login cannot be read right now", crate::service::error_text::provider_display_name(self.provider))))
             }
         }
     }
@@ -565,14 +566,10 @@ impl ApiKeySource for MimoKey {
     async fn routed_key(&self, discover: bool) -> Result<(String, Option<String>), ProviderError> {
         use mixdog_core_api::domain::login::LoginFailure;
         let file = self.file.pinned().await;
-        let stored = match file.load::<MimoCredentials>().await {
-            Probe::Present(stored) if !stored.api_key.is_empty() => stored,
-            Probe::Present(_) | Probe::Absent => return Err(reauth("not signed in to mimo-oauth")),
-            Probe::Unreadable => {
-                let mut error = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
-                error.message = "the stored mimo-oauth login cannot be read right now".into();
-                return Err(error);
-            }
+        let stored = match file.credential::<MimoCredentials>().await {
+            Ok(Some(stored)) if !stored.api_key.is_empty() => stored,
+            Ok(_) => return Err(reauth("not signed in to MiMo")),
+            Err(why) => return Err(why.provider_error("the stored MiMo login cannot be read right now")),
         };
         file.keep(&[&stored.api_key]);
         if !discover {
@@ -590,7 +587,7 @@ impl ApiKeySource for MimoKey {
                 let mut error = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
                 error.message = match failure {
                     LoginFailure::Failed { message, .. } => message,
-                    other => format!("{other:?}"),
+                    other => other.to_string(),
                 };
                 error
             }
@@ -819,20 +816,7 @@ impl OpenCodeKey {
 
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     fn token_of(renewed: Result<OpenCodeGoCredentials, RefreshError>) -> Result<String, ProviderError> {
-        match renewed {
-            Ok(credentials) => Ok(credentials.access_token),
-            Err(RefreshError::Reauth(message, status)) => {
-                let mut err = reauth(&format!("OpenCode sign-in expired: {message}"));
-                err.status = Some(status);
-                Err(err)
-            }
-            Err(RefreshError::Failed(message, status)) => {
-                let mut err = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
-                err.status = status;
-                err.message = message;
-                Err(err)
-            }
-        }
+        renewed.map(|credentials| credentials.access_token).map_err(ProviderError::from)
     }
 }
 
@@ -1369,7 +1353,7 @@ impl DefaultProviderBuilder {
         if mode == Some("api-key") {
             let key = self.env.keys.resolve(name, &key_config(cfg)).await.map_err(|e| unread_key(name, &e))?;
             if key.trim().is_empty() {
-                return Err("[vertex-ai] the Vertex AI API key is not configured".into());
+                return Err("Vertex AI API key is not configured.".into());
             }
             return Ok(adapter(google::vertex_express_at(key.trim(), text(cfg, "location"), http, traits).with_listing_lookup(self.env.listing.clone())));
         }
@@ -1385,12 +1369,12 @@ impl DefaultProviderBuilder {
         let env = self.env.env.clone();
         let project = match text(cfg, "projectId") {
             Some(p) if p.len() <= 128 && p.chars().all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c)) => p.to_owned(),
-            Some(_) => return Err("[vertex-ai] project ID override is invalid".into()),
+            Some(_) => return Err("The Vertex AI project ID override is invalid".into()),
             // A service-account key names its own project; the gcloud login
             // takes the environment, the file's quota project, then gcloud's
             // configured project.
             None if mode != Some("adc") => {
-                vertex::resolve_project(&credential, &|n| env.var(n)).ok_or_else(|| "[vertex-ai] no Google Cloud project is configured".to_owned())?
+                vertex::resolve_project(&credential, &|n| env.var(n)).ok_or_else(|| "No Google Cloud project is configured for Vertex AI".to_owned())?
             }
             None => match vertex::resolve_project(&credential, &|n| env.var(n)) {
                 Some(p) => p,
@@ -1422,7 +1406,7 @@ impl DefaultProviderBuilder {
         let env = self.env.env.clone();
         let project = match text(cfg, "projectId") {
             Some(p) if p.len() <= 128 && p.chars().all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c)) => p.to_owned(),
-            Some(_) => return Err("[vertex-ai] project ID override is invalid".into()),
+            Some(_) => return Err("The Vertex AI project ID override is invalid".into()),
             None => vertex::PROJECT_ENV.iter().find_map(|name| env.var(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())).unwrap_or(served.clone()),
         };
         let place = VertexPlace::project(project, text(cfg, "location"), None).with_gcloud_principal("The metadata server's service account");

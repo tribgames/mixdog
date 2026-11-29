@@ -106,20 +106,23 @@ impl ExecOutput {
     }
 }
 
+/// Shared across every `Exec` instance in this process so concurrent calls never collide on
+/// handles and sequential calls never reuse a handle that may still own background descendants.
+static NEXT_HANDLE: AtomicU64 = AtomicU64::new(0);
+
 pub struct Exec {
     processes: Arc<dyn ProcessManager>,
-    next: AtomicU64,
     prefix: String,
 }
 
 impl Exec {
     pub fn new(processes: Arc<dyn ProcessManager>) -> Self {
         crate::seam::start();
-        Self { processes, next: AtomicU64::new(0), prefix: format!("scm-{}", std::process::id()) }
+        Self { processes, prefix: format!("scm-{}", std::process::id()) }
     }
 
     fn handle(&self) -> ProcessHandle {
-        ProcessHandle(format!("{}-{}", self.prefix, self.next.fetch_add(1, Ordering::Relaxed)))
+        ProcessHandle(format!("{}-{}", self.prefix, NEXT_HANDLE.fetch_add(1, Ordering::Relaxed)))
     }
 
     /// Spawns, feeds stdin, collects both streams until the exit event. `cancel` tree-kills
@@ -274,7 +277,145 @@ fn spawn_failure(error: ProcessError, program: &str, timing: SpawnTiming) -> Scm
             os_code,
             timing,
         },
-        ProcessError::Io { os_code: None } => ScmFailure::Io { os_code: None, message: format!("could not start {program}") },
-        other => ScmFailure::Io { os_code: None, message: format!("could not start {program}: {other:?}") },
+        ProcessError::HandleInUse => {
+            ScmFailure::Io { os_code: None, message: "internal process start conflict (handle already in use); nothing ran".to_owned() }
+        }
+        ProcessError::LimitReached { limit } => ScmFailure::Io { os_code: None, message: format!("process limit reached ({limit}); nothing ran") },
+        ProcessError::Overloaded { .. } => ScmFailure::Io { os_code: None, message: "process manager is overloaded; nothing ran".to_owned() },
+        ProcessError::Revoked => ScmFailure::Io { os_code: None, message: "process start revoked; nothing ran".to_owned() },
+        ProcessError::Io { os_code: None } => ScmFailure::Io { os_code: None, message: format!("could not start {program}; nothing ran") },
+        other => ScmFailure::Io { os_code: None, message: format!("internal process start error ({other:?}); nothing ran") },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    use mixdog_core_api::domain::process::ProcessInfo;
+    use mixdog_core_api::domain::process::PtySize;
+    use mixdog_core_api::domain::process::SpawnedProcess;
+    use tokio::sync::Barrier;
+
+    use super::*;
+
+    struct GatedExit {
+        barrier: Option<Arc<Barrier>>,
+        exited: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl EventSource<ProcessEvent> for GatedExit {
+        async fn next(&mut self) -> Option<ProcessEvent> {
+            if self.exited {
+                return None;
+            }
+            if let Some(barrier) = self.barrier.take() {
+                barrier.wait().await;
+            }
+            self.exited = true;
+            Some(ProcessEvent::Exited { seq: 0, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } })
+        }
+    }
+
+    /// Models `LocalProcessManager`: rejects duplicate live handles with `HandleInUse`, and tracks
+    /// previously seen handles as still-owning background jobs so any reuse is recorded as a kill.
+    struct TrackingManager {
+        live: Mutex<HashSet<ProcessHandle>>,
+        owned: Mutex<HashSet<ProcessHandle>>,
+        reused_kills: Mutex<Vec<ProcessHandle>>,
+        barrier: Option<Arc<Barrier>>,
+    }
+
+    impl TrackingManager {
+        fn new(barrier: Option<Arc<Barrier>>) -> Arc<Self> {
+            Arc::new(Self { live: Mutex::default(), owned: Mutex::default(), reused_kills: Mutex::default(), barrier })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ProcessManager for TrackingManager {
+        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+            let mut live = self.live.lock().unwrap();
+            if live.contains(&request.handle) {
+                return Err(ProcessError::HandleInUse);
+            }
+            let mut owned = self.owned.lock().unwrap();
+            if owned.contains(&request.handle) {
+                self.reused_kills.lock().unwrap().push(request.handle.clone());
+            }
+            owned.insert(request.handle.clone());
+            live.insert(request.handle.clone());
+            Ok(SpawnedProcess { handle: request.handle, pid: 1 })
+        }
+
+        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.subscribe(handle, from_seq)
+        }
+
+        fn subscribe(&self, _handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            Ok(Box::new(GatedExit { barrier: self.barrier.clone(), exited: false }))
+        }
+
+        async fn write_stdin(&self, _handle: &ProcessHandle, _bytes: Vec<u8>) -> Result<(), ProcessError> {
+            Ok(())
+        }
+
+        fn close_stdin(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
+            Ok(())
+        }
+
+        fn resize_pty(&self, _handle: &ProcessHandle, _size: PtySize) -> Result<(), ProcessError> {
+            Err(ProcessError::NotPty)
+        }
+
+        fn kill(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
+            Ok(())
+        }
+
+        fn list(&self) -> Vec<ProcessInfo> {
+            Vec::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_exec_instances_use_distinct_handles_without_collision() {
+        let manager = TrackingManager::new(Some(Arc::new(Barrier::new(2))));
+        let a = Exec::new(Arc::clone(&manager) as Arc<dyn ProcessManager>);
+        let b = Exec::new(Arc::clone(&manager) as Arc<dyn ProcessManager>);
+        let cancel = CancellationToken::new();
+        let cwd = std::env::temp_dir();
+        let (ra, rb) = tokio::join!(a.run(ExecSpec::new("git", &cwd), &cancel), b.run(ExecSpec::new("git", &cwd), &cancel));
+        assert!(ra.expect("first concurrent Exec starts").success());
+        assert!(rb.expect("second concurrent Exec starts").success());
+        assert_eq!(manager.owned.lock().unwrap().len(), 2);
+        assert!(manager.reused_kills.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sequential_exec_instances_never_reuse_handles_of_earlier_jobs() {
+        let manager = TrackingManager::new(None);
+        let cancel = CancellationToken::new();
+        let cwd = std::env::temp_dir();
+        let first = Exec::new(Arc::clone(&manager) as Arc<dyn ProcessManager>);
+        assert!(first.run(ExecSpec::new("git", &cwd), &cancel).await.unwrap().success());
+        manager.live.lock().unwrap().clear();
+        // `owned` still holds the first call's handle, as when a background descendant outlives git.
+        let second = Exec::new(Arc::clone(&manager) as Arc<dyn ProcessManager>);
+        assert!(second.run(ExecSpec::new("git", &cwd), &cancel).await.unwrap().success());
+        assert_eq!(manager.owned.lock().unwrap().len(), 2);
+        assert!(manager.reused_kills.lock().unwrap().is_empty(), "later Exec must not reuse an earlier handle and kill its job");
+    }
+
+    #[test]
+    fn handle_in_use_reports_internal_start_conflict_without_debug_text() {
+        let failure = spawn_failure(ProcessError::HandleInUse, r"C:\Program Files\Git\mingw64\bin\git.exe", SpawnTiming::default());
+        let text = failure.to_string();
+        assert!(text.contains("internal process start conflict"), "{text}");
+        assert!(text.contains("nothing ran"), "{text}");
+        assert!(!text.contains("io error None"), "{text}");
+        assert!(!text.contains("HandleInUse"), "{text}");
+        assert!(!text.contains("git.exe"), "{text}");
     }
 }

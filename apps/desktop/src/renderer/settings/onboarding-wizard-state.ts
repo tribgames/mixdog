@@ -10,6 +10,8 @@ import type {
 } from '../../shared/contract';
 import { waitForDesktopProviders } from '../desktop-provider-retry';
 import { errorMessage } from '../editor-pane-session-errors';
+import { caughtNotice, type ScreenNotice } from '../ErrorNotice';
+import { t } from '../i18n';
 import { record } from '../record-utils';
 import { invalidateSidebarReferenceForMutation } from '../sidebar-reference-cache';
 import type { RecordValue } from './capability-data';
@@ -34,12 +36,20 @@ async function readCapabilityBatch(
   );
 }
 
+/** What each wizard mutation's failure heads with when its cause is unclassified. */
+const FAILED_ACTION: Partial<Record<DesktopCapability, () => string>> = {
+  saveProviderApiKey: () => t("Couldn't save the API key."),
+  skipOnboarding: () => t("Couldn't finish setup."),
+  forgetProviderAuth: () => t("Couldn't sign out of this provider."),
+  setProfile: () => t("Couldn't save your profile."),
+};
+
 /** The wizard's capability runner: a mutation runs after the ones before it,
  *  marks the wizard pending (by key) and reports its failure; a silent call
  *  (a status read) runs at once and reports nothing. */
 export function useOnboardingRun(api: DesktopApi) {
   const [pending, setPending] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const capabilityPendingRef = useRef(false);
   const mutationChain = useRef<Promise<unknown>>(Promise.resolve());
   const mutationCount = useRef(0);
@@ -68,7 +78,7 @@ export function useOnboardingRun(api: DesktopApi) {
           const reason = friendlyCapabilityError(rawReason);
           // A throwing caller (the OAuth code paste) shows the error in its own dialog.
           if (errorMode === 'throw') throw reason;
-          if (!silent) setError(errorMessage(reason));
+          if (!silent) setError(caughtNotice(reason, FAILED_ACTION[capability]?.()));
           return undefined;
         } finally {
           if (!silent && --mutationCount.current === 0) {
@@ -89,7 +99,7 @@ export function useOnboardingRun(api: DesktopApi) {
 }
 
 /** The provider setup and profile the steps edit, read on mount and again on `load(true)`. */
-export function useOnboardingSetup(api: DesktopApi, setError: (error: string) => void) {
+export function useOnboardingSetup(api: DesktopApi, setError: (error: ScreenNotice) => void) {
   const [loading, setLoading] = useState(true);
   const [providerSetup, setProviderSetup] = useState<RecordValue>({});
   const [profile, setProfile] = useState<RecordValue>({});
@@ -105,11 +115,11 @@ export function useOnboardingSetup(api: DesktopApi, setError: (error: string) =>
         ]);
         const values = readResults.map((result) => (result.ok ? result.value : null));
         const readErrors = readResults.flatMap((result) => (result.ok ? [] : [result.error]));
-        if (readErrors.length) setError(readErrors.join(' · '));
+        if (readErrors.length) setError({ failed: t("Couldn't load your setup."), error: readErrors.join(' · ') });
         setProviderSetup(record(values[0]));
         setProfile(record(values[1]));
       } catch (reason) {
-        setError(errorMessage(reason));
+        setError(caughtNotice(reason, t("Couldn't load your setup.")));
       } finally {
         loadedRef.current = true;
         setLoading(false);

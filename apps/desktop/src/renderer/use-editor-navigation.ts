@@ -7,7 +7,7 @@ import { reportEditorLoadStage } from './renderer-load-metrics';
 import { navigationKey } from './text-format';
 import { editorFileOpener } from '../shared/file-preview';
 import { openEditorFileExternally } from './editor-external-file';
-import { showDesktopToast } from './desktop-toasts';
+import { showErrorToast } from './desktop-toasts';
 import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { isRemoteHostRenderer } from './remote-ui-projection';
@@ -204,7 +204,7 @@ export function useEditorNavigation({
         })
         .catch((error: unknown) => {
           // Every candidate failed to open: the index stayed, so tell the user.
-          showDesktopToast(t('Could not open · {{reason}}', { reason: errorMessageText(error) }), 'error');
+          showErrorToast(t('Could not open · {{reason}}', { reason: errorMessageText(error) }));
         });
     },
     [navigationHistory, openFileTab, openSession, sessionAvailable]

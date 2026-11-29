@@ -70,6 +70,7 @@ nucleo-matcher = { workspace = true }
 flate2 = { workspace = true }
 jpeg-decoder = { workspace = true }
 image = { workspace = true }
+vte = { workspace = true }
 # policy (WP-SANDBOX)
 sha2 = { workspace = true }
 tracing = { workspace = true }

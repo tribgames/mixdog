@@ -1,7 +1,7 @@
 {
   "name": "todo",
   "title": "Todo",
-  "description": "The step list for this request; the Lead and each agent keep their own. set replaces the whole plan; init refuses to replace unfinished work. Supply items or phases. advance closes the active step and starts the next pending one. done can close several and start another in the same call. append adds steps to an existing list under the named or last phase. set/init and view show the whole list; other mutations acknowledge the change and show the next step, so no view is needed to confirm them.",
+  "description": "Session step list (Lead and agents keep their own). Batch with work calls, not alone. set replaces plan; init refuses over unfinished work. Supply items or phases. advance closes active and starts next pending. done closes active (or listed) and may start another. drop drops one or several. append adds to named/last phase. set/init/view show full list; other ops show change + next step.",
   "annotations": {
     "title": "Todo",
     "readOnlyHint": false,
@@ -59,12 +59,12 @@
         },
         "minItems": 1,
         "maxItems": 50,
-        "description": "set/init: steps in order as wording or {content, status}; append requires step wordings only."
+        "description": "set/init/append: steps as wording or {content, status}."
       },
       "done": {
         "type": "integer",
         "minimum": 0,
-        "description": "set: how many of the leading steps are already finished (a plan set again part-way); a step's own status wins."
+        "description": "set: count of leading completed steps; item status wins."
       },
       "index": {
         "anyOf": [
@@ -81,7 +81,7 @@
             "minItems": 1
           }
         ],
-        "description": "done/start/drop/rm: the 1-based step number; done also takes a list of them."
+        "description": "done/start/drop/rm: 1-based step(s); done/drop accept list (done defaults to active)."
       },
       "start": {
         "anyOf": [
@@ -93,11 +93,11 @@
             "type": "string"
           }
         ],
-        "description": "done: the step number (or exact wording) to begin in the same call."
+        "description": "done: step number or exact wording to start."
       },
       "note": {
         "type": "string",
-        "description": "advance/done: one-line evidence; drop: optional one-line reason."
+        "description": "advance/done: one-line evidence; drop: optional reason."
       },
       "phases": {
         "type": "array",
@@ -167,7 +167,7 @@
             "minItems": 1
           }
         ],
-        "description": "done/start/drop/rm: the step's exact wording (instead of index); done also takes a list."
+        "description": "done/start/drop/rm: the step's exact wording (instead of index); done and drop also take a list."
       }
     },
     "required": [

@@ -15,7 +15,7 @@ import { isRemoteHostRenderer } from './remote-ui-projection';
 import { DownloadSessionContext, startProjectFileDownload } from './project-file-download';
 import { copyTextToClipboard } from './text-format';
 import { createGitRefreshScheduler, watchGitRefreshEvidence } from './git-refresh-scheduler';
-import { describeSourceControlError, SourceControlErrorNotice } from './SourceControlErrorNotice';
+import { SourceControlErrorNotice } from './SourceControlErrorNotice';
 import { emptyStateHost } from './empty-state-host';
 
 interface GitPanelStatus {
@@ -118,7 +118,7 @@ export function GitFileDiff({
   );
 }
 
-type DiffState = string | null | { error: string };
+type DiffState = string | null | { error: unknown };
 
 function ReviewNotice({ children }: { children: ReactNode }) {
   return (
@@ -183,11 +183,7 @@ function ReviewFileSection({
       </p>
     );
   } else if (typeof patch === 'object') {
-    fileBody = (
-      <p className="review-empty mx-empty-state" ref={emptyStateHost}>
-        {patch.error}
-      </p>
-    );
+    fileBody = <SourceControlErrorNotice error={patch.error} className="review-git-error" />;
   } else if (patch) {
     fileBody = <GitFileDiff patch={patch} mode={diffStyle} />;
   } else {
@@ -471,7 +467,7 @@ export function ReviewPane({ cwd }: { cwd: string | null }) {
         .catch((reason) =>
           setDiffs((current) => ({
             ...current,
-            [file.path]: { error: describeSourceControlError(reason).summary },
+            [file.path]: { error: reason },
           }))
         );
     }

@@ -205,6 +205,18 @@ pub enum TurnEndStatus {
     Cancelled,
 }
 
+/// One fallback route skipped before a turn failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedFallback {
+    pub route: String,
+    pub provider: String,
+    pub provider_name: String,
+    pub model: String,
+    pub reason: String,
+}
+
 /// What a stored user-role message is (Node's `meta.source`). Absent on `UserRowDetails` means
 /// a typed prompt. Everything but a typed prompt, `Import`, `RoutineTrigger` and `Steering`
 /// is runtime-written text: a client shows it as the notice or card it stands for and never
@@ -774,6 +786,9 @@ pub enum ThreadItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "codegen", ts(optional))]
         quota: Option<JsonObject>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        skipped_fallbacks: Option<Vec<SkippedFallback>>,
         #[serde(default)]
         meta: ItemMeta,
     },

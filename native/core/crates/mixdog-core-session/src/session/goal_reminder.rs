@@ -50,6 +50,29 @@ fn unset(change: &mut HeaderChange, key: &str) {
     }
 }
 
+fn compaction_todo_lead(header: &Header, todo: &mixdog_tools::state::todo::TodoList, now: i64) -> String {
+    let mut age_parts = Vec::new();
+    if todo.updated_at_ms > 0 {
+        let elapsed_ms = now.saturating_sub(todo.updated_at_ms).max(0);
+        let mins = elapsed_ms / 60_000;
+        if mins == 0 {
+            age_parts.push("<1 min".to_owned());
+        } else {
+            age_parts.push(format!("{mins} min"));
+        }
+    }
+    let requests = count(header.get("todoCheck").and_then(|c| c.get("promptsSinceTodo"))) as u64;
+    if requests > 0 {
+        let word = if requests == 1 { "request" } else { "requests" };
+        age_parts.push(format!("{requests} {word}"));
+    }
+    if age_parts.is_empty() {
+        "Context was compacted; your todo list:\nSet it again if it no longer matches the summary.".to_owned()
+    } else {
+        format!("Context was compacted; your todo list:\nLast changed {} ago; set it again if it no longer matches the summary.", age_parts.join(" / "))
+    }
+}
+
 /// `snapshotPendingGoalReminder(session, { includePaused: true })` over the session header,
 /// the Goal the runtime shows and the session's todo list: the reminder this turn carries and
 /// the header change the read makes (`None` change fields when it touched nothing).
@@ -70,7 +93,7 @@ pub fn snapshot(header: &Header, goal: Option<Goal>, todo: &mixdog_tools::state:
     }
     // Compaction drops the todo tool results too: the open list rides once.
     let todo_block =
-        if revision != 0.0 && marked == "compaction" { todo.context_block("Context was compacted; your todo list:", false) } else { String::new() };
+        if revision != 0.0 && marked == "compaction" { todo.context_block(&compaction_todo_lead(header, todo, now), false) } else { String::new() };
     let clear = |change: &mut HeaderChange| {
         if header.contains_key("pendingGoalReminder") {
             unset(change, "pendingGoalReminder");
@@ -232,5 +255,46 @@ mod tests {
         assert!(none.is_none() && nothing.set.is_empty() && nothing.unset.is_empty());
         let (none, nothing) = snapshot(&object(json!({})), None, &TodoList::default(), 4);
         assert!(none.is_none() && nothing.set.is_empty() && nothing.unset.is_empty());
+    }
+
+    #[test]
+    fn compaction_snapshot_carries_age_and_omits_closed_steps() {
+        use mixdog_tools::state::todo::{TodoPhase, TodoStatus, TodoTask};
+
+        let todo = TodoList {
+            phases: vec![
+                TodoPhase {
+                    name: "DonePhase".to_owned(),
+                    tasks: vec![TodoTask { content: "Finished step".to_owned(), status: TodoStatus::Completed, note: Some("secret old note".to_owned()) }],
+                },
+                TodoPhase {
+                    name: "ActivePhase".to_owned(),
+                    tasks: vec![
+                        TodoTask { content: "Dropped step".to_owned(), status: TodoStatus::Abandoned, note: Some("drop note".to_owned()) },
+                        TodoTask { content: "Current step".to_owned(), status: TodoStatus::InProgress, note: None },
+                        TodoTask { content: "Next step".to_owned(), status: TodoStatus::Pending, note: None },
+                    ],
+                },
+            ],
+            updated_at_ms: 1_000_000,
+        };
+        let now = 1_000_000 + 15 * 60_000;
+        let header = object(json!({
+            "pendingGoalReminder": { "revision": 1, "reason": "compaction" },
+            "todoCheck": { "promptsSinceTodo": 3 }
+        }));
+        let (reminder, _) = snapshot(&header, None, &todo, now);
+        let content = reminder.expect("compaction snapshot").content;
+        assert!(content.contains("Last changed 15 min / 3 requests ago; set it again if it no longer matches the summary."), "{content}");
+        assert!(content.contains("1/3 (2 closed omitted)"), "{content}");
+        assert!(!content.contains("DonePhase") && !content.contains("Finished step") && !content.contains("secret old note"), "{content}");
+        assert!(!content.contains("Dropped step") && !content.contains("drop note"), "{content}");
+        assert!(content.contains("  3. [>] Current step") && content.contains("  4. [ ] Next step"), "{content}");
+
+        // Without promptsSinceTodo, minutes age alone still appears.
+        let header_no_count = object(json!({ "pendingGoalReminder": { "revision": 1, "reason": "compaction" } }));
+        let (reminder, _) = snapshot(&header_no_count, None, &todo, now);
+        let content = reminder.expect("compaction snapshot").content;
+        assert!(content.contains("Last changed 15 min ago; set it again if it no longer matches the summary."), "{content}");
     }
 }

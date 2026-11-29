@@ -21,6 +21,7 @@ use mixdog_ai::registry::keys::SecretVault;
 use mixdog_ai::registry::keys::api_key_account;
 use mixdog_ai::registry::providers::ProviderBuilder;
 use mixdog_ai::registry::providers::ProviderRegistry;
+use mixdog_ai::service::error_text::provider_display_name;
 use mixdog_ai::service::oauth_usage::OAuthUsage;
 use mixdog_ai::service::oauth_usage::RouteInfo;
 use mixdog_core_api::domain::login::LoginSession;
@@ -527,8 +528,9 @@ impl ProviderAdmin {
         let id = mixdog_js::js_trim(provider);
         let oauth = self.oauth(id).ok_or_else(|| Failure::error(format!("unknown OAuth provider \"{id}\"")))?;
         let account = self.current_account_id(id).await?;
-        let flow = oauth.login_flow(&account).ok_or_else(|| Failure::error(format!("{id} login did not complete")))?;
-        let session = flow.start().await.map_err(|e| Failure::error(format!("{e:?}")))?;
+        let name = provider_display_name(id);
+        let flow = oauth.login_flow(&account).ok_or_else(|| Failure::error(format!("{name} login did not complete")))?;
+        let session = flow.start().await.map_err(|e| Failure::error(e.to_string()))?;
         open_sign_in_page(&*self.browser, local, &json!({}), &session.started());
         let done = loop {
             match session.next().await {
@@ -538,7 +540,7 @@ impl ProviderAdmin {
             }
         };
         if !done {
-            return Err(Failure::error(format!("{id} login did not complete")));
+            return Err(Failure::error(format!("{name} login did not complete")));
         }
         let auth = oauth.describe(&self.current_account_id(id).await?).await;
         // Only a SUCCESSFUL login states `enabled`: a failed one is not a decision to turn the
@@ -586,7 +588,7 @@ impl ProviderAdmin {
         let flow =
             if options.get("openBrowser") == Some(&Value::Bool(false)) { oauth.login_flow_without_browser(&account) } else { oauth.login_flow(&account) }
                 .ok_or_else(|| Failure::error("login flow unavailable"))?;
-        let session = flow.start().await.map_err(|e| Failure::error(format!("{e:?}")))?;
+        let session = flow.start().await.map_err(|e| Failure::error(e.to_string()))?;
         open_sign_in_page(&*self.browser, local, options, &session.started());
         let label = options.get("label").and_then(Value::as_str).unwrap_or("").to_owned();
         let admin = self.clone();

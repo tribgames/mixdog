@@ -1,46 +1,47 @@
 import { t } from './i18n';
-import { localizedTurnFailureReason } from './transcript-failure-text';
+import { localizedFailureHeadline } from './transcript-failure-text';
 
 // Runtime phrases use explicit translation keys so catalog extraction keeps
 // them even though the failure classifier itself runs outside the renderer.
 const copy = new Map<string, () => string>([
   ['An attached image exceeds the provider limit.', () => t('An attached image exceeds the provider limit.')],
   [
-    'Reduce the image dimensions or number of images, then try again.',
-    () => t('Reduce the image dimensions or number of images, then try again.'),
+    'Use smaller or fewer images, then try again.',
+    () => t('Use smaller or fewer images, then try again.'),
   ],
   ['The request exceeds the size limit.', () => t('The request exceeds the size limit.')],
   [
-    'Reduce the attachments or request size, then try again.',
-    () => t('Reduce the attachments or request size, then try again.'),
+    'Remove some attachments or shorten the message, then try again.',
+    () => t('Remove some attachments or shorten the message, then try again.'),
   ],
-  ['The provider usage limit was reached.', () => t('The provider usage limit was reached.')],
+  ['You reached the provider usage limit.', () => t('You reached the provider usage limit.')],
   [
-    'Wait for the limit to reset or choose another account.',
-    () => t('Wait for the limit to reset or choose another account.'),
+    'Wait for the limit to reset, or choose another account.',
+    () => t('Wait for the limit to reset, or choose another account.'),
   ],
   ['Check the connection, then try again.', () => t('Check the connection, then try again.')],
   ['Check your sign-in or API key, then try again.', () => t('Check your sign-in or API key, then try again.')],
   ['The provider rejected this request.', () => t('The provider rejected this request.')],
-  ['Review the request details before trying again.', () => t('Review the request details before trying again.')],
+  ['Review the details, then try again.', () => t('Review the details, then try again.')],
   ['Sign-in expired.', () => t('Sign-in expired.')],
   ['Sign in again from Providers.', () => t('Sign in again from Providers.')],
   ['Something went wrong.', () => t('Something went wrong.')],
+  ['Try again.', () => t('Try again.')],
   ['The provider is busy right now.', () => t('The provider is busy right now.')],
-  ['Try again later or choose another model.', () => t('Try again later or choose another model.')],
+  ['Try again in a moment, or switch to another model.', () => t('Try again in a moment, or switch to another model.')],
   [
-    'The provider is temporarily rate-limiting requests.',
-    () => t('The provider is temporarily rate-limiting requests.'),
+    'The provider is temporarily limiting requests.',
+    () => t('The provider is temporarily limiting requests.'),
   ],
-  ['Try again shortly.', () => t('Try again shortly.')],
+  ['Try again in a moment.', () => t('Try again in a moment.')],
   ["This model isn't included in your plan.", () => t("This model isn't included in your plan.")],
   [
     'Upgrade your plan, or choose another model or provider.',
     () => t('Upgrade your plan, or choose another model or provider.'),
   ],
   [
-    'The provider account is out of credits or at its spend limit.',
-    () => t('The provider account is out of credits or at its spend limit.'),
+    'This provider account is out of credits or at its spend limit.',
+    () => t('This provider account is out of credits or at its spend limit.'),
   ],
   [
     'Check your billing with the provider, then try again.',
@@ -52,17 +53,17 @@ const copy = new Map<string, () => string>([
     () => t('Check your account permissions, or choose another model.'),
   ],
   ['The conversation is too long for this model.', () => t('The conversation is too long for this model.')],
-  ['Compact the conversation or start a new one.', () => t('Compact the conversation or start a new one.')],
+  ['Compact the conversation, or start a new one.', () => t('Compact the conversation, or start a new one.')],
   [
     'The provider refused this request under its safety policy.',
     () => t('The provider refused this request under its safety policy.'),
   ],
-  ['Rephrase the request or choose another model.', () => t('Rephrase the request or choose another model.')],
+  ['Rephrase the request, or choose another model.', () => t('Rephrase the request, or choose another model.')],
   [
     'The requested service tier is unavailable right now.',
     () => t('The requested service tier is unavailable right now.'),
   ],
-  ['Switch to the standard tier or try again later.', () => t('Switch to the standard tier or try again later.')],
+  ['Switch to the standard tier, or try again later.', () => t('Switch to the standard tier, or try again later.')],
   ["This model isn't available for this account.", () => t("This model isn't available for this account.")],
   [
     'Choose another model, or check the model and endpoint in Providers.',
@@ -240,12 +241,12 @@ export function localizeErrorRecovery(presentation: {
 }): string {
   const { recovery, recoveryTemplate, params } = presentation;
   if (recoveryTemplate === 'Try again in {{wait}}.') return t('Try again in {{wait}}.', params ?? {});
-  if (recoveryTemplate === 'It resets at {{time}}. Switch accounts or providers to continue now.') {
-    return t('It resets at {{time}}. Switch accounts or providers to continue now.', params ?? {});
+  if (recoveryTemplate === 'Resets at {{time}}. Switch accounts or providers to continue now.') {
+    return t('Resets at {{time}}. Switch accounts or providers to continue now.', params ?? {});
   }
   return localizeErrorCopy(recovery);
 }
 
 export function localizeErrorCopy(text: string): string {
-  return copy.get(text)?.() ?? localizedTurnFailureReason(text);
+  return copy.get(text)?.() ?? localizedFailureHeadline(text);
 }

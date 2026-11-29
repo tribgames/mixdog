@@ -38,6 +38,7 @@ pub const DESCRIBE_MAX_NAMES: usize = 8;
 pub const DESCRIBE_MAX_BYTES: usize = 16 * 1024;
 pub const DESCRIBE_MAX_TOKENS: u64 = 4096;
 pub const CONTINUATION_PREFIX: &str = "@continue:";
+const NOT_FOUND_MAX_NAMES: usize = 8;
 const SEARCH_MAX_MATCHES: usize = 20;
 const SEARCH_DESCRIPTION_CHARS: usize = 100;
 const DESCRIBE_NOTE: &str = "Run a deferred tool with call_tool {name, arguments}; call directly defined tools directly. When continueWith is set, call load_tool again with exactly those arguments for the rest.";
@@ -460,6 +461,52 @@ fn select_targets(
     Ok(Selection { targets, missing, blocked, matches, omitted })
 }
 
+/// Describes `docs` as one bridge page within [`DESCRIBE_MAX_BYTES`] and [`DESCRIBE_MAX_TOKENS`],
+/// returning `(page_json, omitted_names)` or `None` when no document fits.
+pub fn describe_inline(docs: &[ToolDoc]) -> Option<(String, Vec<String>)> {
+    if docs.is_empty() {
+        return None;
+    }
+    let built: Vec<Doc> = docs
+        .iter()
+        .enumerate()
+        .map(|(index, doc)| {
+            let value = Document::from(doc);
+            let text = serde_json::to_string(&value).expect("document serializes");
+            Doc { index, name: value.name.clone(), revision: hash16(&text), value, text }
+        })
+        .collect();
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut omitted: Vec<String> = Vec::new();
+    for (at, doc) in built.iter().enumerate() {
+        let whole = Entry::Whole { name: doc.name.clone(), schema_revision: doc.revision.clone(), complete: true, document: doc.value.clone() };
+        let mut test_omitted = omitted.clone();
+        test_omitted.extend(built[at + 1..].iter().map(|d| d.name.clone()));
+        entries.push(whole);
+        let page = Page {
+            entries: &entries,
+            missing: &[],
+            blocked: &[],
+            matches: &[],
+            omitted: &test_omitted,
+            mcp_instructions: "",
+            note: DESCRIBE_NOTE,
+            continue_with: None,
+        };
+        if !fits(&page) {
+            entries.pop();
+            omitted.push(doc.name.clone());
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let page =
+        Page { entries: &entries, missing: &[], blocked: &[], matches: &[], omitted: &omitted, mcp_instructions: "", note: DESCRIBE_NOTE, continue_with: None };
+    let json = serde_json::to_string(&page).expect("page serializes");
+    Some((json, omitted))
+}
+
 /// `load_tool`: describes tools by exact name (or keyword), paging long definitions.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 pub fn describe(catalog: &dyn CatalogView, thread: &ThreadId, args: &Value) -> Result<String, ToolError> {
@@ -662,11 +709,41 @@ impl CallTool {
     }
 }
 
+fn nearest_names<'a>(requested: &str, names: &'a [String], limit: usize) -> Vec<&'a str> {
+    let needle = requested.to_lowercase();
+    let tokens: Vec<&str> = needle.split(['_', '-', '.', ':', '/']).filter(|t| !t.is_empty()).collect();
+    let mut ranked: Vec<(u8, usize, usize, &str)> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let lower = name.to_lowercase();
+            let substr = u8::from(needle.is_empty() || !(lower.contains(&needle) || needle.contains(&lower)));
+            let shared = if tokens.is_empty() {
+                0
+            } else {
+                let parts: Vec<&str> = lower.split(['_', '-', '.', ':', '/']).filter(|t| !t.is_empty()).collect();
+                tokens.iter().filter(|tok| parts.iter().any(|p| p.contains(**tok) || tok.contains(*p))).count()
+            };
+            (substr, usize::MAX - shared, index, name.as_str())
+        })
+        .collect();
+    ranked.sort_by_key(|&(substr, inv_shared, index, _)| (substr, inv_shared, index));
+    ranked.into_iter().take(limit).map(|(_, _, _, name)| name).collect()
+}
+
 impl CallTool {
     /// What a call can name instead of one that is no tool: the names this session's `call_tool` runs now.
-    fn callable(&self, thread: &ThreadId) -> String {
+    fn callable(&self, thread: &ThreadId, requested: &str) -> String {
         let names = self.catalog.callable(thread);
-        let runs = if names.is_empty() { "call_tool runs no tool in this session now.".to_owned() } else { format!("call_tool runs: {}.", names.join(", ")) };
+        let runs = if names.is_empty() {
+            "call_tool runs no tool in this session now.".to_owned()
+        } else if names.len() <= NOT_FOUND_MAX_NAMES {
+            format!("call_tool runs: {}.", names.join(", "))
+        } else {
+            let shown = nearest_names(requested, &names, NOT_FOUND_MAX_NAMES);
+            let more = names.len() - shown.len();
+            format!("call_tool runs: {} (+{more} more).", shown.join(", "))
+        };
         format!("{runs} load_tool {{names}} shows a tool's parameters.")
     }
 
@@ -698,7 +775,7 @@ impl CallTool {
             }
             CallResolution::Excluded(reason) => return Err(bridge_error("TOOL_EXCLUDED", reason)),
             CallResolution::NotFound => {
-                return Err(bridge_error("TOOL_NOT_FOUND", format!("no tool named \"{name}\" is available in this session. {}", self.callable(thread))));
+                return Err(bridge_error("TOOL_NOT_FOUND", format!("no tool named \"{name}\" is available in this session. {}", self.callable(thread, name))));
             }
             CallResolution::Unavailable(canonical) => {
                 return Err(bridge_error("TOOL_UNAVAILABLE", format!("tool \"{canonical}\" is unavailable in the current session catalog; no call was sent.")));
@@ -918,5 +995,38 @@ mod tests {
         assert!(err.message_for_model.starts_with("Error: INVALID_CONTINUATION:"));
         let err = describe(&c, &thread(), &json!({"names": ["a", "@continue:AAAA"]})).unwrap_err();
         assert_eq!(err.message_for_model, "Error: INVALID_ARGUMENTS: pass a continuation token alone in names.");
+    }
+
+    #[tokio::test]
+    async fn call_tool_not_found_caps_large_rosters_and_suggests_nearest_names() {
+        struct Never;
+        #[async_trait]
+        impl ToolDispatcher for Never {
+            async fn dispatch(&self, _: &ToolContext, _: &str, _: Value) -> ToolOutcome {
+                panic!("never executed")
+            }
+        }
+        let mut docs: Vec<ToolDoc> = (0..18).map(|i| doc(&format!("tool_{i:02}"), "other tool", 0)).collect();
+        docs.push(doc("mcp__gmail__list", "list mail", 0));
+        docs.push(doc("mcp__gmail__send", "send mail", 0));
+        let tool = CallTool::new(Arc::new(Catalog(docs)), Arc::new(Never));
+        let ctx = super::super::tests::ctx();
+        let err = tool.call(&ctx, json!({"name": "gmail_send", "arguments": {}})).await.unwrap_err().message_for_model;
+        assert!(err.starts_with("Error: TOOL_NOT_FOUND: no tool named \"gmail_send\""), "{err}");
+        assert!(err.contains("(+12 more)"), "must cap the listed roster at {NOT_FOUND_MAX_NAMES}: {err}");
+        let listed = err.split("call_tool runs: ").nth(1).unwrap().split(" (+12 more)").next().unwrap();
+        let names: Vec<&str> = listed.split(", ").collect();
+        assert_eq!(names.len(), NOT_FOUND_MAX_NAMES, "{err}");
+        assert!(names.contains(&"mcp__gmail__send") && names.contains(&"mcp__gmail__list"), "nearest names must surface first: {names:?}");
+    }
+
+    #[test]
+    fn load_tool_spec_documents_mcp_server_prefix_and_keeps_read_only_hint() {
+        let tool = LoadTool::new(Arc::new(catalog()));
+        let spec = tool.spec();
+        assert!(spec.description.contains("mcp__<server>"), "{}", spec.description);
+        let names_desc = spec.input_schema["properties"]["names"]["description"].as_str().expect("names description");
+        assert!(names_desc.contains("mcp__<server>"), "{names_desc}");
+        assert_eq!(spec.annotations.read_only_hint, Some(true));
     }
 }

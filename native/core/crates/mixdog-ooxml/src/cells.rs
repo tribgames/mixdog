@@ -313,6 +313,8 @@ pub struct CellRecord {
     pub value: CellValue,
     /// The flag that tells a reader that `'1,234'` is text Excel will not sum, rather than the number it looks like.
     pub text_type: bool,
+    /// True when the cell stores an Excel error value (`t="e"`, e.g. `#REF!`, `#DIV/0!`).
+    pub error_type: bool,
     pub formula: Option<FormulaInfo>,
     pub style: Option<Value>,
 }
@@ -325,6 +327,8 @@ impl CellRecord {
         record.insert("value".to_owned(), self.value.to_json());
         if self.text_type {
             record.insert("dataType".to_owned(), Value::from("text"));
+        } else if self.error_type {
+            record.insert("dataType".to_owned(), Value::from("error"));
         }
         if let Some(info) = &self.formula {
             record.insert("formula".to_owned(), Value::from(info.formula.as_str()));
@@ -363,6 +367,7 @@ fn cell_record(cell: &SheetCell<'_>, strings: &[String], styles: Option<&[Value]
         reference: cell.reference.to_owned(),
         value,
         text_type: matches!(cell_type.as_str(), "s" | "str" | "inlineStr"),
+        error_type: cell_type == "e",
         formula: if formula.is_empty() { None } else { Some(FormulaInfo { formula, cached_value, cache_state }) },
         style,
     }
@@ -491,20 +496,180 @@ pub struct FormulaReference {
     pub path: String,
 }
 
-static FORMULA_REFERENCE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"(?:(?:'([^']+)'|([A-Za-z0-9_ .-]+))!)?\$?([A-Z]{1,3})\$?([1-9]\d*)", "g"));
+fn is_formula_ident_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '.')
+}
 
-/// `formulaReferences(formula, currentSheet)`: the cells a formula names, each once (the sheet and cell compared without
-/// regard to case), in the order they appear; a cell without a sheet is on `current_sheet`.
+fn parse_formula_cell_at(formula: &str, pos: usize) -> Option<(String, usize)> {
+    let bytes = formula.as_bytes();
+    let mut i = pos;
+    if i < bytes.len() && bytes[i] == b'$' {
+        i += 1;
+    }
+    let col_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+        i += 1;
+    }
+    let col_len = i - col_start;
+    if !(1..=3).contains(&col_len) {
+        return None;
+    }
+    let col = formula[col_start..i].to_ascii_uppercase();
+    let mut col_num = 0u32;
+    for b in col.bytes() {
+        col_num = col_num * 26 + u32::from(b - b'A' + 1);
+    }
+    if col_num == 0 || col_num > 16_384 {
+        return None;
+    }
+    if i < bytes.len() && bytes[i] == b'$' {
+        i += 1;
+    }
+    let row_start = i;
+    if i >= bytes.len() || !bytes[i].is_ascii_digit() || bytes[i] == b'0' {
+        return None;
+    }
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let row: u32 = formula[row_start..i].parse().ok()?;
+    if row == 0 || row > 1_048_576 {
+        return None;
+    }
+    if let Some(next) = formula[i..].chars().next()
+        && (is_formula_ident_char(next) || matches!(next, '!' | '('))
+    {
+        return None;
+    }
+    Some((format!("{col}{row}"), i))
+}
+
+/// `formulaReferences(formula, currentSheet)`: the cells and ranges a formula names, each once (the sheet and reference
+/// compared without regard to case), in the order they appear; a reference without a sheet is on `current_sheet`.
 pub fn formula_references(formula: &str, current_sheet: &str) -> Vec<FormulaReference> {
+    let bytes = formula.as_bytes();
     let mut references = Vec::new();
     let mut seen = HashSet::new();
-    for found in FORMULA_REFERENCE.captures_iter(formula) {
-        let sheet = found.get(1).filter(|text| !text.is_empty()).or_else(|| found.get(2).filter(|text| !text.is_empty())).unwrap_or(current_sheet);
-        let reference = format!("{}{}", found.get(3).unwrap_or(""), found.get(4).unwrap_or(""));
-        if !seen.insert(js_to_lowercase(&format!("{sheet}!{reference}"))) {
-            continue;
+    let mut push_ref = |sheet: &str, reference: String, is_range: bool| {
+        if seen.insert(js_to_lowercase(&format!("{sheet}!{reference}"))) {
+            let kind = if is_range { "range" } else { "cell" };
+            references.push(FormulaReference { sheet: sheet.to_owned(), path: format!("/sheet[{sheet}]/{kind}[{reference}]"), reference });
         }
-        references.push(FormulaReference { sheet: sheet.to_owned(), path: format!("/sheet[{sheet}]/cell[{reference}]"), reference });
+    };
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'"' {
+                            i += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'\'' => {
+                i += 1;
+                let mut sheet = String::new();
+                let mut closed = false;
+                while i < bytes.len() {
+                    let ch = formula[i..].chars().next().unwrap();
+                    if ch == '\'' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'\'' {
+                            sheet.push('\'');
+                            i += 1;
+                            continue;
+                        }
+                        closed = true;
+                        break;
+                    }
+                    sheet.push(ch);
+                    i += ch.len_utf8();
+                }
+                if closed && i < bytes.len() && bytes[i] == b'!' {
+                    i += 1;
+                    if let Some((first, next)) = parse_formula_cell_at(formula, i) {
+                        if bytes.get(next) == Some(&b':')
+                            && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
+                        {
+                            push_ref(&sheet, format!("{first}:{second}"), true);
+                            i = after;
+                        } else {
+                            push_ref(&sheet, first, false);
+                            i = next;
+                        }
+                    }
+                }
+            }
+            b'#' => {
+                // Skip error literals like #REF!, #DIV/0!, #NAME?.
+                i += 1;
+                while i < bytes.len() {
+                    let ch = formula[i..].chars().next().unwrap();
+                    if ch.is_alphanumeric() || matches!(ch, '/' | '_' | '!' | '?') {
+                        i += ch.len_utf8();
+                        if matches!(ch, '!' | '?') {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                let ch = formula[i..].chars().next().unwrap();
+                let prev = formula[..i].chars().next_back();
+                let starts_token = !prev.is_some_and(|p| is_formula_ident_char(p) || p == '#');
+                if starts_token && ch != '$' && is_formula_ident_char(ch) {
+                    let mut end = i;
+                    while end < bytes.len() {
+                        let c = formula[end..].chars().next().unwrap();
+                        if !is_formula_ident_char(c) {
+                            break;
+                        }
+                        end += c.len_utf8();
+                    }
+                    if bytes.get(end) == Some(&b'!') {
+                        let sheet = &formula[i..end];
+                        i = end + 1;
+                        if let Some((first, next)) = parse_formula_cell_at(formula, i) {
+                            if bytes.get(next) == Some(&b':')
+                                && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
+                            {
+                                push_ref(sheet, format!("{first}:{second}"), true);
+                                i = after;
+                            } else {
+                                push_ref(sheet, first, false);
+                                i = next;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if starts_token
+                    && (ch == '$' || ch.is_ascii_alphabetic())
+                    && let Some((first, next)) = parse_formula_cell_at(formula, i)
+                {
+                    if bytes.get(next) == Some(&b':')
+                        && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
+                    {
+                        push_ref(current_sheet, format!("{first}:{second}"), true);
+                        i = after;
+                    } else {
+                        push_ref(current_sheet, first, false);
+                        i = next;
+                    }
+                    continue;
+                }
+                i += ch.len_utf8();
+            }
+        }
     }
     references
 }
@@ -1091,8 +1256,30 @@ mod tests {
         let summary: Vec<(&str, &str, &str)> = found.iter().map(|f| (f.sheet.as_str(), f.reference.as_str(), f.path.as_str())).collect();
         assert_eq!(
             summary,
-            [("Main", "A1", "/sheet[Main]/cell[A1]"), ("Main", "B2", "/sheet[Main]/cell[B2]"), ("Q1 Sales", "C3", "/sheet[Q1 Sales]/cell[C3]"),]
+            [
+                ("Main", "A1:B2", "/sheet[Main]/range[A1:B2]"),
+                ("Q1 Sales", "C3", "/sheet[Q1 Sales]/cell[C3]"),
+                ("Data", "C3", "/sheet[Data]/cell[C3]"),
+                ("Main", "A1", "/sheet[Main]/cell[A1]"),
+            ]
         );
+    }
+
+    #[test]
+    fn formula_references_keep_ranges_whole_and_ignore_strings_and_functions() {
+        let found = formula_references("=SUM(B2:B5)+ATAN2(1,1)+LOG10(10)+LEN(\"A1\")+IFERROR(B2:B5,#REF!)", "Model");
+        let summary: Vec<(&str, &str, &str)> = found.iter().map(|f| (f.sheet.as_str(), f.reference.as_str(), f.path.as_str())).collect();
+        assert_eq!(summary, [("Model", "B2:B5", "/sheet[Model]/range[B2:B5]")]);
+    }
+
+    #[test]
+    fn error_cells_report_error_data_type() {
+        let xml = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"e\"><f>Sheet2!A1</f><v>#REF!</v></c></row></sheetData></worksheet>";
+        let records = cell_records(xml, &[], None);
+        assert_eq!(records.len(), 1);
+        let json = records[0].to_json();
+        assert_eq!(json["value"], "#REF!");
+        assert_eq!(json["dataType"], "error");
     }
 
     #[test]

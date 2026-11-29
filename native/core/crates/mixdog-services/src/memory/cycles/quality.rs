@@ -156,7 +156,10 @@ pub fn parse_cycle1_line_format(raw: &str) -> Option<Vec<Parsed>> {
     let mut chunks = Vec::new();
     for line in lines {
         let parts: Vec<&str> = line.split('|').collect();
-        if parts.len() < 4 || !list.is_match(js_trim(parts[0])) {
+        if parts.len() < 4
+            || !list.is_match(js_trim(parts[0]))
+            || (parts.len() > 4 && parts[3..].iter().any(|p| VALID_CATEGORY.contains(&js_trim(p).to_lowercase().as_str())))
+        {
             chunks.push(Parsed { parse_error: Some("invalid_line_format"), ..Parsed::default() });
             continue;
         }

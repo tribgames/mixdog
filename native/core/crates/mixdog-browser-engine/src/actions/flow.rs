@@ -32,6 +32,11 @@ const MAX_WAIT_MS: i64 = 30_000;
 #[async_trait]
 pub trait WaitReport: Send + Sync {
     async fn snapshot(&self) -> Result<ToolReply, ActionError>;
+
+    /// Diagnostic snapshot on wait timeout; captures the page even if the caller asked `snapshot: "none"`.
+    async fn timeout_snapshot(&self) -> Result<ToolReply, ActionError> {
+        self.snapshot().await
+    }
 }
 
 /// A condition of the command: a string, trimmed; anything else is not given.
@@ -109,7 +114,7 @@ pub async fn wait(page: &Page<'_>, cancel: &CancelView, command: &Value, report:
         let waited = describe(expected);
         let mut outcome = String::new();
         if !internal_step {
-            outcome = match report.snapshot().await {
+            outcome = match report.timeout_snapshot().await {
                 Ok(reply) => reply.text,
                 Err(error) => {
                     if cancel.is_cancelled() {
@@ -126,7 +131,8 @@ pub async fn wait(page: &Page<'_>, cancel: &CancelView, command: &Value, report:
     let elapsed = started.elapsed().as_millis();
     let mut reply = if internal_step { ToolReply::default() } else { report.snapshot().await? };
     throw_if_cancelled(cancel)?;
-    reply.text = format!("Condition met after {elapsed}ms.\n\n{}", reply.text);
+    reply.text =
+        if reply.text.is_empty() { format!("Condition met after {elapsed}ms.") } else { format!("Condition met after {elapsed}ms.\n\n{}", reply.text) };
     Ok(reply)
 }
 

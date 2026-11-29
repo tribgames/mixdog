@@ -13,7 +13,7 @@ import {
   transferExplorerEntries,
   trashExplorerEntries,
 } from './explorer-mutations';
-import { errorMessage } from './editor-pane-session-errors';
+import { fileErrorCode } from '../shared/file-error-codes';
 import {
   explorerAbsolutePath,
   explorerGitDecorations,
@@ -23,7 +23,7 @@ import {
 import { COMPOSER_PROJECT_PATHS_MIME } from './composer-support';
 import { confirmAction } from './app-confirm';
 import { t } from './i18n';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { openEditorFileExternally } from './editor-external-file';
 import { DownloadSessionContext, startFolderDownload, startProjectFileDownload } from './project-file-download';
 import { isSshConnectionWindow } from './desktop-connection';
@@ -54,6 +54,31 @@ export { SetiFileIcon };
 /** How a file row's single click opens the file: a touch tap pins it (touch
  *  has no double-click to pin with), any other pointer opens the preview tab
  *  and a double-click pins it. */
+/** A failed Explorer change: an entry another program holds open says so;
+ *  an unclassified cause heads with the change that failed. */
+function explorerChangeNotice(reason: unknown, name: string, failedChange: string): ScreenNotice {
+  if (fileErrorCode(reason) === 'EBUSY') {
+    return { summary: t('{{name}} is in use by another program. Close it, then try again.', { name }), error: reason };
+  }
+  return { failed: failedChange, error: reason };
+}
+
+/** What a partly failed batch names: its one entry, or how many failed. */
+function failedLabel(failed: readonly string[]): string {
+  return failed.length === 1
+    ? failed[0].split('/').at(-1) || failed[0]
+    : t('{{count}} items', { count: failed.length });
+}
+
+function transferNotice(reason: unknown, failed: readonly string[], copy: boolean): ScreenNotice {
+  const name = failedLabel(failed);
+  return explorerChangeNotice(
+    reason,
+    name,
+    copy ? t("Couldn't copy {{name}}.", { name }) : t("Couldn't move {{name}}.", { name })
+  );
+}
+
 function explorerOpenMode(pointerType: string | undefined): 'preview' | 'pinned' {
   return pointerType === 'touch' ? 'pinned' : 'preview';
 }
@@ -519,7 +544,7 @@ export const FilesRootPane = memo(function FilesRootPane({
   const editingRef = useRef<ExplorerEdit | null>(null);
   editingRef.current = editing;
   const [editValue, setEditValue] = useState('');
-  const [mutationError, setMutationError] = useState('');
+  const [mutationError, setMutationError] = useState<ScreenNotice>('');
   const [clipboard, setClipboard] = useState<{ rels: string[]; cut: boolean } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const rowEls = useRef(new Map<string, HTMLButtonElement>());
@@ -670,7 +695,11 @@ export const FilesRootPane = memo(function FilesRootPane({
         : api?.renameProjectEntry?.(projectPath, edit.rel, value);
       void renamed
         ?.then(() => selectOnly(edit.parentRel ? `${edit.parentRel}/${value}` : value))
-        .catch((reason) => setMutationError(errorMessage(reason)))
+        .catch((reason) =>
+          setMutationError(
+            explorerChangeNotice(reason, edit.initial, t("Couldn't rename {{name}}.", { name: edit.initial }))
+          )
+        )
         .finally(() => refreshDir(edit.parentRel));
       return;
     }
@@ -686,7 +715,7 @@ export const FilesRootPane = memo(function FilesRootPane({
         if (!dir) openFile(created.finalRel, 'preview');
       })
       .catch((reason) => {
-        setMutationError(errorMessage(reason));
+        setMutationError(explorerChangeNotice(reason, value, t("Couldn't create {{name}}.", { name: value })));
         refreshDir(edit.parentRel);
       });
   };
@@ -715,7 +744,10 @@ export const FilesRootPane = memo(function FilesRootPane({
       // Only what survived the delete stays selected, ready for a retry.
       setSelected(new Set(failed));
       setFocusedRel(failed[0] || '');
-      if (firstError !== undefined) setMutationError(errorMessage(firstError));
+      if (firstError !== undefined) {
+        const name = failedLabel(failed);
+        setMutationError(explorerChangeNotice(firstError, name, t("Couldn't delete {{name}}.", { name })));
+      }
       refreshParentsOf(rels);
     })();
   };
@@ -745,7 +777,7 @@ export const FilesRootPane = memo(function FilesRootPane({
     // A cut is consumed by its paste; entries that could not move stay cut so
     // the next paste retries exactly them.
     if (clipboard.cut) setClipboard(failed.length ? { rels: failed, cut: true } : null);
-    if (firstError !== undefined) setMutationError(errorMessage(firstError));
+    if (firstError !== undefined) setMutationError(transferNotice(firstError, failed, copy));
     settleTransfer(targetDirRel, ops);
   };
   const clearHoverExpand = () => {
@@ -780,7 +812,7 @@ export const FilesRootPane = memo(function FilesRootPane({
     // Whatever failed to land stays selected where it still is.
     setSelected(new Set(failed));
     setFocusedRel(failed[0] || '');
-    if (firstError !== undefined) setMutationError(errorMessage(firstError));
+    if (firstError !== undefined) setMutationError(transferNotice(firstError, failed, copy));
   };
   /** Right-click on the root header or empty tree space: New File / New
    *  Folder / Paste into the project root. */
@@ -857,7 +889,9 @@ export const FilesRootPane = memo(function FilesRootPane({
     ) : null;
   const firstFocusableRel = focusedRel || navRows[0]?.rel || '';
   const rowNode = (row: ExplorerRow): ReactNode => {
-    if (row.error) return <ErrorNotice key={row.rel} error={row.error} role="status" />;
+    if (row.error) {
+      return <ErrorNotice key={row.rel} failed={t("Couldn't list this folder.")} error={row.error} role="status" />;
+    }
     const badge = row.dir ? undefined : gitFiles.get(row.rel);
     const handlers: ExplorerRowHandlers = {
       onDragStart: (event) => {
@@ -1029,7 +1063,7 @@ export const FilesRootPane = memo(function FilesRootPane({
               {t('Empty folder.')}
             </p>
           )}
-          {mutationError && <ErrorNotice error={mutationError} />}
+          {mutationError && <ErrorNotice {...screenNoticeProps(mutationError)} />}
         </div>
         {visibleMenu &&
           explorerContextMenu({

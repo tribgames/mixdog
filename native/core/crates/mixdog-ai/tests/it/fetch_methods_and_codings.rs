@@ -200,7 +200,7 @@ async fn more_than_five_codings_are_a_refused_response_not_an_unreachable_provid
     assert_eq!(error.transport, Some(TransportFault::TooManyEncodings));
     assert_eq!(error.message, "too many content-encodings in response: 6, maximum allowed is 5");
     let shown = present_error_text(&ErrorView::from(&error), &PresentOptions::default());
-    assert_eq!(shown, "The provider's response could not be decoded: too many content encodings.");
+    assert_eq!(shown, "Couldn't decode the provider's response: too many content encodings.");
     assert!(body_of(&["identity, identity, identity, identity, identity"], b"x").await.is_ok(), "five is the most allowed");
 }
 
@@ -211,7 +211,7 @@ async fn a_body_that_does_not_decode_is_a_refused_response_and_a_dead_connection
     let error = body_of(&["gzip"], b"this is plain text, not compressed data").await.expect_err("corrupt");
     assert_eq!(error.transport, Some(TransportFault::CorruptBody));
     let shown = |e: &mixdog_core_api::domain::provider::ProviderError| present_error_text(&ErrorView::from(e), &PresentOptions::default());
-    assert_eq!(shown(&error), "The provider's response could not be decoded: the compressed body is corrupt.");
+    assert_eq!(shown(&error), "Couldn't decode the provider's response: the compressed response is corrupt.");
     let refused = mixdog_core_api::domain::provider::ProviderError::transport(TransportFault::Connect { os_code: None }, DeliveryState::NotSent);
     assert_eq!(shown(&refused), "Could not reach the provider.");
 }

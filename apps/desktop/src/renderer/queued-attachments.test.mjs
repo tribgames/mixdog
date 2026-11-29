@@ -24,7 +24,9 @@ const ORIGINAL = 'data:image/png;base64,BBBB';
 
 async function mount(item, named) {
   const calls = { reads: [], saves: [], toasts: [] };
-  window.addEventListener(DESKTOP_TOAST_EVENT, (event) => calls.toasts.push(event.detail.text));
+  window.addEventListener(DESKTOP_TOAST_EVENT, (event) =>
+    calls.toasts.push([event.detail.text, event.detail.details].filter(Boolean).join('\n'))
+  );
   window.mixdogDesktop = {
     // The host serves only ids the session's transcript names.
     readSessionAttachment: async (session, id) => {
@@ -133,5 +135,6 @@ test('a settled message whose attachment the host refuses still reports the fail
   t.after(unmount);
   await saveEach(host);
   assert.equal(calls.toasts.length, 2);
-  assert.match(calls.toasts[0], /no such attachment/);
+  // The fixed headline, with the host's refusal as the toast's details.
+  assert.match(calls.toasts[0], /^Action failed\n.*no such attachment/);
 });

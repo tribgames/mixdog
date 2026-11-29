@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "agentHidden": false
   },
-  "description": "Run scoped agent work as background tasks. A started turn returns task_id; a follow-up queued behind busy work returns its target and queue depth, not a new task ID. Reuse one tag for one scope for its whole lifetime; give distinct tags only to independent scopes. Never mint a new tag because a session expired or was lost — same-tag spawn respawns it with the full brief. Use status for progress, and read only to recover a missing notification. Waiting: task. An idle agent is resumed by send; close or cleanup closes it. Heartbeat turns cannot spawn or send.",
+  "description": "Run scoped agents as background tasks. Started turn returns task_id; queued follow-up returns target and queue depth. Reuse one tag per scope lifetime; distinct tags only for independent scopes. Never mint a new tag on expiry/loss — same-tag spawn continues open session or resumes/respawns reaped one; close first for fresh. Status for progress; read only for missed notification. Wait: task. send resumes idle; close/cancel/cleanup closes. Heartbeats cannot spawn/send.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -25,23 +25,27 @@
           "read",
           "cleanup"
         ],
-        "description": "New spawn requires agent and one of prompt/message/file; send requires tag and one of prompt/message/file. read/close/cancel require task_id or tag. Status with a target omits the result; without a target it is the same as list. cleanup closes idle agents whose result was delivered. In list, tag filters the inactive sections by substring."
+        "description": "spawn: agent + prompt/message/file; send: tag/sessionId + prompt/message/file; read/close/cancel: task_id/tag/sessionId (cancel closes + cancels tasks). status: target omits result, none=list. cleanup closes delivered idle agents. list: tag filters inactive."
       },
       "task_id": {
         "type": "string",
-        "description": "Task ID returned by spawn/send."
+        "description": "From spawn/send."
       },
       "agent": {
         "type": "string",
-        "description": "Workflow agent id; same-tag reuse can inherit it."
+        "description": "Workflow agent id; same-tag reuse inherits."
       },
       "tag": {
         "type": "string",
-        "description": "Stable scope handle; never derive a variant by appending a number or suffix. spawn generates one when omitted."
+        "description": "Stable scope handle; never append suffixes. spawn generates if omitted."
+      },
+      "sessionId": {
+        "type": "string",
+        "description": "Worker session id; target for send/status/read/close/cancel."
       },
       "prompt": {
         "type": "string",
-        "description": "Spawn task brief: concise, essentials only; what, never how."
+        "description": "Spawn brief: concise, what not how."
       },
       "message": {
         "type": "string",
@@ -49,15 +53,15 @@
       },
       "file": {
         "type": "string",
-        "description": "Path to task text; used instead of prompt/message."
+        "description": "Task text path instead of prompt/message."
       },
       "cwd": {
         "type": "string",
-        "description": "Project directory for a new or respawned agent."
+        "description": "Project dir for new/respawned agent."
       },
       "context": {
         "type": "string",
-        "description": "Extra context for the spawn/send turn."
+        "description": "Extra context for spawn/send."
       },
       "attachments": {
         "type": "array",
@@ -65,23 +69,31 @@
           "type": "string"
         },
         "maxItems": 8,
-        "description": "spawn/send: files to attach (images, PDF/Office, text): a conversation attachment's file name or [attachment:id], or a path inside your folders. Produced files come back as paths; forward them by path."
+        "description": "spawn/send: file name, [attachment:id], or allowed path. Forward produced files by path."
       },
       "model": {
         "type": "string",
-        "description": "Spawn only, and only when the user explicitly names a model: runs this one spawn on it instead of the agent's preset route. Id, display name, or words of it; ambiguous or unknown names fail with candidates. The agent still supplies role and permissions."
+        "description": "spawn only, when user names a model: overrides preset route (id/name; unknown fails with candidates). Agent keeps role/permissions."
       },
       "provider": {
         "type": "string",
-        "description": "Narrows model to one provider; requires model."
+        "description": "Provider filter; needs model."
       },
       "effort": {
         "type": "string",
-        "description": "Reasoning effort for an explicit model."
+        "description": "Reasoning effort; needs model."
       },
       "fast": {
         "type": "boolean",
-        "description": "Fast mode for an explicit model; needs model."
+        "description": "Fast mode; needs model."
+      },
+      "force": {
+        "type": "boolean",
+        "description": "cleanup: also prune finished task records early."
+      },
+      "recover": {
+        "type": "boolean",
+        "description": "list/send/close/cleanup: rescan disk sessions."
       }
     },
     "required": [

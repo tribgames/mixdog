@@ -345,13 +345,15 @@ impl ApiKeyStore {
 /// A key read that never ran: transient, and not the statement that no key is configured.
 fn unread_key(provider: &str, error: &VaultError) -> ProviderError {
     let mut err = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
-    err.message = format!("The API key for {provider} could not be read: {error}.");
+    let name = crate::service::error_text::provider_display_name(provider);
+    err.message = format!("The API key for {name} could not be read: {error}.");
     err
 }
 
 fn missing_key(provider: &str) -> ProviderError {
     let mut err = ProviderError::new(ErrorKind::Auth, DeliveryState::NotSent);
-    err.message = format!("No API key is configured for {provider}.");
+    let name = crate::service::error_text::provider_display_name(provider);
+    err.message = format!("No API key is configured for {name}.");
     err
 }
 

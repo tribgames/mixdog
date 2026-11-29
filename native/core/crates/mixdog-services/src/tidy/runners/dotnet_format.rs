@@ -27,48 +27,16 @@ fn first<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().find_map(|k| v.get(*k).filter(|x| !x.is_null()))
 }
 
-/// Parses a `dotnet format --report` JSON document.
-pub fn parse_dotnet_format_report(json_text: &str, cwd: &Path) -> RunnerResult {
+/// The files a `dotnet format --report` JSON document names: each would be reformatted.
+pub fn parse_dotnet_format_report(json_text: &str, cwd: &Path) -> Vec<String> {
     let text = mixdog_js::js_trim(json_text);
-    let Ok(payload) = serde_json::from_str::<Value>(text) else { return RunnerResult::default() };
-    let (mut diagnostics, mut files) = (Vec::new(), Vec::new());
-    for row in rows_of(&payload) {
-        let path = first(&row, &["FilePath", "filePath", "FileName", "fileName"]).and_then(Value::as_str).unwrap_or("");
-        let file = to_rel(cwd, path);
-        if file.is_empty() {
-            continue;
-        }
-        files.push(file.clone());
-        let changes = first(&row, &["FileChanges", "fileChanges", "Changes", "changes"]).and_then(Value::as_array).cloned().unwrap_or_default();
-        if changes.is_empty() {
-            diagnostics.push(diagnostic(DiagnosticInit {
-                file: &file,
-                code: ID,
-                message: "dotnet-format would reformat this file",
-                severity: "warning",
-                fixable: true,
-                ..Default::default()
-            }));
-            continue;
-        }
-        for change in changes {
-            let message = first(&change, &["FormatDescription", "formatDescription", "Message", "message"])
-                .and_then(Value::as_str)
-                .map(mixdog_js::js_trim)
-                .filter(|m| !m.is_empty())
-                .unwrap_or("dotnet-format would reformat this file");
-            diagnostics.push(diagnostic(DiagnosticInit {
-                file: &file,
-                line: number(first(&change, &["LineNumber", "lineNumber", "Line", "line"])),
-                col: number(first(&change, &["CharNumber", "charNumber", "Column", "column"])),
-                code: ID,
-                message,
-                severity: "warning",
-                fixable: true,
-            }));
-        }
-    }
-    RunnerResult { diagnostics, changed_files: unique_paths(files), ..Default::default() }
+    let Ok(payload) = serde_json::from_str::<Value>(text) else { return Vec::new() };
+    unique_paths(
+        rows_of(&payload)
+            .iter()
+            .map(|row| to_rel(cwd, first(row, &["FilePath", "filePath", "FileName", "fileName"]).and_then(Value::as_str).unwrap_or("")))
+            .filter(|file| !file.is_empty()),
+    )
 }
 
 /// True when `dotnet` is missing or too old for `format whitespace --folder`.
@@ -168,15 +136,13 @@ pub struct DotnetFormat;
 mod tests {
     use super::*;
 
+    /// A file to format is named once, as a file to format, however many changes it holds.
     #[test]
-    fn report_rows_become_per_change_diagnostics() {
-        let json = "\u{feff}[{\"FilePath\":\"/r/a.cs\",\"FileChanges\":[{\"LineNumber\":3,\"CharNumber\":5,\"FormatDescription\":\"Fix whitespace\"}]},{\"FilePath\":\"/r/b.cs\",\"FileChanges\":[]}]";
-        let out = parse_dotnet_format_report(json, Path::new("/r"));
-        assert_eq!(out.changed_files, ["a.cs", "b.cs"]);
-        assert_eq!((out.diagnostics[0].line, out.diagnostics[0].col, out.diagnostics[0].message.as_str()), (3, 5, "Fix whitespace"));
-        assert_eq!(out.diagnostics[1].message, "dotnet-format would reformat this file");
-        assert!(parse_dotnet_format_report("nope", Path::new("/r")).diagnostics.is_empty());
-        assert_eq!(parse_dotnet_format_report("{\"documentReports\":[{\"filePath\":\"/r/c.cs\"}]}", Path::new("/r")).changed_files, ["c.cs"]);
+    fn report_rows_name_the_files_to_format() {
+        let json = "\u{feff}[{\"FilePath\":\"/r/a.cs\",\"FileChanges\":[{\"LineNumber\":3,\"CharNumber\":5,\"FormatDescription\":\"Fix whitespace\"},{\"LineNumber\":4}]},{\"FilePath\":\"/r/b.cs\",\"FileChanges\":[]}]";
+        assert_eq!(parse_dotnet_format_report(json, Path::new("/r")), ["a.cs", "b.cs"]);
+        assert!(parse_dotnet_format_report("nope", Path::new("/r")).is_empty());
+        assert_eq!(parse_dotnet_format_report("{\"documentReports\":[{\"filePath\":\"/r/c.cs\"}]}", Path::new("/r")), ["c.cs"]);
     }
 
     #[test]
@@ -217,7 +183,7 @@ mod cleanup_tests {
 
 async fn run_spawns(req: &RunRequest, verify: bool, spawns: &[Spawn1], root: &Path) -> RunnerResult {
     let lane = req.lane;
-    let (mut diagnostics, mut changed, mut stderr) = (Vec::new(), Vec::new(), String::new());
+    let (mut changed, mut stderr) = (Vec::new(), String::new());
     for (index, spawn) in spawns.iter().enumerate() {
         let report = root.join(format!("report-{index}.json"));
         let mut args = req.args.clone();
@@ -249,20 +215,14 @@ async fn run_spawns(req: &RunRequest, verify: bool, spawns: &[Spawn1], root: &Pa
         };
         let parsed = parse_dotnet_format_report(&text, &req.cwd);
         // With `--verify-no-changes` a non-zero exit is "would change": one with nothing reported is not.
-        if parsed.changed_files.is_empty() && parsed.diagnostics.is_empty() && r.code != 0 {
+        if parsed.is_empty() && r.code != 0 {
             return engine_stopped(format!("{ID} did not complete: {}", said(&r)));
         }
-        diagnostics.extend(parsed.diagnostics);
-        changed.extend(parsed.changed_files);
+        changed.extend(parsed);
     }
     let unique = unique_paths(changed);
     let t = if unique.is_empty() { tail600(&stderr) } else { String::new() };
-    RunnerResult {
-        diagnostics: if verify { diagnostics } else { Vec::new() },
-        changed_files: if verify { unique } else { Vec::new() },
-        stderr_tail: t,
-        ..Default::default()
-    }
+    RunnerResult { changed_files: if verify { unique } else { Vec::new() }, stderr_tail: t, ..Default::default() }
 }
 
 async fn invoke(req: &RunRequest, verify: bool) -> RunnerResult {

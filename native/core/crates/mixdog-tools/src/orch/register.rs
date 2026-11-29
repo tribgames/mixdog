@@ -90,10 +90,10 @@ pub fn tools(s: Services) -> Vec<Arc<dyn Tool>> {
         Arc::new(ServiceTool::setup(s.setup)),
         Arc::new(ServiceTool::media(s.media)),
         Arc::new(ServiceTool::tidy(s.tidy)),
-        Arc::new(OfficeTool::new(s.ext_pool, s.office_writes, s.data_dir)),
+        Arc::new(OfficeTool::new(s.ext_pool, s.office_writes, s.data_dir.clone())),
         Arc::new(BrowserTool::browser(s.host.clone())),
         Arc::new(BrowserTool::devtools(s.host.clone())),
-        Arc::new(VisualizeTool::new(s.host, s.pending)),
+        Arc::new(VisualizeTool::new(s.host, s.pending).with_data_dir(s.data_dir)),
         Arc::new(TerminalTool::new(s.terminals, s.command_policy)),
     ];
     if let Some(sessions) = s.computer {

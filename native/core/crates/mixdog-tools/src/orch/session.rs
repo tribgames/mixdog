@@ -276,6 +276,50 @@ fn check_control_arguments(args: &Value, action: &str, target: &str) -> Result<(
     Ok(())
 }
 
+#[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
+fn validate_session_input(args: &Value, schema: &Value) -> Result<(), ToolError> {
+    let Some(object) = args.as_object() else {
+        return Err(invalid("session", "session must be an object"));
+    };
+    let empty = serde_json::Map::new();
+    let properties = schema.get("properties").and_then(Value::as_object).unwrap_or(&empty);
+    if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+        let extras: Vec<&str> = object.keys().map(String::as_str).filter(|k| !properties.contains_key(*k)).collect();
+        if !extras.is_empty() {
+            return Err(invalid("args", format!("session does not accept field(s): {}", extras.join(", "))));
+        }
+    }
+    if let Some(action_val) = object.get("action")
+        && !action_val.is_null()
+    {
+        let Some(raw) = action_val.as_str() else {
+            return Err(invalid("action", "session.action must be a string"));
+        };
+        let trimmed = mixdog_js::js_trim(raw);
+        if !trimmed.is_empty() {
+            let normalized = trimmed.to_lowercase();
+            let allowed: Vec<&str> =
+                properties.get("action").and_then(|a| a.get("enum")).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+            if !allowed.is_empty() && !allowed.contains(&normalized.as_str()) {
+                return Err(invalid("action", format!("session: unknown action \"{trimmed}\"; action must be one of: {}", allowed.join(", "))));
+            }
+        }
+    }
+    if let Some(worktree) = object.get("worktree")
+        && !worktree.is_null()
+        && let Some(wt_schema) = properties.get("worktree")
+        && let Some(wt_obj) = worktree.as_object()
+        && wt_schema.get("additionalProperties") == Some(&Value::Bool(false))
+    {
+        let wt_props = wt_schema.get("properties").and_then(Value::as_object).unwrap_or(&empty);
+        let extras: Vec<&str> = wt_obj.keys().map(String::as_str).filter(|k| !wt_props.contains_key(*k)).collect();
+        if !extras.is_empty() {
+            return Err(invalid("worktree", format!("session.worktree does not accept field(s): {}", extras.join(", "))));
+        }
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl Tool for SessionTool {
     fn spec(&self) -> &ToolSpec {
@@ -284,6 +328,7 @@ impl Tool for SessionTool {
 
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
+        validate_session_input(&args, &self.spec.input_schema)?;
         let thread = &ctx.thread_id;
         let target = field(&args, "session_id");
         let raw_action = field(&args, "action");
@@ -437,5 +482,28 @@ mod tests {
     fn delegated_workers_are_not_top_level() {
         assert!(is_top_level(SurfaceKind::Lead) && is_top_level(SurfaceKind::Bot));
         assert!(!is_top_level(SurfaceKind::Agent) && !is_top_level(SurfaceKind::Readonly));
+    }
+
+    #[test]
+    fn unknown_action_and_extra_field_are_refused_with_their_names_before_dispatch() {
+        let schema = spec_from_def(include_str!("defs/session.json"), false, &[]).input_schema;
+        let bad_action = validate_session_input(&serde_json::json!({"action": "close", "session_id": "sess_other"}), &schema)
+            .expect_err("unknown action refused")
+            .message_for_model;
+        assert!(bad_action.contains("close"), "{bad_action}");
+        assert!(!bad_action.contains("only applies to the current session"), "{bad_action}");
+
+        let extra = validate_session_input(&serde_json::json!({"action": "send", "session_id": "sess_other", "message": "hi"}), &schema)
+            .expect_err("extra field refused")
+            .message_for_model;
+        assert!(extra.contains("message"), "{extra}");
+
+        let extra_wt = validate_session_input(&serde_json::json!({"action": "create", "brief": "hi", "worktree": {"mode": "branch", "extra": 1}}), &schema)
+            .expect_err("extra worktree field refused")
+            .message_for_model;
+        assert!(extra_wt.contains("extra"), "{extra_wt}");
+
+        assert!(validate_session_input(&serde_json::json!({"action": "send", "session_id": "sess_other", "prompt": "hi"}), &schema).is_ok());
+        assert!(validate_session_input(&serde_json::json!({"path": "C:/repo"}), &schema).is_ok());
     }
 }

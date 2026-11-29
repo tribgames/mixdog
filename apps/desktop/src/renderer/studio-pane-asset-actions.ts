@@ -9,7 +9,7 @@ import type { createStudioGenerationActions } from './studio-pane-generation';
 import type { createStudioMediaActions } from './studio-pane-media-actions';
 import { mediaFile } from './studio-pane-support';
 import { callCapability, type MediaAsset, type MediaKind, type StudioApi, type StudioOptions } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
+import { rawNotice, type ScreenNotice } from './ErrorNotice';
 
 type GenerationActions = ReturnType<typeof createStudioGenerationActions>;
 
@@ -52,7 +52,7 @@ export function createStudioAssetActions({
   referenceStore?: StudioReferenceStore;
   removeAsset(asset: MediaAsset): void;
   selected: MediaAsset | null;
-  setError(error: string): void;
+  setError(error: ScreenNotice): void;
   setHoverId(id: string): void;
   setJobs: Dispatch<SetStateAction<StudioMediaJob[]>>;
   setKind(kind: MediaKind): void;
@@ -74,7 +74,7 @@ export function createStudioAssetActions({
       // re-open its queue slot the moment the asset left the gallery.
       setJobs((current) => current.filter((entry) => entry.assetId !== asset.id));
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(rawNotice(reason));
     }
   };
 
@@ -104,7 +104,7 @@ export function createStudioAssetActions({
       setSelected(null);
       promptRef.current?.focus({ preventScroll: true });
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(rawNotice(reason));
     }
   };
 

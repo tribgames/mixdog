@@ -447,9 +447,10 @@ test('a save that fails after its editor closed is reported as a toast', async (
   await act(async () => document.querySelector('[aria-label="Close webhook editor"]').click());
   assert.equal(document.querySelector('.webhooks-editor-dialog'), null);
   await act(async () => write.reject(new Error('save refused')));
+  // The save that failed heads the toast; the host's own error is its details.
   assert.deepEqual(
-    toasts.map(({ tone, text }) => [tone, text]),
-    [['error', 'save refused']]
+    toasts.map(({ tone, text, details }) => [tone, text, details]),
+    [['error', "Couldn't save the webhook.", 'save refused']]
   );
 });
 

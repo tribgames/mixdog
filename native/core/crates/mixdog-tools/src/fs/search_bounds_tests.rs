@@ -135,7 +135,7 @@ async fn find_exact_basename_ranks_by_relative_path_and_reports_omitted() {
     let out = FindTool::new().call(&ctx, json!({ "query": "index.ts", "limit": 1 })).await.unwrap();
     assert_eq!(out.meta.as_ref().unwrap()["complete"], json!(true));
     let (_, text) = text_of(Ok(out));
-    assert_eq!(text, "core-utils/index.ts\n... (top 1; additional matches omitted)");
+    assert_eq!(text, "core-utils/index.ts\n[top 1 of 2 matches; narrow query or raise limit]");
 }
 
 #[tokio::test]
@@ -293,11 +293,11 @@ async fn grep_runs_multi_pattern_and_multi_path_sections_concurrently() {
         ("c/x.txt".to_owned(), b"alpha\n".to_vec()),
     ];
 
-    // Multi-pattern content grep with automatic context (falls back from combined_patterns to per-pattern scans).
+    // Multi-pattern content grep with multiline:true (falls back from combined_patterns to per-pattern scans).
     let state = Arc::new(SpyState { search_barrier: Some(Arc::new(Barrier::new(3))), ..SpyState::default() });
     let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state });
     let ctx = context_seeded(&root, service, seeds.clone()).await;
-    let (failed, text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": ["alpha", "beta", "gamma"], "path": "a" })).await);
+    let (failed, text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": ["alpha", "beta", "gamma"], "path": "a", "multiline": true })).await);
     assert!(!failed, "{text}");
     assert!(text.contains("# grep pattern:\"alpha\"") && text.contains("# grep pattern:\"beta\"") && text.contains("# grep pattern:\"gamma\""), "{text}");
 

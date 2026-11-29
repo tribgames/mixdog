@@ -10,7 +10,7 @@
     "compressible": false,
     "compressibleLossless": true
   },
-  "description": "Replace exact text in one file, one replacement pair per call. old_string must match once unless replace_all is true. Send independent, non-overlapping edits in one response using existing text, not text another edit creates. Widened replacements keep intervening lines verbatim.",
+  "description": "Exact replacement in one file. old_string matches once unless replace_all:true (or N same-response calls share old_string with N distinct new_strings, in order). Normalizes EOL/NFC/smart quotes/dashes/NBSP; trims trailing spaces except .md/.mdx/.diff/.patch; whole-line delete drops EOL. Batch independent edits against existing text; keep intervening lines verbatim.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -19,16 +19,16 @@
       },
       "old_string": {
         "type": "string",
-        "description": "Exact target text. Empty only to create a missing file or fill an empty file; never overwrites non-empty files and is not an absence check."
+        "description": "Target text. Empty only to create/fill empty file; never overwrites."
       },
       "new_string": {
         "type": "string",
-        "description": "Replacement text; may be empty to delete. Must differ from old_string."
+        "description": "Replacement (empty deletes). Must differ unless creating empty file."
       },
       "replace_all": {
         "type": "boolean",
         "default": false,
-        "description": "Replace all occurrences of old_string."
+        "description": "Replace all."
       }
     },
     "required": [

@@ -101,6 +101,8 @@ export interface MediaJob {
   progress: number;
   assetId: string | null;
   error: string | null;
+  /** `error` is the app's own sentence, not the runtime's failure text. */
+  errorWorded?: boolean;
   /** Epoch ms the runtime accepted the job; drives the elapsed-time rail. */
   startedAt?: number;
 }

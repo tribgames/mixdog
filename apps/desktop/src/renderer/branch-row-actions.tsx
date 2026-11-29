@@ -105,7 +105,11 @@ function confirmBranchAction(
   });
 }
 
-const failBranchAction = (error: unknown) => showDesktopToast(worktreeFailureText(worktreeFailure(error)), 'error');
+// A coded worktree refusal is worded by its code; any other failure is raw text.
+const failBranchAction = (error: unknown) => {
+  const failure = worktreeFailure(error);
+  showDesktopToast(worktreeFailureText(failure), 'error', { headline: failure.code !== null });
+};
 
 /** A branch row menu's Merge or Remove worktree folder for `branch`, read and
  *  confirmed as the menu does (a notice or a refusal is a toast; a branch

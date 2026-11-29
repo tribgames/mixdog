@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
 import { t } from './i18n';
 import { InitialSurface } from './InitialSurface';
+import type { ScreenNotice } from './ErrorNotice';
 import {
   AutomationAgentPicker,
   ExecutorAgentPicker,
@@ -275,7 +276,7 @@ function WebhookEditor({
   taskWorkspace: string;
   publicBase: string;
   secret: string;
-  error?: string;
+  error?: ScreenNotice;
   onCancel(): void;
   onSave(entry: RecordValue): void;
   /** Resolves whether the stored webhook took the new value. */
@@ -318,7 +319,7 @@ function WebhookEditor({
   const shownUrl = editing ? endpointUrl(publicBase, draft.name) : previewUrl;
   const [agent, setAgent] = useState(draft.agent);
   const [executor, setExecutor] = useState(draft.executor);
-  const [formError, setFormError] = useState('');
+  const [formError, setFormError] = useState<ScreenNotice>('');
   const projectOptions = automationProjectOptions(projects, shownCwd);
   return (
     <SidebarDialogLayer onClose={onCancel}>
@@ -498,7 +499,7 @@ function WebhookEditor({
                         try {
                           setRotated(generateSigningSecret());
                         } catch (reason) {
-                          setFormError(reason instanceof Error ? reason.message : String(reason));
+                          setFormError({ failed: t("Couldn't create a new secret."), error: reason });
                         }
                       }}
                     >

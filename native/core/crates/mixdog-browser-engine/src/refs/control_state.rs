@@ -186,7 +186,7 @@ impl RefActions {
             Err(ActionableError::Failed(error)) => return Err(error),
             Err(ActionableError::NotActionable(blocker)) => RefError::Refused { reason: blocker.reason, message: blocker.message },
         };
-        Err(with_covered_guidance(&*self.host, &self.page_id, error, &*self.format_snapshot, self.cancel.token()).await)
+        Err(with_covered_guidance(&*self.host, self.snapshot_params.clone(), error, &*self.format_snapshot, self.cancel.token()).await)
     }
 
     /// `setCheckedRef`: makes a checkbox or radio button checked or unchecked with one click, then reads it back. The click is

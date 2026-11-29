@@ -647,18 +647,14 @@ fn stage_request(input: &Object, work_dir: &Path) -> Result<(String, Vec<String>
         return Err(fail("git stage accepts at most 50 change_ids"));
     }
     let Some(snapshot) = stage::get_diff_snapshot(&diff_id) else {
-        return Err(ok(object(json!({
-            "staged": false,
-            "reason": "expired_diff",
-            "hint": "Run git diff with include_stage_ids:true again and use its new diff_id/change_ids."
-        }))));
+        return Err(fail(
+            "git stage refused (expired_diff): diff_id is unknown or expired. Run git diff with include_stage_ids:true again and use its new diff_id/change_ids.",
+        ));
     };
     if snapshot.scope != work_dir {
-        return Err(ok(object(json!({
-            "staged": false,
-            "reason": "scope_mismatch",
-            "hint": "Run git diff with include_stage_ids:true in the current Project and use its diff_id/change_ids."
-        }))));
+        return Err(fail(
+            "git stage refused (scope_mismatch): diff_id belongs to a different Project folder. Run git diff with include_stage_ids:true in the current Project and use its diff_id/change_ids.",
+        ));
     }
     Ok((diff_id, change_ids, snapshot))
 }
@@ -729,12 +725,8 @@ async fn execute_git_stage(locks: &Arc<RepoLocks>, runner: &Runner<'_>, input: &
     }
     let raw = current.out();
     if !stage::diff_snapshot_matches(&snapshot, &raw) {
-        return answer(
-            object(json!({
-                "staged": false,
-                "reason": "stale_diff",
-                "hint": "The working diff changed. Run git diff with include_stage_ids:true again and select current change_ids."
-            })),
+        return noted(
+            fail("git stage refused (stale_diff): the working diff changed. Run git diff with include_stage_ids:true again and select current change_ids."),
             None,
         );
     }
@@ -779,6 +771,20 @@ fn normalized_input(raw: Object) -> Object {
     input
 }
 
+fn batch_failure_header(failed_index: usize, total: usize, label: &str) -> String {
+    let n = failed_index + 1;
+    let mut notes = Vec::new();
+    if n < total {
+        let skipped = if n + 1 == total { format!("command {total} not run") } else { format!("commands {}..{total} not run", n + 1) };
+        notes.push(skipped);
+    }
+    if failed_index > 0 {
+        let ran = if failed_index == 1 { "command 1 already ran".to_owned() } else { format!("commands 1..{failed_index} already ran") };
+        notes.push(ran);
+    }
+    if notes.is_empty() { fail(&format!("command failed: {label}")) } else { fail(&format!("command failed: {label} ({})", notes.join("; "))) }
+}
+
 /// Runs `commands` in order, failing fast; every command is parsed before any runs.
 async fn execute_command_list(call: &CallEnv<'_>, input: &Object, commands: &[JsonValue]) -> String {
     if commands.is_empty() || commands.len() > COMMAND_ARRAY_LIMIT {
@@ -787,11 +793,11 @@ async fn execute_command_list(call: &CallEnv<'_>, input: &Object, commands: &[Js
     let mut plans = Vec::with_capacity(commands.len());
     for (index, command) in commands.iter().enumerate() {
         let Some(text) = command.as_str().filter(|c| !c.trim().is_empty()) else {
-            return fail(&format!("git command {} must be a non-empty string", index + 1));
+            return fail(&format!("git command {} must be a non-empty string; nothing ran", index + 1));
         };
         match parse_command(text, &call.work_dir).and_then(localize_config_plan) {
             Ok(plan) => plans.push(plan),
-            Err(message) => return fail(&format!("git command {}: {message}", index + 1)),
+            Err(message) => return fail(&format!("git command {}: {message}; nothing ran", index + 1)),
         }
     }
     let mut results: Vec<String> = Vec::new();
@@ -804,7 +810,8 @@ async fn execute_command_list(call: &CallEnv<'_>, input: &Object, commands: &[Js
         used += u16len(&section);
         results.push(section);
         if result.failed {
-            return append_text(&results.join("\n"), &format!("error: command failed: {label}"));
+            let header = batch_failure_header(index, plans.len(), &label);
+            return append_text(&header, &results.join("\n"));
         }
     }
     results.join("\n")

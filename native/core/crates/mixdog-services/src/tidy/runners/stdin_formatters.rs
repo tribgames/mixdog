@@ -5,7 +5,7 @@
 use async_trait::async_trait;
 
 use super::shared::*;
-use super::stdin::format_each;
+use super::stdin::{LineEndings, format_each};
 
 /// A formatter whose call needs nothing read from the project.
 pub struct StdinFormatter {
@@ -20,10 +20,10 @@ impl Runner for StdinFormatter {
         self.id
     }
     async fn check(&self, req: &RunRequest) -> RunnerResult {
-        format_each(req, self.id, false, &|index| Ok((self.call)(req, index))).await
+        format_each(req, self.id, false, LineEndings::Source, &|index| Ok((self.call)(req, index))).await
     }
     async fn fix(&self, req: &RunRequest) -> RunnerResult {
-        format_each(req, self.id, true, &|index| Ok((self.call)(req, index))).await
+        format_each(req, self.id, true, LineEndings::Source, &|index| Ok((self.call)(req, index))).await
     }
 }
 

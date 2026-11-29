@@ -24,36 +24,40 @@ i18n.addResourceBundle(
 );
 
 const AUTH_FAILED = '프로바이더 인증에 실패했습니다';
-const CHECK_KEY = '로그인 상태나 API 키를 확인한 뒤 다시 시도하세요.';
+const CHECK_KEY = '로그인 상태나 API 키를 확인하고 다시 시도해 주세요.';
 
 const setup = {
   api: [
-    {
-      id: 'deepseek',
-      name: 'DeepSeek API',
-      authenticated: true,
-      catalogError: {
-        message: 'deepseek models 401: This API key has expired.',
-        errorKind: { kind: 'auth', code: 'api_key_expired', status: 401, retryAfterMs: null, resetAt: null },
-      },
-    },
-    {
-      id: 'xai',
-      name: 'xAI API',
-      authenticated: true,
-      catalogError: {
-        message: 'xai models 403: Your team has used all available credits.',
-        errorKind: { kind: 'permission', code: 'permission-denied', status: 403, retryAfterMs: null, resetAt: null },
-      },
-    },
+    { id: 'deepseek', name: 'DeepSeek API', authenticated: true },
+    { id: 'xai', name: 'xAI API', authenticated: true },
     { id: 'openai', name: 'OpenAI', authenticated: true },
+    { id: 'opencode-go', name: 'OpenCode Go', authenticated: true },
   ],
   oauth: [],
   local: [],
 };
 
-function card(providerId) {
-  const provider = modelManagementProviders({ providerSetup: setup, models: [] }).find((row) => row.id === providerId);
+// What the model list read answers with its rows: the told reasons, as the core states them.
+const failures = {
+  deepseek: {
+    message: 'deepseek models 401: This API key has expired.',
+    errorKind: { kind: 'auth', code: 'api_key_expired', status: 401, retryAfterMs: null, resetAt: null },
+  },
+  xai: {
+    message: 'xai models 403: Your team has used all available credits.',
+    errorKind: { kind: 'permission', code: 'permission-denied', status: 403, retryAfterMs: null, resetAt: null },
+  },
+};
+
+/** How each listing ended, as one read states it with its rows. */
+function state(complete, failed) {
+  return { complete: new Set(complete), failed: new Map(Object.entries(failed)) };
+}
+
+function card(providerId, catalogState, props = {}) {
+  const provider = modelManagementProviders({ providerSetup: setup, models: [], catalogState }).find(
+    (row) => row.id === providerId
+  );
   return renderToStaticMarkup(
     React.createElement(ModelManagementCard, {
       provider,
@@ -62,6 +66,7 @@ function card(providerId) {
       onRefresh() {},
       async onSave() {},
       onClose() {},
+      ...props,
     })
   );
 }
@@ -69,25 +74,113 @@ function card(providerId) {
 test('Model management explains an empty list in Korean instead of "No matching models"', async () => {
   await i18n.changeLanguage('ko');
   try {
-    const providers = modelManagementProviders({ providerSetup: setup, models: [] });
+    const providers = modelManagementProviders({
+      providerSetup: setup,
+      models: [],
+      catalogState: state(['openai'], failures),
+    });
     assert.deepEqual(
       providers.map((row) => [row.id, row.models.length, row.catalogError != null]),
       [
         ['deepseek', 0, true],
         ['xai', 0, true],
         ['openai', 0, false],
+        ['opencode-go', 0, false],
       ]
     );
-    const auth = card('deepseek');
+    const answered = state(['openai'], failures);
+    const auth = card('deepseek', answered);
     assert.ok(auth.includes(AUTH_FAILED), auth);
     assert.ok(auth.includes(CHECK_KEY));
     assert.equal(auth.includes('일치하는 모델이 없습니다'), false);
-    const denied = card('xai');
+    const denied = card('xai', answered);
     assert.ok(denied.includes('이 리소스에 대한 접근 권한이 없습니다.'), denied);
     assert.equal(denied.includes('일치하는 모델이 없습니다'), false);
     // A provider that answered with nothing keeps the ordinary empty state.
-    assert.ok(card('openai').includes('일치하는 모델이 없습니다'));
+    assert.ok(card('openai', answered).includes('일치하는 모델이 없습니다'));
   } finally {
     await i18n.changeLanguage('en');
   }
+});
+
+// Regression: an empty list reads as loading only while its listing has not answered; one that answered with a cause that
+// passes says it could not load them (asked again on its own), never loading without end and never "No matching models."
+test('Model management shows an empty list as loading only until its listing answers', () => {
+  const pending = card('openai', state(['deepseek'], {}));
+  assert.ok(pending.includes('Loading models…'), pending);
+  assert.equal(pending.includes('No matching models.'), false);
+  const passing = card('openai', state([], { openai: null }));
+  assert.ok(passing.includes('Couldn&#x27;t load models'), passing);
+  assert.equal(passing.includes('Loading models…') || passing.includes('No matching models.'), false);
+  // Once the provider answered with nothing, the ordinary empty state; a told failure keeps its notice.
+  assert.ok(card('openai', state(['openai'], {})).includes('No matching models.'));
+  assert.equal(card('deepseek', state([], failures)).includes('Loading models…'), false);
+});
+
+// Regression: a v1.5.0 daemon states its listing failures with the provider setup, not with the rows. A newer desktop
+// connected to it shows that reason, never an empty list loading without end.
+test('Model management reads the reason a v1.5.0 host states with its provider setup', () => {
+  const legacySetup = { ...setup, api: setup.api.map((row) => (row.id === 'deepseek' ? { ...row, catalogError: failures.deepseek } : row)) };
+  const providers = modelManagementProviders({
+    providerSetup: legacySetup,
+    models: [],
+    catalogState: { complete: new Set(['openai']), failed: null },
+  });
+  const byId = Object.fromEntries(providers.map((row) => [row.id, row]));
+  assert.equal(byId.deepseek.catalogError != null, true);
+  assert.deepEqual(
+    ['deepseek', 'xai'].map((id) => [byId[id].loading, byId[id].unloaded]),
+    [
+      [false, false],
+      [false, false],
+    ]
+  );
+});
+
+// Regression: a told reason the app has no copy of its own for is headed by what failed, its own text kept behind
+// "Show details" instead of standing as an untranslated headline, and a sign-in remedy offers the Providers page.
+test('Model management heads an unworded reason with what failed and offers the sign-in it needs', () => {
+  const config = {
+    'opencode-go': {
+      message: 'model listing is not JSON: expected value at line 1 column 1',
+      errorKind: { kind: 'invalid_request', code: '', status: 0, retryAfterMs: null, resetAt: null },
+    },
+  };
+  const told = card('opencode-go', state([], config));
+  assert.ok(told.includes('Couldn&#x27;t load models'), told);
+  assert.ok(told.includes('Show details'), told);
+  assert.equal(told.includes('model listing is not JSON'), false, told);
+  assert.equal(told.includes('Something went wrong.'), false);
+  assert.equal(told.includes('>Sign in<'), false, 'no sign-in for a config the console fixes');
+  const signedOut = card('deepseek', state([], failures), { onOpenProviders() {} });
+  assert.ok(signedOut.includes('>Sign in<'), signedOut);
+  assert.equal(card('deepseek', state([], failures)).includes('>Sign in<'), false, 'only where the host has a Providers page');
+});
+
+// Regression: an address that nothing answers at offers the Providers page, where the provider's address is set.
+// Regression: a console that lists no usable model reads as a short headline with its next step, in the app's own copy.
+test('Model management words a console with no models as a headline and its next step', () => {
+  const none = {
+    'opencode-go': {
+      message:
+        'Your account is connected, but this OpenCode workspace has no available OpenCode Go models. Check its setup in the OpenCode console, then refresh models.',
+      errorKind: { kind: 'invalid_request', code: 'console_no_models', status: 0, retryAfterMs: null, resetAt: null },
+    },
+  };
+  const told = card('opencode-go', state([], none));
+  assert.ok(told.includes('No models are available.'), told);
+  assert.ok(told.includes('Check the setup in the OpenCode console, then refresh.'), told);
+  assert.equal(told.includes('Your account is connected'), false, told);
+});
+
+test('Model management offers the Providers page for an address that refuses the connection', () => {
+  const refusal = {
+    openai: {
+      message: 'Could not connect to the server (ECONNREFUSED)',
+      errorKind: { kind: 'transient', code: 'ECONNREFUSED', status: 0, retryAfterMs: null, resetAt: null },
+    },
+  };
+  const refused = card('openai', state([], refusal), { onOpenProviders() {} });
+  assert.ok(refused.includes('>Providers<'), refused);
+  assert.equal(refused.includes('>Sign in<'), false, refused);
 });

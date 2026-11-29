@@ -7,16 +7,19 @@ use std::sync::OnceLock;
 use regex::Captures;
 use regex::Regex;
 
+use crate::com::Error;
 use crate::com::Result;
 use crate::com::SafeArray;
 use crate::com::Value as Com;
 use crate::excel::cells::bool_of;
 use crate::excel::cells::get_with;
 use crate::excel::cells::is_ps_null;
+use crate::excel::cells::string_of;
 use crate::excel::numfmt::COLOR_KEYS;
 use crate::excel::numfmt::color_names;
 use crate::ps::Value;
 use crate::ps::convert;
+use crate::ps::payload;
 
 use super::array_items;
 use super::cached;
@@ -171,6 +174,102 @@ pub(super) fn set_cell(book: &Com, op: &Value) -> Result<Value> {
     Ok(record_of("set_cell", true, Vec::new()))
 }
 
+/// Extracts local worksheet names referenced before `!` outside string literals, skipping error literals and external
+/// workbook links.
+fn formula_referenced_sheets(formula: &str) -> Vec<String> {
+    let bytes = formula.as_bytes();
+    let mut sheets = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'"' {
+                            i += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'\'' => {
+                i += 1;
+                let mut raw = String::new();
+                let mut closed = false;
+                while i < bytes.len() {
+                    let ch = formula[i..].chars().next().unwrap();
+                    if ch == '\'' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'\'' {
+                            raw.push('\'');
+                            i += 1;
+                            continue;
+                        }
+                        closed = true;
+                        break;
+                    }
+                    raw.push(ch);
+                    i += ch.len_utf8();
+                }
+                if closed && i < bytes.len() && bytes[i] == b'!' {
+                    i += 1;
+                    if !raw.is_empty() && !raw.contains('[') && !raw.contains(']') {
+                        sheets.push(raw);
+                    }
+                }
+            }
+            b'!' => {
+                let mut start = i;
+                while start > 0 {
+                    let prev_char = formula[..start].chars().next_back().unwrap();
+                    if matches!(
+                        prev_char,
+                        '=' | '+' | '-' | '*' | '/' | '^' | '&' | '(' | ')' | ',' | ';' | '{' | '}' | '<' | '>' | ' ' | '\t' | '\r' | '\n' | '"' | '\''
+                    ) {
+                        break;
+                    }
+                    start -= prev_char.len_utf8();
+                }
+                let token = &formula[start..i];
+                if !token.is_empty() && !token.starts_with('#') && !token.contains('[') && !token.contains(']') {
+                    sheets.push(token.to_owned());
+                }
+                i += 1;
+            }
+            _ => {
+                let ch = formula[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+            }
+        }
+    }
+    sheets
+}
+
+/// Refuses a formula that names a worksheet not in `book` so Excel never turns it into an external workbook link.
+pub(super) fn validate_formula_sheets(formula: &str, sheet_names: &[String]) -> Result<()> {
+    let exists = |name: &str| sheet_names.iter().any(|candidate| payload::names_equal(candidate, name));
+    for raw in formula_referenced_sheets(formula) {
+        if exists(&raw) {
+            continue;
+        }
+        if let Some((first, last)) = raw.split_once(':')
+            && !first.is_empty()
+            && !last.is_empty()
+            && exists(first)
+            && exists(last)
+        {
+            continue;
+        }
+        let available = if sheet_names.is_empty() { "(none)".to_owned() } else { sheet_names.join(", ") };
+        return Err(Error::host(format!("XLSX formula references unknown sheet \"{raw}\". Available sheets: {available}")));
+    }
+    Ok(())
+}
+
 /// `set_formula`.
 pub(super) fn set_formula(book: &Com, op: &Value) -> Result<Value> {
     let sheet = excel_sheet(book, op)?;
@@ -178,6 +277,9 @@ pub(super) fn set_formula(book: &Com, op: &Value) -> Result<Value> {
     if !formula.starts_with('=') {
         formula = format!("={formula}");
     }
+    let sheet_names: Vec<String> =
+        super::cells::items_of(&book.member("Worksheets")?)?.iter().map(|ws| Ok(string_of(&ws.member("Name")?))).collect::<Result<Vec<_>>>()?;
+    validate_formula_sheets(&formula, &sheet_names)?;
     range_of(&sheet, &text_of(op, "cell"))?.set_member("Formula", com_text(formula))?;
     Ok(record_of("set_formula", true, Vec::new()))
 }
@@ -302,4 +404,20 @@ pub(super) fn clear_cell(book: &Com, op: &Value) -> Result<Value> {
     let sheet = excel_sheet(book, op)?;
     range_of(&sheet, &text_of(op, "cell"))?.call_member("Clear", &[])?;
     Ok(record_of("clear_cell", true, Vec::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_formula_sheets_refuses_unknown_sheets_and_allows_known_and_literals() {
+        let sheets = vec!["Sheet1".to_owned(), "Q1 Sales".to_owned(), "Sheet3".to_owned()];
+        let err = validate_formula_sheets("=Nope!A1", &sheets).unwrap_err();
+        assert!(err.to_string().contains("unknown sheet \"Nope\""), "{err}");
+        let quoted = validate_formula_sheets("='Missing Sheet'!B2", &sheets).unwrap_err();
+        assert!(quoted.to_string().contains("unknown sheet \"Missing Sheet\""), "{quoted}");
+        assert!(validate_formula_sheets("=Sheet1!A1+'Q1 Sales'!B2+SUM(Sheet1:Sheet3!C1)", &sheets).is_ok());
+        assert!(validate_formula_sheets("=\"Nope!A1\"+IFERROR(A1,#REF!)", &sheets).is_ok());
+    }
 }

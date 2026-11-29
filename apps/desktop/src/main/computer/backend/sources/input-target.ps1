@@ -18,16 +18,16 @@ function Get-TopWindowId($el) {
 function Assert-InputTarget($targetHandle, $action) {
     $lastFocus = (Get-CurrentSession).LastFocus
     if ($lastFocus -eq [IntPtr]::Zero) {
-        throw "$action requires focus_window first"
+        throw "$action requires window operation=focus first"
     }
     if ([MixWin32]::Foreground() -ne $lastFocus) {
-        throw 'foreground changed (the user is working in another window); input not sent. Call focus_window again.'
+        throw 'foreground changed (the user is working in another window); input not sent. Call window operation=focus again.'
     }
     if ($targetHandle -eq [IntPtr]::Zero) {
         throw "$action target is not a window"
     }
     if ($targetHandle -ne $lastFocus) {
-        throw "$action target differs from the focused window; call focus_window for the intended target"
+        throw "$action target differs from the focused window; call window operation=focus for the intended target"
     }
 }
 
@@ -51,7 +51,7 @@ function Get-ElPoint($ref, $requireTopmost = $true) {
     $atPoint = [MixWin32]::WindowAtPoint($x, $y)
     if ($requireTopmost -and $topHandle -ne [IntPtr]::Zero -and $atPoint -ne [IntPtr]::Zero -and
         $atPoint -ne $topHandle -and -not [MixWin32]::IsContainedSameProcess($atPoint, $topHandle)) {
-        throw "element $ref is covered by another window at its click point; call focus_window first"
+        throw "element $ref is covered by another window at its click point; call window operation=focus first"
     }
     return @($x, $y, $topHandle)
 }

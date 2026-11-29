@@ -534,7 +534,7 @@ export function ServerFolderDialog({
             )
           )}
         </div>
-        <div className="conn-field-msg">{error ? <ErrorNotice error={error} /> : folderListingNote(listing)}</div>
+        <div className="conn-field-msg">{error ? <ErrorNotice summary={error} /> : folderListingNote(listing)}</div>
       </div>
     </ConnDialog>,
     document.body

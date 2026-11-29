@@ -53,6 +53,15 @@ pub fn powershell_bashism_hint(command: &str, stderr: &str) -> String {
     if lazy_re!(r"2>\s*/dev/null", "").is_match(command) && lazy_re!(r"dev\\null", "i").is_match(stderr) {
         return "hint: use 2>$null in PowerShell.".to_owned();
     }
+    if (command.contains(r#"\""#) || command.contains("\\`\""))
+        && lazy_re!(
+            r"(?:\bjq\b.*(?:syntax|parse|compile|unexpected|invalid)|failed to parse jq|(?:syntax|parse)\s+error|regex parse error|invalid regex|error parsing regex)",
+            "i"
+        )
+        .is_match(stderr)
+    {
+        return "hint: in PowerShell, \\\" passes a literal backslash; wrap jq filters or regexes in single quotes '...' and never use \\\".".to_owned();
+    }
     for name in missing_command_names(stderr) {
         let key = name.to_lowercase();
         let Some((_, equivalent)) = UNIX_EQUIVALENTS.iter().find(|(k, _)| *k == key) else { continue };
@@ -265,5 +274,17 @@ mod tests {
         assert_eq!(powershell_bashism_hint("cat <<EOF\nx\nEOF", "other error"), "");
         assert_eq!(powershell_bashism_hint("foo | head", "ObjectNotFound: (bar:String) CommandNotFoundException"), "");
         assert_eq!(powershell_bashism_hint("echo hi", ""), "");
+    }
+
+    #[test]
+    fn jq_and_regex_escaped_quote_hint_fires_on_parse_errors() {
+        let expected = "hint: in PowerShell, \\\" passes a literal backslash; wrap jq filters or regexes in single quotes '...' and never use \\\".";
+        assert_eq!(powershell_bashism_hint(r#"gh api /user --jq ".[] | select(.name==\"x\")""#, "failed to parse jq expression: syntax error"), expected);
+        assert_eq!(
+            powershell_bashism_hint("gh api /user --jq \".[] | select(.name==\\`\"x\\`\")\"", "jq: error: syntax error, unexpected INVALID_CHARACTER"),
+            expected
+        );
+        assert_eq!(powershell_bashism_hint(r#"rg "foo\"bar""#, "regex parse error: invalid escape"), expected);
+        assert_eq!(powershell_bashism_hint("gh api /user --jq '.[] | select(.name==\"x\")'", "failed to parse jq expression"), "");
     }
 }

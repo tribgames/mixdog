@@ -1668,6 +1668,7 @@ impl DirInner {
             session_ended: Default::default(),
             turn_held: Default::default(),
             turn_pending: Default::default(),
+            queue_holds_work: Default::default(),
             ui_busy: Default::default(),
             compacting: Default::default(),
             live_rows: self.live_rows.clone(),

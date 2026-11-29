@@ -10,7 +10,7 @@
     "compressible": false,
     "compressibleLossless": true
   },
-  "description": "Code structure and relations from the parsed graph, no text matching. symbols → file outline rows `[export ]kind name (Lstart-end) signature`; find_symbol returns declaration/body; references adds usages; callers/callees return locations; dependents/impact → importers and blast radius. Exact identifiers: find_symbol/references/callers/callees; keywords: symbol_search/search; literal text and regex belong to grep. Prefer it over read/grep for declarations and relations. symbols already outlines a file: never pair it with overview for one need.",
+  "description": "Parsed code graph (callers/impact match names in importers, not type-checked). symbols→outline `[export ]kind name (Lstart-end) signature`; find_symbol→decl/body; references→usages; callers/callees→locations; dependents/impact→importers/blast radius. Exact names or `Type/method`: find_symbol/references/callers/callees; keywords: symbol_search/search; text/regex→grep. Prefer over read/grep. Never pair symbols with overview.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -30,7 +30,7 @@
           "callers",
           "callees"
         ],
-        "description": "Use files for imports, dependents, related, impact and symbols, or for a scoped overview (omit files for project overview). Use symbols for find_symbol, symbol_search/search, references, callers and callees."
+        "description": "files for imports/dependents/related/impact/symbols or scoped overview (omit for project). symbols for find_symbol/symbol_search/search/references/callers/callees."
       },
       "files": {
         "anyOf": [
@@ -44,7 +44,7 @@
             }
           }
         ],
-        "description": "Project-relative or absolute paths. Optional file scope for symbol queries; callers uses files to select declarations, not to restrict where callers can be found."
+        "description": "Project-relative or absolute paths (external paths re-root). references: restricts search; callers: selects decls, not caller scope."
       },
       "symbols": {
         "anyOf": [
@@ -58,37 +58,41 @@
             }
           }
         ],
-        "description": "Exact identifiers or search keywords, depending on mode. In symbols mode these optionally filter the outline. When a symbol query also names files, it runs each symbol against each file; distinct pairs need separate calls."
+        "description": "Exact names, `Type/method`, or keywords. symbols mode: substring filter. Plain string splits on commas/space; use array for multi-word. Cross-multiplies with files."
+      },
+      "language": {
+        "type": "string",
+        "description": "Language filter for symbol queries (e.g. rust, typescript)."
       },
       "body": {
         "type": "boolean",
-        "description": "true for implementation, false for locations; find_symbol defaults true, references is opt-in."
+        "description": "true: body, false: locations (find_symbol default true; references opt-in). symbols+symbols+body:true runs find_symbol."
       },
       "limit": {
         "type": "integer",
         "minimum": 1,
         "maximum": 500,
-        "description": "Max rows per result in symbols, find_symbol, symbol_search/search, references, and callers. Modes may cap lower; for transitive callers this is the page size."
+        "description": "Max rows (page size for symbols/references/transitive callers)."
       },
       "depth": {
         "type": "integer",
         "minimum": 1,
         "maximum": 5,
-        "description": "Single-file overview outline depth or caller traversal depth (callers depth 2–5 is transitive); default 1."
+        "description": "Single-file overview depth or callers depth (2–5 transitive); default 1."
       },
       "page": {
         "type": "integer",
         "minimum": 1,
-        "description": "Page of transitive callers only (mode callers, depth 2–5); default 1. Keep the other arguments, including limit, unchanged when continuing."
+        "description": "Page for symbols/references/transitive callers; default 1. Keep other args unchanged."
       },
       "node_offset": {
         "type": "integer",
         "minimum": 0,
-        "description": "Recover an oversized transitive caller entry in UTF-8 byte chunks. Use one symbol, at most one file, limit:1 and the entry's page. Start at 0 and use the returned next offset."
+        "description": "Chunk offset for oversized transitive caller (1 symbol, <=1 file, limit:1, same page); start 0."
       },
       "cwd": {
         "type": "string",
-        "description": "Explicit root outside the project; omit for project root."
+        "description": "External root; omit for project."
       }
     },
     "required": [

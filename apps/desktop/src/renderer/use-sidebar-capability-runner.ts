@@ -2,8 +2,10 @@ import { useRef, useState } from 'react';
 
 import type { DesktopApi, DesktopCapability } from '../shared/contract';
 import { t } from './i18n';
-import { showDesktopToast } from './notifications';
+import { showDesktopToast, showErrorToast, showNoticeToast } from './notifications';
 import { scheduleErrorText } from './schedule-error-text';
+import type { ScreenNotice } from './ErrorNotice';
+import { codedErrorCode } from '../shared/coded-error';
 
 /** A save whose editor can close before it settles: its failure shows inline
  *  only while `showErrorInline()` holds, as a toast otherwise. */
@@ -12,6 +14,32 @@ type SaveSettlement = {
   /** A stored schedule's receipt: the list refresh then runs without holding the panel busy. */
   onSaved?(value: unknown): void;
 };
+
+/** What a panel mutation's failure heads with when its cause is unclassified. */
+const FAILED_ACTION: Partial<Record<DesktopCapability, () => string>> = {
+  saveSchedule: () => t("Couldn't save the schedule."),
+  deleteSchedule: () => t("Couldn't delete the schedule."),
+  setScheduleEnabled: () => t("Couldn't turn the schedule on or off."),
+  saveWebhook: () => t("Couldn't save the webhook."),
+  deleteWebhook: () => t("Couldn't delete the webhook."),
+  setWebhookEnabled: () => t("Couldn't turn the webhook on or off."),
+  retryRoutineDelivery: () => t("Couldn't retry the delivery."),
+  createWorkflow: () => t("Couldn't save the workflow."),
+  saveWorkflowPack: () => t("Couldn't save the workflow."),
+  deleteWorkflow: () => t("Couldn't delete the workflow."),
+  saveAgentDefinition: () => t("Couldn't save the agent."),
+  deleteAgentDefinition: () => t("Couldn't delete the agent."),
+  setAgentRoute: () => t("Couldn't save the route."),
+  setWebSearchRoute: () => t("Couldn't save the route."),
+};
+
+/** A failed panel call: a coded refusal in its own words, else the raw
+ *  failure headed by the call that failed. */
+function capabilityNotice(capability: DesktopCapability, reason: unknown): ScreenNotice {
+  if (codedErrorCode(reason)) return scheduleErrorText(reason);
+  const failed = FAILED_ACTION[capability]?.();
+  return failed ? { failed, error: reason } : { error: reason };
+}
 
 /** The mutation runner the Schedules, Webhooks and Workflows panels share:
  *  one capability at a time, settled through the host-scoped cache completion
@@ -31,7 +59,7 @@ export function useSidebarCapabilityRunner({
 }) {
   const [pending, setPending] = useState('');
   const inFlight = useRef(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const run = async (
     capability: DesktopCapability,
     args: unknown[] = [],
@@ -50,11 +78,14 @@ export function useSidebarCapabilityRunner({
         onSuccess?.();
       }
     } catch (reason) {
-      const message = scheduleErrorText(reason);
+      const notice = capabilityNotice(capability, reason);
       if (settlement === 'toast' || (save && !save.showErrorInline())) {
-        showDesktopToast(message, 'error', { scope: `${toastScope}:${capability}` });
+        const scope = `${toastScope}:${capability}`;
+        if (typeof notice !== 'string' && !notice.failed)
+          showDesktopToast(scheduleErrorText(reason), 'error', { scope });
+        else showNoticeToast(notice, { scope });
       } else {
-        setError(message);
+        setError(notice);
       }
       return undefined;
     } finally {
@@ -66,9 +97,9 @@ export function useSidebarCapabilityRunner({
       // hold the editor busy or turn an acknowledged write into a failed save.
       save.onSaved(result?.value);
       void completeMutation(capability).catch((reason) => {
-        showDesktopToast(
+        showErrorToast(
           t('Schedule saved, but the list could not be refreshed: {{error}}', { error: scheduleErrorText(reason) }),
-          'error',
+          undefined,
           { scope: `${toastScope}:${capability}:refresh` }
         );
       });

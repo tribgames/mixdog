@@ -77,7 +77,7 @@ test('a coded failure is worded by its code, an uncoded one is left alone', asyn
     assert.notEqual(summary, i18n.t('Something went wrong.'));
     assert.match(
       pasteErrorText(new Error(english('DEVIN_OAUTH_STATE_MISMATCH'))),
-      /^붙여넣은 주소는 다른 Devin 로그인에 속합니다\. /
+      /^붙여넣은 주소는 다른 Devin 로그인 요청의 주소입니다\. /
     );
     assert.equal(localizeOAuthFailure('DEVIN_OAUTH_UNKNOWN_CODE: x'), null);
     assert.equal(localizeOAuthFailure('[devin-oauth] callback port in use'), null);

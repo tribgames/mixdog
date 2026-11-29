@@ -37,6 +37,8 @@ mod cards;
 #[cfg(test)]
 mod channel_notification_tests;
 pub mod close;
+#[cfg(test)]
+mod completion_card_tests;
 pub mod completion_holders;
 mod completions;
 mod control;

@@ -74,6 +74,34 @@ fn the_summary_names_missing_and_blocked_tools_and_a_given_summary_wins() {
 }
 
 #[test]
+fn the_native_summary_carries_notes_and_mcp_instructions() {
+    let result = json!({
+        "nativeToolSearch": { "provider": "anthropic", "toolReferences": ["mcp__gmail__list"], "summary": "Loaded deferred tools: mcp__gmail__list" },
+        "note": "Disabled in settings: browser. Do not retry unless the user turns it on.",
+        "mcpInstructions": "## gmail\nUse account work@example.com.",
+    })
+    .to_string();
+    let parsed = parse_native_tool_search("load_tool", &result).unwrap();
+    assert_eq!(
+        parsed["summary"],
+        "Loaded deferred tools: mcp__gmail__list\nDisabled in settings: browser. Do not retry unless the user turns it on.\n## gmail\nUse account work@example.com."
+    );
+
+    // If the producer already embedded the note and instructions in nativeToolSearch.summary, do not duplicate them.
+    let pre_embedded = json!({
+        "nativeToolSearch": {
+            "provider": "anthropic",
+            "toolReferences": ["mcp__gmail__list"],
+            "summary": "Loaded deferred tools: mcp__gmail__list\n## gmail\nUse account work@example.com."
+        },
+        "mcpInstructions": "## gmail\nUse account work@example.com.",
+    })
+    .to_string();
+    let parsed_embedded = parse_native_tool_search("load_tool", &pre_embedded).unwrap();
+    assert_eq!(parsed_embedded["summary"], "Loaded deferred tools: mcp__gmail__list\n## gmail\nUse account work@example.com.");
+}
+
+#[test]
 fn a_result_without_a_usable_payload_or_from_another_tool_carries_none() {
     let payload = json!({ "nativeToolSearch": { "toolReferences": ["a"] } }).to_string();
     assert_eq!(parse_native_tool_search("bash", &payload), None, "only the tool-loading tools carry one");

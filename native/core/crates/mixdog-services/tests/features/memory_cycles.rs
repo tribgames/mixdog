@@ -87,6 +87,18 @@ fn a_member_range_that_runs_backwards_or_is_absurdly_long_selects_nothing_valid(
 }
 
 #[test]
+fn merged_category_delimiter_inside_summary_is_rejected_as_malformed() {
+    let rows = [row(10, "a"), row(11, "a")];
+    let parsed = parse_cycle1_line_format("1-2|el|task|s|issue|s2").unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].parse_error, Some("invalid_line_format"));
+    assert!(!parsed[0].summary.contains("|issue|"), "{parsed:?}");
+    let verdict = validate_cycle1_grouping(Some(&parsed), &rows);
+    assert!(!verdict.valid && verdict.accepted.is_empty(), "{:?}", verdict.accepted);
+    assert!(verdict.invalid.iter().any(|i| i.reason == "invalid_line_format"), "{:?}", verdict.invalid);
+}
+
+#[test]
 fn a_grouping_is_valid_when_every_row_is_in_exactly_one_complete_chunk_of_one_session() {
     let rows = [row(10, "a"), row(11, "a"), row(12, "b")];
     let chunks = parse_cycle1_line_format("1-2|Build|decision|Cache it\n3|Ops|task|Deploy").unwrap();

@@ -78,19 +78,23 @@ impl RouteSetupSessions for Sessions {
 }
 
 #[derive(Default)]
-struct Writes(Mutex<Vec<Value>>);
+struct Writes {
+    calls: Mutex<Vec<Value>>,
+    threads: Mutex<Vec<String>>,
+}
 
 #[async_trait]
 impl RouteWrites for Writes {
-    async fn set_route(&self, _: &ThreadId, route: &Obj, options: &SetRouteOptions) -> Result<Value, String> {
-        self.0.lock().unwrap().push(json!({
+    async fn set_route(&self, thread: &ThreadId, route: &Obj, options: &SetRouteOptions) -> Result<Value, String> {
+        self.threads.lock().unwrap().push(thread.as_str().to_owned());
+        self.calls.lock().unwrap().push(json!({
             "call": "setRoute", "route": route, "keepMainModel": options.keep_main_model, "sessionOnly": options.session_only,
             "switchEstablished": options.follow.switch_established, "defer": options.follow.defer_until_next_turn
         }));
         Ok(Value::Object(route.clone()))
     }
     async fn set_agent_route(&self, agent: &str, route: &Obj) -> Result<Value, String> {
-        self.0.lock().unwrap().push(json!({ "call": "setAgentRoute", "agent": agent, "route": route }));
+        self.calls.lock().unwrap().push(json!({ "call": "setAgentRoute", "agent": agent, "route": route }));
         Ok(Value::Object(route.clone()))
     }
     fn config(&self) -> Obj {
@@ -123,8 +127,20 @@ async fn set_route_writes_the_fields_a_route_may_carry_as_an_explicit_main_model
     let route = json!({ "provider": "openai", "model": "gpt-5", "effort": "high", "fast": true });
     assert_eq!(answer, json!({ "route": route }), "no chain edited, no receipt");
     assert_eq!(
-        *writes.0.lock().unwrap(),
+        *writes.calls.lock().unwrap(),
         [json!({ "call": "setRoute", "route": route, "keepMainModel": false, "sessionOnly": false, "switchEstablished": false, "defer": false })]
+    );
+}
+
+#[tokio::test]
+async fn set_route_from_a_bot_chat_targets_pre_session_and_leaves_the_bot_route_unchanged() {
+    let (actions, writes, _) = rig(CallerScope::Agent { agent_id: "scout".into(), unattended: false }, sessions(vec![]));
+    let answer = run(&actions, "sess_home_scout", json!({ "action": "set_route", "route": { "provider": "openai", "model": "gpt-5" } })).await.unwrap();
+    assert_eq!(answer["route"]["model"], "gpt-5");
+    assert_eq!(
+        *writes.threads.lock().unwrap(),
+        [super::route_set_service::PRE_SESSION],
+        "set_route must target PRE_SESSION instead of overwriting the calling bot chat's own route cell"
     );
 }
 
@@ -165,10 +181,10 @@ async fn an_agent_thread_may_set_only_its_own_agents_route() {
     let denied =
         run(&actions, "t", json!({ "action": "set_agent_route", "agent": "reviewer", "route": { "provider": "openai", "model": "m" } })).await.unwrap_err();
     assert_eq!(denied, "This thread manages only its own agent's settings (setup set_agent_route)");
-    assert!(writes.0.lock().unwrap().is_empty());
+    assert!(writes.calls.lock().unwrap().is_empty());
     let own = run(&actions, "t", json!({ "action": "set_agent_route", "agent": " worker ", "route": { "provider": "openai", "model": "m" } })).await.unwrap();
     assert_eq!(own["agent"], "worker");
-    assert_eq!(writes.0.lock().unwrap()[0]["agent"], "worker");
+    assert_eq!(writes.calls.lock().unwrap()[0]["agent"], "worker");
 }
 
 #[tokio::test]
@@ -189,7 +205,7 @@ async fn resetting_a_session_that_hopped_returns_it_to_its_primary_route() {
         json!({ "scope": "session", "reset": [{ "sessionId": "me", "from": { "provider": "anthropic", "model": "fallback-model" }, "to": { "provider": "openai", "model": "primary-model" } }] })
     );
     assert_eq!(
-        *writes.0.lock().unwrap(),
+        *writes.calls.lock().unwrap(),
         [
             json!({ "call": "setRoute", "route": { "provider": "openai", "model": "primary-model", "effort": "high" }, "keepMainModel": null, "sessionOnly": true, "switchEstablished": true, "defer": true })
         ],

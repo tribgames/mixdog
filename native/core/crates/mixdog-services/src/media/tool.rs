@@ -24,21 +24,10 @@ use tokio_util::sync::CancellationToken;
 use super::jobs::{MAX_REFERENCE_BYTES, MediaFailure, MediaJobs};
 use super::lanes::MEDIA_KINDS;
 use super::store::MediaStore;
-use crate::lane::{io_in_lane, on_lane};
+use crate::lane::{in_lane, io_in_lane, on_lane};
 
 pub const MEDIA_ACTIONS: [&str; 4] = ["list", "generate", "status", "cancel"];
 const DEFAULT_LANE: &str = "openai-oauth";
-const GATEWAY_IMAGE_LANES: [&str; 2] = ["openrouter", "nano-gpt"];
-
-/// `OPENAI_SIZE`: the OpenAI image lane takes pixel sizes, the placement speaks in ratios.
-fn openai_size(aspect: &str) -> Option<&'static str> {
-    Some(match aspect {
-        "16:9" | "4:3" | "3:2" => "1536x1024",
-        "9:16" | "3:4" | "2:3" => "1024x1536",
-        "1:1" => "1024x1024",
-        _ => return None,
-    })
-}
 
 /// What the tool reads of the media graph: Node's `deps` (`lanes`, `jobs`, `store`, `defaults`,
 /// `accounts`) as one seam.
@@ -62,6 +51,11 @@ pub trait MediaGraph: Send + Sync {
     async fn remembered(&self, kind: &str) -> Option<Value>;
     /// `getMediaPin(kind)`.
     async fn pin(&self, kind: &str) -> Option<Value>;
+    /// Looks up a saved Studio asset by `jobId` or `assetId` when the in-memory job has expired.
+    async fn asset_for(&self, id: &str) -> Option<Value> {
+        let _ = id;
+        None
+    }
 }
 
 /// The provider-account scope of a pinned lane (`provider-auth-binding.mjs`
@@ -122,6 +116,11 @@ impl MediaGraph for StudioGraph {
         let store = self.store.clone();
         store.run(|store| store.get_pins()).await.ok()?.get(kind).filter(|v| !v.is_null()).cloned()
     }
+
+    async fn asset_for(&self, id: &str) -> Option<Value> {
+        let id = id.to_owned();
+        self.store.run(move |store| store.find_asset_by_job_or_id(&id)).await.ok()?.ok()?
+    }
 }
 
 // ── errors and small helpers ──────────────────────────────────────────────
@@ -144,11 +143,23 @@ impl ToolFailure {
         self.extra.insert(key.to_owned(), value);
         self
     }
+
+    fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
 }
 
 impl From<MediaFailure> for ToolFailure {
     fn from(failure: MediaFailure) -> Self {
-        Self { message: failure.message, code: failure.code, extra: Map::new() }
+        let mut extra = Map::new();
+        if let Some(resets_at) = failure.resets_at.filter(|r| !r.is_empty()) {
+            extra.insert("resetsAt".into(), json!(resets_at));
+        }
+        if let Some(refusal) = failure.refusal {
+            extra.insert("imageRefusal".into(), super::jobs::refusal_json(&refusal));
+        }
+        Self { message: failure.message, code: failure.code, extra }
     }
 }
 
@@ -196,13 +207,130 @@ fn read_file(lane: &mixdog_rt::InLane<DurabilityIo>, path: &Path) -> std::io::Re
     Ok(bytes)
 }
 
-/// `mkdir(dirname(to), { recursive: true })` then `copyFile(from, to)`.
-#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
-fn copy_file(from: &Path, to: &Path) -> Result<(), FsFailure> {
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(namespaced(parent)).map_err(|error| FsFailure { error, step: FsStep::Mkdir(parent.to_owned()) })?;
+enum CopyError {
+    Fs(FsFailure),
+    TargetExists(PathBuf),
+}
+
+struct CopiedAsset {
+    output: PathBuf,
+    mime: Option<&'static str>,
+}
+
+fn detect_media_format(lane: &mixdog_rt::InLane<DurabilityIo>, path: &Path) -> (Option<&'static str>, Option<&'static str>) {
+    let mut header = [0u8; 12];
+    if let Ok(mut file) = mixdog_fsio::File::open(lane, namespaced(path))
+        && let Ok(n) = file.read(&mut header)
+    {
+        if n >= 8 && header[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+            return (Some(".png"), Some("image/png"));
+        }
+        if n >= 3 && header[..3] == [0xFF, 0xD8, 0xFF] {
+            return (Some(".jpg"), Some("image/jpeg"));
+        }
+        if n >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP" {
+            return (Some(".webp"), Some("image/webp"));
+        }
+        if n >= 8 && &header[4..8] == b"ftyp" {
+            return (Some(".mp4"), Some("video/mp4"));
+        }
     }
-    std::fs::copy(namespaced(from), namespaced(to)).map(drop).map_err(|error| FsFailure { error, step: FsStep::CopyFile(from.to_owned(), to.to_owned()) })
+    match extname(&path.to_string_lossy()).to_ascii_lowercase().as_str() {
+        ".png" => (Some(".png"), Some("image/png")),
+        ".jpg" | ".jpeg" => (Some(".jpg"), Some("image/jpeg")),
+        ".webp" => (Some(".webp"), Some("image/webp")),
+        ".mp4" => (Some(".mp4"), Some("video/mp4")),
+        _ => (None, None),
+    }
+}
+
+fn ext_matches_real(target_ext: &str, real_ext: &str) -> bool {
+    let lower = target_ext.to_ascii_lowercase();
+    match real_ext {
+        ".jpg" => lower == ".jpg" || lower == ".jpeg",
+        other => lower == other,
+    }
+}
+
+fn resolve_output_path(target: PathBuf, source: &Path, real_ext: Option<&str>) -> PathBuf {
+    let rewritten = {
+        let target_str = target.to_string_lossy();
+        let target_ext = extname(&target_str);
+        let source_str = source.to_string_lossy();
+        let fallback_ext = extname(&source_str);
+        let ext = real_ext.unwrap_or(fallback_ext);
+        if ext.is_empty() {
+            None
+        } else if target_ext.is_empty() {
+            Some(PathBuf::from(format!("{target_str}{ext}")))
+        } else if real_ext.is_some_and(|real| !ext_matches_real(target_ext, real)) {
+            let stem = &target_str[..target_str.len() - target_ext.len()];
+            Some(PathBuf::from(format!("{stem}{ext}")))
+        } else {
+            None
+        }
+    };
+    rewritten.unwrap_or(target)
+}
+
+fn same_file_bytes(lane: &mixdog_rt::InLane<DurabilityIo>, a: &Path, b: &Path) -> std::io::Result<bool> {
+    let mut fa = mixdog_fsio::File::open(lane, namespaced(a))?;
+    let mut fb = mixdog_fsio::File::open(lane, namespaced(b))?;
+    if fa.metadata(lane)?.len() != fb.metadata(lane)?.len() {
+        return Ok(false);
+    }
+    let mut ba = [0u8; 64 * 1024];
+    let mut bb = [0u8; 64 * 1024];
+    loop {
+        let na = fa.read(&mut ba)?;
+        if na == 0 {
+            return Ok(true);
+        }
+        match fb.read_exact(&mut bb[..na]) {
+            Ok(()) if ba[..na] == bb[..na] => {}
+            Ok(()) => return Ok(false),
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn path_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(namespaced(path)).is_ok()
+}
+
+/// `mkdir(dirname(to), { recursive: true })` then copy `from` to `to`, refusing to overwrite an
+/// existing file with different content unless `overwrite` is true.
+fn copy_file(lane: &mixdog_rt::InLane<DurabilityIo>, from: &Path, to: &Path, overwrite: bool) -> Result<(), CopyError> {
+    if let Some(parent) = to.parent() {
+        mixdog_fsio::create_dir_all(lane, namespaced(parent)).map_err(|error| CopyError::Fs(FsFailure { error, step: FsStep::Mkdir(parent.to_owned()) }))?;
+    }
+    if overwrite {
+        mixdog_fsio::copy(lane, namespaced(from), namespaced(to))
+            .map(drop)
+            .map_err(|error| CopyError::Fs(FsFailure { error, step: FsStep::CopyFile(from.to_owned(), to.to_owned()) }))?;
+        return Ok(());
+    }
+    match mixdog_fsio::OpenOptions::new().write(true).create_new(true).open(lane, namespaced(to)) {
+        Ok(mut dst) => {
+            let mut src =
+                mixdog_fsio::File::open(lane, namespaced(from)).map_err(|error| CopyError::Fs(FsFailure { error, step: FsStep::Open(from.to_owned()) }))?;
+            if let Err(error) = std::io::copy(&mut src, &mut dst) {
+                let _ = mixdog_fsio::remove_file(lane, namespaced(to));
+                return Err(CopyError::Fs(FsFailure { error, step: FsStep::CopyFile(from.to_owned(), to.to_owned()) }));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            if same_file_bytes(lane, from, to).unwrap_or(false) {
+                Ok(())
+            } else {
+                Err(CopyError::TargetExists(to.to_owned()))
+            }
+        }
+        Err(error) => Err(CopyError::Fs(FsFailure { error, step: FsStep::CopyFile(from.to_owned(), to.to_owned()) })),
+    }
 }
 
 /// `path.extname`.
@@ -259,9 +387,49 @@ fn model_controls(lane: &Value, kind: &str, model_id: &str) -> Option<Value> {
 
 // ── list ──────────────────────────────────────────────────────────────────
 
-/// `listMediaCatalog`: nothing gives the lanes; a kind the lanes with model ids (and the
-/// remembered lane/model); a kind and a model that one model's controls.
-fn list_media_catalog(lanes: &[Value], kind: &str, model: &str, remembered: Option<&Value>) -> Done<Value> {
+fn default_model_entry(lanes: &[Value], rows: &[&Value], kind: &str, pin: Option<&Value>, remembered: Option<&Value>) -> Option<Value> {
+    if let Some(pin) = pin.filter(|p| truthy(p.get("lane"))) {
+        let lane_id = text(pin, "lane");
+        let pinned_model = text(pin, "model");
+        let mut entry = Map::new();
+        entry.insert("lane".into(), json!(lane_id));
+        entry.insert("laneSource".into(), json!("pinned"));
+        if let Some(lane) = rows.iter().copied().find(|l| l.get("id").and_then(Value::as_str) == Some(lane_id.as_str())) {
+            let model_id = if pinned_model.is_empty() { text(&lane[kind], "defaultModel") } else { pinned_model };
+            entry.insert("model".into(), json!(model_id));
+            if let Some(Value::Object(mut details)) = model_controls(lane, kind, &model_id) {
+                details.shift_remove("id");
+                details.shift_remove("label");
+                entry.extend(details);
+            }
+        } else {
+            entry.insert("model".into(), json!(pinned_model));
+        }
+        return Some(Value::Object(entry));
+    }
+    let (lane, lane_source) = pick_lane(lanes, kind, "", remembered).ok()?;
+    let lane_id = text(lane, "id");
+    let remembered_model = remembered
+        .filter(|r| lane_source == "remembered" && truthy(r.get("model")))
+        .map(|r| text(r, "model"))
+        .filter(|m| models_of(lane, kind).iter().any(|e| e.get("id").and_then(Value::as_str) == Some(m.as_str())))
+        .unwrap_or_default();
+    let model_id = if remembered_model.is_empty() { text(&lane[kind], "defaultModel") } else { remembered_model };
+    let mut entry = Map::new();
+    entry.insert("lane".into(), json!(lane_id));
+    entry.insert("model".into(), json!(model_id));
+    entry.insert("laneSource".into(), json!(lane_source));
+    if let Some(Value::Object(mut details)) = model_controls(lane, kind, &model_id) {
+        details.shift_remove("id");
+        details.shift_remove("label");
+        entry.extend(details);
+    }
+    Some(Value::Object(entry))
+}
+
+/// `listMediaCatalog`: nothing gives the lanes; a kind the lanes with model ids and the active
+/// default's controls (`pinned`, `remembered`, or `first`); a kind and a model that one model's controls.
+fn list_media_catalog(lanes: &[Value], kind: &str, model: &str, pin: Option<&Value>, remembered: Option<&Value>) -> Done<Value> {
     let signed_in: Vec<&Value> = lanes.iter().filter(|lane| truthy(lane.get("authenticated"))).collect();
     let signed_out: Vec<Value> = lanes.iter().filter(|lane| !truthy(lane.get("authenticated"))).map(|lane| lane["id"].clone()).collect();
     let mut diagnostics = Map::new();
@@ -311,12 +479,8 @@ fn list_media_catalog(lanes: &[Value], kind: &str, model: &str, remembered: Opti
             })
             .collect();
         out.insert("lanes".into(), Value::Array(lanes_out));
-        // What a generate without lane/model will run on.
-        if let Some(chosen) = remembered.filter(|r| truthy(r.get("lane"))) {
-            out.insert(
-                "remembered".into(),
-                json!({ "lane": chosen["lane"], "model": if truthy(chosen.get("model")) { chosen["model"].clone() } else { json!("") } }),
-            );
+        if let Some(active) = default_model_entry(lanes, &rows, kind, pin, remembered) {
+            out.insert("default".into(), active);
         }
         if !signed_out.is_empty() {
             out.insert("signedOut".into(), Value::Array(signed_out));
@@ -422,42 +586,22 @@ fn build_options(lane_id: &str, kind: &str, controls: &Value, p: &Placement<'_>)
         }
     }
     if lane_id == DEFAULT_LANE {
-        if allowed(controls, "size").is_none() {
-            if [p.aspect, p.resolution, p.quality].iter().any(|value| !value.is_empty() && *value != "auto") {
-                return Err(ToolFailure::new("ChatGPT selects image output settings; explicit size and quality are not supported on this connection."));
-            }
-            return Ok(Value::Object(options));
+        if [p.aspect, p.resolution, p.quality].iter().any(|value| !value.is_empty() && *value != "auto") {
+            return Err(ToolFailure::new("ChatGPT selects image output settings; explicit size and quality are not supported on this connection."));
         }
-        let size = if p.aspect.is_empty() { Some("auto") } else { openai_size(p.aspect) };
-        if !p.aspect.is_empty() && size.is_none() {
-            let known = ["16:9", "4:3", "3:2", "9:16", "3:4", "2:3", "1:1"];
-            return Err(ToolFailure::new(format!("aspect \"{}\" has no size on {lane_id}; use one of {}", p.aspect, known.join(", "))));
-        }
-        validate_choice(controls, "size", size.unwrap_or_default(), "size")?;
-        options.insert("size".into(), json!(size.filter(|s| !s.is_empty()).unwrap_or("auto")));
-        if !p.quality.is_empty() {
-            validate_choice(controls, "quality", p.quality, "quality")?;
-        }
-        if allowed(controls, "quality").is_some() {
-            options.insert("quality".into(), json!(if p.quality.is_empty() { "auto" } else { p.quality }));
-        }
-    } else {
-        if !p.aspect.is_empty() {
-            validate_choice(controls, "aspectRatio", p.aspect, "aspect")?;
-            options.insert("aspectRatio".into(), json!(p.aspect));
-        }
-        if !p.resolution.is_empty() {
-            validate_choice(controls, "resolution", p.resolution, "resolution")?;
-            options.insert("resolution".into(), json!(p.resolution));
-        } else if kind == "image" && !GATEWAY_IMAGE_LANES.contains(&lane_id) && allowed(controls, "resolution").is_some_and(|list| includes_value(list, "2k")) {
-            // Gateway models bill per resolution tier: an omitted resolution keeps the
-            // provider's default there instead of silently upscaling.
-            options.insert("resolution".into(), json!("2k"));
-        }
-        if !p.quality.is_empty() {
-            validate_choice(controls, "quality", p.quality, "quality")?;
-            options.insert("quality".into(), json!(p.quality));
-        }
+        return Ok(Value::Object(options));
+    }
+    if !p.aspect.is_empty() {
+        validate_choice(controls, "aspectRatio", p.aspect, "aspect")?;
+        options.insert("aspectRatio".into(), json!(p.aspect));
+    }
+    if !p.resolution.is_empty() {
+        validate_choice(controls, "resolution", p.resolution, "resolution")?;
+        options.insert("resolution".into(), json!(p.resolution));
+    }
+    if !p.quality.is_empty() {
+        validate_choice(controls, "quality", p.quality, "quality")?;
+        options.insert("quality".into(), json!(p.quality));
     }
     if kind == "video"
         && let Some(duration) = p.duration.filter(|d| !d.is_null())
@@ -504,7 +648,43 @@ fn job_view(job: &Value, now: i64) -> Map<String, Value> {
             view.insert(name.into(), value.clone());
         }
     }
+    if let Some(code) = job.get("errorCode").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+        view.insert("code".into(), json!(code));
+    }
+    if let Some(resets_at) = job.get("resetsAt").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+        view.insert("resetsAt".into(), json!(resets_at));
+    }
+    if let Some(refusal) = job.get("imageRefusal").filter(|v| !v.is_null()) {
+        view.insert("imageRefusal".into(), refusal.clone());
+    }
+    if let Some(revised) = job.get("revisedPrompt").and_then(Value::as_str).map(js_trim).filter(|r| !r.is_empty()) {
+        view.insert("revisedPrompt".into(), json!(revised));
+    }
     view.insert("elapsedMs".into(), json_number((stamp("endedAt") - stamp("startedAt")).max(0.0)));
+    view
+}
+
+fn asset_view(asset: &Value, requested_job: &str) -> Map<String, Value> {
+    let mut view = Map::new();
+    let job_id = asset.get("jobId").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(requested_job);
+    if !job_id.is_empty() {
+        view.insert("job".into(), json!(job_id));
+    }
+    view.insert("status".into(), json!("done"));
+    for key in ["kind", "lane", "model", "options"] {
+        if let Some(value) = asset.get(key) {
+            view.insert(key.into(), value.clone());
+        }
+    }
+    view.insert("progress".into(), json!(100));
+    if let Some(id) = asset.get("id") {
+        view.insert("assetId".into(), id.clone());
+    }
+    if let Some(revised) = asset.get("revisedPrompt").and_then(Value::as_str).map(js_trim).filter(|r| !r.is_empty())
+        && asset.get("prompt").and_then(Value::as_str).map(js_trim) != Some(revised)
+    {
+        view.insert("revisedPrompt".into(), json!(revised));
+    }
     view
 }
 
@@ -557,18 +737,25 @@ fn io_tool_failure(failure: &FsFailure) -> ToolFailure {
         other => ToolFailure::new(other.to_string()),
     }
 }
-async fn copy_asset(graph: &dyn MediaGraph, asset_id: &str, target: PathBuf, io: DurabilityIo) -> Done<PathBuf> {
+async fn copy_asset(graph: &dyn MediaGraph, asset_id: &str, target: PathBuf, overwrite: bool, io: DurabilityIo) -> Done<CopiedAsset> {
     let Some(source) = graph.original_path(asset_id).await else {
         return Err(ToolFailure::new("the generated asset is not readable from the media store"));
     };
-    let output = if extname(&target.to_string_lossy()).is_empty() {
-        PathBuf::from(format!("{}{}", target.display(), extname(&source.to_string_lossy())))
-    } else {
-        target
-    };
-    let (from, to) = (source, output.clone());
-    on_lane(io, move || copy_file(&from, &to)).await.map_err(|e| ToolFailure::new(e.to_string()))?.map_err(|failure| io_tool_failure(&failure))?;
-    Ok(output)
+    in_lane(io, move |lane| {
+        let (real_ext, mime) = detect_media_format(lane, &source);
+        let output = resolve_output_path(target, &source, real_ext);
+        copy_file(lane, &source, &output, overwrite)?;
+        Ok(CopiedAsset { output, mime })
+    })
+    .await
+    .map_err(|e| ToolFailure::new(e.to_string()))?
+    .map_err(|error| match error {
+        CopyError::Fs(failure) => io_tool_failure(&failure),
+        CopyError::TargetExists(path) => {
+            ToolFailure::new(format!("target \"{}\" already exists; choose a different path or pass overwrite:true", path.display()))
+                .with_code("MEDIA_TARGET_EXISTS")
+        }
+    })
 }
 
 // ── the service ───────────────────────────────────────────────────────────
@@ -642,11 +829,9 @@ impl MediaToolService {
             "list" => {
                 let lanes = self.graph.lanes(None).await.map_err(ToolFailure::new)?;
                 let kind = clean(args.get("kind"));
-                let remembered = match self.graph.pin(&kind).await {
-                    Some(pin) => Some(pin),
-                    None => self.graph.remembered(&kind).await,
-                };
-                let listed = list_media_catalog(&lanes, &kind, &clean(args.get("model")), remembered.as_ref())?;
+                let pin = if kind.is_empty() { None } else { self.graph.pin(&kind).await };
+                let remembered = if kind.is_empty() || pin.is_some() { None } else { self.graph.remembered(&kind).await };
+                let listed = list_media_catalog(&lanes, &kind, &clean(args.get("model")), pin.as_ref(), remembered.as_ref())?;
                 let mut out = Map::new();
                 out.insert("ok".into(), json!(true));
                 out.extend(listed.as_object().cloned().unwrap_or_default());
@@ -662,7 +847,7 @@ impl MediaToolService {
         (self.now)()
     }
 
-    async fn wait_for_job(&self, started: Value, kind: &str, lane_id: &str, cancel: &CancellationToken) -> Done<Value> {
+    async fn wait_for_job(&self, started: Value, kind: &str, cancel: &CancellationToken) -> Done<WaitOutcome> {
         let timeout_ms: i64 = if kind == "video" { 900_000 } else { 180_000 };
         let deadline = self.now() + timeout_ms;
         let mut job = started;
@@ -673,14 +858,14 @@ impl MediaToolService {
                 return Err(ToolFailure::new("generation canceled"));
             }
             if self.now() > deadline {
-                return Err(ToolFailure::new(format!("generation is still running after {}s on {lane_id}; poll media status job:{job_id}", timeout_ms / 1000))
-                    .with("job", json!(job_id)));
+                drop(waiting);
+                return Ok(WaitOutcome::TimedOut { job, timeout_s: timeout_ms / 1000 });
             }
             mixdog_rt::time::sleep(self.poll).await;
             job = self.graph.get(&job_id).unwrap_or(job);
         }
         drop(waiting);
-        Ok(job)
+        Ok(WaitOutcome::Finished(job))
     }
 
     async fn generate(&self, args: &Value, cwd: &Path, session_id: &str, cancel: &CancellationToken) -> Done<Value> {
@@ -697,35 +882,117 @@ impl MediaToolService {
             return Err(ToolFailure::new("generate requires path: where to write the file"));
         }
         let target = full_path(&requested_path, cwd);
-        // A generator the chat names (lane or model) wins for this call; otherwise the pinned
-        // default for the kind applies, and with none the remembered choice. A pin never falls
-        // back: its lane, model and account errors surface as they are.
-        let named = !clean(args.get("lane")).is_empty() || !clean(args.get("model")).is_empty();
-        let pin = if named { None } else { self.graph.pin(&kind).await };
-        let remembered = if pin.is_some() { None } else { self.graph.remembered(&kind).await };
-        let pin_account = pin.as_ref().map(|p| text(p, "account")).filter(|a| !a.is_empty());
-        let pin_lane = pin.as_ref().map(|p| text(p, "lane")).unwrap_or_default();
-        let account_provider = if pin_account.is_some() { self.graph.account_provider(&pin_lane) } else { String::new() };
-        let lanes = match (&pin_account, account_provider.is_empty()) {
-            (Some(account), false) => self.graph.lanes(Some((&account_provider, account))).await,
-            _ => self.graph.lanes(None).await,
+        let overwrite = args.get("overwrite") == Some(&Value::Bool(true));
+        if !overwrite && !extname(&target.to_string_lossy()).is_empty() {
+            let check = target.clone();
+            let exists = on_lane(self.io, move || path_exists(&check)).await.map_err(|e| ToolFailure::new(e.to_string()))?;
+            if exists {
+                return Err(ToolFailure::new(format!("target \"{}\" already exists; choose a different path or pass overwrite:true", target.display()))
+                    .with_code("MEDIA_TARGET_EXISTS"));
+            }
         }
-        .map_err(ToolFailure::new)?;
-        let requested = if pin.is_some() { pin_lane.clone() } else { clean(args.get("lane")) };
-        let (lane, source) = pick_lane(&lanes, &kind, &requested, remembered.as_ref())?;
-        let lane_source = if pin.is_some() { "pinned" } else { source };
-        let spec = &lane[kind.as_str()];
-        // The remembered model only applies on the remembered lane and only while that lane lists it.
-        let remembered_model = remembered
-            .as_ref()
-            .filter(|r| lane_source == "remembered" && truthy(r.get("model")))
-            .map(|r| text(r, "model"))
-            .filter(|model| models_of(lane, &kind).iter().any(|entry| entry.get("id").and_then(Value::as_str) == Some(model.as_str())))
-            .unwrap_or_default();
-        let model_id = [clean(args.get("model")), pin.as_ref().map(|p| text(p, "model")).unwrap_or_default(), remembered_model, text(spec, "defaultModel")]
-            .into_iter()
-            .find(|candidate| !candidate.is_empty())
-            .unwrap_or_default();
+        let requested_lane = clean(args.get("lane"));
+        let requested_model = clean(args.get("model"));
+        let (lanes, lane_idx, lane_source, model_id, active_account) = if !requested_lane.is_empty() {
+            let lanes = self.graph.lanes(None).await.map_err(ToolFailure::new)?;
+            let (lane, source) = pick_lane(&lanes, &kind, &requested_lane, None)?;
+            let idx = lanes.iter().position(|l| std::ptr::eq(l, lane)).unwrap();
+            let model_id = if !requested_model.is_empty() { requested_model } else { text(&lane[kind.as_str()], "defaultModel") };
+            (lanes, idx, source, model_id, None)
+        } else if !requested_model.is_empty() {
+            // Model-only call: prefer the pinned lane when it lists the model, else the unique signed-in lane listing it.
+            let pin = self.graph.pin(&kind).await;
+            let pin_lane = pin.as_ref().map(|p| text(p, "lane")).unwrap_or_default();
+            let pin_account = pin.as_ref().map(|p| text(p, "account")).filter(|a| !a.is_empty());
+            let account_provider = if pin_account.is_some() { self.graph.account_provider(&pin_lane) } else { String::new() };
+            let scoped_pin = pin_account.as_deref().filter(|_| !account_provider.is_empty());
+            let mut chosen = None;
+            let mut cached_unscoped: Option<Vec<Value>> = None;
+            if !pin_lane.is_empty() {
+                let pin_lanes = match scoped_pin {
+                    Some(account) => self.graph.lanes(Some((&account_provider, account))).await.map_err(ToolFailure::new)?,
+                    None => {
+                        let l = self.graph.lanes(None).await.map_err(ToolFailure::new)?;
+                        cached_unscoped = Some(l.clone());
+                        l
+                    }
+                };
+                if let Some(idx) = pin_lanes.iter().position(|l| {
+                    truthy(l.get("authenticated"))
+                        && includes_kind(l, &kind)
+                        && l.get("id").and_then(Value::as_str) == Some(pin_lane.as_str())
+                        && model_controls(l, &kind, &requested_model).is_some()
+                }) {
+                    chosen = Some((pin_lanes, idx, "pinned", requested_model.clone(), scoped_pin.map(str::to_owned)));
+                }
+            }
+            if let Some(found) = chosen {
+                found
+            } else {
+                let lanes = match cached_unscoped {
+                    Some(l) => l,
+                    None => self.graph.lanes(None).await.map_err(ToolFailure::new)?,
+                };
+                let available_lanes: Vec<usize> =
+                    lanes.iter().enumerate().filter(|(_, l)| truthy(l.get("authenticated")) && includes_kind(l, &kind)).map(|(i, _)| i).collect();
+                if available_lanes.is_empty() {
+                    let _ = pick_lane(&lanes, &kind, "", None)?;
+                    unreachable!()
+                }
+                let matches: Vec<usize> = available_lanes.iter().copied().filter(|&i| model_controls(&lanes[i], &kind, &requested_model).is_some()).collect();
+                match matches.as_slice() {
+                    [idx] => (lanes, *idx, "requested", requested_model, None),
+                    [] => {
+                        let available: Vec<Value> = available_lanes
+                            .iter()
+                            .flat_map(|&i| {
+                                let l = &lanes[i];
+                                models_of(l, &kind).iter().map(move |e| json!(format!("{}/{}", text(l, "id"), text(e, "id"))))
+                            })
+                            .collect();
+                        return Err(ToolFailure::new(format!("model \"{requested_model}\" is not available for {kind} on a signed-in lane"))
+                            .with("available", Value::Array(available)));
+                    }
+                    many => {
+                        let pairs: Vec<Value> = many.iter().map(|&i| json!(format!("{}/{requested_model}", text(&lanes[i], "id")))).collect();
+                        return Err(ToolFailure::new(format!(
+                            "model \"{requested_model}\" is available on multiple lanes for {kind}; pass lane to choose one"
+                        ))
+                        .with("available", Value::Array(pairs)));
+                    }
+                }
+            }
+        } else {
+            // Bare generate: a pinned default never falls back to another lane.
+            let pin = self.graph.pin(&kind).await;
+            let remembered = if pin.is_some() { None } else { self.graph.remembered(&kind).await };
+            let pin_account = pin.as_ref().map(|p| text(p, "account")).filter(|a| !a.is_empty());
+            let pin_lane = pin.as_ref().map(|p| text(p, "lane")).unwrap_or_default();
+            let account_provider = if pin_account.is_some() { self.graph.account_provider(&pin_lane) } else { String::new() };
+            let scoped_pin = pin_account.as_deref().filter(|_| !account_provider.is_empty());
+            let lanes = match scoped_pin {
+                Some(account) => self.graph.lanes(Some((&account_provider, account))).await,
+                None => self.graph.lanes(None).await,
+            }
+            .map_err(ToolFailure::new)?;
+            let requested = if pin.is_some() { pin_lane.clone() } else { String::new() };
+            let (lane, source) = pick_lane(&lanes, &kind, &requested, remembered.as_ref())?;
+            let idx = lanes.iter().position(|l| std::ptr::eq(l, lane)).unwrap();
+            let lane_source = if pin.is_some() { "pinned" } else { source };
+            let spec = &lane[kind.as_str()];
+            let remembered_model = remembered
+                .as_ref()
+                .filter(|r| lane_source == "remembered" && truthy(r.get("model")))
+                .map(|r| text(r, "model"))
+                .filter(|model| models_of(lane, &kind).iter().any(|entry| entry.get("id").and_then(Value::as_str) == Some(model.as_str())))
+                .unwrap_or_default();
+            let model_id = [pin.as_ref().map(|p| text(p, "model")).unwrap_or_default(), remembered_model, text(spec, "defaultModel")]
+                .into_iter()
+                .find(|candidate| !candidate.is_empty())
+                .unwrap_or_default();
+            (lanes, idx, lane_source, model_id, scoped_pin.map(str::to_owned))
+        };
+        let lane = &lanes[lane_idx];
         let lane_id = text(lane, "id");
         let Some(model) = model_controls(lane, &kind, &model_id) else {
             let available: Vec<Value> = models_of(lane, &kind).iter().map(|entry| entry["id"].clone()).collect();
@@ -754,7 +1021,7 @@ impl MediaToolService {
         ] {
             input.insert(key.into(), value);
         }
-        if let (Some(account), false) = (&pin_account, account_provider.is_empty()) {
+        if let Some(account) = active_account {
             input.insert("account".into(), json!(account));
         }
         let started = self.graph.start(&Value::Object(input)).await?;
@@ -765,7 +1032,6 @@ impl MediaToolService {
             ("laneSource", json!(lane_source)),
             ("options", options),
             ("referenceCount", json!(references.len())),
-            ("prompt", json!(prompt)),
         ] {
             base.insert(key.into(), value);
         }
@@ -781,18 +1047,51 @@ impl MediaToolService {
             return Ok(Value::Object(out));
         }
         let job_id = text(&started, "id");
-        let job = self.wait_for_job(started, &kind, &lane_id, cancel).await?;
+        let job = match self.wait_for_job(started, &kind, cancel).await? {
+            WaitOutcome::TimedOut { job, timeout_s } => {
+                let mut out = Map::new();
+                out.insert("ok".into(), json!(true));
+                out.extend(job_view(&job, self.now()));
+                out.extend(base);
+                out.insert(
+                    "nextAction".into(),
+                    json!(format!(
+                        "Still running after {timeout_s}s; poll media status job:{job_id} path:{requested_path}; the file is written when status is done."
+                    )),
+                );
+                return Ok(Value::Object(out));
+            }
+            WaitOutcome::Finished(job) => job,
+        };
         let asset_id = text(&job, "assetId");
         if job.get("status").and_then(Value::as_str) != Some("done") || !truthy(job.get("assetId")) {
             let why = if truthy(job.get("error")) { text(&job, "error") } else { text(&job, "status") };
-            return Err(ToolFailure::new(format!("generation failed on {lane_id}/{model_id}: {why}")).with("job", json!(job_id)));
+            let mut failure = ToolFailure::new(format!("generation failed on {lane_id}/{model_id}: {why}")).with("job", json!(job_id));
+            if let Some(code) = job.get("errorCode").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+                failure.code = Some(code.to_owned());
+            }
+            if let Some(resets_at) = job.get("resetsAt").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+                failure = failure.with("resetsAt", json!(resets_at));
+            }
+            if let Some(refusal) = job.get("imageRefusal").filter(|v| !v.is_null()) {
+                failure = failure.with("imageRefusal", refusal.clone());
+            }
+            return Err(failure);
         }
-        let output = copy_asset(self.graph.as_ref(), &asset_id, target, self.io).await?;
+        let copied = copy_asset(self.graph.as_ref(), &asset_id, target, overwrite, self.io)
+            .await
+            .map_err(|err| err.with("job", json!(job_id)).with("assetId", json!(asset_id)))?;
         let elapsed = job_view(&job, self.now()).shift_remove("elapsedMs").unwrap_or(json!(0));
         let mut out = Map::new();
         out.insert("ok".into(), json!(true));
-        out.insert("output".into(), json!(output.to_string_lossy()));
+        out.insert("output".into(), json!(copied.output.to_string_lossy()));
+        if let Some(mime) = copied.mime {
+            out.insert("mime".into(), json!(mime));
+        }
         out.extend(base);
+        if let Some(revised) = job.get("revisedPrompt").and_then(Value::as_str).map(js_trim).filter(|r| !r.is_empty() && *r != prompt.as_str()) {
+            out.insert("revisedPrompt".into(), json!(revised));
+        }
         out.insert("assetId".into(), json!(asset_id));
         out.insert("elapsedMs".into(), elapsed);
         Ok(Value::Object(out))
@@ -800,19 +1099,38 @@ impl MediaToolService {
 
     async fn status(&self, args: &Value, cwd: &Path) -> Done<Value> {
         let id = clean(args.get("job"));
-        if id.is_empty() {
-            return Err(ToolFailure::new("status requires job"));
+        let asset_arg = clean(args.get("assetId"));
+        if id.is_empty() && asset_arg.is_empty() {
+            return Err(ToolFailure::new("status requires job or assetId"));
         }
-        let Some(job) = self.graph.get(&id) else {
-            return Err(ToolFailure::new(format!("job \"{id}\" is not known (finished jobs expire after 10 minutes)")));
-        };
         let mut view = Map::new();
-        view.insert("ok".into(), json!(job.get("status").and_then(Value::as_str) != Some("failed")));
-        view.extend(job_view(&job, self.now()));
+        let (is_done, asset_id) = if !id.is_empty() {
+            if let Some(job) = self.graph.get(&id) {
+                view.insert("ok".into(), json!(job.get("status").and_then(Value::as_str) != Some("failed")));
+                view.extend(job_view(&job, self.now()));
+                (job.get("status").and_then(Value::as_str) == Some("done") && truthy(job.get("assetId")), text(&job, "assetId"))
+            } else if let Some(asset) = self.graph.asset_for(&id).await {
+                view.insert("ok".into(), json!(true));
+                view.extend(asset_view(&asset, &id));
+                (true, text(&asset, "id"))
+            } else {
+                return Err(ToolFailure::new(format!("job \"{id}\" is not known (finished jobs expire after 10 minutes unless saved as an asset)")));
+            }
+        } else if let Some(asset) = self.graph.asset_for(&asset_arg).await {
+            view.insert("ok".into(), json!(true));
+            view.extend(asset_view(&asset, ""));
+            (true, text(&asset, "id"))
+        } else {
+            return Err(ToolFailure::new(format!("asset \"{asset_arg}\" is not known")));
+        };
         let path = clean(args.get("path"));
-        if job.get("status").and_then(Value::as_str) == Some("done") && truthy(job.get("assetId")) && !path.is_empty() {
-            let output = copy_asset(self.graph.as_ref(), &text(&job, "assetId"), full_path(&path, cwd), self.io).await?;
-            view.insert("output".into(), json!(output.to_string_lossy()));
+        let overwrite = args.get("overwrite") == Some(&Value::Bool(true));
+        if is_done && !asset_id.is_empty() && !path.is_empty() {
+            let copied = copy_asset(self.graph.as_ref(), &asset_id, full_path(&path, cwd), overwrite, self.io).await?;
+            view.insert("output".into(), json!(copied.output.to_string_lossy()));
+            if let Some(mime) = copied.mime {
+                view.insert("mime".into(), json!(mime));
+            }
         }
         Ok(Value::Object(view))
     }
@@ -837,10 +1155,15 @@ impl MediaToolService {
     }
 }
 
+enum WaitOutcome {
+    Finished(Value),
+    TimedOut { job: Value, timeout_s: i64 },
+}
+
 /// `mediaToolResult(value, isError)`.
 fn reply(value: &Value, is_error: bool) -> Value {
     let mut envelope = Map::new();
-    envelope.insert("content".into(), json!([{ "type": "text", "text": serde_json::to_string_pretty(value).unwrap_or_default() }]));
+    envelope.insert("content".into(), json!([{ "type": "text", "text": serde_json::to_string(value).unwrap_or_default() }]));
     if is_error {
         envelope.insert("isError".into(), json!(true));
     }

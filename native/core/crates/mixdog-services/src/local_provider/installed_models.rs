@@ -20,17 +20,20 @@ pub struct CatalogInstalledModels(pub Arc<Catalog>);
 #[async_trait]
 impl InstalledModels for CatalogInstalledModels {
     async fn installed(&self) -> Result<Vec<Value>, ProviderError> {
-        self.0.installed_models().await.map_err(|e| {
-            let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
-            error.message = e.to_string();
-            error
-        })
+        self.0.installed_models().await.map_err(|e| unreadable(e.to_string()))
     }
 }
 
 fn unsent(message: String) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
     error.message = message;
+    error
+}
+
+/// The installed models cannot be read from the local runtime's files: they stay so until those files are repaired.
+fn unreadable(message: String) -> ProviderError {
+    let mut error = unsent(message);
+    error.lasting = true;
     error
 }
 
@@ -41,7 +44,7 @@ pub struct ManagedRuntime(pub Arc<LocalProvider>);
 #[async_trait]
 impl InstalledModels for ManagedRuntime {
     async fn installed(&self) -> Result<Vec<Value>, ProviderError> {
-        self.0.refresh_installed().await.map_err(unsent)
+        self.0.refresh_installed().await.map_err(unreadable)
     }
 }
 

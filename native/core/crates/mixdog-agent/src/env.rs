@@ -912,6 +912,8 @@ pub struct ChainSurface {
     pub attempts: Vec<JsonValue>,
     /// `routeFallbackStoppedBefore`: the next route when the chain stopped before it.
     pub stopped_before: Option<JsonValue>,
+    /// Fallbacks skipped because their route could not run.
+    pub skipped_fallbacks: Vec<mixdog_protocol::SkippedFallback>,
 }
 
 /// One model's own share of the turn, priced at its own rates.

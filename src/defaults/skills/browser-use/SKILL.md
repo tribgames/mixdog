@@ -76,91 +76,37 @@ coordinates, which need the `snapshotId` of a `mode=both` snapshot, last.
 
 ## Reading a reply
 
-- **"No observable change"** after a gesture means the document, URL, and
-  control values are exactly as before. Repeating the gesture will not help:
-  check the element's states, look for a covering element, or pick another
-  target.
-- **`brief:true`** on a mutation lists only new or changed elements, counts the
-  rest, and trims the text. Unchanged elements still got new refs; use a known
-  `target` to act on one, or request a focused `snapshot` if its identity is
-  unknown.
-- Console errors and network failures appear once, when new; a missing line
-  means nothing new failed, not that the page is clean — `console` and
-  `network` list the full history. Both belong to the document that produced
-  them: a new document starts them empty, navigating inside one keeps them. A
-  failure marked `(Browser Use network policy: …)` is a request this browser
-  refused, with the rule (a private address, a DNS answer pointing to one, the
-  domain allowlist) — not a page bug; tell the user rather than working around
-  it.
-- A postcondition already true before the action is reported as inconclusive,
-  not as failure: the action ran once and proved nothing.
-- A page guarding unsaved work is not a pending dialog: the browser answers
-  that leave confirmation itself and abandons the navigation, so finish or
-  discard the work in the page instead of retrying the same `navigate`.
-- `file-input`, `accept=…`, and `multiple` states mark file inputs (the
-  accessibility tree calls them buttons); use `upload` with that ref.
+- **"No observable change"** means document, URL, and control values stayed identical. Don't repeat: check element states, overlays, or pick another target.
+- **`snapshot` (`"none"` / `"brief"` / `"full"`) and `brief:true`** control post-action snapshots on mutations, `evaluate`, and `wait`. Use `snapshot:"none"` when only effect notes/diagnostics are needed (e.g. before `read`/`extract`), or `brief:true` / `snapshot:"brief"` for only new/changed elements and trimmed text (`evaluate` defaults to `brief` on change). Unchanged elements still get new refs; use a known `target` or a focused `snapshot`.
+- Console errors and network failures appear once when new; absence means nothing new, not clean (`console`/`network` list full history; scoped per document, reset on new document, kept on in-document nav). `(Browser Use network policy: …)` marks browser-refused requests (private address, private DNS, domain allowlist) — report to the user, do not work around.
+- A postcondition already true before the action reports inconclusive, not failure: the action ran once and proved nothing.
+- Unsaved-work leave guards are not pending dialogs: the browser answers and abandons navigation; finish or discard in-page instead of retrying `navigate`.
+- `file-input`, `accept=…`, and `multiple` mark file inputs (AX calls them buttons); use `upload` with that ref.
 
 ## Batching
 
-- **Independent, known inputs** go in the same assistant turn: distinct named
-  background pages, plus independent calls to other tools (e.g. a page
-  snapshot alongside a repository `grep`). Same-page snapshot-producing
-  observations are serialized; a returned ref and its image always belong to
-  one observation.
-- **`fill.fields`** fills up to 30 fields in one call, each by `ref` from one
-  snapshot or each by `target` (all one kind; targets resolve against one
-  fresh observation).
-- **`sequence`** runs 2–6 deterministic same-page steps (`click`, `fill`,
-  `type`, `select`, `hover`, `press`, `scroll`, `wait`), each by `ref` or
-  `target`, and returns one snapshot at the end. Navigation, uploads, and
-  dialogs stay single calls. Steps check rendering and target safety, not
-  whole-page quiet; put a known asynchronous dependency in a `wait` step.
-- **`expect`** (`text` / `textGone` / `url`) on any mutation turns "act, then
-  check" into one call; add `includeScreenshot` only when pixels matter.
-- Never batch calls whose input depends on an earlier result, or same-page
-  mutations whose refs the earlier call would invalidate.
+- **Independent, known inputs** go in one turn: distinct named background pages, plus independent other-tool calls. Same-page snapshot observations serialize; returned refs and images share one observation.
+- **`fill.fields`** fills up to 30 fields in one call, all by `ref` from one snapshot or all by `target` (resolved against one fresh observation).
+- **`sequence`** runs 2–6 deterministic same-page steps (`click`, `fill`, `type`, `select`, `hover`, `press`, `scroll`, `wait`), each by `ref` or `target`, returning one final snapshot. Keep nav, uploads, and dialogs single calls. Steps check render/target safety, not page quiet; add a `wait` step for async dependencies.
+- **`expect`** (`text` / `textGone` / `url`) on any mutation combines act + check; add `includeScreenshot` only when pixels matter.
+- Never batch dependent inputs or same-page mutations that invalidate each other's refs.
 
 ## Waiting
 
-Bad waits fail more often than bad refs. Use `wait` with a concrete condition
-— `text` that must appear, `textGone` that must disappear, a `url` substring —
-or put it in `expect`. Avoid bare timeouts; `timeoutMs` only caps a
-conditional wait. Text conditions collapse runs of spaces, including
-non-breaking ones, but keep line breaks: write the phrase as one line reads.
+Use `wait` with a concrete condition (`text`, `textGone`, `url` substring) or `expect`. Avoid bare timeouts; `timeoutMs` only caps conditional waits. Text conditions collapse space/NBSP runs but keep line breaks: match one rendered line.
 
 ## Reading and extracting
 
-- `read` — rendered page text, paged with `maxChars` / `offset`, filtered by
-  `query` to the matching lines. Prefer it over screenshots for content. A snapshot's visible text
-  is only an excerpt and says when it stops early; read the document rather
-  than answering from the excerpt.
-- `query` (snapshot, read, wait): space-separated keywords match with OR and
-  all-keyword matches rank first; `/pattern/i` is a regular expression. A
-  filter that matches nothing says so and how much it was filtering — loosen
-  it rather than retrying the same phrase.
-- `extract` — repeated rows by CSS `selector` with chosen `attributes` (text
-  and name always included): tables, lists, product grids. Table rows
-  (`table tbody tr`) come back cell by cell (`a | b | c`) under one `Columns:`
-  line from the header.
-- Reads, extracts, and text conditions cover attached frames and open shadow
-  roots. If a frame cannot be observed, absence is not proven.
-- When the user gives criteria (price, date, rating, location), apply the
-  site's own filters and sort first, then read the results with `extract` or
-  `read` rather than scrolling through unfiltered pages.
-- A consent banner, newsletter modal, or interstitial that covers the page is
-  dismissed before other work; choose close or the minimal option (reject
-  non-essential), never an opt-in the user did not ask for.
-- `snapshot` with `query` / `viewportOnly` / `maxElements` keeps the element
-  list small on busy pages.
-- `scroll` with `text` brings the first match of a phrase into view — the way
-  to reach an off-screen section before `locate`, a screenshot, or a
-  `viewportOnly` snapshot, without guessing `dy`.
-- `evaluate` — JS escape hatch, `ref` bound to `element`/`this`, when no
-  built-in action reads what is needed; not a first move.
-- Screenshots: `mode=visual` or `includeScreenshot`; `mode=visual` with `ref`
-  or `target` crops to that element, even one taller than the window;
-  `fullPage` for the whole document; `format=pdf` prints to a file;
-  `image_output=file` keeps large images out of the conversation.
+- `read` — rendered page text, paged (`maxChars`/`offset`) and filtered (`query`). Prefer over screenshots for text. Snapshot visible text is a truncated excerpt; read the document instead.
+- `query` (snapshot, read, wait): space-separated OR keywords (all-keyword matches rank first); `/pattern/i` for regex. Zero matches reports how much was filtered — loosen rather than retrying.
+- `extract` — repeated rows by CSS `selector` with `attributes` (text/name always included) for tables, lists, grids. `table tbody tr` returns `a | b | c` rows under `Columns:`.
+- Reads, extracts, and text conditions cover attached frames and open shadow roots; unobserved frames never prove absence.
+- Apply site filters/sorts for user criteria (price, date, rating, location) before `extract`/`read`.
+- Dismiss covering consent banners/modals/interstitials first; pick close or minimal (reject non-essential), never unrequested opt-ins.
+- `snapshot` with `query`/`viewportOnly`/`maxElements` keeps busy pages compact.
+- `scroll` with `text` scrolls the first phrase match into view before `locate`, screenshots, or `viewportOnly` snapshots.
+- `evaluate` — JS escape hatch (`ref` bound to `element`/`this`) when built-in actions cannot read what's needed; not a first move.
+- Screenshots: `mode=visual` or `includeScreenshot`; `mode=visual` + `ref`/`target` crops to that element (even taller than viewport); `fullPage` for whole doc; `format=pdf` prints to file; `image_output=file` keeps large images out of chat.
 
 ## Foreground vs background
 
@@ -195,7 +141,9 @@ non-breaking ones, but keep line breaks: write the phrase as one line reads.
 
 - **Action/result only** — verify completion first, retain needed evidence or
   completed downloads, then `close_tab` the disposable background pages created
-  for this task. A finished turn keeps its pages, so the next message can carry
+  for this task (`tabs: [...]` closes several in one call; `all: true` closes
+  all disposable background pages of this session without touching visible or
+  user-opened tabs). A finished turn keeps its pages, so the next message can carry
   on with the same sign-ins and half-filled forms; a failed or cancelled run
   reclaims them, and both restore temporary panels. Do not rely on idle
   timeouts, or open hidden pages just to close them or summarize their results.

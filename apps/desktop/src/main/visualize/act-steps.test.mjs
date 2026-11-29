@@ -392,3 +392,24 @@ test('act refuses tabs without an HTML page and outputs outside the project', as
     t.cleanup();
   }
 });
+
+test('act off screen honors explicit viewport and supports inline capture without writing a file', async () => {
+  const t = service();
+  try {
+    await t.run('open', { targets: ['site/a.html'], verify: true });
+    const result = await t.run('act', {
+      tab: 'v1',
+      viewport: { width: 375, height: 812 },
+      capture: true,
+      steps: [{ do: 'click', selector: '#go' }],
+    });
+    assert.deepEqual(t.calls.offscreen[0].viewport, { width: 375, height: 812 });
+    assert.equal(t.calls.offscreen[0].capture, true);
+    assert.match(result.text, /off screen in a freshly loaded page at 375×812/);
+    assert.match(result.text, /Captured the final state inline\./);
+    assert.equal(result.path, undefined);
+    assert.deepEqual(result.image, { mimeType: 'image/png', data: Buffer.from('HIDDEN').toString('base64') });
+  } finally {
+    t.cleanup();
+  }
+});

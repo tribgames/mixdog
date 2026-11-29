@@ -96,7 +96,7 @@ test('a session at its own cap is told its count and to close its own tabs', () 
   assert.deepEqual(planBackgroundAdmission({ sessionId: 'b', adding: 1, pages, now: 5_000 }), []);
   assert.throws(
     () => planBackgroundAdmission({ sessionId: 'a', adding: 1, pages, now: 5_000 }),
-    /this session already has 6 background tabs open \(at most 6 per session\).*close_tab/
+    /this session already has 6 background tabs open \(at most 6 per session\): "a-0" .* "a-5".*close_tab/
   );
   assert.throws(() => planBackgroundAdmission({ sessionId: 'b', adding: 5, pages, now: 5_000 }), /already has 2/);
 });

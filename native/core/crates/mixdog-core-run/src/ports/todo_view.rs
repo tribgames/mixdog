@@ -89,6 +89,9 @@ mod tests {
         async fn has_active(&self, session_id: &str, surface: &str, _: bool) -> bool {
             self.0.iter().any(|(s, sf)| *s == session_id && *sf == surface)
         }
+        fn running(&self, _: &str, _: &str, _: bool) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
+            unreachable!("the todo views only ask whether work runs")
+        }
     }
 
     fn views(goal: Result<Option<&'static str>, ()>, work: Work) -> TodoViews {

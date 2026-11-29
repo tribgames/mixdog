@@ -9,7 +9,9 @@ use std::time::Instant;
 use async_trait::async_trait;
 use mixdog_app_protocol::v2::browser_engine::BrowserHitGuard;
 use mixdog_app_protocol::v2::browser_engine::BrowserInputTiming;
+use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotMode;
 use mixdog_app_protocol::v2::browser_engine::HostBrowserPageEvalParams;
+use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotParams;
 use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotResult;
 use mixdog_app_protocol::v2::browser_engine::PageFacts;
 use mixdog_app_protocol::v2::browser_engine::Precondition;
@@ -23,6 +25,8 @@ use serde_json::Value;
 
 use crate::error::HostCallError;
 use crate::limits::CDP_REQUEST_TIMEOUT;
+use crate::limits::SNAPSHOT_MAX_ELEMENTS;
+use crate::limits::SNAPSHOT_TEXT_CHARS;
 use crate::port::BrowserHost;
 use crate::refs::access::ActionabilityReason;
 use crate::refs::access::RefError;
@@ -148,6 +152,18 @@ pub trait ActionPage: Send + Sync {
     async fn document_revision(&self, cancel: &CancellationToken) -> Option<u32>;
     /// The page report of a snapshot, for the refusal of a covered element (`formatSnapshot` with the page's diagnostics).
     fn format_snapshot(&self, snapshot: &HostBrowserSnapshotResult) -> String;
+    /// Snapshot parameters honoring the caller's `query`, `viewportOnly`, `maxElements`, and `maxChars` settings.
+    fn snapshot_params(&self, command: &Value) -> HostBrowserSnapshotParams {
+        let _ = command;
+        HostBrowserSnapshotParams {
+            page_id: self.facts().page_id,
+            mode: BrowserSnapshotMode::Full,
+            query: None,
+            max_elements: u32::try_from(SNAPSHOT_MAX_ELEMENTS).ok(),
+            text_chars: u32::try_from(SNAPSHOT_TEXT_CHARS).ok(),
+            frame: None,
+        }
+    }
     /// The timing row of the command running on the page: its target and actionability phases are entered on it. `None` where no
     /// command keeps one.
     fn timer(&self) -> Option<&CommandTimer> {

@@ -429,7 +429,7 @@ export function UsageStatsBody({
         period={period}
         loading={loading}
       />
-      {error && <ErrorNotice error={error} className="stats-error" />}
+      {error && <ErrorNotice error={error} failed={t("Couldn't load usage.")} className="stats-error" />}
       <div className="usage-table-shell">
         <table className="usage-table stats-table" aria-label={t('Token usage')} inert={loading ? true : undefined}>
           <thead>

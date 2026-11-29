@@ -1,7 +1,6 @@
 import { useCallback, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { attachmentMenuItems, type AttachmentMenuActions, type AttachmentMenuSource } from './attachment-menu';
-import { showDesktopToast } from './desktop-toasts';
-import { errorMessageText } from './ErrorNotice';
+import { showErrorToast } from './desktop-toasts';
 import { startFileDownload } from './file-download-panel';
 import './image-lightbox';
 import { openImageLightbox } from './image-lightbox-host';
@@ -100,7 +99,7 @@ export function desktopAttachmentActions(onOpenFile?: AttachmentOpenFile | null)
           }
         : undefined,
     copyText: copyTextToClipboard,
-    reportError: (error) => showDesktopToast(`${t('Action failed')}: ${errorMessageText(error)}`, 'error'),
+    reportError: (error) => showErrorToast(t('Action failed'), error),
   };
 }
 

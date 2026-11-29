@@ -1,6 +1,7 @@
 //! `capture`: a window's accessibility snapshot and pixels from the helper, or a display's pixels from the desktop
 //! (`computer_pixels`).
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::time::Duration;
@@ -21,6 +22,7 @@ use super::computer_backend::parts_of;
 use super::computer_command::text;
 use super::computer_delta::DeltaOptions;
 use super::computer_delta::capture_baseline_key;
+use super::computer_desktop_host::element_line;
 use super::computer_frames::Frame;
 use super::computer_frames::InputIdle;
 use super::computer_frames::USER_INPUT_DURING_CAPTURE;
@@ -161,20 +163,25 @@ impl ProcessComputerBackend {
         }
         let mut parts = read.parts(&resolved)?;
         let ocr_content = pixels.as_ref().is_some_and(|pixels| recognized_words(&pixels.result));
+        let idle = settle_input(before.as_ref(), after.as_ref());
         // The frame is issued before the text is finished: the words keep a share of the element budget, so the rows of the
         // accessibility text beyond what is left of it are cut from the text before the capture's bookkeeping reads it.
         let frame = pixels.as_ref().and_then(|pixels| {
-            let idle = settle_input(before.as_ref(), after.as_ref());
             let id = format!("frame-{}", uuid::Uuid::new_v4().simple());
             // A child window the helper read through its owner (`captureThroughOwner`) is a frame of the owner's window.
             let (frame_window, frame_related) = match pixels.result.get("window_id").and_then(Value::as_str) {
                 Some(owner) if pixels.result.contains_key("requested_window_id") => (owner.to_string(), vec![owner.to_string()]),
                 _ => (window_id.clone(), related.clone()),
             };
-            frame_of(&pixels.result, &id, &frame_window, frame_related, idle)
+            frame_of(&pixels.result, &id, &frame_window, frame_related, idle.clone())
         });
+        if frame.is_none()
+            && let Some(idle) = idle
+        {
+            self.frames.remember_idle(window_id.clone(), related.clone(), idle);
+        }
         let capture = computer_ocr::Capture { command, mode, ask: ocr.as_ref(), accessibility: read.result.as_ref().filter(|_| read.error.is_empty()), budget };
-        self.observe(&mut parts, command, mode, &window_id, &related, &read, &resolved, budget, ocr_content);
+        self.observe(&mut parts, command, mode, &window_id, &related, &read, &resolved, budget, ocr_content, frame.as_ref());
         if let Some(pixels) = pixels {
             let marked = frame.clone().filter(|_| mode == "som");
             let from = parts.len();
@@ -204,6 +211,7 @@ impl ProcessComputerBackend {
         resolved: &Resolved,
         budget: i64,
         ocr_content: bool,
+        frame: Option<&Frame>,
     ) {
         let Some(snapshot) = read.result.as_ref().filter(|_| mode != "vision" && read.error.is_empty() && !resolved.hit) else {
             // A read that is no baseline (`recordable: false` in `finishCapture`) ends the list the model holds: the next one is full.
@@ -223,10 +231,12 @@ impl ProcessComputerBackend {
         };
         let outcome = self.shared.delta.observe(session, window_id, snapshot, None, &options);
         let Some(ToolPart::Text(shown)) = parts.first_mut() else { return };
-        if let Some(delta) = &outcome.delta
-            && let Some(replaced) = with_delta(shown, rows, delta)
-        {
-            *shown = replaced;
+        if let Some(delta) = &outcome.delta {
+            if let Some(replaced) = with_delta(shown, rows, delta, frame) {
+                *shown = replaced;
+            }
+        } else if let Some(formatted) = format_snapshot_lines(shown, rows, frame) {
+            *shown = formatted;
         }
         if let Some(changes) = changes {
             shown.push_str(&format!("\nChanges since the last capture: {changes}"));
@@ -398,18 +408,96 @@ fn recognized_words(result: &Map<String, Value>) -> bool {
     rows("lines") || rows("words")
 }
 
-/// The text of a capture with the delta in place of its element lines: each line the helper wrote for an element (`[<ref>] ...`)
-/// is dropped and one `Elements delta` line, the rows that changed in full and the ones that did not by their refs, stands where the
-/// first was. `None` when the text holds no element line to replace, so the full list stays.
-fn with_delta(shown: &str, rows: &[Value], delta: &Value) -> Option<String> {
-    let refs: Vec<String> = rows.iter().filter_map(|row| row.get("ref").and_then(Value::as_str)).map(|reference| format!("[{reference}] ")).collect();
-    let is_element = |line: &str| refs.iter().any(|prefix| line.starts_with(prefix.as_str()));
+/// Extracts the element ref from a rendered element line (`[<ref>] ...` or `#<mark> [<ref>] ...`).
+fn line_ref(line: &str) -> Option<&str> {
+    let line = line.trim_end_matches('\r');
+    let rest = if let Some(after_hash) = line.strip_prefix('#') {
+        let digits = after_hash.bytes().take_while(|byte| byte.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
+        }
+        after_hash[digits..].strip_prefix(' ')?
+    } else {
+        line
+    };
+    let rest = rest.strip_prefix('[')?;
+    let end = rest.find("] ")?;
+    Some(&rest[..end])
+}
+
+/// Projects a snapshot element row's bounds into frame pixels (clipped to the frame), dropping rows completely outside it;
+/// without a frame, the element keeps its reported bounds.
+fn frame_element_row(row: &Value, frame: Option<&Frame>) -> Option<Value> {
+    let Value::Object(fields) = row else { return Some(row.clone()) };
+    let mut projected = fields.clone();
+    if let Some(frame) = frame {
+        let number = |key: &str| fields.get(key).and_then(Value::as_f64).filter(|value| value.is_finite());
+        if let (Some(rx), Some(ry), Some(rw), Some(rh)) = (number("x"), number("y"), number("width"), number("height")) {
+            let scale =
+                |value: f64, origin: i64, capture: i64, physical: i64| ((value - origin as f64) * capture as f64 / physical.max(1) as f64 + 0.5).floor() as i64;
+            let x = scale(rx, frame.origin_x, frame.capture_width, frame.physical_width);
+            let y = scale(ry, frame.origin_y, frame.capture_height, frame.physical_height);
+            let width = scale(rw, 0, frame.capture_width, frame.physical_width).max(1);
+            let height = scale(rh, 0, frame.capture_height, frame.physical_height).max(1);
+            if x + width <= 0 || y + height <= 0 || x >= frame.capture_width || y >= frame.capture_height {
+                return None;
+            }
+            let left = x.max(0);
+            let top = y.max(0);
+            let clipped_width = (frame.capture_width - left).min(width - (left - x)).max(1);
+            let clipped_height = (frame.capture_height - top).min(height - (top - y)).max(1);
+            projected.insert("bounds".into(), json!([left, top, clipped_width, clipped_height]));
+        }
+    }
+    Some(Value::Object(projected))
+}
+
+fn format_element_line(row: &Value, frame: Option<&Frame>) -> Option<String> {
+    let projected = frame_element_row(row, frame)?;
+    element_line(&projected).as_str().map(str::to_owned)
+}
+
+/// Rewrites the helper's element lines into the documented `#mark [ref] Role "name" ... @x,y,width,height actions` shape,
+/// using frame-space coordinates whenever a frame is present. `None` when the text holds no element lines to replace.
+fn format_snapshot_lines(shown: &str, rows: &[Value], frame: Option<&Frame>) -> Option<String> {
+    let refs: HashSet<&str> = rows.iter().filter_map(|row| row.get("ref").and_then(Value::as_str)).collect();
+    let is_element = |line: &str| line_ref(line).is_some_and(|reference| refs.contains(reference));
     let lines: Vec<&str> = shown.split('\n').collect();
     let first = lines.iter().position(|line| is_element(line))?;
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     for (index, line) in lines.iter().enumerate() {
         if index == first {
-            out.push(format!("Elements delta: {delta}"));
+            out.extend(rows.iter().filter_map(|row| format_element_line(row, frame)));
+        }
+        if !is_element(line) {
+            out.push((*line).to_owned());
+        }
+    }
+    Some(out.join("\n"))
+}
+
+/// The text of a capture with the delta in place of its element lines: unchanged/removed refs appear as compact ranges on the
+/// `Elements delta:` line, and each added row is emitted on its own formatted element line instead of raw JSON.
+fn with_delta(shown: &str, rows: &[Value], delta: &Value, frame: Option<&Frame>) -> Option<String> {
+    let refs: HashSet<&str> = rows.iter().filter_map(|row| row.get("ref").and_then(Value::as_str)).collect();
+    let is_element = |line: &str| line_ref(line).is_some_and(|reference| refs.contains(reference));
+    let lines: Vec<&str> = shown.split('\n').collect();
+    let first = lines.iter().position(|line| is_element(line))?;
+    let ranges = |key: &str| -> Option<String> {
+        let items: Vec<&str> = delta.get(key).and_then(Value::as_array)?.iter().filter_map(Value::as_str).collect();
+        (!items.is_empty()).then(|| format!("{key}={}", items.join(", ")))
+    };
+    let mut header_parts: Vec<String> = [ranges("unchanged"), ranges("removed")].into_iter().flatten().collect();
+    if header_parts.is_empty() {
+        header_parts.push("unchanged=none".to_owned());
+    }
+    let header = format!("Elements delta: {}", header_parts.join(" "));
+    let added: Vec<String> = delta.get("added").and_then(Value::as_array).into_iter().flatten().filter_map(|row| format_element_line(row, frame)).collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        if index == first {
+            out.push(header.clone());
+            out.extend(added.iter().cloned());
         }
         if !is_element(line) {
             out.push((*line).to_owned());
@@ -1415,5 +1503,51 @@ mod tests {
         let (inline, _) = with_screen_desktop(ComputerConfig::new("helper", "screen-5"));
         let parts = inline.capture(command(json!({"screen": 1, "mode": "vision", "image_output": "file"})), "vision", &CancellationToken::new()).await.unwrap();
         assert!(parts.iter().any(|part| matches!(part, ToolPart::Image { .. })), "no data directory, no file: the frame stays");
+    }
+
+    #[tokio::test]
+    async fn delta_added_rows_render_as_element_lines_not_json() {
+        let backend = state("delta-lines", &ticking());
+        let ask = || command(json!({"mode": "ax", "observation_delta": true}));
+        backend.capture(ask(), "", &CancellationToken::new()).await.unwrap();
+        let second = texts(&backend.capture(ask(), "", &CancellationToken::new()).await.unwrap()).remove(0);
+        let lines: Vec<&str> = second.lines().collect();
+        let delta_at = lines.iter().position(|line| line.starts_with("Elements delta: ")).expect("delta header");
+        assert!(!lines[delta_at].contains('{'), "delta header must not embed raw JSON: {}", lines[delta_at]);
+        let added_line = lines.get(delta_at + 1).copied().unwrap_or_default();
+        assert!(added_line.contains("[s2:e3] Button \"Done\""), "added row should use element line format: {second}");
+        assert!(!added_line.starts_with('#'), "delta added row must not emit a renumbered mark: {added_line}");
+        assert!(added_line.contains("@10,100,80,20"), "added row should include bounds: {added_line}");
+        assert!(!added_line.contains("\"center_x\"") && !added_line.starts_with('{'), "added row must not be raw JSON: {added_line}");
+    }
+
+    #[tokio::test]
+    async fn som_capture_emits_marks_and_frame_space_coordinates() {
+        let manager = Scripted::new(|request| match request["action"].as_str() {
+            Some("input_idle_state") => Ok(json!({"observer_ready": true, "monitor": "m1", "sequence": 4, "target_sequence": 4})),
+            Some("window_bounds") => {
+                Ok(json!({"window_id": "hwnd:0x2", "x": 2572, "y": 100, "width": 2400, "height": 1200, "related_window_ids": ["hwnd:0x2"]}))
+            }
+            Some("snapshot") => Ok(json!({
+                "text": "Window: Wide [hwnd:0x2]\nElements: total=1 generation=1\n[s1:e0] Button \"Apply\" @3872,350",
+                "window_id": "hwnd:0x2",
+                "generation": 1,
+                "total_elements": 1,
+                "elements": [{
+                    "mark": 1, "ref": "s1:e0", "role": "Button", "name": "Apply", "value": "", "state": "",
+                    "enabled": true, "x": 3772, "y": 300, "width": 200, "height": 100, "center_x": 3872, "center_y": 350, "actions": ["click", "invoke"]
+                }]
+            })),
+            Some("window_capture") => Ok(pixels(json!({
+                "window_id": "hwnd:0x2", "x": 2572, "y": 100, "width": 2400, "height": 1200, "image_width": 1200, "image_height": 600
+            }))),
+            _ => Ok(json!({"text": "ok"})),
+        });
+        let backend = state("som-coords", &manager);
+        let parts = backend.capture(command(json!({"window_id": "hwnd:0x2", "mode": "som"})), "som", &CancellationToken::new()).await.unwrap();
+        let shown = texts(&parts).remove(0);
+        assert!(shown.contains("#1 [s1:e0] Button \"Apply\""), "som text should include mark and ref: {shown}");
+        assert!(shown.contains("@600,100,100,50"), "coordinates should be projected into 1200x600 frame space: {shown}");
+        assert!(!shown.contains("3872") && !shown.contains("3772"), "screen-space coordinates must not leak: {shown}");
     }
 }

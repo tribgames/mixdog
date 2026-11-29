@@ -92,6 +92,17 @@ export interface VisualizeServiceDeps {
     tab: VisualizeTabView,
     marks: VisualizeAnnotation[]
   ): Promise<Array<{ pane: string; result: VisualizeOverlayResult }> | null>;
+  /** Check `marks` against an HTML pane off screen (during an agent turn when
+   *  the panel is held): returns the overlay match counts and invalid selectors. */
+  annotateOffscreen?(
+    pane: VisualizePaneView,
+    allowNetwork: boolean,
+    options: {
+      marks: Array<{ selector: string; label?: string }>;
+      viewport?: { width: number; height: number };
+      roots: readonly string[];
+    }
+  ): Promise<{ result: VisualizeOverlayResult; problems: string[] }>;
   /** Screen reading: run the inspection in every HTML pane of the displayed
    *  tab (laid out at `viewport` for the duration when given). The answers are
    *  the pages' own and untrusted; the service types and bounds them. */

@@ -255,23 +255,27 @@ fn tool_references(message: &Message, own_provider: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn tool_result_content(message: &Message, references: &[String], available: &HashSet<String>) -> WireContent {
+fn tool_result_content(message: &Message, references: &[String], available: &HashSet<String>) -> (WireContent, Vec<Value>) {
     let usable: Vec<&String> = references.iter().filter(|n| available.contains(*n)).collect();
     if !usable.is_empty() {
-        return WireContent::Blocks(usable.iter().map(|name| json!({ "type": "tool_reference", "tool_name": name })).collect());
+        let refs = WireContent::Blocks(usable.iter().map(|name| json!({ "type": "tool_reference", "tool_name": name })).collect());
+        // Anthropic rejects non-tool_reference blocks inside a tool_reference tool_result, so summary text travels as a sibling block.
+        let siblings = sibling_blocks(normalize_content(&message.content));
+        return (refs, siblings);
     }
     let normalized = normalize_content(&message.content);
     if references.is_empty() {
-        return normalized;
+        return (normalized, Vec::new());
     }
-    match normalized {
+    let content = match normalized {
         WireContent::Text(text) if !is_blank(&text) => WireContent::Text(text),
         WireContent::Blocks(blocks) if !blocks.is_empty() => WireContent::Blocks(blocks),
         _ => WireContent::Blocks(vec![json!({
             "type": "text",
             "text": format!("[tool references dropped - no longer available: {}]", references.join(", ")),
         })]),
-    }
+    };
+    (content, Vec::new())
 }
 
 // Folding of user text into the trailing tool result
@@ -411,8 +415,9 @@ fn already_sent(message: &Message) -> bool {
 
 fn push_tool_result(result: &mut Vec<WireMessage>, message: &Message, cx: &LowerContext<'_>, wire_id: &dyn Fn(&str) -> String) {
     let references = tool_references(message, cx.own_provider);
-    let content = tool_result_content(message, &references, cx.available_tools);
+    let (content, mut siblings) = tool_result_content(message, &references, cx.available_tools);
     let (content, hoisted) = if message.is_error { split_error_content(content) } else { (content, Vec::new()) };
+    siblings.extend(hoisted);
     let mut block = json!({
         "type": "tool_result",
         "tool_use_id": message.tool_call_id.as_deref().map(wire_id).unwrap_or_default(),
@@ -423,12 +428,15 @@ fn push_tool_result(result: &mut Vec<WireMessage>, message: &Message, cx: &Lower
     }
     match result.last_mut().and_then(WireMessage::user_blocks_mut) {
         Some(blocks) => {
+            if blocks.iter().any(|b| block_type(b) == Some("text")) {
+                break_before(&mut siblings);
+            }
             blocks.push(block);
-            blocks.extend(hoisted);
+            blocks.extend(siblings);
         }
         None => {
             let mut blocks = vec![block];
-            blocks.extend(hoisted);
+            blocks.extend(siblings);
             result.push(WireMessage::new("user", WireContent::Blocks(blocks)));
         }
     }
@@ -464,7 +472,7 @@ pub(crate) fn lower_messages(messages: &[Message], cx: &LowerContext<'_>) -> Vec
             if already_sent(message) {
                 sent.insert(result.len() - 1);
             }
-            text_tail = false;
+            text_tail = result.last().is_some_and(|m| ends_with_text(&m.content));
             continue;
         }
         let is_user = matches!(message.role, Role::User | Role::Developer);

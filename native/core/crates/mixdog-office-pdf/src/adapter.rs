@@ -8,7 +8,7 @@
 //! those views would be noise): it says the file is encrypted, and `passwordRequired` when the text layer is locked.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use mixdog_fsio::{ReadProof, WriteProof};
@@ -17,7 +17,7 @@ use mixdog_office_base::values::truthy;
 use mixdog_office_base::write_note::WriteNote;
 use mixdog_ooxml::placeholder_scan::placeholder_text_issues;
 use mixdog_pdf::Obj;
-use mixdog_pdf::inspect::{Detail, InspectError, InspectOptions, PageRange, inspect_pdf_buffer};
+use mixdog_pdf::inspect::{Detail, InspectError, InspectOptions, PageText, inspect_pdf_buffer};
 use mixdog_pdf::write::{PdfDocument, SaveOptions};
 use serde_json::{Map, Value, json};
 
@@ -222,12 +222,25 @@ fn collapse_spaces(text: &str) -> String {
     out
 }
 
-/// The 1-based pages a snapshot reads: the numbers asked for, else the window at `offset`/`limit`. A locked file whose pages
-/// could not be counted selects none.
+/// The 1-based pages a snapshot reads: the numbers asked for (sliced by `offset`/`limit` when paged), else the window
+/// at `offset`/`limit`. A locked file whose pages could not be counted selects none.
 fn selected_pages(options: &SnapshotOptions, page_count: Option<u64>, offset: f64, limit: f64) -> Result<Vec<f64>, AnalysisError> {
     let Some(count) = page_count else { return Ok(Vec::new()) };
     let selected: Vec<f64> = match &options.pages {
-        Some(pages) => pages.clone(),
+        Some(pages) => {
+            for index in pages {
+                if index.fract() != 0.0 || !index.is_finite() || *index < 1.0 || *index > count as f64 {
+                    return Err(AnalysisError::plain(format!("PDF page out of range: {}", mixdog_js::number_to_string(*index))));
+                }
+            }
+            if options.paged {
+                let start = (offset.max(0.0).floor() as usize).min(pages.len());
+                let take = limit.max(0.0).floor() as usize;
+                pages[start..pages.len().min(start.saturating_add(take))].to_vec()
+            } else {
+                pages.clone()
+            }
+        }
         None => {
             let length = limit.min(count as f64 - offset).max(0.0).floor() as usize;
             (0..length).map(|index| offset + index as f64 + 1.0).collect()
@@ -264,16 +277,21 @@ struct TextLayer {
     password_required: bool,
 }
 
-/// The text of pages `from..=to`; a user password blocks the text layer unless the caller supplied it (an owner-only
-/// password does not).
-fn read_text_layer(buffer: &[u8], options: &SnapshotOptions, encrypted: bool, known_pages: f64, from: f64, to: f64) -> Result<TextLayer, AnalysisError> {
+/// The text of each requested page in `selected`, bounded by character budget (`maxChars`). A user password blocks the
+/// text layer unless the caller supplied it (an owner-only password does not).
+fn read_text_layer(buffer: &[u8], options: &SnapshotOptions, encrypted: bool, known_pages: f64, selected: &[f64]) -> Result<TextLayer, AnalysisError> {
+    if selected.is_empty() {
+        return Ok(TextLayer { joined: String::new(), truncated: false, password_required: false });
+    }
+    let pages: Vec<u64> = selected.iter().map(|page| *page as u64).collect();
+    let max_chars = number_or(options.max_chars, 30_000.0).max(1_000.0).floor() as usize;
     let inspected = inspect_pdf_buffer(
         buffer,
         &InspectOptions {
             extract_text: true,
             max_pages: Some(known_pages.max(500.0) as u64),
-            max_output_bytes: number_or(options.max_chars, 30_000.0).max(1_000.0),
-            page_range: Some(PageRange { from, to }),
+            max_output_chars: Some(max_chars),
+            pages: Some(pages),
             password: Some(options.password.clone()),
             ..InspectOptions::default()
         },
@@ -286,6 +304,29 @@ fn read_text_layer(buffer: &[u8], options: &SnapshotOptions, encrypted: bool, kn
         Err(error) if encrypted && is_password_failure(&error) => Ok(TextLayer { joined: String::new(), truncated: false, password_required: true }),
         Err(error) => Err(inspection_error(error)),
     }
+}
+
+/// Extracts every page's text (or `pages` when named) without the snapshot character cap, for full-document search and
+/// trust scanning.
+pub fn extract_pdf_page_texts<P: ReadProof>(proof: &P, path: &Path, pages: Option<&[u64]>, password: &str) -> Result<(u64, Vec<PageText>), AnalysisError> {
+    let buffer = read_file(proof, path)?;
+    let inspected = inspect_pdf_buffer(
+        &buffer,
+        &InspectOptions {
+            extract_text: true,
+            max_pages: None,
+            max_output_chars: Some(usize::MAX),
+            pages: pages.map(<[u64]>::to_vec),
+            password: Some(password.to_owned()),
+            ..InspectOptions::default()
+        },
+    )
+    .map_err(inspection_error)?;
+    let extracted = match inspected.detail {
+        Detail::Text { pages, .. } => pages,
+        _ => Vec::new(),
+    };
+    Ok((inspected.page_count, extracted))
 }
 
 fn page_entries(structure: &PdfDocument, has_page_tree: bool, selected: &[f64], joined: &str, password_required: bool) -> Result<Vec<Value>, AnalysisError> {
@@ -322,10 +363,14 @@ pub fn snapshot_pdf<P: ReadProof>(proof: &P, path: &Path, options: &SnapshotOpti
     let offset = if options.paged { number_or(options.offset, 0.0).max(0.0) } else { 0.0 };
     let limit = if options.paged { number_or(options.limit, 20.0).max(1.0) } else { known_pages };
     let selected = selected_pages(options, page_count, offset, limit)?;
-    let from = selected.iter().copied().reduce(f64::min).unwrap_or(1.0);
-    let to = selected.iter().copied().reduce(f64::max).unwrap_or(1.0);
-    let TextLayer { joined, truncated, password_required } = read_text_layer(&buffer, options, encrypted, known_pages, from, to)?;
+    let TextLayer { joined, truncated, password_required } = read_text_layer(&buffer, options, encrypted, known_pages, &selected)?;
     let pages = page_entries(&structure, structure_count.is_some(), &selected, &joined, password_required)?;
+    let included: HashSet<u64> = pages.iter().filter_map(|page| page["index"].as_u64()).collect();
+    let omitted_pages: Vec<Value> = if password_required {
+        Vec::new()
+    } else {
+        selected.iter().map(|page| *page as u64).filter(|number| !included.contains(number)).map(|number| json!(number)).collect()
+    };
     // Strings and streams stay ciphered under ignoreEncryption, so the form and attachment views of an encrypted file
     // would be noise rather than data.
     let fields = if encrypted { Vec::new() } else { forms.describe_fields(&structure) };
@@ -341,8 +386,11 @@ pub fn snapshot_pdf<P: ReadProof>(proof: &P, path: &Path, options: &SnapshotOpti
     let mut result = Map::new();
     result.insert("format".to_owned(), json!("pdf"));
     result.insert("pageCount".to_owned(), page_count.map_or(Value::Null, |count| json!(count)));
-    result.insert("truncated".to_owned(), json!(truncated));
+    result.insert("truncated".to_owned(), json!(truncated || !omitted_pages.is_empty()));
     result.insert("pages".to_owned(), Value::Array(pages));
+    if !omitted_pages.is_empty() {
+        result.insert("omittedPages".to_owned(), Value::Array(omitted_pages));
+    }
     let field_count = fields.len();
     result.insert("fields".to_owned(), Value::Array(fields));
     result.insert("fieldCount".to_owned(), json!(field_count));
@@ -360,13 +408,14 @@ pub fn snapshot_pdf<P: ReadProof>(proof: &P, path: &Path, options: &SnapshotOpti
         result.insert("hint".to_owned(), json!(PDF_ENCRYPTED_HINT));
     }
     if options.paged {
-        result.insert("pagination".to_owned(), pagination_of(options, offset, limit, returned, known_pages));
+        let total = options.pages.as_ref().map_or(known_pages, |pages| pages.len() as f64);
+        result.insert("pagination".to_owned(), pagination_of(offset, limit, returned, total));
     }
     Ok(Value::Object(result))
 }
 
-fn pagination_of(options: &SnapshotOptions, offset: f64, limit: f64, returned: usize, total: f64) -> Value {
-    let next_offset = if options.pages.is_none() && offset + (returned as f64) < total { json_number(offset + returned as f64) } else { Value::Null };
+fn pagination_of(offset: f64, limit: f64, returned: usize, total: f64) -> Value {
+    let next_offset = if offset + (returned as f64) < total { json_number(offset + returned as f64) } else { Value::Null };
     json!({
         "unit": "page",
         "offset": json_number(offset),
@@ -710,5 +759,47 @@ mod tests {
         assert_eq!(codes, ["unnamed_form_field", "field_too_small", "overlapping_form_fields"]);
         assert_eq!(issues[1]["message"], "Form field tiny has a 5 x 8 pt box on page 1; a checkbox field needs at least 8 x 8.");
         assert_eq!(issues[2]["message"], "Form fields a and b overlap.");
+    }
+
+    #[test]
+    fn snapshot_pages_extracts_only_requested_pages_and_reports_omitted_pages() {
+        let path = std::env::temp_dir().join(format!("mixdog-office-pdf-pages-{}.pdf", std::process::id()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let filler = "Wide filler text line ".repeat(120);
+        let spec = json!({
+            "blocks": [
+                { "type": "paragraph", "text": "Alpha page one" },
+                { "type": "pagebreak" },
+                { "type": "paragraph", "text": filler },
+                { "type": "pagebreak" },
+                { "type": "paragraph", "text": "Gamma page three" },
+                { "type": "pagebreak" },
+                { "type": "paragraph", "text": "Delta page four" }
+            ]
+        });
+        crate::writer::create_pdf(
+            &mixdog_fsio::Unlaned,
+            &mixdog_pdf::embed::FontEnv::default(),
+            &mixdog_raster::svg::SvgFonts::none(),
+            &path.to_string_lossy(),
+            &spec,
+        )
+        .expect("create_pdf");
+        let opts = SnapshotOptions { max_chars: 1_000.0, pages: Some(vec![1.0, 4.0]), ..SnapshotOptions::default() };
+        let snap = snapshot_pdf(&mixdog_fsio::Unlaned, &path, &opts, &NoForms).expect("snapshot");
+        let returned: Vec<u64> = snap["pages"].as_array().expect("pages").iter().filter_map(|p| p["index"].as_u64()).collect();
+        assert_eq!(returned, [1, 4]);
+        assert!(snap.get("omittedPages").is_none());
+
+        let paged = SnapshotOptions { max_chars: 1_000.0, paged: true, offset: 0.0, limit: 1.0, pages: Some(vec![1.0, 4.0]), ..SnapshotOptions::default() };
+        let first_page = snapshot_pdf(&mixdog_fsio::Unlaned, &path, &paged, &NoForms).expect("paged snapshot");
+        assert_eq!(first_page["pagination"]["total"], json!(2));
+        assert_eq!(first_page["pagination"]["nextOffset"], json!(1));
     }
 }

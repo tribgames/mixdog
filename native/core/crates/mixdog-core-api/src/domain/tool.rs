@@ -432,9 +432,12 @@ pub struct CallOptions {
     pub answer_by: Option<Instant>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct EditOccurrence {
     pub expected: u32,
+    /// Occurrences of `old_string` inside replacements written by earlier members of the same
+    /// batch group, skipped when matching and indexing the target occurrence.
+    pub skip: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -452,6 +455,10 @@ pub struct ToolOutput {
     /// The tool says this text result is a success, whatever the text reads as (Node `explicitSuccess`, e.g. an MCP
     /// result with `isError: false` whose text starts `Error:`): the batch does not classify it by its wording.
     pub explicit_success: bool,
+    /// For a committed `edit` replacement, the decoded file text before the edit; consumed within
+    /// the same batch to explain later same-response `old_string not found` failures, never stored
+    /// or sent to the client.
+    pub edit_before: Option<Arc<String>>,
 }
 
 /// Closed error-code set (T §1.9). Each renders to today's model text.

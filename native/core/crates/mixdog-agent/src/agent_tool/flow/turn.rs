@@ -4,6 +4,9 @@
 //!
 //! A turn the progress watchdog aborted on silence hands its owner the partial output behind the
 //! stop and names the background shells the stop ended; a user's abort never reaches that branch.
+//!
+//! A job reports when its turn ends, tasks the worker started still running or not: the report names those still running.
+//! Each one's completion wakes the worker as any completion does, and that turn is a job, and a report, of its own.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -42,6 +45,19 @@ use super::worker_turns::TurnOwner;
 use crate::agent_tool::watchdog::is_watchdog_abort;
 use crate::agent_tool::watchdog::stopped_handoff;
 use crate::agent_tool::watchdog::stopped_jobs_note;
+
+/// When a turn fails with a transport/backend "session closed" message, the worker's Mixdog
+/// session and tag remain open; clarify so the owner does not treat the worker as gone.
+fn session_closed_note(message: &str) -> Option<String> {
+    let lowered = message.to_lowercase();
+    if lowered.contains("session was closed") || lowered.contains("session closed") {
+        return Some(
+            "The worker's Mixdog session and tag stay open with prior context kept (send to continue, or close to end it); pending background work may still wake it."
+                .to_owned(),
+        );
+    }
+    None
+}
 
 /// A prepared worker's turn.
 pub struct TurnPlan {
@@ -178,6 +194,8 @@ impl TurnRunner {
                 agent: plan.agent.clone(),
                 early: self.early.clone(),
                 notify_context: context.clone(),
+                sessions: self.sessions.clone(),
+                session_id: plan.session_id.clone(),
             });
             Arc::new(move |terminal: &super::seams::TurnResult| hook.call(terminal)) as Arc<dyn Fn(&super::seams::TurnResult) + Send + Sync>
         });
@@ -265,6 +283,7 @@ impl TurnRunner {
         *status = FinalStatus::Error;
         let jobs = self.sessions.take_stopped_shell_jobs(&plan.session_id);
         failure.notes.extend(stopped_jobs_note(&jobs.stopped, &jobs.stopping));
+        failure.notes.extend(session_closed_note(&failure.message));
         if let Some(job) = job {
             reconcile_failed(job, &failure, &plan.identity);
         }

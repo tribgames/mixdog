@@ -405,6 +405,7 @@ impl Agents {
     pub(crate) fn begin_update(&self, preset: &AgentPreset, check: u64) -> bool {
         let in_use = lock(&self.sessions).values().any(|session| session.preset.id == preset.id && !session.connection.exited().is_cancelled())
             || lock(&self.shared).contains_key(&preset.id)
+            || self.draining_of(&preset.id)
             || lock(&self.stops).iter().any(|stop| !stop.is_finished());
         let mut slots = lock(&self.slots);
         let Some(slot) = slots.get_mut(&preset.id) else { return false };

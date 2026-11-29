@@ -78,7 +78,7 @@ pub use imports::{expand_elixir_alias_spec, expand_php_use_spec};
 pub use kind_map::{KIND_MAP, KIND_VOCABULARY, kind_map_for, unified_kind};
 pub use kinds::symbol_kind;
 pub use rules::{DeclaredKind, LoadedRules, has_rules, language_rule_errors, rule_errors};
-pub use symbols::{Extraction, SymbolInfo, extract, identifier_hits};
+pub use symbols::{Extraction, SymbolInfo, extract, identifier_hits, identifier_hits_multi};
 
 pub(crate) use extractors::index_by_kind;
 pub(crate) use rules::{marker_value, split_yaml_documents, tsx_variant};

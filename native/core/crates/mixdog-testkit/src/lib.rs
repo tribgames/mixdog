@@ -47,3 +47,4 @@ pub use process::dead_pid;
 pub use process::git;
 pub use process::output;
 pub use process::spawn_piped;
+pub use process::spawn_with_env;

@@ -23,6 +23,8 @@ import {
 import { navigationKey } from '../text-format';
 import { DESKTOP_TRANSCRIPT_TAIL_ITEMS } from '../../shared/desktop-transcript-limits';
 import { desktopSessionState, sessionReducer, windowWant } from '../../../../../packages/protocol-client/src/index.ts';
+import { rangeRows } from '../../../../../packages/protocol-client/src/positioned.ts';
+import { windowOwes } from '../../../../../packages/protocol-client/src/transcript-window.ts';
 import { installChatTextSize, setChatTextSize } from '../chat-text-size-preference';
 import { requestTranscriptJump } from '../transcript-jump';
 import { readerPlaceCount } from '../transcript-list-reader-place';
@@ -134,6 +136,8 @@ function resume(t) {
   t.sub = {
     fold,
     ranges: new Map([['tail', { older: from > 0 ? pos(tail[0]?.id) : null }]]),
+    // The rows of the tail the core last gave (protocol-client `windowOwes`).
+    fresh: rangeRows(fold.held, 'tail'),
     pages: 0,
     published: null,
   };
@@ -180,7 +184,7 @@ let currentVisible = new Set();
 function windowChange(t, to) {
   const held = t.sub.fold.held;
   const others = [...(t.sub.readers?.values() ?? [])].filter((stood) => stood !== to);
-  const want = windowWant(held, to, others);
+  const want = windowWant(held, to, others, windowOwes(held, t.sub.fresh));
   if (!want) return null;
   const kept = new Map();
   const added = [];
@@ -232,7 +236,7 @@ function windowChange(t, to) {
     added,
     followTail: true,
   };
-  return { kept, params };
+  return { kept, params, anew: !want.ranges.some((range) => range.at === 'retain' && range.id === 'tail') };
 }
 
 /** A pane's move of the window: one request of a thread is out at a time (protocol-client `moveTranscriptWindow`), and
@@ -263,6 +267,7 @@ function move(id, to) {
         if (t.sub === sub && sub.fold.held === now) {
           sub.ranges = change.kept;
           tell(t, ['thread/window/changed', change.params]);
+          if (change.anew && sub.fold.held) sub.fresh = rangeRows(sub.fold.held, 'tail');
         }
         resolve(served());
         sub.queue?.shift()?.();
@@ -384,6 +389,7 @@ const core = {
         followTail: true,
       },
     ]);
+    if (t.sub?.fold.held) t.sub.fresh = rangeRows(t.sub.fold.held, 'tail');
   },
   /** A stored reply is written again (its record replaced), as a compaction or an edit of the history does. */
   rewrite(id, record, body) {

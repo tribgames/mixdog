@@ -6,7 +6,9 @@ use mixdog_core_api::domain::provider::ModelListing;
 use mixdog_core_api::domain::provider::Provenance;
 use mixdog_core_api::domain::provider::ProviderAdapter;
 use mixdog_core_api::domain::provider::ProviderError;
+use mixdog_core_api::domain::provider::RosterEffect;
 use mixdog_core_api::domain::provider::RosterIdentity;
+use mixdog_core_api::domain::provider::RosterRest;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ProviderId;
 
@@ -112,7 +114,7 @@ impl ModelListing for AdapterListing {
     async fn list_roster(&self) -> Result<ListedRoster, ProviderError> {
         match self.0.models() {
             Some(listing) => listing.list_roster().await,
-            None => Ok(ListedRoster { rows: Vec::new(), provenance: Provenance::Fetched, identity: Default::default() }),
+            None => Ok(ListedRoster::fetched(Vec::new(), Default::default())),
         }
     }
 
@@ -309,6 +311,31 @@ mod floor_tests {
         assert!(rows.iter().all(|r| r.context_window == Some(1_048_576) && r.family.is_none()));
         assert!(source("openai", None).list().await.is_err());
     }
+
+    /// Regression: a floor answered in place of a failed fetch is no answer of the provider: the failure is recorded (told
+    /// when the user can act on it) and only the provider's own listing clears it.
+    #[tokio::test]
+    async fn a_floor_answer_records_the_failed_fetch_and_only_a_listing_clears_it() {
+        struct Refused;
+
+        #[async_trait]
+        impl ModelListing for Refused {
+            async fn list_models(&self) -> Result<Vec<mixdog_core_api::domain::provider::ModelRecord>, ProviderError> {
+                let mut error = ProviderError::new(ErrorKind::Auth, DeliveryState::Accepted);
+                error.message = "invalid x-api-key".to_owned();
+                Err(error)
+            }
+        }
+
+        let catalog = crate::catalog::ProviderCatalog::new(crate::catalog::CatalogSnapshot::default());
+        let provider = ProviderId::from("anthropic");
+        let refused = ModelSource { floor: Floor::of("anthropic"), ..ModelSource::new(provider.clone(), Arc::new(Refused)) };
+        catalog.refresh(&[refused]).await;
+        assert_eq!(catalog.snapshot().models_of(&provider).len(), 3, "the floor is shown");
+        assert!(catalog.snapshot().reason(&provider).is_some_and(|r| r.told && r.message.contains("x-api-key")), "the rejected key is told");
+        catalog.refresh(&[source("anthropic", Some(vec![mixdog_core_api::domain::provider::ModelRecord::new("claude-x")]))]).await;
+        assert!(catalog.snapshot().reason(&provider).is_none(), "the provider's listing clears it");
+    }
 }
 
 impl ModelSource {
@@ -353,7 +380,8 @@ impl ModelSource {
         Some(Self { floor, ..Self::new(provider, Arc::new(AdapterListing(adapter))) })
     }
 
-    /// The same source for a forced refresh: its saved roster is not served while the fetch succeeds.
+    /// The same source for a forced refresh, or the retry of a failed listing: its saved roster is not served while the
+    /// fetch succeeds.
     pub fn bypassing_cache(mut self) -> Self {
         self.bypass_cache = true;
         self
@@ -366,7 +394,12 @@ impl ModelSource {
     /// One fetch: the adapter's records, as the catalog stores them.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     pub async fn list(&self) -> Result<Vec<ModelRecord>, ProviderError> {
-        Ok(self.listing().await?.rows)
+        let listed = self.listing().await?;
+        // No catalog publishes this answer: its caller is the one it is shown to.
+        if let Some(effect) = &listed.on_published {
+            effect.run();
+        }
+        Ok(listed.rows)
     }
 
     /// [`Self::list`], and whether the rows are not the provider's answer to this listing (a kept roster, an unavailable
@@ -384,20 +417,25 @@ impl ModelSource {
     ///   older client within its TTL (unless the credential was rejected) else no list, Grok the failure; the compat
     ///   routes keep their last good roster (unless the credential was rejected), else the failure;
     /// - a successful answer with no models, or the provider's seed in place of a listing, never replaces a kept roster: no
-    ///   route's account is entitled to nothing, so it is a degraded answer, and the kept roster is shown stale.
+    ///   route's account is entitled to nothing, so it is a degraded answer, and the kept roster is shown, not complete;
+    /// - rows shown in place of the provider's answer carry the cause the listing stated, so the catalog says why;
+    /// - a partial roster (the rows the provider stated without the catalog that completes them) is shown in place of none
+    ///   kept, never stored, with the rest of the same answer, which the catalog completes once that catalog is there
+    ///   ([`Self::completed`]).
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     pub async fn listing(&self) -> Result<SourceListing, ProviderError> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(answer) = &self.answer {
-            return answer.clone().map(|rows| SourceListing { rows, stale: None });
+            return answer.clone().map(|rows| SourceListing { rows, complete: true, reason: None, saved: false, rest: None, on_published: None });
         }
         let env = |name: &str| std::env::var(name).ok();
         let Some(cache) = &self.cache else {
             return match self.listing.list_roster().await {
                 Ok(listed) if listed.rows.is_empty() && listed.provenance == Provenance::Fetched && self.floor.is_some_and(Floor::covers_empty) => {
-                    Ok(SourceListing { rows: self.floor.expect("checked").rows(&self.provider, &env), stale: None })
+                    let floor = self.floor.expect("checked").rows(&self.provider, &env);
+                    Ok(SourceListing { rows: floor, complete: false, reason: None, saved: false, rest: None, on_published: None })
                 }
-                Ok(listed) => Ok(self.shown(listed.rows, uncached_stale(listed.provenance))),
+                Ok(listed) => Ok(self.answered(listed)),
                 Err(error) => self.failed(error, &env),
             };
         };
@@ -413,7 +451,8 @@ impl ModelSource {
                 continue;
             }
             return match answer {
-                Answer::Rows(rows, stale) => Ok(self.shown(rows, stale)),
+                Answer::Rows { rows, complete, reason, rest, effect } => Ok(SourceListing { complete, reason, rest, ..self.shown(rows, effect) }),
+                Answer::Saved(rows) => Ok(SourceListing { saved: true, ..self.shown(rows, None) }),
                 Answer::Failed { error, previous, within_ttl } => self.roster_failed(cache.roster(), error, previous, within_ttl, &env),
             };
         }
@@ -423,7 +462,7 @@ impl ModelSource {
     /// was made with another account's credential.
     async fn answer_for(&self, cache: &OauthModelCache, identity: &RosterIdentity, sampled: Option<&str>) -> Option<Answer> {
         let (previous, within_ttl) = match cache.read_for(identity).await {
-            Cached::Fresh(rows) if !self.bypass_cache => return Some(Answer::Rows(rows, None)),
+            Cached::Fresh(rows) if !self.bypass_cache => return Some(Answer::Saved(rows)),
             Cached::Fresh(rows) | Cached::OlderClient(rows) => (Some(rows), true),
             Cached::Stale(rows) => (Some(rows), false),
             Cached::Missing | Cached::Damaged(_) => (None, false),
@@ -437,30 +476,65 @@ impl ModelSource {
         if super::oauth_cache::roster_key(&listed.identity).is_some_and(|used| Some(used.as_str()) != sampled) {
             return None;
         }
+        let (cause, rest, effect) = (listed.cause.clone(), listed.rest.clone(), listed.on_published.clone());
         Some(match (listed.provenance, refreshed.published) {
-            (Provenance::Proxied { .. }, _) => Answer::Rows(listed.rows.clone(), proxy_stale(listed.provenance)),
-            // The seed is what the provider shows when it has nothing to say; a roster it said earlier is better.
-            (Provenance::Seed, _) => match previous {
-                Some(rows) => Answer::Rows(rows, Some(KEPT_AFTER_SEED.to_owned())),
-                None => Answer::Rows(listed.rows.clone(), None),
-            },
+            (Provenance::Proxied { complete }, _) => Answer::Rows { rows: listed.rows.clone(), complete, reason: cause, rest: None, effect },
+            // The seed (or a partial roster) stands in for what the provider could not say; a roster it said earlier is better.
+            // A seed shown for a listing that answered with nothing, with no roster kept, is all there is to show: settled, as
+            // in v1.5.0, and not asked again on the retry schedule.
+            (provenance @ (Provenance::Seed | Provenance::Partial), _) => {
+                let settled = provenance == Provenance::Seed && cause.is_none() && previous.is_none();
+                Answer::Rows { rows: previous.unwrap_or_else(|| listed.rows.clone()), complete: settled, reason: cause, rest, effect }
+            }
             (Provenance::Fetched, Published::Empty) => match previous {
-                Some(rows) => Answer::Rows(rows, Some(KEPT_AFTER_EMPTY.to_owned())),
-                None => Answer::Rows(listed.rows.clone(), None),
+                Some(rows) => Answer::Rows { rows, complete: false, reason: None, rest: None, effect },
+                None => Answer::Rows { rows: listed.rows.clone(), complete: true, reason: None, rest: None, effect },
             },
-            // A newer fetch of this roster was written first: that is the roster, not this older answer.
+            // A newer fetch of this roster was written first: that is the roster, not this older answer, whose own state
+            // the adapter does not take on.
             (Provenance::Fetched, Published::Superseded) => match cache.read_for(&listed.identity).await {
-                Cached::Fresh(rows) | Cached::OlderClient(rows) | Cached::Stale(rows) => Answer::Rows(rows, None),
-                Cached::Missing | Cached::Damaged(_) => Answer::Rows(listed.rows.clone(), None),
+                Cached::Fresh(rows) | Cached::OlderClient(rows) | Cached::Stale(rows) => {
+                    Answer::Rows { rows, complete: true, reason: None, rest: None, effect: None }
+                }
+                Cached::Missing | Cached::Damaged(_) => Answer::Rows { rows: listed.rows.clone(), complete: true, reason: None, rest: None, effect },
             },
-            (Provenance::Fetched, _) => Answer::Rows(listed.rows.clone(), None),
+            (Provenance::Fetched, _) => Answer::Rows { rows: listed.rows.clone(), complete: true, reason: None, rest: None, effect },
         })
     }
 
-    /// The roster the picker shows is the roster the listing's own readers describe.
-    fn shown(&self, rows: Vec<mixdog_core_api::domain::provider::ModelRecord>, stale: Option<String>) -> SourceListing {
-        self.listing.show_roster(&rows);
-        SourceListing { rows: rows.into_iter().map(|record| catalog_record(&self.provider, record)).collect(), stale }
+    /// The rest of a partial roster this source answered: the whole roster of the same answer, while the account it was for
+    /// is still the one signed in; `None` while what it lacked still cannot be read, so the catalog's own schedule asks again.
+    pub async fn completed(&self, rest: &RosterRest) -> Option<SourceListing> {
+        let whole = rest.complete().await?;
+        if self.cache.is_some() && super::oauth_cache::roster_key(&self.listing.roster_identity().await) != super::oauth_cache::roster_key(&whole.identity) {
+            return None;
+        }
+        Some(self.answered(whole))
+    }
+
+    /// A listing's own answer: its rows, complete when the provider stated them whole, with the cause it stated.
+    fn answered(&self, listed: ListedRoster) -> SourceListing {
+        let complete = matches!(listed.provenance, Provenance::Fetched | Provenance::Proxied { complete: true });
+        SourceListing { complete, reason: listed.cause, rest: listed.rest, ..self.shown(listed.rows, listed.on_published) }
+    }
+
+    /// The roster the picker shows is the roster the listing's own readers describe, from where the catalog publishes it,
+    /// with what the listing's adapter takes on with it (`effect`).
+    fn shown(&self, rows: Vec<mixdog_core_api::domain::provider::ModelRecord>, effect: Option<RosterEffect>) -> SourceListing {
+        let (listing, described) = (self.listing.clone(), rows.clone());
+        SourceListing {
+            rows: rows.into_iter().map(|record| catalog_record(&self.provider, record)).collect(),
+            complete: true,
+            reason: None,
+            saved: false,
+            rest: None,
+            on_published: Some(RosterEffect::new(move || listing.show_roster(&described)).then(effect)),
+        }
+    }
+
+    /// `rows` shown in place of the answer of a fetch that failed with `error`.
+    fn shown_after(&self, rows: Vec<mixdog_core_api::domain::provider::ModelRecord>, error: ProviderError) -> SourceListing {
+        SourceListing { complete: false, reason: Some(error), ..self.shown(rows, None) }
     }
 
     /// A failed fetch of a kept roster, by its route's rule (see [`Self::listing`]); `previous` is the signed-in account's
@@ -481,17 +555,17 @@ impl ModelSource {
             Roster::Codex => match previous.filter(|_| within_ttl && !rejected) {
                 Some(rows) => {
                     tracing::warn!(provider, kind = ?error.kind, "[provider] listModels failed; showing the list fetched for an older client");
-                    Ok(self.shown(rows, Some(error.into_message())))
+                    Ok(self.shown_after(rows, error))
                 }
                 None => {
                     tracing::warn!(provider, kind = ?error.kind, "[provider] listModels failed; no model list is available");
-                    Ok(SourceListing { rows: Vec::new(), stale: Some(error.into_message()) })
+                    Ok(self.shown_after(Vec::new(), error))
                 }
             },
             Roster::Mimo | Roster::CommandCode | Roster::OpencodeGo | Roster::MuseCode => match previous.filter(|_| !rejected) {
                 Some(rows) => {
                     tracing::warn!(provider, kind = ?error.kind, "[provider] listModels failed; keeping the last good roster");
-                    Ok(self.shown(rows, Some(error.into_message())))
+                    Ok(self.shown_after(rows, error))
                 }
                 None => self.failed(error, env),
             },
@@ -503,44 +577,53 @@ impl ModelSource {
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     fn failed(&self, error: ProviderError, env: &dyn Fn(&str) -> Option<String>) -> Result<SourceListing, ProviderError> {
         if let Some(floor) = self.floor {
-            // Node writes the failure to stderr and answers its floor; the catalog sees a listing that worked.
+            // Node writes the failure to stderr and answers its floor. The floor is no answer of the provider: it carries the
+            // failure, and only the provider's own listing clears it.
             tracing::warn!(provider = self.provider.as_str(), kind = ?error.kind, "[provider] listModels failed; answering the offline floor");
-            return Ok(SourceListing { rows: floor.rows(&self.provider, env), stale: None });
+            return Ok(SourceListing {
+                rows: floor.rows(&self.provider, env),
+                complete: false,
+                reason: Some(error),
+                saved: false,
+                rest: None,
+                on_published: None,
+            });
         }
         Err(error)
     }
 }
 
-/// What a source's listing answers.
+/// What a source's listing answers: the rows to show, whether they are the provider's whole answer, and why not.
 #[derive(Clone, Debug)]
 pub struct SourceListing {
     pub rows: Vec<ModelRecord>,
-    /// Set when `rows` are not the provider's answer to this listing (a kept roster, an unavailable list): why.
-    pub stale: Option<String>,
+    /// `rows` are the provider's whole answer to this listing.
+    pub complete: bool,
+    /// Why they are not, as the listing stated it; `None` when they are, or when the provider answered with nothing usable
+    /// (an empty list or its seed, shown as what is known).
+    pub reason: Option<ProviderError>,
+    /// `rows` are the saved roster, read without asking the provider: no answer of the provider, so they clear no reason.
+    pub saved: bool,
+    /// For a partial roster: the whole roster of the same answer, which [`ModelSource::completed`] gives once it is there.
+    pub rest: Option<RosterRest>,
+    /// What the listing's adapter takes on with these rows, run where the catalog publishes them.
+    pub on_published: Option<RosterEffect>,
 }
 
 /// A kept roster's answer to one listing, before it is delivered.
 enum Answer {
-    /// The rows to show, and why they are not the provider's answer to this listing.
-    Rows(Vec<mixdog_core_api::domain::provider::ModelRecord>, Option<String>),
+    /// The rows to show, whether they are the provider's whole answer, why not, and the rest of a partial one.
+    Rows {
+        rows: Vec<mixdog_core_api::domain::provider::ModelRecord>,
+        complete: bool,
+        reason: Option<ProviderError>,
+        rest: Option<RosterRest>,
+        effect: Option<RosterEffect>,
+    },
+    /// The saved roster, fresh enough to answer without a fetch.
+    Saved(Vec<mixdog_core_api::domain::provider::ModelRecord>),
     /// The fetch failed: the account's kept roster, and whether it is within its TTL.
     Failed { error: ProviderError, previous: Option<Vec<mixdog_core_api::domain::provider::ModelRecord>>, within_ttl: bool },
-}
-
-const KEPT_AFTER_SEED: &str = "The provider's model list could not be fetched; showing the last list it returned.";
-const KEPT_AFTER_EMPTY: &str = "The provider returned no models; showing the last list it returned.";
-
-/// A roster with no disk copy: a seed answer (the fixed list standing in for a listing that could not be completed) is
-/// shown stale, so the catalog asks again when its backoff passes and keeps no failed fetch as a finished one.
-fn uncached_stale(provenance: Provenance) -> Option<String> {
-    match provenance {
-        Provenance::Seed => Some("The provider's model list could not be fully fetched; showing what is known.".to_owned()),
-        other => proxy_stale(other),
-    }
-}
-
-fn proxy_stale(provenance: Provenance) -> Option<String> {
-    matches!(provenance, Provenance::Proxied { complete: false }).then(|| "The desktop did not return a complete model listing.".to_owned())
 }
 
 /// An adapter's listed record as a catalog record: what the provider states,

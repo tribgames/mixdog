@@ -194,7 +194,7 @@ impl SessionDirectory {
     }
     /// `liveSessionBusy`: the thread is loaded here and runs a turn or holds queued input.
     pub fn thread_busy(&self, id: &ThreadId) -> bool {
-        self.handle(id).is_some_and(|handle| handle.cell.run.load().is_some() || !handle.cell.queued.load().is_empty())
+        self.handle(id).is_some_and(|handle| handle.cell.run.load().is_some() || handle.cell.queue_holds_work.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// `loadSession(id)` is a session and `closed !== true`.

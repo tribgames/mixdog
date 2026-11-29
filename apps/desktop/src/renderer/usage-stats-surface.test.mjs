@@ -45,6 +45,13 @@ const snapshot = (view = 'hour', tokens = 1200, anchor, dates = {}) =>
 function button(label) {
   return [...document.querySelectorAll('button')].find((node) => node.textContent === t(label));
 }
+/** The alert heads with the read that failed; the cause is behind Show details. */
+async function assertLoadFailure(cause) {
+  const alert = document.querySelector('[role="alert"]');
+  assert.equal(alert.querySelector('.error-notice-copy').textContent, t("Couldn't load usage."));
+  await act(async () => alert.querySelector('[aria-expanded]').click());
+  assert.equal(alert.querySelector('.error-notice-details').textContent, cause);
+}
 
 test('statistics open before the response and repaint cached figures immediately on reopen', async (context) => {
   const render = harness(context, CommandSurface);
@@ -232,7 +239,7 @@ test('an initial statistics failure presents the error without inventing an empt
       },
     },
   });
-  assert.equal(document.querySelector('[role="alert"]').textContent, 'usage offline');
+  await assertLoadFailure('usage offline');
   assert.equal(document.querySelector('.stats-surface'), null);
 });
 
@@ -254,7 +261,7 @@ test('a reopen refresh failure retains the cached figures beside the error', asy
   await render({ ...props, open: false });
   fail = true;
   await render(props);
-  assert.equal(document.querySelector('[role="alert"]').textContent, 'refresh offline');
+  await assertLoadFailure('refresh offline');
   assert.equal(document.querySelectorAll('.stats-card > b')[2].textContent, '1.2K');
 });
 
@@ -279,7 +286,7 @@ test('a failed refresh behind stale figures shows the error and keeps the stale 
   update({ sessionId: 'one', stats: { inputTokens: 100 } });
   fail = true;
   await render({ surface: 'stats', open: true, onClose() {}, api });
-  assert.equal(document.querySelector('[role="alert"]').textContent, 'refresh offline');
+  await assertLoadFailure('refresh offline');
   assert.equal(document.querySelectorAll('.stats-card > b')[2].textContent, '1.2K', 'stale figures stay visible');
   assert.equal(
     document.querySelector('.stats-refresh-status'),
@@ -362,7 +369,7 @@ test('range failures retain the displayed period and values; yearly uses the new
   assert.equal(button('Last 24 hours').getAttribute('aria-pressed'), 'true');
   await act(async () => reject(new Error('offline')));
   assert.equal(button('Last 24 hours').getAttribute('aria-pressed'), 'true');
-  assert.equal(document.querySelector('[role="alert"]').textContent, 'offline');
+  await assertLoadFailure('offline');
   await act(async () => button('Last 30 days').click());
   await act(async () => resolve(snapshot('day', 700)));
   assert.equal(button('Last 30 days').getAttribute('aria-pressed'), 'true');

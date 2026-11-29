@@ -191,12 +191,16 @@ impl ModelsDevSource {
                 .flight
                 .get_or_insert_with(|| {
                     let this = self.clone();
-                    async move {
+                    let flight = async move {
                         this.fetch_once().await;
                         this.lock().flight = None;
                     }
                     .boxed()
-                    .shared()
+                    .shared();
+                    // The load runs to its end on its own task: a reader that stops waiting (a listing whose console answered
+                    // first) never leaves it undriven.
+                    tokio::spawn(flight.clone());
+                    flight
                 })
                 .clone()
         };

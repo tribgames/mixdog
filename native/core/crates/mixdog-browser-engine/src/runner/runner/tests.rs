@@ -645,22 +645,41 @@ async fn a_page_that_changed_under_an_observation_still_refuses_the_call_bound_t
         resolved("p1"),
         Expect::err(
             "host/browser/page/eval",
-            HostCallError::PreconditionFailed { reason: BrowserPreconditionReason::Url, facts: Box::new(serde_json::from_value(moved).expect("facts")) },
+            HostCallError::PreconditionFailed {
+                reason: BrowserPreconditionReason::Url,
+                facts: Box::new(serde_json::from_value(moved.clone()).expect("facts")),
+            },
+        ),
+        resolved("p1"),
+        Expect::err(
+            "host/browser/ref/call",
+            HostCallError::PreconditionFailed { reason: BrowserPreconditionReason::Snapshot, facts: Box::new(serde_json::from_value(moved).expect("facts")) },
         ),
     ]));
     let engine = engine(&host, None);
     run(&engine, "snapshot", json!({})).await.expect("snapshot");
     let error = run(&engine, "evaluate", json!({"script": "document.title"})).await.expect_err("the page moved on");
     assert_eq!(error.message_for_model, "the page changed before the action was sent (Url); nothing was dispatched. Take a fresh snapshot before continuing.");
-    host.finish().expect("one eval, not sent again");
-    // The call carried everything the observation was made of: the document, the address and origin, the frames and the snapshot.
+    // Ref-less evaluate binds to the document, address, origin, and frames (omitting snapshotId).
     let expect = &sent(&host, "host/browser/page/eval")[0]["expect"];
-    assert_eq!(*expect, json!({"documentId": "p1:1", "origin": "https://a.test", "url": "https://a.test/", "childSessions": [], "snapshotId": "p1-s1"}));
+    assert_eq!(*expect, json!({"documentId": "p1:1", "origin": "https://a.test", "url": "https://a.test/", "childSessions": []}));
     assert_eq!(
         engine.inner.store.get("p1").map(|facts| facts.url),
         Some("https://a.test/elsewhere".to_owned()),
         "the refusal's facts are the page's present ones"
     );
+    // Ref-targeted evaluate binds to the snapshot too.
+    let ref_error = run(&engine, "evaluate", json!({"ref": "p1-s1-e1", "script": "this.textContent"})).await.expect_err("snapshot changed");
+    assert_eq!(
+        ref_error.message_for_model,
+        "the page changed before the action was sent (Snapshot); nothing was dispatched. Take a fresh snapshot before continuing."
+    );
+    let ref_expect = &sent(&host, "host/browser/ref/call")[0]["expect"];
+    assert_eq!(
+        *ref_expect,
+        json!({"documentId": "p1:1", "origin": "https://a.test", "url": "https://a.test/elsewhere", "childSessions": [], "snapshotId": "p1-s1"})
+    );
+    host.finish().expect("one page eval and one ref call, neither sent again");
 }
 
 #[tokio::test]
@@ -1227,4 +1246,303 @@ async fn a_step_that_neither_submits_posts_nor_uploads_goes_on_with_no_question_
             _ => assert_eq!(outcome, Err(WENT_ON.to_owned()), "{action} {command}"),
         }
     }
+}
+
+/// A flexible test host for multi-step snapshot tracking, covered-element, evaluate, and wait flows.
+struct DynamicHost {
+    calls: Mutex<Vec<(String, Value)>>,
+    handler: Box<dyn Fn(&str, &Value) -> Result<Value, HostCallError> + Send + Sync>,
+}
+
+impl DynamicHost {
+    fn new(handler: impl Fn(&str, &Value) -> Result<Value, HostCallError> + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self { calls: Mutex::new(Vec::new()), handler: Box::new(handler) })
+    }
+
+    fn calls(&self) -> Vec<(String, Value)> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+#[async_trait]
+impl crate::port::HostWire for DynamicHost {
+    async fn call(&self, method: &'static str, params: Value, _cancel: &CancellationToken) -> Result<Value, HostCallError> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).push((method.to_owned(), params.clone()));
+        if matches!(method, "host/browser/signIn" | "host/browser/turn") {
+            return Ok(json!({}));
+        }
+        (self.handler)(method, &params)
+    }
+
+    fn notify(&self, _method: &'static str, _params: Value) -> Result<(), HostCallError> {
+        Ok(())
+    }
+}
+
+fn engine_for_host(host: Arc<dyn BrowserHost>) -> BrowserEngine {
+    BrowserEngine::new(
+        host,
+        EnginePorts {
+            mirror: Arc::new(Mirror::new()),
+            hold: Arc::new(UserHold::new()),
+            approvals: Arc::new(Allows),
+            takeover: Arc::new(Takeovers(None)),
+            blobs: Arc::new(NoBlobs),
+            files: Arc::new(NoFiles),
+            secrets: Arc::new(Masks),
+            approval_policy: ActionPolicy::from_env(None, None, None, is_action),
+            urls: UrlPolicy::default(),
+            frame_dir: PathBuf::from("frames"),
+        },
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_target_snapshot_is_adopted_before_evaluate_and_covered_refusal_ref_is_clickable() {
+    let snap_seq = Arc::new(AtomicU64::new(0));
+    let snap_seq_for_host = snap_seq.clone();
+    let covered_ref = Arc::new(Mutex::new(String::new()));
+    let covered_ref_for_host = covered_ref.clone();
+    let host = DynamicHost::new(move |method, params| match method {
+        "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
+        "host/browser/snapshot" => {
+            let n = snap_seq_for_host.fetch_add(1, Ordering::SeqCst) + 1;
+            let sid = format!("p1-s{n}");
+            let els = if params.get("mode").and_then(Value::as_str) == Some("viewport") {
+                vec![element(&format!("{sid}-e1"), "button", "Close overlay")]
+            } else {
+                vec![element(&format!("{sid}-e1"), "button", "Go")]
+            };
+            let body = payload(&sid, els, "https://a.test/");
+            Ok(json!({
+                "snapshotId": sid,
+                "documentId": "p1:1",
+                "revision": 1,
+                "payload": serde_json::to_value(body).expect("payload"),
+                "warnings": [],
+                "facts": page_facts("p1", n + 1),
+            }))
+        }
+        "host/browser/page/eval" => Ok(json!({"value": 42, "unchanged": true, "facts": page_facts("p1", 100)})),
+        "host/browser/ref/call" => {
+            let blocked = covered_ref_for_host.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if params.get("ref").and_then(Value::as_str) == Some(blocked.as_str()) {
+                Ok(json!({"value": {"error": "covered", "covering": "div \"modal\""}, "facts": page_facts("p1", 101)}))
+            } else {
+                Ok(json!({"value": {"x": 40, "y": 20, "via": "control"}, "facts": page_facts("p1", 102)}))
+            }
+        }
+        "host/browser/input/batch" => Ok(json!({
+            "outcome": "completed",
+            "completedSteps": 1,
+            "timing": {"inputMs": 1.0, "keyEvents": 0, "mouseEvents": 3},
+            "facts": page_facts("p1", 103),
+        })),
+        "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": page_facts("p1", 104)})),
+        "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": page_facts("p1", 105)})),
+        "host/browser/downloads" => Ok(json!({"items": []})),
+        other => panic!("unexpected RPC: {other}"),
+    });
+    let engine = engine_for_host(host.clone());
+
+    // 1. Initial snapshot s1.
+    let s1 = run(&engine, "snapshot", json!({})).await.expect("snapshot s1");
+    assert!(s1.text.contains("Snapshot: p1-s1"), "{}", s1.text);
+
+    // 2. A target click that matches nothing polls host snapshots and fails; the latest snapshot must be adopted.
+    let missed = run(&engine, "click", json!({"target": {"name": "DoesNotExist"}})).await.expect_err("target miss");
+    assert!(missed.message_for_model.contains("no element matched"), "{}", missed.message_for_model);
+    let after_miss_n = snap_seq.load(Ordering::SeqCst);
+    assert!(after_miss_n > 1, "target resolution took at least one fresh snapshot");
+    let after_miss_sid = format!("p1-s{after_miss_n}");
+    let after_miss_ref = format!("{after_miss_sid}-e1");
+
+    // 3. Ref-less evaluate succeeds without a stale snapshotId precondition, and keeps adopted post-miss refs.
+    let eval = run(&engine, "evaluate", json!({"script": "40 + 2"})).await.expect("evaluate after failed target");
+    assert!(eval.text.contains(&format!("refs from {after_miss_sid} still apply")), "{}", eval.text);
+    let eval_call = host.calls().into_iter().find(|(m, _)| m == "host/browser/page/eval").expect("eval call");
+    assert!(eval_call.1.pointer("/expect/snapshotId").is_none(), "ref-less evaluate omits snapshotId: {}", eval_call.1);
+
+    // 4. Covered click on the adopted ref captures guidance snapshot using caller's snapshot settings (not 500) and adopts it.
+    *covered_ref.lock().unwrap_or_else(|p| p.into_inner()) = after_miss_ref.clone();
+    let covered = run(&engine, "click", json!({"ref": after_miss_ref, "maxElements": 20, "viewportOnly": true})).await.expect_err("covered refusal");
+    let guidance_n = snap_seq.load(Ordering::SeqCst);
+    assert_eq!(guidance_n, after_miss_n + 1, "covered refusal took one guidance snapshot");
+    let guidance_sid = format!("p1-s{guidance_n}");
+    let guidance_ref = format!("{guidance_sid}-e1");
+    assert!(covered.message_for_model.contains(&format!("[{guidance_ref}] button \"Close overlay\"")), "{}", covered.message_for_model);
+    let guidance_call = host.calls().into_iter().rev().find(|(m, _)| m == "host/browser/snapshot").expect("guidance snapshot").1;
+    assert_eq!(guidance_call["maxElements"], json!(20), "covered guidance honored maxElements: {guidance_call}");
+    assert_eq!(guidance_call["mode"], json!("viewport"), "covered guidance honored viewportOnly: {guidance_call}");
+
+    // 5. Clicking the blocker ref from the covered refusal succeeds with the guidance snapshotId.
+    let clicked = run(&engine, "click", json!({"ref": guidance_ref})).await.expect("click blocker ref from covered refusal");
+    let final_sid = format!("p1-s{}", guidance_n + 1);
+    assert!(clicked.text.contains(&format!("Snapshot: {final_sid}")), "{}", clicked.text);
+    let batch_call = host.calls().into_iter().find(|(m, _)| m == "host/browser/input/batch").expect("input batch");
+    assert_eq!(batch_call.1.pointer("/expect/snapshotId"), Some(&json!(guidance_sid)));
+}
+
+#[tokio::test]
+async fn click_with_snapshot_none_returns_effect_notes_and_diagnostics_without_taking_a_snapshot() {
+    let snapshots = AtomicU64::new(0);
+    let host = DynamicHost::new(move |method, _params| match method {
+        "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
+        "host/browser/snapshot" => {
+            let n = snapshots.fetch_add(1, Ordering::SeqCst) + 1;
+            let sid = format!("p1-s{n}");
+            let body = payload(&sid, vec![element(&format!("{sid}-e1"), "button", "Go")], "https://a.test/");
+            Ok(json!({
+                "snapshotId": sid,
+                "documentId": "p1:1",
+                "revision": 1,
+                "payload": serde_json::to_value(body).expect("payload"),
+                "warnings": [],
+                "facts": page_facts("p1", n + 1),
+            }))
+        }
+        "host/browser/ref/call" => Ok(json!({"value": {"x": 40, "y": 20, "via": "control"}, "facts": page_facts("p1", 5)})),
+        "host/browser/input/batch" => Ok(json!({
+            "outcome": "completed",
+            "completedSteps": 1,
+            "timing": {"inputMs": 1.0, "keyEvents": 0, "mouseEvents": 3},
+            "facts": page_facts("p1", 6),
+        })),
+        "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": page_facts("p1", 7)})),
+        "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": page_facts("p1", 8)})),
+        "host/browser/downloads" => Ok(json!({"items": []})),
+        other => panic!("unexpected RPC: {other}"),
+    });
+    let engine = engine_for_host(host.clone());
+
+    run(&engine, "snapshot", json!({})).await.expect("initial snapshot");
+    engine.inner.ports.mirror.facts(&serde_json::from_value(page_facts("p1", 2)).expect("facts"));
+    engine.inner.ports.mirror.with_ledgers("p1", |ledgers| ledgers.console.record_error("boom"));
+
+    let with_diag = run(&engine, "click", json!({"ref": "p1-s1-e1", "snapshot": "none"})).await.expect("click snapshot=none");
+    assert!(with_diag.text.contains("New console errors: boom"), "{}", with_diag.text);
+    assert!(!with_diag.text.contains("Snapshot: p1-s"), "{}", with_diag.text);
+    let snap_count = host.calls().iter().filter(|(m, _)| m == "host/browser/snapshot").count();
+    assert_eq!(snap_count, 1, "click with snapshot=none must not call host/browser/snapshot");
+}
+
+#[tokio::test]
+async fn closing_two_tabs_in_one_call_and_closing_all_background_tabs() {
+    let alpha = json!({"pageId": "p2", "tabId": "alpha", "sessionId": "s1", "background": true, "facts": page_facts("p2", 1)});
+    let beta = json!({"pageId": "p3", "tabId": "beta", "sessionId": "s1", "background": true, "facts": page_facts("p3", 1)});
+    let user = json!({"pageId": "p4", "tabId": "user-tab-1", "sessionId": "s1", "background": false, "facts": page_facts("p4", 1)});
+    let listing =
+        || Expect::ok("host/browser/pages/list", json!({"pages": [page_row("p1", "v1"), alpha.clone(), beta.clone(), user.clone()], "activePageId": "p1"}));
+    let host = Arc::new(FakeHost::scripted(vec![
+        listing(),
+        Expect::ok("host/browser/pages/close", json!({"closed": true})).with_params(json!({"pageId": "p2", "reason": "agent"})),
+        Expect::ok("host/browser/pages/close", json!({"closed": true})).with_params(json!({"pageId": "p3", "reason": "agent"})),
+        listing(),
+        Expect::ok("host/browser/pages/close", json!({"closed": true})).with_params(json!({"pageId": "p2", "reason": "agent"})),
+        Expect::ok("host/browser/pages/close", json!({"closed": true})).with_params(json!({"pageId": "p3", "reason": "agent"})),
+    ]));
+    let engine = engine(&host, None);
+
+    let multi = run(&engine, "close_tab", json!({"tabs": ["alpha", "beta"]})).await.expect("close two tabs");
+    assert_eq!(multi.text, "Closed 2 background tabs: \"alpha\", \"beta\".");
+
+    let all = run(&engine, "close_tab", json!({"all": true})).await.expect("close all background tabs");
+    assert_eq!(all.text, "Closed 2 background tabs: \"alpha\", \"beta\".");
+    host.finish().expect("visible and user-opened tabs were not closed by all:true");
+}
+
+#[tokio::test]
+async fn evaluate_defaults_to_brief_when_page_changes_and_honors_snapshot_none_and_full() {
+    let snapshots = AtomicU64::new(0);
+    let host = DynamicHost::new(move |method, _params| match method {
+        "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
+        "host/browser/snapshot" => {
+            let n = snapshots.fetch_add(1, Ordering::SeqCst) + 1;
+            let sid = format!("p1-s{n}");
+            let els = if n == 1 {
+                vec![element(&format!("{sid}-e1"), "button", "Stay"), element(&format!("{sid}-e2"), "button", "Old")]
+            } else {
+                vec![element(&format!("{sid}-e1"), "button", "Stay"), element(&format!("{sid}-e2"), "button", "Updated")]
+            };
+            let body = payload(&sid, els, "https://a.test/");
+            Ok(json!({
+                "snapshotId": sid,
+                "documentId": "p1:1",
+                "revision": n as u32,
+                "payload": serde_json::to_value(body).expect("payload"),
+                "warnings": [],
+                "facts": page_facts("p1", n + 1),
+            }))
+        }
+        "host/browser/page/eval" => Ok(json!({"value": {"ok": true}, "unchanged": false, "facts": page_facts("p1", 10)})),
+        "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": page_facts("p1", 11)})),
+        "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": page_facts("p1", 12)})),
+        "host/browser/downloads" => Ok(json!({"items": []})),
+        other => panic!("unexpected RPC: {other}"),
+    });
+    let engine = engine_for_host(host.clone());
+
+    run(&engine, "snapshot", json!({})).await.expect("s1");
+
+    // Default evaluate after page change appends a brief diff (omitting unchanged "Stay").
+    let brief_default = run(&engine, "evaluate", json!({"script": "mutate()"})).await.expect("default evaluate");
+    assert!(brief_default.text.contains("Brief reply:"), "{}", brief_default.text);
+    assert!(brief_default.text.contains("button \"Updated\""), "{}", brief_default.text);
+    assert!(!brief_default.text.contains("button \"Stay\""), "{}", brief_default.text);
+
+    // snapshot:"none" skips the post-evaluate snapshot completely.
+    let before_none = host.calls().iter().filter(|(m, _)| m == "host/browser/snapshot").count();
+    let none = run(&engine, "evaluate", json!({"script": "mutate()", "snapshot": "none"})).await.expect("evaluate snapshot=none");
+    assert!(!none.text.contains("Snapshot:"), "{}", none.text);
+    let after_none = host.calls().iter().filter(|(m, _)| m == "host/browser/snapshot").count();
+    assert_eq!(after_none, before_none, "snapshot=none skipped host/browser/snapshot");
+
+    // snapshot:"full" forces the full element list.
+    let full = run(&engine, "evaluate", json!({"script": "mutate()", "snapshot": "full"})).await.expect("evaluate snapshot=full");
+    assert!(full.text.contains("Interactive elements (2;"), "{}", full.text);
+}
+
+#[tokio::test]
+async fn wait_accepts_brief_and_snapshot_none() {
+    let snapshots = AtomicU64::new(0);
+    let host = DynamicHost::new(move |method, _params| match method {
+        "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
+        "host/browser/snapshot" => {
+            let n = snapshots.fetch_add(1, Ordering::SeqCst) + 1;
+            let sid = format!("p1-s{n}");
+            let els = if n == 1 {
+                vec![element(&format!("{sid}-e1"), "button", "Stay")]
+            } else {
+                vec![element(&format!("{sid}-e1"), "button", "Stay"), element(&format!("{sid}-e2"), "button", "Ready")]
+            };
+            let body = payload(&sid, els, "https://a.test/");
+            Ok(json!({
+                "snapshotId": sid,
+                "documentId": "p1:1",
+                "revision": n as u32,
+                "payload": serde_json::to_value(body).expect("payload"),
+                "warnings": [],
+                "facts": page_facts("p1", n + 1),
+            }))
+        }
+        "host/browser/page/read" => {
+            Ok(json!({"payload": {"url": "https://a.test/", "title": "Example", "text": "Ready now"}, "truncated": false, "facts": page_facts("p1", 10)}))
+        }
+        "host/browser/downloads" => Ok(json!({"items": []})),
+        other => panic!("unexpected RPC: {other}"),
+    });
+    let engine = engine_for_host(host.clone());
+
+    run(&engine, "snapshot", json!({})).await.expect("s1");
+
+    let none = run(&engine, "wait", json!({"text": "Ready", "snapshot": "none"})).await.expect("wait snapshot=none");
+    assert!(none.text.starts_with("Condition met after "), "{}", none.text);
+    assert!(!none.text.contains("Snapshot:"), "{}", none.text);
+    assert_eq!(host.calls().iter().filter(|(m, _)| m == "host/browser/snapshot").count(), 1);
+
+    let brief = run(&engine, "wait", json!({"text": "Ready", "brief": true})).await.expect("wait brief=true");
+    assert!(brief.text.contains("Condition met after "), "{}", brief.text);
+    assert!(brief.text.contains("Brief reply:"), "{}", brief.text);
+    assert!(brief.text.contains("button \"Ready\""), "{}", brief.text);
+    assert!(!brief.text.contains("button \"Stay\""), "{}", brief.text);
 }

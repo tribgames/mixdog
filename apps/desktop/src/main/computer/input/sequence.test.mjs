@@ -237,3 +237,18 @@ test('possibly partial background input is retained as uncertain and stops all f
   assert.equal(result.rows[0].input_may_have_executed, true);
   assert.equal(result.rows[1].status, 'skipped');
 });
+
+test('stale_frame and input_observation_unavailable recommend recapture', async () => {
+  for (const [message, expectedCode] of [
+    ['stale_frame: frame_id is required for pixel coordinates; capture with pixels (state, som, or vision) first', 'stale_frame'],
+    ['frame_id is required for pixel coordinates', 'stale_frame'],
+    ['input_observation_unavailable: capture a fresh foreground-ready observation before input', 'input_observation_unavailable'],
+  ]) {
+    const result = await executeComputerSequenceSteps([{ action: 'click' }], 'hwnd:0x1', async () => {
+      throw new Error(message);
+    });
+    assert.equal(result.stoppedReason, expectedCode, message);
+    assert.equal(result.rows[0].code, expectedCode, message);
+    assert.deepEqual(result.rows[0].verdict, { decision: 'escalate', recommended: 'recapture' }, message);
+  }
+});

@@ -230,6 +230,39 @@ impl Transition {
     }
 }
 
+fn trim_window_record(window: &mut Value) {
+    let Some(fields) = window.as_object() else { return };
+    let Some(id) = fields.get("id").cloned() else { return };
+    let title = fields.get("title").cloned().unwrap_or_else(|| json!(""));
+    let mut flags = Vec::new();
+    if fields.get("focused") == Some(&Value::Bool(true)) {
+        flags.push("focused");
+    }
+    if fields.get("minimized") == Some(&Value::Bool(true)) {
+        flags.push("minimized");
+    }
+    if fields.get("maximized") == Some(&Value::Bool(true)) {
+        flags.push("maximized");
+    }
+    let state = if flags.is_empty() { "normal".to_owned() } else { flags.join(",") };
+    *window = json!({ "id": id, "title": title, "state": state });
+}
+
+/// Trims window records inside a `window_transition` to `{ id, title, state }` once policy narrowing has run.
+pub(super) fn trim_transition_windows(mut transition: Value) -> Value {
+    if let Some(object) = transition.as_object_mut() {
+        for key in ["opened_windows", "closed_windows", "changed_windows"] {
+            if let Some(Value::Array(windows)) = object.get_mut(key) {
+                windows.iter_mut().for_each(trim_window_record);
+            }
+        }
+        if let Some(next) = object.get_mut("next_target") {
+            trim_window_record(next);
+        }
+    }
+    transition
+}
+
 type ById<'a> = HashMap<&'a str, &'a Window>;
 
 fn by_id(windows: &[Window]) -> ById<'_> {
@@ -868,7 +901,8 @@ pub(super) async fn after(
     let opened: Vec<String> = settled.transition.iter().flat_map(|transition| transition.opened.iter().map(|window| window.id.clone())).collect();
     backend.arrivals.note_settled(before.windows.as_deref(), &opened);
     if let Some(transition) = &settled.transition {
-        result.insert("window_transition".into(), computer_policy::narrow_transition(&backend.config.session_id, transition.to_json()));
+        let narrowed = computer_policy::narrow_transition(&backend.config.session_id, transition.to_json());
+        result.insert("window_transition".into(), trim_transition_windows(narrowed));
     }
     result.insert("settle_delay_ms".into(), json!(u64::try_from(settled.delay.as_millis()).unwrap_or(u64::MAX)));
     Ok(())
@@ -896,7 +930,8 @@ pub(super) fn sequence_step_result(
     // The reply names these, so the session's next command does not again.
     let opened: Vec<String> = transition.opened.iter().map(|window| window.id.clone()).collect();
     backend.arrivals.note_settled(Some(before.as_slice()), &opened);
-    result.insert("window_transition".into(), computer_policy::narrow_transition(&backend.config.session_id, transition.to_json()));
+    let narrowed = computer_policy::narrow_transition(&backend.config.session_id, transition.to_json());
+    result.insert("window_transition".into(), trim_transition_windows(narrowed));
     if let Some(delay) = reply.get("settle_delay_ms").filter(|delay| delay.is_number()) {
         result.insert("settle_delay_ms".into(), delay.clone());
     }
@@ -1461,5 +1496,30 @@ mod tests {
         arrivals.read(&reader, true, &cancel).await.unwrap();
         assert!(arrivals.read(&reader, true, &cancel).await.unwrap().is_empty());
         assert_eq!(arrivals.read(&reader, true, &cancel).await.unwrap(), vec![reused]);
+    }
+
+    #[test]
+    fn trim_transition_windows_keeps_only_id_title_and_state() {
+        let raw = json!({
+            "opened_windows": [{
+                "id": "hwnd:0x10", "title": "Save As", "class_name": "#32770", "app": "notepad",
+                "pid": 42, "owner_id": "hwnd:0x1", "focused": true, "minimized": false, "maximized": false,
+                "x": 100, "y": 200, "width": 640, "height": 480
+            }],
+            "closed_windows": [{
+                "id": "hwnd:0x11", "title": "Toast", "pid": 42, "focused": false, "minimized": true
+            }],
+            "changed_windows": [{
+                "id": "hwnd:0x1", "title": "Notepad", "pid": 42, "focused": false, "maximized": true
+            }],
+            "next_target": {
+                "id": "hwnd:0x10", "title": "Save As", "pid": 42, "focused": true, "x": 100, "y": 200
+            }
+        });
+        let trimmed = trim_transition_windows(raw);
+        assert_eq!(trimmed["opened_windows"], json!([{"id": "hwnd:0x10", "title": "Save As", "state": "focused"}]));
+        assert_eq!(trimmed["closed_windows"], json!([{"id": "hwnd:0x11", "title": "Toast", "state": "minimized"}]));
+        assert_eq!(trimmed["changed_windows"], json!([{"id": "hwnd:0x1", "title": "Notepad", "state": "maximized"}]));
+        assert_eq!(trimmed["next_target"], json!({"id": "hwnd:0x10", "title": "Save As", "state": "focused"}));
     }
 }

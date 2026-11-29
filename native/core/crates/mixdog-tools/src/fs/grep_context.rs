@@ -28,6 +28,20 @@ const COMPACT_ANCHOR_CONTENT_MAX: usize = 400;
 /// `Number.MAX_SAFE_INTEGER`: the priority of an anchor no ranked branch matched.
 const NO_PRIORITY: u64 = 9_007_199_254_740_991;
 
+/// Model-facing cap of grep in context mode (5 KB default).
+pub(super) fn context_max_bytes() -> usize {
+    static MAX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        if let Ok(raw) = std::env::var("MIXDOG_GREP_CONTEXT_OUTPUT_MAX_BYTES") {
+            return crate::github::positive_env_int(Some(raw.as_str()), 5 * 1024);
+        }
+        if let Ok(raw) = std::env::var("MIXDOG_GREP_OUTPUT_MAX_BYTES") {
+            return crate::github::positive_env_int(Some(raw.as_str()), 5 * 1024);
+        }
+        5 * 1024
+    });
+    *MAX
+}
+
 /// One match the search found: its display path, file, line and (clipped) text.
 pub(super) struct Match<'a> {
     pub label: &'a str,
@@ -139,6 +153,13 @@ fn write_paging_notice(out: &mut String, shown: usize, total: usize, known: bool
     };
 }
 
+/// Result of [`expand`]: rendered context text, and when the character budget dropped anchors from
+/// the selected page, how many anchors were shown (`Some(shown)`).
+pub(super) struct Expanded {
+    pub text: String,
+    pub trimmed_to: Option<usize>,
+}
+
 /// `expandGrepAnchorContextOutput`: the rendered text, empty when there is no anchor. `limit` `usize::MAX` is no limit;
 /// `requested` 0 is the automatic window.
 #[allow(clippy::too_many_arguments)]
@@ -154,29 +175,30 @@ pub(super) async fn expand(
     requested: u64,
     char_budget: usize,
     prefix: bool,
-) -> Result<String, ToolError> {
+) -> Result<Expanded, ToolError> {
     let mut anchors = distinct_anchors(matches);
     rank_anchors(&mut anchors, pattern, case_insensitive);
     let total = anchors.len();
     if total == 0 {
-        return Ok(String::new());
+        return Ok(Expanded { text: String::new(), trimmed_to: None });
     }
     if offset >= total {
-        return Ok(paging_notice(0, total, known, 0, offset, offset));
+        return Ok(Expanded { text: paging_notice(0, total, known, 0, offset, offset), trimmed_to: None });
     }
     anchors.drain(..offset);
-    let page = select_page(anchors, offset, limit, prefix);
+    let page = select_page(anchors, offset, limit);
     let selected = page.anchors;
     let notice = paging_notice(page.shown, total, known, page.omitted, offset, page.next);
     if selected.is_empty() {
-        return Ok(notice);
+        return Ok(Expanded { text: notice, trimmed_to: None });
     }
     // `contextSpan`: an explicit radius is honoured symmetrically; the automatic one leans downward.
-    let span = if requested > 0 { Span { before: requested, after: requested } } else { Span { before: AUTO_BEFORE.min(AUTO_AFTER), after: AUTO_AFTER } };
+    let explicit = requested > 0;
+    let span = if explicit { Span { before: requested, after: requested } } else { Span { before: AUTO_BEFORE.min(AUTO_AFTER), after: AUTO_AFTER } };
     let budget = char_budget.max(512);
     let (ctx, sources) = io;
     sources.load(ctx, &selected, span).await?;
-    Ok(fit(selected, sources, span, budget, notice, total, known, offset, prefix))
+    Ok(fit(selected, sources, span, explicit, budget, notice, total, known, offset, prefix))
 }
 
 fn distinct_anchors(matches: Vec<Match<'_>>) -> Vec<Anchor<'_>> {
@@ -199,22 +221,12 @@ struct Page<'a> {
     next: usize,
 }
 
-/// `selectAnchors`: the page of the anchors after `offset`; when it is cut, its head half and tail half. `prefix`: a page
-/// that was cut to fit a byte cap is the first `shown` anchors, none skipped or shown twice across pages.
-fn select_page(mut anchors: Vec<Anchor<'_>>, offset: usize, limit: usize, prefix: bool) -> Page<'_> {
+/// The page of anchors after `offset`, always as a file-order prefix so no anchor is skipped or repeated across pages.
+fn select_page(mut anchors: Vec<Anchor<'_>>, offset: usize, limit: usize) -> Page<'_> {
     let shown = limit.min(anchors.len());
     let omitted = anchors.len() - shown;
-    let next = if omitted == 0 || shown == 0 || prefix {
-        anchors.truncate(shown);
-        offset + shown
-    } else {
-        let head = shown.div_ceil(2).max(1);
-        let tail = shown - head;
-        let len = anchors.len();
-        anchors.drain(head..len - tail);
-        offset + head
-    };
-    Page { anchors, shown, omitted, next }
+    anchors.truncate(shown);
+    Page { anchors, shown, omitted, next: offset + shown }
 }
 
 /// `rankAnchors`: with two or more branches (top-level alternatives of the unwrapped pattern), an anchor's priority is
@@ -352,6 +364,7 @@ struct Source {
     offsets: BTreeMap<u64, u64>,
     eof: Option<u64>,
     version: Option<FileStat>,
+    utf16_le: Option<bool>,
 }
 
 fn merge_windows(windows: &mut Vec<Window>) {
@@ -445,6 +458,9 @@ impl Source {
     async fn fill<'a>(&mut self, windows: &[Window], line_cap: usize, mut read: impl FnMut(u64, u64) -> SourceRead<'a> + Send) -> Result<bool, ToolError> {
         let missing = self.missing(windows);
         let Some(&(first, _)) = missing.first() else { return Ok(true) };
+        if let Some(le) = self.utf16_le {
+            return self.fill_utf16(missing, line_cap, le, None, read).await;
+        }
         let (mut line, mut offset) = self.offsets.range(..=first).next_back().map_or((1, 0), |(&n, &at)| (n, at));
         let mut pending = Vec::new();
         let mut clipped = false;
@@ -473,6 +489,20 @@ impl Source {
             }
             if bytes.offset != offset {
                 return Ok(false);
+            }
+            if offset == 0
+                && self.covered.is_empty()
+                && self.eof.is_none()
+                && let Some(le) = if bytes.bytes.starts_with(&[0xFF, 0xFE]) {
+                    Some(true)
+                } else if bytes.bytes.starts_with(&[0xFE, 0xFF]) {
+                    Some(false)
+                } else {
+                    None
+                }
+            {
+                self.utf16_le = Some(le);
+                return self.fill_utf16(missing, line_cap, le, Some(bytes.bytes), read).await;
             }
             let base = offset;
             let mut rest = bytes.bytes.as_slice();
@@ -529,6 +559,118 @@ impl Source {
     fn store_line(&mut self, line: u64, bytes: &[u8], clipped: bool) {
         let bytes = if clipped { bytes } else { bytes.strip_suffix(b"\r").unwrap_or(bytes) };
         self.lines.insert(line, String::from_utf8_lossy(bytes).into_owned());
+    }
+
+    async fn fill_utf16<'a>(
+        &mut self,
+        missing: Vec<Window>,
+        line_cap: usize,
+        le: bool,
+        mut first_chunk: Option<Vec<u8>>,
+        mut read: impl FnMut(u64, u64) -> SourceRead<'a> + Send,
+    ) -> Result<bool, ToolError> {
+        let Some(&(first, _)) = missing.first() else { return Ok(true) };
+        let (mut line, mut offset) = self.offsets.range(..=first).next_back().map_or((1, 2), |(&n, &at)| (n, at));
+        let mut pending = Vec::<u16>::new();
+        let mut clipped = false;
+        let mut partial = false;
+        let mut carry: Option<u8> = None;
+        let mut ranges = missing.iter().copied().peekable();
+        while let Some(&(first, _)) = ranges.peek() {
+            let chunk = if let Some(initial) = first_chunk.take() {
+                initial[2..].to_vec()
+            } else {
+                if !partial
+                    && carry.is_none()
+                    && line <= first
+                    && let Some((&next_line, &next_offset)) = self.offsets.range(line..=first).next_back()
+                {
+                    (line, offset) = (next_line, next_offset);
+                }
+                let Some((version, bytes)) = read(offset, SOURCE_CHUNK).await? else {
+                    return Ok(false);
+                };
+                if self.version.get_or_insert(version.clone()) != &version {
+                    return Ok(false);
+                }
+                if bytes.bytes.is_empty() {
+                    if carry.is_some() {
+                        return Ok(false);
+                    }
+                    if partial && line >= first && !self.store_utf16_line(line, &pending, clipped, line_cap) {
+                        return Ok(false);
+                    }
+                    self.eof = Some(line - u64::from(!partial));
+                    break;
+                }
+                if bytes.offset != offset {
+                    return Ok(false);
+                }
+                bytes.bytes
+            };
+            let mut last_start = None;
+            let mut idx = 0usize;
+            while let Some(&(first, last)) = ranges.peek() {
+                let first_byte = match carry.take() {
+                    Some(b) => b,
+                    None => {
+                        let Some(&b) = chunk.get(idx) else { break };
+                        idx += 1;
+                        offset += 1;
+                        b
+                    }
+                };
+                let Some(&second_byte) = chunk.get(idx) else {
+                    carry = Some(first_byte);
+                    break;
+                };
+                idx += 1;
+                offset += 1;
+                let unit = if le { u16::from_le_bytes([first_byte, second_byte]) } else { u16::from_be_bytes([first_byte, second_byte]) };
+                if unit == u16::from(b'\n') {
+                    if line >= first {
+                        if !self.store_utf16_line(line, &pending, clipped, line_cap) {
+                            return Ok(false);
+                        }
+                        pending.clear();
+                        clipped = false;
+                    }
+                    line += 1;
+                    last_start = Some((line, offset));
+                    partial = false;
+                    if line > last {
+                        self.offsets.insert(line, offset);
+                        ranges.next();
+                    }
+                } else {
+                    partial = true;
+                    if line >= first {
+                        let at_cap = pending.len() >= line_cap;
+                        let completes_surrogate = pending.len() == line_cap && pending.last().is_some_and(|&u| (0xD800..=0xDBFF).contains(&u));
+                        if !at_cap || completes_surrogate {
+                            pending.push(unit);
+                        } else {
+                            clipped = true;
+                        }
+                    }
+                }
+            }
+            if let Some((line, offset)) = last_start {
+                self.offsets.insert(line, offset);
+            }
+        }
+        self.covered.extend(missing);
+        merge_windows(&mut self.covered);
+        Ok(true)
+    }
+
+    fn store_utf16_line(&mut self, line: u64, units: &[u16], clipped: bool, line_cap: usize) -> bool {
+        let units = if clipped { units } else { units.strip_suffix(&[u16::from(b'\r')]).unwrap_or(units) };
+        let Ok(text) = String::from_utf16(units) else {
+            return false;
+        };
+        self.lines.insert(line, super::common::byte_prefix(&text, line_cap).to_owned());
+        true
     }
 }
 
@@ -689,9 +831,9 @@ mod tests {
         let mut anchors = distinct_anchors(matches);
         rank_anchors(&mut anchors, "needle_a|needle_b", false);
         let total = anchors.len();
-        let page = select_page(anchors, 0, usize::MAX, false);
+        let page = select_page(anchors, 0, usize::MAX);
         let notice = paging_notice(page.shown, total, true, page.omitted, 0, page.next);
-        let out = fit(page.anchors, &sources, Span { before: AUTO_BEFORE, after: AUTO_AFTER }, 16_000, notice, total, true, 0, false);
+        let out = fit(page.anchors, &sources, Span { before: AUTO_BEFORE, after: AUTO_AFTER }, false, 16_000, notice, total, true, 0, false).text;
         let allocated = alloc_count::allocated() - start;
 
         eprintln!("grep context: {} anchors, {} output bytes, {allocated} bytes allocated", hits.len(), out.len());
@@ -783,7 +925,7 @@ fn write_blocks<'b>(out: &mut impl std::fmt::Write, blocks: impl Iterator<Item =
 }
 
 /// The merged blocks of `selected`, written over `blocks`.
-fn blocks_for<'a>(blocks: &mut Vec<Block<'a>>, selected: &'a [Anchor<'_>], sources: &'a SourceCache, span: Span, ranked: bool) {
+fn blocks_for<'a>(blocks: &mut Vec<Block<'a>>, selected: &[&'a Anchor<'a>], sources: &'a SourceCache, span: Span, ranked: bool) {
     blocks.clear();
     blocks.extend(selected.iter().map(|a| source_block(a, sources.0.get(a.abs).and_then(Option::as_ref).map(|s| &s.lines), span)));
     merge_blocks(blocks, ranked);
@@ -791,6 +933,12 @@ fn blocks_for<'a>(blocks: &mut Vec<Block<'a>>, selected: &'a [Anchor<'_>], sourc
 
 fn anchor_priority(a: &Anchor<'_>, b: &Anchor<'_>) -> Ordering {
     a.priority.cmp(&b.priority).then(a.order.cmp(&b.order))
+}
+
+fn rank_prefix<'a>(ranked: &mut Vec<&'a Anchor<'a>>, prefix: &'a [Anchor<'a>]) {
+    ranked.clear();
+    ranked.extend(prefix.iter());
+    ranked.sort_unstable_by(|a, b| anchor_priority(a, b));
 }
 
 /// `compactAnchorContent`: trimmed, whitespace runs one space, cut at 400 UTF-16 units with an ellipsis.
@@ -821,7 +969,7 @@ fn compact_anchor_content(content: &str) -> String {
 fn write_focused<'a>(
     out: &mut impl std::fmt::Write,
     blocks: &mut Vec<Block<'a>>,
-    ordered: &'a [Anchor<'_>],
+    ordered: &[&'a Anchor<'a>],
     sources: &'a SourceCache,
     span: Span,
     budget: usize,
@@ -842,7 +990,7 @@ fn write_focused<'a>(
     let raw = &blocks[..raw];
     let covered = |a: &Anchor<'_>| raw.iter().any(|b| a.path == b.path && a.line >= b.start && a.line <= b.end);
     write_blocks(out, raw.iter());
-    let mut compact = ordered.iter().filter(|a| !covered(a)).peekable();
+    let mut compact = ordered.iter().copied().filter(|a| !covered(a)).peekable();
     if compact.peek().is_none() {
         let _ = out.write_str(notice);
         return;
@@ -858,50 +1006,53 @@ fn write_focused<'a>(
     };
 }
 
-fn render_focused<'a>(blocks: &mut Vec<Block<'a>>, ordered: &'a [Anchor<'_>], sources: &'a SourceCache, span: Span, budget: usize, notice: &str) -> String {
+fn render_focused<'a>(blocks: &mut Vec<Block<'a>>, ordered: &[&'a Anchor<'a>], sources: &'a SourceCache, span: Span, budget: usize, notice: &str) -> String {
     let mut text = String::new();
     write_focused(&mut text, blocks, ordered, sources, span, budget, notice);
     text
 }
 
 /// The UTF-16 length of [`render_focused`]'s text, without the text.
-fn focused_length<'a>(blocks: &mut Vec<Block<'a>>, ordered: &'a [Anchor<'_>], sources: &'a SourceCache, span: Span, budget: usize, notice: &str) -> usize {
+fn focused_length<'a>(blocks: &mut Vec<Block<'a>>, ordered: &[&'a Anchor<'a>], sources: &'a SourceCache, span: Span, budget: usize, notice: &str) -> usize {
     let mut length = Utf16Length(0);
     write_focused(&mut length, blocks, ordered, sources, span, budget, notice);
     length.0
 }
 
-/// `fitContextToBudget`. The anchors are put in [`anchor_priority`] order once: a dropped anchor is the last one, and
-/// every pass lays out a prefix of them in the same scratch blocks.
+/// `fitContextToBudget`: `selected` stays in file order so dropping anchors always drops a file-order suffix and the
+/// paging cursor points at the first match not shown. Within the kept prefix, blocks are prioritized by branch rarity.
 #[allow(clippy::too_many_arguments)]
 fn fit(
-    mut selected: Vec<Anchor<'_>>,
+    selected: Vec<Anchor<'_>>,
     sources: &SourceCache,
     span: Span,
+    explicit: bool,
     budget: usize,
     mut notice: String,
     total: usize,
     known: bool,
     offset: usize,
     prefix: bool,
-) -> String {
-    selected.sort_unstable_by(anchor_priority);
-    let ordered = selected.as_slice();
+) -> Expanded {
+    let selected_len = selected.len();
+    let mut shown = selected_len;
+    let mut ranked = Vec::with_capacity(shown);
+    rank_prefix(&mut ranked, &selected[..shown]);
     let mut blocks = Vec::new();
-    blocks_for(&mut blocks, ordered, sources, span, false);
-    if blocks.len() <= 2 {
+    blocks_for(&mut blocks, &ranked, sources, span, false);
+    if explicit || blocks.len() <= 2 {
         let mut length = Utf16Length(utf16_len(&notice));
         write_blocks(&mut length, blocks.iter());
         if length.0 <= budget {
             let mut text = String::new();
             write_blocks(&mut text, blocks.iter());
             text.push_str(&notice);
-            return text;
+            return Expanded { text, trimmed_to: None };
         }
     }
-    let mut focused = Span { before: span.before.min(FOCUSED_BEFORE), after: span.after.min(FOCUSED_AFTER) };
+    let mut focused = if explicit { span } else { Span { before: span.before.min(FOCUSED_BEFORE), after: span.after.min(FOCUSED_AFTER) } };
     // Each pass below decides on the length of the text alone; the text is built once, for the layout that is kept.
-    let mut length = focused_length(&mut blocks, ordered, sources, focused, budget, &notice);
+    let mut length = focused_length(&mut blocks, &ranked, sources, focused, budget, &notice);
     while length > budget && (focused.before > 0 || focused.after > 0) {
         // `shrinkSpan`: the wider side gives first.
         focused = if focused.after > focused.before {
@@ -909,16 +1060,31 @@ fn fit(
         } else {
             Span { before: focused.before.saturating_sub(1), after: focused.after }
         };
-        length = focused_length(&mut blocks, ordered, sources, focused, budget, &notice);
+        length = focused_length(&mut blocks, &ranked, sources, focused, budget, &notice);
     }
-    // A prefix page keeps every anchor it was given: the caller shrinks the page instead of dropping anchors out of order.
-    let mut shown = ordered.len();
-    while !prefix && length > budget && shown > 1 {
-        shown -= 1;
+    // A prefix page keeps every anchor it was given: the caller shrinks the page instead of dropping anchors here.
+    if !prefix && length > budget && shown > 1 {
+        let (mut lo, mut hi, mut best) = (1usize, shown - 1, 1usize);
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let omitted = total.saturating_sub(offset + mid);
+            notice.clear();
+            write_paging_notice(&mut notice, mid, total, known, omitted, offset, offset + mid);
+            rank_prefix(&mut ranked, &selected[..mid]);
+            if focused_length(&mut blocks, &ranked, sources, focused, budget, &notice) <= budget {
+                best = mid;
+                lo = mid + 1;
+            } else if mid == 1 {
+                break;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        shown = best;
         let omitted = total.saturating_sub(offset + shown);
         notice.clear();
         write_paging_notice(&mut notice, shown, total, known, omitted, offset, offset + shown);
-        length = focused_length(&mut blocks, &ordered[..shown], sources, focused, budget, &notice);
+        rank_prefix(&mut ranked, &selected[..shown]);
     }
-    render_focused(&mut blocks, &ordered[..shown], sources, focused, budget, &notice)
+    Expanded { text: render_focused(&mut blocks, &ranked, sources, focused, budget, &notice), trimmed_to: (shown < selected_len).then_some(shown) }
 }

@@ -9,10 +9,13 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum ProxyError {
-    /// No PC answered: none is connected, it left, did not pick the call up, or stopped
+    /// No PC answered: it left, did not pick the call up, or stopped
     /// responding. Carries Node's `ModelProxyUnavailableError` message
     /// (`model proxy unavailable: <detail>`).
     Unavailable(String),
+    /// No PC is there to take the call: none is connected, or the one connected is too old for it. It stays so until
+    /// the user opens or updates the app on the PC. Carries the same message as [`Self::Unavailable`].
+    Absent(String),
     /// The call had gone out when the PC left or stopped responding: the PC may have sent it, so its delivery is unknown.
     /// Carries the same message as [`Self::Unavailable`].
     Lost(String),

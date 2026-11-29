@@ -485,7 +485,9 @@ enum PublisherEnd {
 }
 
 impl GoogleAdapter {
-    async fn vertex_listing(&self, place: &super::serving::VertexPlace) -> (Vec<ModelRecord>, bool) {
+    /// The fixed table plus what the publisher listings add, whether every publisher answered, and the failure that left one
+    /// unanswered.
+    async fn vertex_listing(&self, place: &super::serving::VertexPlace) -> (Vec<ModelRecord>, bool, Option<ProviderError>) {
         enum Outcome {
             Complete(Vec<Value>),
             /// Budget ran out, a page token repeated, or a later page failed: fetched pages merge into the kept set
@@ -501,6 +503,7 @@ impl GoogleAdapter {
         let results = futures::future::join_all(publishers.iter().map(|&publisher| async move {
             let mut items = Vec::new();
             let mut pages = 0usize;
+            let mut failure = None;
             let listed = crate::transport::deadlines::bounded(VERTEX_DISCOVERY_BUDGET, self.publisher_models(publisher, &mut items, &mut pages)).await;
             let outcome = match listed {
                 Some(Ok(PublisherEnd::Complete)) => Outcome::Complete(items),
@@ -522,10 +525,9 @@ impl GoogleAdapter {
                     }
                     if error.kind == ErrorKind::Permission {
                         Outcome::Refused
-                    } else if pages > 0 {
-                        Outcome::Partial(items)
                     } else {
-                        Outcome::Failed
+                        failure = Some(error);
+                        if pages > 0 { Outcome::Partial(items) } else { Outcome::Failed }
                     }
                 }
                 None => {
@@ -539,14 +541,15 @@ impl GoogleAdapter {
                     if pages > 0 { Outcome::Partial(items) } else { Outcome::Failed }
                 }
             };
-            (publisher, outcome)
+            (publisher, outcome, failure)
         }))
         .await;
-        let complete = results.iter().all(|(_, outcome)| matches!(outcome, Outcome::Complete(_) | Outcome::Refused));
+        let complete = results.iter().all(|(_, outcome, _)| matches!(outcome, Outcome::Complete(_) | Outcome::Refused));
+        let cause = results.iter().find_map(|(_, _, failure)| failure.clone());
         let mut found: Vec<(&str, Value)> = Vec::new();
         {
             let mut kept = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
-            for (publisher, outcome) in results {
+            for (publisher, outcome, _) in results {
                 match outcome {
                     Outcome::Complete(items) => {
                         kept.insert(publisher.to_owned(), items.clone());
@@ -577,7 +580,7 @@ impl GoogleAdapter {
         added.retain(|record| judged.iter().any(|kept| kept.id == record.id));
         let mut rows = table;
         rows.extend(added);
-        (rows, complete)
+        (rows, complete, cause)
     }
 }
 
@@ -586,16 +589,16 @@ impl ModelListing for GoogleAdapter {
     async fn list_roster(&self) -> Result<mixdog_core_api::domain::provider::ListedRoster, ProviderError> {
         use mixdog_core_api::domain::provider::ListedRoster;
         use mixdog_core_api::domain::provider::Provenance;
-        let (rows, provenance) = match self.codec.target() {
+        match self.codec.target() {
             // The table with what was found stands in for a discovery a publisher did not answer: the catalog shows
-            // it stale and asks again when its backoff passes.
-            Target::Vertex { place } => match self.vertex_listing(place).await {
-                (rows, true) => (rows, Provenance::Fetched),
-                (rows, false) => (rows, Provenance::Seed),
-            },
-            _ => (self.list_models().await?, Provenance::Fetched),
-        };
-        Ok(ListedRoster { rows, provenance, identity: Default::default() })
+            // it, with the failure, and asks again when its backoff passes.
+            Target::Vertex { place } => {
+                let (rows, complete, cause) = self.vertex_listing(place).await;
+                let provenance = if complete { Provenance::Fetched } else { Provenance::Seed };
+                Ok(ListedRoster { rows, provenance, identity: Default::default(), cause: cause.filter(|_| !complete), rest: None, on_published: None })
+            }
+            _ => Ok(ListedRoster::fetched(self.list_models().await?, Default::default())),
+        }
     }
 
     async fn list_models(&self) -> Result<Vec<ModelRecord>, ProviderError> {

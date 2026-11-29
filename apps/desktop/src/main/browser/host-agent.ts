@@ -377,13 +377,13 @@ export function browserAutoSignInDeps(
 
 /** The page an ask_user handoff is about: the named page of the session, else
  *  the page the agent last drove, else its current one. */
-function handoffGuest(
-  sessions: BrowserHostFoundation['sessions'],
-  pageById: (sessionId: string, pageId: string) => WebContents | null,
+export function handoffGuest(
+  sessions: Pick<BrowserHostFoundation['sessions'], 'agentPage' | 'currentGuest'>,
+  findTab: (sessionId: string, tab: string) => WebContents | null,
   sessionId: string,
   tab: string
 ): WebContents | null {
-  if (tab) return pageById(sessionId, tab);
+  if (tab) return findTab(sessionId, tab);
   return sessions.agentPage(sessionId)?.guest ?? sessions.currentGuest(sessionId);
 }
 
@@ -677,7 +677,7 @@ export function createBrowserHostAgent(options: {
     handoffPage: (sessionId, action, input, signal) =>
       handoffPageFacts(
         {
-          guest: (id, tab) => handoffGuest(sessions, pageById, id, tab),
+          guest: (id, tab) => handoffGuest(sessions, options.tabs.findTabGuest, id, tab),
           pageId: (guest) => state.pageId(guest),
           document: tools.credentialFill.pageDocument,
           inspect: tools.credentialFill.inspectSecretField,

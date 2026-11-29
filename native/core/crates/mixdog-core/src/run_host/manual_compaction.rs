@@ -559,7 +559,11 @@ impl HostManualCompaction {
         if result.get("changed") == Some(&Value::Bool(false)) {
             manual_tail(&mut working, facts.now);
             let change = header_change(&snapshot.header, &working);
-            self.parts.threads.patch_header(thread, change.set, change.unset).await.map_err(|e| failed(DOMAIN, format!("{e:?}")))?;
+            self.parts
+                .threads
+                .patch_header(thread, change.set, change.unset)
+                .await
+                .map_err(|e| failed(DOMAIN, mixdog_core_api::domain::tool::ToolError::from(e).message_for_model))?;
             return Ok(Some(result));
         }
         let answer = Arc::new(Mutex::new(None));

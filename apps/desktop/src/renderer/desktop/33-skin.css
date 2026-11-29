@@ -460,6 +460,10 @@ html[data-mixdog-skin] .compaction-divider:not(.message.assistant *, .mx-chat-ro
 html[data-mixdog-skin] .transcript-error-notice:not(.message.assistant *, .mx-chat-row *) {
   padding-block: 8px;
 }
+/* A failure marker is a one-line plate like the turn-end line. */
+html[data-mixdog-skin] .transcript-error-notice[data-marker]:not(.message.assistant *, .mx-chat-row *) {
+  padding-block: 6px;
+}
 /* Avoid allocating a GPU backdrop surface per user message bubble. */
 html[data-mixdog-skin] .message.user .message-body {
   background: color-mix(in srgb, var(--mx-skin-card) 88%, var(--mx-skin-tint));

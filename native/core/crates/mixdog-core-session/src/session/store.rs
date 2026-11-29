@@ -693,6 +693,7 @@ mod archived_tests {
             pos: mixdog_store::schema::checkpoint::FramePos { ordinal, file_no: 0, offset: 0 },
             frame_len: 0,
             amend: None,
+            amends: Vec::new(),
             archived,
             dropped_text: archived,
             dropped_calls: Vec::new(),
@@ -3175,8 +3176,8 @@ impl StoreThreads {
             .collect())
     }
 
-    /// The item record of one history row: its frame, its latest amend's body, and both
-    /// out-of-line slots read back.
+    /// The item record of one history row: its frame, its body as its amends leave it (the newest that replaces it, and
+    /// every later one that extends it), and both out-of-line slots read back.
     fn history_item(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, row: &HistoryRow) -> Result<ItemRecord, CoreError> {
         #[cfg(any(test, feature = "test-support"))]
         mixdog_store::read_count::add(id.as_str(), 1);
@@ -3184,13 +3185,31 @@ impl StoreThreads {
         let Record::Item(mut item) = log::read_frame(lane, &dir, row.pos, row.frame_len).map_err(|e| Self::read_error(id, e))? else {
             return Err(unexpected("item"));
         };
-        if let Some((pos, len)) = row.amend {
+        // Newest first, down to the amend whose body replaces the row's: only the amends read after it are extensions.
+        let mut extensions = Vec::new();
+        let mut replaced = None;
+        for &(pos, len) in row.amends.iter().rev() {
             let Record::Amend(amend) = log::read_frame(lane, &dir, pos, len).map_err(|e| Self::read_error(id, e))? else {
                 return Err(unexpected("amend"));
             };
-            item.body = amend.body;
+            match self.resolve(lane, &amend.body)? {
+                Slot::Inline(body) if super::transcript::is_extension(&body) => extensions.push(body),
+                body => {
+                    replaced = Some(body);
+                    break;
+                }
+            }
+        }
+        if let Some(body) = replaced {
+            item.body = body;
         }
         item.body = self.resolve(lane, &item.body)?;
+        if !extensions.is_empty()
+            && let Slot::Inline(body) = &mut item.body
+        {
+            extensions.reverse();
+            *body = super::transcript::amended_body(item.iid.as_str(), std::mem::take(body), &extensions);
+        }
         item.prompt = item.prompt.map(|prompt| self.resolve(lane, &prompt)).transpose()?;
         super::transcript::fold_model_switches(&mut item, &row.model_switches);
         Ok(item)

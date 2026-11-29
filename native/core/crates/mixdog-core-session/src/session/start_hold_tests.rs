@@ -242,3 +242,78 @@ async fn an_in_core_start_waiting_out_the_hold_keeps_its_thread_loaded() {
     let started = awaiting(|| "the start the hold kept waiting".to_owned(), routine).await.expect("joined").expect("admitted");
     assert_eq!(started["kind"], "started", "{started}");
 }
+
+/// Regression: a worker session holding only a held completion notice (which cannot wake it) is not core-busy,
+/// is quiet and evictable, unloads on idle eviction, is not refused as queued by idle delete, and still delivers
+/// the held notice to its owner on a turn after reload.
+#[tokio::test(start_paused = true)]
+async fn a_worker_holding_only_a_held_completion_is_idle_evictable_and_delivers_after_reload() {
+    use mixdog_tools::exec::TaskNotifier;
+
+    let rig = Rig::new();
+    let drained: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = drained.clone();
+    rig.set_script(Arc::new(move |run| {
+        let seen = seen.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let steers = run
+                .port
+                .take_steers(super::run::DrainRequest { stage: super::run::DrainStage::Terminal, max_priority: super::run::Priority::Next })
+                .await
+                .expect("take steers");
+            for entry in steers {
+                if let Some(text) = entry.text.as_deref().or_else(|| entry.content.as_str()) {
+                    seen.lock().unwrap().push(text.to_owned());
+                }
+            }
+            super::seams::RunOutcome::Completed(Default::default())
+        })
+    }));
+    let counted = Arc::new(Counted::default());
+    let (_hold, directory) = held_counting(&rig, counted.clone());
+    let worker = super::tests::start_with_session(&directory, json!({ "owner": "agent", "autoWakeCompletions": false })).await;
+    let id = worker.id.clone();
+
+    directory.finished(&id, "shell", "job-held", "completed", "job-held finished.".into()).await;
+    eventually_on!(&[&worker.cell.stepped], || { (worker.cell.queue.load().len() == 1 && worker.cell.unacked.load(SeqCst) == 0).then_some(()) }).await;
+
+    assert_eq!(counted.held.load(SeqCst), 0, "a held completion notice does not hold the core busy");
+    assert!(!worker.cell.queue_holds_work.load(SeqCst), "queue_holds_work ignores held completion notices");
+    assert!(!directory.thread_busy(&id), "thread_busy ignores held completion notices");
+
+    let (ack, done) = tokio::sync::oneshot::channel();
+    worker.inbox.send(super::actor::Inbox::IdleRelease(ack)).await.expect("send idle release");
+    awaiting(|| "idle eviction to decide".to_owned(), done).await.expect("idle release answered");
+    eventually_on!(&[&worker.cell.stepped, directory.left()], || directory.handle(&id).is_none().then_some(())).await;
+    directory.unload_settled(&id).await;
+
+    let reloaded = directory.open_handle(&id, &CallContext::internal("test")).await.expect("reopen worker");
+    assert_eq!(reloaded.cell.queue.load().len(), 1, "the held notice survived unload and reload");
+    assert_eq!(counted.held.load(SeqCst), 0, "reloaded worker with held notice is still not busy");
+
+    answer(&reloaded, submit(&reloaded, "op-follow", "continue", "")).await.expect("admitted");
+    eventually_on!(&[&reloaded.cell.stepped], || (idle(&reloaded) && reloaded.cell.queue.load().is_empty()).then_some(())).await;
+    assert!(
+        drained.lock().unwrap().iter().any(|text| text.contains("job-held finished.")),
+        "the held notice reached the reloaded session's turn: {:?}",
+        drained.lock().unwrap()
+    );
+
+    // Idle delete also does not refuse a worker holding only a held completion notice as `queued`.
+    rig.store.listed.store(true, SeqCst);
+    let deletable = super::tests::start_with_session(&directory, json!({ "owner": "agent", "autoWakeCompletions": false })).await;
+    let patch = CoreRequest {
+        method: mixdog_core_api::ids::Method("thread/header/patch"),
+        params: json!({ "threadId": deletable.id, "set": { "archivedAt": 1_793_306_570_000_i64 } }),
+        op: None,
+        ctx: CallContext::internal("test"),
+    };
+    deletable.request(patch).await.expect("archive");
+    directory.finished(&deletable.id, "shell", "job-del", "completed", "job-del finished.".into()).await;
+    eventually_on!(&[&deletable.cell.stepped], || (deletable.cell.queue.load().len() == 1 && deletable.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+    let last_used = directory.session_meta(&deletable.id).await.expect("meta").expect("listed").last_used_at;
+    let delete_req = request("thread/delete", json!({ "threadId": deletable.id, "opId": "op-idle-del", "ifIdle": { "lastUsedAt": last_used } }), "op-idle-del");
+    let Reply::Value(deleted) = deletable.request(delete_req).await.expect("idle delete") else { panic!("expected value") };
+    assert_eq!(deleted, json!({ "deleted": true }), "idle delete must not refuse a held completion notice as queued");
+}

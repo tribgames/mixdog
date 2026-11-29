@@ -3,6 +3,8 @@
 //! ≤10 tool rounds) belongs to the agent runtime; this is the fan-out, deadline and merge.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -17,6 +19,7 @@ use mixdog_core_api::domain::tool::ToolOutcome;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ThreadId;
+use mixdog_protocol::TurnId;
 use serde_json::Value;
 
 use crate::orch::util::JsStr;
@@ -30,12 +33,22 @@ pub const EXPLORE_MAX_QUERIES: usize = 8;
 pub const EXPLORE_TIMEOUT: Duration = Duration::from_secs(120);
 pub const EXPLORE_OUTPUT_CAP: usize = 24_000;
 const TRUNCATED: &str = "\n[explore: answer truncated]";
+const UNAVAILABLE_ADVICE: &str = "explore is unavailable; use grep/read/code_graph";
+
+/// Token, tool-call and duration accounting for one explorer run.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct ExploreUsage {
+    pub total_tokens: u64,
+    pub tool_uses: u64,
+    pub duration_ms: u64,
+}
 
 /// What one explorer produced. `late` marks text written before the deadline cut the loop.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ExploreAnswer {
     pub text: String,
     pub late: bool,
+    pub usage: ExploreUsage,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -48,6 +61,8 @@ pub enum ExploreFailure {
 pub struct ExploreRun<'a> {
     pub query: &'a str,
     pub thread: &'a ThreadId,
+    /// Per-explorer trace turn id (`explore:<call>:<i>`).
+    pub turn_id: &'a TurnId,
     pub cwd: &'a AbsPath,
     pub cancel: &'a CancellationToken,
     /// The loop is cut here and returns the text it already wrote.
@@ -101,7 +116,10 @@ pub fn merge(queries: &[String], results: &[Result<ExploreAnswer, ExploreFailure
         })
         .collect();
     let all_failed = results.iter().all(|r| !matches!(r, Ok(a) if !a.text.js_trim().is_empty()));
-    let text = if queries.len() == 1 {
+    let all_same = bodies.first().is_some_and(|first| bodies.iter().all(|b| b == first));
+    let text = if all_failed && all_same {
+        format!("{} — {UNAVAILABLE_ADVICE}", bodies[0])
+    } else if queries.len() == 1 {
         bodies[0].clone()
     } else {
         bodies
@@ -116,6 +134,10 @@ pub fn merge(queries: &[String], results: &[Result<ExploreAnswer, ExploreFailure
             .join("\n\n")
     };
     (text, all_failed)
+}
+
+fn explorer_turn_id(call_tag: &str, index: usize) -> TurnId {
+    TurnId::from(format!("explore:{call_tag}:{}", index + 1))
 }
 
 fn explore_error(message: impl Into<String>) -> ToolError {
@@ -152,7 +174,17 @@ impl Tool for ExploreTool {
         let started = Instant::now();
         let deadline = ctx.deadline.unwrap_or(started + EXPLORE_TIMEOUT);
         let timeout = deadline.saturating_duration_since(started);
-        let runs = queries.iter().map(|query| self.runner.explore(ExploreRun { query, thread: &ctx.thread_id, cwd: &ctx.cwd, cancel: &ctx.cancel, deadline }));
+        let call_tag = if ctx.call_id.as_str().is_empty() {
+            static SEQ: AtomicU64 = AtomicU64::new(1);
+            format!("c{}", SEQ.fetch_add(1, Ordering::Relaxed))
+        } else {
+            ctx.call_id.as_str().to_owned()
+        };
+        let turn_ids: Vec<TurnId> = (0..queries.len()).map(|i| explorer_turn_id(&call_tag, i)).collect();
+        let runs = queries
+            .iter()
+            .zip(&turn_ids)
+            .map(|(query, turn_id)| self.runner.explore(ExploreRun { query, thread: &ctx.thread_id, turn_id, cwd: &ctx.cwd, cancel: &ctx.cancel, deadline }));
         let results = join_all(runs).await;
         if ctx.cancel.is_cancelled() {
             return Err(cancelled());
@@ -167,10 +199,23 @@ impl Tool for ExploreTool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use mixdog_core_api::domain::mock::MockApprovalGate;
+    use mixdog_core_api::domain::mock::MockFileService;
+    use mixdog_core_api::domain::mock::MockProcessManager;
+    use mixdog_core_api::domain::mock::MockProgress;
+    use mixdog_core_api::domain::tool::CallOptions;
+    use mixdog_core_api::domain::tool::SurfaceKind;
+    use mixdog_core_api::domain::tool::ToolIo;
+    use mixdog_core_api::domain::tool::ToolPart;
+    use mixdog_protocol::ToolCallId;
+    use serde_json::json;
+
     use super::*;
 
     fn ok(t: &str, late: bool) -> Result<ExploreAnswer, ExploreFailure> {
-        Ok(ExploreAnswer { text: t.to_owned(), late })
+        Ok(ExploreAnswer { text: t.to_owned(), late, usage: ExploreUsage::default() })
     }
 
     #[test]
@@ -198,5 +243,61 @@ mod tests {
         let (text, _) = merge(&["q".into()], &[ok(&long, false)], EXPLORE_TIMEOUT);
         assert_eq!(text.js_len(), EXPLORE_OUTPUT_CAP);
         assert!(text.ends_with(TRUNCATED));
+    }
+
+    #[test]
+    fn all_failed_with_same_message_dedupes_to_one_line_with_advice() {
+        let queries: Vec<String> = vec!["q1".into(), "q2".into(), "q3".into()];
+        let err = || Err(ExploreFailure::Message("The plan limit is reached and credit use is off".into()));
+        let (text, all_failed) = merge(&queries, &[err(), err(), err()], EXPLORE_TIMEOUT);
+        assert!(all_failed);
+        assert_eq!(text.lines().count(), 1);
+        assert_eq!(text.matches("[explore error]").count(), 1);
+        assert!(!text.contains("## Q1"));
+        assert!(text.contains(UNAVAILABLE_ADVICE));
+    }
+
+    #[tokio::test]
+    async fn call_assigns_distinct_turn_ids_without_usage_footer() {
+        struct RecordingRunner {
+            turns: Mutex<Vec<String>>,
+        }
+
+        #[async_trait]
+        impl ExploreRunner for RecordingRunner {
+            async fn prepare(&self) -> Result<(), String> {
+                Ok(())
+            }
+            async fn explore(&self, run: ExploreRun<'_>) -> Result<ExploreAnswer, ExploreFailure> {
+                self.turns.lock().unwrap().push(run.turn_id.as_str().to_owned());
+                Ok(ExploreAnswer { text: format!("ans:{}", run.query), late: false, usage: ExploreUsage { total_tokens: 150, tool_uses: 2, duration_ms: 10 } })
+            }
+        }
+
+        let runner = Arc::new(RecordingRunner { turns: Mutex::new(Vec::new()) });
+        let tool = ExploreTool::new(runner.clone());
+        let tokens = mixdog_rt::testing::tokens();
+        let ctx = ToolContext {
+            call_id: ToolCallId::from("call-99"),
+            thread_id: ThreadId::from("sess-1"),
+            turn_id: TurnId::from("turn-1"),
+            tool: "explore".to_owned(),
+            cwd: AbsPath::new(std::env::temp_dir()).unwrap(),
+            surface: SurfaceKind::Lead,
+            cancel: CancellationToken::new(),
+            deadline: None,
+            progress: Arc::new(MockProgress::default()),
+            io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+            approvals: Arc::new(MockApprovalGate::default()),
+            files: Arc::new(MockFileService::default()),
+            processes: Arc::new(MockProcessManager::default()),
+            options: CallOptions::default(),
+            review: None,
+        };
+        let out = tool.call(&ctx, json!({ "query": ["first", "second"] })).await.unwrap();
+        let turns = runner.turns.lock().unwrap().clone();
+        assert_eq!(turns, vec!["explore:call-99:1", "explore:call-99:2"]);
+        let Some(ToolPart::Text(rendered)) = out.parts.first() else { panic!("expected text output") };
+        assert_eq!(rendered, "## Q1: first\nans:first\n\n## Q2: second\nans:second");
     }
 }

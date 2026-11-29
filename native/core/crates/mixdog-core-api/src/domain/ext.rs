@@ -47,6 +47,45 @@ pub enum ExtError {
     UnknownWorker,
 }
 
+impl std::fmt::Display for ExtExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Code(code) => write!(f, "exit code {code}"),
+            Self::Signal(signal) => write!(f, "signal {signal}"),
+            Self::Stopped => f.write_str("stopped"),
+        }
+    }
+}
+
+impl std::fmt::Display for ExtError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Overloaded => f.write_str("extension worker queue is full; try again shortly"),
+            Self::Cancelled => f.write_str("operation cancelled"),
+            Self::HostExited { exit } => write!(f, "extension worker exited ({exit})"),
+            Self::Unavailable { reason } => {
+                if reason.is_empty() {
+                    f.write_str("extension worker is unavailable")
+                } else {
+                    f.write_str(reason)
+                }
+            }
+            Self::Failed { code, message } => {
+                if !message.is_empty() {
+                    f.write_str(message)
+                } else if !code.is_empty() {
+                    write!(f, "extension worker failed ({code})")
+                } else {
+                    f.write_str("extension worker failed")
+                }
+            }
+            Self::UnknownWorker => f.write_str("extension worker not found"),
+        }
+    }
+}
+
+impl std::error::Error for ExtError {}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ExtFrame {
     Chunk(Vec<u8>),

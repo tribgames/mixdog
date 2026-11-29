@@ -106,6 +106,7 @@ use mixdog_tools::orch::bridge::ToolDispatcher;
 use mixdog_tools::orch::bridge::ToolDoc;
 use serde_json::Value;
 use serde_json::json;
+use tokio::io::AsyncBufReadExt;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -370,6 +371,19 @@ impl Surface {
             tokio::pin!(changed);
             changed.as_mut().enable();
             if seen(&self.events()) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Until the turn has asked for an approval on its card.
+    async fn until_asked(&self) {
+        loop {
+            let changed = self.0.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if !self.0.asks.lock().unwrap().is_empty() {
                 return;
             }
             changed.await;
@@ -721,7 +735,79 @@ struct World {
     registry: Arc<Registry>,
     /// Notified whenever the agents report a state change.
     changed: Arc<Notify>,
+    /// What the fake agent tells as it happens.
+    events: Events,
     dir: tempfile::TempDir,
+}
+
+/// What the fake agent tells as it happens (`FAKE_AGENT_EVENTS`), each on a connection of its own: what it holds back
+/// goes on once the test lets go of what it told. The test waits on these, never on a file or a clock.
+struct Events {
+    address: String,
+    told: Arc<(Mutex<Vec<Told>>, Notify)>,
+}
+
+/// A line the fake agent told, with the connection it waits on where it holds something back: dropping it lets it go on.
+struct Told {
+    line: String,
+    _held: tokio::net::TcpStream,
+}
+
+impl Events {
+    fn listen() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
+        listener.set_nonblocking(true).expect("a listener that does not block");
+        let address = listener.local_addr().expect("its address").to_string();
+        let listener = tokio::net::TcpListener::from_std(listener).expect("the listener");
+        let told: Arc<(Mutex<Vec<Told>>, Notify)> = Arc::default();
+        let into = Arc::downgrade(&told);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let into = into.clone();
+                tokio::spawn(async move {
+                    let mut reader = tokio::io::BufReader::new(stream);
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.is_ok_and(|read| read > 0)
+                        && let Some(told) = into.upgrade()
+                    {
+                        told.0.lock().unwrap().push(Told { line: line.trim_end().to_owned(), _held: reader.into_inner() });
+                        told.1.notify_waiters();
+                    }
+                });
+            }
+        });
+        Self { address, told }
+    }
+
+    /// Waits for the fake to tell a line `wanted` picks, and takes it.
+    async fn next(&self, wanted: impl Fn(&str) -> bool) -> Told {
+        within("what the fake agent tells", async {
+            loop {
+                let notified = self.told.1.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                {
+                    let mut told = self.told.0.lock().unwrap();
+                    if let Some(at) = told.iter().position(|told| wanted(&told.line)) {
+                        return told.remove(at);
+                    }
+                }
+                notified.await;
+            }
+        })
+        .await
+    }
+
+    /// Waits for the fake to tell `line`.
+    async fn told(&self, line: &str) -> Told {
+        self.next(|told| told == line).await
+    }
+
+    /// Waits for the fake to tell a line that starts with `start`: the rest of it, and what was told.
+    async fn after(&self, start: &str) -> (String, Told) {
+        let told = self.next(|told| told.starts_with(start)).await;
+        (told.line[start.len()..].to_owned(), told)
+    }
 }
 
 /// The agents of an app that starts over `presets` in `dir`: what `refusals` keeps is all they share with the ones before.
@@ -788,6 +874,7 @@ impl World {
     fn of(ids: &[&str], settings: &[(&str, &str)], customize: impl FnOnce(&mut AgentPreset, &std::path::Path)) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let events = Events::listen();
         // Every run of the fake starts in the world's folder and reads its settings there.
         let mut lines: Vec<String> = settings.iter().map(|(name, value)| format!("{name}={value}")).collect();
         lines.extend([
@@ -795,6 +882,7 @@ impl World {
             format!("FAKE_AGENT_VERSION_FILE={}", file("version")),
             format!("FAKE_AGENT_SIGNED_IN_FILE={}", file("signed-in")),
             format!("FAKE_AGENT_SIGNED_OUT_FILE={}", file("signed-out")),
+            format!("FAKE_AGENT_EVENTS={}", events.address),
         ]);
         #[allow(clippy::disallowed_methods, reason = "a test writes the fake agent's settings")]
         std::fs::write(dir.path().join("fake-agent.env"), lines.join("\n")).expect("the fake's settings");
@@ -853,7 +941,7 @@ impl World {
                 woken.1.notify_waiters();
             })
         });
-        Self { agents, processes, preset, presets, enabled, woken, opened, refusals, registry, changed, dir }
+        Self { agents, processes, preset, presets, enabled, woken, opened, refusals, registry, changed, events, dir }
     }
 
     /// The app is started again: new agents, over what the ones before kept.
@@ -1042,6 +1130,58 @@ impl World {
         mixdog_acp::turn::run(&session, Arc::new(surface.clone()), Ask::Prompt(vec![json!({ "type": "text", "text": text })]), context).await
     }
 
+    /// The processes the world started that run now.
+    fn live(&self) -> Vec<mixdog_protocol::ProcessHandle> {
+        self.processes.list().into_iter().filter(|process| process.exit.is_none()).map(|process| process.handle).collect()
+    }
+
+    /// Waits for the process `handle` to exit, as its events tell it, and tells how it ended.
+    async fn exited(&self, handle: &mixdog_protocol::ProcessHandle) -> mixdog_core_api::domain::process::ProcessExit {
+        let mut events = self.processes.subscribe(handle, None).expect("the process's events");
+        within("the process's exit", async {
+            while let Some(event) = mixdog_core_api::domain::common::EventSource::next(events.as_mut()).await {
+                if let mixdog_core_api::domain::process::ProcessEvent::Exited { exit, .. } = event {
+                    return exit;
+                }
+            }
+            self.exit_of(handle).expect("an exit once its events end")
+        })
+        .await
+    }
+
+    /// What a call that opens a session on the shared server beside the thread's (`opener`) is answered.
+    async fn opened_beside(&self, opener: Opener) -> String {
+        match opener {
+            Opener::Chat => Box::pin(self.answer_in(&ThreadId::from("sess_b"), &self.folder("b"), "whoami")).await,
+            Opener::Search => {
+                let request = mixdog_tools::web::AcpSearchRequest {
+                    provider: "acp-antigravity".into(),
+                    model: "default".into(),
+                    effort: None,
+                    query: "whoami".into(),
+                    site: None,
+                    locale: None,
+                    max_results: 5,
+                    context_size: "low".into(),
+                };
+                let search = mixdog_acp::search::AgentWebSearch::new(self.agents.clone());
+                let reply = within("the search", mixdog_tools::web::AcpSearchBackend::search(search.as_ref(), request, &CancellationToken::new())).await;
+                reply.expect("the search's answer").answer
+            }
+            Opener::Image => {
+                let request = mixdog_acp::image::AcpImageRequest {
+                    provider: "acp-antigravity".into(),
+                    prompt: "a sunset over mountains".into(),
+                    aspect_ratio: Some("16:9".into()),
+                    references: Vec::new(),
+                };
+                let image = mixdog_acp::image::AgentImageGen::new(self.agents.clone());
+                let generated = within("the image", Box::pin(image.generate(request, &CancellationToken::new()))).await.expect("the image");
+                generated.revised_prompt.unwrap_or_default()
+            }
+        }
+    }
+
     /// The folder `name` of the world's folder, made: the folder of a session of its own.
     fn folder(&self, name: &str) -> AbsPath {
         let path = self.dir.path().join(name);
@@ -1095,8 +1235,23 @@ fn held(id: &str) -> Stored {
     Stored { session_id: id.to_owned(), prompt: Some(mixdog_acp::session::digest("RULES")) }
 }
 
+/// How long a test waits for what it awaits, in real time.
+const BUDGET: Duration = Duration::from_secs(60);
+
+/// `wait`, failing the test once [`BUDGET`] of real time passed: a clock the test moves (`tokio::time::pause`) is not the
+/// budget's.
 async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), wait).await.unwrap_or_else(|_| panic!("{what} did not happen"))
+    let (spent, budget) = tokio::sync::oneshot::channel::<()>();
+    #[allow(clippy::disallowed_methods, reason = "the budget is real time, which no paused test clock moves")]
+    std::thread::spawn(move || {
+        std::thread::sleep(BUDGET);
+        let _ = spent.send(());
+    });
+    tokio::select! {
+        biased;
+        value = wait => value,
+        Ok(()) = budget => panic!("{what} did not happen"),
+    }
 }
 
 fn thread() -> ThreadId {
@@ -4878,12 +5033,12 @@ async fn a_model_switch_and_a_close_act_on_one_session_of_the_shared_server() {
     })
     .await;
     assert!(world.agents.running(&a).is_none());
-    within("the official shared server to retire once quiescent", server.exited().cancelled()).await;
-    world.logs("session/resume sess-2").await;
-    let resumed_b = within("B on the new server", world.prompt_in(&b, &in_b, &Surface::default(), "whoami", Some("sess-2"), CancellationToken::new())).await;
-    assert!(completed_text(&resumed_b).starts_with("session=sess-2 resumed=true"), "{resumed_b:?}");
-    assert_ne!(world.agents.running(&b).expect("b's agent").connection.handle(), server.handle());
-    assert_eq!(world.logged("session/resume sess-2"), 1, "{:?}", world.log());
+    // The official server advertises no close: it keeps what it held for A until it exits, and serves B on meanwhile.
+    let on_b = within("B's next turn", world.prompt_in(&b, &in_b, &Surface::default(), "whoami", Some("sess-2"), CancellationToken::new())).await;
+    assert!(completed_text(&on_b).starts_with("session=sess-2 "), "{on_b:?}");
+    assert_eq!(world.agents.running(&b).expect("b's agent").connection.handle(), server.handle());
+    assert!(!server.exited().is_cancelled());
+    assert_eq!(world.logged("session/resume sess-2"), 0, "{:?}", world.log());
 }
 
 /// A server that exits fails the turns running on it cleanly, and the next turn of each of its sessions starts one new
@@ -4930,6 +5085,305 @@ async fn an_exited_shared_server_fails_its_turns_and_the_next_ones_resume_their_
     assert_ne!(resumed, token, "the resumed session is handed a new tool server");
 }
 
+/// What opens a session on the shared server beside another session's turn.
+#[derive(Clone, Copy, Debug)]
+enum Opener {
+    Chat,
+    Search,
+    Image,
+}
+
+/// How long the agent stays silent while it holds an answer back: longer than any bound an open's wait was ever given
+/// (ten seconds of silence, before the open waited for its answer however long it took).
+const SILENCE: Duration = Duration::from_secs(15);
+
+/// [`SILENCE`] passes at once on the clock of the code under test, as the user who waits on the agent lives it. The clock
+/// is paused and a sleep of the whole silence is awaited: a paused clock moves only to the next deadline, once all that
+/// runs is idle, so every timer armed before with an earlier deadline fires, and what it wakes runs, before the sleep
+/// ends. The test's own budget ([`within`]) is real time, which this moves not.
+async fn beyond_any_bound() {
+    tokio::time::pause();
+    tokio::time::sleep(SILENCE).await;
+    tokio::time::resume();
+}
+
+/// A session opened by `opener` on the shared server while another session's turn works, its open answered only after the
+/// agent was silent past [`SILENCE`] (and, with `traffic`, served a third session's turn meanwhile), is opened once its
+/// answer comes: the working turn ends once, on the server it began on, and nothing is opened, started or asked twice.
+async fn an_open_held_back_beside_a_working_turn(opener: Opener, traffic: bool) {
+    let held = if traffic { "3" } else { "2" };
+    let world = World::official(&[("FAKE_AGENT_HOLD_NEW", held)]);
+    let (a, c) = (ThreadId::from("sess_a"), ThreadId::from("sess_c"));
+    let (in_a, in_c) = (world.folder("a"), world.folder("c"));
+    let working = Surface::default();
+    // The test's body lives on its thread's stack: the turns it runs at once are held on the heap, or in a debug build
+    // they outgrow that stack together.
+    let turn = Box::pin(world.prompt_in(&a, &in_a, &working, "hold a", None, CancellationToken::new()));
+    let beside = async {
+        let model = world.events.told("hold a").await;
+        let server = world.agents.running(&a).expect("a's agent").connection.clone();
+        if traffic {
+            assert!(Box::pin(world.answer_in(&c, &in_c, "whoami")).await.starts_with("session=sess-2 "));
+        }
+        let wait = async {
+            let (_, open) = world.events.after("held session/new ").await;
+            beyond_any_bound().await;
+            if traffic {
+                let served = within("c's turn", Box::pin(world.prompt_in(&c, &in_c, &Surface::default(), "whoami", None, CancellationToken::new()))).await;
+                assert!(completed_text(&served).starts_with("session=sess-2 "), "{served:?}");
+                beyond_any_bound().await;
+            }
+            let kept = world.agents.running(&a).is_some_and(|session| !session.gone().is_cancelled() && session.connection.handle() == server.handle());
+            let still = (kept, server.exited().is_cancelled(), world.logged("start acp"));
+            // The agent answers the open.
+            drop(open);
+            still
+        };
+        let (opened, still) = tokio::join!(Box::pin(world.opened_beside(opener)), wait);
+        // The working turn's model answers.
+        drop(model);
+        (opened, still)
+    };
+    let (ended, (opened, still)) = within("the turn and the open beside it", async { tokio::join!(turn, beside) }).await;
+    assert_eq!(still, (true, false, 1), "{opener:?}: the silence ended the working turn's session or its server: {:?}", world.log());
+    assert_eq!(completed_text(&ended), "working done", "{opener:?}");
+    assert!(!opened.is_empty(), "{opener:?}");
+    if let Opener::Chat = opener {
+        assert!(opened.starts_with(&format!("session=sess-{held} resumed=false")), "{opened}");
+    }
+    let asked = |line: &str| world.log().iter().filter(|logged| *logged == line).count();
+    assert_eq!(asked("session/new"), held.parse::<usize>().expect("a number"), "{opener:?}: {:?}", world.log());
+    assert_eq!(asked("session/prompt sess-1"), 1, "{opener:?}: {:?}", world.log());
+}
+
+#[tokio::test]
+async fn a_chat_open_held_back_past_any_silence_beside_a_working_turn_is_opened_once_and_ends_nothing() {
+    an_open_held_back_beside_a_working_turn(Opener::Chat, false).await;
+    an_open_held_back_beside_a_working_turn(Opener::Chat, true).await;
+}
+
+#[tokio::test]
+async fn a_search_open_held_back_past_any_silence_beside_a_working_turn_is_opened_once_and_ends_nothing() {
+    an_open_held_back_beside_a_working_turn(Opener::Search, false).await;
+    an_open_held_back_beside_a_working_turn(Opener::Search, true).await;
+}
+
+#[tokio::test]
+async fn an_image_open_held_back_past_any_silence_beside_a_working_turn_is_opened_once_and_ends_nothing() {
+    an_open_held_back_beside_a_working_turn(Opener::Image, false).await;
+    an_open_held_back_beside_a_working_turn(Opener::Image, true).await;
+}
+
+/// The tasks that run on the test's runtime, where the agents spawn theirs.
+fn alive_tasks() -> usize {
+    tokio::runtime::Handle::current().metrics().num_alive_tasks()
+}
+
+/// A turn stopped while the shared server holds back the answer to its session's open ends at once and keeps nothing of
+/// it: the agent is told the open was given up, by its request's id, no task, waiter or lease is left for the open, the
+/// server stays for a sibling's turn that goes on, and a session the agent opens all the same (`answers`) or never
+/// (`!answers`) is no thread's.
+#[tokio::test]
+async fn a_turn_stopped_while_its_first_open_is_held_back_ends_at_once_and_keeps_nothing_of_it() {
+    for answers in [true, false] {
+        let world = World::official(&[("FAKE_AGENT_HOLD_NEW", "2")]);
+        let (b, in_b) = (ThreadId::from("sess_b"), world.folder("b"));
+        let working = Surface::default();
+        let sibling = world.prompt_in(&b, &in_b, &working, "hold b", None, CancellationToken::new());
+        tokio::pin!(sibling);
+        let model = within("the sibling's work", async {
+            tokio::select! {
+                end = &mut sibling => panic!("the sibling's turn ended early: {end:?}"),
+                model = world.events.told("hold b") => model,
+            }
+        })
+        .await;
+        let server = world.agents.running(&b).expect("b's agent").connection.clone();
+        let tasks = alive_tasks();
+
+        let (surface, stop) = (Surface::default(), CancellationToken::new());
+        let stopped =
+            world.serve_with(&surface, json!({ "role": "user", "content": "whoami" }), None, Some("RULES"), "default", stop.clone(), Turns::default());
+        tokio::pin!(stopped);
+        let (id, open) = within("the held open", async {
+            tokio::select! {
+                end = &mut stopped => panic!("the turn ended before its open was answered: {end:?}"),
+                held = world.events.after("held session/new ") => held,
+            }
+        })
+        .await;
+        stop.cancel();
+        assert_eq!(within("the stopped turn", &mut stopped).await, TurnEnd::Interrupted, "answers={answers}");
+        assert!(world.agents.running(&thread()).is_none(), "answers={answers}: the stopped open left the thread a session");
+        drop(world.events.told(&format!("$/cancel_request {id}")).await);
+        let left = (alive_tasks(), server.waiting_len(), world.agents.shared_leases(&world.preset.id));
+        assert_eq!(left, (tasks, 0, Some(0)), "answers={answers}: what the stopped open left (tasks, waiters, leases)");
+        assert!(!server.exited().is_cancelled(), "answers={answers}: the server stays for the sibling's turn");
+        if answers {
+            // The agent answers the open it was told was given up.
+            drop(open);
+            drop(world.events.told(&format!("answered session/new {id}")).await);
+        }
+        // The sibling's model answers: once its turn ended, what the agent wrote before its reply, a late answer among
+        // it, has been read.
+        drop(model);
+        assert_eq!(completed_text(&within("the sibling's turn", &mut sibling).await), "working done", "answers={answers}");
+        // The thread's next turn opens a session of its own. The one the agent opened late is nobody's, and a server that
+        // cannot close it takes no session after it: that turn opens on the next server.
+        let next = world.ask(&Surface::default(), "whoami", Turns::default()).await;
+        let (first, servers) = if answers { ("session=sess-1 resumed=false", 2) } else { ("session=sess-3 resumed=false", 1) };
+        assert!(completed_text(&next).starts_with(first), "answers={answers}: {next:?}");
+        assert_eq!(world.logged("start acp"), servers, "answers={answers}: {:?}", world.log());
+    }
+}
+
+/// A turn stopped while the shared server holds back its session's open ends that open alone: the agent is told the open
+/// was given up, and a session it opens all the same (`answers`) is closed, while the server goes on with the idle
+/// sessions of other threads on it as they were (no reopen) and takes the next open.
+#[tokio::test]
+async fn a_stopped_open_ends_that_open_alone_and_the_server_serves_its_idle_sessions_on() {
+    for answers in [false, true] {
+        // The server holds its third open back until the test lets it go on.
+        let world = World::build(&[("FAKE_AGENT_HOLD_NEW", "3")], |preset, _| preset.scope = mixdog_acp::preset::ProcessScope::Shared);
+        let threads = [ThreadId::from("sess_t"), ThreadId::from("sess_u")];
+        let folders = [world.folder("t"), world.folder("u")];
+        for (n, (thread, folder)) in threads.iter().zip(&folders).enumerate() {
+            let said = world.answer_in(thread, folder, "whoami").await;
+            assert!(said.starts_with(&format!("session=sess-{} ", n + 1)), "{said}");
+        }
+        let idle: Vec<_> = threads.iter().map(|thread| world.agents.running(thread).expect("the thread's idle session")).collect();
+        let server = idle[0].connection.clone();
+
+        let (surface, stop) = (Surface::default(), CancellationToken::new());
+        let whoami = json!({ "role": "user", "content": "whoami" });
+        let stopped = world.serve_with(&surface, whoami, None, Some("RULES"), "default", stop.clone(), Turns::default());
+        tokio::pin!(stopped);
+        let (id, open) = within("the held open", async {
+            tokio::select! {
+                end = &mut stopped => panic!("the turn ended before its open was answered: {end:?}"),
+                held = world.events.after("held session/new ") => held,
+            }
+        })
+        .await;
+        stop.cancel();
+        assert_eq!(within("the stopped turn", &mut stopped).await, TurnEnd::Interrupted, "answers={answers}");
+        drop(world.events.told(&format!("$/cancel_request {id}")).await);
+        let open = if answers {
+            drop(open);
+            drop(world.events.told("session/close sess-3").await);
+            None
+        } else {
+            Some(open)
+        };
+
+        assert!(!server.exited().is_cancelled(), "answers={answers}: the server stays");
+        for (thread, session) in threads.iter().zip(&idle) {
+            let running = world.agents.running(thread).expect("the thread keeps its session");
+            assert!(Arc::ptr_eq(&running, session) && !session.gone().is_cancelled(), "answers={answers}: the idle session stays on the server");
+        }
+        for (n, (thread, folder)) in threads.iter().zip(&folders).enumerate() {
+            let said = world.answer_in(thread, folder, "whoami").await;
+            assert!(said.starts_with(&format!("session=sess-{} resumed=false", n + 1)), "answers={answers}: {said}");
+        }
+        let next = world.ask(&Surface::default(), "whoami", Turns::default()).await;
+        assert!(completed_text(&next).starts_with("session=sess-4 resumed=false"), "answers={answers}: {next:?}");
+        let on = world.agents.running(&thread()).expect("the next turn's session").connection.clone();
+        assert_eq!(on.handle(), server.handle(), "answers={answers}: the next open is the same server's");
+        assert_eq!((world.logged("session/resume"), world.logged("session/load")), (0, 0), "answers={answers}: nothing is reopened: {:?}", world.log());
+        drop(open);
+    }
+}
+
+/// A shared server whose `initialize` is never answered while it reads its input is stopped once no open waits for its
+/// start any more: the stopped turn ends at once, the start's process ends as the end of its input ends it, and the next
+/// open is not joined to that start but starts the next server, which serves it.
+#[tokio::test]
+async fn replacement_shared_server_stalled_initialize_is_stopped_once_no_open_waits_and_unblocks_later_opens() {
+    // Every server holds its `initialize` back until the test lets it go on.
+    let world = World::official(&[("FAKE_AGENT_HOLD_INIT", "1")]);
+    let whoami = || json!({ "role": "user", "content": "whoami" });
+    let (surface, stop) = (Surface::default(), CancellationToken::new());
+    let stopped = world.serve_with(&surface, whoami(), None, Some("RULES"), "default", stop.clone(), Turns::default());
+    tokio::pin!(stopped);
+    let _never = within("the held start", async {
+        tokio::select! {
+            end = &mut stopped => panic!("the turn ended before the server started: {end:?}"),
+            held = world.events.told("held initialize") => held,
+        }
+    })
+    .await;
+    let stalled = world.live();
+    assert_eq!(stalled.len(), 1, "the one start runs: {:?}", world.log());
+    stop.cancel();
+    assert_eq!(within("the stopped turn", &mut stopped).await, TurnEnd::Interrupted);
+    assert_eq!(world.exited(&stalled[0]).await, CLOSED, "a start no open waits for is stopped");
+
+    let surface = Surface::default();
+    let next = world.serve_with(&surface, whoami(), None, Some("RULES"), "default", CancellationToken::new(), Turns::default());
+    tokio::pin!(next);
+    let started = within("the next start", async {
+        tokio::select! {
+            end = &mut next => panic!("the turn ended before its server started: {end:?}"),
+            held = world.events.told("held initialize") => held,
+        }
+    })
+    .await;
+    drop(started);
+    let next = within("the next turn", &mut next).await;
+    assert!(completed_text(&next).starts_with("session=sess-1 resumed=false"), "{next:?}");
+    assert_eq!(world.logged("start acp"), 2, "{:?}", world.log());
+}
+
+/// A turn stopped while the shared server holds back the reopen of its session ends at once: the agent is told the reopen
+/// was given up, by its request's id, nothing of it is left on the server, and when the agent reopens the session all the
+/// same, the session it reopened is closed as no thread's; a sibling's turn on the server goes on.
+#[tokio::test]
+async fn a_turn_stopped_while_its_reopen_is_held_back_gives_the_reopen_up_and_closes_what_it_reopened_late() {
+    // The server holds its first reopen back until the test lets it go on.
+    let world = World::build(&[("FAKE_AGENT_HOLD_REOPEN", "1")], |preset, _| preset.scope = mixdog_acp::preset::ProcessScope::Shared);
+    let (b, in_b) = (ThreadId::from("sess_b"), world.folder("b"));
+    let working = Surface::default();
+    let sibling = world.prompt_in(&b, &in_b, &working, "hold b", None, CancellationToken::new());
+    tokio::pin!(sibling);
+    let model = within("the sibling's work", async {
+        tokio::select! {
+            end = &mut sibling => panic!("the sibling's turn ended early: {end:?}"),
+            model = world.events.told("hold b") => model,
+        }
+    })
+    .await;
+    let server = world.agents.running(&b).expect("b's agent").connection.clone();
+    let first = world.ask(&Surface::default(), "whoami", Turns::default()).await;
+    assert!(completed_text(&first).starts_with("session=sess-2 "), "{first:?}");
+    // The thread's session is let go of while it is idle, closed on the server: the next turn reopens it.
+    world.agents.release_idle(&thread());
+    drop(world.events.told("session/close sess-2").await);
+
+    let (surface, stop) = (Surface::default(), CancellationToken::new());
+    let whoami = json!({ "role": "user", "content": "whoami" });
+    let stopped = world.serve_with(&surface, whoami, Some(held("sess-2")), Some("RULES"), "default", stop.clone(), Turns::default());
+    tokio::pin!(stopped);
+    let (id, reopen) = within("the held reopen", async {
+        tokio::select! {
+            end = &mut stopped => panic!("the turn ended before its reopen was answered: {end:?}"),
+            held = world.events.after("held session/resume sess-2 ") => held,
+        }
+    })
+    .await;
+    stop.cancel();
+    assert_eq!(within("the stopped turn", &mut stopped).await, TurnEnd::Interrupted);
+    assert!(world.agents.running(&thread()).is_none(), "the stopped reopen left the thread a session");
+    drop(world.events.told(&format!("$/cancel_request {id}")).await);
+    assert_eq!((server.waiting_len(), world.agents.shared_leases(&world.preset.id)), (0, Some(0)), "what the reopen left (waiters, leases)");
+
+    // The agent reopens the session all the same: nobody holds it, and it is closed.
+    drop(reopen);
+    drop(world.events.told("session/close sess-2").await);
+    assert!(!server.exited().is_cancelled(), "the server stays for the sibling's turn");
+    drop(model);
+    assert_eq!(completed_text(&within("the sibling's turn", &mut sibling).await), "working done");
+}
+
 /// A session the new server refuses to resume is opened anew, and the conversation is handed over as Mixdog's summary.
 #[tokio::test]
 async fn a_session_the_new_server_cannot_resume_is_opened_anew_with_the_conversations_summary() {
@@ -4951,41 +5405,64 @@ async fn a_session_the_new_server_cannot_resume_is_opened_anew_with_the_conversa
     assert_eq!((world.logged("session/resume sess-1"), world.server_temps().len()), (1, 2), "{:?}", world.log());
 }
 
-/// A `!closes` shared server retires as soon as a session leaves it and remaining sessions are idle, cleaning up its
-/// temporary folder on EOF so per-session helper processes never accumulate; the session it still held is reopened on a
-/// new server at once, and once no session is held no server runs until the next turn starts one.
+/// A shared server that advertises no close keeps what it held for a session that left it until it exits. From the first
+/// such leave it takes no session: the session it still serves goes on there, the sessions after go to a new server, and
+/// it exits, by the end of its input and with nothing it unpacked left, once its last session leaves. Once no session is
+/// held no server runs until the next turn starts one.
 #[tokio::test]
 async fn a_shared_server_runs_while_a_session_uses_it_and_closes_once_none_does() {
     let world = World::official(&[]);
-    let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
+    let (a, b, c) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"), ThreadId::from("sess_c"));
     world.answer_in(&a, &world.cwd(), "whoami").await;
     world.answer_in(&b, &world.cwd(), "whoami").await;
     let server = world.agents.running(&a).expect("a's agent").connection.clone();
     let temp = world.server_temps().pop().expect("the server's temporary folder");
     assert!(exists(&temp.join("_MEIfake")));
 
+    // B leaves: A goes on on the server it opened on, and the next session opens on a new server.
     world.agents.release(&b);
-    within("the server's quiescent exit", server.exited().cancelled()).await;
+    assert!(world.answer_in(&a, &world.cwd(), "whoami").await.starts_with("session=sess-1 "));
+    assert_eq!(world.agents.running(&a).expect("a's agent").connection.handle(), server.handle(), "A is neither ended nor moved");
+    assert!(world.answer_in(&c, &world.cwd(), "whoami").await.starts_with("session=sess-1 resumed=false"));
+    let server2 = world.agents.running(&c).expect("c's agent").connection.clone();
+    assert_ne!(server2.handle(), server.handle(), "the session after the leave is on a new server");
+    assert!(!server.exited().is_cancelled(), "the first server serves A on");
+    assert_eq!((world.logged("start acp"), world.logged("session/resume")), (2, 0), "{:?}", world.log());
+
+    // A, the last session of the first server, leaves: that server exits as the end of its input ends it.
+    world.agents.release(&a);
+    within("the first server's exit", server.exited().cancelled()).await;
     assert_eq!(world.exit_of(server.handle()), Some(CLOSED), "closed by the end of its input");
     assert_eq!(world.logged("eof"), 1);
     assert!(!exists(&temp), "{temp:?}");
+    assert!(!server2.exited().is_cancelled(), "the second server serves C on");
 
-    // A's session was reopened on a new server, where its next turn goes on.
-    world.logs("session/resume sess-1").await;
-    assert!(world.answer_in(&a, &world.cwd(), "whoami").await.starts_with("session=sess-1 resumed=true"));
-    let server2 = world.agents.running(&a).expect("a's agent").connection.clone();
-    assert_ne!(server2.handle(), server.handle());
-    let temp2 = world.server_temps().pop().expect("the second server's temporary folder");
-    assert!(exists(&temp2.join("_MEIfake")));
-
-    world.agents.release(&a);
+    world.agents.release(&c);
     within("the second server's exit", server2.exited().cancelled()).await;
     assert_eq!(world.exit_of(server2.handle()), Some(CLOSED), "closed by the end of its input");
     assert_eq!(world.logged("eof"), 2);
-    assert!(!exists(&temp2), "{temp2:?}");
     assert_eq!(world.logged("start acp"), 2, "no server starts while no session is held: {:?}", world.log());
     assert!(world.answer_in(&b, &world.cwd(), "whoami").await.starts_with("session=sess-1 resumed=false"));
     assert_eq!((world.server_temps().len(), world.logged("start acp")), (3, 3), "{:?}", world.log());
+}
+
+/// A shared server that advertises `session/close` stays the one server of its preset when a session leaves it: the
+/// session is closed there, and the next one opens on it.
+#[tokio::test]
+async fn a_shared_server_that_closes_its_sessions_stays_the_one_server_when_a_session_leaves() {
+    let world = World::build(&[], |preset, _| preset.scope = mixdog_acp::preset::ProcessScope::Shared);
+    let (a, b, c) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"), ThreadId::from("sess_c"));
+    assert!(world.answer_in(&a, &world.cwd(), "whoami").await.starts_with("session=sess-1 "));
+    assert!(world.answer_in(&b, &world.cwd(), "whoami").await.starts_with("session=sess-2 "));
+    let server = world.agents.running(&a).expect("a's agent").connection.clone();
+    let starts = world.logged("start acp");
+
+    world.agents.release(&b);
+    drop(world.events.told("session/close sess-2").await);
+    assert!(world.answer_in(&c, &world.cwd(), "whoami").await.starts_with("session=sess-3 "));
+    assert_eq!(world.agents.running(&c).expect("c's agent").connection.handle(), server.handle(), "the next session opens on the same server");
+    assert_eq!(world.logged("start acp"), starts, "no other server starts: {:?}", world.log());
+    assert!(!server.exited().is_cancelled());
 }
 
 /// Each start of the server has a temporary folder of its own, removed once it exits however it ended; the daemon's start
@@ -5061,12 +5538,10 @@ async fn a_route_moved_to_the_other_preset_takes_the_threads_session_off_the_sha
     assert!(world.agents.running(&a).is_some(), "a route change on the same preset keeps the session");
     writer.set_route_state(&a, route("acp-antigravity-cli"));
     assert!(world.agents.running(&a).is_none());
-    within("the official shared server to retire once quiescent", server.exited().cancelled()).await;
-    assert_eq!(world.logged("eof"), 1);
-    let resumed_b =
-        within("B resumes on a fresh server", world.prompt_in(&b, &world.folder("b"), &Surface::default(), "whoami", Some("sess-2"), CancellationToken::new()))
-            .await;
-    assert!(completed_text(&resumed_b).starts_with("session=sess-2 resumed=true"), "{resumed_b:?}");
+    let on_b = within("B's next turn", world.prompt_in(&b, &world.folder("b"), &Surface::default(), "whoami", Some("sess-2"), CancellationToken::new())).await;
+    assert!(completed_text(&on_b).starts_with("session=sess-2 "), "{on_b:?}");
+    assert_eq!(world.agents.running(&b).expect("b's agent").connection.handle(), server.handle(), "the server serves B on");
+    assert_eq!((world.logged("eof"), world.logged("session/resume sess-2")), (0, 0), "{:?}", world.log());
 }
 
 /// A reply an agent's session began on its own is the route's of that session's preset: a wake served on the other preset
@@ -5854,6 +6329,50 @@ async fn a_question_of_a_session_taken_off_the_shared_server_is_answered_cancell
     assert!(world.answer_in(&b, &in_b, "whoami").await.starts_with("session=sess-1"), "the server serves B on");
 }
 
+/// An answer given while a line of Mixdog's own still goes into the shared server's input (a prompt four times what the
+/// input queue holds, of which the agent has read only the start) waits its turn behind it and goes in once the agent
+/// reads on: the session it is of is not given up, and the agent gets it after that prompt.
+#[tokio::test]
+async fn an_answer_behind_a_line_still_going_into_the_shared_input_waits_its_turn_and_gives_no_session_up() {
+    let world = World::build(&[("FAKE_AGENT_HOLD_LONG", "1")], |preset, _| preset.scope = mixdog_acp::preset::ProcessScope::Shared);
+    let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
+    let (in_a, in_b) = (world.folder("a"), world.folder("b"));
+    let asking = Surface::default();
+    asking.0.holds_asks.store(true, Ordering::SeqCst);
+    let stop = CancellationToken::new();
+    let asked = world.prompt_in(&b, &in_b, &asking, "permission", None, stop.clone());
+    tokio::pin!(asked);
+    within("B's card", async {
+        tokio::select! {
+            end = &mut asked => panic!("B's turn ended before its card: {end:?}"),
+            () = asking.until_asked() => {}
+        }
+    })
+    .await;
+
+    let (long, prompted) = (format!("long {}", "x".repeat(4 << 20)), Surface::default());
+    let prompting = world.prompt_in(&a, &in_a, &prompted, &long, None, CancellationToken::new());
+    tokio::pin!(prompting);
+    let reading = within("the start of A's prompt", async {
+        tokio::select! {
+            end = &mut prompting => panic!("A's turn ended before the agent read its prompt: {end:?}"),
+            held = world.events.told("a long line arrives") => held,
+        }
+    })
+    .await;
+    // B's stop refuses its question while the rest of A's prompt still goes into the input.
+    stop.cancel();
+    assert_eq!(within("B's stopped turn", &mut asked).await, TurnEnd::Interrupted);
+
+    drop(reading);
+    let said = within("A's turn", &mut prompting).await;
+    assert!(completed_text(&said).starts_with("session=sess-2 "), "{said:?}");
+    drop(world.events.told("permission answered sess-1 cancelled").await);
+    let session = world.agents.running(&b).expect("B keeps its session");
+    assert!(!session.gone().is_cancelled(), "B's session was not given up");
+    assert_eq!(session.connection.handle(), world.agents.running(&a).expect("A's session").connection.handle(), "both stay on the one server");
+}
+
 /// A build is not replaced while a server of it is still ending or a sign-in runs on it, and the daemon's start clears
 /// away the builds that are not the installed one and the staging homes of sign-ins that did not end.
 #[tokio::test]
@@ -5920,8 +6439,8 @@ async fn a_turn_that_finds_the_official_server_signed_out_forgets_what_it_told_a
     assert_eq!(world.logged("start acp"), 2, "the turn's server, then a start to learn its state: {:?}", world.log());
 }
 
-/// The app's stop while the shared server starts: the opens waiting for it are refused once it started, it is closed, and
-/// the stop waits for it.
+/// The app's stop while the shared server starts: the opens waiting for it end at once, it is closed, and the stop waits
+/// for it.
 #[tokio::test]
 async fn the_apps_stop_during_a_servers_start_refuses_its_waiters_and_waits_for_it() {
     let world = World::official(&[("FAKE_AGENT_SLOW_START", "1500")]);
@@ -5934,7 +6453,7 @@ async fn the_apps_stop_during_a_servers_start_refuses_its_waiters_and_waits_for_
         world.agents.shutdown().await;
     };
     let ((opened_a, opened_b), ()) = within("the opens and the stop", async { tokio::join!(opens, stop) }).await;
-    assert!(matches!(opened_a, Err(Refusal::Fault(_))) && matches!(opened_b, Err(Refusal::Fault(_))));
+    assert!(matches!(opened_a, Err(Refusal::Closed)) && matches!(opened_b, Err(Refusal::Closed)));
     assert!(world.processes.list().iter().all(|process| process.exit == Some(CLOSED)), "{:?}", world.log());
     assert_eq!(world.logged("start acp"), 1);
     assert!(world.server_temps().iter().all(|temp| !exists(temp)));
@@ -6534,14 +7053,13 @@ async fn partial_steer_claim_reuses_resolved_attachments_without_re_reading_and_
     assert_eq!(surface.0.steers.lock().unwrap().len(), 1, "pre-dequeue cancel must leave steer queued");
 }
 
-/// When a shared server wedges (ignores `session/cancel` and stalls `session/new`), recovery immediately
-/// unsets the abandoned `SESSION_KEY` header before blocking on `session/new`, retires/kills the wedged server after
-/// `shared_open_timeout`, and recovers cleanly on a fresh shared server.
+/// When a shared server wedges (ignores `session/cancel`), recovery immediately unsets the abandoned `SESSION_KEY` header
+/// before blocking on `session/new`, retires the wedged server once the abandoned session leaves it, and recovers on a
+/// fresh shared server whose `session/new` is answered however long it takes.
 #[tokio::test]
 async fn wedged_shared_server_unsets_abandoned_header_promptly_and_recovers_past_stalled_session_new() {
     let world = World::official(&[("FAKE_AGENT_SILENT_CANCEL", "1")]);
     world.agents.set_cancel_close_grace(Duration::from_millis(100));
-    world.agents.set_shared_open_timeout(Duration::from_millis(200));
 
     // Start a hanging turn on the shared server and stop it while the server ignores `session/cancel` (sess-1 stuck).
     let (working, stop) = (Surface::default(), CancellationToken::new());
@@ -6588,7 +7106,7 @@ async fn wedged_shared_server_unsets_abandoned_header_promptly_and_recovers_past
             if !wedged_conn.exited().is_cancelled() {
                 header_unset_while_wedged.store(true, Ordering::SeqCst);
             }
-            // Wait for `shared_open_timeout` to retire and kill the wedged server, then unblock the fresh replacement server.
+            // The wedged server retires once the abandoned session left it; then the fresh replacement server answers.
             wedged_conn.exited().cancelled().await;
             #[allow(clippy::disallowed_methods, reason = "test unblocks the replacement shared server")]
             std::fs::write(&gate_file, "go").expect("write gate file");
@@ -6731,7 +7249,6 @@ async fn repeated_silent_cancels_on_shared_server_do_not_leak_connection_sent_id
 async fn replacement_shared_server_with_same_session_id_still_runs_handoff_and_restores_header() {
     let world = World::official(&[("FAKE_AGENT_SILENT_CANCEL", "1")]);
     world.agents.set_cancel_close_grace(Duration::from_millis(80));
-    world.agents.set_shared_open_timeout(Duration::from_millis(180));
 
     // Turn 1 opens `sess-1` on the initial shared server and hangs until Stop (leaving `sess-1` stuck).
     let (working, stop) = (Surface::default(), CancellationToken::new());
@@ -6828,53 +7345,6 @@ async fn stalled_commit_steers_is_bounded_by_mcp_call_deadline_and_leaves_steer_
     assert!(!text.contains("stalled commit must not delay tool answer"), "{text:?}");
     assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 1, "commit_steers was attempted and cancelled before dequeue");
     assert_eq!(surface.0.steers.lock().unwrap().len(), 1, "stalled steer must stay queued for the next boundary");
-}
-
-/// When a wedged shared server is retired and the fresh replacement server also stalls on `session/new`,
-/// the retry path honors `shared_open_timeout` and fails cleanly instead of hanging indefinitely.
-#[tokio::test]
-async fn replacement_shared_server_stalled_session_new_honors_open_timeout_instead_of_hanging() {
-    let world = World::official(&[("FAKE_AGENT_SILENT_CANCEL", "1")]);
-    world.agents.set_cancel_close_grace(Duration::from_millis(80));
-    world.agents.set_shared_open_timeout(Duration::from_millis(160));
-
-    let (working, stop) = (Surface::default(), CancellationToken::new());
-    let hanging = world.serve_with(&working, json!({ "role": "user", "content": "hang" }), None, Some("RULES"), "default", stop.clone(), Turns::default());
-    let cancel_turn = async {
-        working.until(|events| events.iter().any(|event| matches!(event, Event::Commit(_)))).await;
-        stop.cancel();
-    };
-    let (ended, ()) = within("shared hang cancel", async { tokio::join!(hanging, cancel_turn) }).await;
-    assert_eq!(ended, TurnEnd::Interrupted);
-
-    // Permanently stall `session/new` (gate file is never created) so BOTH the wedged server and its fresh
-    // replacement stall on `session/new`.
-    let env_path = world.dir.path().join("fake-agent.env");
-    let never_gate = world.dir.path().join("never-created-gate");
-    #[allow(clippy::disallowed_methods, reason = "test updates fake-agent.env to stall session/new on both servers")]
-    {
-        let mut content = std::fs::read_to_string(&env_path).expect("read fake-agent.env");
-        content.push_str(&format!("\nFAKE_AGENT_NEW_UNTIL={}\n", never_gate.display()));
-        std::fs::write(&env_path, content).expect("write fake-agent.env");
-    }
-
-    let started = tokio::time::Instant::now();
-    let failed = within(
-        "replacement shared server open timeout",
-        world.serve_with(
-            &Surface::default(),
-            json!({ "role": "user", "content": "whoami" }),
-            Some(held("sess-1")),
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            Turns::default(),
-        ),
-    )
-    .await;
-    assert!(matches!(failed, TurnEnd::Failed { .. }), "both stalled servers must fail cleanly after open timeout: {failed:?}");
-    assert!(started.elapsed() < Duration::from_secs(3), "replacement open must honor shared_open_timeout, took {:?}", started.elapsed());
-    world.all_exited().await;
 }
 
 /// When `session/new` opens a fresh handle with the same `sessionId` as the stored header,
@@ -6986,97 +7456,6 @@ async fn reused_handle_after_failed_model_selection_still_runs_handoff_and_resto
     assert_eq!(hand_over_calls.load(Ordering::SeqCst), 2);
 }
 
-/// When a wedged shared server is replaced and the replacement server stalls during `initialize`,
-/// the retry path bounds `shared_server` startup and `open_session` by `shared_open_timeout`, kills and cleans up
-/// the stalled `Starting` slot, unblocks sibling opens waiting on that slot, and allows later opens to succeed.
-#[tokio::test]
-async fn replacement_shared_server_stalled_initialize_honors_open_timeout_and_unblocks_sibling() {
-    let world = World::official(&[("FAKE_AGENT_SILENT_CANCEL", "1")]);
-    world.agents.set_cancel_close_grace(Duration::from_millis(80));
-    world.agents.set_shared_open_timeout(Duration::from_millis(200));
-
-    // Turn 1: open `sess-1` on the initial shared server and leave it stuck on Stop.
-    let (working, stop) = (Surface::default(), CancellationToken::new());
-    let hanging = world.serve_with(&working, json!({ "role": "user", "content": "hang" }), None, Some("RULES"), "default", stop.clone(), Turns::default());
-    let cancel_turn = async {
-        working.until(|events| events.iter().any(|event| matches!(event, Event::Commit(_)))).await;
-        stop.cancel();
-    };
-    let (ended, ()) = within("shared hang cancel", async { tokio::join!(hanging, cancel_turn) }).await;
-    assert_eq!(ended, TurnEnd::Interrupted);
-
-    let wedged_conn = world.agents.running(&thread()).expect("stuck session").connection.clone();
-
-    // Stall `session/new` on the wedged server so it retires, AND stall `initialize` on the fresh replacement server.
-    let env_path = world.dir.path().join("fake-agent.env");
-    let new_gate = world.dir.path().join("init-test-new-gate");
-    let init_gate = world.dir.path().join("init-test-init-gate");
-    #[allow(clippy::disallowed_methods, reason = "test updates fake-agent.env to stall replacement initialize")]
-    {
-        let mut content = std::fs::read_to_string(&env_path).expect("read fake-agent.env");
-        content.push_str(&format!("\nFAKE_AGENT_NEW_UNTIL={}\nFAKE_AGENT_INIT_UNTIL={}\n", new_gate.display(), init_gate.display()));
-        std::fs::write(&env_path, content).expect("write fake-agent.env");
-    }
-
-    let started = tokio::time::Instant::now();
-    let retry_surface = Surface::default();
-    let retry_fut = world.serve_with(
-        &retry_surface,
-        json!({ "role": "user", "content": "whoami" }),
-        Some(held("sess-1")),
-        Some("RULES"),
-        "default",
-        CancellationToken::new(),
-        Turns::default(),
-    );
-    let sibling_thread = ThreadId::from("thr_sibling_stalled_init");
-    let sibling_fut = async {
-        // Wait for the wedged server to be retired so the sibling joins the replacement server's `Starting` slot.
-        wedged_conn.exited().cancelled().await;
-        let turns = Arc::new(Turns::default());
-        let request = TurnRequest {
-            thread: sibling_thread.clone(),
-            cwd: world.cwd(),
-            stored: None,
-            rules: Some("RULES".into()),
-            input: json!({ "role": "user", "content": "whoami" }),
-            conversation: turns.clone(),
-            attachments: turns,
-            last_context_tokens: None,
-            context_window: None,
-        };
-        mixdog_acp::runs::serve(&world.agents, &world.preset, request, Arc::new(Surface::default()), world.context(CancellationToken::new())).await
-    };
-    let (retry_end, sibling_end) = within("stalled replacement initialize timeout + sibling unblock", async { tokio::join!(retry_fut, sibling_fut) }).await;
-    assert!(matches!(retry_end, TurnEnd::Failed { .. }), "replacement stalled on initialize must fail cleanly: {retry_end:?}");
-    assert!(matches!(sibling_end, TurnEnd::Failed { .. }), "sibling waiting on stalled Starting slot must unblock cleanly: {sibling_end:?}");
-    assert!(started.elapsed() < Duration::from_secs(3), "replacement initialize timeout took {:?}", started.elapsed());
-
-    // Unblock both gates and verify a subsequent open starts a fresh server cleanly (Starting slot was cleaned up).
-    #[allow(clippy::disallowed_methods, reason = "test unblocks fake-agent gates")]
-    {
-        std::fs::write(&init_gate, "go").expect("write init gate");
-        std::fs::write(&new_gate, "go").expect("write new gate");
-    }
-    let recovered = within(
-        "fresh open after stalled Starting slot cleanup",
-        world.serve_with(
-            &Surface::default(),
-            json!({ "role": "user", "content": "whoami" }),
-            None,
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            Turns::default(),
-        ),
-    )
-    .await;
-    let text = completed_text(&recovered);
-    assert!(text.contains("session=sess-1"), "fresh server after cleanup must work cleanly: {text:?}");
-    world.agents.release_all();
-    world.all_exited().await;
-}
-
 /// The prompt `text` as a turn of `world`'s thread on the session it has, its route on `gem` at the effort `high`.
 fn serve_on_gem<'a>(world: &'a World, text: &str, stored: Option<Stored>) -> impl Future<Output = TurnEnd> + 'a {
     let turns = Arc::new(Turns::default());
@@ -7105,7 +7484,7 @@ async fn run_on(world: &World, session: &Arc<mixdog_acp::session::AgentSession>,
 }
 
 /// A shared server whose start never gets its `initialize` answered is stopped by the app's stop: the stop does not wait on
-/// the answer, the server is closed as the end of its input closes it, and the open that waited for it is refused.
+/// the answer, the server is closed as the end of its input closes it, and the open that waited for it ends at once.
 #[tokio::test]
 async fn the_apps_stop_ends_a_servers_start_whose_initialize_is_never_answered() {
     let world = World::official(&[("FAKE_AGENT_SILENT_INIT", "1")]);
@@ -7116,7 +7495,7 @@ async fn the_apps_stop_ends_a_servers_start_whose_initialize_is_never_answered()
         world.agents.shutdown().await;
     };
     let (opened, ()) = within("the open and the stop", async { tokio::join!(opening, stop) }).await;
-    assert!(matches!(opened, Err(Refusal::Fault(_))));
+    assert!(matches!(opened, Err(Refusal::Closed)));
     assert!(world.processes.list().iter().all(|process| process.exit == Some(CLOSED)), "{:?}", world.log());
     assert!(world.server_temps().iter().all(|temp| !exists(temp)));
 }
@@ -8208,13 +8587,10 @@ async fn mid_turn_compaction_rolls_over_to_fresh_session_before_next_tool_round(
 }
 
 /// The official server retires once the session a mid-turn rollover leaves behind is off it, so the fresh session opens
-/// on a server started for it: that start and open take as long as they take, as a first open's do, and the turn goes on
-/// in the fresh session instead of failing on the bound of an open on a server already running.
+/// on a server started for it, and the turn goes on in the fresh session.
 #[tokio::test]
 async fn mid_turn_rollover_opens_on_a_newly_started_shared_server_however_long_its_start_takes() {
     let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read")]));
-    // Every start of a server outlasts this bound.
-    world.agents.set_shared_open_timeout(Duration::ZERO);
     let surface = Surface::default();
     let turns = Turns { summary: Some(Ok("ROLLOVER_SUMMARY")), calls: Some(tools.calls(&surface)), auto_compact: true, ..Turns::default() };
 
@@ -8264,6 +8640,37 @@ async fn mid_turn_compaction_waits_for_in_flight_tool_to_commit_before_rolling_o
     let log = world.log();
     assert!(log.iter().any(|line| line == "inflight-refused"), "old session must receive refused MCP answer after cancel: {log:?}");
     assert!(!log.iter().any(|line| line == "self-compact"), "old session must not self-compact: {log:?}");
+}
+
+/// Regression: the compaction is decided for the agent's next request, not after it. A reading one token under the
+/// trigger plus the tool answer about to be handed reaches it, so the answer is never handed and the session rolls
+/// over before the agent can make a request over its window; the same answer on a context far under the trigger is
+/// handed and nothing is compacted.
+#[tokio::test]
+async fn a_tool_answer_that_would_take_the_next_request_over_the_trigger_compacts_before_it_is_handed() {
+    for (used, compacts) in [(255_999_u64, 1), (1_000, 0)] {
+        let (world, tools) = handing_in(World::official(&[]));
+        let surface = Surface::default();
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        let turns = Turns {
+            summary: Some(Ok("ESTIMATE_SUMMARY")),
+            calls: Some(tools.calls(&surface)),
+            auto_compact: true,
+            mid_turn_compacts: Some(mid_compacts.clone()),
+            ..Turns::default()
+        };
+        let release = async {
+            surface.until_context(used).await;
+            tools.release.add_permits(1);
+        };
+        let prompt = format!("inflightcompact {used} 1048576 slow");
+        let (end, ()) = tokio::join!(world.ask(&surface, &prompt, turns), release);
+        let text = completed_text(&end);
+        let log = world.log();
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), compacts, "used={used}: {log:?}");
+        assert_eq!(log.iter().any(|line| line == "inflight-refused"), compacts == 1, "used={used}: {log:?}");
+        assert_eq!(text.contains("ESTIMATE_SUMMARY"), compacts == 1, "used={used}: {text}");
+    }
 }
 
 /// A high `usage_update` followed immediately by `end_turn` does not trigger a spurious mid-turn rollover, and the
@@ -9401,11 +9808,11 @@ async fn acp_image_reports_unavailable_causes_without_starting_readiness_check()
     assert!(world.log().is_empty(), "authenticated/unavailable_reason must never spawn a check: {:?}", world.log());
 }
 
-/// On a `!closes` shared server (official Antigravity), releasing a finished worker while a sibling turn is actively in
-/// flight does not interrupt the active sibling; as soon as the sibling's turn finishes and the server becomes quiescent,
-/// the server retires via EOF so the worker's helper process exits, and the sibling is reopened on a new server at once.
+/// On a shared server that advertises no close (official Antigravity), a worker let go of while the lead's turn is in
+/// flight leaves the lead's turn and session on the server: the lead goes on there, at work and idle, and the server exits
+/// by the end of its input only once the lead leaves too.
 #[tokio::test]
-async fn quiescent_retirement_waits_for_active_sibling_turn_then_retires_and_reopens_the_sibling() {
+async fn a_worker_let_go_of_beside_the_leads_turn_leaves_the_lead_on_its_server_until_the_lead_leaves() {
     let (world, tools) = handing_in(World::official(&[]));
     let (lead, worker) = (ThreadId::from("sess_lead"), ThreadId::from("sess_worker"));
     let cwd = world.cwd();
@@ -9419,27 +9826,26 @@ async fn quiescent_retirement_waits_for_active_sibling_turn_then_retires_and_reo
     let release_during_turn = async {
         surface.until(|events| events.iter().any(|event| matches!(event, Event::Commit(_)))).await;
         world.agents.release(&worker);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!server.exited().is_cancelled(), "active lead turn must prevent premature retirement");
         tools.release.add_permits(1);
     };
     let (end, ()) = within("lead turn finishes while worker released", async { tokio::join!(lead_turn, release_during_turn) }).await;
     assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
 
-    within("shared server retires once quiescent after lead turn", server.exited().cancelled()).await;
-    assert_eq!(world.exit_of(server.handle()), Some(CLOSED));
-    world.logs("session/resume sess-1").await;
+    let again = within("the lead's next turn", world.prompt_in(&lead, &cwd, &Surface::default(), "whoami", Some("sess-1"), CancellationToken::new())).await;
+    assert!(completed_text(&again).starts_with("session=sess-1 "), "{again:?}");
+    assert_eq!(world.agents.running(&lead).expect("the lead").connection.handle(), server.handle(), "the lead is neither ended nor moved");
+    assert!(!server.exited().is_cancelled());
+    assert_eq!((world.logged("start acp"), world.logged("session/resume sess-1")), (1, 0), "{:?}", world.log());
 
-    let resumed = within("lead on the new server", world.prompt_in(&lead, &cwd, &Surface::default(), "whoami", Some("sess-1"), CancellationToken::new())).await;
-    assert!(completed_text(&resumed).starts_with("session=sess-1 resumed=true"), "{resumed:?}");
-    assert_ne!(world.agents.running(&lead).expect("resumed lead").connection.handle(), server.handle());
-    assert_eq!((world.logged("start acp"), world.logged("session/resume sess-1")), (2, 1), "{:?}", world.log());
+    world.agents.release(&lead);
+    within("the server's exit once the lead left", server.exited().cancelled()).await;
+    assert_eq!(world.exit_of(server.handle()), Some(CLOSED));
 }
 
-/// A search-only session on a `!closes` shared server triggers quiescent retirement when it finishes so its helper
-/// process does not outlive the search while an idle Lead session is held.
+/// A search-only session on a shared server that advertises no close leaves what the server keeps for it until the server
+/// exits: the idle lead's session stays on that server and goes on there, and the server exits once the lead leaves too.
 #[tokio::test]
-async fn search_only_session_on_no_close_shared_server_retires_when_quiescent() {
+async fn a_search_only_session_on_a_no_close_shared_server_leaves_the_idle_lead_on_it() {
     use mixdog_tools::web::AcpSearchBackend;
     use mixdog_tools::web::AcpSearchRequest;
 
@@ -9464,15 +9870,14 @@ async fn search_only_session_on_no_close_shared_server_retires_when_quiescent() 
     let reply = within("search-only session", search.search(request, &CancellationToken::new())).await.expect("search reply");
     assert!(!reply.answer.is_empty(), "{reply:?}");
 
-    within("server retires after search-only session ends", server.exited().cancelled()).await;
-    world.logs("session/resume sess-1").await;
+    let again =
+        within("the lead after the search", world.prompt_in(&lead, &cwd, &Surface::default(), "whoami", Some("sess-1"), CancellationToken::new())).await;
+    assert!(completed_text(&again).starts_with("session=sess-1 "), "{again:?}");
+    assert_eq!(world.agents.running(&lead).expect("the lead").connection.handle(), server.handle(), "the lead is neither ended nor moved");
+    assert_eq!((world.logged("start acp"), world.logged("session/resume sess-1")), (1, 0), "{:?}", world.log());
 
-    let resumed =
-        within("lead after search retirement", world.prompt_in(&lead, &cwd, &Surface::default(), "whoami", Some("sess-1"), CancellationToken::new())).await;
-    assert!(completed_text(&resumed).starts_with("session=sess-1 resumed=true"), "{resumed:?}");
-    assert_eq!((world.logged("start acp"), world.logged("session/resume sess-1")), (2, 1), "{:?}", world.log());
-    // The ended search session is not among the sessions the replacement server reopens.
-    assert_eq!(world.logged("session/resume"), 1, "{:?}", world.log());
+    world.agents.release(&lead);
+    within("the server's exit once the lead left", server.exited().cancelled()).await;
 }
 
 /// Changing rules on a `!closes` shared server retires the old server instead of pinning the replaced session's helper
@@ -9518,64 +9923,10 @@ async fn rules_change_on_no_close_shared_server_retires_old_server_instead_of_pi
     assert_eq!(world.logged("start acp"), 2, "{:?}", world.log());
 }
 
-/// The session a retired `!closes` server held for a loaded thread is reopened on a new server at once: a turn that comes
-/// while that reopen is under way waits for it instead of opening a second one, and the reopened session keeps what the
-/// user approved and the calls its predecessor kept running.
+/// An agent that is not idle keeps running when its thread lets go of its process while keeping it.
 #[tokio::test]
-async fn a_turn_during_the_background_reopen_of_its_session_joins_it() {
-    let world = World::official(&[("FAKE_AGENT_RESUME_UNTIL", "answer-the-resume")]);
-    let (lead, worker) = (ThreadId::from("sess_lead"), ThreadId::from("sess_worker"));
-    let cwd = world.cwd();
-    assert!(world.answer_in(&lead, &cwd, "whoami").await.starts_with("session=sess-1"));
-    assert!(world.answer_in(&worker, &cwd, "whoami").await.starts_with("session=sess-2"));
-    let held = world.agents.running(&lead).expect("lead session");
-    held.keep_call("read".into(), json!({ "path": "a.txt" }), "task-1".into());
-    let server = held.connection.clone();
-
-    world.agents.release(&worker);
-    within("the retired server's exit", server.exited().cancelled()).await;
-    world.logs("session/resume sess-1").await;
-    let surface = Surface::default();
-    let turn = world.prompt_in(&lead, &cwd, &surface, "whoami", Some("sess-1"), CancellationToken::new());
-    let answer = async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        #[allow(clippy::disallowed_methods, reason = "the agent answers the reopen")]
-        std::fs::write(world.dir.path().join("answer-the-resume"), "").expect("the answer");
-    };
-    let (end, ()) = within("the turn that joined the reopen", async { tokio::join!(turn, answer) }).await;
-    assert!(completed_text(&end).starts_with("session=sess-1 resumed=true"), "{end:?}");
-    assert_eq!((world.logged("start acp"), world.logged("session/resume sess-1")), (2, 1), "one reopen: {:?}", world.log());
-    let reopened = world.agents.running(&lead).expect("the reopened lead");
-    assert_ne!(reopened.connection.handle(), server.handle());
-    assert!(Arc::ptr_eq(&reopened.grants, &held.grants), "what the user approved carries over");
-    assert_eq!(reopened.kept_call("read", &json!({ "path": "a.txt" }), |_| true).as_deref(), Some("task-1"));
-}
-
-/// A retired server's session of a thread whose Mixdog session unloaded is not reopened, and no server starts while no
-/// loaded thread's session is left: the thread's next turn reopens it, with what the user approved. An agent let go of
-/// while idle keeps its approvals; one that is not idle keeps running.
-#[tokio::test]
-async fn a_retired_servers_session_of_an_unloaded_thread_is_reopened_only_by_its_next_turn() {
+async fn an_agent_that_is_not_idle_keeps_running_when_it_is_let_go_of() {
     let world = World::official(&[]);
-    let (lead, worker) = (ThreadId::from("sess_lead"), ThreadId::from("sess_worker"));
-    let cwd = world.cwd();
-    assert!(world.answer_in(&lead, &cwd, "whoami").await.starts_with("session=sess-1"));
-    assert!(world.answer_in(&worker, &cwd, "whoami").await.starts_with("session=sess-2"));
-    let held = world.agents.running(&lead).expect("lead session");
-    let server = held.connection.clone();
-
-    world.agents.unloaded(&lead);
-    world.agents.release_idle(&worker);
-    assert!(world.agents.running(&worker).is_none(), "an idle agent is let go of");
-    within("the retired server's exit", server.exited().cancelled()).await;
-    assert!(world.agents.running(&lead).is_none());
-    assert_eq!(world.logged("start acp"), 1, "no server starts for an unloaded thread: {:?}", world.log());
-
-    let resumed = within("the lead's next turn", world.prompt_in(&lead, &cwd, &Surface::default(), "whoami", Some("sess-1"), CancellationToken::new())).await;
-    assert!(completed_text(&resumed).starts_with("session=sess-1 resumed=true"), "{resumed:?}");
-    assert_eq!(world.logged("start acp"), 2, "{:?}", world.log());
-    assert!(Arc::ptr_eq(&world.agents.running(&lead).expect("the reopened lead").grants, &held.grants), "what the user approved carries over");
-
     // The official server replies only to a prompt: the call it keeps running past the turn is never told ended.
     within("the turn", world.prompt(&thread(), &Surface::default(), "background", None, CancellationToken::new())).await;
     let busy = world.agents.running(&thread()).expect("the session with its call running in the agent's background");

@@ -166,6 +166,21 @@ async fn an_empty_listing_answers_empty_and_is_not_kept() {
     assert_eq!(s.fetches(), 2, "nothing was kept, so it is asked again");
 }
 
+/// The source the registry builds (with the route's offline floor) answers an empty listing of a signed-in account with
+/// nothing, as the old client did: the floor answers a failed fetch, never an empty one.
+#[tokio::test]
+async fn an_empty_listing_through_the_registry_adapter_stands_empty_and_is_not_the_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = OauthModelCache::new(dir.path().to_path_buf(), io()).with_clock(Arc::new(|| FETCHED_AT));
+    let mut provider = mixdog_core_api::domain::mock::MockProvider::new([]);
+    provider.models = Vec::new();
+    provider.roster_identity = identity();
+    let source = ModelSource::of_adapter(ProviderId::from("anthropic-oauth"), Arc::new(provider)).expect("the mock lists models").with_oauth_cache(cache);
+    let shown = source.listing().await.unwrap();
+    assert!(shown.rows.is_empty() && shown.complete && shown.reason.is_none(), "{:?}", shown.rows.iter().map(|r| &r.id).collect::<Vec<_>>());
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "an empty answer is no roster");
+}
+
 /// The kept roster is not a failure's answer: the floor is (a source without the adapter's floor has the failure).
 #[tokio::test]
 async fn a_failed_fetch_shows_no_kept_roster_and_does_not_rewrite_it() {

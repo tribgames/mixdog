@@ -8,7 +8,7 @@
     "idempotentHint": true,
     "openWorldHint": false
   },
-  "description": "Stored session history: prior work, resumes, decisions. Semantic, not regex; period=time window; id=exact follow-up.",
+  "description": "Stored session history (semantic, not regex); period=window; id=exact follow-up. Markers: [pending]=unsummarized, [event: …]=parent summary, #id=entry id.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -25,7 +25,7 @@
             "maxItems": 5
           }
         ],
-        "description": "Query or independent fan-out array; shared scope/period. Write it in the conversation's language; history is stored in it."
+        "description": "Query or fan-out array (shared scope/period) in conversation's language."
       },
       "id": {
         "anyOf": [
@@ -41,27 +41,27 @@
             }
           }
         ],
-        "description": "Exact #id(s) from recall. Do not invent ids."
+        "description": "Exact #id(s) from recall; never invent."
       },
       "period": {
         "type": "string",
-        "description": "last (recent sessions; +query topic-filter), Nm/Nh/Nd, today/yesterday/this_week/last_week, all, YYYY-MM-DD, date~date, or HH:MM~HH:MM."
+        "description": "last (recent sessions; +query filters), Nm/Nh/Nd, today/yesterday/this_week/last_week, all, YYYY-MM-DD, date~date, HH:MM~HH:MM."
       },
       "limit": {
         "type": "integer",
         "minimum": 1,
         "maximum": 100,
-        "description": "Max entries; default 10, or 5 sessions for period=last."
+        "description": "Default 10 (5 sessions for period=last)."
       },
       "offset": {
         "type": "integer",
         "minimum": 0,
         "maximum": 500,
-        "description": "Entries to skip; default 0. For period=last paging, use the returned cursor instead."
+        "description": "Skip entries (default 0). For period=last use cursor."
       },
       "cursor": {
         "type": "string",
-        "description": "Opaque period=last continuation cursor returned by the previous page."
+        "description": "period=last cursor from previous page."
       },
       "sort": {
         "type": "string",
@@ -82,25 +82,25 @@
             }
           }
         ],
-        "description": "Category filter: rule|constraint|decision|fact|goal|preference|task|issue."
+        "description": "rule|constraint|decision|fact|goal|preference|task|issue."
       },
       "includeArchived": {
         "type": "boolean",
-        "description": "Include archived entries; default true."
+        "description": "Default true."
       },
       "includeMembers": {
         "type": "boolean",
         "default": false,
-        "description": "Include chunk members; default false."
+        "description": "Include chunk members."
       },
       "includeRaw": {
         "type": "boolean",
         "default": false,
-        "description": "Include raw/episode rows; default false."
+        "description": "Merge unchunked raw turns in window + expand event context (matching raw turns already appear)."
       },
       "projectScope": {
         "type": "string",
-        "description": "Pool: inferred from cwd, common, all, or slug."
+        "description": "cwd (default), common, all, or slug."
       }
     },
     "additionalProperties": false

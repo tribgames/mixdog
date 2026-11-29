@@ -216,7 +216,7 @@ test('a frame at the tail places what it changed: the rows laid out do not grow 
 });
 
 test('the time of a frame at a full window with two readers: one arriving record, and a compaction of the whole window', (t) => {
-  // The tail reaches its bound with the two hundred records that arrive: a window past it would be read anew.
+  // Two thousand rows in the tail once the two hundred records arrive, and as many in a stretch apart.
   const TAIL = 1_848;
   const APART = 2_048;
   const tail: O[] = [];

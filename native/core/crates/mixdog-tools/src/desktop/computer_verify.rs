@@ -28,6 +28,8 @@ const PROVIDER_MIN_TIMEOUT_MS: u64 = 2_000;
 const PROVIDER_MAX_TIMEOUT_MS: u64 = 5_000;
 /// A text wait whose reads time out this many times in a row stays unknown instead of spending the rest of its budget.
 const TIMEOUT_GIVE_UP_READS: u32 = 2;
+/// An `absent` wait whose reads fail the same completeness check this many times in a row cannot be proven by waiting longer.
+const INCOMPLETE_GIVE_UP_SAMPLES: u32 = 2;
 const TEXT_SAMPLE_ENTRIES: usize = 12;
 const TEXT_SAMPLE_CHARS: usize = 60;
 const MAX_ELEMENTS: u64 = 400;
@@ -71,6 +73,7 @@ impl Status {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GiveUp {
     RepeatedTimeouts,
+    RepeatedIncomplete,
 }
 
 /// `VerifyObservation`.
@@ -78,6 +81,7 @@ struct Observation {
     exists: bool,
     title: String,
     haystack: String,
+    matched_texts: Vec<String>,
     text_complete: bool,
 }
 
@@ -92,9 +96,12 @@ struct State {
     exists: bool,
     observed_elements: usize,
     text_complete: bool,
+    incomplete_reasons: Vec<String>,
     text_sample: Vec<String>,
     provider_error: String,
     consecutive_timeouts: u32,
+    consecutive_incomplete: u32,
+    last_incomplete_key: String,
 }
 
 /// `evaluateVerifyPredicate`.
@@ -106,14 +113,18 @@ fn evaluate(predicate: &Map<String, Value>, observation: &Observation) -> Status
     if !observation.exists {
         return Status::Unknown;
     }
+    let contains = |needle: &str| {
+        let lower = js_to_lowercase(needle);
+        observation.haystack.contains(&lower) || observation.matched_texts.iter().any(|matched| matched == &lower)
+    };
     if let Some(wanted) = text("present") {
-        if observation.haystack.contains(&js_to_lowercase(wanted)) {
+        if contains(wanted) {
             return Status::Satisfied;
         }
         return if observation.text_complete { Status::Unsatisfied } else { Status::Unknown };
     }
     if let Some(unwanted) = text("absent") {
-        if observation.haystack.contains(&js_to_lowercase(unwanted)) {
+        if contains(unwanted) {
             return Status::Unsatisfied;
         }
         return if observation.text_complete { Status::Satisfied } else { Status::Unknown };
@@ -125,41 +136,53 @@ fn evaluate(predicate: &Map<String, Value>, observation: &Observation) -> Status
 }
 
 /// `verifyUnknownReason`: why a text predicate could not be decided, and what to change.
-fn unknown_reason(needs_text: bool, state: &State, gave_up: Option<GiveUp>) -> Option<(&'static str, &'static str)> {
+fn unknown_reason(needs_text: bool, state: &State, gave_up: Option<GiveUp>) -> Option<(&'static str, String)> {
     if state.provider_error.contains(INTEGRITY_BLOCK_CODE) {
         return Some((
             INTEGRITY_BLOCK_CODE,
-            "Windows hides this window's text from a lower-integrity host; capture it for pixels or OCR, or verify title_contains/window_exists instead",
+            "Windows hides this window's text from a lower-integrity host; capture it for pixels or OCR, or verify title_contains/window_exists instead".into(),
         ));
     }
     if gave_up == Some(GiveUp::RepeatedTimeouts) {
         return Some((
             "provider_timeout",
-            "consecutive window reads timed out, so verify stopped before its deadline instead of restarting the provider again; the window may be busy, so capture it or verify title_contains/window_exists",
+            "consecutive window reads timed out, so verify stopped before its deadline instead of restarting the provider again; the window may be busy, so capture it or verify title_contains/window_exists"
+                .into(),
         ));
     }
     if state.provider_error.contains(TIMEOUT_CODE) {
         return Some((
             "provider_timeout",
-            "the latest window read did not answer within its budget and the deadline passed without a decision; the window may be busy, so retry with a longer timeout_ms or verify title_contains/window_exists",
+            "the latest window read did not answer within its budget and the deadline passed without a decision; the window may be busy, so retry with a longer timeout_ms or verify title_contains/window_exists"
+                .into(),
         ));
     }
     if !state.provider_error.is_empty() {
         return Some((
             "provider_error",
-            "the latest window read failed and the deadline passed without a decision; see provider_error, retry, or verify title_contains/window_exists",
+            "the latest window read failed and the deadline passed without a decision; see provider_error, retry, or verify title_contains/window_exists"
+                .into(),
         ));
     }
     if !needs_text || state.text_complete {
         return None;
     }
+    let failed = (!state.incomplete_reasons.is_empty()).then(|| format!(" (failed completeness checks: {})", state.incomplete_reasons.join(", ")));
+    let detail = failed.as_deref().unwrap_or("");
+    let stopped =
+        if gave_up == Some(GiveUp::RepeatedIncomplete) { "; verify stopped early because repeated reads failed the same completeness check" } else { "" };
     if state.observed_elements > 0 {
         Some((
             "element_text_incomplete",
-            "the provider did not complete its element-text read; capture the window for visible evidence, or verify title_contains/window_exists instead",
+            format!(
+                "the provider did not complete its element-text read{detail}{stopped}; capture the window for visible evidence, or verify title_contains/window_exists instead"
+            ),
         ))
     } else {
-        Some(("element_text_empty", "the window published no element text, which never proves a string is absent; capture the window to see what it exposes"))
+        Some((
+            "element_text_empty",
+            format!("the window published no element text{detail}{stopped}, which never proves a string is absent; capture the window to see what it exposes"),
+        ))
     }
 }
 
@@ -220,10 +243,34 @@ fn error_message(error: &ComputerError) -> String {
 fn fail_sample(state: &mut State, message: String) -> bool {
     state.statuses.fill(Status::Unknown);
     state.consecutive = 0;
+    state.consecutive_incomplete = 0;
+    state.last_incomplete_key.clear();
     state.consecutive_timeouts = if message.contains(TIMEOUT_CODE) { state.consecutive_timeouts + 1 } else { 0 };
     let blocked = message.contains(INTEGRITY_BLOCK_CODE);
     state.provider_error = message;
     blocked
+}
+
+fn string_list(result: &Map<String, Value>, array_key: &str, single_key: Option<&str>) -> Vec<String> {
+    if let Some(items) = result.get(array_key).and_then(Value::as_array) {
+        return items.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    }
+    single_key.and_then(|key| result.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| vec![s.to_owned()]).unwrap_or_default()
+}
+
+fn predicate_match_texts(predicates: &[Map<String, Value>]) -> Vec<String> {
+    let mut texts = Vec::new();
+    for predicate in predicates {
+        for key in ["present", "absent"] {
+            if let Some(needle) = predicate.get(key).and_then(Value::as_str)
+                && !needle.is_empty()
+                && !texts.iter().any(|seen: &String| seen == needle)
+            {
+                texts.push(needle.to_owned());
+            }
+        }
+    }
+    texts
 }
 
 /// `samplePredicates`: one read judged against every predicate. Err stops the whole call (cancel, denial); Ok(true) is an
@@ -244,6 +291,12 @@ async fn sample(
     }
     read.insert("max_elements".into(), json!(MAX_ELEMENTS));
     read.insert("include_elements".into(), json!(needs_text));
+    if needs_text {
+        let match_texts = predicate_match_texts(predicates);
+        if !match_texts.is_empty() {
+            read.insert("match_texts".into(), json!(match_texts));
+        }
+    }
     read.insert("read_only".into(), json!(true));
     read.insert("pointer_feedback".into(), json!(false));
     state.attempts += 1;
@@ -258,17 +311,46 @@ async fn sample(
     let elements: &[Value] = result.get("elements").and_then(Value::as_array).map_or(&[], Vec::as_slice);
     state.observed_elements = elements.len();
     state.text_complete = result.get("text_complete") == Some(&Value::Bool(true)) && !elements.is_empty();
+    state.incomplete_reasons = string_list(&result, "incomplete_reasons", Some("incomplete_reason"));
     state.title = result.get("title").and_then(Value::as_str).unwrap_or_default().to_string();
     state.exists = result.get("exists") != Some(&Value::Bool(false));
     state.text_sample = text_sample(elements);
+    let matched_texts: Vec<String> = string_list(&result, "matched_texts", None).into_iter().map(|s| js_to_lowercase(&s)).collect();
     let observation = Observation {
         exists: state.exists,
         title: state.title.clone(),
         haystack: js_to_lowercase(&elements.iter().map(name_value).collect::<Vec<_>>().join("\n")),
+        matched_texts,
         text_complete: state.text_complete,
     };
     state.statuses = predicates.iter().map(|predicate| evaluate(predicate, &observation)).collect();
     state.consecutive = if state.statuses.iter().all(|status| *status == Status::Satisfied) { state.consecutive + 1 } else { 0 };
+    let only_absent_undecided = needs_text
+        && state.exists
+        && !state.text_complete
+        && state.statuses.contains(&Status::Unknown)
+        && predicates
+            .iter()
+            .zip(&state.statuses)
+            .all(|(predicate, status)| *status == Status::Satisfied || (*status == Status::Unknown && predicate.get("absent").is_some_and(Value::is_string)));
+    if only_absent_undecided {
+        let key = if !state.incomplete_reasons.is_empty() {
+            state.incomplete_reasons.join(",")
+        } else if state.observed_elements == 0 {
+            "element_text_empty".to_owned()
+        } else {
+            "element_text_incomplete".to_owned()
+        };
+        if state.last_incomplete_key == key {
+            state.consecutive_incomplete += 1;
+        } else {
+            state.last_incomplete_key = key;
+            state.consecutive_incomplete = 1;
+        }
+    } else {
+        state.consecutive_incomplete = 0;
+        state.last_incomplete_key.clear();
+    }
     Ok(false)
 }
 
@@ -289,9 +371,12 @@ async fn verify(reader: &dyn Reader, command: &Map<String, Value>, cancel: &Canc
         exists: true,
         observed_elements: 0,
         text_complete: false,
+        incomplete_reasons: Vec::new(),
         text_sample: Vec::new(),
         provider_error: String::new(),
         consecutive_timeouts: 0,
+        consecutive_incomplete: 0,
+        last_incomplete_key: String::new(),
     };
     let window_id = command.get("window_id").and_then(Value::as_str).filter(|id| !id.is_empty());
     let mut gave_up = None;
@@ -321,6 +406,10 @@ async fn verify(reader: &dyn Reader, command: &Map<String, Value>, cancel: &Canc
         // Only a text read is worth abandoning: a title-only predicate reads no tree.
         if needs_text && state.consecutive_timeouts >= TIMEOUT_GIVE_UP_READS {
             gave_up = Some(GiveUp::RepeatedTimeouts);
+            break;
+        }
+        if state.consecutive_incomplete >= INCOMPLETE_GIVE_UP_SAMPLES {
+            gave_up = Some(GiveUp::RepeatedIncomplete);
             break;
         }
         let now = Instant::now();
@@ -366,6 +455,9 @@ fn verdict_payload(report: &Report<'_>, predicates: &[Map<String, Value>], state
     payload.insert("observed_elements".into(), json!(state.observed_elements));
     if needs_text {
         payload.insert("text_complete".into(), json!(state.text_complete));
+        if !state.text_complete && !state.incomplete_reasons.is_empty() {
+            payload.insert("incomplete_reasons".into(), json!(state.incomplete_reasons));
+        }
     }
     if target_closed {
         payload.insert("target_closed".into(), json!(true));
@@ -518,8 +610,8 @@ mod tests {
 
     #[test]
     fn predicates_are_judged_as_node_judges_them() {
-        let seen = Observation { exists: true, title: "Notepad".into(), haystack: "saved".into(), text_complete: true };
-        let gone = Observation { exists: false, title: String::new(), haystack: String::new(), text_complete: false };
+        let seen = Observation { exists: true, title: "Notepad".into(), haystack: "saved".into(), matched_texts: Vec::new(), text_complete: true };
+        let gone = Observation { exists: false, title: String::new(), haystack: String::new(), matched_texts: Vec::new(), text_complete: false };
         let judge = |p: Value, o: &Observation| evaluate(p.as_object().expect("object"), o);
         assert_eq!(judge(json!({ "present": "saved" }), &seen), Status::Satisfied);
         assert_eq!(judge(json!({ "present": "saving" }), &seen), Status::Unsatisfied);
@@ -529,5 +621,60 @@ mod tests {
         assert_eq!(judge(json!({ "window_exists": false }), &gone), Status::Satisfied);
         assert_eq!(judge(json!({ "window_exists": true }), &gone), Status::Unsatisfied);
         assert_eq!(judge(json!({ "present": "saved" }), &gone), Status::Unknown);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn verify_absent_handles_long_names_and_stops_early_on_repeated_incomplete() {
+        // When the provider matches untruncated long names and reports text_complete: true, absent succeeds.
+        let satisfied = Fake::new(vec![
+            Ok(json!({
+                "exists": true,
+                "title": "App",
+                "text_complete": true,
+                "matched_texts": [],
+                "elements": [{"role": "Text", "name": "A".repeat(200), "value": ""}]
+            })),
+            Ok(json!({
+                "exists": true,
+                "title": "App",
+                "text_complete": true,
+                "matched_texts": [],
+                "elements": [{"role": "Text", "name": "A".repeat(200), "value": ""}]
+            })),
+        ]);
+        let cmd = json!({"window_id": "hwnd:0x1", "expect": [{"absent": "Generating"}], "timeout_ms": 5000});
+        let reply = run_verify(&satisfied, cmd.clone()).await.expect("verdict");
+        assert_eq!(reply["decision"], "satisfied");
+        assert_eq!(satisfied.calls.lock().unwrap()[0]["match_texts"], json!(["Generating"]));
+
+        // When repeated reads fail the same completeness check on an absent predicate, verify stops after 2 samples and names the reason.
+        let incomplete = Fake::new(vec![
+            Ok(json!({
+                "exists": true,
+                "title": "App",
+                "text_complete": false,
+                "incomplete_reasons": ["element_cap_reached"],
+                "elements": [{"role": "Button", "name": "Stop", "value": ""}]
+            })),
+            Ok(json!({
+                "exists": true,
+                "title": "App",
+                "text_complete": false,
+                "incomplete_reasons": ["element_cap_reached"],
+                "elements": [{"role": "Button", "name": "Stop", "value": ""}]
+            })),
+            Ok(json!({
+                "exists": true,
+                "title": "App",
+                "text_complete": false,
+                "incomplete_reasons": ["element_cap_reached"],
+                "elements": [{"role": "Button", "name": "Stop", "value": ""}]
+            })),
+        ]);
+        let early = run_verify(&incomplete, cmd).await.expect("verdict");
+        assert_eq!(early["decision"], "unknown");
+        assert_eq!(early["samples"], 2);
+        assert_eq!(early["incomplete_reasons"], json!(["element_cap_reached"]));
+        assert!(early["unknown_hint"].as_str().unwrap_or_default().contains("element_cap_reached"), "{early}");
     }
 }

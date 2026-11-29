@@ -5,8 +5,8 @@
 //! `pgdata.init`, renamed to `pgdata` once whole) and starts one. The core is the
 //! only process of its data dir, so there is no secondary-attach protocol.
 //!
-//! Every child but `pg_ctl start` (`initdb`, `pg_ctl status|reload|stop`) runs under the one process
-//! manager through [`Processes`], with these limits: `status` 3 s, `reload` 5 s, `stop` its `-t`
+//! Every child but `pg_ctl start` (`initdb`, `pg_ctl reload|stop`) runs under the one process
+//! manager through [`Processes`], with these limits: `reload` 5 s, `stop` its `-t`
 //! seconds plus one; `initdb` has none and is ended by the caller's cancel. `pg_ctl start` is spawned
 //! outside the manager and not waited for (the readiness poll, 30 s, is its bound). A quitting core
 //! stops it, and on Windows it is put in a kill-on-close job the core holds for its life
@@ -25,14 +25,20 @@ use tokio_postgres::NoTls;
 use tokio_util::sync::CancellationToken;
 
 use super::db;
-use crate::memory::error::{MemoryError, Result};
+use crate::memory::error::{MemoryError, OpeningPhase, Result};
 use crate::model_install::fsio;
 use crate::tidy::process::{ProcessResult, Processes, RunOptions};
 
 /// First port tried for a product postmaster, and how many ports above it are scanned.
 pub const DEFAULT_PORT: u16 = 55432;
 pub(crate) const PORT_SPAN: u16 = 200;
+/// How long a postmaster this start spawned has to answer before the start gives up on it and stops it, unless `pg_ctl` still runs or the
+/// postmaster has not come up by its own word (crash recovery, which a stop would send back to the start of its redo): that one is waited for as
+/// long as it lives.
 const START_DEADLINE: Duration = Duration::from_secs(30);
+/// The cluster's directory in the profile, and the server log beside it.
+const DATA_DIR: &str = "pgdata";
+const SERVER_LOG: &str = "pg.log";
 /// `await delay(250)` of Node's `startAndWaitReady`.
 const READY_POLL: Duration = Duration::from_millis(250);
 
@@ -42,8 +48,6 @@ const STOP_TIMEOUT_SECONDS: u64 = 15;
 const STATUS_LIMIT: Duration = Duration::from_secs(3);
 /// `pg_ctl reload` (`timeoutMs: 5_000`).
 const RELOAD_LIMIT: Duration = Duration::from_secs(5);
-/// How long a start that lost a race waits for the winner's postmaster (`existingWaitMs`).
-const EXISTING_WAIT: Duration = Duration::from_secs(15);
 /// One readiness probe: `healthcheckPg`'s `connectionTimeoutMillis: 2000`.
 const HEALTH_LIMIT: Duration = Duration::from_secs(2);
 
@@ -63,29 +67,26 @@ impl PgRuntime {
         self.dir.join("bin").join(file)
     }
 
-    /// The environment a child runs in (`libEnv`): this process's, with the runtime's libraries
+    /// What a child of the runtime gets on top of this process's environment, which it inherits as it is (`libEnv`): the runtime's libraries
     /// reachable.
     fn env(&self) -> HashMap<String, String> {
-        let mut env: HashMap<String, String> = std::env::vars().collect();
         let lib = self.dir.join("lib").to_string_lossy().into_owned();
         if cfg!(target_os = "linux") {
-            env.insert("LD_LIBRARY_PATH".to_owned(), lib);
+            HashMap::from([("LD_LIBRARY_PATH".to_owned(), lib)])
         } else if cfg!(target_os = "macos") {
-            env.insert("DYLD_LIBRARY_PATH".to_owned(), lib);
+            HashMap::from([("DYLD_LIBRARY_PATH".to_owned(), lib)])
         } else {
             // Windows keeps the DLLs beside the executables.
-            let key = env.keys().find(|key| key.eq_ignore_ascii_case("PATH")).cloned().unwrap_or_else(|| "PATH".to_owned());
-            let path = format!("{};{}", self.dir.join("bin").display(), env.get(&key).map_or("", String::as_str));
-            env.insert(key, path);
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            HashMap::from([("PATH".to_owned(), format!("{};{}", self.dir.join("bin").display(), path.to_string_lossy()))])
         }
-        env
     }
 
     /// One child to its end under `limit` (zero: none) and `cancel`; `Err` is the failure text.
     async fn run(&self, processes: &Processes, name: &str, args: &[String], limit: Duration, cancel: Option<&CancellationToken>) -> Result<ProcessResult> {
         let env = self.env();
         let bin = self.bin(name);
-        let options = RunOptions { env: Some(&env), timeout: limit, cancel, ..RunOptions::new(&self.dir) };
+        let options = RunOptions { env: Some(&env), inherit_env: true, timeout: limit, cancel, ..RunOptions::new(&self.dir) };
         let done = processes.run(&bin.to_string_lossy(), args, options).await;
         if done.code == 0 && !done.timed_out && done.error.is_empty() {
             return Ok(done);
@@ -96,17 +97,6 @@ impl PgRuntime {
             .find(|text| !text.is_empty())
             .map_or_else(|| format!("status {}", done.code), str::to_owned);
         Err(MemoryError::Runtime(format!("{name} failed: {text}")))
-    }
-
-    /// `pg_ctl status -D`: whether a server runs on the data directory (exit 0), within 3 s.
-    pub async fn status(&self, processes: &Processes, data_dir: &Path) -> Result<bool> {
-        let args = ["status".to_owned(), "-D".to_owned(), data_dir.to_string_lossy().into_owned()];
-        match self.run(processes, "pg_ctl", &args, STATUS_LIMIT, None).await {
-            Ok(_) => Ok(true),
-            // pg_ctl answers 3 for "no server running".
-            Err(error) if error.message().contains("no server running") => Ok(false),
-            Err(error) => Err(error),
-        }
     }
 
     /// `pg_ctl reload -D`: the running server re-reads its configuration, within 5 s.
@@ -200,48 +190,122 @@ fn conf_holds_no_data(content: &[u8]) -> bool {
 
 /// Migration (`process.mjs:176-178`): an earlier v2 emitted `effective_io_concurrency` on every POSIX platform. Off Linux every
 /// match of JS `/^effective_io_concurrency\s*=\s*\d+\s*\r?\n/m` goes in one pass: `^` at the start or after a JS line terminator,
-/// `\s` JS whitespace, `\d` ASCII digits.
-fn strip_platform_invalid_lines(conf: &str, linux: bool) -> String {
+/// `\s` JS whitespace, `\d` ASCII digits. The conf is matched as bytes: a character outside ASCII is matched in UTF-8.
+fn strip_platform_invalid_lines(conf: &[u8], linux: bool) -> Vec<u8> {
     if linux {
         return conf.to_owned();
     }
-    static INVALID_IO_CONCURRENCY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    static INVALID_IO_CONCURRENCY: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
         const JS_WS: &str = r"[ \t\n\x0b\x0c\r\u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}]";
-        regex::Regex::new(&format!(r"effective_io_concurrency{JS_WS}*={JS_WS}*[0-9]+{JS_WS}*\r?\n")).expect("static regex")
+        regex::bytes::Regex::new(&format!(r"effective_io_concurrency{JS_WS}*={JS_WS}*[0-9]+{JS_WS}*\r?\n")).expect("static regex")
     });
-    let mut kept = String::with_capacity(conf.len());
+    let line_ends = |before: &[u8]| ["\n", "\r", "\u{2028}", "\u{2029}"].iter().any(|end| before.ends_with(end.as_bytes()));
+    let mut kept = Vec::with_capacity(conf.len());
     let mut from = 0;
     // A match holds no `e` past its name, so one that does not start a line never hides one that does.
     for found in INVALID_IO_CONCURRENCY.find_iter(conf) {
-        if conf[..found.start()].chars().next_back().is_none_or(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')) {
-            kept.push_str(&conf[from..found.start()]);
+        let before = &conf[..found.start()];
+        if before.is_empty() || line_ends(before) {
+            kept.extend_from_slice(&conf[from..found.start()]);
             from = found.end();
         }
     }
-    kept.push_str(&conf[from..]);
+    kept.extend_from_slice(&conf[from..]);
     kept
 }
 
-/// Reconciles `postgresql.conf` (`process.mjs:181-204`): a crash-damaged file (`holdsNoData`) is taken as empty, off Linux every
-/// `effective_io_concurrency` line goes, and a conf without V5 gets the V2-V4 blocks it lacks, then V5. V5 only ever came
-/// from a Rust core, which made its conf with V2-V4's values unmarked and started an older one as it was: a block appended to
-/// a conf with V5 would override the user's lines after the core's own. `None` when nothing changes, so no write occurs.
+/// The reconciled conf ([`reconcile_conf`]) of a conf in UTF-8.
+#[cfg(test)]
 fn reconcile_conf_text(text: &str, linux: bool) -> Option<String> {
-    let original = if conf_holds_no_data(text.as_bytes()) { "" } else { text };
-    let mut conf = strip_platform_invalid_lines(original, linux);
-    if !conf.contains(SCRUB_CONF_MARKER) {
-        if !conf.contains(CONF_V2_MARKER) {
-            conf.push_str(&build_v2_block(linux));
-        }
-        if !conf.contains(CONF_V3_MARKER) {
-            conf.push_str(CONF_V3_BLOCK);
-        }
-        if !conf.contains(CONF_V4_MARKER) {
-            conf.push_str(CONF_V4_BLOCK);
-        }
-        conf.push_str(SCRUB_CONF);
+    reconcile_conf(text.as_bytes(), linux).map(|conf| String::from_utf8(conf).expect("a conf in UTF-8 stays in UTF-8"))
+}
+
+/// The parameter a conf line assigns, in lower case (PostgreSQL's names ignore case): the name that opens the line (after blanks), with a value
+/// after it. `None` for a blank line, a comment and an `include` line.
+fn assigned(line: &[u8]) -> Option<Vec<u8>> {
+    let line = line.trim_ascii_start();
+    let end = line.iter().position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.') || *byte >= 0x80)).unwrap_or(line.len());
+    let name = line[..end].to_ascii_lowercase();
+    let value = line[end..].trim_ascii_start();
+    let value = value.strip_prefix(b"=").unwrap_or(value).trim_ascii();
+    let opens = name.first().is_some_and(|first| !first.is_ascii_digit() && *first != b'.');
+    let include = matches!(name.as_slice(), b"include" | b"include_if_exists" | b"include_dir");
+    (opens && !include && !value.is_empty() && !value.starts_with(b"#")).then_some(name)
+}
+
+/// Whether `bytes` holds `part`.
+fn holds(bytes: &[u8], part: &str) -> bool {
+    bytes.windows(part.len()).any(|window| window == part.as_bytes())
+}
+
+/// Reconciles `postgresql.conf` (`process.mjs:181-204`) byte for byte, as PostgreSQL reads it (a line saved in the system code page is not
+/// UTF-8, and its bytes stay as they are): a crash-damaged file (`holdsNoData`) becomes the conf a new cluster gets, and lines a crash zeroed
+/// go (PostgreSQL refuses a file that holds a NUL); off Linux every `effective_io_concurrency` line goes; a conf without V5 gets the V2-V4
+/// blocks it lacks, then V5. V5 only ever came from a Rust core, which made its conf with V2-V4's values unmarked and started an older one as
+/// it was: a block appended to a conf with V5 would override the user's lines after the core's own. So what a crash zeroed is put back where
+/// it was: every setting of the core's blocks that no line from the start of the core's overrides on assigns any more, then V5's marker when it
+/// went. `None` when nothing changes, so no write occurs.
+fn reconcile_conf(original: &[u8], linux: bool) -> Option<Vec<u8>> {
+    if conf_holds_no_data(original) {
+        return Some(fresh_cluster_conf_append(linux).into_bytes());
     }
-    (conf != text).then_some(conf)
+    let stripped = strip_platform_invalid_lines(original, linux);
+    let mut lines: Vec<&[u8]> = Vec::new();
+    let mut lost_at = None;
+    for line in stripped.split_inclusive(|byte| *byte == b'\n') {
+        if line.contains(&0) {
+            lost_at.get_or_insert(lines.len());
+        } else {
+            lines.push(line);
+        }
+    }
+    let restored = lost_at.map(|at| {
+        let overrides = lines.iter().position(|line| line.starts_with(b"# mixdog overrides")).map_or(at, |first| first.min(at));
+        let set: std::collections::HashSet<Vec<u8>> = lines[overrides..].iter().filter_map(|line| assigned(line)).collect();
+        let mut restored = Vec::new();
+        let mut taken = std::collections::HashSet::new();
+        for setting in fresh_cluster_conf_append(linux).lines() {
+            if let Some(name) = assigned(setting.as_bytes())
+                && !set.contains(&name)
+                && taken.insert(name)
+            {
+                restored.extend_from_slice(setting.as_bytes());
+                restored.push(b'\n');
+            }
+        }
+        if !lines.iter().any(|line| holds(line, SCRUB_CONF_MARKER)) {
+            restored.extend_from_slice(SCRUB_CONF_MARKER.as_bytes());
+            restored.push(b'\n');
+        }
+        (at, restored)
+    });
+    let mut conf = Vec::with_capacity(stripped.len());
+    for (index, line) in lines.iter().enumerate() {
+        if let Some((at, restored)) = &restored
+            && *at == index
+        {
+            conf.extend_from_slice(restored);
+        }
+        conf.extend_from_slice(line);
+    }
+    if let Some((at, restored)) = &restored
+        && *at == lines.len()
+    {
+        conf.extend_from_slice(restored);
+    }
+    if !holds(&conf, SCRUB_CONF_MARKER) {
+        if !holds(&conf, CONF_V2_MARKER) {
+            conf.extend_from_slice(build_v2_block(linux).as_bytes());
+        }
+        if !holds(&conf, CONF_V3_MARKER) {
+            conf.extend_from_slice(CONF_V3_BLOCK.as_bytes());
+        }
+        if !holds(&conf, CONF_V4_MARKER) {
+            conf.extend_from_slice(CONF_V4_BLOCK.as_bytes());
+        }
+        conf.extend_from_slice(SCRUB_CONF.as_bytes());
+    }
+    (conf != original).then_some(conf)
 }
 
 /// Spotlight opt-out (`process.mjs:493-497`): created only after `initdb` (which requires an empty
@@ -261,12 +325,11 @@ async fn ensure_conf(lane: DurabilityIo, data_dir: &Path, linux: bool) -> Result
     if !fsio::exists(lane, &conf).await? {
         return Ok(false);
     }
-    let text = fsio::read_to_string(lane, &conf).await?;
-    let Some(updated) = reconcile_conf_text(&text, linux) else {
+    let Some(bytes) = reconcile_conf(&fsio::read(lane, &conf).await?, linux) else {
         return Ok(false);
     };
-    let opts = mixdog_statefile::Opts { backup: true, backup_accepts: Some(|previous| !conf_holds_no_data(previous)), ..Default::default() };
-    let bytes = updated.into_bytes();
+    let opts =
+        mixdog_statefile::Opts { backup: true, backup_accepts: Some(|previous| !conf_holds_no_data(previous) && !previous.contains(&0)), ..Default::default() };
     let written = lane
         .submit_wait(&CancellationToken::new(), move |proof| mixdog_statefile::write_file(proof, &conf, &bytes, &opts))
         .await
@@ -283,10 +346,225 @@ fn log_unreconciled(reconciled: &Result<bool>) {
     }
 }
 
-/// The port line (fourth) of `postmaster.pid`, when a postmaster recorded one.
+/// `postmaster.pid` as text. Its second line is the data directory in the system code page, which is not UTF-8 on Windows for a folder
+/// name outside ASCII; the lines read from it (pid, start, port, state) are ASCII either way.
+async fn read_pid_file(lane: DurabilityIo, data_dir: &Path) -> std::io::Result<String> {
+    fsio::read(lane, &data_dir.join("postmaster.pid")).await.map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The postmaster a `postmaster.pid` speaks for: the pid it names (line one) and the start its writer recorded (line three, whole seconds since
+/// the epoch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Postmaster {
+    pub(crate) pid: u32,
+    started: i64,
+}
+
+impl Postmaster {
+    /// Whether this postmaster of `data_dir` still holds its pid, as the OS answers now ([`judge`]).
+    fn now(self, data_dir: &Path) -> Writer {
+        judge(Some(self.started), self.pid, holder(self.pid, data_dir))
+    }
+}
+
+/// What a `postmaster.pid` says of its writer once the OS is asked about its pid: it names none (no file, or no pid line yet), its writer is proven
+/// alive, proven gone, or cannot be proven either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Writer {
+    None,
+    Alive(Postmaster),
+    Gone(u32),
+    Unproven(u32),
+}
+
+/// What the OS says of the process a pid names now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holder {
+    /// No process has the pid (there is none, or it has exited and is not reaped yet).
+    None,
+    /// A process that started at this time (whole seconds since the epoch) has it.
+    Started(i64),
+    /// A process has it whose start this process may not read.
+    Unreadable,
+    /// A process working in the data directory has it: a postmaster changes into its data directory and its children inherit that.
+    #[cfg(target_os = "linux")]
+    Here,
+    /// A process working somewhere else has it.
+    #[cfg(target_os = "linux")]
+    Elsewhere,
+}
+
+/// The allowance `pg_ctl` gives between the start a postmaster records and a start it compares it with, both read off the host's clock
+/// (`wait_for_postmaster_start`, REL_16_4 `pg_ctl.c`: the file's start may be up to 2 s before `pg_ctl`'s own).
+const START_SKEW: i64 = 2;
+
+/// The writer of a file that names `pid` and recorded the start `recorded`, by what holds the pid now. A pid is handed out again only once its
+/// process has exited, so a holder that was already running when the writer recorded its start is the writer, and one that started after it
+/// got the pid since (from a reboot, or once the writer died) and wrote nothing. Without a recorded start, or without the holder's, only a pid
+/// no process holds proves anything.
+fn judge(recorded: Option<i64>, pid: u32, holder: Holder) -> Writer {
+    match (holder, recorded) {
+        (Holder::None, _) => Writer::Gone(pid),
+        (Holder::Started(at), Some(started)) if at <= started + START_SKEW => Writer::Alive(Postmaster { pid, started }),
+        (Holder::Started(_), Some(_)) => Writer::Gone(pid),
+        (Holder::Started(_), None) | (Holder::Unreadable, _) => Writer::Unproven(pid),
+        #[cfg(target_os = "linux")]
+        (Holder::Here, Some(started)) => Writer::Alive(Postmaster { pid, started }),
+        #[cfg(target_os = "linux")]
+        (Holder::Here, None) => Writer::Unproven(pid),
+        #[cfg(target_os = "linux")]
+        (Holder::Elsewhere, _) => Writer::Gone(pid),
+    }
+}
+
+/// What holds `pid` now, by the creation time the kernel keeps for the process (`GetProcessTimes`).
+#[cfg(windows)]
+fn holder(pid: u32, _data_dir: &Path) -> Holder {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // 100 ns intervals from 1601-01-01 to the epoch.
+    const EPOCH: u64 = 116_444_736_000_000_000;
+    // SAFETY: a plain handle query; the handle is closed below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        // SAFETY: reads the calling thread's last error.
+        return if unsafe { GetLastError() } == ERROR_INVALID_PARAMETER { Holder::None } else { Holder::Unreadable };
+    }
+    let unset = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut exited, mut kernel, mut user, mut code) = (unset, unset, unset, unset, 0u32);
+    // SAFETY: `handle` is a valid process handle; the rest are out-parameters.
+    let (coded, timed) =
+        unsafe { (GetExitCodeProcess(handle, &mut code) != 0, GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0) };
+    // SAFETY: `handle` was opened above.
+    unsafe { CloseHandle(handle) };
+    match (coded, timed) {
+        (true, _) if code != STILL_ACTIVE as u32 => Holder::None,
+        (true, true) => {
+            let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+            Holder::Started(i64::try_from(ticks.saturating_sub(EPOCH) / 10_000_000).unwrap_or(i64::MAX))
+        }
+        _ => Holder::Unreadable,
+    }
+}
+
+/// What holds `pid` now, by procfs: its state (`/proc/<pid>/stat`, field 3) and the directory it works in (`/proc/<pid>/cwd`). Linux keeps a
+/// process's start only as ticks after the boot, and the boot's wall-clock time moves with every step of the clock, so a start derived from the
+/// two cannot be compared with the one the postmaster recorded; where the process works is compared instead.
+#[cfg(target_os = "linux")]
+#[allow(clippy::disallowed_methods, reason = "procfs is kernel memory, not a disk; the data directory is resolved once per question")]
+fn holder(pid: u32, data_dir: &Path) -> Holder {
+    let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH) => return Holder::None,
+        Err(_) => return Holder::Unreadable,
+    };
+    // The name (field 2) is in parentheses and may hold spaces and parentheses itself: the fields after the last `)` start at field 3.
+    let state = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next().map(str::to_owned));
+    if matches!(state.as_deref(), Some("Z" | "X" | "x")) {
+        return Holder::None;
+    }
+    match (std::fs::read_link(format!("/proc/{pid}/cwd")), std::fs::canonicalize(data_dir)) {
+        (Ok(cwd), Ok(here)) if cwd == here => Holder::Here,
+        (Ok(_), Ok(_)) => Holder::Elsewhere,
+        (Err(error), _) if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH) => Holder::None,
+        _ => Holder::Unreadable,
+    }
+}
+
+/// What holds `pid` now, by the start the kernel recorded at its fork (`proc_pidinfo`, `PROC_PIDTBSDINFO`).
+#[cfg(target_os = "macos")]
+fn holder(pid: u32, _data_dir: &Path) -> Holder {
+    // SAFETY: zeroed is a valid initial state for this plain-data struct.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is an out-parameter of `size` bytes.
+    let read = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    if read == size {
+        return if info.pbi_status == libc::SZOMB { Holder::None } else { Holder::Started(info.pbi_start_tvsec as i64) };
+    }
+    if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) { Holder::None } else { Holder::Unreadable }
+}
+
+/// Elsewhere the OS tells only whether a process has the pid.
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn holder(pid: u32, _data_dir: &Path) -> Holder {
+    if mixdog_statefile::process_exists(pid) { Holder::Unreadable } else { Holder::None }
+}
+
+/// What one read of `postmaster.pid` says: the postmaster's pid (line one), the start it recorded (line three), its port (line four) and its own
+/// word on its state (line eight: `starting` until it accepts sessions, then `ready`), each when the postmaster has written it.
+#[derive(Default)]
+struct PostmasterRecord {
+    pid: Option<u32>,
+    started: Option<i64>,
+    port: Option<u16>,
+    status: Option<String>,
+}
+
+impl PostmasterRecord {
+    fn of(text: &str) -> Self {
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        Self {
+            pid: lines.first().and_then(|line| line.parse().ok()).filter(|pid| *pid > 0),
+            started: lines.get(2).and_then(|line| line.parse().ok()),
+            port: lines.get(3).and_then(|line| line.parse().ok()).filter(|port| *port > 0),
+            status: lines.get(7).map(|line| (*line).to_owned()),
+        }
+    }
+
+    fn says_starting(&self) -> bool {
+        self.status.as_deref() == Some("starting")
+    }
+
+    /// Whether the postmaster has not come up yet by its own word: it writes line eight (`starting`) only once its sockets, its temporary files
+    /// and its authentication files are dealt with, and `ready`, `standby` or `stopping` there after.
+    fn opening(&self) -> bool {
+        self.status.as_deref().is_none_or(|status| status == "starting")
+    }
+
+    /// What the file of `data_dir` says of its writer, the OS asked about its pid now ([`judge`]).
+    fn writer(&self, data_dir: &Path) -> Writer {
+        match self.pid {
+            None => Writer::None,
+            Some(pid) => judge(self.started, pid, holder(pid, data_dir)),
+        }
+    }
+}
+
+async fn read_postmaster(lane: DurabilityIo, data_dir: &Path) -> PostmasterRecord {
+    read_pid_file(lane, data_dir).await.map_or_else(|_| PostmasterRecord::default(), |text| PostmasterRecord::of(&text))
+}
+
+/// The pid line (first) of `postmaster.pid`, when a postmaster recorded one.
+#[cfg(any(unix, test))]
 async fn read_postmaster_pid(lane: DurabilityIo, data_dir: &Path) -> Option<u32> {
-    let text = fsio::read_to_string(lane, &data_dir.join("postmaster.pid")).await.ok()?;
-    text.lines().next()?.trim().parse().ok()
+    read_postmaster(lane, data_dir).await.pid
+}
+
+/// What a `postmaster.pid` of `text` says of its writer, its pid line checked: a line that is not a pid is an error, never absence.
+fn checked_writer(text: &str, data_dir: &Path) -> std::io::Result<Writer> {
+    match text.lines().next().map(str::trim).filter(|line| !line.is_empty()) {
+        None => Ok(Writer::None),
+        Some(line) => {
+            line.parse::<u32>().map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+            Ok(PostmasterRecord::of(text).writer(data_dir))
+        }
+    }
+}
+
+/// The step a live postmaster of `data_dir` is at by its own records: one whose `postmaster.pid` says `starting` replays its log after an
+/// unclean shutdown when `global/pg_control` says so (`DB_IN_CRASH_RECOVERY`, which its startup process writes as the redo begins); any other is
+/// starting.
+async fn postmaster_phase(lane: DurabilityIo, data_dir: &Path, record: &PostmasterRecord) -> OpeningPhase {
+    // `DBState` (`pg_control.h`): the `state` field follows the 8-byte system identifier and the two 4-byte version numbers, in the machine's
+    // byte order.
+    const DB_IN_CRASH_RECOVERY: u32 = 4;
+    if !record.says_starting() {
+        return OpeningPhase::Starting;
+    }
+    let control = fsio::read(lane, &data_dir.join("global").join("pg_control")).await.unwrap_or_default();
+    let state = control.get(16..20).map(|state| u32::from_ne_bytes([state[0], state[1], state[2], state[3]]));
+    if state == Some(DB_IN_CRASH_RECOVERY) { OpeningPhase::Recovering } else { OpeningPhase::Starting }
 }
 
 /// How long the warden lets a tied postmaster run the fast shutdown it sends it (SIGINT) once the core has ended, before it kills what
@@ -310,50 +588,101 @@ async fn tie_postmaster(lane: DurabilityIo, data_dir: &Path) {
     }
 }
 
+/// The port line (fourth) of `postmaster.pid`, when a postmaster recorded one.
 async fn read_postmaster_port(lane: DurabilityIo, data_dir: &Path) -> Option<u16> {
-    let text = fsio::read_to_string(lane, &data_dir.join("postmaster.pid")).await.ok()?;
-    text.lines().nth(3)?.trim().parse().ok().filter(|port| *port > 0)
+    read_postmaster(lane, data_dir).await.port
 }
 
-/// `healthcheckPg`: a session on the port answers `SELECT 1`. A bare TCP connect is not readiness:
-/// a postmaster that is still starting up accepts the socket and then refuses every session with
-/// `FATAL: the database system is starting up` (57P03).
-async fn healthcheck(port: u16) -> bool {
-    let probe = async {
-        let Ok((client, connection)) = db::config(port, "postgres", None).connect(NoTls).await else {
-            return false;
-        };
+/// A text value as the server sent it. The server holds its data directory in the system code page, whose bytes are not UTF-8 on Windows for a
+/// folder name outside ASCII, which a `String` would refuse.
+struct ServerBytes(Vec<u8>);
+
+impl<'a> tokio_postgres::types::FromSql<'a> for ServerBytes {
+    fn from_sql(_: &tokio_postgres::types::Type, raw: &'a [u8]) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(raw.to_vec()))
+    }
+
+    fn accepts(ty: &tokio_postgres::types::Type) -> bool {
+        *ty == tokio_postgres::types::Type::TEXT
+    }
+}
+
+/// The directory a server names (`data_directory`) as this process names it: its bytes on Unix; on Windows the system code page's, in which
+/// PostgreSQL takes and keeps its paths. `None` for bytes that code page does not decode.
+#[cfg(unix)]
+fn served_path(bytes: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+}
+
+#[cfg(windows)]
+fn served_path(bytes: &[u8]) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use windows_sys::Win32::Globalization::{CP_ACP, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
+    let len = i32::try_from(bytes.len()).ok().filter(|len| *len > 0)?;
+    // SAFETY: a size query over `bytes`, whose length is `len`.
+    let units = unsafe { MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
+    let mut wide = vec![0u16; usize::try_from(units).ok().filter(|units| *units > 0)?];
+    // SAFETY: `wide` holds `units` units.
+    let written = unsafe { MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes.as_ptr(), len, wide.as_mut_ptr(), units) };
+    (written == units).then(|| PathBuf::from(std::ffi::OsString::from_wide(&wide)))
+}
+
+/// The server's refusal as the cause of a failure: the driver's own text names only its kind (`db error`).
+fn refusal(error: tokio_postgres::Error) -> String {
+    match std::error::Error::source(&error) {
+        Some(cause) => format!("{error}: {cause}"),
+        None => error.to_string(),
+    }
+}
+
+/// The data directory the server of a session names (`data_directory`), as it sent it.
+async fn served_directory(client: &tokio_postgres::Client) -> std::result::Result<Vec<u8>, String> {
+    let row = client.query_one("SELECT current_setting('data_directory')", &[]).await.map_err(refusal)?;
+    row.try_get::<_, ServerBytes>(0).map(|served| served.0).map_err(refusal)
+}
+
+/// Whether `served`, the data directory the server on `port` names, is `data_dir` itself (the same directory, however its path is spelled); `Err`
+/// names the other one.
+async fn same_directory(served: &[u8], port: u16, data_dir: &Path, lane: DurabilityIo) -> std::result::Result<(), String> {
+    let other = || format!("the server on port {port} serves another data directory ({})", String::from_utf8_lossy(served));
+    let Some(path) = served_path(served) else { return Err(other()) };
+    let ours = data_dir.to_owned();
+    match crate::lane::io_on_lane(lane, move || same_file::is_same_file(&path, &ours)).await {
+        Ok(true) => Ok(()),
+        Ok(false) | Err(_) => Err(other()),
+    }
+}
+
+/// The proof a connection to the server on `port` gives before anything else is sent on it: that server serves `data_dir`. A port names only
+/// whoever listens on it now; once this cluster's postmaster has ended, another profile's can listen there and would answer as this one.
+pub(super) async fn serves(client: &tokio_postgres::Client, port: u16, data_dir: &Path, lane: DurabilityIo) -> std::result::Result<(), String> {
+    same_directory(&served_directory(client).await?, port, data_dir, lane).await
+}
+
+/// `healthcheckPg`, and the proof that the server is this cluster's ([`serves`]) on a session of its own. `Err` is why not. A bare TCP connect
+/// is not readiness: a postmaster that is still starting up accepts the socket and then refuses every session with `FATAL: the database system
+/// is starting up` (57P03).
+async fn serving(port: u16, data_dir: &Path, lane: DurabilityIo) -> std::result::Result<(), String> {
+    let asked = async {
+        let (client, connection) = db::config(port, "postgres", None).connect(NoTls).await.map_err(refusal)?;
         tokio::select! {
-            answered = client.simple_query("SELECT 1") => answered.is_ok(),
-            _ = connection => false,
+            answered = served_directory(&client) => answered,
+            _ = connection => Err("the connection closed before the probe was answered".to_owned()),
         }
     };
-    mixdog_rt::time::timeout(HEALTH_LIMIT, probe).await.unwrap_or(false)
+    let served = mixdog_rt::time::timeout(HEALTH_LIMIT, asked).await.unwrap_or_else(|_| Err(format!("no answer within {} s", HEALTH_LIMIT.as_secs())))?;
+    same_directory(&served, port, data_dir, lane).await
 }
 
 /// The text of a start a stop ended.
 const CANCELLED_START: &str = "the start was cancelled before postgres was ready";
 
-/// How long an alive postmaster that does not answer yet (crash recovery, a start another process began) is waited for (`waitForPostmasterReady`'s `timeoutMs`).
+/// How long an alive postmaster that does not answer yet (crash recovery, a start another process began) is waited for (`waitForPostmasterReady`'s
+/// `timeoutMs`); past it only one that has not come up by its own word is waited for, as long as it lives.
 const RECOVERY_WAIT: Duration = Duration::from_secs(30);
 
-/// `isPostgresPid`: the pid's process is a postgres (a pid a reboot handed to another program is not a postmaster). Where the name cannot be read it is taken as alive.
-#[allow(clippy::disallowed_methods, reason = "Linux only: one read of procfs, which is memory and not a disk")]
-async fn is_postgres_pid(processes: &Processes, pid: u32) -> bool {
-    if cfg!(windows) {
-        let args = ["/FI".to_owned(), format!("PID eq {pid}"), "/FO".to_owned(), "CSV".to_owned(), "/NH".to_owned()];
-        let done = processes.run("tasklist", &args, RunOptions { timeout: Duration::from_secs(15), ..RunOptions::new(Path::new(".")) }).await;
-        return done.code != 0 || done.stdout.to_lowercase().contains("postgres");
-    }
-    if cfg!(target_os = "linux") {
-        return std::fs::read_to_string(format!("/proc/{pid}/comm")).map_or(true, |comm| comm.contains("postgres"));
-    }
-    let args = ["-o".to_owned(), "comm=".to_owned(), "-p".to_owned(), pid.to_string()];
-    let done = processes.run("ps", &args, RunOptions { timeout: Duration::from_secs(15), ..RunOptions::new(Path::new(".")) }).await;
-    done.code != 0 || done.stdout.contains("postgres")
-}
-
-/// `healthcheckPg` as a test holds it: a postmaster that does not answer, and the moment each question is asked.
+/// A postmaster that does not answer as a test holds it, and the moment each question is asked.
 #[cfg(test)]
 pub(crate) trait Health: Send + Sync {
     fn healthy(&self, port: u16) -> futures::future::BoxFuture<'static, bool>;
@@ -364,8 +693,9 @@ pub(crate) trait Health: Send + Sync {
 /// (the session probe and the two 30 s waits) and carries nothing: the fields exist in a test build alone.
 #[derive(Clone)]
 pub(crate) struct Start {
+    /// The test's probe in place of the session one ([`serving`]).
     #[cfg(test)]
-    pub health: std::sync::Arc<dyn Health>,
+    pub health: Option<std::sync::Arc<dyn Health>>,
     #[cfg(test)]
     pub recovery_wait: Duration,
     #[cfg(test)]
@@ -380,26 +710,19 @@ impl Start {
     pub(crate) fn node() -> Self {
         #[cfg(test)]
         {
-            struct SessionHealth;
-            impl Health for SessionHealth {
-                fn healthy(&self, port: u16) -> futures::future::BoxFuture<'static, bool> {
-                    Box::pin(healthcheck(port))
-                }
-            }
-            Self { health: std::sync::Arc::new(SessionHealth), recovery_wait: RECOVERY_WAIT, lock_wait: SPAWN_LOCK_WAIT, before_spawn: None }
+            Self { health: None, recovery_wait: RECOVERY_WAIT, lock_wait: SPAWN_LOCK_WAIT, before_spawn: None }
         }
         #[cfg(not(test))]
         Self {}
     }
 
-    #[cfg(not(test))]
-    async fn healthy(&self, port: u16) -> bool {
-        healthcheck(port).await
-    }
-
-    #[cfg(test)]
-    async fn healthy(&self, port: u16) -> bool {
-        self.health.healthy(port).await
+    /// The server on `port` answers a session and serves `data_dir` ([`serving`]), or why not.
+    async fn probe(&self, port: u16, data_dir: &Path, lane: DurabilityIo) -> std::result::Result<(), String> {
+        #[cfg(test)]
+        if let Some(health) = &self.health {
+            return if health.healthy(port).await { Ok(()) } else { Err("the test's probe refused the session".to_owned()) };
+        }
+        serving(port, data_dir, lane).await
     }
 
     #[cfg(not(test))]
@@ -426,25 +749,45 @@ impl Start {
 /// `<dataDir>/pg-spawn.lock`'s acquisition timeout (`supervisor.mjs:618`).
 const SPAWN_LOCK_WAIT: Duration = Duration::from_secs(30);
 
-/// What `waitForPostmasterReady` (`supervisor.mjs:339-352`) answers: the postmaster came up, stayed alive without coming up for `wait`, or exited while waited for.
+/// What `waitForPostmasterReady` (`supervisor.mjs:339-352`) answers: the postmaster came up (on its port), stayed alive without coming up for
+/// `wait` (with the session error it gave last), or exited while waited for.
 #[derive(Debug, PartialEq, Eq)]
 enum Recovery {
-    Ready,
-    AliveNotReady,
+    Ready(u16),
+    AliveNotReady(String),
     Gone,
     /// The start's own cancel (a stop) came first.
     Cancelled,
 }
 
-/// `waitForPostmasterReady`: probes every `READY_POLL` while the pid lives, giving up at `wait` (Node's `Date.now()` deadline; here the runtime's clock, which a test holds).
-async fn await_recovery(pid: u32, port: u16, start: &Start, cancel: &CancellationToken) -> Recovery {
+/// `waitForPostmasterReady`: while `postmaster` is the proven writer of its file, reports the step it is at and probes the port its file names
+/// every `READY_POLL`, giving up at `wait` (Node's `Date.now()` deadline; here the runtime's clock, which a test holds) unless it has not come
+/// up yet by its own word. Its file is read before the probe, so each question is the last step before the poll's sleep.
+async fn await_recovery(
+    postmaster: Postmaster,
+    lane: DurabilityIo,
+    data_dir: &Path,
+    start: &Start,
+    launch: &(dyn Launch + Send + Sync),
+    cancel: &CancellationToken,
+) -> Recovery {
     let deadline = tokio::time::Instant::now() + start.recovery_wait();
-    while mixdog_statefile::process_exists(pid) {
-        if start.healthy(port).await {
-            return Recovery::Ready;
+    let mut refused = None;
+    loop {
+        let record = read_postmaster(lane, data_dir).await;
+        if record.writer(data_dir) != Writer::Alive(postmaster) {
+            return Recovery::Gone;
         }
-        if tokio::time::Instant::now() >= deadline {
-            return Recovery::AliveNotReady;
+        launch.phase(postmaster_phase(lane, data_dir, &record).await);
+        let past = tokio::time::Instant::now() >= deadline;
+        if let Some(port) = record.port {
+            match start.probe(port, data_dir, lane).await {
+                Ok(()) => return Recovery::Ready(port),
+                Err(why) => refused = Some(why),
+            }
+        }
+        if past && !record.opening() {
+            return Recovery::AliveNotReady(refused.unwrap_or_else(|| "its postmaster.pid names no port".to_owned()));
         }
         // A stop ends the wait (Node's wait is not cancellable; its stop gives up on an opening after 6 s, `supervisor.mjs:793`).
         tokio::select! {
@@ -452,44 +795,61 @@ async fn await_recovery(pid: u32, port: u16, start: &Start, cancel: &Cancellatio
             () = mixdog_rt::time::sleep(READY_POLL) => {}
         }
     }
-    Recovery::Gone
 }
 
-/// What Node does with a `postmaster.pid` it finds while the cluster does not answer (`supervisor.mjs:571-613`): a postmaster that is alive owns the data
-/// directory, so it is waited for up to `wait` and attached to when it comes up (recovery after a kill), and a start beside it is refused; the file of a
-/// dead one is removed so the new postmaster does not start over it. `Some(port)` is an attached postmaster; `None` means the directory is free to start.
+/// A `postmaster.pid` of the published cluster found while the cluster does not answer (`supervisor.mjs:571-613`). The file speaks only for its
+/// writer, proven by its pid and the start it recorded ([`judge`]). A writer proven alive owns the data directory: it is followed (its step
+/// reported) for up to `wait` (as long as it lives while it has not come up by its own word) and attached to when a session proves it serves the
+/// directory (recovery after a kill, another starter's postmaster), and a start beside it is refused. A file whose writer is proven gone (no
+/// process has its pid, or one that started after the file's recorded start) is a leftover, removed before the start as PostgreSQL removes the
+/// file of a dead pid (`CreateLockFile`, REL_16_4 `miscinit.c`). Backends that outlived its writer still stop the start, which looks for their
+/// shared memory by the data directory itself rather than by the file: on Windows under the name of the directory's full path, the only check
+/// PostgreSQL has there; on Unix at the keys from the directory's inode up to the first free one, so a segment its writer placed past keys
+/// others held then, and free now, is found only through the file's key, which the removal takes away. A file whose writer cannot be proven
+/// either way is left for PostgreSQL to judge, whose refusal is then the start's. `Some(port)` is an attached postmaster; `None` means the directory is the start's.
 async fn settle_leftover_postmaster(
     lane: DurabilityIo,
-    processes: &Processes,
     data_dir: &Path,
     start: &Start,
+    launch: &(dyn Launch + Send + Sync),
     cancel: &CancellationToken,
 ) -> Result<Option<u16>> {
-    // `readPostmasterInfo` (`supervisor.mjs:288-300`): line one is the pid, line four the port.
-    let Some(pid) = read_postmaster_pid(lane, data_dir).await else { return Ok(None) };
-    // `pm.pid && pm.port && await isPostmasterAlive(pm.pid)`: a live pid (`isPidAlive`, EPERM counts as alive) whose process is a postgres.
-    if let Some(port) = read_postmaster_port(lane, data_dir).await
-        && mixdog_statefile::process_exists(pid)
-        && is_postgres_pid(processes, pid).await
-    {
-        mixdog_rt::memory_stderr!("[supervisor-pg] postmaster PID {pid} alive but not ready — awaiting recovery");
-        match await_recovery(pid, port, start, cancel).await {
-            Recovery::Ready => {
-                mixdog_rt::memory_stderr!("[supervisor-pg] attaching to recovered PG pid={pid} port={port}");
+    loop {
+        let postmaster = match read_postmaster(lane, data_dir).await.writer(data_dir) {
+            Writer::None => return Ok(None),
+            Writer::Gone(pid) => {
+                match fsio::remove_file(lane, &data_dir.join("postmaster.pid")).await {
+                    Ok(()) => mixdog_rt::memory_stderr!("[supervisor-pg] postmaster PID {pid} is not running; its leftover postmaster.pid was removed"),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => mixdog_rt::memory_stderr!(
+                        "[supervisor-pg] postmaster PID {pid} is not running; its leftover postmaster.pid could not be removed ({error}), PostgreSQL judges it at the start"
+                    ),
+                }
+                return Ok(None);
+            }
+            Writer::Unproven(pid) => {
+                mixdog_rt::memory_stderr!("[supervisor-pg] the start of PID {pid} cannot be read; PostgreSQL judges its postmaster.pid at the start");
+                return Ok(None);
+            }
+            Writer::Alive(postmaster) => postmaster,
+        };
+        let pid = postmaster.pid;
+        mixdog_rt::memory_stderr!("[supervisor-pg] postmaster PID {pid} alive but not ready — awaiting it");
+        match await_recovery(postmaster, lane, data_dir, start, launch, cancel).await {
+            Recovery::Ready(port) => {
+                mixdog_rt::memory_stderr!("[supervisor-pg] attaching to PG pid={pid} port={port}");
                 return Ok(Some(port));
             }
-            Recovery::AliveNotReady => {
+            Recovery::AliveNotReady(refused) => {
                 return Err(MemoryError::Runtime(format!(
-                    "[supervisor-pg] existing postmaster PID {pid} remains alive but unhealthy; refusing concurrent start"
+                    "[supervisor-pg] existing postmaster PID {pid} remains alive but unhealthy ({refused}); refusing concurrent start"
                 )));
             }
             Recovery::Cancelled => return Err(MemoryError::Runtime(CANCELLED_START.to_owned())),
+            // The file it left, or one a later writer made, is judged again.
             Recovery::Gone => {}
         }
     }
-    mixdog_rt::memory_stderr!("[supervisor-pg] postmaster PID {pid} dead — removing stale postmaster.pid");
-    let _ = fsio::remove_file(lane, &data_dir.join("postmaster.pid")).await;
-    Ok(None)
 }
 
 /// `PG_LOG_MAX_BYTES` (`supervisor.mjs:67`).
@@ -524,12 +884,15 @@ fn assigned_port() -> Option<u16> {
     None
 }
 
+/// Whether nothing holds `port` on 127.0.0.1: nothing answers on it and it can be bound.
+async fn port_free(port: u16) -> bool {
+    tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() && tokio::net::TcpListener::bind(("127.0.0.1", port)).await.is_ok()
+}
+
 async fn free_port(preferred: u16) -> Result<u16> {
     let last = preferred.saturating_add(PORT_SPAN);
     for port in preferred..=last {
-        // A postmaster on Windows listens with SO_REUSEADDR, so a second bind to its port succeeds: a free port is one nothing answers on too.
-        let held = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok();
-        if !held && tokio::net::TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+        if port_free(port).await {
             return Ok(port);
         }
     }
@@ -554,10 +917,10 @@ impl ShareDir {
         fsio::create_dir_all(lane, &root).await?;
         let link = root.join("share");
         // Node makes the junction synchronously (`symlinkSync`); a child here gets `status`'s
-        // short limit.
-        let args = ["/C".to_owned(), "mklink".to_owned(), "/J".to_owned(), link.to_string_lossy().into_owned(), share.to_string_lossy().into_owned()];
-        let env = runtime.env();
-        let options = RunOptions { env: Some(&env), timeout: STATUS_LIMIT, ..RunOptions::new(&root) };
+        // short limit. `cmd.exe` reads its command line as a shell does: the share directory is named relative to the runtime, its working
+        // directory, which `mklink /J` resolves, so the command holds no path of the profile's.
+        let args = ["/C".to_owned(), "mklink".to_owned(), "/J".to_owned(), link.to_string_lossy().into_owned(), "share".to_owned()];
+        let options = RunOptions { timeout: STATUS_LIMIT, ..RunOptions::new(&runtime.dir) };
         let made = processes.run("cmd", &args, options).await;
         if made.code != 0 || made.timed_out {
             let text = [made.stderr.trim(), made.stdout.trim(), made.error.as_str()].into_iter().find(|t| !t.is_empty()).unwrap_or("no output").to_owned();
@@ -682,15 +1045,15 @@ thread_local! {
 /// that was killed lets go of it. PostgreSQL recovers from its log at the next start. The child is not given to the process manager, whose
 /// job belongs to one call. Its stdout and stderr are drained as they come, and the run ends when the child has exited and both pipes have
 /// closed: the postmaster inherits the pipe ends (pg_ctl starts it with handle inheritance on), so for a postmaster that started they stay open
-/// for its life and only the readiness probe ends the wait.
-fn spawn_start(runtime: &PgRuntime, args: &[String]) -> Result<(StartRun, StartOutput)> {
+/// for its life and only the readiness probe ends the wait; [`StartOutput::launching`] tells `pg_ctl`'s own exit. It runs in `profile`, which the
+/// paths of its arguments are relative to.
+fn spawn_start(runtime: &PgRuntime, profile: &Path, args: &[String]) -> Result<(StartRun, StartOutput)> {
     use tokio::io::AsyncReadExt as _;
     let mut command = tokio::process::Command::new(runtime.bin("pg_ctl"));
     command
         .args(args)
-        .env_clear()
         .envs(runtime.env())
-        .current_dir(&runtime.dir)
+        .current_dir(profile)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -737,7 +1100,12 @@ fn spawn_start(runtime: &PgRuntime, args: &[String]) -> Result<(StartRun, StartO
     );
     let captured = output.clone();
     let run = mixdog_rt::spawn("services.memory.pg-start", TaskClass::Work, async move {
-        let (status, (), ()) = tokio::join!(child.wait(), drain(stdout, captured.stdout.clone()), drain(stderr, captured.stderr.clone()));
+        let exit = async {
+            let status = child.wait().await;
+            captured.exited.store(true, std::sync::atomic::Ordering::Release);
+            status
+        };
+        let (status, (), ()) = tokio::join!(exit, drain(stdout, captured.stdout.clone()), drain(stderr, captured.stderr.clone()));
         let status = status.map_err(|error| MemoryError::Runtime(format!("pg_ctl failed: {error}")))?;
         if status.success() {
             return Ok(());
@@ -754,6 +1122,8 @@ fn spawn_start(runtime: &PgRuntime, args: &[String]) -> Result<(StartRun, StartO
 struct StartOutput {
     stdout: Arc<std::sync::Mutex<Vec<u8>>>,
     stderr: Arc<std::sync::Mutex<Vec<u8>>>,
+    /// `pg_ctl` itself has exited (the postmaster it started may still hold its pipes).
+    exited: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// How much of each stream of `pg_ctl start` is kept.
@@ -770,10 +1140,15 @@ impl StartOutput {
     /// Node's `r.stderr || r.stdout`, then trimmed (`startPg`, `startFailure`, `process.mjs:459-467`): a stderr of only whitespace is chosen over stdout
     /// and trims to nothing. `None` when the chosen text is empty after the trim.
     fn text(&self) -> Option<String> {
-        let read = |stream: &std::sync::Mutex<Vec<u8>>| String::from_utf8_lossy(&stream.lock().expect("output")).into_owned();
+        let read = |stream: &std::sync::Mutex<Vec<u8>>| system_text(&stream.lock().expect("output"));
         let stderr = read(&self.stderr);
         let chosen = if stderr.is_empty() { read(&self.stdout) } else { stderr };
         Some(chosen.trim().to_owned()).filter(|text| !text.is_empty())
+    }
+
+    /// Whether `pg_ctl` itself still runs: a start under way, which `pg_ctl` ends within its own wait.
+    fn launching(&self) -> bool {
+        !self.exited.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -804,28 +1179,226 @@ async fn take_spawn_lock(lock_file: &Path, wait: Duration, cancel: &Cancellation
     }
 }
 
-/// The port of the postmaster `data_dir` records, when it answers.
-async fn healthy_postmaster_port(lane: DurabilityIo, data_dir: &Path, start: &Start) -> Option<u16> {
+/// The port of the postmaster `data_dir` records, when a session proves it serves `data_dir`.
+async fn attachable(lane: DurabilityIo, data_dir: &Path, start: &Start) -> Option<u16> {
     let port = read_postmaster_port(lane, data_dir).await?;
-    start.healthy(port).await.then_some(port)
+    start.probe(port, data_dir, lane).await.ok().map(|()| port)
 }
 
-/// A start failure's text: what `pg_ctl` said, then the server log.
-fn start_failure_detail(said: String, log_text: &str) -> String {
-    let log = log_text.trim();
-    [said, if log.is_empty() { String::new() } else { format!("postgres log:\n{log}") }]
+/// Text PostgreSQL's programs wrote (the server log, what `pg_ctl` printed), decoded in the encoding they wrote it in: on Windows the system
+/// code page, in which PostgreSQL holds and writes the paths it names; elsewhere a path's own bytes, UTF-8 by the system's convention.
+#[cfg(windows)]
+fn system_text(bytes: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+    let bytes = &bytes[..bytes.len().min(i32::MAX as usize)];
+    let len = bytes.len() as i32;
+    if len == 0 {
+        return String::new();
+    }
+    // SAFETY: a size query over `bytes`, whose length is `len`.
+    let units = unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
+    let mut wide = vec![0u16; usize::try_from(units).unwrap_or(0)];
+    // SAFETY: `wide` holds `units` units.
+    let written = unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), units) };
+    String::from_utf16_lossy(&wide[..usize::try_from(written).unwrap_or(0)])
+}
+
+#[cfg(unix)]
+fn system_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The line prefix the core's conf sets (`log_line_prefix = '%t [%p]: '`): the time stamp without milliseconds as PostgreSQL formats it
+/// (`%Y-%m-%d %H:%M:%S %Z`, the zone by its abbreviation), then the process id in brackets.
+static LOG_LINE_PREFIX: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \S+ \[[0-9]+\]: ").expect("the prefix's pattern"));
+
+/// What a start's attempt wrote to the server log, decoded as it was written ([`system_text`]), each message once in its order and without the
+/// line prefix the core's conf sets ([`LOG_LINE_PREFIX`]; a line without it, a message's continuation or another conf's prefix, is kept whole):
+/// a postmaster that is not ready answers every probe of the start with the same refusal, which the log repeats, and the cause is a message of
+/// its own. No word of a message is read, so its language does not matter.
+fn attempt_log(written: &[u8]) -> String {
+    let text = system_text(written);
+    let mut seen = std::collections::HashSet::new();
+    text.lines()
+        .map(|line| {
+            let line = line.trim_end();
+            LOG_LINE_PREFIX.find(line).map_or(line, |prefix| &line[prefix.end()..])
+        })
+        .filter(|message| !message.is_empty() && seen.insert((*message).to_owned()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A start failure's text: what `pg_ctl` said, the session refusal the start saw last, and what this attempt wrote to the server log
+/// ([`attempt_log`]; what earlier starts wrote there is theirs).
+fn start_failure_detail(said: &str, refused: &str, written: &[u8]) -> String {
+    let log = attempt_log(written);
+    [said.trim().to_owned(), format!("last session refusal: {refused}"), if log.is_empty() { String::new() } else { format!("postgres log:\n{log}") }]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
 }
 
+/// What follows a path when only the user can change it: the remedies the memory pane names too.
+const MOVE_THE_FOLDER: &str = "Rename the folder, or set MIXDOG_DATA_DIR to a folder elsewhere (Mixdog then starts with empty memory; your memories stay in the old folder), then restart Mixdog.";
+
+/// The shell PostgreSQL's tools start its server through.
+const SHELL: &str = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+
+/// Why PostgreSQL cannot be handed `path` intact, as the user is told it (what in the path cannot be carried, why, and what to do), or `None`
+/// when every tool gets it as it is. Paths reach PostgreSQL's tools with no shell in between, as arguments, values and working directories,
+/// except `runtime`, the runtime's own directory: `initdb` and `pg_ctl start` find the server beside themselves and run it through the system's
+/// shell with that path in the command (`"<bin>/postgres" …`, REL_16_4 `initdb.c`, `pg_ctl.c`), which no option of theirs avoids. What is
+/// refused: a name Mixdog's process manager cannot carry (it carries paths as text), a line break in the data folder (PostgreSQL keeps that
+/// folder as one line of `postmaster.pid`), on Windows a character the system code page lacks (PostgreSQL takes its paths as narrow strings),
+/// and what the shell rewrites in the runtime's path.
+fn unusable_path(path: &Path, runtime: bool) -> Option<String> {
+    let Some(text) = path.to_str() else {
+        return Some(format!(
+            "Memory's database (PostgreSQL) can't use the folder {} because its name isn't valid Unicode, and Mixdog hands PostgreSQL's tools their paths as text. {MOVE_THE_FOLDER}",
+            path.display()
+        ));
+    };
+    if !runtime && text.contains('\n') {
+        return Some(format!(
+            "Memory's database (PostgreSQL) can't use the folder {text} because it contains a line break, and PostgreSQL keeps its data folder on one line of postmaster.pid. {MOVE_THE_FOLDER}"
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let (code_page, missing) = outside_code_page(text);
+        if !missing.is_empty() {
+            return Some(format!(
+                "Memory's database (PostgreSQL) can't use the folder {text}: the Windows system code page ({code_page}) doesn't support {missing}. {MOVE_THE_FOLDER}"
+            ));
+        }
+    }
+    if runtime && let Some(rewritten) = shell_rewrites(text) {
+        return Some(format!(
+            "Memory's database (PostgreSQL) can't use the folder {text}: PostgreSQL starts its server through {SHELL} with this folder in the command, and {SHELL} rewrites {rewritten} in it. {MOVE_THE_FOLDER}"
+        ));
+    }
+    None
+}
+
+/// What `/bin/sh` does not keep as written in `text` inside the double quotes PostgreSQL puts it in: `$` opens an expansion, `` ` `` a command,
+/// `"` ends the quotes, and `\` before one of those, before itself or before a line break escapes it (POSIX Shell Command Language,
+/// Double-Quotes); every other character stands for itself.
+#[cfg(unix)]
+fn shell_rewrites(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut rewritten: Vec<&str> = Vec::new();
+    for (at, c) in chars.iter().copied().enumerate() {
+        let named = match c {
+            '$' => "$",
+            '`' => "`",
+            '"' => "\"",
+            '\\' if chars.get(at + 1).copied().is_some_and(|next| matches!(next, '$' | '`' | '"' | '\\' | '\n')) => "\\",
+            _ => continue,
+        };
+        if !rewritten.contains(&named) {
+            rewritten.push(named);
+        }
+    }
+    (!rewritten.is_empty()).then(|| rewritten.join(", "))
+}
+
+/// What `cmd.exe` does not keep as written in `text` inside the double quotes PostgreSQL puts it in: text between two `%` is replaced by the
+/// variable of that name whenever one is defined when the command runs (one of the environment's, or one of `cmd.exe`'s own such as `%CD%`), so
+/// a path with two `%` is not carried as it is; with delayed expansion on, which the registry may set for every `cmd.exe` (`cmd /?`), every `!`
+/// is rewritten too. Inside the quotes every other character stands for itself.
+#[cfg(windows)]
+fn shell_rewrites(text: &str) -> Option<String> {
+    let mut rewritten = Vec::new();
+    if text.matches('%').count() >= 2 {
+        rewritten.push("%…%");
+    }
+    if text.contains('!') && delayed_expansion() {
+        rewritten.push("!");
+    }
+    (!rewritten.is_empty()).then(|| rewritten.join(", "))
+}
+
+/// Whether `cmd.exe` expands `!…!` without `/V`: the `DelayedExpansion` value under `Software\Microsoft\Command Processor`, the user's taking
+/// precedence over the machine's (`cmd /?`).
+#[cfg(windows)]
+fn delayed_expansion() -> bool {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(key: isize, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut std::ffi::c_void, size: *mut u32) -> u32;
+    }
+    // The predefined keys are sign-extended handles; `RRF_RT_REG_DWORD` asks for a DWORD.
+    const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x10;
+    let subkey: Vec<u16> = "Software\\Microsoft\\Command Processor\0".encode_utf16().collect();
+    let value: Vec<u16> = "DelayedExpansion\0".encode_utf16().collect();
+    let read = |key: isize| {
+        let (mut data, mut size) = (0u32, 4u32);
+        // SAFETY: both names are NUL-terminated, and `data` holds the `size` bytes the call may write.
+        let status = unsafe { RegGetValueW(key, subkey.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut data).cast(), &mut size) };
+        (status == 0).then_some(data != 0)
+    };
+    read(HKEY_CURRENT_USER).or_else(|| read(HKEY_LOCAL_MACHINE)).unwrap_or(false)
+}
+
+/// The characters of `text` the system code page has none for (each once, in order), and that code page. A code page of UTF-8 has every one.
+#[cfg(windows)]
+fn outside_code_page(text: &str) -> (u32, String) {
+    use windows_sys::Win32::Globalization::{CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte};
+    // SAFETY: a plain query.
+    let code_page = unsafe { GetACP() };
+    let mut missing = String::new();
+    if code_page == CP_UTF8 {
+        return (code_page, missing);
+    }
+    for c in text.chars() {
+        let mut units = [0u16; 2];
+        let units = c.encode_utf16(&mut units);
+        let (mut bytes, mut defaulted) = ([0u8; 8], 0);
+        // SAFETY: `units` and `bytes` are this function's own, with their lengths; `defaulted` is an out-parameter.
+        let written = unsafe {
+            WideCharToMultiByte(
+                code_page,
+                WC_NO_BEST_FIT_CHARS,
+                units.as_ptr(),
+                units.len() as i32,
+                bytes.as_mut_ptr(),
+                bytes.len() as i32,
+                std::ptr::null(),
+                &mut defaulted,
+            )
+        };
+        if (written == 0 || defaulted != 0) && !missing.contains(c) {
+            if !missing.is_empty() {
+                missing.push(' ');
+            }
+            missing.push(c);
+        }
+    }
+    (code_page, missing)
+}
+
+/// [`unusable_path`] of the profile and of the runtime, which hold every path the core hands PostgreSQL's tools: the cluster and its staging copy,
+/// the server log, the binaries (the share directory reaches `initdb` through a junction of its own).
+fn usable_paths(runtime: &PgRuntime, profile: &Path) -> Result<()> {
+    match unusable_path(profile, false).or_else(|| unusable_path(&runtime.dir, true)) {
+        Some(why) => Err(MemoryError::UnsupportedPath(why)),
+        None => Ok(()),
+    }
+}
+
 /// What a cluster start reports to its owner, synchronously at the point each fact becomes true: `admit` is the last check before `pg_ctl start` is
 /// spawned (no await between them), and `established` runs in the poll that attached to a postmaster or saw a started one ready, before `ensure`
-/// returns, with no await between the fact and the call. A plain `Fn() -> bool` admits and records nothing (tests).
+/// returns, with no await between the fact and the call; a start a stop ended hands the postmaster it spawned over the same way once its pid file
+/// names it, so the stop reaches it. A plain `Fn() -> bool` admits and records nothing (tests).
 pub(crate) trait Launch {
     fn admit(&self) -> bool;
     fn established(&self, cluster: PgCluster) -> PgCluster;
+    /// The step the start has reached, for the uses waiting on it.
+    fn phase(&self, _phase: OpeningPhase) {}
 }
 
 impl<F: Fn() -> bool> Launch for F {
@@ -842,10 +1415,10 @@ impl PgCluster {
     /// Attaches to or starts the cluster of the profile data directory `profile`: the cluster is `<profile>/pgdata`, the
     /// spawn lock `<profile>/pg-spawn.lock` and the server log `<profile>/pg.log`, both outside the cluster (an
     /// `initdb` refuses a directory that holds anything, and a postmaster in crash recovery fsyncs every file of its directory). The prelock reuse of a
-    /// postmaster that answers, then the spawn lock (30 s) around the reuse again, the leftover postmaster, `initdb` and the start. A lock another starter
-    /// holds for the whole wait falls back to one more reuse and else fails. `cancel` ends an `initdb` in progress (it has no time limit)
-    /// and a wait for another starter's lock or postmaster; a start is never begun once it is cancelled or `admit` refuses it, and one that was
-    /// begun is waited for until it is ready (so the caller, if still there, can stop it) or has failed.
+    /// postmaster that serves the directory, then the spawn lock around the reuse again, the leftover postmaster, `initdb` and the start. A starter that
+    /// holds the lock is followed for as long as it holds it. `cancel` ends an `initdb` in progress (it has no time limit) and a wait for another
+    /// starter's lock or postmaster; a start is never begun once it is cancelled or `admit` refuses it, and one that was begun is handed to the caller's
+    /// record once its postmaster has written its pid file (so the caller's stop reaches it), or ends when it has failed.
     #[allow(clippy::too_many_arguments, reason = "Keep the cluster lifecycle boundary explicit, including admission, cancellation and process ownership")]
     pub(crate) async fn ensure(
         runtime: PgRuntime,
@@ -873,46 +1446,66 @@ impl PgCluster {
         linux: bool,
         macos: bool,
     ) -> Result<Self> {
-        let data_dir = profile.join("pgdata");
+        let data_dir = profile.join(DATA_DIR);
+        let log = profile.join(SERVER_LOG);
+        // Every path handed to PostgreSQL's tools below is one of the profile's or the runtime's: once both are usable, each one reaches them intact.
+        usable_paths(&runtime, profile)?;
         // `pgdata` itself is made only by `init`, whole.
         fsio::create_dir_all(lane, profile).await?;
         let reconciled = ensure_conf(lane, &data_dir, linux).await;
-        if let Some(port) = healthy_postmaster_port(lane, &data_dir, start).await {
+        if let Some(port) = attachable(lane, &data_dir, start).await {
             log_unreconciled(&reconciled);
             // A test's hold of this poll between the attach and its record (a thread preempted there), which no revocation can cut.
             #[cfg(test)]
             crate::memory::lifecycle::fences::hold("pg-attached");
             return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
         }
-        let _spawn_lock = match take_spawn_lock(&profile.join("pg-spawn.lock"), start.lock_wait(), cancel).await {
-            Ok(hold) => hold,
-            Err(LockWait::Timeout(error)) => {
-                if let Some(port) = healthy_postmaster_port(lane, &data_dir, start).await {
-                    log_unreconciled(&reconciled);
-                    return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
-                }
-                mixdog_rt::memory_stderr!("[supervisor-pg] spawn-lock wait ended: {error}");
-                return Err(MemoryError::Runtime("[supervisor-pg] spawn-lock acquire timeout (concurrent supervisor risk)".to_owned()));
+        // While another starter holds the spawn lock (its `initdb`, its postmaster's start or recovery, however long that takes), this start follows
+        // it without starting anything: the step its postmaster is at is this opening's, and this start attaches once that postmaster answers, or
+        // goes on once the lock comes free.
+        let lock_file = profile.join("pg-spawn.lock");
+        let mut following = false;
+        let _spawn_lock = loop {
+            let record = read_postmaster(lane, &data_dir).await;
+            if matches!(record.writer(&data_dir), Writer::Alive(_)) {
+                launch.phase(postmaster_phase(lane, &data_dir, &record).await);
             }
-            Err(LockWait::Failed(message)) => return Err(MemoryError::Runtime(message)),
+            match take_spawn_lock(&lock_file, start.lock_wait(), cancel).await {
+                Ok(hold) => break hold,
+                Err(LockWait::Timeout(holder)) => {
+                    if let Some(port) = attachable(lane, &data_dir, start).await {
+                        log_unreconciled(&reconciled);
+                        return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
+                    }
+                    if !following {
+                        following = true;
+                        mixdog_rt::memory_stderr!("[supervisor-pg] another start holds the spawn lock ({holder}); following it");
+                    }
+                }
+                Err(LockWait::Failed(message)) => return Err(MemoryError::Runtime(message)),
+            }
         };
-        if let Some(port) = healthy_postmaster_port(lane, &data_dir, start).await {
+        if let Some(port) = attachable(lane, &data_dir, start).await {
             log_unreconciled(&reconciled);
             return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
         }
-        if let Some(port) = settle_leftover_postmaster(lane, &processes, &data_dir, start, cancel).await? {
+        if let Some(port) = settle_leftover_postmaster(lane, &data_dir, start, launch, cancel).await? {
             log_unreconciled(&reconciled);
             return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
         }
         reconciled?;
-        let log = profile.join("pg.log");
         rotate_log_if_needed(lane, &log).await;
         if !fsio::exists(lane, &data_dir.join("PG_VERSION")).await? {
+            launch.phase(OpeningPhase::Creating);
             Self::init(lane, &processes, &runtime, &data_dir, cancel, linux).await?;
         }
         write_spotlight_opt_out(lane, &data_dir, macos).await;
+        launch.phase(OpeningPhase::Starting);
         // A port that was free when `free_port` looked can be taken by another process before the postmaster binds it (another
-        // cluster starting on this machine): the start then fails with a bind error in the log and goes on from the next port.
+        // cluster starting on this machine): the start then fails while that process holds the port, and goes on from the next free port. The
+        // held port is the evidence, not the failure's text, and it does not prove the bind failed: an attempt that failed for another cause on a
+        // port another program took meanwhile is tried again on the next free port, and the first attempt whose port is free afterwards ends the
+        // start with its own failure.
         let mut from = preferred_port;
         'attempt: loop {
             let assigned = assigned_port();
@@ -920,7 +1513,8 @@ impl PgCluster {
                 Some(port) => port,
                 None => free_port(from).await?,
             };
-            let logged_before = fsio::read_to_string(lane, &log).await.map_or(0, |text| text.len());
+            // The server log is read as bytes: the paths PostgreSQL writes into it are in the system code page.
+            let logged_before = fsio::read(lane, &log).await.map_or(0, |bytes| bytes.len());
             #[cfg(test)]
             if let Some(gate) = &start.before_spawn {
                 gate(port).await;
@@ -930,29 +1524,20 @@ impl PgCluster {
             if cancel.is_cancelled() || !launch.admit() {
                 return Err(MemoryError::Runtime(CANCELLED_START.to_owned()));
             }
-            let args: Vec<String> = [
-                "start".to_owned(),
-                "-D".to_owned(),
-                data_dir.to_string_lossy().into_owned(),
-                "-l".to_owned(),
-                log.to_string_lossy().into_owned(),
-                "-o".to_owned(),
-                format!("-p {port} -h 127.0.0.1"),
-            ]
-            .into();
-            let (run, output) = spawn_start(&runtime, &args).map_err(|error| MemoryError::Runtime(format!("pg_ctl start failed: {}", error.message())))?;
+            // `pg_ctl` puts the data directory and the log in the command it hands the system's shell: both are named relative to the profile, its
+            // working directory, so that command holds these fixed names however the profile's path is spelled.
+            let args: Vec<String> =
+                ["start", "-D", DATA_DIR, "-l", SERVER_LOG, "-o"].map(str::to_owned).into_iter().chain([format!("-p {port} -h 127.0.0.1")]).collect();
+            let (run, output) =
+                spawn_start(&runtime, profile, &args).map_err(|error| MemoryError::Runtime(format!("pg_ctl start failed: {}", error.message())))?;
             #[cfg(test)]
             crate::memory::lifecycle::fences::pass("pg-launched").await;
             let mut started: Option<StartRun> = Some(run);
             let deadline = tokio::time::Instant::now() + START_DEADLINE;
             let mut early: Option<MemoryError> = None;
+            let mut waited = false;
+            let mut cancelled = false;
             loop {
-                if start.healthy(port).await && read_postmaster_port(lane, &data_dir).await == Some(port) {
-                    let cluster = launch.established(Self { runtime, data_dir, port, lane, processes });
-                    #[cfg(unix)]
-                    tie_postmaster(lane, &cluster.data_dir).await;
-                    return Ok(cluster);
-                }
                 if started.as_ref().is_some_and(tokio::task::JoinHandle::is_finished)
                     && let Some(done) = started.take()
                 {
@@ -962,36 +1547,64 @@ impl PgCluster {
                         Err(error) => early = Some(MemoryError::Runtime(format!("pg_ctl start: {error}"))),
                     }
                 }
-                if let Some(error) = &early {
-                    // A start that lost a race to another postmaster on this data dir attaches to it.
-                    if error.message().contains("another server might be running")
-                        && let Some(winner) = Self::await_race_winner(&runtime, &processes, lane, &data_dir).await
-                    {
-                        return Ok(launch.established(Self { runtime, data_dir, port: winner, lane, processes }));
+                // `pg_ctl` stops waiting after its own 60 s without stopping the server, and a server in crash recovery refuses sessions until its
+                // redo ends: a live postmaster that has not come up by its own word (its file says `starting`, or has no word yet) is waited for
+                // past both. Its file is read before the probe, so each question is the last step before the poll's sleep.
+                let record = read_postmaster(lane, &data_dir).await;
+                let alive = matches!(record.writer(&data_dir), Writer::Alive(_));
+                let opening = alive && record.opening();
+                if alive {
+                    launch.phase(postmaster_phase(lane, &data_dir, &record).await);
+                }
+                // A stop hands the postmaster to the stop's record once its file names it alive (a file a dead one left is not its), and the stop
+                // signals it from there; until then it is waited for, as no stop could reach it.
+                if cancelled && alive {
+                    let _handed = launch.established(Self { runtime, data_dir, port, lane, processes });
+                    return Err(MemoryError::Runtime(CANCELLED_START.to_owned()));
+                }
+                let refused = match start.probe(port, &data_dir, lane).await {
+                    Ok(()) => {
+                        let cluster = launch.established(Self { runtime, data_dir, port, lane, processes });
+                        #[cfg(unix)]
+                        tie_postmaster(lane, &cluster.data_dir).await;
+                        return Ok(cluster);
                     }
-                    let log_text = fsio::read_to_string(lane, &log).await.unwrap_or_default();
-                    // A port the replay assigned is the only one it may take: its bind failure is the start's.
-                    if assigned.is_none()
-                        && log_text.get(logged_before..).is_some_and(|new| new.contains("could not create any TCP/IP sockets"))
-                        && port < preferred_port.saturating_add(PORT_SPAN)
-                    {
+                    Err(why) => why,
+                };
+                if let Some(error) = early.as_ref().filter(|_| !opening) {
+                    let logged = fsio::read(lane, &log).await.unwrap_or_default();
+                    let written = logged.get(logged_before..).unwrap_or_default();
+                    // With no postmaster of this directory alive, a port another process holds is the attempt's failure, in whatever language the
+                    // server logged it. A port the replay assigned is the only one it may take: its bind failure is the start's.
+                    if assigned.is_none() && !alive && !port_free(port).await && port < preferred_port.saturating_add(PORT_SPAN) {
                         from = port + 1;
                         continue 'attempt;
                     }
-                    let detail = start_failure_detail(error.message(), &log_text);
+                    // A postmaster another starter began beside this one (one that took no spawn lock) holds the directory: it is followed.
+                    if let Some(winner) = settle_leftover_postmaster(lane, &data_dir, start, launch, cancel).await? {
+                        return Ok(launch.established(Self { runtime, data_dir, port: winner, lane, processes }));
+                    }
+                    let detail = start_failure_detail(&error.message(), &refused, written);
                     return Err(MemoryError::Runtime(format!("pg_ctl start failed: {detail}")));
                 }
-                if tokio::time::Instant::now() >= deadline {
-                    let log_text = fsio::read_to_string(lane, &log).await.unwrap_or_default();
-                    let detail = start_failure_detail(output.text().unwrap_or_default(), &log_text);
-                    let detail = if detail.is_empty() { "(readiness probe timed out after 30s; no pg_ctl or postgres log output)".to_owned() } else { detail };
+                let past = tokio::time::Instant::now() >= deadline;
+                // Nor is a start given up on while `pg_ctl` still runs: its postmaster may not have written its file yet.
+                if past && !opening && !output.launching() {
+                    let logged = fsio::read(lane, &log).await.unwrap_or_default();
+                    let said = format!("no session was accepted within {} s\n{}", START_DEADLINE.as_secs(), output.text().unwrap_or_default());
+                    let detail = start_failure_detail(&said, &refused, logged.get(logged_before..).unwrap_or_default());
                     return Err(Self { runtime, data_dir, port, lane, processes }
                         .abandon(MemoryError::Runtime(format!("pg_ctl start failed: {detail}")))
                         .await);
                 }
-                // A stop does not end this wait: a postmaster that is coming up has not written its pid file yet, so a
-                // stop now would miss it. It is waited for (30 s at most) and the caller, which sees the stop, stops it.
-                mixdog_rt::time::sleep(READY_POLL).await;
+                if past && !waited {
+                    waited = true;
+                    mixdog_rt::memory_stderr!("[supervisor-pg] postmaster still starting after {} s — awaiting it", START_DEADLINE.as_secs());
+                }
+                tokio::select! {
+                    () = cancel.cancelled(), if !cancelled => cancelled = true,
+                    () = mixdog_rt::time::sleep(READY_POLL) => {}
+                }
             }
         }
     }
@@ -1004,30 +1617,6 @@ impl PgCluster {
         error
     }
 
-    /// `attachRaceWinner`: probes `pg_ctl status` (3 s), then waits up to 15 s for the winner's
-    /// postmaster to accept connections; its port when it does.
-    async fn await_race_winner(runtime: &PgRuntime, processes: &Processes, lane: DurabilityIo, data_dir: &Path) -> Option<u16> {
-        mixdog_rt::memory_stderr!("[pg-process] pg_ctl start: \"another server might be running\" — probing status");
-        match runtime.status(processes, data_dir).await {
-            Ok(running) => tracing::info!(running, "[pg-process] pg_ctl status after a lost start race"),
-            Err(error) => tracing::info!(error = %error.message(), "[pg-process] pg_ctl status after a lost start race"),
-        }
-        let deadline = tokio::time::Instant::now() + EXISTING_WAIT;
-        loop {
-            if let Some(port) = read_postmaster_port(lane, data_dir).await
-                && healthcheck(port).await
-            {
-                let pid = read_postmaster_pid(lane, data_dir).await.unwrap_or_default();
-                mixdog_rt::memory_stderr!("[pg-process] attaching to race winner pid={pid} port={port}");
-                return Some(port);
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return None;
-            }
-            mixdog_rt::time::sleep(READY_POLL).await;
-        }
-    }
-
     /// `initdb`, then the configuration appended. The cancel and the core's kill-on-close job end an `initdb` in progress, and a `pgdata` it left
     /// half made (`PG_VERSION`, no `postgres` database) would be taken for a cluster by every later start.
     /// So the cluster is made in `pgdata.init` and becomes `pgdata` in one rename once both steps are done: an init that is ended leaves no `pgdata`,
@@ -1036,7 +1625,8 @@ impl PgCluster {
         let staging = data_dir.with_extension("init");
         // `data_dir` holds no cluster here (no `PG_VERSION`): an empty one, which earlier builds made before `initdb`, is removed, and one that holds
         // anything is renamed aside (kept, never deleted) and told to the user, where Node's `initdb` refuses it for good (a deliberate difference).
-        // What an ended init left in `staging` is never a cluster.
+        // What an ended init left in `staging` is never a cluster, and is removed whole, a `postmaster.pid` its bootstrap backend wrote included:
+        // what a pid file proves of its writer is asked of the published cluster's only.
         quarantine_without_cluster(lane, data_dir).await?;
         remove_dir_with_retry(lane, &staging, true).await?;
         let share = ShareDir::prepare(lane, processes, runtime).await?;
@@ -1072,10 +1662,15 @@ impl PgCluster {
         &self.data_dir
     }
 
+    /// The cluster as every connection to it must prove it serves ([`db::Served`]).
+    pub(crate) fn served(&self) -> db::Served {
+        db::Served { port: self.port, data_dir: self.data_dir.clone(), lane: self.lane }
+    }
+
     /// The cluster of `<profile>/pgdata` on `port` as a start would hand it over, without starting anything.
     #[cfg(test)]
     pub(crate) fn over(runtime: PgRuntime, profile: &Path, port: u16, lane: DurabilityIo, processes: Processes) -> Self {
-        Self { runtime, data_dir: profile.join("pgdata"), port, lane, processes }
+        Self { runtime, data_dir: profile.join(DATA_DIR), port, lane, processes }
     }
 
     /// `stopPg`: bounded fast shutdown, open transactions roll back and clients disconnect.
@@ -1117,17 +1712,17 @@ pub enum StopDispatch {
     Failed(String),
 }
 
-/// The whole dispatch's bound: the target's pid (from the record, else one read of `postmaster.pid`), the liveness check and the delivery. On Windows
-/// the delivery is `pg_ctl stop -W`, which only sends the signal (`pgkill` over the postmaster's signal pipe) and exits.
+/// The whole dispatch's bound: the target (from the record, else one read of `postmaster.pid`), the proof of its writer and the delivery. On
+/// Windows the delivery is `pg_ctl stop -W`, which only sends the signal (`pgkill` over the postmaster's signal pipe) and exits.
 const DISPATCH_LIMIT: Duration = Duration::from_secs(3);
 
-/// Replaces the next pid read of a dispatch (a stalled lane, a failing read).
+/// Replaces the next read of `postmaster.pid` of a dispatch (a stalled lane, a failing read).
 #[cfg(test)]
-pub(crate) static PID_READ: std::sync::Mutex<Option<futures::future::BoxFuture<'static, std::io::Result<Option<u32>>>>> = std::sync::Mutex::new(None);
+pub(crate) static PID_READ: std::sync::Mutex<Option<futures::future::BoxFuture<'static, std::io::Result<Writer>>>> = std::sync::Mutex::new(None);
 
-/// The pid line of `postmaster.pid`: `Ok(None)` only when there is no pid file (or it holds no line yet); any other failure is an error, never
-/// absence.
-async fn read_pid_checked(lane: DurabilityIo, data_dir: &Path) -> std::io::Result<Option<u32>> {
+/// What `postmaster.pid` says of its writer: [`Writer::None`] only when there is no pid file (or it holds no line yet); any other failure is an
+/// error, never absence.
+async fn read_writer_checked(lane: DurabilityIo, data_dir: &Path) -> std::io::Result<Writer> {
     #[cfg(test)]
     {
         let replaced = PID_READ.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -1135,31 +1730,51 @@ async fn read_pid_checked(lane: DurabilityIo, data_dir: &Path) -> std::io::Resul
             return read.await;
         }
     }
-    match fsio::read_to_string(lane, &data_dir.join("postmaster.pid")).await {
-        Ok(text) => match text.lines().next().map(str::trim).filter(|line| !line.is_empty()) {
-            None => Ok(None),
-            Some(line) => line.parse().map(Some).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    match read_pid_file(lane, data_dir).await {
+        Ok(text) => checked_writer(&text, data_dir),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Writer::None),
         Err(error) => Err(error),
     }
 }
 
-/// The postmaster's pid as recorded in `data_dir` now (the opening records it once its cluster is attached or started).
+/// The postmaster `data_dir`'s `postmaster.pid` names when it is the file's proven writer: the opening records it once its cluster is attached or
+/// started, so the stop proves it again without a file read.
+pub(crate) async fn recorded_postmaster(lane: DurabilityIo, data_dir: &Path) -> std::io::Result<Option<Postmaster>> {
+    Ok(match read_writer_checked(lane, data_dir).await? {
+        Writer::Alive(postmaster) => Some(postmaster),
+        Writer::None | Writer::Gone(_) | Writer::Unproven(_) => None,
+    })
+}
+
+/// The pid line of `data_dir`'s `postmaster.pid`.
+#[cfg(test)]
 pub(crate) async fn recorded_pid(lane: DurabilityIo, data_dir: &Path) -> std::io::Result<Option<u32>> {
-    read_pid_checked(lane, data_dir).await
+    Ok(read_postmaster(lane, data_dir).await.pid)
+}
+
+/// The pid a stop may signal for `writer`, or the outcome that ends the stop: a writer proven gone is absent, one that cannot be proven is never
+/// signalled, and `missing` is the outcome when the file names none.
+fn signalled(writer: Writer, missing: StopDispatch) -> std::result::Result<u32, StopDispatch> {
+    match writer {
+        Writer::Alive(postmaster) => Ok(postmaster.pid),
+        Writer::None => Err(missing),
+        Writer::Gone(_) => Err(StopDispatch::AlreadyAbsent),
+        Writer::Unproven(pid) => {
+            Err(StopDispatch::Failed(format!("the start of PID {pid} cannot be read, so it cannot be told from another process: it was not signalled")))
+        }
+    }
 }
 
 /// Delivers PostgreSQL's fast-shutdown request (`SIGINT`) to the postmaster of `data_dir` and returns without waiting for it to exit: one bounded
-/// step ([`DISPATCH_LIMIT`]) that always ends in an outcome. `known` is the pid the stop's record holds; without one the pid file is read, and
-/// `missing` is the outcome when it names none. A failed read is `Failed`, never absence. Unix signals the pid directly; Windows has no signals, so
-/// `pg_ctl stop -m fast -W` (no wait) delivers it.
+/// step ([`DISPATCH_LIMIT`]) that always ends in an outcome. `known` is the postmaster the stop's record holds, proven again here; without one the
+/// pid file is read and its writer proven, and `missing` is the outcome when it names none. A failed read is `Failed`, never absence. Unix signals
+/// the pid directly; Windows has no signals, so `pg_ctl stop -m fast -W` (no wait) delivers it.
 pub(crate) async fn dispatch_fast_stop(
     runtime: &PgRuntime,
     processes: &Processes,
     lane: DurabilityIo,
     data_dir: &Path,
-    known: Option<u32>,
+    known: Option<Postmaster>,
     missing: StopDispatch,
 ) -> StopDispatch {
     let delivery = deliver_fast_stop(runtime, processes, lane, data_dir, known, missing);
@@ -1175,27 +1790,23 @@ async fn deliver_fast_stop(
     processes: &Processes,
     lane: DurabilityIo,
     data_dir: &Path,
-    known: Option<u32>,
+    known: Option<Postmaster>,
     missing: StopDispatch,
 ) -> StopDispatch {
-    let pid = match known {
-        Some(pid) => pid,
-        None => match read_pid_checked(lane, data_dir).await {
-            Ok(Some(pid)) => pid,
-            Ok(None) => return missing,
+    let writer = match known {
+        Some(postmaster) => postmaster.now(data_dir),
+        None => match read_writer_checked(lane, data_dir).await {
+            Ok(writer) => writer,
             Err(error) => return StopDispatch::Failed(format!("reading postmaster.pid failed: {error}")),
         },
     };
-    if !mixdog_statefile::process_exists(pid) {
-        return StopDispatch::AlreadyAbsent;
-    }
+    let pid = match signalled(writer, missing) {
+        Ok(pid) => pid,
+        Err(outcome) => return outcome,
+    };
     #[cfg(unix)]
     {
-        // A pid the OS handed to another program since is no postmaster (`isPostmasterAlive`): it is never signalled.
-        if !is_postgres_pid(processes, pid).await {
-            return StopDispatch::AlreadyAbsent;
-        }
-        // SAFETY: a signal to the pid of the stop's record (or the data directory's pid file), checked alive and a postgres just above.
+        // SAFETY: a signal to the proven writer of the data directory's pid file.
         if unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) } == 0 {
             return StopDispatch::Dispatched { pid };
         }
@@ -1216,7 +1827,8 @@ async fn deliver_fast_stop(
     }
 }
 
-/// What the stop must reach: nothing, a start handed to the OS whose cluster is not known ready, or a cluster attached to or started (its pid once known).
+/// What the stop must reach: nothing, a start handed to the OS whose cluster is not known ready, or a cluster attached to or started (its postmaster
+/// once known).
 #[derive(Clone, Default)]
 pub(crate) enum StopTarget {
     #[default]
@@ -1224,7 +1836,7 @@ pub(crate) enum StopTarget {
     Handed(PgRuntime),
     Cluster {
         runtime: PgRuntime,
-        pid: Option<u32>,
+        postmaster: Option<Postmaster>,
     },
 }
 
@@ -1248,44 +1860,36 @@ enum Initiated {
     },
 }
 
-/// The pid a stop signals: `known`, else the first line of `postmaster.pid`; the outcome that ends the stop when there is none.
+/// The pid a stop signals: `known`'s, else that of `postmaster.pid`'s writer, each proven its writer now ([`signalled`]); the outcome that ends the
+/// stop when there is none.
 #[allow(clippy::disallowed_methods, reason = "one synchronous read of the small pid file, inside the transition's step, which must not await")]
-fn stop_target_pid(data_dir: &Path, known: Option<u32>) -> std::result::Result<u32, StopDispatch> {
-    if let Some(pid) = known {
-        return Ok(pid);
-    }
-    match std::fs::read_to_string(data_dir.join("postmaster.pid")) {
-        Ok(text) => match text.lines().next().map(str::trim).filter(|line| !line.is_empty()).map(str::parse::<u32>) {
-            Some(Ok(pid)) => Ok(pid),
-            None => Err(StopDispatch::AlreadyAbsent),
-            Some(Err(error)) => Err(StopDispatch::Failed(format!("reading postmaster.pid failed: {error}"))),
+fn stop_target_pid(data_dir: &Path, known: Option<Postmaster>) -> std::result::Result<u32, StopDispatch> {
+    let writer = match known {
+        Some(postmaster) => postmaster.now(data_dir),
+        // Bytes, as `read_pid_file` reads them: the data directory line is in the system code page.
+        None => match std::fs::read(data_dir.join("postmaster.pid")).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) {
+            Ok(text) => checked_writer(&text, data_dir).map_err(|error| StopDispatch::Failed(format!("reading postmaster.pid failed: {error}")))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Writer::None,
+            Err(error) => return Err(StopDispatch::Failed(format!("reading postmaster.pid failed: {error}"))),
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(StopDispatch::AlreadyAbsent),
-        Err(error) => Err(StopDispatch::Failed(format!("reading postmaster.pid failed: {error}"))),
-    }
+    };
+    signalled(writer, StopDispatch::AlreadyAbsent)
 }
 
 /// Starts the fast-stop delivery to the postmaster of `data_dir` synchronously, for a transition that finds the stop already decided: nothing here
-/// awaits, so neither revocation nor an executor that stops driving tasks can hold it back. The pid is `known` or read from the pid file (one small
-/// synchronous read). Unix signals the postmaster directly; Windows spawns `pg_ctl stop -m fast -W`, whose child the record owns and the controller
-/// collects within [`DISPATCH_LIMIT`].
-#[allow(clippy::disallowed_methods, reason = "one synchronous read of the small pid file, inside the transition's step, which must not await")]
+/// awaits, so neither revocation nor an executor that stops driving tasks can hold it back. The pid is `known`'s or that of the pid file's writer
+/// (one small synchronous read), proven either way. Unix signals the postmaster directly; Windows spawns `pg_ctl stop -m fast -W`, whose child the
+/// record owns and the controller collects within [`DISPATCH_LIMIT`].
+#[allow(clippy::disallowed_methods, reason = "the delivery starts inside the transition's step, which must not await")]
 #[cfg_attr(unix, allow(unused_variables, reason = "the runtime delivers the signal on Windows only"))]
-fn initiate_fast_stop(runtime: &PgRuntime, data_dir: &Path, known: Option<u32>) -> Initiated {
+fn initiate_fast_stop(runtime: &PgRuntime, data_dir: &Path, known: Option<Postmaster>) -> Initiated {
     let pid = match stop_target_pid(data_dir, known) {
         Ok(pid) => pid,
         Err(outcome) => return Initiated::Done(outcome),
     };
-    if !mixdog_statefile::process_exists(pid) {
-        return Initiated::Done(StopDispatch::AlreadyAbsent);
-    }
     #[cfg(unix)]
     {
-        // A pid the OS handed to another program is no postmaster: it is never signalled (`is_postgres_pid`, read without a child process here).
-        if !postgres_named(pid) {
-            return Initiated::Done(StopDispatch::AlreadyAbsent);
-        }
-        // SAFETY: a signal to the pid of the stop's record (or the data directory's pid file), checked alive and a postgres just above.
+        // SAFETY: a signal to the proven writer of the data directory's pid file.
         if unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) } == 0 {
             return Initiated::Done(StopDispatch::Dispatched { pid });
         }
@@ -1304,7 +1908,6 @@ fn initiate_fast_stop(runtime: &PgRuntime, data_dir: &Path, known: Option<u32>) 
         let spawned = std::process::Command::new(runtime.bin("pg_ctl"))
             .args(["stop", "-m", "fast", "-W", "-D"])
             .arg(data_dir)
-            .env_clear()
             .envs(runtime.env())
             .current_dir(&runtime.dir)
             .stdin(std::process::Stdio::null())
@@ -1316,28 +1919,6 @@ fn initiate_fast_stop(runtime: &PgRuntime, data_dir: &Path, known: Option<u32>) 
             Ok(child) => Initiated::Running { pid, child: Box::new(child) },
             Err(error) => Initiated::Done(StopDispatch::Failed(format!("pg_ctl failed: {error}"))),
         }
-    }
-}
-
-/// Whether `pid`'s process is named postgres, read without a child process (Linux procfs, macOS `proc_name`); unreadable is taken as postgres.
-#[cfg(unix)]
-#[allow(clippy::disallowed_methods, reason = "Linux only: one read of procfs, which is memory and not a disk")]
-fn postgres_named(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_to_string(format!("/proc/{pid}/comm")).map_or(true, |comm| comm.contains("postgres"))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut name = [0u8; 256];
-        // SAFETY: the buffer and its length are this function's own.
-        let len = unsafe { libc::proc_name(pid as libc::c_int, name.as_mut_ptr().cast(), name.len() as u32) };
-        len <= 0 || String::from_utf8_lossy(&name[..len as usize]).contains("postgres")
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = pid;
-        true
     }
 }
 
@@ -1356,11 +1937,13 @@ impl Initiated {
                             if !mixdog_statefile::process_exists(pid) {
                                 return StopDispatch::AlreadyAbsent;
                             }
-                            let mut text = String::new();
+                            // `pg_ctl` names the data directory in the system code page.
+                            let mut said = Vec::new();
                             if let Some(mut stderr) = child.stderr.take() {
-                                let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+                                let _ = std::io::Read::read_to_end(&mut stderr, &mut said);
                             }
-                            let text = text.trim();
+                            let said = system_text(&said);
+                            let text = said.trim();
                             return StopDispatch::Failed(format!("pg_ctl failed: {}", if text.is_empty() { status.to_string() } else { text.to_owned() }));
                         }
                         Ok(None) if tokio::time::Instant::now() < until => mixdog_rt::time::sleep(Duration::from_millis(20)).await,
@@ -1405,13 +1988,13 @@ impl StopRecord {
         self.state().target = StopTarget::Handed(runtime.clone());
     }
 
-    /// A cluster attached to or started is ready (its pid possibly not known yet). Synchronous, under the lock: after the stop's decision it starts
-    /// the delivery itself, in this step ([`initiate_fast_stop`]), and the record owns what it started.
-    pub(crate) fn reached(&self, runtime: &PgRuntime, pid: Option<u32>) {
+    /// A cluster attached to or started is ready (its postmaster possibly not known yet). Synchronous, under the lock: after the stop's decision it
+    /// starts the delivery itself, in this step ([`initiate_fast_stop`]), and the record owns what it started.
+    pub(crate) fn reached(&self, runtime: &PgRuntime, postmaster: Option<Postmaster>) {
         let mut state = self.state();
-        state.target = StopTarget::Cluster { runtime: runtime.clone(), pid };
+        state.target = StopTarget::Cluster { runtime: runtime.clone(), postmaster };
         if state.decided && self.owned && state.late.is_none() {
-            state.late = Some(initiate_fast_stop(runtime, &self.data_dir, pid));
+            state.late = Some(initiate_fast_stop(runtime, &self.data_dir, postmaster));
         }
     }
 
@@ -1421,10 +2004,10 @@ impl StopRecord {
         self.state().decided
     }
 
-    /// The pid of the cluster reached, once read.
-    pub(crate) fn known_pid(&self, pid: u32) {
-        if let StopTarget::Cluster { pid: known @ None, .. } = &mut self.state().target {
-            *known = Some(pid);
+    /// The postmaster of the cluster reached, once read.
+    pub(crate) fn known_postmaster(&self, postmaster: Postmaster) {
+        if let StopTarget::Cluster { postmaster: known @ None, .. } = &mut self.state().target {
+            *known = Some(postmaster);
         }
     }
 
@@ -1433,14 +2016,15 @@ impl StopRecord {
         self.state().target = StopTarget::None;
     }
 
-    /// A start that failed: the record keeps what is left. Only evidence that no postmaster runs clears it; a postmaster that survived its start's
-    /// cleanup is recorded as reached (with its pid), and a failed read keeps the start unresolved.
+    /// A start that failed: the record keeps what is left. Only evidence that no postmaster runs (no pid file, or one whose writer is proven gone)
+    /// clears it; a postmaster that survived its start's cleanup is recorded as reached (with its proof), and a failed read or a writer that cannot
+    /// be proven keeps the start unresolved.
     pub(crate) async fn failed_start(&self) {
         let StopTarget::Handed(runtime) = self.state().target.clone() else { return };
-        let read = mixdog_rt::time::timeout(DISPATCH_LIMIT, read_pid_checked(self.lane, &self.data_dir)).await;
+        let read = mixdog_rt::time::timeout(DISPATCH_LIMIT, read_writer_checked(self.lane, &self.data_dir)).await;
         match read {
-            Ok(Ok(Some(pid))) if mixdog_statefile::process_exists(pid) => self.reached(&runtime, Some(pid)),
-            Ok(Ok(_)) => {
+            Ok(Ok(Writer::Alive(postmaster))) => self.reached(&runtime, Some(postmaster)),
+            Ok(Ok(Writer::None | Writer::Gone(_))) => {
                 let mut state = self.state();
                 if matches!(state.target, StopTarget::Handed(_)) {
                     state.target = StopTarget::None;
@@ -1463,7 +2047,7 @@ impl StopRecord {
         let (runtime, known, missing) = match target {
             StopTarget::None => return StopDispatch::NothingOpened,
             StopTarget::Handed(runtime) => (runtime, None, StopDispatch::ExternalStartUnresolved),
-            StopTarget::Cluster { runtime, pid } => (runtime, pid, StopDispatch::AlreadyAbsent),
+            StopTarget::Cluster { runtime, postmaster } => (runtime, postmaster, StopDispatch::AlreadyAbsent),
         };
         dispatch_fast_stop(&runtime, &self.processes, self.lane, &self.data_dir, known, missing).await
     }

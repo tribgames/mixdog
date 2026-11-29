@@ -1,3 +1,4 @@
+import { caughtNotice, type ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 
 export function errorMessage(reason: unknown): string {
@@ -22,8 +23,8 @@ export function isDocumentWrongPassword(reason: unknown): boolean {
 
 /** Why a document preview failed, in the UI language. The runtime words the
  *  "no LibreOffice or Microsoft Office" and password failures in English with
- *  a stable code; every other failure keeps the text it carried. */
-export function documentPreviewError(reason: unknown): string {
+ *  a stable code; every other failure stays the raw failure. */
+export function documentPreviewError(reason: unknown): ScreenNotice {
   const message = errorMessage(reason);
   if (/OFFICE_PREVIEW_(PASSWORD_PROTECTED|PASSWORD_UNSUPPORTED|PASSWORD_CORRUPT|WRONG_PASSWORD)/.test(message)) {
     return t("This file is password-protected and can't be previewed.");
@@ -35,14 +36,14 @@ export function documentPreviewError(reason: unknown): string {
     ? t(
         'Previewing Office files needs LibreOffice or Microsoft Office, and neither was found. To install LibreOffice, open Extensions → Built-in → Office and choose Install, then try again.'
       )
-    : message;
+    : { error: reason };
 }
 
 /** A read, stat or write that finds no file means the tab outlived its path
  *  (deleted, or renamed outside this editor): say so instead of the raw
  *  ENOENT text. */
-export function fileAccessError(reason: unknown): string {
-  return isFileGone(reason) ? t('File was deleted or renamed on disk.') : errorMessage(reason);
+export function fileAccessError(reason: unknown): ScreenNotice {
+  return isFileGone(reason) ? t('File was deleted or renamed on disk.') : caughtNotice(reason);
 }
 
 /** The path no longer names a file. Errors cross IPC as message text only. */

@@ -2236,6 +2236,13 @@ test('inspect lays the pane frames out at the requested viewport, reads only the
     webContents: {
       id: 7,
       isDestroyed: () => false,
+      getZoomFactor: () => 1,
+      capturePage: async () => ({
+        isEmpty: () => false,
+        getSize: () => ({ width: 16, height: 10 }),
+        toBitmap: () => Buffer.from([1]),
+        toPNG: () => Buffer.from('png'),
+      }),
       once() {},
       on() {},
       session: { webRequest: { onBeforeRequest() {}, onCompleted() {}, onErrorOccurred() {} } },
@@ -2410,6 +2417,9 @@ test('a reload that finds its file gone after its session was deleted publishes 
     }, ms);
   };
   const { deps, events, watched } = fakeDeps({ reloadDebounceMs: RETRY_MS });
+  const warns = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warns.push(args.join(' '));
   service = createVisualizeService(deps);
   try {
     await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } });
@@ -2421,7 +2431,12 @@ test('a reload that finds its file gone after its session was deleted publishes 
     await new Promise((resolve) => realSetTimeout(resolve, 150));
     assert.equal(events.length, published, 'no missing-file publish for the deleted session');
     assert.equal(retries, -1, 'no retry timer armed after the release');
+    assert.ok(
+      warns.every((line) => !line.includes('visualize reload failed:')),
+      `unexpected reload-failed warning: ${JSON.stringify(warns)}`
+    );
   } finally {
+    console.warn = origWarn;
     globalThis.setTimeout = realSetTimeout;
     service.dispose();
     cleanup();

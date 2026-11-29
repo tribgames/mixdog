@@ -216,9 +216,9 @@ pub fn credentials_from_key_response(doc: &JsonValue, access_token: &str) -> Res
 fn request_error(url: &str, kind: &str, error: &ProviderError) -> LoginFailure {
     if error.timed_out {
         let host = url::Url::parse(url).ok().and_then(|parsed| parsed.host_str().map(str::to_owned)).unwrap_or_default();
-        return failed("timeout", format!("[muse-code-oauth] request to {host} timed out"));
+        return failed("timeout", format!("Muse Code request to {host} timed out"));
     }
-    failed(kind, format!("[muse-code-oauth] {kind} request failed: {}", muse_prefix(&error.message, &[], 300)))
+    failed(kind, format!("Muse Code {kind} request failed: {}", muse_prefix(&error.message, &[], 300)))
 }
 
 /// Mints the Model API key for a fresh account token.

@@ -142,6 +142,10 @@ pub fn kind_from_code(code: &str) -> Option<ErrorKind> {
         | "organization_spend_limit_exceeded"
         | "project_spend_limit_exceeded"
         | "organization_usage_limit_exceeded"
+        | "spend_limit_exceeded"
+        | "spending_limit_exceeded"
+        | "monthly_spend_limit_exceeded"
+        | "billing_disabled"
         | "billing_not_active"
         | "billing_hard_limit_reached"
         | "payment_required"
@@ -314,6 +318,21 @@ mod tests {
         assert_eq!(kind_of(&facts), ErrorKind::Billing);
         let facts = Facts { status: Some(400), code: Some("context_length_exceeded"), ..Facts::default() };
         assert_eq!(kind_of(&facts), ErrorKind::ContextOverflow);
+    }
+
+    #[test]
+    fn structured_spend_cap_and_billing_codes_classify_as_billing() {
+        for code in [
+            "spend_limit_exceeded",
+            "spending_limit_exceeded",
+            "monthly_spend_limit_exceeded",
+            "billing_disabled",
+            "organization_spend_limit_exceeded",
+            "project_spend_limit_exceeded",
+        ] {
+            let facts = Facts { status: Some(429), code: Some(code), ..Facts::default() };
+            assert_eq!(kind_of(&facts), ErrorKind::Billing, "{code}");
+        }
     }
 
     #[test]

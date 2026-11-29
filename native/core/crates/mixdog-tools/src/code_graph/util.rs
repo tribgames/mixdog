@@ -18,7 +18,11 @@ pub(super) fn head_chars(value: &str, n: usize) -> &str {
 /// Dictionary order of paths and names: case-insensitive first, lowercase before uppercase on
 /// a tie.
 pub(super) fn name_cmp(a: &str, b: &str) -> Ordering {
-    a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| b.cmp(a))
+    if a.is_ascii() && b.is_ascii() {
+        a.bytes().map(|c| c.to_ascii_lowercase()).cmp(b.bytes().map(|c| c.to_ascii_lowercase())).then_with(|| b.cmp(a))
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| b.cmp(a))
+    }
 }
 
 /// A list bounded for the model, with the truncation announced.

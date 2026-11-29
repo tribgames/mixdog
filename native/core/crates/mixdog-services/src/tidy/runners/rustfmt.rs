@@ -1,20 +1,24 @@
-//! rustfmt, one file at a time through stdin: given a path, rustfmt also formats, and in fix mode
-//! rewrites, every out-of-line module that file declares, whether or not it was asked for, and a
-//! module that does not parse fails the file that names it. On stdin it formats that text alone
-//! and exits non-zero only when it could not. What stdin cannot tell it is where the file is:
-//! the edition `cargo fmt` reads from the file's package manifest, and the configuration rustfmt
-//! looks for from the file's directory upward. Both are read here and passed along, unless the
-//! project's own arguments already say them: rustfmt refuses an option given twice. Nor can it
-//! tell whether `cargo fmt` formats the file at all; [`select`] asks cargo and rustfmt that.
+//! rustfmt. A check is what `cargo fmt --all -- --check` says: [`select`] runs rustfmt over the
+//! target roots cargo lists, many at a time, and reads which files it formats and would change;
+//! a file in no package cargo can load is checked alone, as `rustfmt --check <file>` checks it.
+//! Either way rustfmt finds each file's configuration and newline style itself.
+//!
+//! A fix is given the files its check named and writes them one at a time through stdin: given a
+//! path, rustfmt also rewrites every out-of-line module that file declares, whether or not it was
+//! asked for. On stdin it formats that text alone and prints exactly what it would write there,
+//! line endings included. What stdin cannot tell it is where the file is: the edition `cargo fmt`
+//! reads from the file's package manifest, and the configuration rustfmt looks for from the
+//! file's directory upward. Both are read here and passed along, unless the project's own
+//! arguments already say them: rustfmt refuses an option given twice.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 
-use super::rustfmt_modules::{Verdict, select};
+use super::rustfmt_modules::{Verdict, check_alone, select};
 use super::shared::*;
-use super::stdin::{configured, format_each};
+use super::stdin::{LineEndings, configured, format_each};
 use crate::lane::on_lane;
 
 /// A manifest by directory: `None` where there is none, the reason where it cannot be used.
@@ -98,41 +102,69 @@ fn places_of(cwd: &Path, files: &[String], given: (bool, bool)) -> Vec<Result<Pl
     files.iter().map(place).collect()
 }
 
-/// Formats the files `cargo fmt` formats; the others of its packages are the engine's ignored.
-async fn run(req: &RunRequest, write: bool) -> RunnerResult {
+fn record(result: &mut RunnerResult, file: &str, changed: bool, line_endings: bool) {
+    if changed {
+        result.changed_files.push(file.to_owned());
+    } else if line_endings {
+        result.line_endings.push(file.to_owned());
+    }
+}
+
+/// What `cargo fmt` would change in the requested files; the files of its packages it does not
+/// format are the engine's ignored.
+async fn check(req: &RunRequest) -> RunnerResult {
     let selection = match select(req).await {
         Ok(selection) => selection,
         Err(why) => return engine_stopped(why),
     };
-    let (mut files, mut ignored, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
-    for (file, verdict) in req.files.iter().cloned().zip(selection.verdicts) {
+    let (mut result, mut alone, mut checked) = (RunnerResult::default(), Vec::new(), 0);
+    for (file, verdict) in req.files.iter().zip(selection.verdicts) {
         match verdict {
-            Verdict::Format => files.push(file),
-            Verdict::NotFormatted => ignored.push(file),
-            Verdict::Unknown(why) => unknown.push((file, why)),
+            Verdict::Checked { changed, line_endings } => {
+                checked += 1;
+                record(&mut result, file, changed, line_endings);
+            }
+            Verdict::Alone => alone.push(file.clone()),
+            Verdict::NotFormatted => result.ignored.push(file.clone()),
+            Verdict::Unknown(why) => result.unprocessed.push((file.clone(), why)),
         }
     }
-    let req = RunRequest {
-        files,
-        cwd: req.cwd.clone(),
-        bin: req.bin.clone(),
-        args: req.args.clone(),
-        timeout: req.timeout,
-        cancel: req.cancel.clone(),
-        module_path: req.module_path.clone(),
-        spawn: req.spawn.clone(),
-        files_per_spawn: req.files_per_spawn,
-        lane: req.lane,
-    };
-    let mut result = format_files(&req, write).await;
-    result.ignored.extend(ignored);
-    result.unprocessed.extend(unknown);
+    if !alone.is_empty() {
+        let (cwd, files, given) = (req.cwd.clone(), alone.clone(), configured(req, "--edition"));
+        let Ok(places) = on_lane(req.lane, move || places_of(&cwd, &files, (given, true))).await else {
+            return engine_stopped("rustfmt could not run: its lane did not read the package manifests".to_owned());
+        };
+        let mut runnable = Vec::new();
+        for (file, place) in alone.into_iter().zip(places) {
+            match place {
+                Ok(place) => runnable.push((file, place.edition)),
+                Err(why) => result.unprocessed.push((file, why)),
+            }
+        }
+        let (paths, walked) = match check_alone(req, &runnable).await {
+            Ok(found) => found,
+            Err(why) => return engine_stopped(why),
+        };
+        for ((file, _), path) in runnable.iter().zip(&paths) {
+            if walked.reached.contains(path) {
+                checked += 1;
+                record(&mut result, file, walked.changed.contains(path), walked.line_endings.contains(path));
+            } else if let Some((_, said)) = walked.failed.iter().find(|(root, _)| root == path) {
+                result.unprocessed.push((file.clone(), format!("rustfmt could not check it: {said}")));
+            } else {
+                // rustfmt was given the file and formatted nothing of it: its configuration leaves it out.
+                result.ignored.push(file.clone());
+            }
+        }
+    }
+    result.files_checked = Some(checked);
     if !selection.notes.is_empty() {
         result.note = Some(selection.notes.join("; "));
     }
     result
 }
 
+/// Writes rustfmt's text for each file, as it would write the file itself.
 async fn format_files(req: &RunRequest, write: bool) -> RunnerResult {
     let (cwd, files) = (req.cwd.clone(), req.files.clone());
     let given = (configured(req, "--edition"), configured(req, "--config-path"));
@@ -151,7 +183,8 @@ async fn format_files(req: &RunRequest, write: bool) -> RunnerResult {
         args.extend(["--emit".to_owned(), "stdout".to_owned()]);
         Ok(args)
     };
-    format_each(req, "rustfmt", write, &plan).await
+    // What rustfmt prints on stdout is what it writes to the file, its newline style applied.
+    format_each(req, "rustfmt", write, LineEndings::Engine, &plan).await
 }
 
 pub struct Rustfmt;
@@ -162,10 +195,11 @@ impl Runner for Rustfmt {
         "rustfmt"
     }
     async fn check(&self, req: &RunRequest) -> RunnerResult {
-        run(req, false).await
+        check(req).await
     }
+    /// Given the files its check named: `cargo fmt` formats them, so none is selected again.
     async fn fix(&self, req: &RunRequest) -> RunnerResult {
-        run(req, true).await
+        format_files(req, true).await
     }
 }
 
@@ -227,10 +261,10 @@ mod tests {
         (dir, spawn, req)
     }
 
-    /// The arguments rustfmt got for each file, by the file's text.
+    /// The arguments a fix gave rustfmt for each file, by the file's text.
     async fn flags(files: &[(&str, &str)], sources: &[&str]) -> Vec<(String, String)> {
         let (_dir, spawn, req) = project(files, sources);
-        assert_eq!(Rustfmt.check(&req).await.files_checked, Some(sources.len()));
+        assert_eq!(Rustfmt.fix(&req).await.files_checked, Some(sources.len()));
         let mut calls: Vec<(String, String)> = spawn.0.lock().unwrap().iter().map(|(args, _, source)| (source.clone(), args.join(" "))).collect();
         calls.sort();
         calls
@@ -274,12 +308,12 @@ mod tests {
         );
         let (_dir, spawn, mut req) = project(&tree, &["sub/src/deep/b.rs"]);
         req.args = ["--edition=2018", "--config-path", "rustfmt.toml"].map(String::from).to_vec();
-        assert_eq!(Rustfmt.check(&req).await.files_checked, Some(1));
+        assert_eq!(Rustfmt.fix(&req).await.files_checked, Some(1));
         assert_eq!(spawn.0.lock().unwrap()[0].0.join(" "), "--edition=2018 --config-path rustfmt.toml --emit stdout");
         // An edition the project gives is not looked for: a manifest tidy cannot read does not stand in the way.
         let (_dir, _spawn, mut req) = project(&[("bad/Cargo.toml", "[package\n"), ("bad/a.rs", "a")], &["bad/a.rs"]);
         req.args = vec!["--edition".to_owned(), "2021".to_owned()];
-        let out = Rustfmt.check(&req).await;
+        let out = Rustfmt.fix(&req).await;
         assert_eq!((out.files_checked, out.unprocessed.len()), (Some(1), 0));
     }
 
@@ -310,24 +344,50 @@ mod tests {
         r.stdout.lines().filter_map(|line| line.strip_prefix("Formatting ")).map(|path| std::fs::canonicalize(path).unwrap()).collect()
     }
 
-    /// What a check does with `sources` in `tree`: the texts it formats and the files it leaves out.
-    /// A file is left out exactly when `cargo fmt` run from `package` does not format it.
+    /// What a check does with `sources` in `tree`: the texts of the files it checks and the files
+    /// it leaves out. A file is left out exactly when `cargo fmt` run from `package` does not
+    /// format it, and nothing goes through stdin.
     async fn decided(tree: &[(&str, &str)], sources: &[&str], package: &str) -> (Vec<String>, Vec<String>) {
         let (dir, spawn, req) = project(tree, sources);
         let out = Rustfmt.check(&req).await;
         assert_eq!((out.error.as_deref(), out.unprocessed.as_slice()), (None, &[][..]));
-        let why = "cargo fmt does not format the ignored files: a skip attribute leaves them out or no target reaches them";
+        let why = "cargo fmt does not format these files: a skip attribute leaves them out or no target reaches them";
         assert_eq!(out.note.as_deref(), (!out.ignored.is_empty()).then_some(why));
         let by_cargo = cargo_fmt_formats(&dir.path().join(package)).await;
         for source in sources {
             let formatted_by_cargo = by_cargo.contains(&std::fs::canonicalize(dir.path().join(source)).unwrap());
             assert_eq!(formatted_by_cargo, !out.ignored.iter().any(|f| f == source), "{source}");
         }
-        let mut formatted: Vec<String> = spawn.0.lock().unwrap().iter().map(|c| c.2.clone()).collect();
+        assert!(spawn.0.lock().unwrap().is_empty(), "a check walks the targets as cargo fmt does");
+        assert_eq!(out.files_checked, Some(sources.len() - out.ignored.len()));
+        let text = |source: &&str| tree.iter().find(|(path, _)| path == source).map(|(_, text)| (*text).to_owned()).unwrap();
+        let mut formatted: Vec<String> = sources.iter().filter(|s| !out.ignored.iter().any(|f| f == *s)).map(text).collect();
         formatted.sort();
         let mut ignored = out.ignored;
         ignored.sort();
         (formatted, ignored)
+    }
+
+    /// A check says what `cargo fmt --check` says: a file it passes, its last line alone ending
+    /// in CR LF, is clean; a file whose only fault is the newline style the project sets is named
+    /// for its line endings; a misformatted one is a file to format.
+    #[tokio::test]
+    async fn a_check_agrees_with_cargo_fmt_on_line_endings() {
+        let tree = [
+            ("Cargo.toml", PACKAGE),
+            ("src/lib.rs", "mod trailing;\nmod windows;\nmod messy;\n"),
+            ("src/trailing.rs", "pub fn a() {}\n\npub fn b() {}\r\n"),
+            ("src/windows.rs", "pub fn a() {}\r\n"),
+            ("src/messy.rs", "pub fn a( ) {}\n"),
+        ];
+        let sources = ["src/trailing.rs", "src/windows.rs", "src/messy.rs"];
+        let (_dir, _spawn, req) = project(&tree, &sources);
+        let out = Rustfmt.check(&req).await;
+        assert_eq!((out.files_checked, out.changed_files, out.line_endings), (Some(3), vec!["src/messy.rs".to_owned()], vec![]));
+        let unix = [("rustfmt.toml", "newline_style = \"Unix\"\n"), tree[0], tree[1], tree[2], tree[3], tree[4]];
+        let (_dir, _spawn, req) = project(&unix, &sources);
+        let out = Rustfmt.check(&req).await;
+        assert_eq!((out.changed_files, out.line_endings), (vec!["src/messy.rs".to_owned()], vec!["src/trailing.rs".to_owned(), "src/windows.rs".to_owned()]));
     }
 
     #[tokio::test]
@@ -420,14 +480,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_package_cargo_cannot_load_has_its_files_formatted_alone() {
+    async fn a_package_cargo_cannot_load_has_its_files_checked_alone() {
         let manifest = format!("{PACKAGE}\n[dependencies]\nmissing = {{ path = \"../missing\" }}\n");
-        let tree = [("broken/Cargo.toml", manifest.as_str()), ("broken/src/lib.rs", "#[rustfmt::skip]\nmod table;\n"), ("broken/src/table.rs", "// table\n")];
-        let (_dir, spawn, req) = project(&tree, &["broken/src/table.rs"]);
+        let tree = [("broken/Cargo.toml", manifest.as_str()), ("broken/src/lib.rs", "#[rustfmt::skip]\nmod table;\n"), ("broken/src/table.rs", "fn  f() {}\n")];
+        let (_dir, _spawn, req) = project(&tree, &["broken/src/table.rs"]);
         let out = Rustfmt.check(&req).await;
-        assert_eq!((out.files_checked, out.ignored.len()), (Some(1), 0));
+        assert_eq!((out.files_checked, out.ignored.len(), out.changed_files), (Some(1), 0, vec!["broken/src/table.rs".to_owned()]));
         assert!(out.note.as_deref().is_some_and(|note| note.starts_with("cargo cannot load broken/Cargo.toml")), "{:?}", out.note);
-        assert_eq!(spawn.0.lock().unwrap()[0].2, "// table\n");
     }
 
     fn member(name: &str, more: &str) -> String {
@@ -461,10 +520,9 @@ mod tests {
             ("m/src/lib.rs", "// m\n"),
             ("tools/loose.rs", "// loose\n"),
         ];
-        let (_dir, spawn, req) = project(&tree, &["tools/loose.rs", "m/src/lib.rs"]);
+        let (_dir, _spawn, req) = project(&tree, &["tools/loose.rs", "m/src/lib.rs"]);
         let out = Rustfmt.check(&req).await;
         assert_eq!((out.files_checked, out.ignored.len(), out.unprocessed.len(), out.note), (Some(2), 0, 0, None));
-        assert!(spawn.0.lock().unwrap().iter().any(|c| c.2 == "// loose\n"));
     }
 
     #[tokio::test]
@@ -501,14 +559,14 @@ mod tests {
             ("bad/a.rs", "a"),
             ("orphan/Cargo.toml", "[package]\nname = \"o\"\nedition.workspace = true\n"),
             ("orphan/b.rs", "b"),
-            ("ok.rs", "c"),
+            ("ok.rs", "fn main() {}\n"),
         ];
-        let (_dir, spawn, req) = project(&tree, &["bad/a.rs", "orphan/b.rs", "ok.rs"]);
+        let (_dir, _spawn, req) = project(&tree, &["bad/a.rs", "orphan/b.rs", "ok.rs"]);
         let out = Rustfmt.check(&req).await;
-        assert_eq!((out.files_checked, out.error.clone()), (Some(1), None));
+        assert_eq!((out.files_checked, out.error.clone(), out.changed_files.len()), (Some(1), None, 0));
+        // rustfmt is not run on a file whose edition is unknown: that file is unprocessed for it.
         let unprocessed: Vec<&str> = out.unprocessed.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(unprocessed, ["bad/a.rs", "orphan/b.rs"]);
         assert!(out.unprocessed[0].1.contains("does not parse") && out.unprocessed[1].1.contains("no workspace manifest"), "{:?}", out.unprocessed);
-        assert_eq!(spawn.0.lock().unwrap().len(), 1, "rustfmt is not run on a file whose edition is unknown");
     }
 }

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { GithubRequest } from '../../shared/contract';
 import { confirmAction } from '../app-confirm';
 import { t } from '../i18n';
-import { ErrorNotice } from '../ErrorNotice';
+import { ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from '../ErrorNotice';
 
 type Field = {
   key: keyof GithubRequest;
@@ -106,7 +106,7 @@ export function GithubActionForm({
     ...request,
   });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const sending = useRef(false);
   const fields = FIELDS[request.action] || [];
   const label = LABELS[request.action] || request.action;
@@ -141,7 +141,7 @@ export function GithubActionForm({
           return onSubmit(next)
             .then(onClose)
             .catch((reason) => {
-              setError(String(reason instanceof Error ? reason.message : reason));
+              setError(rawNotice(reason));
             })
             .finally(() => {
               sending.current = false;
@@ -209,7 +209,7 @@ export function GithubActionForm({
           </label>
         );
       })}
-      {error && <ErrorNotice error={error} />}
+      {error && <ErrorNotice {...screenNoticeProps(error)} />}
       <div className="github-actions">
         <button type="submit" disabled={busy}>
           {t(busy ? 'Working…' : label)}

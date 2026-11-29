@@ -29,13 +29,15 @@ pub struct MediaFailure {
     pub code: Option<String>,
     /// What the provider reported before the request failed: still billed.
     pub usage: Option<Box<Value>>,
+    /// When a usage window reopens (ISO time), if the provider reported one.
+    pub resets_at: Option<String>,
     /// Nothing was sent because of the reference images: every blocker, which the job's snapshot names one by one.
     pub refusal: Option<Box<mixdog_image_egress::NotSent>>,
 }
 
 impl MediaFailure {
     pub fn new(message: impl Into<String>, code: &str) -> Self {
-        Self { message: message.into(), code: Some(code.to_owned()), usage: None, refusal: None }
+        Self { message: message.into(), code: Some(code.to_owned()), usage: None, resets_at: None, refusal: None }
     }
 }
 
@@ -82,7 +84,7 @@ fn references_of(value: Option<&Value>, max: usize) -> Result<Vec<Reference>, Me
 
 /// The blockers of a refused job as its snapshot carries them (`imageRefusal`): each reference by its place in the job's list and
 /// its name, with the sentence that says what is wrong and what to do.
-fn refusal_json(not_sent: &mixdog_image_egress::NotSent) -> Value {
+pub(super) fn refusal_json(not_sent: &mixdog_image_egress::NotSent) -> Value {
     let blockers: Vec<Value> = not_sent
         .blockers
         .iter()
@@ -306,7 +308,7 @@ impl MediaJobs {
             return Err(MediaFailure::new("prompt is required", "MEDIA_PROMPT_REQUIRED"));
         }
         if mixdog_js::utf16_len(&prompt) > MAX_PROMPT_CHARS {
-            return Err(MediaFailure::new("prompt is too long", "MEDIA_PROMPT_TOO_LONG"));
+            return Err(MediaFailure::new(format!("prompt is too long (maximum {MAX_PROMPT_CHARS} characters)"), "MEDIA_PROMPT_TOO_LONG"));
         }
         let account = mixdog_js::js_trim(text("account")).to_owned();
         let (session_id, source_type) = (text("sessionId").to_owned(), text("sourceType").to_owned());
@@ -396,6 +398,7 @@ impl MediaJobs {
             Err(_) => {}
         }
         let described = (resolved.lane.clone(), resolved.model.clone(), resolved.kind.clone());
+        let mut revised_if_changed: Option<String> = None;
         let outcome = match result {
             Err(failure) => Err(failure),
             Ok(media) if media.bytes.is_empty() || media.bytes.len() > MAX_GENERATED_MEDIA_BYTES => {
@@ -403,10 +406,15 @@ impl MediaJobs {
             }
             Ok(media) => {
                 let mut meta = Map::new();
+                meta.insert("jobId".into(), json!(id));
                 if !board_id.is_empty() {
                     meta.insert("boardId".into(), json!(board_id));
                 }
                 if let Some(p) = media.revised_prompt.filter(|p| !p.is_empty()) {
+                    let trimmed = mixdog_js::js_trim(&p);
+                    if !trimmed.is_empty() && trimmed != prompt.as_str() {
+                        revised_if_changed = Some(trimmed.to_owned());
+                    }
                     meta.insert("revisedPrompt".into(), json!(p));
                 }
                 if let Some(d) = media.duration_seconds.filter(|d| *d > 0.0) {
@@ -430,6 +438,9 @@ impl MediaJobs {
             match outcome {
                 Ok(asset) => {
                     s.insert("assetId".into(), asset["id"].clone());
+                    if let Some(revised) = revised_if_changed {
+                        s.insert("revisedPrompt".into(), json!(revised));
+                    }
                     s.insert("progress".into(), json!(100));
                     s.insert("status".into(), json!("done"));
                 }
@@ -439,6 +450,9 @@ impl MediaJobs {
                     let message = if canceled { "canceled".to_owned() } else { mixdog_js::slice_utf16(&failure.message, 500) };
                     s.insert("error".into(), json!(message));
                     s.insert("errorCode".into(), json!(failure.code));
+                    if let Some(resets_at) = failure.resets_at.as_deref().filter(|r| !r.is_empty()) {
+                        s.insert("resetsAt".into(), json!(resets_at));
+                    }
                     if let Some(refusal) = &failure.refusal {
                         s.insert("imageRefusal".into(), refusal_json(refusal));
                     }
@@ -672,7 +686,7 @@ mod tests {
                 Ok(media) => Ok(GeneratedMedia {
                     bytes: media.bytes.clone(),
                     mime: media.mime.clone(),
-                    revised_prompt: None,
+                    revised_prompt: media.revised_prompt.clone(),
                     duration_seconds: media.duration_seconds,
                     usage: media.usage.clone(),
                 }),
@@ -780,5 +794,48 @@ mod tests {
         let done = settled(&jobs, &id).await;
         assert_eq!(done["errorCode"], "MEDIA_RESULT_TOO_LARGE");
         assert_eq!(rows.0.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn failure_resets_at_prompt_limit_and_job_asset_link_are_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let mut limit_err = MediaFailure::new("limit hit", "MEDIA_USAGE_LIMIT");
+        limit_err.resets_at = Some("2026-11-26T03:36:00.000Z".into());
+        let generator = Arc::new(Scripted { outcome: Err(limit_err), request_model: None, asked: Mutex::new(Vec::new()) });
+        let jobs = MediaJobs::new(store.clone(), generator, Some(4));
+
+        let mut too_long = request();
+        too_long["prompt"] = json!("a".repeat(MAX_PROMPT_CHARS + 1));
+        let err = jobs.start(&too_long).await.unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("MEDIA_PROMPT_TOO_LONG"));
+        assert!(err.message.contains("8000"), "{}", err.message);
+
+        let id = jobs.start(&request()).await.unwrap()["id"].as_str().unwrap().to_owned();
+        let failed = settled(&jobs, &id).await;
+        assert_eq!(failed["errorCode"], "MEDIA_USAGE_LIMIT");
+        assert_eq!(failed["resetsAt"], "2026-11-26T03:36:00.000Z");
+
+        let ok_gen = Arc::new(Scripted {
+            outcome: Ok(GeneratedMedia {
+                bytes: b"png".to_vec(),
+                mime: "image/png".into(),
+                revised_prompt: Some("refined draw".into()),
+                duration_seconds: None,
+                usage: None,
+            }),
+            request_model: None,
+            asked: Mutex::new(Vec::new()),
+        });
+        let ok_jobs = MediaJobs::new(store.clone(), ok_gen, Some(4));
+        let job_id = ok_jobs.start(&request()).await.unwrap()["id"].as_str().unwrap().to_owned();
+        let done = settled(&ok_jobs, &job_id).await;
+        assert_eq!(done["status"], "done");
+        assert_eq!(done["revisedPrompt"], "refined draw");
+        let asset_id = done["assetId"].as_str().unwrap();
+        let by_job = store.find_asset_by_job_or_id(&job_id).unwrap().unwrap();
+        let by_id = store.find_asset_by_job_or_id(asset_id).unwrap().unwrap();
+        assert_eq!(by_job["id"], asset_id);
+        assert_eq!(by_id["jobId"], job_id);
     }
 }

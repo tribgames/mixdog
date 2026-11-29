@@ -12,7 +12,7 @@ import {
 import { createPortal } from 'react-dom';
 
 import { useComposerIslandTab } from './composer-island-state';
-import { ErrorNotice } from './ErrorNotice';
+import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps, WordedError } from './ErrorNotice';
 import { t } from './i18n';
 import { scrimDismiss } from './scrim-dismiss';
 import { trappedTabIndex } from './list-navigation';
@@ -43,7 +43,7 @@ const FILE_ROW_PX = 32;
 /** Delete history and View changes, after the file rows in the menu's order. */
 const FOOT_ITEMS = 2;
 export const runningTurnNotice = () =>
-  new Error(t("Change history can't be deleted while a response is running. Try again after it finishes."));
+  new WordedError(t("Change history can't be deleted while a response is running. Try again after it finishes."));
 
 /** Delete history: the session's retained turn records (and Undo/Reapply)
  *  go, working-tree files stay; every turn card and session diff of the
@@ -212,7 +212,7 @@ export function TurnReviewFilesMenu({
   // The pane whose dock View changes opens.
   const paneKey = usePaneKey();
   const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const [error, setError] = useState<ScreenNotice | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
   // Set when a close should hand focus back to the segment; the segment is
@@ -367,7 +367,7 @@ export function TurnReviewFilesMenu({
     } catch (reason) {
       // The refusal (a running turn, a failed write) shows where it was asked.
       setOpen(true);
-      setError(reason);
+      setError(caughtNotice(reason));
       return;
     }
     composer?.focus({ preventScroll: true });
@@ -420,7 +420,7 @@ export function TurnReviewFilesMenu({
             <div ref={list} className="turn-review-files-list">
               {listNodes}
             </div>
-            {error !== null && <ErrorNotice error={error} />}
+            {error !== null && <ErrorNotice {...screenNoticeProps(error)} />}
             <div className="turn-review-files-foot" role="none" hidden={files.size === 0}>
               <button
                 type="button"
@@ -431,7 +431,7 @@ export function TurnReviewFilesMenu({
                 onClick={() => {
                   // The runtime refuses deletion mid-turn: say so here instead of confirming.
                   if (busy) {
-                    setError(runningTurnNotice());
+                    setError(runningTurnNotice().message);
                     return;
                   }
                   close(false);

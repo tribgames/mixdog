@@ -798,7 +798,7 @@ impl mixdog_services::media::AcpImageBackend for AcpImageAdapter {
         };
         let reply = self.0.generate(mapped, cancel).await.map_err(|error| {
             let code = error.code().to_owned();
-            mixdog_services::media::MediaFailure { message: error.message, code: Some(code), usage: error.usage.map(Box::new), refusal: None }
+            mixdog_services::media::MediaFailure { message: error.message, code: Some(code), usage: error.usage.map(Box::new), resets_at: None, refusal: None }
         })?;
         Ok(mixdog_services::media::AcpImageReply { bytes: reply.bytes, mime: reply.mime, revised_prompt: reply.revised_prompt, usage: reply.usage })
     }

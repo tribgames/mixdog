@@ -31,6 +31,7 @@ const PATCH_OPERATIONS: [&str; 6] = ["diff", "diff-files", "diff-index", "diff-t
 pub(super) enum RunError {
     NotFound,
     Spawn(String),
+    Start(String),
     Aborted,
     TimedOut,
     Overflow,
@@ -126,7 +127,6 @@ pub(super) struct Cap {
 struct Capped {
     text: String,
     truncated: bool,
-    total_lines: usize,
 }
 
 fn cap_output(text: &str, cap: Cap) -> Capped {
@@ -146,7 +146,7 @@ fn cap_output(text: &str, cap: Cap) -> Capped {
         } else {
             text.to_owned()
         };
-        return Capped { text, truncated: line_cut, total_lines: lines.len() };
+        return Capped { text, truncated: line_cut };
     }
     let units: Vec<u16> = kept.encode_utf16().collect();
     let from = (cap.chars.saturating_sub(1)).min(units.len().saturating_sub(1));
@@ -168,7 +168,6 @@ fn cap_output(text: &str, cap: Cap) -> Capped {
             ),
         ),
         truncated: true,
-        total_lines: lines.len(),
     }
 }
 
@@ -186,13 +185,68 @@ fn has_diff_header(text: &str) -> bool {
     Regex::new(r"(?m)^diff --git ").is_ok_and(|re| re.is_match(text))
 }
 
+fn binary_section_header(line: &str) -> Option<(&str, &str)> {
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    let (kind, rest) = trimmed.split_once(' ')?;
+    if matches!(kind, "literal" | "delta") && !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) { Some((kind, rest)) } else { None }
+}
+
+fn collapse_binary_patches(text: &str) -> String {
+    if !text.contains("GIT binary patch") {
+        return text.to_owned();
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim_end_matches(['\r', '\n']) != "GIT binary patch" {
+            out.push_str(lines[i]);
+            i += 1;
+            continue;
+        }
+        let ending = if lines[i].ends_with("\r\n") {
+            "\r\n"
+        } else if lines[i].ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        i += 1;
+        let mut literal_size: Option<&str> = None;
+        while i < lines.len() {
+            let Some((kind, size)) = binary_section_header(lines[i]) else { break };
+            if literal_size.is_none() && kind == "literal" {
+                literal_size = Some(size);
+            }
+            i += 1;
+            while i < lines.len() {
+                let trimmed = lines[i].trim_end_matches(['\r', '\n']);
+                if trimmed.is_empty() {
+                    i += 1;
+                    break;
+                }
+                if trimmed.starts_with("diff --git ") {
+                    break;
+                }
+                i += 1;
+            }
+        }
+        match literal_size {
+            Some(size) => out.push_str(&format!("GIT binary patch [binary data omitted, {size} bytes]{ending}")),
+            None => out.push_str(&format!("GIT binary patch [binary data omitted]{ending}")),
+        }
+    }
+    out
+}
+
 fn present_stdout(plan: &Plan, stdout: &str) -> String {
     if plan.operation == "merge-tree" {
         return Regex::new(r"(?m)^Auto-merging .*(?:\r?\n|$)").map_or_else(|_| stdout.to_owned(), |re| re.replace_all(stdout, "").into_owned());
     }
     if PATCH_OPERATIONS.contains(&plan.operation.as_str()) && has_diff_header(stdout) {
-        return Regex::new(r"(?m)^index [0-9a-f,]+\.\.[0-9a-f]+(?: [0-7]+)?\r?(?:\n|$)")
+        let stripped = Regex::new(r"(?m)^index [0-9a-f,]+\.\.[0-9a-f]+(?: [0-7]+)?\r?(?:\n|$)")
             .map_or_else(|_| stdout.to_owned(), |re| re.replace_all(stdout, "").into_owned());
+        return collapse_binary_patches(&stripped);
     }
     stdout.to_owned()
 }
@@ -218,6 +272,7 @@ fn failure_reason(plan: &Plan, run: &GitRun) -> String {
     match &run.error {
         Some(RunError::NotFound) => "git executable not found in this environment".to_owned(),
         Some(RunError::Spawn(message)) => format!("git process failed ({message})"),
+        Some(RunError::Start(message)) => format!("git failed to start: {message}"),
         Some(RunError::Aborted) => "git command aborted".to_owned(),
         Some(RunError::TimedOut) => "git command timed out".to_owned(),
         Some(RunError::Overflow) => "git output exceeded 128 MiB".to_owned(),
@@ -229,7 +284,7 @@ pub(super) fn command_result(plan: &Plan, run: &GitRun, cap: Cap) -> Rendered {
     let stdout = present_stdout(plan, &run.out());
     let capped = cap_output(&append_text(&stdout, &visible_stderr(&run.err())), cap);
     let mut output = capped.text;
-    if (capped.truncated || capped.total_lines > OUTPUT_LINES_DEFAULT) && has_diff_header(&stdout) {
+    if capped.truncated && has_diff_header(&stdout) {
         output = append_text(&output, LARGE_DIFF_HINT);
     }
     if run.succeeded() {
@@ -249,11 +304,10 @@ pub(super) fn command_result(plan: &Plan, run: &GitRun, cap: Cap) -> Rendered {
             failed: false,
         };
     }
-    let head = match signal {
-        Some(outcome) => format!("exit {code}\n[outcome: {outcome}]"),
-        None => format!("exit {code}"),
-    };
-    Rendered { text: append_text(&head, &output), failed: true }
+    if let Some("no-match") = signal {
+        return Rendered { text: append_text(&format!("exit {code}\n[outcome: no-match]"), &output), failed: false };
+    }
+    Rendered { text: append_text(&fail(&format!("git {} failed (exit {code})", plan.operation)), &output), failed: true }
 }
 
 #[cfg(test)]
@@ -265,7 +319,7 @@ mod tests {
         let text = "a\nb\nc\nd\n";
         let capped = cap_output(text, Cap { lines: 2, chars: 100 });
         assert!(capped.text.starts_with("a\nb\n[output capped at 2 lines; 2 more lines omitted; narrow: raise output_limit"));
-        assert!(capped.truncated && capped.total_lines == 4);
+        assert!(capped.truncated);
         let capped = cap_output("aaaa\nbbbb\ncccc\n", Cap { lines: 10, chars: 7 });
         assert!(capped.text.starts_with("aaaa\n[output capped at 7 chars; 2 more lines (10 chars) omitted;"));
     }
@@ -338,6 +392,99 @@ mod tests {
         let os = std::io::Error::from_raw_os_error(REFUSAL);
         assert_eq!(failure_reason(&plan, &run), format!("git process failed (spawn {program} {code}: {os})"));
     }
+
+    struct HandleConflict;
+
+    #[async_trait::async_trait]
+    impl p::ProcessManager for HandleConflict {
+        async fn spawn(&self, _request: p::SpawnRequest) -> Result<p::SpawnedProcess, p::ProcessError> {
+            Err(p::ProcessError::HandleInUse)
+        }
+        fn subscribe_holding(
+            &self,
+            handle: &mixdog_protocol::ProcessHandle,
+            from_seq: Option<u64>,
+        ) -> Result<Box<dyn mixdog_core_api::domain::common::EventSource<p::ProcessEvent>>, p::ProcessError> {
+            self.subscribe(handle, from_seq)
+        }
+        fn subscribe(
+            &self,
+            _handle: &mixdog_protocol::ProcessHandle,
+            _from_seq: Option<u64>,
+        ) -> Result<Box<dyn mixdog_core_api::domain::common::EventSource<p::ProcessEvent>>, p::ProcessError> {
+            Err(p::ProcessError::UnknownHandle)
+        }
+        async fn write_stdin(&self, _handle: &mixdog_protocol::ProcessHandle, _bytes: Vec<u8>) -> Result<(), p::ProcessError> {
+            Err(p::ProcessError::UnknownHandle)
+        }
+        fn close_stdin(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), p::ProcessError> {
+            Err(p::ProcessError::UnknownHandle)
+        }
+        fn resize_pty(&self, _handle: &mixdog_protocol::ProcessHandle, _size: p::PtySize) -> Result<(), p::ProcessError> {
+            Err(p::ProcessError::UnknownHandle)
+        }
+        fn kill(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), p::ProcessError> {
+            Err(p::ProcessError::UnknownHandle)
+        }
+        fn list(&self) -> Vec<p::ProcessInfo> {
+            Vec::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_in_use_spawn_error_reports_internal_start_conflict_and_nothing_ran() {
+        let exec = Exec::new(std::sync::Arc::new(HandleConflict));
+        let cancel = CancellationToken::new();
+        let runner = Runner { exec: &exec, cancel: &cancel, lane: mixdog_rt::testing::tokens().maintenance_io };
+        let plan = Plan { command: "commit".to_owned(), cwd: std::env::temp_dir(), global_args: vec![], operation: "commit".to_owned(), args: vec![] };
+        let run = runner.run(&plan, &["commit".to_owned()], false).await;
+        let rendered = command_result(&plan, &run, Cap { lines: 100, chars: 10_000 });
+        assert!(rendered.failed);
+        assert!(rendered.text.starts_with("error: git failed to start: internal process start conflict"), "{}", rendered.text);
+        assert!(rendered.text.contains("nothing ran"), "{}", rendered.text);
+        assert!(!rendered.text.contains("io error None") && !rendered.text.contains("HandleInUse"), "{}", rendered.text);
+    }
+
+    #[test]
+    fn present_stdout_collapses_git_binary_patch_blocks_preserving_surrounding_diffs() {
+        let plan = Plan { command: "diff".to_owned(), cwd: std::env::temp_dir(), global_args: vec![], operation: "diff".to_owned(), args: vec![] };
+        let raw = "\
+diff --git a/img.png b/img.png
+new file mode 100644
+index 0000000..1234567
+GIT binary patch
+literal 67
+zcmV-J07K2SP)<h;3K|Lk000e1NJLTq000mG000mO1^@s6AM^iV00004b3#c}2nYxW
+
+literal 0
+HcmV?d00001
+
+diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -1 +1 @@
+-old
++new
+";
+        let shown = present_stdout(&plan, raw);
+        assert!(shown.contains("GIT binary patch [binary data omitted, 67 bytes]\n"), "{shown}");
+        assert!(!shown.contains("zcmV-J07K2SP") && !shown.contains("HcmV?d00001"), "{shown}");
+        assert!(shown.contains("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"), "{shown}");
+    }
+
+    #[test]
+    fn large_diff_hint_only_appends_when_output_is_truncated() {
+        let plan = Plan { command: "diff".to_owned(), cwd: std::env::temp_dir(), global_args: vec![], operation: "diff".to_owned(), args: vec![] };
+        let mut diff = String::from("diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -0,0 +1,520 @@\n");
+        for i in 0..520 {
+            diff.push_str(&format!("+line {i}\n"));
+        }
+        let run = GitRun { code: Some(0), stdout: diff.into_bytes(), stderr: Vec::new(), error: None, retries: 0, retry_ms: 0, not_utf8: false };
+        let untrimmed = command_result(&plan, &run, Cap { lines: 600, chars: COMMAND_CHAR_BUDGET });
+        assert!(!untrimmed.text.contains(LARGE_DIFF_HINT), "hint should not appear when nothing was cut");
+        let trimmed = command_result(&plan, &run, Cap { lines: 500, chars: COMMAND_CHAR_BUDGET });
+        assert!(trimmed.text.contains(LARGE_DIFF_HINT), "hint should appear when diff was cut");
+    }
 }
 
 impl Runner<'_> {
@@ -382,6 +529,7 @@ impl Runner<'_> {
             Err(ScmFailure::TimedOut { .. }) => GitRun::failed(RunError::TimedOut),
             Err(ScmFailure::OutputTooLarge { .. }) => GitRun::failed(RunError::Overflow),
             Err(ScmFailure::Spawn { code: "ENOENT", .. }) => GitRun::failed(RunError::NotFound),
+            Err(failure @ ScmFailure::Io { .. }) => GitRun::failed(RunError::Start(failure.to_string())),
             // A refused start names the program, its code and the OS error.
             Err(other) => GitRun::failed(RunError::Spawn(other.to_string())),
         }

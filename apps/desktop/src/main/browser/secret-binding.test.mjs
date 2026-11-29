@@ -6,7 +6,8 @@ import { createSecretInputs } from '../secret-input.ts';
 import { createTakeoverGate } from '../takeover-gate.ts';
 import { createBrowserCredentialFill } from './credential-autofill.ts';
 import { createBrowserVisualPrivacy, protectSecretNodes } from './visual-privacy.ts';
-import { fillBoundLogin, handoffPageFacts } from './host-agent.ts';
+import { fillBoundLogin, handoffGuest, handoffPageFacts } from './host-agent.ts';
+import { createTabTargeting } from './tabs-target.ts';
 import { fillSecretInput } from './secret-fill-core.test-helper.mjs';
 
 const SENTINEL = 'S3NT1NEL-bound-secret-90';
@@ -559,4 +560,43 @@ test('only a confirmed missing node clears a protected box: any other CDP failur
   );
   // CDP's own answer that the nodes no longer exist lets them go.
   await (await guardWith(failing('DOM.resolveNode', new Error('No node with given id found')))(page.guest))();
+});
+
+test('handoffPageFacts resolves named background tabs as well as page IDs and visible positions', async () => {
+  const visible = { getURL: () => 'https://visible.example/', isDestroyed: () => false };
+  const ads = { getURL: () => 'https://ads.example/account', isDestroyed: () => false };
+  const bg = new Map([['ads', { guest: ads, window: { isDestroyed: () => false }, kind: 'agent', lastUsedAt: 1 }]]);
+  const targeting = createTabTargeting({
+    visibleGuests: () => [visible],
+    backgroundPages: () => bg,
+    backgroundEntryByPageId: (_s, id) => (id.toLowerCase() === 'p2' ? ['ads', bg.get('ads')] : null),
+    ensureOffscreen: () => {
+      throw new Error('handoff lookup must not create a tab');
+    },
+    pageId: (g) => (g === visible ? 'p1' : 'p2'),
+    selectGuest: () => {
+      throw new Error('handoff lookup must not switch tabs');
+    },
+  });
+  const sessions = {
+    agentPage: () => ({ guest: visible }),
+    currentGuest: () => visible,
+  };
+  const host = {
+    guest: (id, tab) => handoffGuest(sessions, targeting.findTabGuest, id, tab),
+    pageId: (g) => (g === visible ? 'p1' : 'p2'),
+    document: async () => 'L1',
+    inspect: async () => ({}),
+    accounts: async () => [],
+  };
+  assert.deepEqual(await handoffPageFacts(host, 's1', 'page_url', { tab: 'ads' }), {
+    url: 'https://ads.example/account',
+  });
+  assert.deepEqual(await handoffPageFacts(host, 's1', 'page_url', { tab: 'p2' }), {
+    url: 'https://ads.example/account',
+  });
+  assert.deepEqual(await handoffPageFacts(host, 's1', 'page_url', { tab: 'v1' }), {
+    url: 'https://visible.example/',
+  });
+  assert.deepEqual(await handoffPageFacts(host, 's1', 'page_url', { tab: 'missing' }), {});
 });

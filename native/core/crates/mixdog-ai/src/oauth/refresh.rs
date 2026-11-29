@@ -3,8 +3,20 @@
 
 use std::sync::LazyLock;
 
+use mixdog_core_api::domain::provider::DeliveryState;
+use mixdog_core_api::domain::provider::ErrorKind;
+use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_js::JsRegex;
 use serde_json::Value;
+
+/// A token endpoint that answered success without the access token it grants, `message` the failure's text: the same
+/// grant gets the same answer, so it stays so until a new sign-in replaces the grant.
+pub fn granted_no_token(message: impl Into<String>) -> ProviderError {
+    let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
+    error.lasting = true;
+    error.message = message.into();
+    error
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RefreshFailure {

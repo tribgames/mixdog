@@ -49,7 +49,7 @@ async fn without_a_proxy_connection_the_call_is_unavailable_and_a_cancel_ends_it
     let host = Arc::new(MockHostChannel::default());
     assert_eq!(
         execute(&host, &mut Vec::new()).await,
-        Err(ProxyError::Unavailable("model proxy unavailable: no desktop client is connected to run model calls".into()))
+        Err(ProxyError::Absent("model proxy unavailable: no desktop client is connected to run model calls".into()))
     );
     let transport = HostProxyTransport { host: host.clone() };
     let cancel = CancellationToken::new();
@@ -90,7 +90,7 @@ impl HostChannel for Gone {
 #[tokio::test]
 async fn an_unclaimed_session_send_says_an_older_pc_does_not_take_it_up() {
     for (detail, want) in [
-        ("notClaimed", ProxyError::Unavailable(SESSION_SEND_NOT_CLAIMED.into())),
+        ("notClaimed", ProxyError::Absent(SESSION_SEND_NOT_CLAIMED.into())),
         ("leaseLapsed", ProxyError::Lost("model proxy unavailable: the desktop client stopped responding".into())),
     ] {
         let transport = HostProxyTransport { host: Arc::new(Gone(detail)) };
@@ -112,7 +112,11 @@ async fn each_way_the_pc_is_missing_reads_as_nodes_model_proxy_unavailable_error
     ] {
         let transport = HostProxyTransport { host: Arc::new(Gone(detail)) };
         let got = transport.execute(usable()["call"].clone(), &mut |_| {}, &CancellationToken::new()).await;
-        let want = if sent { ProxyError::Lost(text.into()) } else { ProxyError::Unavailable(text.into()) };
+        let want = match (sent, detail) {
+            (true, _) => ProxyError::Lost(text.into()),
+            (false, "noClaimant") => ProxyError::Absent(text.into()),
+            (false, _) => ProxyError::Unavailable(text.into()),
+        };
         assert_eq!(got, Err(want), "{detail}");
     }
 }

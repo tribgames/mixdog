@@ -338,6 +338,8 @@ pub static FREE_TEXT: &[(Kind, &str, &[&str])] = &[
             "/result/models/*/picker/modelParameterOptions/*/label",
             "/result/models/*/picker/modelParameterOptions/*/options/*/label",
             "/result/models/*/picker/serviceTiers/*/description",
+            "/result/reason/message",
+            "/result/reason/notices/*/message",
         ],
     ),
     (

@@ -90,16 +90,28 @@ fn encode_uri_component(text: &str) -> String {
     out
 }
 
-/// `parseMemoryCoreRows(text)`: the selectable rows of a core-memory listing. Group headers (`COMMON`, a project slug) are
-/// scope markers, not rows: they carry the scope onto the entries that follow.
+/// `parseMemoryCoreRows(text)`: the selectable rows of a core-memory listing. Group headers (`COMMON`, a project slug,
+/// or `project=<slug> index_revision=<rev>:`) are scope/revision markers, not rows: they carry the scope and pool
+/// revision onto the entries that follow.
 pub fn parse_memory_core_rows(text: &str) -> Vec<Value> {
     let mut current_project_id: Option<String> = None;
+    let mut current_revision: Option<String> = None;
     let mut rows = Vec::new();
     for (index, line) in text.split('\n').filter(|line| !js_trim(line).is_empty()).enumerate() {
         let raw = js_trim(line);
         if raw.ends_with(':') && !raw.contains("id=") {
-            let label = &raw[..raw.len() - 1];
-            current_project_id = if label == "COMMON" { None } else { Some(label.to_owned()) };
+            let header = &raw[..raw.len() - 1];
+            let mut label = header;
+            current_revision = None;
+            if let Some((head, rev)) = header.split_once(" index_revision=") {
+                label = js_trim(head);
+                let rev = js_trim(rev);
+                if !rev.is_empty() {
+                    current_revision = Some(rev.to_owned());
+                }
+            }
+            let scope = label.strip_prefix("project=").unwrap_or(label);
+            current_project_id = if scope == "COMMON" { None } else { Some(scope.to_owned()) };
             continue;
         }
         let metadata = METADATA.captures(raw);
@@ -126,7 +138,7 @@ pub fn parse_memory_core_rows(text: &str) -> Vec<Value> {
         row.insert("_line".into(), raw.into());
         row.insert("_action".into(), "core-entry".into());
         row.insert("_id".into(), json_number(string_to_number(id)));
-        if let Some(revision) = metadata.as_ref().and_then(|metadata| metadata.get(2)) {
+        if let Some(revision) = metadata.as_ref().and_then(|metadata| metadata.get(2)).or(current_revision.as_deref()) {
             row.insert("_indexRevision".into(), revision.into());
         }
         row.insert("_element".into(), element.into());
@@ -218,6 +230,20 @@ mod tests {
         assert_eq!(rows[2]["_element"], "elem");
         assert_eq!(rows[3]["value"], "core-5");
         assert_eq!(rows[3]["label"], "not a row");
+    }
+
+    #[test]
+    fn core_rows_inherit_index_revision_from_pool_header() {
+        let text = "project=COMMON index_revision=rev-1:\nid=1 source=curated project=COMMON status=active injection=enabled Use cargo-gate\nproject=proj-x index_revision=rev-2:\nid=1 source=curated project=proj-x status=active injection=enabled Label \u{2014} Summary";
+        let rows = parse_memory_core_rows(text);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["_projectId"], Value::Null);
+        assert_eq!(rows[0]["_indexRevision"], "rev-1");
+        assert_eq!(rows[0]["description"], "Use cargo-gate");
+        assert_eq!(rows[1]["_projectId"], "proj-x");
+        assert_eq!(rows[1]["_indexRevision"], "rev-2");
+        assert_eq!(rows[1]["_element"], "Label");
+        assert_eq!(rows[1]["_summary"], "Summary");
     }
 
     #[test]

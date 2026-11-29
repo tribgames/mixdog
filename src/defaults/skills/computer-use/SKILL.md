@@ -184,28 +184,8 @@ wins.
    usable pixels nor semantic targets are available, or an input backend
    reports an error, run `diagnose` first (an OCR error alone does not block
    usable vision).
-3. `act` with 1–6 simple actions. Prefer semantic `ref` > SOM/OCR `element` >
-   coordinates. Later actions may be `type`, `key`, `key_down`, `key_up` or
-   `wait` reusing focus. `set_value` writes a field, slider or select without focus or
-   keystrokes — the route when background keys are unsupported. Marks,
-   coordinates, drags and held buttons stay first-action only. `mouse_down` is
-   background-only and `key_down` foreground-only; pair each with `mouse_up` /
-   `key_up` on a fresh observation (the end of the turn, like any session
-   exit, releases what the session pressed; a failed release is reported).
-   Large text goes through `clipboard` + a paste `key` rather than a long
-   `type`. An act whose first action uses a `ref` returns accessibility only
-   (`ax`) unless that tree is unusable; pass `observe: "state"` when the next
-   step needs pixels, a `frame_id`, or visual confirmation. Execution stops at the first failure or target transition
-   (popup, dialog, window change at the ~150 ms settle check) and returns one
-   fresh observation.
-4. Read the returned observation, including any successor target; continue from
-   it without another capture when usable, and recapture only when evidence is
-   missing, failed, expired, or invalidated. It shows one window only. Windows
-   seen at settle are in `window_transition.opened_windows`; later ones appear
-   in the next command's `windows_opened_since_last_action` (since, not
-   necessarily caused by, your last action). After a click that
-   may open a popup (sign-in, OAuth, connect, continue, authorize), run `list`
-   (kind windows, `query`) before concluding nothing opened.
+3. `act` with 1–6 simple actions (prefer semantic `ref` > SOM/OCR `element` > coordinates). Later actions may reuse focus (`type`, `key`, `key_down`, `key_up`, `wait`). `set_value` writes fields/sliders/selects without focus or keys (use when background keys aren't supported). Marks, coordinates, drags, and held buttons are first-action only. `mouse_down` is background-only, `key_down` foreground-only; pair with `mouse_up`/`key_up` on a fresh observation (turn/session exit releases held inputs; failed release is reported). Use `clipboard` + paste `key` for long text instead of `type`. `act` returns `state` (AX + screenshot) by default; pass `observe: "ax"` to skip the screenshot when only AX is needed (`ax` keeps idle proof for foreground ref/key steps; coordinates need `state`/`som`/`vision`). Execution stops at first failure or target transition (popup/dialog/window change at ~150 ms settle) and returns one fresh observation.
+4. Read the returned observation (including any successor target); continue without recapturing when usable, and recapture only if missing, failed, expired, or invalidated. It covers one window: windows seen at settle appear in `window_transition.opened_windows`; later ones appear in the next reply's `windows_opened_since_last_action` (not necessarily caused by your last action). After clicks that may open popups (sign-in, OAuth, connect, continue, authorize), run `list` (kind windows, `query`) before assuming none opened.
 
 ## Waiting and verification
 

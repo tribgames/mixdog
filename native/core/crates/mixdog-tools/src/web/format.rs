@@ -10,7 +10,6 @@ pub const DEFAULT_FETCH_MAX_LENGTH: u64 = 20_000;
 #[derive(Clone, Debug)]
 pub struct Window {
     pub content: String,
-    pub bytes: usize,
     pub total_length: u64,
     pub start: u64,
     pub end: u64,
@@ -21,8 +20,8 @@ pub struct Window {
 }
 
 pub enum FetchItem {
-    Success { url: String, title: String, window: Window, failures: Vec<Failure>, attempts: Vec<Attempt> },
-    Error { url: String, error: String, error_code: String, failures: Vec<Failure>, attempts: Vec<Attempt> },
+    Success { requested_url: String, url: String, title: String, window: Window, truncated: bool, failures: Vec<Failure>, attempts: Vec<Attempt> },
+    Error { url: String, error: String, error_code: String },
 }
 
 /// `text[start..end]` in UTF-16 units; a window edge inside a surrogate pair
@@ -56,7 +55,7 @@ pub fn paginate(content: &str, start_index: u64, max_length: Option<u64>) -> Win
     let total = utf16_length(content) as u64;
     let start = start_index;
     if start >= total {
-        return Window { content: String::new(), bytes: 0, total_length: total, start, end: start, has_more: false, next_start: None, capped: false };
+        return Window { content: String::new(), total_length: total, start, end: start, has_more: false, next_start: None, capped: false };
     }
     let limit = match max_length {
         None => DEFAULT_FETCH_MAX_LENGTH,
@@ -73,16 +72,7 @@ pub fn paginate(content: &str, start_index: u64, max_length: Option<u64>) -> Win
     };
     let slice = slice_utf16(content, start as usize, end as usize);
     let has_more = end < total;
-    Window {
-        bytes: slice.len(),
-        content: slice,
-        total_length: total,
-        start,
-        end,
-        has_more,
-        next_start: has_more.then_some(end),
-        capped: has_more && max_length.is_none(),
-    }
+    Window { content: slice, total_length: total, start, end, has_more, next_start: has_more.then_some(end), capped: has_more && max_length.is_none() }
 }
 
 /// Footer for a page cut short, naming the `startIndex` that continues.
@@ -121,24 +111,30 @@ pub fn format_fetch(items: &[&FetchItem], urls_truncated: usize) -> String {
     if items.is_empty() {
         return "(no fetch results)".to_string();
     }
-    let note =
-        if urls_truncated > 0 { format!("[fetched first {} of {urls_truncated} URLs; raise FETCH_URL_CAP for more]\n\n", items.len()) } else { String::new() };
+    let note = if urls_truncated > 0 {
+        format!("[fetched first {} of {urls_truncated} URLs; call web_fetch again for the rest]\n\n", items.len())
+    } else {
+        String::new()
+    };
     let rendered: Vec<String> = items
         .iter()
         .copied()
         .map(|item| match item {
-            FetchItem::Error { url, error, error_code, failures, attempts } => {
-                let mut lines = vec![format!("[{url}]"), format!("(error: {error})")];
-                lines.extend(diagnostics(Some(error_code), true, failures, attempts));
-                lines.join("\n")
+            FetchItem::Error { url, error, error_code } => {
+                let summary = mixdog_js::js_words(error).collect::<Vec<_>>().join(" ");
+                format!("[{url}] {error_code}: {summary}")
             }
-            FetchItem::Success { url, title, window, failures, attempts } => {
-                let meta = [format!("{} bytes", window.bytes), format!("range={}..{}/{}", window.start, window.end, window.total_length)].join(", ");
-                let header = format!("{url} ({meta})");
+            FetchItem::Success { requested_url, url, title, window, truncated, failures, attempts } => {
+                let meta = format!("range={}..{}/{}", window.start, window.end, window.total_length);
+                let label = if requested_url.is_empty() || requested_url == url { url.clone() } else { format!("{requested_url} → {url}") };
+                let header = format!("{label} ({meta})");
                 let title = mixdog_js::js_words(title).collect::<Vec<_>>().join(" ");
                 let mut head = vec![header];
                 if !title.is_empty() {
                     head.push(format!("title: {title}"));
+                }
+                if *truncated {
+                    head.push("[response truncated at 10 MB]".to_string());
                 }
                 head.extend(diagnostics(None, false, failures, attempts));
                 format!("{}\n\n{}{}", head.join("\n"), window.content, continuation(window))

@@ -26,7 +26,7 @@ use crate::memory::cycles::scheduler::SchedulerDeps;
 use crate::memory::cycles::{Cycle1Llm, CycleConfig, CycleScheduler};
 use crate::memory::embed::config::{self, DEFAULT_MODEL_ID};
 use crate::memory::embed::provider::EmbeddingProvider;
-use crate::memory::error::{MemoryError, Result};
+use crate::memory::error::{MemoryError, OpeningPhase, Result};
 use crate::memory::ingest::embed_flush::{RawEmbedFlush, start_root_embed_sweep};
 use crate::memory::ingest::{SessionIngest, system_now};
 use crate::memory::lifecycle::{Owned, Scope};
@@ -172,8 +172,30 @@ pub(crate) struct Opened {
     search_db: Db,
 }
 
+/// Why an opening ended without the database, as every use that waited on it is told: its text, and whether it is a path PostgreSQL cannot be
+/// handed, which no later opening of this process changes.
+#[derive(Clone, Debug)]
+struct Unopened {
+    text: String,
+    unsupported_path: bool,
+}
+
+impl Unopened {
+    fn refused(text: impl Into<String>) -> Self {
+        Self { text: text.into(), unsupported_path: false }
+    }
+
+    fn of(error: &MemoryError) -> Self {
+        Self { text: error.message(), unsupported_path: matches!(error, MemoryError::UnsupportedPath(_)) }
+    }
+
+    fn error(&self) -> MemoryError {
+        if self.unsupported_path { MemoryError::UnsupportedPath(self.text.clone()) } else { MemoryError::Rejected(self.text.clone()) }
+    }
+}
+
 /// The outcome of the opening task, which every use that arrives while it runs awaits.
-type Flight = futures::future::Shared<BoxFuture<'static, std::result::Result<(), String>>>;
+type Flight = futures::future::Shared<BoxFuture<'static, std::result::Result<(), Unopened>>>;
 
 /// What the stop did with PostgreSQL: the dispatch's recorded outcome ([`StopDispatch`]), whether the cutoff ended graceful progress, and whether the
 /// postmaster's exit was observed (only ever waited for inside the cutoff; `None` when nothing was waited for). Reported only after local revocation
@@ -210,6 +232,10 @@ impl crate::memory::pg::cluster::Launch for StackLaunch<'_> {
         crate::memory::lifecycle::fences::hold("established-recorded");
         cluster
     }
+
+    fn phase(&self, phase: OpeningPhase) {
+        self.stack.enter(phase);
+    }
 }
 
 /// The one stop of a stack, shared by the ordered stop and the forced point.
@@ -222,47 +248,17 @@ struct Opening {
     stopped: bool,
     /// From the stop's start until it returns: a refusal in this span is Node's lifecycle's, after it the supervisor's.
     stop_running: bool,
-    /// The opening task's outcome, shared by every use that arrived while it runs, under the number of its opening. A flight that settled (by any
-    /// way: completed, revoked, refused) is not joined: the next use starts a new one (Node's `createSharedAbortable` hands one promise to all
-    /// callers and forgets it whenever it settles, `supervisor.mjs:659-665`).
-    flight: Option<(u64, Flight)>,
-    /// Openings launched so far: the number of the next one.
-    launched: u64,
-    /// Uses of the opening in flight that are still waiting for it, and whether one joined that cannot withdraw (`createSharedAbortable`'s `waiting` and
-    /// `pinned`, `abort-race.mjs:79-80`). Reset when an opening launches.
-    waiters: usize,
-    pinned: bool,
-    /// Ends the opening in flight: cancelled when its last waiter withdraws and none is pinned (`abort-race.mjs:115-123`), or with the stack.
-    token: Option<CancellationToken>,
-    /// When the latest opening was launched: a request's wait for the runtime is bounded from it (Node's from its spawn of the memory child).
-    since: Option<tokio::time::Instant>,
+    /// The opening task's outcome, shared by every use that arrived while it runs. A flight that settled (by any way: completed, revoked, refused)
+    /// is not joined: the next use starts a new one (Node's `createSharedAbortable` hands one promise to all callers and forgets it whenever it
+    /// settles, `supervisor.mjs:659-665`). A use that stops waiting leaves it running: only the stack's stop ends an opening, so one that takes
+    /// longer than a use's wait still completes for the uses after it.
+    flight: Option<Flight>,
+    /// When the latest opening was launched and the step it has reached: what a use whose wait ended first is told.
+    progress: Option<(tokio::time::Instant, OpeningPhase)>,
 }
 
 fn refusal(opening: &Opening) -> &'static str {
     if opening.stop_running { STOPPING } else { REFUSED_AFTER_STOP }
-}
-
-/// One use waiting for the opening in flight. Dropped before the opening ends, the use has withdrawn: the opening is cancelled when no use is left
-/// waiting and none cannot withdraw (`createSharedAbortable`'s `onAbort`, `abort-race.mjs:111-123`). Dropped after the opening ended, it does nothing.
-struct Waiting<'a> {
-    stack: &'a MemoryStack,
-    number: u64,
-}
-
-impl Drop for Waiting<'_> {
-    fn drop(&mut self) {
-        let mut opening = self.stack.opening.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !opening.flight.as_ref().is_some_and(|(number, flight)| *number == self.number && flight.peek().is_none()) {
-            return;
-        }
-        opening.waiters = opening.waiters.saturating_sub(1);
-        if opening.waiters == 0
-            && !opening.pinned
-            && let Some(token) = &opening.token
-        {
-            token.cancel();
-        }
-    }
 }
 
 /// The rows of the agent trace held for the `trace` store until it opens, then fed to it.
@@ -504,9 +500,8 @@ impl MemoryStack {
         let built = Arc::new_cyclic(|me: &std::sync::Weak<MemoryStack>| {
             let deferred = |schema: Schema| {
                 let me = me.clone();
-                let launched = me.clone();
-                let since: crate::memory::pg::db::OpeningSince =
-                    Arc::new(move || launched.upgrade().and_then(|stack| stack.opening.lock().expect("opening").since));
+                let opening = me.clone();
+                let progress: crate::memory::pg::db::OpeningProgress = Arc::new(move || opening.upgrade().and_then(|stack| stack.progress()));
                 Db::deferred(
                     schema,
                     Arc::new(move || {
@@ -520,7 +515,7 @@ impl MemoryStack {
                             })
                         })
                     }),
-                    since,
+                    progress,
                 )
                 .with_scope(scope.clone())
             };
@@ -626,14 +621,9 @@ impl MemoryStack {
 
     /// The opened database, opening it first when nobody has: the first use pays for the runtime install, `initdb`
     /// and the postmaster. A failed opening is retried by the next use (Node's lazy singleton).
-    async fn opened(&self) -> Result<&Opened> {
-        self.opened_as(false).await
-    }
-
-    /// [`Self::opened`] for a caller that cannot withdraw: while it waits, the opening goes on whoever else leaves (`join` without a signal).
-    pub(crate) async fn opened_as(&self, pinned: bool) -> Result<&Opened> {
+    pub(crate) async fn opened(&self) -> Result<&Opened> {
         use futures::FutureExt as _;
-        let (flight, _waiting, launch) = {
+        let (flight, launch) = {
             let mut opening = self.opening.lock().expect("opening");
             // Node refuses before its fast path and before joining the shared ensure (`ensurePgInstance`, `supervisor.mjs:647-665`).
             if opening.stopped {
@@ -642,41 +632,50 @@ impl MemoryStack {
             if let Some(opened) = self.opened.get() {
                 return Ok(opened);
             }
-            let live = opening.flight.as_ref().filter(|(_, flight)| flight.peek().is_none()).map(|(number, flight)| (*number, flight.clone()));
-            let (number, flight, launch) = match live {
-                Some((number, flight)) => (number, flight, None),
+            // A path PostgreSQL cannot be handed stays so for this process's life: the use is told why, and no opening tries it again.
+            if let Some(Err(unopened)) = opening.flight.as_ref().and_then(|flight| flight.peek())
+                && unopened.unsupported_path
+            {
+                return Err(unopened.error());
+            }
+            match opening.flight.clone().filter(|flight| flight.peek().is_none()) {
+                Some(flight) => (flight, None),
                 None => {
                     // The opening is the owner's work from here: an inert slot reserved under this lock (which a stop takes to set `stopped` before it
                     // drains), installed after the lock is released, so a refusal destroys nothing under it.
                     let reservation = self.scope.reserve().ok_or_else(|| MemoryError::Rejected(refusal(&opening).to_owned()))?;
-                    opening.launched += 1;
-                    let number = opening.launched;
-                    let token = self.cancel.child_token();
                     let (done, outcome) = tokio::sync::oneshot::channel();
-                    let flight: Flight = async move { outcome.await.unwrap_or_else(|_| Err(STOPPING.to_owned())) }.boxed().shared();
-                    opening.since = Some(tokio::time::Instant::now());
-                    opening.flight = Some((number, flight.clone()));
-                    opening.waiters = 0;
-                    opening.pinned = false;
-                    opening.token = Some(token.clone());
-                    (number, flight, Some((reservation, token, done)))
+                    let flight: Flight = async move { outcome.await.unwrap_or_else(|_| Err(Unopened::refused(STOPPING))) }.boxed().shared();
+                    opening.progress = Some((tokio::time::Instant::now(), OpeningPhase::Starting));
+                    opening.flight = Some(flight.clone());
+                    (flight, Some((reservation, done)))
                 }
-            };
-            opening.pinned |= pinned;
-            opening.waiters += 1;
-            (flight, Waiting { stack: self, number }, launch)
+            }
         };
-        if let Some((reservation, token, done)) = launch {
-            self.launch(reservation, token, done);
+        if let Some((reservation, done)) = launch {
+            self.launch(reservation, self.cancel.child_token(), done);
         }
         // A failed opening's text is every waiting use's error.
-        flight.await.map_err(MemoryError::Rejected)?;
+        flight.await.map_err(|unopened| unopened.error())?;
         self.opened.get().ok_or_else(|| MemoryError::Rejected(self.refusal().to_owned()))
     }
 
     /// The text a use refused by a stop gets: the lifecycle's while the stop runs, the supervisor's after it.
     fn refusal(&self) -> &'static str {
         refusal(&self.opening.lock().expect("opening"))
+    }
+
+    /// When the opening in flight was launched and the step it has reached; `None` when none runs.
+    fn progress(&self) -> Option<(tokio::time::Instant, OpeningPhase)> {
+        let opening = self.opening.lock().expect("opening");
+        opening.flight.as_ref().filter(|flight| flight.peek().is_none()).and(opening.progress)
+    }
+
+    /// The opening in flight has reached `phase`.
+    fn enter(&self, phase: OpeningPhase) {
+        if let Some((_, reached)) = &mut self.opening.lock().expect("opening").progress {
+            *reached = phase;
+        }
     }
 
     /// Binds who is told when an opening (runtime install, `initdb`, postmaster start, schemas) ends; the first binding stands.
@@ -696,7 +695,7 @@ impl MemoryStack {
         &self,
         reservation: crate::memory::lifecycle::Reservation,
         cancel: CancellationToken,
-        done: tokio::sync::oneshot::Sender<std::result::Result<(), String>>,
+        done: tokio::sync::oneshot::Sender<std::result::Result<(), Unopened>>,
     ) {
         let Some(me) = self.me.upgrade() else { return };
         let _opening = reservation.activate("services.memory.open", async move {
@@ -722,16 +721,19 @@ impl MemoryStack {
 
     /// The opening task: opens, then publishes the result and starts the background work, unless a stop began meanwhile; then it releases what it opened
     /// itself, so a cluster an abandoned opening started is never left without an owner.
-    async fn run_opening(self: Arc<Self>, cancel: &CancellationToken) -> std::result::Result<(), String> {
+    async fn run_opening(self: Arc<Self>, cancel: &CancellationToken) -> std::result::Result<(), Unopened> {
         let outcome = self.open(cancel).await;
         let opening = self.opening.lock().expect("opening");
         // Publication does not move the stop target: the record already names the cluster from its attach or start (`open`).
         match outcome {
-            Err(error) => Err(error.message()),
+            Err(error) => {
+                mixdog_rt::memory_stderr!("[memory] the memory database did not open: {}", error.message());
+                Err(Unopened::of(&error))
+            }
             // Node's acquisition resolved after the abort: `signal.throwIfAborted()` throws the abort reason (`memory-service-lifecycle.mjs:33`). The
             // stop releases what it opened (its pools close and its cluster is signalled with the stop's own dispatch).
             Ok(opened) if opening.stopped => {
-                let refused = refusal(&opening).to_owned();
+                let refused = Unopened::refused(refusal(&opening));
                 let _ = self.late.set(opened);
                 Err(refused)
             }
@@ -761,8 +763,10 @@ impl MemoryStack {
     /// a postmaster.
     #[cfg(test)]
     pub(crate) fn opened_over(&self, cluster: PgCluster) {
-        let (memory_db, search_db) =
-            (Db::unconnected(cluster.port(), Schema::Memory, self.scope.clone()), Db::unconnected(cluster.port(), Schema::SessionSearch, self.scope.clone()));
+        let (memory_db, search_db) = (
+            Db::unconnected(&cluster.served(), Schema::Memory, self.scope.clone()),
+            Db::unconnected(&cluster.served(), Schema::SessionSearch, self.scope.clone()),
+        );
         self.record.reached(cluster.runtime(), None);
         assert!(self.opened.set(Opened { cluster, memory_db, search_db }).is_ok(), "one opening");
     }
@@ -775,7 +779,12 @@ impl MemoryStack {
         }
         let runtime_dir = match &self.source {
             PgRuntimeSource::Dir(dir) => dir.clone(),
-            PgRuntimeSource::Install(install) => install(cancel.clone()).await?,
+            PgRuntimeSource::Install(install) => {
+                self.enter(OpeningPhase::Installing);
+                let dir = install(cancel.clone()).await?;
+                self.enter(OpeningPhase::Starting);
+                dir
+            }
         };
         // An install that finished after the stop began starts nothing: Node's acquisition throws the abort reason once it resolves
         // (`signal.throwIfAborted()`, `memory-service-lifecycle.mjs:33`).
@@ -802,10 +811,12 @@ impl MemoryStack {
                 // revocation does, and the stop must still reach the cluster without its pid.
                 #[cfg(test)]
                 crate::memory::lifecycle::fences::pass("cluster-recorded").await;
-                // The pid the stop signals, added to the record so the stop does not depend on a file read; until then a dispatch reads it itself.
-                if let Ok(Some(pid)) = crate::memory::pg::cluster::recorded_pid(self.lane, cluster.data_dir()).await {
-                    self.record.known_pid(pid);
+                // The postmaster the stop signals (its pid and the start that proves it), added to the record so the stop does not depend on a
+                // file read; until then a dispatch reads it itself.
+                if let Ok(Some(postmaster)) = crate::memory::pg::cluster::recorded_postmaster(self.lane, cluster.data_dir()).await {
+                    self.record.known_postmaster(postmaster);
                 }
+                self.enter(OpeningPhase::Preparing);
                 cluster
             }
             Err(error) => {
@@ -818,9 +829,22 @@ impl MemoryStack {
         // PostgreSQL, `daemon.mjs:1347,377,383`), as `stop` does: a secondary process leaves the shared one running.
         let (memory_db, search_db) = release_on_failure(
             self.until_cancelled(cancel, async {
-                // The bootstrap connections and the pools' drivers are the stack's transport from before they connect.
-                let memory_db = Db::open(&cluster, Schema::Memory, self.scope.clone()).await?;
-                let dims = resolve_dims(&self.data_dir, self.lane, &self.identity, &self.model_id).await;
+                // The bootstrap connections and the pools' drivers are the stack's transport from before they connect. The saved dimension needs no
+                // database, so it is read while the database opens.
+                let (memory_db, dims) = tokio::join!(
+                    async {
+                        #[cfg(test)]
+                        crate::memory::lifecycle::fences::pass("memory-db-open").await;
+                        Db::open(&cluster, Schema::Memory, self.scope.clone()).await
+                    },
+                    async {
+                        let dims = resolve_dims(&self.data_dir, self.lane, &self.identity, &self.model_id).await;
+                        #[cfg(test)]
+                        crate::memory::lifecycle::fences::pass("dims-resolved").await;
+                        dims
+                    }
+                );
+                let memory_db = memory_db?;
                 ensure_memory_schema_with_dims(&memory_db, dims, &self.identity).await?;
                 // Root vectors made under the older root text are replaced by the paced sweep;
                 // an existing sweep keeps its progress.
@@ -843,8 +867,8 @@ impl MemoryStack {
         Ok(Opened { cluster, memory_db, search_db })
     }
 
-    /// `work` unless its opening is cancelled first (a stop, or the last waiter's withdrawal): the schema steps and the dimension lookup have no time
-    /// limit of their own, so a cancellation must be able to end them.
+    /// `work` unless its opening is cancelled first (a stop): the schema steps and the dimension lookup have no time limit of their own, so a stop
+    /// must be able to end them.
     async fn until_cancelled<T>(&self, cancel: &CancellationToken, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
         tokio::select! {
             biased;
@@ -952,14 +976,12 @@ impl MemoryStack {
     }
     /// After the daemon is ready (`startPostgresInBackground`, `daemon.mjs:881`): a data directory that already holds a
     /// cluster opens it off the request path; one with none starts nothing, so a fresh profile downloads and initialises nothing at boot.
-    /// The returned handle ends when that decision and the opening it led to are over.
+    /// The returned handle ends when that decision and the opening it led to are over; a failed opening has written its cause to the memory log.
     pub fn open_in_background(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let stack = self.clone();
         mixdog_rt::spawn("services.memory.open-existing", TaskClass::Work, async move {
-            if matches!(fsio::exists(stack.lane, &stack.data_dir.join("pgdata").join("PG_VERSION")).await, Ok(true))
-                && let Err(error) = stack.opened_as(true).await
-            {
-                tracing::warn!(error = %error.message(), "postgres background start failed");
+            if matches!(fsio::exists(stack.lane, &stack.data_dir.join("pgdata").join("PG_VERSION")).await, Ok(true)) {
+                let _ = stack.opened().await;
             }
         })
     }

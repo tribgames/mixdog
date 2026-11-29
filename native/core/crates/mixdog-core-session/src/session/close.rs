@@ -204,7 +204,7 @@ pub(crate) fn stop_idle_work(
 ) -> bool {
     let handle = directory.handle(thread);
     let stopped = directory.while_idle(thread, || {
-        if !still() || handle.as_ref().is_some_and(|handle| !handle.cell.queued.load().is_empty()) {
+        if !still() || handle.as_ref().is_some_and(|handle| handle.cell.queue_holds_work.load(std::sync::atomic::Ordering::SeqCst)) {
             return None;
         }
         shells.cancel_owned(thread);

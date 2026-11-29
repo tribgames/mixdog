@@ -202,7 +202,8 @@ test('a rejected manual commit preserves the draft and can be retried with Ctrl+
     view.toasts.map((toast) => toast.tone),
     ['error']
   );
-  assert.match(view.toasts[0].text, /^Git action failed — Commit rejected by hook\.$/);
+  assert.match(view.toasts[0].text, /^Git action failed — Review the details, then try again\.$/);
+  assert.match(view.toasts[0].details, /Commit rejected by hook\./);
   await view.accelerator(view.summary, 'ctrlKey');
   assert.equal(attempts, 2);
   assert.equal(view.summary.value, '');

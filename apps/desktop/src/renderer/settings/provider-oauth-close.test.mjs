@@ -222,7 +222,10 @@ test('a lost feed can report terminal expiry without marking the provider connec
   host.state.expired = true;
   await act(async () => feed.lose('flow-1'));
   assert.match(dialog().querySelector('.settings-oauth-wait').textContent, /Expired/);
-  assert.match(dialog().textContent, /OAuth login expired\./);
+  // The flow's own text is behind the notice's Show details.
+  const notice = dialog().querySelector('.error-notice');
+  await act(async () => notice.querySelector('[aria-expanded]').click());
+  assert.match(notice.querySelector('.error-notice-details').textContent, /OAuth login expired\./);
   assert.equal(host.state.setupReads, setupReads, 'expiry does not trigger a completion refresh');
   assert.equal(footerClose().textContent, 'Close');
   await click(footerClose());

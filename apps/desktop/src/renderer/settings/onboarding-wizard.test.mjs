@@ -120,7 +120,11 @@ test('profile saving blocks conflicting controls and retains the saved language 
   await act(async () => save.reject(new Error('Profile save failed')));
   assert.equal(language.textContent.trim(), 'System');
   assert.equal(language.disabled, false);
-  assert.match(document.body.textContent, /Profile save failed/);
+  // An unclassified failure heads with the save that failed; its own text is behind Show details.
+  const notice = document.querySelector('.error-notice');
+  assert.match(notice.textContent, /Couldn't save your profile\./);
+  await act(async () => notice.querySelector('[aria-expanded]').click());
+  assert.match(notice.querySelector('.error-notice-details').textContent, /Profile save failed/);
   assert.equal(calls.length, 1);
 });
 
@@ -273,7 +277,9 @@ test('an existing commit identity is left alone', async (t) => {
 
 test('a failed automatic identity is visible and never reports ready', async (t) => {
   await mountSignedInGit(t, { config: { name: '', email: '', defaultBranch: '' }, fail: true });
-  assert.match(document.body.textContent, /Git config denied/);
+  const notice = document.querySelector('.error-notice');
+  await act(async () => notice.querySelector('[aria-expanded]').click());
+  assert.match(notice.querySelector('.error-notice-details').textContent, /Git config denied/);
   assert.doesNotMatch(document.body.textContent, /Commits and pull requests are ready to go/);
 });
 

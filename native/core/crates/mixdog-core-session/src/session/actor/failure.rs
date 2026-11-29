@@ -175,7 +175,7 @@ impl SessionActor {
         } else if let Some(start) = self.deferred_start.take() {
             self.submitter = None;
             // What waited behind the refused start drains once starts are free again.
-            self.drain_held |= !self.projected.queue.is_empty();
+            self.drain_held |= self.queue_holds_work();
             let refusal = coded(
                 "session",
                 TURN_NOT_DURABLE,

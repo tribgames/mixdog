@@ -8,6 +8,10 @@ import { ScmStatusIcon, scmStatusKind } from './ScmStatusIcon';
 import { emptySummary, unknownAuthor, type SourceControlDiffRequest } from './source-control-support';
 import { fileBaseName } from './text-format';
 import { emptyStateHost } from './empty-state-host';
+import { SourceControlErrorNotice } from './SourceControlErrorNotice';
+
+/** A commit file's patch: loading (null), the text, or the Git failure that stopped it. */
+export type CommitDiffState = string | null | { error: unknown };
 
 /** Compact `YYYY-MM-DD HH:mm` for the byline; the full locale string stays
  *  in the tooltip. Falls back to the raw value when git gave no ISO date. */
@@ -28,19 +32,14 @@ function copyButtonTitle(copyState: { ok: boolean } | null | undefined): string 
   return copyState.ok ? t('Copied') : t('Copy failed');
 }
 
-function commitPatchBody(patch: string | null | undefined) {
+function commitPatchBody(patch: CommitDiffState | undefined) {
   if (patch === undefined || patch === null)
     return (
       <p className="mx-empty-state" ref={emptyStateHost}>
         {t('Loading diff…')}
       </p>
     );
-  if (patch.startsWith('Error:'))
-    return (
-      <p className="mx-empty-state" ref={emptyStateHost}>
-        {patch}
-      </p>
-    );
+  if (typeof patch === 'object') return <SourceControlErrorNotice error={patch.error} />;
   if (patch) return <GitFileDiff patch={patch} mode="unified" />;
   return (
     <p className="mx-empty-state" ref={emptyStateHost}>
@@ -65,7 +64,7 @@ export function SourceControlCommitDetail({
   selectedCommit: string;
   shaCopy: { hash: string; ok: boolean } | null;
   openCommitFile: string;
-  commitDiffs: Record<string, string | null>;
+  commitDiffs: Record<string, CommitDiffState>;
   projectPath: string;
   onOpenDiff?: (projectPath: string, relPath: string, request: SourceControlDiffRequest) => void;
   onBack(): void;

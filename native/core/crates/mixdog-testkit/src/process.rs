@@ -39,6 +39,17 @@ pub fn spawn_piped(program: impl AsRef<std::ffi::OsStr>, args: &[&std::ffi::OsSt
     hidden(program).args(args).stdout(Stdio::piped()).spawn().expect("spawn helper process")
 }
 
+/// Starts `program` with `env` added to this process's environment: with a stdin and a stdout piped to this process when
+/// `piped`, else sharing this process's own.
+pub fn spawn_with_env(program: impl AsRef<std::ffi::OsStr>, args: &[&std::ffi::OsStr], env: &[(&str, &std::ffi::OsStr)], piped: bool) -> Child {
+    let mut command = hidden(program);
+    command.args(args).envs(env.iter().copied());
+    if piped {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    }
+    command.spawn().expect("spawn helper process")
+}
+
 /// Runs `git <args>` in `dir`; panics unless it succeeds. Returns stdout.
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let out = hidden("git").arg("-C").arg(dir).args(args).output().expect("run git");

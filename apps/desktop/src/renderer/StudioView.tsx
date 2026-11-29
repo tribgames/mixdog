@@ -1,7 +1,7 @@
 import { type UIEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { t } from './i18n';
 import { useForegroundMedia } from './media-lifecycle';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps, screenNoticeText } from './ErrorNotice';
 import { StudioCleanupBar } from './studio-cleanup';
 import { ensureStudioLoad, reportStudioLoadStage } from './renderer-load-metrics';
 import type { StudioReferenceStore } from './studio-draft-cache';
@@ -12,7 +12,6 @@ import {
   studioTargetRowHeight,
   type StudioApi,
 } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
 import { useStudioDetailView, useStudioDraft, useStudioGridMotion } from './studio-pane-state';
 import { StudioComposer } from './studio-composer';
 import { StudioGallery } from './studio-gallery';
@@ -116,7 +115,7 @@ export function StudioPane({
   const [tileSize, updateTileSize] = useStudioTileSize();
   // Reference images for the next generation (edit / image-to-video).
   const [refs, setRefs] = useState<StudioReference[]>([]);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const { jobs, runningKey, setJobs } = useStudioMediaJobs({
     active,
     api,
@@ -302,7 +301,7 @@ export function StudioPane({
   const recountBoards = () => refreshStudioBoards(api).catch(() => {});
   const removeAndRecount = (asset: MediaAsset) => void remove(asset).then(recountBoards);
   const moveToBoard = (asset: MediaAsset, target: string) =>
-    void moveStudioAssets(api, [asset.id], target).catch((reason) => setError(errorMessage(reason)));
+    void moveStudioAssets(api, [asset.id], target).catch((reason) => setError(rawNotice(reason)));
 
   useStudioReadyReport({
     active,
@@ -334,7 +333,7 @@ export function StudioPane({
       const element = event.currentTarget;
       const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
       if (remaining > Math.max(240, element.clientHeight * 0.5)) return;
-      void loadMoreAssets(kind).catch((reason) => setError(errorMessage(reason)));
+      void loadMoreAssets(kind).catch((reason) => setError(rawNotice(reason)));
     },
     [kind, loadMoreAssets]
   );
@@ -451,14 +450,16 @@ export function StudioPane({
           <div className="studio-dock">
             {/* Progress AND job failures live on the pending tile; the banner is
             only for pane-level errors. */}
-            <ErrorNotice
-              error={error}
-              // A catalog failure reads as the runtime wrote it (lane, auth,
-              // reason); the generic classifier took "Model catalog
-              // unavailable" for a refused model.
-              summary={error && error === catalogErrorText ? error : undefined}
-              onDismiss={() => setError('')}
-            />
+            {error && (
+              <ErrorNotice
+                {...screenNoticeProps(error)}
+                // A catalog failure reads as the runtime wrote it (lane, auth, reason).
+                {...(catalogErrorText && screenNoticeText(error) === catalogErrorText
+                  ? { summary: catalogErrorText }
+                  : {})}
+                onDismiss={() => setError('')}
+              />
+            )}
             <StudioCatalogNotices lanes={lanes} loading={loading} onRetry={retry} />
             <StudioComposer
               dropping={dropping}

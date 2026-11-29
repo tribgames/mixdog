@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { createBrowserPageClient, type BrowserPageElement } from './browser-page-client';
 import { useBrowserPageInput } from './use-browser-page-input';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { reportBrowserPanelShown } from './browser-panel-presence';
 import { t } from './i18n';
 import { copyTextToClipboard } from './text-format';
@@ -52,9 +52,9 @@ export const IsolatedBrowserView = forwardRef<
   const canvasId = useId();
   const keyboard = useRef<HTMLTextAreaElement | null>(null);
   const [frame, setFrame] = useState<DesktopBrowserPageFrame | null>(null);
-  const [failure, setFailure] = useState('');
-  const [metadataFailure, setMetadataFailure] = useState('');
-  const [actionFailure, setActionFailure] = useState('');
+  const [failure, setFailure] = useState<ScreenNotice>('');
+  const [metadataFailure, setMetadataFailure] = useState<ScreenNotice>('');
+  const [actionFailure, setActionFailure] = useState<ScreenNotice>('');
   const [unconfirmedText, setUnconfirmedText] = useState('');
   const presentation = useMemo(
     () =>
@@ -81,7 +81,10 @@ export const IsolatedBrowserView = forwardRef<
         prepare: presentation.prepare,
         update: presentation.update,
         updateMetadata: setFrame,
-        failure: (message) => setActionFailure(browserInputNotice(message)),
+        failure: (message) => {
+          const shown = browserInputNotice(message);
+          setActionFailure(shown ? { failed: t("The browser didn't take that input."), error: shown } : '');
+        },
         unconfirmedText: setUnconfirmedText,
         // Only a new deliberate input, begun after the failure, proves recovery.
         recovered: () => setActionFailure(''),
@@ -355,7 +358,8 @@ export const IsolatedBrowserView = forwardRef<
       {(failure || metadataFailure || actionFailure || unconfirmedText) && (
         <div className="browser-remote-status">
           <ErrorNotice
-            errors={[failure, metadataFailure, actionFailure]}
+            {...screenNoticeProps(actionFailure || metadataFailure || failure)}
+            count={[failure, metadataFailure, actionFailure].filter(Boolean).length}
             role="status"
             onDismiss={() => {
               setFailure('');

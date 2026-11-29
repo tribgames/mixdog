@@ -134,7 +134,11 @@ pub(super) use self::transcript_divider::boundary_items;
 pub(super) use self::transcript_divider::divider_cid;
 pub(super) use self::transcript_divider::divider_item;
 pub(super) use self::transcript_live::compact_marker_item;
+pub(super) use self::transcript_response::amended_body;
 pub(super) use self::transcript_response::has_body;
+pub(super) use self::transcript_response::is_extension;
+pub(super) use self::transcript_response::stored_card;
+pub(super) use self::transcript_response::stored_extension;
 pub(super) use self::transcript_rows::normalize_reactions;
 pub(super) use self::transcript_rows::truthy;
 

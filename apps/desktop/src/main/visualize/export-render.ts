@@ -1,7 +1,7 @@
 import { getSharedOffscreenPartition, type OffscreenRenderHooks } from '../offscreen-partition';
 import { tagRendererSurface } from '../process-memory-diagnostics';
 import { isOffscreenOriginUrl } from './offscreen-origins';
-import { localizeProblemText } from './page-problems';
+import { isResizeObserverDeferral, localizeProblemText } from './page-problems';
 
 /** Viewport width the page lays out at, and the tallest/widest PNG taken. */
 const EXPORT_WIDTH = 1280;
@@ -73,6 +73,31 @@ export function exportProblemLine(kind: string, message: string, line = 0, roots
     .trim()
     .slice(0, 300);
   return line > 0 ? `${kind}: ${text} (line ${line})` : `${kind}: ${text}`;
+}
+
+/** Filters an off-screen console message into a problem line, or null for
+ *  non-problem output (Electron dev advice, benign ResizeObserver deferrals). */
+export function exportConsoleProblem(
+  level: string,
+  message: string,
+  lineNumber: number,
+  roots: readonly string[] = []
+): string | null {
+  if (message.startsWith('%cElectron Security Warning')) return null;
+  if (isResizeObserverDeferral(message)) return null;
+  if (level === 'warning' || level === 'error') return exportProblemLine(level, message, lineNumber, roots);
+  return null;
+}
+
+/** Headers forwarded from an off-screen page's synthetic origin to the loopback
+ *  page server: drop synthetic `origin` (sent by Chromium on CORS-mode font
+ *  requests, causing `fetchSession.fetch` to fail with `net::ERR_UNEXPECTED`)
+ *  and `host`. */
+export function ownOriginProxyHeaders(headers: Headers): Headers {
+  const out = new Headers(headers);
+  out.delete('origin');
+  out.delete('host');
+  return out;
 }
 
 /** The problem line of a finished or failed subresource request, or null when
@@ -252,7 +277,7 @@ async function withOffscreenPage<T>(
   const own = setup.origins.open((url, request) =>
     setup.fetch(`${page.origin}${url.pathname}${url.search}`, {
       method: request.method,
-      headers: request.headers,
+      headers: ownOriginProxyHeaders(request.headers),
       redirect: 'manual',
     })
   );
@@ -281,9 +306,8 @@ async function withOffscreenPage<T>(
     contents.on('will-navigate', (event) => event.preventDefault());
     contents.on('console-message', (event) => {
       const { level, message, lineNumber } = event as unknown as { level: string; message: string; lineNumber: number };
-      // Electron's own development-build advice is not a page problem.
-      if (message.startsWith('%cElectron Security Warning')) return;
-      if (level === 'warning' || level === 'error') note(exportProblemLine(level, message, lineNumber, roots));
+      const problem = exportConsoleProblem(level, message, lineNumber, roots);
+      if (problem) note(problem);
     });
     contents.on('did-fail-load', (_event, _code, description, _url, isMainFrame) => {
       if (isMainFrame) note(exportProblemLine('load failed', description, 0, roots));

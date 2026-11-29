@@ -59,8 +59,7 @@ import { defaultSessionLaneStore } from './session-lane-store';
 import { useSessionAttentionIndex } from './session-attention-index';
 import { useSidebarHiddenBots } from './sidebar-hidden-bots-store';
 import { useSidebarReferences } from './sidebar-reference-cache';
-import { showDesktopToast } from './desktop-toasts';
-import { errorMessageText } from './ErrorNotice';
+import { showErrorToast } from './desktop-toasts';
 import { MixyEmptyState, useMixyFirstPane } from './mixy-first';
 import { isAgentChatSession } from './agent-chat-mode';
 import { agentHomeSessionId } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
@@ -339,10 +338,9 @@ async function openAgentContact(contact: AgentContact, onOpenSession: OpenAgentS
     if (sessionId) onOpenSession?.(sessionId, contact.name, sessionId);
     return sessionId;
   } catch (error) {
-    showDesktopToast(
-      t('Could not open {{name}}: {{error}}', { name: contact.name, error: errorMessageText(error) }),
-      'error'
-    );
+    showErrorToast(t('Could not open {{name}}', { name: contact.name }), error, {
+      action: { label: t('Try again'), run: () => void openAgentContact(contact, onOpenSession) },
+    });
     return '';
   }
 }

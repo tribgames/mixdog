@@ -16,7 +16,9 @@ import type {
   SessionSnapshot,
 } from '../shared/contract';
 import { t } from './i18n';
-import { describeError, ErrorNotice, errorWithKind } from './ErrorNotice';
+import { describeError, ErrorMarker, ErrorNotice, errorWithKind } from './ErrorNotice';
+import { requestOpenModelPicker } from './model-picker-event';
+import { quotaResetLabel } from './quota-continue';
 import type { CommandSurface as CommandSurfaceName, SettingsSection } from './slash-commands';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { ImageRefusalActions } from './ImageRefusalActions';
@@ -397,6 +399,51 @@ export type TurnCardsSeat = {
   previewContext?: TurnPreviewContext;
 };
 
+/** A prompt or turn end after `item`: a later turn has begun since it failed. */
+function laterTurnFollows(items: readonly TranscriptItem[], item: TranscriptItem | undefined): boolean {
+  const index = item ? items.indexOf(item) : -1;
+  if (index < 0) return false;
+  for (let next = index + 1; next < items.length; next += 1) {
+    const kind = items[next]?.kind;
+    if (kind === 'user' || kind === 'turndone') return true;
+  }
+  return false;
+}
+
+/** The quota stamp a stopped turn carries for the composer's stop card. */
+function stopQuota(item: TranscriptItem | undefined): { provider?: unknown; resetAt?: unknown } | undefined {
+  const quota = item?.quota;
+  return quota && typeof quota === 'object' ? (quota as { provider?: unknown; resetAt?: unknown }) : undefined;
+}
+
+/** The composer's stop card title for a stop it owns; null for any other failure. */
+function composerStopLabel(kind: string): string | null {
+  if (kind === 'quota') return t('Usage limit reached');
+  if (kind === 'entitlement') return t('Not included in your plan');
+  if (kind === 'billing') return t('Out of credits or at spend limit');
+  return null;
+}
+
+/** The fallback routes a failed turn skipped (`skippedFallbacks` on its end), as
+ *  one line naming them and, for the tooltip, why each was passed over. */
+function skippedFallbacksLine(item: unknown): { line: string; title: string } | null {
+  const skipped = (item as { skippedFallbacks?: unknown } | undefined)?.skippedFallbacks;
+  if (!Array.isArray(skipped) || !skipped.length) return null;
+  const routes = skipped.map((entry) => {
+    const route = (entry ?? {}) as Record<string, unknown>;
+    const name = String(route.providerName || route.provider || '');
+    const model = String(route.model || '');
+    return {
+      label: [name, model].filter(Boolean).join(' · ') || String(route.route || ''),
+      reason: String(route.reason || ''),
+    };
+  });
+  return {
+    line: t('Skipped fallback: {{routes}}', { routes: routes.map((route) => route.label).join(', ') }),
+    title: routes.map((route) => (route.reason ? `${route.label} — ${route.reason}` : route.label)).join('\n'),
+  };
+}
+
 function errorRowNode(
   row: Extract<TranscriptRowModel, { _tag: 'Error' }>,
   {
@@ -429,35 +476,69 @@ function errorRowNode(
       item?.errorKind
     )
   );
-  const failureKind = describeError(errors.at(-1)).kind;
+  const presentation = describeError(errors.at(-1));
+  const failureKind = presentation.kind;
   const reauth = failureKind === 'reauth' || failureKind === 'authentication';
   // A refused image send names the images and offers the local fixes beside it (never a retry of the same refusal).
   const imageRefusal = imageRefusalOf(row.failures.at(-1)?.item?.errorKind);
-  // A retry of these would only repeat the same refusal. A sign-in failure
-  // keeps its retry: after signing in again the same turn can run.
-  const retryable = !['policy', 'entitlement', 'billing', 'service-tier'].includes(failureKind);
-  let action: ReactNode;
-  if (readOnly) action = undefined;
-  else if (imageRefusal) action = <ImageRefusalActions refusal={imageRefusal} sessionId={sessionId} />;
-  else if (reauth) {
-    action = (
-      <button type="button" onClick={() => onOpenSettings('providers')}>
-        {t('Sign in again')}
-      </button>
+  const superseded = laterTurnFollows(settledItems, row.item);
+  const stopLabel = composerStopLabel(failureKind);
+  let notice: ReactNode;
+  if (superseded) {
+    notice = <ErrorMarker className="transcript-error-notice" label={stopLabel ?? t('Turn failed')} errors={errors} />;
+  } else if (stopLabel && typeof stopQuota(row.item)?.provider === 'string') {
+    // The composer's stop card owns the remedy; the transcript only marks where the turn stopped.
+    const resetAt = Number(stopQuota(row.item)?.resetAt) || Number(presentation.resetAt) || 0;
+    notice = (
+      <ErrorMarker
+        className="transcript-error-notice"
+        label={
+          failureKind === 'quota' && resetAt > 0
+            ? t('Usage limit reached · resets at {{time}}', { time: quotaResetLabel(resetAt) })
+            : stopLabel
+        }
+        errors={errors}
+        severity="action"
+        expandable={false}
+      />
+    );
+  } else {
+    let action: ReactNode;
+    if (readOnly) action = undefined;
+    else if (imageRefusal) action = <ImageRefusalActions refusal={imageRefusal} sessionId={sessionId} />;
+    else if (reauth) {
+      action = (
+        <button type="button" onClick={() => onOpenSettings('providers')}>
+          {t('Sign in again')}
+        </button>
+      );
+    } else if (failureKind === 'overloaded') {
+      action = (
+        <button type="button" onClick={() => requestOpenModelPicker()}>
+          {t('Switch model')}
+        </button>
+      );
+    }
+    const skipped = skippedFallbacksLine(row.failures.at(-1)?.item);
+    const providerName = (row.failures.at(-1)?.item?.errorKind as { providerName?: unknown } | undefined)?.providerName;
+    notice = (
+      <ErrorNotice
+        className="transcript-error-notice"
+        errors={errors}
+        provider={typeof providerName === 'string' ? providerName : undefined}
+        footnote={skipped?.line}
+        footnoteTitle={skipped?.title}
+        action={action}
+        onRetry={
+          presentation.retryable && !readOnly && retryKey && !transcriptRowArchived(row)
+            ? () => onRetryTurn(retryKey)
+            : undefined
+        }
+        retryDisabled={retryDisabled}
+        role="status"
+      />
     );
   }
-  const notice = (
-    <ErrorNotice
-      className="transcript-error-notice"
-      errors={errors}
-      action={action}
-      onRetry={
-        retryable && !readOnly && retryKey && !transcriptRowArchived(row) ? () => onRetryTurn(retryKey) : undefined
-      }
-      retryDisabled={retryDisabled}
-      role="status"
-    />
-  );
   const cardsRevealed = turnCards?.revealed !== false;
   return row.turnChanges || turnCards ? (
     <>

@@ -1897,8 +1897,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             b.tokens.durability_io,
             b.data_dir.clone(),
         ));
-    // The catalog service's own failure store (never a second one: refresh records into it and `invalidate_accounts` clears it).
-    let catalog_failures: Arc<dyn mixdog_core_domains::domains::ai_account::setup_overlays::CatalogFailures> = b.catalog.catalog().failures().clone();
+    // The catalog itself: each provider's reason is the one its latest listing left in the snapshot, beside its rows.
+    let catalog_failures: Arc<dyn mixdog_core_domains::domains::ai_account::setup_overlays::CatalogFailures> = b.catalog.catalog();
     let overlays =
         Arc::new(mixdog_core_domains::domains::ai_account::setup_overlays::LiveOverlays { failures: catalog_failures, keychain: keychain_live.clone() });
     let gatherer = Arc::new(mixdog_core_domains::domains::ai_account::setup_world::SetupGatherer {
@@ -4029,9 +4029,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         })
         .with_warm_uses(warm_touches.clone()),
     ); // the cache warmer's record: the idle auto-clear measures idleness from the last use of the prompt cache, warms included
-    // A thread that unloads or closes lets go of the media meters its compaction prepared.
+    // A thread that unloads or closes lets go of the media meters its compaction prepared and any pinned ext-host worker state.
     side_store.on_end({
         let compaction = host_compaction.clone();
+        let ext_host = b.ext_host.clone();
         move |thread, end| {
             if matches!(
                 end,
@@ -4040,6 +4041,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                     | mixdog_core_session::session::turn_ops::SideEnd::Unload
             ) {
                 compaction.release_thread(thread);
+                ext_host.release_thread(thread);
             }
         }
     });
@@ -4205,7 +4207,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let late_new_route = late_new_route.clone();
             let late_live_workspace = late_live_workspace.clone();
             let late_draft_settings = late_draft_settings.clone();
-            let (reuses, side_store, late_live_rooms) = (reuses.clone(), side_store.clone(), late_live_rooms.clone());
+            let (reuses, side_store, late_live_rooms, session_ext_host) = (reuses.clone(), side_store.clone(), late_live_rooms.clone(), b.ext_host.clone());
             let office_startup = crate::office_startup::OfficeStartup::new(handoff_hub.clone(), b.ext_host.clone(), b.data_dir.to_string_lossy().into_owned());
             let mcp_glue = mcp.glue.clone();
             // The sessions' lifecycle hooks (`SessionStart`, `UserPromptSubmit`, `Stop`, `StopFailure`, `SessionEnd`, `CwdChanged`) over the one bus; a moved folder reconciles the session's MCP scope.
@@ -4319,13 +4321,14 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                     agents: Some(Arc::new(RetiredAgentPurge(agents.clone()))),
                     agent_processes: Some(acp_processes), // a non-worker's ACP agent ends on unload/close/delete; a worker's ends on close, cleanup, park, or delete
                     releases: {
-                        let (providers, worker_turns, agents, unloaded_routes, unloaded_goals, unloaded_rooms) = (
+                        let (providers, worker_turns, agents, unloaded_routes, unloaded_goals, unloaded_rooms, unloaded_ext_host) = (
                             registry.clone(),
                             session_worker_turns.clone(),
                             session_agents.clone(),
                             session_routes.clone(),
                             early_goals.clone(),
                             late_live_rooms.clone(),
+                            session_ext_host.clone(),
                         );
                         let (rested_reuses, rested_sides) = (reuses.clone(), side_store.clone());
                         let (routes, exclusions, logins, delegated, deleted_goals) =
@@ -4338,7 +4341,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                                 Arc::new(move |id: &str| rested_reuses.release_rested(id)),
                                 Arc::new(move |id: &str| rested_sides.release_rested(&mixdog_core_api::ids::ThreadId::from(id))),
                             ],
-                            // The runtime is gone: its parked provider sockets and chains (the session's HTTP pin and throttled conversation stay until it ends), the listener on its turns, its Lead's view of its agents, its idle goal slot, and idle room recent rows.
+                            // The runtime is gone: its parked provider sockets and chains (the session's HTTP pin and throttled conversation stay until it ends), the listener on its turns, its Lead's view of its agents, its idle goal slot, idle room recent rows, and any pinned ext-host worker state.
                             unloaded: vec![
                                 Arc::new(move |id: &str| providers.release_unloaded_session(id)),
                                 Arc::new(move |id: &str| worker_turns.forget(id)),
@@ -4350,6 +4353,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                                         rooms.release_session(id);
                                     }
                                 }),
+                                Arc::new(move |id: &str| unloaded_ext_host.release_thread(&mixdog_core_api::ids::ThreadId::from(id))),
                             ],
                             // The session is over: what only the session itself owned, its HTTP pin and throttled conversation included.
                             ended: vec![

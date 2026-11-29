@@ -14,7 +14,7 @@ import {
   resolveStudioModel,
   type StudioApi,
 } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
+import { rawNotice, type ScreenNotice } from './ErrorNotice';
 
 /** The lanes' catalog failures as one pane error ('' when none failed). */
 function catalogErrorsText(lanes: readonly MediaLane[]): string {
@@ -25,7 +25,7 @@ function catalogErrorsText(lanes: readonly MediaLane[]): string {
 }
 
 /** A slow gateway catalog (NanoGPT) answers `catalogPending`; it is asked again until it lands or fails. */
-export function useStudioLaneCatalog(api: StudioApi, active: boolean, setError: (error: string) => void) {
+export function useStudioLaneCatalog(api: StudioApi, active: boolean, setError: (error: ScreenNotice) => void) {
   const [lanes, setLanes] = useState<MediaLane[]>([]);
   const loadLanes = useCallback(async () => {
     const next = await listMediaLanes(api);
@@ -38,7 +38,7 @@ export function useStudioLaneCatalog(api: StudioApi, active: boolean, setError: 
   useEffect(() => {
     if (!active || !catalogPending) return undefined;
     const timer = window.setTimeout(() => {
-      void loadLanes().catch((reason) => setError(errorMessage(reason)));
+      void loadLanes().catch((reason) => setError(rawNotice(reason)));
     }, MEDIA_CATALOG_POLL_MS);
     return () => window.clearTimeout(timer);
   }, [active, catalogPending, lanes, loadLanes]);
@@ -58,7 +58,7 @@ export function useStudioLoad({
   loadLanes(): Promise<void>;
   /** A thumbnail failure is terminal for one pass, not for the pane. */
   resetThumbnails(): void;
-  setError(error: string): void;
+  setError(error: ScreenNotice): void;
   ensureMetricToken(): number;
 }) {
   const [loading, setLoading] = useState(true);
@@ -76,7 +76,7 @@ export function useStudioLoad({
       const catalog = loadLanes().finally(() => setCatalogSettled(true));
       const settled = await Promise.allSettled([gallery, catalog]);
       const failed = settled.find((result) => result.status === 'rejected');
-      setError(failed ? errorMessage((failed as PromiseRejectedResult).reason) : '');
+      setError(failed ? rawNotice((failed as PromiseRejectedResult).reason) : '');
       setLoading(false);
     },
     [loadLanes, refreshAssetKind, resetThumbnails, setError]

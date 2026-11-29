@@ -106,3 +106,23 @@ async fn system_text_tool_results_and_empty_text_are_not_stored() {
     assert!(stored.iter().any(|(_, content, _)| content == "keep this question"));
     assert!(stored.iter().all(|(_, content, _)| content != "hidden system prompt" && content != "."), "{stored:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn ingest_session_skips_memory_maintenance_sessions_with_zero_inserted() {
+    let pg = TestPg::start().await;
+    let (db, ingest) = open(&pg).await;
+    let prompt = json!([{ "role": "user", "content": "Length target: about 60 runtime-estimated tokens" }]);
+    let r1 = ingest
+        .ingest_session(&json!({ "action": "ingest_session", "sessionId": "maint-1", "sourceType": "memory-cycle", "messages": prompt }))
+        .await
+        .expect("maintenance ingest");
+    let r2 = ingest
+        .ingest_session(&json!({ "action": "ingest_session", "sessionId": "maint-2", "memoryEligible": false, "messages": prompt }))
+        .await
+        .expect("ineligible ingest");
+    assert_eq!(r1, "ingest_session: considered=0 inserted=0 session=maint-1");
+    assert_eq!(r2, "ingest_session: considered=0 inserted=0 session=maint-2");
+    assert!(rows(&db, "maint-1").await.is_empty());
+    assert!(rows(&db, "maint-2").await.is_empty());
+}

@@ -161,7 +161,7 @@ impl DomainService for SessionUsageService {
             // The conversation is read only to find a session on a header that names no model: the read loads every stored row
             // of the thread (and waits on its actor), and a seated route, which is every running thread, needs none of it.
             let rows =
-                if header_names_session(&header) { Vec::new() } else { self.messages.messages(&thread).await.map_err(|e| failed(DOMAIN, format!("{e:?}")))? };
+                if header_names_session(&header) { Vec::new() } else { self.messages.messages(&thread).await.map_err(|e| failed(DOMAIN, e.to_string()))? };
             if !has_session(&header, &rows) {
                 return Ok(Reply::Value(Value::Null));
             }

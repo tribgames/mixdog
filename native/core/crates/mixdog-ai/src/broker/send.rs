@@ -190,7 +190,7 @@ impl ModelBroker {
             };
             let policy = adapter.retry_policy_of(&send.request);
             let decision = self.decider.verdict(&failure, &state.at_elapsed(send.request.options.send_identity.elapsed()), policy, random_samples());
-            let attempt = decision.next.count(None).retries + 1;
+            let retries = decision.next.count(None).retries;
             *state = decision.next;
             // `runGeminiStreamAttempts` marks every failure after its stream opened as its connection ladder's spent
             // one (`gemini-retry-policy.mjs:151`), whether or not the stream ladder re-issues it.
@@ -201,21 +201,15 @@ impl ModelBroker {
             };
             match decision.verdict {
                 Verdict::Retry { delay, reason, .. } => {
-                    let mut max = policy.row(class).map_or(0, |row| row.schedule.max_retries) + 1;
+                    let max_retries = policy.row(class).map_or(0, |row| row.schedule.max_retries);
                     let line = adapter.retry_line_of(&send.request);
-                    // The Anthropic API's mid-stream ladder counts retries (`retry 1/3`), where a refused request counts
-                    // the attempt about to run (`emitProviderRetryStage`).
                     let midstream_ladder = streamed && line.as_ref().is_some_and(|line| line.style == RetryLineStyle::AnthropicApi);
-                    let mut attempt = attempt;
-                    if midstream_ladder {
-                        attempt -= 1;
-                        max -= 1;
-                    }
                     if stages.reconnecting {
-                        sink.stage("reconnecting", Some(crate::retry::stage::reconnecting(&failure, attempt, max, delay, crate::wall::now_ms())));
+                        sink.stage("reconnecting", Some(crate::retry::stage::reconnecting(&failure, retries, max_retries, delay, crate::wall::now_ms())));
                     }
                     if let Some(line) = line {
-                        write_retry_line(&line, &failure, (attempt, max), delay, midstream_ladder);
+                        let line_counts = if midstream_ladder { (retries, max_retries) } else { (retries.saturating_add(1), max_retries.saturating_add(1)) };
+                        write_retry_line(&line, &failure, line_counts, delay, midstream_ladder);
                     }
                     if let Some(usage) = &failure.partial_usage {
                         sink.abandoned(usage, failure.partial_model.as_deref());

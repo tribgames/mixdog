@@ -187,10 +187,12 @@ async fn a_payload_without_output_takes_four_600_second_stream_attempts_then_one
     assert_ne!(error.status, Some(503), "not the recovery's refusal");
     assert!(sink.text.is_empty());
 
-    // The ladder the user is told about: attempts 2..4 of 4, after 1, 2 and 4 s.
+    // The ladder the user is told about: retries 1..=3 of 3, after 1, 2 and 4 s.
     let ladder: Vec<(u64, u64, u64)> =
         reconnecting(&sink).iter().map(|p| (p["attempt"].as_u64().unwrap(), p["max"].as_u64().unwrap(), p["waitMs"].as_u64().unwrap())).collect();
-    assert_eq!(ladder, [(2, 4, 1_000), (3, 4, 2_000), (4, 4, 4_000)]);
+    assert_eq!(ladder, [(1, 3, 1_000), (2, 3, 2_000), (3, 3, 4_000)]);
+    let messages: Vec<&str> = reconnecting(&sink).iter().map(|p| p["message"].as_str().unwrap()).collect();
+    assert_eq!(messages, ["No progress 10m · retry 1/3 in 1s", "No progress 10m · retry 2/3 in 2s", "No progress 10m · retry 3/3 in 4s"]);
     assert!(reconnecting(&sink).iter().all(|p| p["reason"] == "No progress 10m"));
     let retries: Vec<&String> = stderr.iter().filter(|line| line.contains("retry attempt")).collect();
     let want: Vec<String> = (2..=4).map(|n| format!("[gemini] retry attempt {n} after {FIRST_OUTPUT_WINDOW}")).collect();
@@ -326,7 +328,7 @@ async fn a_request_that_never_opens_is_asked_ten_times_on_the_connection_ladder_
         let ladder: Vec<(u64, u64, u64)> =
             reconnecting(&sink).iter().map(|p| (p["attempt"].as_u64().unwrap(), p["max"].as_u64().unwrap(), p["waitMs"].as_u64().unwrap())).collect();
         let waits = [5_000, 10_000, 20_000, 30_000, 30_000, 30_000, 30_000, 30_000, 30_000];
-        let want: Vec<(u64, u64, u64)> = waits.iter().enumerate().map(|(i, wait)| (i as u64 + 2, 10, *wait)).collect();
+        let want: Vec<(u64, u64, u64)> = waits.iter().enumerate().map(|(i, wait)| (i as u64 + 1, 9, *wait)).collect();
         assert_eq!(ladder, want, "{what}: the stages the user is shown");
         assert!(sink.text.is_empty());
     }
@@ -390,7 +392,7 @@ async fn a_stream_that_fails_after_it_opened_is_asked_four_times_at_1_2_and_4_se
         );
         let ladder: Vec<(u64, u64, u64)> =
             reconnecting(&sink).iter().map(|p| (p["attempt"].as_u64().unwrap(), p["max"].as_u64().unwrap(), p["waitMs"].as_u64().unwrap())).collect();
-        assert_eq!(ladder, [(2, 4, 1_000), (3, 4, 2_000), (4, 4, 4_000)], "{what}");
+        assert_eq!(ladder, [(1, 3, 1_000), (2, 3, 2_000), (3, 3, 4_000)], "{what}");
         assert!(sink.text.is_empty(), "{what}");
     }
 }

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import type { DesktopManagedWorktreeRow, DesktopWorktreeSettings } from '../../shared/contract';
 import { confirmAction } from '../app-confirm';
+import { ErrorNotice } from '../ErrorNotice';
 import { createGitRefreshScheduler } from '../git-refresh-scheduler';
 import { t } from '../i18n';
 import { subscribeProjectFileChanges } from '../project-file-changes';
@@ -56,7 +57,7 @@ export function worktreeRowState(row: DesktopManagedWorktreeRow, settings: Deskt
 function useWorktreeRows(active: boolean) {
   const [settings, setSettings] = useState(peekConfirmedWorktreeSettings);
   const [rows, setRows] = useState<DesktopManagedWorktreeRow[] | null>(null);
-  const [readError, setReadError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<unknown>(null);
   const [reading, setReading] = useState(false);
   const [shownEpoch, setShownEpoch] = useState<number | null>(null);
   const readEpoch = useRef(0);
@@ -81,7 +82,7 @@ function useWorktreeRows(active: boolean) {
         setReadError(null);
         setShownEpoch(epoch);
       } catch (reason) {
-        if (live && epoch === readEpoch.current) setReadError(worktreeFailureText(worktreeFailure(reason)));
+        if (live && epoch === readEpoch.current) setReadError(reason ?? '');
       } finally {
         if (live) setReading(false);
       }
@@ -156,6 +157,21 @@ type DeletedWorktree = {
 };
 
 /** The wording of a finished worktree deletion: what happened to the branch and where the commits stay. */
+/** A failed list read: a typed refusal states itself under the headline; an
+ *  untyped cause stays behind details. */
+function WorktreeReadError({ reason }: { reason: unknown }) {
+  const failure = worktreeFailure(reason);
+  return failure.code ? (
+    <ErrorNotice
+      summary={t('Could not refresh the worktree list.')}
+      recovery={worktreeFailureText(failure)}
+      role="status"
+    />
+  ) : (
+    <ErrorNotice summary={t('Could not refresh the worktree list.')} error={reason} role="status" />
+  );
+}
+
 function deletedWorktreeMessage(deleted: DeletedWorktree | null, name: string): string {
   const kept = deleted?.removed?.preservedBranch;
   let message: string;
@@ -264,11 +280,7 @@ export function WorktreeList({ active = true }: { active?: boolean }) {
         </div>
       </header>
       <div className="settings-group-body">
-        {readError !== null && (
-          <p className="settings-error" role="status">
-            {t('Could not refresh the worktree list.')} {readError}
-          </p>
-        )}
+        {readError !== null && <WorktreeReadError reason={readError} />}
         {notice && (
           <p className="worktree-list-notice" role="status">
             {notice}

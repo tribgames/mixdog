@@ -47,6 +47,7 @@ fn record(v: &Value) -> TagRecord {
         owner: owner_of(v),
         status: s(v, "status"),
         stage: s(v, "stage"),
+        failure_reason: s(v, "failureReason"),
         at_ms: 0.0,
     }
 }
@@ -509,6 +510,62 @@ async fn a_spawn_on_a_live_tag_reuses_it_only_when_the_request_fits() {
         assert!(answer.starts_with("Error: agent spawn: tag \"w1\" is in use by agent \"worker\" in \"/work\""), "{answer}");
         assert!(!names(&trace, "dispatch") && !names(&trace, "startSpawn"), "nothing is reused or started");
     }
+}
+
+/// A tag whose last turn ended in `AgentError::CompactFailed` is not continued: a same-tag spawn closes the old
+/// session and starts a fresh one with the full brief (`respawned: true`), and a send treats it as closed.
+#[tokio::test]
+async fn a_spawn_on_a_tag_whose_last_turn_failed_compaction_closes_it_and_starts_fresh() {
+    let broken = json!({
+        "closeOk": true,
+        "live": { "s1": { "id": "s1", "agent": "worker", "cwd": "/work", "parentSessionId": "lead1" } },
+        "rows": [{ "tag": "w1", "sessionId": "s1", "agent": "worker", "cwd": "/work", "parentSessionId": "lead1", "status": "error", "failureReason": "compact-failed" }],
+    });
+    let world = world_with(broken.clone(), &[("w1", "s1")]);
+    let (answer, trace) = spawn_on(&world, json!({ "prompt": "full brief for fresh worker", "tag": "w1" })).await;
+    assert!(answer.contains("respawned: true"), "{answer}");
+    assert!(trace.iter().any(|entry| entry[0] == "closeSession" && entry[1] == "s1"), "old session closed: {trace:?}");
+    let spawned = trace.iter().find(|entry| entry[0] == "startSpawn").unwrap_or_else(|| panic!("fresh spawn started: {answer} {trace:?}"));
+    assert_eq!(spawned[1]["prompt"], "full brief for fresh worker");
+    assert_eq!(spawned[1]["agent"], "worker");
+    assert_eq!(spawned[1]["cwd"], "/work");
+    assert_eq!(spawned[3]["respawned"], true);
+    assert!(!names(&trace, "dispatch"), "old session must not be reused: {trace:?}");
+
+    // A send by sessionId is answered as closed; a send by tag closes the old session and respawns without resuming it.
+    let prepared_s1 = json!({ "ok": { "sessionId": "s1", "agent": "worker", "cwd": "/work" } });
+    let by_id = Arc::new(World { json: broken.clone(), prepare: Mutex::new(VecDeque::from([prepared_s1.clone()])), ..World::default() });
+    let (answer, trace) = spawn_on(&by_id, json!({ "type": "send", "sessionId": "s1", "message": "continue" })).await;
+    assert_eq!(answer, "Error: agent send: session \"s1\" is closed");
+    assert!(!names(&trace, "dispatch") && !names(&trace, "startSpawn"), "{trace:?}");
+
+    let by_tag = Arc::new(World {
+        json: broken,
+        tags: Mutex::new(vec![("w1".into(), "s1".into())]),
+        prepare: Mutex::new(VecDeque::from([prepared_s1.clone(), prepared_s1])),
+        ..World::default()
+    });
+    let (answer, trace) = spawn_on(&by_tag, json!({ "type": "send", "tag": "w1", "message": "fresh follow-up brief" })).await;
+    assert!(answer.contains("respawned: true"), "{answer}");
+    assert!(trace.iter().any(|entry| entry[0] == "closeSession" && entry[1] == "s1"), "old session closed: {trace:?}");
+    assert!(!names(&trace, "resumableTagSession") && !names(&trace, "dispatch"), "old session neither resumed nor reused: {trace:?}");
+    let spawned = trace.iter().find(|entry| entry[0] == "startSpawn").unwrap_or_else(|| panic!("send respawned: {answer} {trace:?}"));
+    assert_eq!(spawned[1]["prompt"], "fresh follow-up brief");
+    assert_eq!(spawned[3]["respawned"], true);
+}
+
+/// Control: a tag whose last turn failed with a provider error (not compaction failure) is still reused.
+#[tokio::test]
+async fn a_spawn_on_a_tag_whose_last_turn_failed_with_a_provider_error_still_reuses_it() {
+    let provider_failed = json!({
+        "closeOk": true,
+        "live": { "s1": { "id": "s1", "agent": "worker", "cwd": "/work", "parentSessionId": "lead1" } },
+        "rows": [{ "tag": "w1", "sessionId": "s1", "agent": "worker", "cwd": "/work", "parentSessionId": "lead1", "status": "error" }],
+    });
+    let world = world_with(provider_failed, &[("w1", "s1")]);
+    let (answer, trace) = spawn_on(&world, json!({ "prompt": "try again", "tag": "w1" })).await;
+    assert_eq!(answer, "dispatched sess_default");
+    assert!(names(&trace, "dispatch") && !names(&trace, "startSpawn") && !names(&trace, "closeSession"), "{trace:?}");
 }
 
 #[tokio::test]

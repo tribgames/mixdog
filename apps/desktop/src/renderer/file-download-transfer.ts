@@ -18,7 +18,7 @@ import {
   type NativeFileSaveCalls,
   type NativeFileSaveErrorCode,
 } from '../shared/native-file-save';
-import { errorMessageText } from './ErrorNotice';
+import { caughtNotice, errorMessageText, type ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { fileDownloadLaneUrl } from './remote-media-lane';
 import { base64Bytes } from './studio-pane-support';
@@ -177,6 +177,17 @@ export function fileSaveFailureMessage(reason: FileSaveFailureReason): string {
 
 /** The message a failed download shows. */
 export function fileDownloadFailureMessage(error: unknown): string {
+  return fileDownloadFailureWording(error) || errorMessageText(error);
+}
+
+/** A failed download as a notice: its known cause in the UI language, else
+ *  the raw failure headed by `failed`. */
+export function fileDownloadFailureNotice(error: unknown, failed: string): ScreenNotice {
+  return fileDownloadFailureWording(error) || caughtNotice(error, failed);
+}
+
+/** A known download failure in the UI language; '' for any other. */
+function fileDownloadFailureWording(error: unknown): string {
   const reason = fileDownloadErrorReason(error);
   if (reason === 'folder-too-large') {
     // The host states what it counted; an older host's wording has no counts.
@@ -194,7 +205,7 @@ export function fileDownloadFailureMessage(error: unknown): string {
   }
   if (reason) return fileDownloadReasonMessage(reason);
   if (error instanceof FileSaveError) return fileSaveFailureMessage(error.reason);
-  return errorMessageText(error);
+  return '';
 }
 
 /** Bytes per second over the samples (oldest first), or null before two. */

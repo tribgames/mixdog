@@ -392,7 +392,7 @@ test('check, inspect and capture still work on a verify tab, off screen', async 
     await t.service.setTurnActive(SESSION, true);
     const opened = await t.run('open', { targets: ['site/a.html'], verify: true });
     assert.match(opened.text, /Page problems while it loaded off screen:\n- error: boom \(line 3\)/);
-    assert.match(opened.text, /check, inspect and capture work on the tab now, off screen/);
+    assert.match(opened.text, /check, inspect, act, capture and export work on the tab now, off screen/);
     await t.run('open', { content: { kind: 'mermaid', source: 'graph TD; A-->B', title: 'Flow' }, verify: true });
 
     assert.match((await t.run('check', { tab: 'v1' })).text, /Checked tab v1 \(checked off screen/);

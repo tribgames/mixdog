@@ -336,6 +336,8 @@ pub(crate) struct ControlCell {
     /// A Goal or quota-resume turn is about to start (a Goal entry being checked, a resume
     /// pending): Node's turn waiting for the ask lock (`sessionLockContended`).
     pub turn_pending: std::sync::atomic::AtomicBool,
+    /// The actor's `queue_holds_work()` after its last step: the queue holds runnable work, not only held completion notices.
+    pub queue_holds_work: std::sync::atomic::AtomicBool,
     /// Node's `state.busy` (a turn runs or starts) and `state.commandBusy` (a compaction runs), as
     /// the actor last stepped: what the desktop host counts as the session working.
     pub ui_busy: std::sync::atomic::AtomicBool,

@@ -3,7 +3,16 @@
 import { Check, Plug, X } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
-import { describeError, ErrorNotice, errorSummary } from '../ErrorNotice';
+import {
+  caughtNotice,
+  describeError,
+  ErrorNotice,
+  errorSummary,
+  errorWording,
+  type ScreenNotice,
+  screenNoticeProps,
+  WordedError,
+} from '../ErrorNotice';
 import { errorMessage } from '../editor-pane-session-errors';
 import { record } from '../record-utils';
 import type { SidebarResourceTagTone } from '../sidebar-resource-row';
@@ -234,7 +243,7 @@ function buildMcpPayload(data: FormData, input: McpPayloadInput): RecordValue {
     type: transport,
   };
   if (!editing && Object.hasOwn(input.accountOwners, String(payload.name))) {
-    throw new Error(
+    throw new WordedError(
       t('The name "{{name}}" is used by a {{connector}} account. Choose another name.', {
         name: String(payload.name),
         connector: input.accountOwners[String(payload.name)],
@@ -242,7 +251,7 @@ function buildMcpPayload(data: FormData, input: McpPayloadInput): RecordValue {
     );
   }
   if (!editing && input.takenNames.includes(String(payload.name))) {
-    throw new Error(t('MCP server "{{name}}" already exists.', { name: String(payload.name) }));
+    throw new WordedError(t('MCP server "{{name}}" already exists.', { name: String(payload.name) }));
   }
   if (transport === 'stdio') {
     payload.command = field('mcp-command');
@@ -310,7 +319,7 @@ export function McpEditorDialog({
   const [envVars, setEnvVars] = useState(() => mcpStringValues(config.env_vars));
   const [headers, setHeaders] = useState(() => pairRows(config.headers));
   const [envHeaders, setEnvHeaders] = useState(() => pairRows(config.env_http_headers));
-  const [formError, setFormError] = useState('');
+  const [formError, setFormError] = useState<ScreenNotice>('');
   const [url, setUrl] = useState(String(config.url || ''));
   const [bearer, setBearer] = useState(String(config.bearer_token_env_var || ''));
   const autoDetect = initialTransport === 'autoDetect';
@@ -335,7 +344,10 @@ export function McpEditorDialog({
   const { probing, probeResult, recheck } = useAuthProbe(probeUrl, onProbe);
   const save = (form: HTMLFormElement, connectAfter: boolean) => {
     if (autoDetect) return;
-    const fail = (error: unknown) => setFormError(error instanceof Error ? error.message : String(error));
+    const fail = (error: unknown) =>
+      setFormError(
+        caughtNotice(error, editing ? t("Couldn't save the MCP server.") : t("Couldn't add the MCP server."))
+      );
     try {
       const payload = buildMcpPayload(new FormData(form), {
         editing,
@@ -384,7 +396,7 @@ export function McpEditorDialog({
       }}
       footer={
         <>
-          {formError && <ErrorNotice error={formError} />}
+          {formError && <ErrorNotice {...screenNoticeProps(formError)} />}
           {editing && onRemove && !readOnly && (
             <button type="button" className="danger" disabled={busy} onClick={onRemove}>
               {t('Remove')}
@@ -690,6 +702,11 @@ export function isScopeNotGrantedError(error: unknown): boolean {
 /** A failure on an MCP row. The shared transport wording names "the provider",
  *  which is wrong for an MCP server, so a connection failure gets a neutral line. */
 export function mcpErrorSummary(error: unknown): string {
+  return mcpErrorWording(error) || errorSummary(error);
+}
+
+/** mcpErrorSummary for a classified failure; '' for an unclassified one. */
+export function mcpErrorWording(error: unknown): string {
   // The sign-in succeeded but the provider left a requested access out (an
   // unchecked box on Google's consent screen): oauth-shared.mjs scopeNotGranted.
   if (isScopeNotGrantedError(error)) {
@@ -697,5 +714,5 @@ export function mcpErrorSummary(error: unknown): string {
       "Google didn't grant the access Mixdog needs. Connect again and check the access box on the Google screen before Continue."
     );
   }
-  return describeError(error).kind === 'connection' ? t('Connection failed') : errorSummary(error);
+  return describeError(error).kind === 'connection' ? t('Connection failed') : errorWording(error);
 }

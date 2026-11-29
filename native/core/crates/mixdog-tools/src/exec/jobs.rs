@@ -875,6 +875,8 @@ pub struct ReadOptions {
     pub terminal: bool,
     /// Prefix the progress digest of a job reported while still running.
     pub digest: bool,
+    /// Initial promotion report: omit empty digest/body and avoid "since you last saw it".
+    pub initial: bool,
     /// The silence warning of a job reported while still running (`Job::silence_note`).
     pub hung: Option<String>,
 }
@@ -1049,13 +1051,17 @@ pub fn quietest(silences: impl IntoIterator<Item = (String, u64)>, warn_ms: f64)
     worst
 }
 
-fn progress_digest(growth: &[Range], hung: Option<&str>) -> String {
+fn progress_digest(growth: &[Range], hung: Option<&str>, initial: bool) -> String {
     let bytes: usize = growth.iter().map(|g| g.bytes).sum();
     let lines: usize = growth.iter().map(|g| g.lines).sum();
     let text = growth.iter().map(|g| g.text.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
     let mut parts = Vec::new();
     if bytes > 0 {
-        parts.push(format!("+{}, +{lines} lines since you last saw it", format_kb(bytes as u64)));
+        if initial {
+            parts.push(format!("{}, {lines} lines so far", format_kb(bytes as u64)));
+        } else {
+            parts.push(format!("+{}, +{lines} lines since you last saw it", format_kb(bytes as u64)));
+        }
     } else if hung.is_none() {
         parts.push("no new output since you last saw it".to_owned());
     }
@@ -1724,7 +1730,7 @@ mod tests {
     #[test]
     fn a_silent_job_is_reported_as_possibly_hung_in_the_digest() {
         assert_eq!(
-            progress_digest(&[], Some("no output for 10m — may be hung; inspect or cancel")),
+            progress_digest(&[], Some("no output for 10m — may be hung; inspect or cancel"), false),
             "[progress] no output for 10m — may be hung; inspect or cancel"
         );
         assert_eq!(most_significant_duration(999), "");
@@ -2204,12 +2210,15 @@ impl Job {
         let fixed: usize = sections.iter().map(|(p, _)| mixdog_js::utf16_len(p)).sum::<usize>() + 2 * sections.len().saturating_sub(1);
         let (prefixes, pieces): (Vec<String>, Vec<Piece>) = sections.into_iter().unzip();
         let bodies = fit_pieces(&pieces, delivery_full_chars() - fixed as f64);
+        if options.initial && prefixes.is_empty() {
+            return String::new();
+        }
         let body = if prefixes.is_empty() {
             if replay { "(no output)" } else { "(no new output)" }.to_owned()
         } else {
             prefixes.iter().zip(bodies).map(|(prefix, body)| format!("{prefix}{body}")).collect::<Vec<_>>().join("\n\n")
         };
-        escape_harness_tags(&if options.digest { format!("{}\n\n{body}", progress_digest(&growth, options.hung.as_deref())) } else { body })
+        escape_harness_tags(&if options.digest { format!("{}\n\n{body}", progress_digest(&growth, options.hung.as_deref(), options.initial)) } else { body })
     }
 
     pub fn acknowledged(&self) -> bool {
@@ -2520,6 +2529,17 @@ impl ExecRuntime {
     /// `hasActiveBackgroundTasks({ callerSessionId: owner, surface: 'shell', awaitedOnly })`.
     pub fn has_active(&self, owner: &ThreadId, awaited_only: bool) -> bool {
         lock(&self.jobs).values().any(|job| &job.owner == owner && job.counts_as_active(awaited_only))
+    }
+
+    /// The tasks [`Self::has_active`] counts, as (task id, label), in the order they started.
+    pub fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String)> {
+        let mut rows: Vec<_> = lock(&self.jobs)
+            .values()
+            .filter(|job| &job.owner == owner && job.counts_as_active(awaited_only))
+            .map(|job| (job.started_ms, job.id.clone(), label_of(&job.command)))
+            .collect();
+        rows.sort();
+        rows.into_iter().map(|(_, id, label)| (id, label)).collect()
     }
 
     /// `otherSessionBackgroundShellJobCount` and the foreground side of `otherSessionShellHolders` (`task-tool.mjs`): the running

@@ -166,6 +166,12 @@ impl SessionActor {
                 _ => None,
             },
             stalled: matches!(&outcome, RunOutcome::Failed(error) if mixdog_agent::agent_tool::watchdog::is_watchdog_abort(&error.message)),
+            compact_failed: matches!(
+                &outcome,
+                RunOutcome::Failed(error)
+                    if error.data.get("failureReason").and_then(Value::as_str)
+                        == Some(mixdog_agent::agent_tool::flow::worker_turns::COMPACT_FAILED_FAILURE)
+            ),
         };
         // A worker's turn hears the final result first (`onTerminalResult`), then its outcome.
         // The outcome follows once the turn settled, as `askSession` returns after `runTurn`.

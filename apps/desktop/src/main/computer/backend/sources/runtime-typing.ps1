@@ -49,10 +49,10 @@ function Get-ExactNativeElementHandle($el) {
 function Assert-TypingTarget {
     $lastFocus = (Get-CurrentSession).LastFocus
     if ($lastFocus -eq [IntPtr]::Zero) {
-        throw 'key requires focus_window first'
+        throw 'key requires window operation=focus first'
     }
     if ([MixWin32]::Foreground() -eq $lastFocus) { return }
-    throw 'foreground changed (the user is working in another window); keys not sent. Call focus_window again.'
+    throw 'foreground changed (the user is working in another window); keys not sent. Call window operation=focus again.'
 }
 
 # Plain text (no SendKeys grammar characters) rides IME-immune unicode
@@ -104,7 +104,7 @@ function Do-Key($req) {
         $target = (Get-CurrentSession).LastFocus
     }
     if (-not [MixWin32]::IsWindowHandle($target)) {
-        return New-ActionResult 'key' 'none' 'suspected_noop' $false 'key requires window_id/window or a prior focus_window in this session' 'target_required' 'foreground' $null
+        return New-ActionResult 'key' 'none' 'suspected_noop' $false 'key requires window_id/window or a prior window operation=focus in this session' 'target_required' 'foreground' $null
     }
     return Invoke-ForegroundInput $target 'key' {
         Focus-TypingPoint $req $target $focusPoint
@@ -138,7 +138,7 @@ function Do-KeyHold($req, $direction) {
         $target = (Get-CurrentSession).LastFocus
     }
     if (-not [MixWin32]::IsWindowHandle($target)) {
-        return New-ActionResult $action 'none' 'suspected_noop' $false "$action requires window_id/window or a prior focus_window in this session" 'target_required' 'foreground' $null
+        return New-ActionResult $action 'none' 'suspected_noop' $false "$action requires window_id/window or a prior window operation=focus in this session" 'target_required' 'foreground' $null
     }
     $state = Get-CurrentSession
     return Invoke-ForegroundInput $target $action {
@@ -224,7 +224,7 @@ function Do-Type($req) {
         $target = (Get-CurrentSession).LastFocus
     }
     if (-not [MixWin32]::IsWindowHandle($target)) {
-        return New-ActionResult 'type' 'none' 'suspected_noop' $false 'type requires window_id/window or a prior focus_window in this session' 'target_required' 'foreground' $null
+        return New-ActionResult 'type' 'none' 'suspected_noop' $false 'type requires window_id/window or a prior window operation=focus in this session' 'target_required' 'foreground' $null
     }
     return Invoke-ForegroundInput $target 'type' {
         Focus-TypingPoint $req $target $focusPoint

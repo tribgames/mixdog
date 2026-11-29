@@ -112,10 +112,10 @@ impl GrokListing {
         if !success {
             return Err(self.codec.classify(&response));
         }
-        let mut body: Value = serde_json::from_slice(&response.body).map_err(|e| malformed(&format!("/models is not JSON ({e})")))?;
+        let mut body: Value = serde_json::from_slice(&response.body).map_err(|e| malformed(&format!("model list is not JSON ({e})")))?;
         match body.get_mut("data").map(Value::take) {
             Some(Value::Array(items)) => Ok(items),
-            _ => Err(malformed("unexpected /models response shape (no data[])")),
+            _ => Err(malformed("model list has an unexpected shape (no data array)")),
         }
     }
 
@@ -171,9 +171,11 @@ impl GrokListing {
     }
 }
 
+/// No credential to list with, or an answer that is not a model list: either stays until the user or the endpoint changes it.
 fn malformed(message: &str) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
-    error.message = format!("[grok-oauth] {message}");
+    error.lasting = true;
+    error.message = format!("{} {message}", crate::service::error_text::provider_display_name(PROVIDER_ID));
     error
 }
 
@@ -286,7 +288,7 @@ impl GrokListing {
     /// One credential read for both catalogs: two concurrent refreshes would rotate the same refresh token twice.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     async fn header(&self) -> Result<(String, String), ProviderError> {
-        self.credential.header().await?.ok_or_else(|| malformed("no credential"))
+        self.credential.header().await?.ok_or_else(|| malformed("has no credential to list models with"))
     }
 
     /// The identity of the credential `header` carries: the user its token names.
@@ -333,6 +335,6 @@ impl ModelListing for GrokListing {
         let header = self.header().await?;
         let identity = self.identity_of(&header);
         let rows = self.list_with(header).await?;
-        Ok(mixdog_core_api::domain::provider::ListedRoster { rows, provenance: mixdog_core_api::domain::provider::Provenance::Fetched, identity })
+        Ok(mixdog_core_api::domain::provider::ListedRoster::fetched(rows, identity))
     }
 }

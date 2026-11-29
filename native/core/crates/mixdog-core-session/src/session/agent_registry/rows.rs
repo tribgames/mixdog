@@ -501,6 +501,7 @@ pub fn tag_record(row: &Row, tag_key: &str, id_key: &str) -> TagRecord {
         owner: owner_of(row),
         status: clean(row.get("status")),
         stage: clean(row.get("stage")),
+        failure_reason: clean(row.get("failureReason")),
         at_ms: worker_row_time(row),
     }
 }

@@ -2,11 +2,14 @@ id: no-empty-catch
 language: Java
 severity: warning
 message: Catch blocks must not be empty.
-note: An empty catch swallows errors. Handle the exception or rethrow; this rule has no autofix.
+note: An empty catch swallows errors. Handle the exception or rethrow; this rule has no autofix. A catch that holds only a comment says why it ignores the error and is not reported.
 rule:
   kind: catch_clause
   has:
     kind: block
     not:
       has:
-        pattern: $_
+        any:
+          - pattern: $_
+          - { kind: line_comment }
+          - { kind: block_comment }

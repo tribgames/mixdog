@@ -525,6 +525,11 @@ impl MediaStore {
         Ok(self.read_index()?.iter().find(|e| str_field(e, "id") == id).cloned())
     }
 
+    pub fn find_asset_by_job_or_id(&self, id: &str) -> Result<Option<Value>, MediaError> {
+        self.ensure_dirs()?;
+        Ok(self.read_index()?.iter().find(|e| str_field(e, "jobId") == id || str_field(e, "id") == id).cloned())
+    }
+
     /// Derived tile/detail renditions: a rebuildable cache beside the assets, never inside them.
     pub fn renditions_dir(&self) -> PathBuf {
         self.dir.join("renditions")

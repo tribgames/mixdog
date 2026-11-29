@@ -115,16 +115,19 @@ pub fn provider_display_name(provider: &str) -> String {
         "command-code-oauth" => "Command Code",
         "mimo-oauth" => "MiMo",
         "cursor-oauth" => "Cursor OAuth",
+        "cursor-api" => "Cursor API",
         "devin-oauth" => "Devin",
         "antigravity-oauth" => "Antigravity OAuth",
+        "acp-antigravity" | "acp-antigravity-cli" => "Antigravity",
         "openai" | "openai-api" => "OpenAI API",
         "anthropic" | "anthropic-api" => "Anthropic API",
-        "gemini" | "gemini-api" => "Gemini API",
+        "gemini" | "gemini-api" | "google" => "Gemini API",
+        "vertex-ai" => "Vertex AI",
         "xai" | "xai-api" => "xAI API",
         "deepseek" | "deepseek-api" => "DeepSeek API",
-        "opencode-go-oauth" => "OpenCode Go OAuth",
+        "opencode-go-oauth" | "opencode-go" => "OpenCode Go OAuth",
         "openrouter" => "OpenRouter",
-        "mixdog-local" => "Local Provider",
+        "mixdog-local" | "local-provider" => "Local Provider",
         "default" => "Default",
         _ => provider,
     };
@@ -137,14 +140,19 @@ pub fn provider_unavailable_text(provider: &str, cause: Option<&str>, switched_o
     let name = provider_display_name(provider);
     let recorded = cause.map(|cause| {
         let own = re!(r#"^\[provider\] Failed to init "[^"]*":\s*"#).replace(cause, "");
-        re!(r"\s*[—-]\s*run /login\s*$").replace(&own, "").trim().to_owned()
+        re!(r"\s*[—-]\s*(?:run /login|sign in in Providers)\s*$").replace(&own, "").trim().to_owned()
     });
     let why = match recorded.filter(|why| !why.is_empty()) {
         Some(why) => why,
-        None if switched_off => "it is switched off".to_owned(),
-        None => "it is not signed in and has no API key".to_owned(),
+        None if switched_off => "it's turned off".to_owned(),
+        None => "not signed in and no API key is set".to_owned(),
     };
-    let step = if why.contains("/providers") { "" } else { " Sign in under /providers, or add an API key there." };
+    let lower = why.to_lowercase();
+    let step = if lower.contains("/providers") || lower.contains("in providers") || lower.contains("in settings") {
+        ""
+    } else {
+        " Sign in or add an API key in Providers."
+    };
     format!("{name} is not available: {why}.{step}")
 }
 
@@ -160,8 +168,8 @@ pub fn route_ready_error_text(message: String) -> String {
     match unserved_provider_of(&message) {
         Some(provider) => {
             let name = provider_display_name(&provider);
-            let shown = if name == provider { format!("\"{provider}\"") } else { format!("{name} (\"{provider}\")") };
-            format!("This core does not offer the provider {shown}; choose a route on another provider.")
+            let shown = if name == provider { format!("\"{provider}\"") } else { name };
+            format!("{shown} isn't supported in this version of Mixdog. Choose another provider.")
         }
         None => message,
     }
@@ -183,16 +191,26 @@ fn refusal_reason(message: &str) -> Option<String> {
     (!own.is_empty()).then(|| cap_text(&own, 300.0))
 }
 
-/// The sentence for a failure that has no message and no fault: what its kind and delivery state tell.
+/// The sentence for a failure that has no message and no fault: what its kind and delivery state tell, without internal labels.
 fn empty_cause_text(error: &ErrorView, delivery: DeliveryState) -> String {
-    let kind = error.descriptor.as_ref().map_or("unknown", |d| d.kind.as_str());
-    let reached = match delivery {
-        DeliveryState::NotSent => "before the request was sent",
-        DeliveryState::NotProcessed => "before the provider processed the request",
-        DeliveryState::Ambiguous => "while the request was in flight",
-        DeliveryState::Accepted => "after the provider accepted the request",
-    };
-    format!("The provider request failed ({kind}, {reached}).")
+    if let Some(descriptor) = &error.descriptor {
+        if let Some(line) = kind_line(&descriptor.kind, descriptor.retry_after_ms) {
+            return line;
+        }
+        match descriptor.kind.as_str() {
+            "context_overflow" => return "Context too large.".into(),
+            "request_too_large" => return "The request exceeds the size limit.".into(),
+            "service_tier_unavailable" => return "The requested service tier is unavailable right now.".into(),
+            "invalid_request" => return "The provider rejected this request.".into(),
+            _ => {}
+        }
+    }
+    match delivery {
+        DeliveryState::NotSent => "The request failed before it was sent.".into(),
+        DeliveryState::NotProcessed => "The provider could not process the request.".into(),
+        DeliveryState::Ambiguous => "The provider request failed while in progress.".into(),
+        DeliveryState::Accepted => "The provider request failed.".into(),
+    }
 }
 
 impl ErrorView {
@@ -288,8 +306,8 @@ pub struct PresentOptions {
 pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String {
     // A response the provider sent and the client refuses: not a connection failure, and the reason is the point.
     match error.fault {
-        Some(TransportFault::TooManyEncodings) => return "The provider's response could not be decoded: too many content encodings.".into(),
-        Some(TransportFault::CorruptBody) => return "The provider's response could not be decoded: the compressed body is corrupt.".into(),
+        Some(TransportFault::TooManyEncodings) => return "Couldn't decode the provider's response: too many content encodings.".into(),
+        Some(TransportFault::CorruptBody) => return "Couldn't decode the provider's response: the compressed response is corrupt.".into(),
         _ => {}
     }
     if re!(
@@ -302,6 +320,13 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
     if let Some(chain) = chain_line(&error.message) {
         return cap_text(&chain, options.max.unwrap_or(240.0).max(PRESENTED_LIMIT));
     }
+    let compact_cause_surface = options.surface.eq_ignore_ascii_case("agent") || options.surface.to_lowercase().contains("compact");
+    if compact_cause_surface
+        && error.descriptor.is_none()
+        && re!(r"(?i)\bcompact(?:ion)?\b.*\b(?:failed|error|overflow)\b|\b(?:failed|error)\b.*\bcompact(?:ion)?\b").is_match(&error.message)
+    {
+        return cap_text(&one_line(&strip_error_prefix(&error.message)), options.max.unwrap_or(240.0));
+    }
     let presentation = describe_error(error);
     if matches!(presentation.kind, "image-size" | "payload-size" | "request" | "model-unavailable" | "tool-schema") {
         return presentation.summary;
@@ -310,11 +335,10 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
         && presentation.kind != "unknown"
         && let Some(line) = kind_line(&presentation.provider_kind, presentation.retry_after_ms)
     {
-        let line = match refusal_reason(&error.message).filter(|_| presentation.provider_kind == "permission") {
+        return match refusal_reason(&error.message).filter(|_| presentation.provider_kind == "permission") {
             Some(reason) => format!("{}: {reason}", line.trim_end_matches('.')),
             None => line,
         };
-        return re!(r"(?m)^Skipped fallback [^\n]*$").find_iter(&error.message).fold(line, |text, skipped| format!("{text} {}", one_line(skipped.as_str())));
     }
     let surface = options.surface.as_str();
     let subject = subject_for_surface(surface);
@@ -364,7 +388,7 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
         return "Context too large.".into();
     }
     if re!(r"(?i)\bcompact(?:ion)?\b.*\b(?:failed|error|overflow)\b|\b(?:failed|error)\b.*\bcompact(?:ion)?\b").is_match(&text) {
-        if surface.to_lowercase().contains("compact") {
+        if surface.eq_ignore_ascii_case("agent") || surface.to_lowercase().contains("compact") {
             return cap_text(&text, max);
         }
         return "Compact failed.".into();
@@ -700,10 +724,10 @@ struct Presentation {
 // provider kind -> (presentation kind, summary)
 const KIND_COPY: &[(&str, &str, &str)] = &[
     ("overloaded", "overloaded", "The provider is busy right now."),
-    ("rate_limited", "rate-limit", "The provider is temporarily rate-limiting requests."),
-    ("quota_exhausted", "quota", "The provider usage limit was reached."),
+    ("rate_limited", "rate-limit", "The provider is temporarily limiting requests."),
+    ("quota_exhausted", "quota", "You reached the provider usage limit."),
     ("entitlement", "entitlement", "This model isn't included in your plan."),
-    ("billing", "billing", "The provider account is out of credits or at its spend limit."),
+    ("billing", "billing", "This provider account is out of credits or at its spend limit."),
     ("permission", "permission", "You don't have access to this resource."),
     ("context_overflow", "context-overflow", "The conversation is too long for this model."),
     ("request_too_large", "payload-size", "The request exceeds the size limit."),
@@ -1123,8 +1147,8 @@ mod tests {
     fn an_unavailable_provider_is_named_with_its_cause_and_the_step_to_take() {
         let cause = "[provider] Failed to init \"cursor-oauth\": not signed in — run /login";
         let text = provider_unavailable_text("cursor-oauth", Some(cause), false);
-        assert_eq!(text, "Cursor OAuth is not available: not signed in. Sign in under /providers, or add an API key there.");
-        assert!(provider_unavailable_text("openai", None, true).contains("OpenAI API is not available: it is switched off"));
+        assert_eq!(text, "Cursor OAuth is not available: not signed in. Sign in or add an API key in Providers.");
+        assert!(provider_unavailable_text("openai", None, true).contains("OpenAI API is not available: it's turned off"));
     }
 
     /// A chain that ended names every model tried on the failure's last line, whatever the kind of the last error.
@@ -1144,21 +1168,20 @@ mod tests {
         assert_eq!(shown(&typed(ErrorKind::Permission, 403, body)), "Access denied by the provider: Your account has been suspended.");
     }
 
-    /// A failure that passed over several fallbacks names each of them, not only the first.
+    /// Legacy messages with appended skipped-fallback lines do not pollute the headline: skipped fallbacks travel structurally.
     #[test]
-    fn a_failure_names_every_fallback_it_skipped() {
+    fn a_failure_does_not_fold_skipped_fallbacks_into_headline() {
         let message = "overloaded\nSkipped fallback GPT 6: OpenAI OAuth is not available: not signed in.\nSkipped fallback Gemini 4: Google is not available: it is switched off.";
-        assert_eq!(
-            shown(&typed(ErrorKind::Overloaded, 503, message)),
-            "Provider is busy at capacity. Skipped fallback GPT 6: OpenAI OAuth is not available: not signed in. Skipped fallback Gemini 4: Google is not available: it is switched off."
-        );
+        assert_eq!(shown(&typed(ErrorKind::Overloaded, 503, message)), "Provider is busy at capacity.");
     }
 
     /// A route saved on a provider this core does not serve says so in a sentence.
     #[test]
     fn a_provider_this_core_does_not_offer_is_named_in_a_sentence() {
         let raw = "[provider] Failed to init \"acp-antigravity\": unknown enabled provider: acp-antigravity".to_owned();
-        assert_eq!(route_ready_error_text(raw), "This core does not offer the provider \"acp-antigravity\"; choose a route on another provider.");
+        assert_eq!(route_ready_error_text(raw), "Antigravity isn't supported in this version of Mixdog. Choose another provider.");
+        let unknown = "[provider] Failed to init \"custom-unknown\": unknown enabled provider: custom-unknown".to_owned();
+        assert_eq!(route_ready_error_text(unknown), "\"custom-unknown\" isn't supported in this version of Mixdog. Choose another provider.");
         assert_eq!(route_ready_error_text("the token store is locked".into()), "the token store is locked");
     }
 
@@ -1189,7 +1212,11 @@ mod tests {
             assert_eq!(provider_error_text(&error, "agent"), text);
         }
         let bare = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
-        assert_eq!(provider_error_text(&bare, "agent"), "The provider request failed (transient, after the provider accepted the request).");
+        assert_eq!(provider_error_text(&bare, "agent"), "The provider request failed.");
+        let ambiguous = ProviderError::new(ErrorKind::Unknown, DeliveryState::Ambiguous);
+        assert_eq!(provider_error_text(&ambiguous, "agent"), "The provider request failed while in progress.");
+        let overloaded = ProviderError::new(ErrorKind::Overloaded, DeliveryState::NotSent);
+        assert_eq!(provider_error_text(&overloaded, "agent"), "Provider is busy at capacity.");
         let mut worded = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
         worded.message = "terminated".into();
         assert_eq!(provider_error_text(&worded, "agent"), "terminated");

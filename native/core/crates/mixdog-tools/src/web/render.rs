@@ -307,9 +307,15 @@ impl BrowserRenderer {
             return Err(FetchError::new(FetchKind::Network, "browser could not read the page content"));
         }
         let html = text_of(content.get("result").unwrap_or(&Value::Null), "value").to_string();
-        if html.len() > MAX_BODY_BYTES {
-            return Err(FetchError::policy(format!("puppeteer page content too large: {} bytes > cap={MAX_BODY_BYTES}", html.len())));
-        }
+        let (html, truncated) = if html.len() > MAX_BODY_BYTES {
+            let mut end = MAX_BODY_BYTES;
+            while !html.is_char_boundary(end) {
+                end -= 1;
+            }
+            (html[..end].to_string(), true)
+        } else {
+            (html, false)
+        };
         let extracted = self.fetcher.extract(final_url.clone(), html, "text/html".to_owned()).await?;
         Ok(StagePage {
             url: final_url.to_string(),
@@ -321,6 +327,9 @@ impl BrowserRenderer {
             excerpt: extracted.excerpt,
             excerpt_json_len: extracted.excerpt_json_len,
             redirects: None,
+            truncated,
+            has_cookies: false,
+            binary: None,
         })
     }
 }

@@ -16,7 +16,8 @@ import {
 
 import { splitGitPatchHunks, type GitPatchHunk } from '../shared/git-patch';
 import { t } from './i18n';
-import { ErrorNotice } from './ErrorNotice';
+import { isOutcomeUnknown } from '../shared/outcome-unknown';
+import { ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { gitActionFailureText } from './source-control-action-failure';
 import { beginBootSurface, reportBootSurfaceReady, reportBootSurfaceStage } from './boot-metrics';
 import type { WorkspaceSelection } from './nav-types';
@@ -79,7 +80,7 @@ export function GitDiffPane({
   const loadOnceRef = useRef<() => Promise<void>>(async () => undefined);
   const [refreshQueue] = useState(() => createSingleFlightRefresh(() => loadOnceRef.current()));
   const [patch, setPatch] = useState<string | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   // Unified/Split persists per surface: the session dock's diff tab and the
   // Source Control diff tab remember their own choice.
   const styleKey = selection.source === 'session' ? SESSION_DIFF_STYLE_KEY : SCM_DIFF_STYLE_KEY;
@@ -137,7 +138,7 @@ export function GitDiffPane({
       }
     } catch (reason) {
       if (request === epoch.current) {
-        setError(reason instanceof Error ? reason.message : String(reason));
+        setError(rawNotice(reason));
         setPatch('');
         reportBootSurfaceStage('diff', metricKey, 'data', 'error');
         reportBootSurfaceReady('diff', metricKey, 'error');
@@ -177,7 +178,7 @@ export function GitDiffPane({
       await load();
       window.dispatchEvent(new Event('mixdog:git-changed'));
     } catch (reason) {
-      setError(gitActionFailureText(reason));
+      setError(isOutcomeUnknown(reason) ? gitActionFailureText(reason) : rawNotice(reason));
     } finally {
       setBusyHunk(-1);
     }
@@ -195,7 +196,7 @@ export function GitDiffPane({
       </p>
     );
   } else if (error) {
-    body = <ErrorNotice error={error} />;
+    body = <ErrorNotice {...screenNoticeProps(error)} />;
   } else if (!patch) {
     body = (
       <p className="workspace-git-diff-state mx-empty-state" ref={emptyStateHost}>

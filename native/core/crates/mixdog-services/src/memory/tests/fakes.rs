@@ -1,11 +1,11 @@
-//! Stand-ins for processes a test needs alive, named as a postmaster is told by.
+//! Stand-ins for processes a test needs alive, the `postmaster.pid` that names them, and a server that answers as a postmaster does.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup")]
 
 use std::path::Path;
 
-/// A process that stays alive and answers nothing, whose image is named `image_name` (a postmaster is told by its image's name, `isPostgresPid`). It is ended when
-/// this guard goes, whatever the test did.
+/// A process that stays alive and answers nothing, whose image is named `image_name` (a name tells nothing of a postmaster: a test names one
+/// `postgres` to show that). It is ended when this guard goes, whatever the test did.
 pub struct Fake(std::process::Child);
 
 impl Fake {
@@ -38,8 +38,76 @@ pub fn dead_pid(dir: &Path) -> u32 {
     gone.id()
 }
 
+/// Now, in the whole seconds since the epoch PostgreSQL records a postmaster's start in (`postmaster.pid`'s third line).
+pub fn now_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// `postmaster.pid` naming `pid` as its writer, which recorded its start now: a process already running is its writer.
 pub fn pid_file(dir: &Path, pid: u32, port: u16) {
-    std::fs::write(dir.join("postmaster.pid"), format!("{pid}\n{}\n1\n{port}\n", dir.display())).unwrap();
+    pid_file_started(dir, pid, now_seconds(), port);
+}
+
+/// `postmaster.pid` naming `pid` as its writer, which recorded its start at `started` (Unix seconds).
+pub fn pid_file_started(dir: &Path, pid: u32, started: u64, port: u16) {
+    std::fs::write(dir.join("postmaster.pid"), format!("{pid}\n{}\n{started}\n{port}\n", dir.display())).unwrap();
+}
+
+/// A data directory's path as PostgreSQL names it (`data_directory`): forward slashes on Windows too.
+pub fn as_postgres_names(dir: &Path) -> Vec<u8> {
+    dir.to_str().unwrap().replace('\\', "/").into_bytes()
+}
+
+/// Just enough of PostgreSQL's protocol for a session that asks its server's data directory: the startup is trusted, and every statement
+/// answers one text row, the data directory `named` holds when it runs.
+pub async fn serve_data_directory(listener: tokio::net::TcpListener, named: std::sync::Arc<std::sync::Mutex<Vec<u8>>>) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    fn message(kind: u8, body: &[u8]) -> Vec<u8> {
+        [[kind].as_slice(), u32::try_from(body.len() + 4).unwrap().to_be_bytes().as_slice(), body].concat()
+    }
+    async fn session(mut socket: tokio::net::TcpStream, named: std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> std::io::Result<()> {
+        let len = socket.read_u32().await?;
+        let mut startup = vec![0_u8; usize::try_from(len).unwrap() - 4];
+        socket.read_exact(&mut startup).await?;
+        socket.write_all(&[message(b'R', &0_u32.to_be_bytes()), message(b'Z', b"I")].concat()).await?;
+        loop {
+            let kind = socket.read_u8().await?;
+            let len = socket.read_u32().await?;
+            let mut body = vec![0_u8; usize::try_from(len).unwrap() - 4];
+            socket.read_exact(&mut body).await?;
+            let reply = match kind {
+                b'P' => message(b'1', b""),
+                b'D' => {
+                    // One column of type `text` (oid 25), of variable size, without a modifier, in text format.
+                    let field = [
+                        b"current_setting\0".as_slice(),
+                        0_u32.to_be_bytes().as_slice(),
+                        0_u16.to_be_bytes().as_slice(),
+                        25_u32.to_be_bytes().as_slice(),
+                        (-1_i16).to_be_bytes().as_slice(),
+                        (-1_i32).to_be_bytes().as_slice(),
+                        0_u16.to_be_bytes().as_slice(),
+                    ]
+                    .concat();
+                    [message(b't', &0_u16.to_be_bytes()), message(b'T', &[1_u16.to_be_bytes().as_slice(), field.as_slice()].concat())].concat()
+                }
+                b'B' => message(b'2', b""),
+                b'E' => {
+                    let value = named.lock().unwrap().clone();
+                    let row = [1_u16.to_be_bytes().as_slice(), u32::try_from(value.len()).unwrap().to_be_bytes().as_slice(), value.as_slice()].concat();
+                    [message(b'D', &row), message(b'C', b"SELECT 1\0")].concat()
+                }
+                b'C' => message(b'3', b""),
+                b'S' => message(b'Z', b"I"),
+                b'X' => return Ok(()),
+                _ => Vec::new(),
+            };
+            socket.write_all(&reply).await?;
+        }
+    }
+    while let Ok((socket, _)) = listener.accept().await {
+        tokio::spawn(session(socket, named.clone()));
+    }
 }
 
 /// Whether the process `pid` runs below normal priority (Node's `PRIORITY_BELOW_NORMAL`: the Windows class, nice 10 elsewhere).

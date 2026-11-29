@@ -67,8 +67,10 @@ impl OpenAiModels {
     }
 }
 
+/// An answer that is not a model list comes back the same until the endpoint or the network in front of it changes.
 fn malformed(what: &str) -> ProviderError {
     let mut err = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
+    err.lasting = true;
     err.message = format!("the model list is not {what}");
     err
 }
@@ -320,7 +322,7 @@ impl ModelListing for OpenAiModels {
 
     async fn list_roster(&self) -> Result<mixdog_core_api::domain::provider::ListedRoster, ProviderError> {
         let (rows, identity) = self.list_with_credential().await?;
-        Ok(mixdog_core_api::domain::provider::ListedRoster { rows, provenance: mixdog_core_api::domain::provider::Provenance::Fetched, identity })
+        Ok(mixdog_core_api::domain::provider::ListedRoster::fetched(rows, identity))
     }
 }
 

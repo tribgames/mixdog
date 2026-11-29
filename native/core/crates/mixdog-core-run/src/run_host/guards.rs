@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_agent::agent_tool::flow::seams::RunningTask;
 use mixdog_agent::env::TurnGuards;
 use mixdog_agent::todo::{TodoGuards, TodoPhase, TodoStatus, TodoTask, TodoView};
 use mixdog_core_api::domain::provider::ToolCall;
@@ -21,6 +22,8 @@ pub trait RunningWork: Send + Sync {
     /// Whether a task owned by `session_id` on `surface` is running. `awaited_only` leaves out
     /// `detached` tasks.
     async fn has_active(&self, session_id: &str, surface: &str, awaited_only: bool) -> bool;
+    /// The tasks [`Self::has_active`] counts, in the order they started.
+    fn running(&self, session_id: &str, surface: &str, awaited_only: bool) -> Vec<RunningTask>;
 }
 
 /// Whether the session waits on work that will wake it: an agent it started is still running, a call of its tools that
@@ -32,6 +35,15 @@ pub async fn awaiting_background_work(work: &dyn RunningWork, session_id: &str) 
         return false;
     }
     work.has_active(id, "agent", false).await || work.has_active(id, "tool", false).await || work.has_active(id, "shell", true).await
+}
+
+/// The tasks [`awaiting_background_work`] waits on, one by one.
+pub fn background_tasks(work: &dyn RunningWork, session_id: &str) -> Vec<RunningTask> {
+    let id = mixdog_js::js_trim(session_id);
+    if id.is_empty() {
+        return Vec::new();
+    }
+    [("agent", false), ("tool", false), ("shell", true)].into_iter().flat_map(|(surface, awaited_only)| work.running(id, surface, awaited_only)).collect()
 }
 
 /// What the guards read, from the session's own stores.
@@ -53,7 +65,6 @@ impl HostTodoView {
 /// The turn guards of one session, with the turn-start step that belongs to them.
 pub struct SessionGuards {
     guards: Arc<TodoGuards>,
-    view: Arc<HostTodoView>,
 }
 
 impl SessionGuards {
@@ -67,7 +78,7 @@ impl SessionGuards {
         work: Arc<dyn RunningWork>,
     ) -> Self {
         let view = Arc::new(HostTodoView { thread, session_id: session_id.to_owned(), todos, goals, work });
-        Self { guards: Arc::new(TodoGuards::new(view.clone(), hidden_agent)), view }
+        Self { guards: Arc::new(TodoGuards::new(view, hidden_agent)) }
     }
 
     /// Install as the loop's `guards`.
@@ -79,7 +90,6 @@ impl SessionGuards {
     /// A finished list stays on screen until the user moves on, then goes the way a finished Goal
     /// does; an active Goal keeps it for its audit.
     pub async fn begin_turn(&self, genuine: bool) {
-        self.view.todos.turn_started(&self.view.thread);
         self.guards.start_turn(genuine).await;
     }
 }
@@ -127,11 +137,16 @@ pub fn is_git_mutation(name: &str, args: &JsonValue) -> bool {
     }
 }
 
+fn is_agent_work(name: &str, args: &JsonValue) -> bool {
+    strip_mcp(name).eq_ignore_ascii_case("agent")
+        && args.get("type").and_then(JsonValue::as_str).is_some_and(|t| t.eq_ignore_ascii_case("spawn") || t.eq_ignore_ascii_case("send"))
+}
+
 /// `_isMutationTool(name, args) || _isShellTool(name)`: the work a todo list tracks — file
-/// edits, command execution and mutating git/github requests.
+/// edits, command execution, mutating git/github requests and delegated agent work.
 pub fn is_mutating_call(name: &str, args: &JsonValue) -> bool {
     let lowered = strip_mcp(name).to_lowercase();
-    lowered == "apply_patch" || lowered == "edit" || is_git_mutation(name, args) || is_shell_tool(name)
+    lowered == "apply_patch" || lowered == "edit" || is_git_mutation(name, args) || is_shell_tool(name) || is_agent_work(name, args)
 }
 
 #[cfg(test)]
@@ -144,7 +159,16 @@ mod tests {
 
     use super::*;
 
-    struct Todos(Mutex<TodoList>);
+    struct Todos {
+        list: Mutex<TodoList>,
+        waiting: Mutex<bool>,
+    }
+
+    impl Todos {
+        fn new(list: TodoList) -> Self {
+            Self { list: Mutex::new(list), waiting: Mutex::new(false) }
+        }
+    }
 
     struct Goal(Option<&'static str>);
 
@@ -170,7 +194,11 @@ mod tests {
     #[async_trait]
     impl RunningWork for Work {
         async fn has_active(&self, session_id: &str, surface: &str, awaited_only: bool) -> bool {
-            self.0.iter().any(|(s, sf, detached)| *s == session_id && *sf == surface && !(awaited_only && *detached))
+            !self.running(session_id, surface, awaited_only).is_empty()
+        }
+        fn running(&self, session_id: &str, surface: &str, awaited_only: bool) -> Vec<RunningTask> {
+            let counted = self.0.iter().filter(|(s, sf, detached)| *s == session_id && *sf == surface && !(awaited_only && *detached));
+            counted.map(|(_, sf, _)| RunningTask { task_id: format!("{sf}-task"), surface: (*sf).to_owned(), label: String::new() }).collect()
         }
     }
 
@@ -182,7 +210,7 @@ mod tests {
         .unwrap()
     }
     fn guards(list: TodoList, goal: Option<&'static str>, work: Work) -> (SessionGuards, Arc<Todos>) {
-        let todos = Arc::new(Todos(Mutex::new(list)));
+        let todos = Arc::new(Todos::new(list));
         let guards = SessionGuards::new(ThreadId::from("t"), "s1", false, todos.clone(), Arc::new(Goal(goal)), Arc::new(work));
         (guards, todos)
     }
@@ -191,15 +219,15 @@ mod tests {
     async fn a_genuine_prompt_clears_a_finished_list_unless_a_goal_is_active() {
         let (g, todos) = guards(list("completed"), None, Work(vec![]));
         g.begin_turn(false).await;
-        assert!(!todos.0.lock().unwrap().phases.is_empty(), "an automatic continuation keeps it");
+        assert!(!todos.list.lock().unwrap().phases.is_empty(), "an automatic continuation keeps it");
         g.begin_turn(true).await;
-        assert!(todos.0.lock().unwrap().phases.is_empty());
+        assert!(todos.list.lock().unwrap().phases.is_empty());
         let (g, todos) = guards(list("completed"), Some("active"), Work(vec![]));
         g.begin_turn(true).await;
-        assert!(!todos.0.lock().unwrap().phases.is_empty(), "an active Goal keeps it for its audit");
+        assert!(!todos.list.lock().unwrap().phases.is_empty(), "an active Goal keeps it for its audit");
         let (g, todos) = guards(list("pending"), None, Work(vec![]));
         g.begin_turn(true).await;
-        assert!(!todos.0.lock().unwrap().phases.is_empty(), "open items stay");
+        assert!(!todos.list.lock().unwrap().phases.is_empty(), "open items stay");
     }
 
     #[tokio::test]
@@ -255,22 +283,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn agent_spawn_and_send_count_as_mutating_work() {
+        assert!(is_mutating_call("agent", &json!({ "type": "spawn", "agent": "worker", "prompt": "do it" })));
+        assert!(is_mutating_call("agent", &json!({ "type": "send", "tag": "w1", "message": "more" })));
+        assert!(is_mutating_call("mcp__plugin_mixdog_mixdog__agent", &json!({ "type": "spawn" })));
+        for non_mutating in ["status", "list", "read", "close", "cancel", "cleanup"] {
+            assert!(!is_mutating_call("agent", &json!({ "type": non_mutating })), "{non_mutating} should not count as mutating");
+        }
+    }
+
+    #[tokio::test]
+    async fn start_turn_clears_ask_user_wait_so_next_turn_reminds_on_open_items() {
+        let thread = ThreadId::from("t-wait");
+        let todos = Arc::new(Todos::new(list("pending")));
+        let view = Arc::new(HostTodoView::new(thread.clone(), todos.clone(), Arc::new(Goal(None)), Arc::new(Work(vec![]))));
+
+        // Dismissed ask_user marks the thread as waiting on the user, silencing reminders for that turn.
+        todos.note_user_wait(&thread);
+        let dismissed_turn = TodoGuards::new(view.clone(), false);
+        assert!(dismissed_turn.completion_reminder(false).await.is_none());
+
+        // The next user turn runs the production path (`TodoGuards::start_turn`) and clears the wait.
+        let next_turn = TodoGuards::new(view, false);
+        next_turn.start_turn(true).await;
+        assert!(!todos.user_waiting(&thread));
+        let reminder = next_turn.completion_reminder(false).await.expect("open-items reminder fires on the next turn");
+        assert!(reminder.contains("1 open todo item(s)"), "{reminder}");
+    }
+
     #[async_trait]
     impl TodoStore for Todos {
         async fn read(&self, _: &ThreadId) -> TodoList {
-            self.0.lock().unwrap().clone()
+            self.list.lock().unwrap().clone()
         }
         async fn update(&self, _: &ThreadId, f: &mut store::TodoEdit<'_>) -> Result<(), String> {
-            let current = self.0.lock().unwrap().clone();
+            let current = self.list.lock().unwrap().clone();
             let next = f(&current)?;
-            *self.0.lock().unwrap() = next;
+            *self.list.lock().unwrap() = next;
             Ok(())
         }
-        fn note_user_wait(&self, _: &ThreadId) {}
-        fn user_waiting(&self, _: &ThreadId) -> bool {
-            false
+        fn note_user_wait(&self, _: &ThreadId) {
+            *self.waiting.lock().unwrap() = true;
         }
-        fn turn_started(&self, _: &ThreadId) {}
+        fn user_waiting(&self, _: &ThreadId) -> bool {
+            *self.waiting.lock().unwrap()
+        }
+        fn turn_started(&self, _: &ThreadId) {
+            *self.waiting.lock().unwrap() = false;
+        }
     }
 }
 
@@ -320,6 +381,10 @@ impl TodoView for HostTodoView {
 
     fn is_mutation(&self, call: &ToolCall) -> bool {
         is_mutating_call(&call.name, &call.arguments)
+    }
+
+    fn turn_started(&self) {
+        self.todos.turn_started(&self.thread);
     }
 
     /// A finished list stays on screen until the user moves on and then goes the way a finished Goal does; an active

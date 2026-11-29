@@ -4,8 +4,7 @@ import { ImageLightbox, lightboxItemsFor, useLightboxRegistration, type Lightbox
 import { openProjectFileInDefaultApp, useLocalImagePreview } from './local-image-preview';
 import type { ResolvedLocalLink } from './local-link-resolver';
 import type { TranscriptItem } from './desktop-types';
-import { showDesktopToast } from './desktop-toasts';
-import { errorMessageText } from './ErrorNotice';
+import { showErrorToast } from './desktop-toasts';
 import { DocSheet, FileTypeWord, TableThumbnail, delimitedSummary, fileTone } from './file-thumbnail-art';
 import { t } from './i18n';
 import { fileSnapshot, usePersistedThumbnail } from './persisted-thumbnail';
@@ -227,7 +226,7 @@ function MediaDownloadButton({ assetId, name }: { assetId: string; name: string 
       data-tooltip={label}
       aria-disabled={blocked ? 'true' : undefined}
       onClick={() => {
-        if (blocked) showDesktopToast(blocked, 'error');
+        if (blocked) showErrorToast(blocked);
         else startFileDownload({ kind: 'media', sessionId, assetId }, name);
       }}
     >
@@ -257,7 +256,7 @@ function GeneratedMedia({
       // A server window downloads or reveals instead of handing a server path to this PC.
       await (folder ? openMediaFolderFromWindow : openMediaAssetFromWindow)(api, id);
     } catch (error) {
-      showDesktopToast(t('Unable to open file: {{error}}', { error: errorMessageText(error) }), 'error');
+      showErrorToast(t('Unable to open file'), error);
     }
   };
   const laneOriginal = mediaUrl(api, id, 'original');

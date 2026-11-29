@@ -9,19 +9,33 @@
 //!   every explorer).
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::PoisonError;
 
 use async_trait::async_trait;
+use mixdog_agent::effort::EffortWiring;
+use mixdog_agent::env::RouteFallback;
+use mixdog_agent::env::RouteSwitchRequest;
 use mixdog_agent::explorer::ExplorerHost;
 use mixdog_agent::explorer::ExplorerRoute;
+use mixdog_agent::explorer::explorer_model_parameters;
+use mixdog_agent::text_only::TextOnlyInput;
 use mixdog_agent::tools::ToolSet;
-use mixdog_ai::service::admin_route::{ensure_provider_enabled, provider_switched_off};
+use mixdog_ai::service::admin_route::{ensure_provider_enabled, normalize_workflow_route, provider_switched_off};
+use mixdog_ai::service::error_text::{ErrorView, PresentOptions, present_error_text};
+use mixdog_ai::service::routes::execution_fallbacks;
+use mixdog_core_api::domain::provider::{ProviderAdapter, ProviderError, RequestOptions};
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_config::config::agent_disabled;
+use mixdog_core_ports::ports::domain_sessions::Obj;
 use mixdog_core_ports::ports::route_facts::{RouteFacts, RouteSender};
-use mixdog_core_run::run_host::hop_host::ConfigSnapshot;
+use mixdog_core_run::run_host::hop_host::{ConfigSnapshot, RegisteredEligibility, RouteEligibilitySource};
+use mixdog_core_run::run_host::route_chain::{BotRoutes, RouteReadUnavailable};
+use mixdog_core_run::run_host::route_fallback::{HopHost, HopWrite, RouteEligibility, RouteHop, Runner};
 use serde_json::Map;
 use serde_json::Value;
+use serde_json::json;
 
 use crate::run_host::session_tools::readonly_filesystem_tools;
 use crate::run_host::summary_host::trimmed;
@@ -40,6 +54,7 @@ pub(crate) struct Candidate {
     pub effort: Option<String>,
     pub fast: bool,
     pub model_parameters: Option<Value>,
+    pub fallbacks: Vec<Value>,
 }
 
 #[derive(PartialEq, Debug)]
@@ -62,12 +77,18 @@ pub(crate) fn choose(config: &Map<String, Value>) -> Chosen {
                 return Chosen::NoModel;
             }
             let effort = trimmed(route.get("effort"));
+            let fallbacks = normalize_workflow_route(&Value::Object(route.clone()), &json!({}), false)
+                .ok()
+                .flatten()
+                .and_then(|normalized| execution_fallbacks(&normalized).ok())
+                .unwrap_or_default();
             Chosen::Route(Candidate {
                 provider,
                 model,
                 effort: (!effort.is_empty()).then_some(effort),
                 fast: route.get("fast") == Some(&Value::Bool(true)),
                 model_parameters: route.get("modelParameters").filter(|p| p.is_object()).cloned(),
+                fallbacks,
             })
         }
         Some(Value::Array(_)) => Chosen::Array,
@@ -93,6 +114,20 @@ impl ConfigExplorerHost {
     pub fn bind(&self, pool: &[Arc<dyn Tool>]) {
         assert!(self.tools.set(ToolSet::new(readonly_filesystem_tools(pool))).is_ok(), "the explorer's tools are bound once");
     }
+
+    async fn resolve_provider(&self, config: &Obj, provider: &str, model: &str) -> Result<Arc<dyn ProviderAdapter>, String> {
+        // A provider the user switched off is not there, though it may still be registered from before.
+        if provider_switched_off(config, provider) {
+            return Err(not_ready(provider));
+        }
+        // As a turn's hop does: a key-only provider has no enabled entry in the stored map.
+        let providers = ensure_provider_enabled(config, provider);
+        match self.facts.sender(Some(&providers), provider).await? {
+            Some(RouteSender::Provider(adapter)) => Ok(adapter),
+            Some(RouteSender::Agent(_)) => Err(on_agent(provider, model)),
+            None => Err(not_ready(provider)),
+        }
+    }
 }
 
 fn not_ready(provider: &str) -> String {
@@ -102,6 +137,140 @@ fn not_ready(provider: &str) -> String {
 /// A route an agent serves runs the agent's own loop, which sends no request of Mixdog's: Explore's tools cannot run there.
 fn on_agent(provider: &str, model: &str) -> String {
     format!("Explore cannot run on {provider}/{model}: an agent's route runs the agent's own loop, not Explore's tools. {NO_MODEL}")
+}
+
+struct ExploreNoBots;
+
+#[async_trait]
+impl BotRoutes for ExploreNoBots {
+    async fn bot_route(&self, _: &str) -> Result<Option<Option<Value>>, RouteReadUnavailable> {
+        Ok(None)
+    }
+
+    async fn stored_bot_route(&self, _: &str) -> Result<Option<Value>, RouteReadUnavailable> {
+        Ok(None)
+    }
+}
+
+/// In-memory session state for one explorer run so it reuses [`RouteHop`] directly without a persisted session.
+struct ExploreHopHost {
+    config: ConfigSnapshot,
+    facts: Arc<dyn RouteFacts>,
+    eligibility: RegisteredEligibility,
+    session: Mutex<Value>,
+    bots: ExploreNoBots,
+}
+
+impl ExploreHopHost {
+    fn new(config: ConfigSnapshot, facts: Arc<dyn RouteFacts>, route: &Candidate) -> Self {
+        let mut session = Map::new();
+        session.insert("owner".into(), Value::String("agent".to_owned()));
+        session.insert("agent".into(), Value::String(EXPLORE_ROLE.to_owned()));
+        session.insert("provider".into(), Value::String(route.provider.clone()));
+        session.insert("model".into(), Value::String(route.model.clone()));
+        if let Some(effort) = &route.effort {
+            session.insert("effort".into(), Value::String(effort.clone()));
+        }
+        session.insert("fast".into(), Value::Bool(route.fast));
+        if let Some(params) = &route.model_parameters {
+            session.insert("modelParameters".into(), params.clone());
+        }
+        session.insert("routeFallbacks".into(), Value::Array(route.fallbacks.clone()));
+        Self { config, eligibility: RegisteredEligibility(facts.clone()), facts, session: Mutex::new(Value::Object(session)), bots: ExploreNoBots }
+    }
+}
+
+#[async_trait]
+impl HopHost for ExploreHopHost {
+    async fn route_eligibility(&self, route: &Value) -> RouteEligibility {
+        let provider = trimmed(route.get("provider"));
+        let model = trimmed(route.get("model"));
+        if provider.is_empty() || model.is_empty() {
+            return RouteEligibility::Unknown;
+        }
+        self.eligibility.eligibility(&provider, &model).await
+    }
+
+    fn session(&self) -> Option<Value> {
+        Some(self.session.lock().unwrap_or_else(PoisonError::into_inner).clone())
+    }
+
+    fn config(&self) -> Obj {
+        (self.config)()
+    }
+
+    fn bots(&self) -> &dyn BotRoutes {
+        &self.bots
+    }
+
+    fn model_label(&self, _provider: &str, model: &str) -> String {
+        model.to_owned()
+    }
+
+    fn error_text(&self, error: &ProviderError) -> String {
+        present_error_text(&ErrorView::from(error), &PresentOptions::default())
+    }
+
+    async fn runner(&self, provider: &str) -> Result<Option<Runner>, String> {
+        let config = (self.config)();
+        if provider_switched_off(&config, provider) {
+            return Ok(None);
+        }
+        let providers = ensure_provider_enabled(&config, provider);
+        match self.facts.sender(Some(&providers), provider).await? {
+            Some(RouteSender::Provider(adapter)) => Ok(Some(Runner::Loop(adapter))),
+            Some(RouteSender::Agent(_)) => Ok(Some(Runner::Agent)),
+            None => Ok(None),
+        }
+    }
+
+    async fn agent_ready(&self, provider: &str, model: &str) -> Result<(), String> {
+        Err(on_agent(provider, model))
+    }
+
+    async fn unavailable_cause(&self, provider: &str) -> (Option<String>, bool) {
+        (None, provider_switched_off(&(self.config)(), provider))
+    }
+
+    fn raw_context_window(&self, _provider: &str, _model: &str, _route: &Value) -> Option<u64> {
+        None
+    }
+
+    async fn apply_hop(&self, route: Obj, write: HopWrite) -> Result<Option<Value>, String> {
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let map = session.as_object_mut().expect("explorer synthetic session is an object");
+        for (key, value) in route {
+            map.insert(key, value);
+        }
+        map.insert("routeFallbacks".into(), Value::Array(write.chain));
+        if let Some(primary) = write.primary {
+            map.insert("routeFallbackPrimary".into(), primary);
+        }
+        map.insert("routeFallbackIndex".into(), json!(write.index));
+        map.insert("routeFallbackFailures".into(), Value::Array(write.failures));
+        Ok(Some(session.clone()))
+    }
+
+    fn wiring(&self, _updated: &Value, _provider: &Arc<dyn ProviderAdapter>) -> (Option<EffortWiring>, Option<TextOnlyInput>) {
+        (None, None)
+    }
+}
+
+fn request_for_explorer_route(fields: &Obj) -> RouteSwitchRequest {
+    let provider = trimmed(fields.get("provider"));
+    let effort = trimmed(fields.get("effort"));
+    let fast = fields.get("fast") == Some(&Value::Bool(true));
+    let raw_params = fields.get("modelParameters").filter(|p| p.is_object()).cloned();
+    RouteSwitchRequest {
+        options: RequestOptions {
+            effort: (!effort.is_empty()).then_some(effort),
+            fast,
+            model_parameters: explorer_model_parameters(&provider, raw_params),
+            ..Default::default()
+        },
+        header: fields.clone(),
+        ..Default::default()
+    }
 }
 
 #[async_trait]
@@ -116,26 +285,49 @@ impl ExplorerHost for ConfigExplorerHost {
             self.facts.sender(Some(&Map::new()), "undefined").await?;
             return Err(not_ready("undefined"));
         };
-        // A provider the user switched off is not there, though it may still be registered from before.
-        if provider_switched_off(&config, &route.provider) {
-            return Err(not_ready(&route.provider));
+        if route.fallbacks.is_empty() {
+            let provider = self.resolve_provider(&config, &route.provider, &route.model).await?;
+            return Ok(ExplorerRoute {
+                model: route.model,
+                provider,
+                effort: route.effort,
+                fast: route.fast,
+                model_parameters: route.model_parameters,
+                // The caller's thread: the explorer takes it from the call.
+                owner_session_id: None,
+                fallback: None,
+            });
         }
-        // As a turn's hop does: a key-only provider has no enabled entry in the stored map.
-        let providers = ensure_provider_enabled(&config, &route.provider);
-        let provider = match self.facts.sender(Some(&providers), &route.provider).await? {
-            Some(RouteSender::Provider(provider)) => provider,
-            Some(RouteSender::Agent(_)) => return Err(on_agent(&route.provider, &route.model)),
-            None => return Err(not_ready(&route.provider)),
-        };
-        Ok(ExplorerRoute {
-            model: route.model,
-            provider,
-            effort: route.effort,
-            fast: route.fast,
-            model_parameters: route.model_parameters,
-            // The caller's thread: the explorer takes it from the call.
-            owner_session_id: None,
-        })
+        let hop_host = Arc::new(ExploreHopHost::new(self.config.clone(), self.facts.clone(), &route));
+        let hop = Arc::new(RouteHop::new(hop_host.clone()).with_request_for_route(request_for_explorer_route));
+        match self.resolve_provider(&config, &route.provider, &route.model).await {
+            Ok(provider) => Ok(ExplorerRoute {
+                model: route.model,
+                provider,
+                effort: route.effort,
+                fast: route.fast,
+                model_parameters: route.model_parameters,
+                owner_session_id: None,
+                fallback: Some(hop as Arc<dyn RouteFallback>),
+            }),
+            Err(primary_err) => match hop.unavailable(&primary_err).await? {
+                Some(provider) => {
+                    let _ = hop.reconsider(None).await?;
+                    let landed = hop_host.session().unwrap_or_default();
+                    let effort = trimmed(landed.get("effort"));
+                    Ok(ExplorerRoute {
+                        model: trimmed(landed.get("model")),
+                        provider,
+                        effort: (!effort.is_empty()).then_some(effort),
+                        fast: landed.get("fast") == Some(&Value::Bool(true)),
+                        model_parameters: landed.get("modelParameters").filter(|p| p.is_object()).cloned(),
+                        owner_session_id: None,
+                        fallback: Some(hop as Arc<dyn RouteFallback>),
+                    })
+                }
+                None => Err(primary_err),
+            },
+        }
     }
 
     fn tools(&self) -> ToolSet {
@@ -229,6 +421,203 @@ mod key_provider_tests {
         config.lock().unwrap()["providers"] = json!({ "openrouter": { "enabled": false }, "anthropic": { "enabled": true } });
         assert!(registry.get("openrouter").await.is_some(), "still registered");
         assert_eq!(host.route().await.err(), Some(not_ready("openrouter")));
+    }
+
+    #[tokio::test]
+    async fn primary_plan_limit_refusal_answers_from_configured_fallback() {
+        use std::collections::VecDeque;
+        use std::time::{Duration, Instant};
+
+        use mixdog_agent::env::Clock;
+        use mixdog_core_api::domain::common::AbsPath;
+        use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
+        use mixdog_core_api::domain::mock::{MockCodec, MockFileService, MockProcessManager};
+        use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ModelRequest, ModelStream, StopReason, StreamEvent, WireCodec};
+        use mixdog_core_api::domain::retry::RetryPolicy;
+        use mixdog_core_api::domain::tool::ToolIo;
+        use mixdog_protocol::{ProviderId, ThreadId, TurnId};
+        use mixdog_tools::orch::explore::{ExploreRun, ExploreRunner};
+        use tokio_util::sync::CancellationToken;
+
+        use crate::run_host::explorer_env::ExplorerEnv;
+
+        struct QuotaRefusingProvider {
+            id: ProviderId,
+            policy: RetryPolicy,
+            keepalive: KeepaliveSchedule,
+            codec: MockCodec,
+        }
+
+        #[async_trait]
+        impl ProviderAdapter for QuotaRefusingProvider {
+            fn release_send(&self, _: &str) {}
+            fn id(&self) -> &ProviderId {
+                &self.id
+            }
+            fn codec(&self) -> &dyn WireCodec {
+                &self.codec
+            }
+            fn retry_policy(&self) -> &RetryPolicy {
+                &self.policy
+            }
+            fn keepalive(&self) -> &KeepaliveSchedule {
+                &self.keepalive
+            }
+            async fn attempt(&self, _: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+                let mut error = ProviderError::new(ErrorKind::QuotaExhausted, DeliveryState::NotSent);
+                error.message = "The plan limit is reached and credit use is off".to_owned();
+                error.status = Some(429);
+                Err(error)
+            }
+        }
+
+        struct ScriptStream(VecDeque<StreamEvent>);
+
+        #[async_trait]
+        impl ModelStream for ScriptStream {
+            async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
+                self.0.pop_front().map(Ok)
+            }
+            fn delivery(&self) -> DeliveryState {
+                DeliveryState::Accepted
+            }
+            fn on_wire_left(&mut self, _: Arc<dyn Fn() + Send + Sync>) {}
+        }
+
+        struct FallbackProvider {
+            id: ProviderId,
+            policy: RetryPolicy,
+            keepalive: KeepaliveSchedule,
+            codec: MockCodec,
+            seen_models: Mutex<Vec<String>>,
+            seen_params: Mutex<Vec<Option<Value>>>,
+        }
+
+        #[async_trait]
+        impl ProviderAdapter for FallbackProvider {
+            fn release_send(&self, _: &str) {}
+            fn id(&self) -> &ProviderId {
+                &self.id
+            }
+            fn codec(&self) -> &dyn WireCodec {
+                &self.codec
+            }
+            fn retry_policy(&self) -> &RetryPolicy {
+                &self.policy
+            }
+            fn keepalive(&self) -> &KeepaliveSchedule {
+                &self.keepalive
+            }
+            async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+                self.seen_models.lock().unwrap().push(request.model.clone());
+                self.seen_params.lock().unwrap().push(request.options.model_parameters.clone());
+                Ok(Box::new(ScriptStream(VecDeque::from([
+                    StreamEvent::TextDelta("src/fallback.rs:7 ok".into()),
+                    StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
+                ]))))
+            }
+        }
+
+        struct TwoRouteBuilder {
+            fallback: Arc<FallbackProvider>,
+        }
+
+        #[async_trait]
+        impl ProviderBuilder for TwoRouteBuilder {
+            async fn build(&self, name: &str, config: &Value) -> Result<Arc<dyn ProviderAdapter>, String> {
+                if config.get("enabled") != Some(&Value::Bool(true)) {
+                    return Err(format!("unknown enabled provider: {name}"));
+                }
+                match name {
+                    "anthropic-oauth" => Ok(Arc::new(QuotaRefusingProvider {
+                        id: ProviderId::from("anthropic-oauth"),
+                        policy: RetryPolicy::codex_default(),
+                        keepalive: KeepaliveSchedule::SPEC,
+                        codec: MockCodec,
+                    })),
+                    "openai-oauth" => Ok(self.fallback.clone()),
+                    other => Err(format!("unexpected provider: {other}")),
+                }
+            }
+            async fn custom_key_ids(&self, _: &str) -> Result<Vec<String>, String> {
+                Ok(Vec::new())
+            }
+            fn available(&self, _: &str) -> bool {
+                true
+            }
+            async fn oauth_credentials_usable(&self, _: &str) -> Result<bool, String> {
+                Ok(true)
+            }
+        }
+
+        struct FixedClock;
+        impl Clock for FixedClock {
+            fn now_ms(&self) -> i64 {
+                1_000
+            }
+        }
+
+        let fallback = Arc::new(FallbackProvider {
+            id: ProviderId::from("openai-oauth"),
+            policy: RetryPolicy::codex_default(),
+            keepalive: KeepaliveSchedule::SPEC,
+            codec: MockCodec,
+            seen_models: Mutex::new(Vec::new()),
+            seen_params: Mutex::new(Vec::new()),
+        });
+        let config = json!({
+            "enabledAgents": ["explore"],
+            "agents": {
+                "explore": {
+                    "provider": "anthropic-oauth",
+                    "model": "claude-haiku-5-5",
+                    "effort": "low",
+                    "fast": false,
+                    "modelParameters": {},
+                    "fallbacks": [
+                        {
+                            "provider": "openai-oauth",
+                            "model": "gpt-6.2-sol",
+                            "effort": "low",
+                            "fast": false,
+                            "modelParameters": { "serviceTier": "priority" }
+                        }
+                    ]
+                }
+            },
+            "providers": {}
+        });
+        let config = config.as_object().expect("config").clone();
+        let (_dir, host) = host_over(config, Arc::new(ProviderRegistry::new(Arc::new(TwoRouteBuilder { fallback: fallback.clone() })))).await;
+        host.bind(&[]);
+
+        let tokens = mixdog_rt::testing::tokens();
+        let env = ExplorerEnv {
+            clock: Arc::new(FixedClock),
+            cwd: AbsPath::new(std::env::temp_dir()).unwrap(),
+            files: Arc::new(MockFileService::default()),
+            processes: Arc::new(MockProcessManager::default()),
+            io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+        };
+        let explorer = env.explorer(Arc::new(host));
+        let thread = ThreadId::from("sess-fb");
+        let turn_id = TurnId::from("explore:call-fb:1");
+        let cwd = AbsPath::new(std::env::temp_dir()).unwrap();
+        let cancel = CancellationToken::new();
+        let answer = explorer
+            .explore(ExploreRun {
+                query: "where?",
+                thread: &thread,
+                turn_id: &turn_id,
+                cwd: &cwd,
+                cancel: &cancel,
+                deadline: Instant::now() + Duration::from_secs(60),
+            })
+            .await
+            .expect("answer comes from fallback route");
+        assert_eq!((answer.text.as_str(), answer.late), ("src/fallback.rs:7 ok", false));
+        assert_eq!(*fallback.seen_models.lock().unwrap(), ["gpt-6.2-sol"]);
+        assert_eq!(*fallback.seen_params.lock().unwrap(), [Some(json!({ "serviceTier": "priority" }))]);
     }
 }
 

@@ -1,7 +1,7 @@
 //! The live transcript the provider sees is left as sent: its prefix must not change.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use mixdog_js::{js_trim_start, json_stringify, number_to_string, value_to_string};
 use serde_json::{Map, Value};
@@ -19,6 +19,22 @@ const REPLAY_FIELDS: [&str; 7] = ["providerReplay", "reasoning", "thinkingBlocks
 const SIGNATURE_FIELDS: [&str; 2] = ["thoughtSignature", "thought_signature"];
 /// Part types that are encodings, never text.
 const MEDIA_TYPES: [&str; 9] = ["image", "image_url", "input_image", "file", "input_file", "document", "audio", "input_audio", "video"];
+
+/// Which filled values are searched for in all text; the desktop's `session-secrets.ts` reads the same asset.
+const SEARCH_RULE: &str = include_str!("../../../../../../src/runtime/shared/secret-search.json");
+
+/// Whether a filled value is searched for wherever text may hold it, not only masked where it is known to be (its fill's
+/// own fields, the field it went into): it has at least the rule's number of Unicode code points, the shortest secret NIST
+/// SP 800-63B lets a verifier issue or accept, counted as it counts. For a random secret of that length a chance match at a
+/// place in text is as unlikely as guessing it (about 2^-20); a shorter value (one box of a code, a PIN, a short field) is
+/// spelled by ordinary text, and searching for it rewrites words, refs, line ranges and numbers.
+pub fn searchable(value: &str) -> bool {
+    static FLOOR: LazyLock<usize> = LazyLock::new(|| {
+        let rule: Value = serde_json::from_str(SEARCH_RULE).expect("the search rule is JSON");
+        rule["minCodePoints"].as_u64().and_then(|floor| usize::try_from(floor).ok()).expect("the search rule names its floor")
+    });
+    value.chars().count() >= *FLOOR
+}
 
 #[derive(Default)]
 struct Known {
@@ -106,30 +122,59 @@ impl Drop for Subscription {
     }
 }
 
-fn fill_values(call: &Value) -> Vec<String> {
-    let mut args = call.get("arguments").cloned().unwrap_or(Value::Null);
-    if let Value::String(text) = &args {
-        match serde_json::from_str::<Value>(text) {
-            Ok(parsed) => args = parsed,
-            Err(_) => return Vec::new(),
+/// The arguments of a sensitive `browser` fill, parsed when they came as JSON text; `None` for any other call.
+fn sensitive_fill(call: &Value) -> Option<Value> {
+    let args = match call.get("arguments")? {
+        Value::String(text) => serde_json::from_str::<Value>(text).ok()?,
+        args => args.clone(),
+    };
+    let fill = call.get("name").and_then(Value::as_str) == Some("browser") && args.get("action").and_then(Value::as_str) == Some("fill");
+    (fill && fill_input(&args).get("sensitive") == Some(&Value::Bool(true))).then_some(args)
+}
+
+/// What holds a fill's values: its `input`, or the arguments themselves.
+fn fill_input(args: &Value) -> &Value {
+    match args.get("input") {
+        Some(input @ Value::Object(_)) => input,
+        _ => args,
+    }
+}
+
+/// The values a sensitive fill enters: its text, each field's, and for several fields the value they spell together in
+/// order (a code typed one character per box is that code, never its characters).
+fn fill_values(args: &Value) -> Vec<String> {
+    let input = fill_input(args);
+    let fields: Vec<&str> = input
+        .get("fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|field| field.get("text").and_then(Value::as_str).or_else(|| field.get("value").and_then(Value::as_str)))
+        .filter(|text| !text.is_empty())
+        .collect();
+    let joined = (fields.len() > 1).then(|| fields.concat());
+    input.get("text").and_then(Value::as_str).into_iter().chain(fields).map(str::to_owned).chain(joined).filter(|value| !value.is_empty()).collect()
+}
+
+/// A sensitive fill's own arguments with each value it enters replaced by the marker, whatever its length: they are where
+/// the value is known to be. In the shape they came in (JSON text stays JSON text).
+fn masked_fill_arguments(call: &Value) -> Option<Value> {
+    fn mask(holder: &mut Value, key: &str) {
+        if holder.get(key).and_then(Value::as_str).is_some_and(|text| !text.is_empty()) {
+            holder[key] = Value::String(MARKER.to_owned());
         }
     }
-    if call.get("name").and_then(Value::as_str) != Some("browser") || args.get("action").and_then(Value::as_str) != Some("fill") {
-        return Vec::new();
+    let mut args = sensitive_fill(call)?;
+    let nested = args.get("input").is_some_and(Value::is_object);
+    let input = if nested { &mut args["input"] } else { &mut args };
+    mask(input, "text");
+    if let Some(Value::Array(fields)) = input.get_mut("fields") {
+        for field in fields {
+            mask(field, "text");
+            mask(field, "value");
+        }
     }
-    let input = match args.get("input") {
-        Some(input @ Value::Object(_)) => input,
-        _ => &args,
-    };
-    if input.get("sensitive") != Some(&Value::Bool(true)) {
-        return Vec::new();
-    }
-    let mut values = vec![input.get("text")];
-    for field in input.get("fields").and_then(Value::as_array).into_iter().flatten() {
-        values.push(field.get("text"));
-        values.push(field.get("value"));
-    }
-    values.into_iter().filter_map(|v| v.and_then(Value::as_str)).filter(|v| !v.is_empty()).map(str::to_owned).collect()
+    Some(if call.get("arguments").is_some_and(Value::is_string) { Value::String(json_stringify(&args)) } else { args })
 }
 
 /// [start, end) of every marker in `text`, in order.
@@ -278,7 +323,7 @@ fn redact_json_value(store: &SensitiveStore, session: &str, value: &Value) -> Va
         Value::String(text) => Value::String(redact_text_or_json(store, session, text)),
         Value::Number(number) => {
             let spelled = number.as_f64().map_or_else(|| number.to_string(), number_to_string);
-            if store.contains(session, &spelled) { Value::String(MARKER.into()) } else { value.clone() }
+            if store.holds(session, &spelled) { Value::String(MARKER.into()) } else { value.clone() }
         }
         Value::Array(items) => Value::Array(items.iter().map(|item| redact_json_value(store, session, item)).collect()),
         Value::Object(map) => {
@@ -394,15 +439,34 @@ impl SensitiveStore {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Remembers the sensitive values of the execution calls for `session`
-    /// and, when one is new, tells the session's listeners before returning
-    /// (so before the call runs). True when the session gained a value.
+    /// Remembers what the sensitive fills of the execution calls enter for `session`: each fill's own fields take the
+    /// marker in every stored copy of its call whatever their length, and a value is searched for in the session's other
+    /// text only when [`searchable`]. When that changes how the session is stored its listeners are told before this
+    /// returns (so before the call runs). True when it did.
     pub fn remember(&self, session: &str, calls: &[Value]) -> bool {
-        let values: Vec<String> = calls.iter().flat_map(fill_values).collect();
-        if session.is_empty() || values.is_empty() {
+        let entered: Vec<String> = calls.iter().filter_map(sensitive_fill).flat_map(|args| fill_values(&args)).collect();
+        if session.is_empty() || entered.is_empty() {
             return false;
         }
-        self.gain(session, values)
+        let values: Vec<String> = entered.into_iter().filter(|value| searchable(value)).collect();
+        if values.is_empty() { self.mark_in_place(session) } else { self.gain(session, values) }
+    }
+
+    /// A fill that entered no searchable value: the session's version leaves 0 once, so its stored copies are projected
+    /// and each fill's fields take the marker. Nothing is journaled, as nothing is searched for.
+    fn mark_in_place(&self, session: &str) -> bool {
+        let gained = {
+            let mut inner = self.lock();
+            let known = inner.by_session.entry(session.to_owned()).or_default();
+            if known.version > 0 {
+                return false;
+            }
+            known.version = 1;
+            let listeners: Vec<Listener> = inner.listeners.get(session).map(|l| l.iter().map(|(_, f)| f.clone()).collect()).unwrap_or_default();
+            vec![(session.to_owned(), 1, listeners)]
+        };
+        self.notify_gained(session, &gained);
+        true
     }
 
     /// Text of `from` went to `to` (a worker's report to its owner): every value `from` holds, and every value it gains
@@ -475,9 +539,10 @@ impl SensitiveStore {
     }
 
     /// Restore a durable mark before serving sessions, without publishing it again. Return every session that
-    /// owes a scan, even if it already knew the value (e.g. retrying an interrupted settlement).
+    /// owes a scan, even if it already knew the value (e.g. retrying an interrupted settlement). A value that is not
+    /// [`searchable`] (journaled before values were held to it) is dropped, and a mark left with none owes no scan.
     pub fn restore(&self, origin: String, mut sessions: Vec<String>, mut values: Vec<String>) -> BTreeSet<String> {
-        values.retain(|value| !value.is_empty());
+        values.retain(|value| searchable(value));
         let mut owed = BTreeSet::new();
         if values.is_empty() {
             return owed;
@@ -571,8 +636,8 @@ impl SensitiveStore {
         Subscription { store: self.clone(), session: session.to_owned(), id }
     }
 
-    /// Changes whenever `session` gains a value, so a stored copy made before
-    /// is written again in full.
+    /// Changes whenever `session` gains a value (or first makes a fill that is masked only in place), so a stored copy
+    /// made before is written again in full.
     pub fn version(&self, session: &str) -> u64 {
         self.lock().by_session.get(session).map_or(0, |k| k.version)
     }
@@ -590,6 +655,11 @@ impl SensitiveStore {
     /// Whether `text` holds one of the session's sensitive values.
     pub fn contains(&self, session: &str, text: &str) -> bool {
         self.spellings(session).iter().any(|s| text.contains(s.as_str()))
+    }
+
+    /// Whether `value` is, whole, one of the session's sensitive values.
+    fn holds(&self, session: &str, value: &str) -> bool {
+        self.lock().by_session.get(session).is_some_and(|known| known.values.contains_key(value))
     }
 
     /// Text that is still streaming, redacted, without the part later text can
@@ -660,7 +730,8 @@ impl SensitiveStore {
             .iter()
             .map(|call| match call.get("arguments") {
                 Some(args) if call.is_object() => {
-                    let redacted = redact_json_value(self, session, args);
+                    let masked = masked_fill_arguments(call);
+                    let redacted = redact_json_value(self, session, masked.as_ref().unwrap_or(args));
                     if redacted == *args {
                         call.clone()
                     } else {

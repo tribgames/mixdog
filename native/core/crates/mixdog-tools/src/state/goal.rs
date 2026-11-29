@@ -210,12 +210,13 @@ impl Tool for GoalTool {
                 let list = self.todos.read(thread).await;
                 let open = list.open_items();
                 if !open.is_empty() {
+                    let mut named: Vec<String> = open.iter().take(5).map(|task| format!("\"{}\"", task.content)).collect();
+                    if open.len() > named.len() {
+                        named.push(format!("{} more", open.len() - named.len()));
+                    }
                     return Err(refused(
                         "open-todo",
-                        format!(
-                            "goal: cannot complete with {} open todo item(s); finish them or drop each with its reason; use todo view if needed",
-                            open.len()
-                        ),
+                        format!("goal: cannot complete with {} open todo item(s) ({}); finish them or drop each with its reason", open.len(), named.join(", ")),
                     ));
                 }
                 reply(&self.goals.settle(thread, GoalSettlement::Complete).await?, false)
@@ -314,5 +315,89 @@ mod tests {
         for (minutes, ms) in [(json!(1), 60_000), (json!(2.5), 150_000), (json!(10080), 604_800_000)] {
             assert_eq!(time_limit_ms(&json!({"time_limit_minutes": minutes})), Ok(Some(ms)), "{minutes}");
         }
+    }
+
+    #[test]
+    fn goal_definition_block_rule_matches_continuation_rules() {
+        let def: Value = serde_json::from_str(include_str!("defs/goal.json")).expect("goal.json");
+        let desc = def["description"].as_str().expect("description");
+        let blocker = def["inputSchema"]["properties"]["blocker"]["description"].as_str().expect("blocker");
+        assert!(!desc.contains("three consecutive Goal turns"), "{desc}");
+        assert!(!blocker.contains("three consecutive Goal turns"), "{blocker}");
+        assert!(desc.contains("impasse only the user or external state can clear"), "{desc}");
+        assert!(blocker.contains("impasse only the user or external state can clear"), "{blocker}");
+    }
+
+    #[tokio::test]
+    async fn complete_refusal_names_up_to_five_open_steps() {
+        use super::super::todo::{TodoEdit, TodoList, TodoPhase, TodoStatus, TodoTask};
+
+        struct FakeGoals;
+        #[async_trait]
+        impl GoalPort for FakeGoals {
+            async fn status(&self, _: &ThreadId) -> Result<GoalSnapshot, PortError> {
+                unreachable!()
+            }
+            async fn create(&self, _: &ThreadId, _: String, _: Option<u64>) -> Result<GoalSnapshot, PortError> {
+                unreachable!()
+            }
+            async fn settle(&self, _: &ThreadId, _: GoalSettlement) -> Result<GoalSnapshot, PortError> {
+                unreachable!()
+            }
+            async fn extend(&self, _: &ThreadId, _: u64) -> Result<GoalSnapshot, PortError> {
+                unreachable!()
+            }
+        }
+
+        struct FakeTodos(TodoList);
+        #[async_trait]
+        impl TodoStore for FakeTodos {
+            async fn read(&self, _: &ThreadId) -> TodoList {
+                self.0.clone()
+            }
+            async fn update(&self, _: &ThreadId, _: &mut TodoEdit<'_>) -> Result<(), String> {
+                unreachable!()
+            }
+            fn note_user_wait(&self, _: &ThreadId) {}
+            fn user_waiting(&self, _: &ThreadId) -> bool {
+                false
+            }
+            fn turn_started(&self, _: &ThreadId) {}
+        }
+
+        struct FakeFacts;
+        #[async_trait]
+        impl CallerFacts for FakeFacts {
+            async fn is_heartbeat(&self, _: &ThreadId) -> bool {
+                false
+            }
+            async fn is_unattended(&self, _: &ThreadId) -> bool {
+                false
+            }
+            async fn user_available(&self, _: &ThreadId) -> bool {
+                true
+            }
+        }
+
+        let make_list = |n: usize| TodoList {
+            phases: vec![TodoPhase {
+                name: "Tasks".to_owned(),
+                tasks: (1..=n)
+                    .map(|i| TodoTask { content: format!("Step {i}"), status: if i == 1 { TodoStatus::InProgress } else { TodoStatus::Pending }, note: None })
+                    .collect(),
+            }],
+            updated_at_ms: 1,
+        };
+
+        let ctx = crate::orch::tests::ctx();
+        let tool3 = GoalTool::new(Arc::new(FakeGoals), Arc::new(FakeTodos(make_list(3))), Arc::new(FakeFacts));
+        let err3 = tool3.call(&ctx, json!({"action":"complete"})).await.unwrap_err().message_for_model;
+        assert!(err3.contains("\"Step 1\", \"Step 2\", \"Step 3\""), "{err3}");
+        assert!(!err3.contains("use todo view"), "{err3}");
+
+        let tool7 = GoalTool::new(Arc::new(FakeGoals), Arc::new(FakeTodos(make_list(7))), Arc::new(FakeFacts));
+        let err7 = tool7.call(&ctx, json!({"action":"complete"})).await.unwrap_err().message_for_model;
+        assert!(err7.contains("\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\", \"Step 5\", 2 more"), "{err7}");
+        assert!(!err7.contains("\"Step 6\""), "{err7}");
     }
 }

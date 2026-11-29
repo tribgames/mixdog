@@ -83,8 +83,6 @@ js_re!(
     r"invalid schema for (?:function|tool)\b|\btools\.\d+\.(?:custom\.)?input_schema\b|\bfunction_declarations\[\d+\]\.parameters\b|\btools\[\d+\]\.function\.parameters\b|\binvalid (?:tool|function) (?:schema|parameters|definition)\b",
     "i"
 );
-js_re!(UNREADABLE_LINE, r"^at\s|^\{|^<!doctype|^<html", "i");
-js_re!(UNREADABLE_FIRST, r"^[{[]|^<|(?:API|HTTP)\s+[45]\d\d.*[<{]", "i");
 js_re!(LEGACY_QUOTA_TEXT, r"The provider usage limit was reached|quota.*(?:hit|exceed)|usage limit", "i");
 js_re!(LEGACY_RATE_TEXT, r"rate[_ -]?limit|too many requests", "i");
 js_re!(LEGACY_WAIT, r"retryAfter=(\d+)(ms|s|m)\b", "i");
@@ -187,17 +185,40 @@ pub fn is_rejected_429(value: Js) -> bool {
 // Provider kind -> (presentation kind, summary, recovery). Summaries are also the persisted form of a failure, so each maps
 // back to its kind when only the text survives.
 const KIND_COPY: &[(&str, &str, &str, &str)] = &[
-    ("overloaded", "overloaded", "The provider is busy right now.", "Try again later or choose another model."),
-    ("rate_limited", "rate-limit", "The provider is temporarily rate-limiting requests.", "Try again shortly."),
-    ("quota_exhausted", "quota", "The provider usage limit was reached.", "Wait for the limit to reset or choose another account."),
+    ("overloaded", "overloaded", "The provider is busy right now.", "Try again in a moment, or switch to another model."),
+    ("rate_limited", "rate-limit", "The provider is temporarily limiting requests.", "Try again in a moment."),
+    ("quota_exhausted", "quota", "You reached the provider usage limit.", "Wait for the limit to reset, or choose another account."),
     ("entitlement", "entitlement", "This model isn't included in your plan.", "Upgrade your plan, or choose another model or provider."),
-    ("billing", "billing", "The provider account is out of credits or at its spend limit.", "Check your billing with the provider, then try again."),
+    ("billing", "billing", "This provider account is out of credits or at its spend limit.", "Check your billing with the provider, then try again."),
     ("permission", "permission", "You don't have access to this resource.", "Check your account permissions, or choose another model."),
-    ("context_overflow", "context-overflow", "The conversation is too long for this model.", "Compact the conversation or start a new one."),
-    ("request_too_large", "payload-size", "The request exceeds the size limit.", "Reduce the attachments or request size, then try again."),
-    ("policy", "policy", "The provider refused this request under its safety policy.", "Rephrase the request or choose another model."),
-    ("service_tier_unavailable", "service-tier", "The requested service tier is unavailable right now.", "Switch to the standard tier or try again later."),
+    ("context_overflow", "context-overflow", "The conversation is too long for this model.", "Compact the conversation, or start a new one."),
+    ("request_too_large", "payload-size", "The request exceeds the size limit.", "Remove some attachments or shorten the message, then try again."),
+    ("policy", "policy", "The provider refused this request under its safety policy.", "Rephrase the request, or choose another model."),
+    ("service_tier_unavailable", "service-tier", "The requested service tier is unavailable right now.", "Switch to the standard tier, or try again later."),
 ];
+
+// Per presented kind: whether retrying is the remedy (a muted mark) or the user must act first (red),
+// whether the raw body says more than the headline, and whether resending the same turn can succeed.
+const TRANSIENT: &str = "transient";
+const ACTION: &str = "action";
+
+fn kind_treatment(kind: &str) -> (&'static str, bool, bool) {
+    match kind {
+        "overloaded" | "rate-limit" => (TRANSIENT, false, true),
+        "connection" => (TRANSIENT, true, true),
+        "service-tier" => (TRANSIENT, false, false),
+        "reauth" | "latest-turn-size" => (ACTION, false, true),
+        "authentication" | "request" | "image-size" | "payload-size" | "context-overflow" | "model-unavailable" | "not-found" | "tool-schema"
+        | "permission" => (ACTION, true, true),
+        "policy" => (ACTION, true, false),
+        "quota" | "entitlement" | "billing" => (ACTION, false, false),
+        _ => (TRANSIENT, true, true),
+    }
+}
+
+// A failure of no known type heads with fixed copy; its text stays in the details.
+const UNKNOWN_SUMMARY: &str = "Something went wrong.";
+const UNKNOWN_RECOVERY: &str = "Try again.";
 
 fn kind_copy(provider_kind: &str) -> Option<(&'static str, &'static str, &'static str)> {
     KIND_COPY.iter().find(|(kind, ..)| *kind == provider_kind).map(|(_, kind, summary, recovery)| (*kind, *summary, *recovery))
@@ -257,13 +278,6 @@ pub fn names_unavailable_model(error: Js) -> bool {
         .into_iter()
         .filter_map(str_of)
         .any(|text| !text.is_empty() && MODEL_UNAVAILABLE.is_match(text))
-}
-
-// The first line of a provider message worth showing as-is; "" for a stack frame, a markup page or a raw JSON body.
-fn first_readable_line(clean: &str) -> String {
-    let lines = clean.split('\n').map(js_trim).filter(|line| !line.is_empty());
-    let first = lines.into_iter().find(|line| !UNREADABLE_LINE.is_match(line)).unwrap_or("");
-    if !first.is_empty() && !UNREADABLE_FIRST.is_match(first) { first.to_owned() } else { String::new() }
 }
 
 fn persisted_descriptor(persisted: Js) -> Option<KindDescriptor> {
@@ -355,6 +369,12 @@ pub struct Presentation {
     /// A recovery that carries a value is given as a template, for the renderer's translation.
     pub recovery_template: String,
     pub params: Option<Value>,
+    /// `transient` (retrying is the remedy) or `action` (the user must act first).
+    pub severity: &'static str,
+    /// Whether the raw body adds information beyond the headline.
+    pub show_details: bool,
+    /// Whether resending the same turn can succeed.
+    pub retryable: bool,
     pub provider_kind: &'static str,
     pub reset_at: Option<f64>,
     pub retry_after_ms: Option<f64>,
@@ -374,6 +394,9 @@ impl Presentation {
             "recovery": self.recovery,
             "recoveryTemplate": self.recovery_template,
             "params": self.params,
+            "severity": self.severity,
+            "showDetails": self.show_details,
+            "retryable": self.retryable,
             "providerKind": self.provider_kind,
             "resetAt": number(self.reset_at),
             "retryAfterMs": number(self.retry_after_ms),
@@ -422,11 +445,11 @@ pub fn describe_error(value: Js, now_ms: Option<f64>) -> Presentation {
     if get(value, "reauthRequired") == Some(&Value::Bool(true)) || (!typed && REAUTH.is_match(&raw)) {
         set(("reauth", "Sign-in expired.", "Sign in again from Providers."));
     } else if descriptor.kind == "auth" || (descriptor.kind == "unknown" && AUTH_WORDING.is_match(&clean)) {
-        set(("authentication", "Provider authentication failed", "Check your sign-in or API key, then try again."));
+        set(("authentication", "Provider authentication failed.", "Check your sign-in or API key, then try again."));
     } else if rejected_429 {
-        set(("request", REQUEST_REJECTED_SUMMARY, "Review the request details before trying again."));
+        set(("request", REQUEST_REJECTED_SUMMARY, "Review the details, then try again."));
     } else if matches!(descriptor.kind, "invalid_request" | "unknown" | "request_too_large") && IMAGE_SIZE.is_match(&clean) {
-        set(("image-size", "An attached image exceeds the provider limit.", "Reduce the image dimensions or number of images, then try again."));
+        set(("image-size", "An attached image exceeds the provider limit.", "Use smaller or fewer images, then try again."));
     } else if clean == MODEL_UNAVAILABLE_COPY.1
         || (MODEL_REFUSAL_KINDS.contains(&descriptor.kind) && (MODEL_UNAVAILABLE_CODES.contains(&code.as_str()) || MODEL_UNAVAILABLE.is_match(&clean)))
     {
@@ -434,9 +457,8 @@ pub fn describe_error(value: Js, now_ms: Option<f64>) -> Presentation {
     } else if clean == TOOL_SCHEMA_COPY.1 || (matches!(descriptor.kind, "invalid_request" | "unknown") && TOOL_SCHEMA.is_match(&clean)) {
         set(TOOL_SCHEMA_COPY);
     } else if clean == NOT_FOUND_SUMMARY || (MODEL_REFUSAL_KINDS.contains(&descriptor.kind) && (status == 404.0 || status == 410.0)) {
-        // The provider's own words name what is missing; the next step is the same.
-        let readable = first_readable_line(&clean);
-        set(("not-found", if readable.is_empty() { NOT_FOUND_SUMMARY } else { readable.as_str() }, MODEL_UNAVAILABLE_COPY.2));
+        // What is missing is named in the details; the next step is the same.
+        set(("not-found", NOT_FOUND_SUMMARY, MODEL_UNAVAILABLE_COPY.2));
     } else if let Some(latest) = LATEST_TURN.captures(&clean) {
         // The latest message cannot fit the window (compact/runner.mjs): the sizes are the headline, the cause and remedy the
         // next step.
@@ -457,27 +479,43 @@ pub fn describe_error(value: Js, now_ms: Option<f64>) -> Presentation {
         } else if descriptor.kind == "quota_exhausted"
             && let Some(reset) = reset_at
         {
-            recovery = format!("It resets at {}. Switch accounts or providers to continue now.", reset_label(reset, now_ms));
-            recovery_template = "It resets at {{time}}. Switch accounts or providers to continue now.".into();
+            recovery = format!("Resets at {}. Switch accounts or providers to continue now.", reset_label(reset, now_ms));
+            recovery_template = "Resets at {{time}}. Switch accounts or providers to continue now.".into();
             params = Some(json!({ "time": reset_label(reset, now_ms) }));
         }
     } else if let Some(transport) = transport {
-        set(("connection", transport.strip_suffix('.').unwrap_or(&transport), "Check the connection, then try again."));
+        set(("connection", &transport, "Check the connection, then try again."));
     } else if status == 400.0 || status == 422.0 || code == "invalid_request_error" || clean == REQUEST_REJECTED_SUMMARY {
-        set(("request", REQUEST_REJECTED_SUMMARY, "Review the request details before trying again."));
+        set(("request", REQUEST_REJECTED_SUMMARY, "Review the details, then try again."));
     } else {
-        summary = first_readable_line(&clean);
+        summary = UNKNOWN_SUMMARY.to_owned();
+        recovery = UNKNOWN_RECOVERY.to_owned();
     }
     let mut summary = js_trim(&WHITESPACE.replace_all_with(&summary, |_| " ".into())).to_owned();
     if summary.is_empty() {
-        summary = "Something went wrong.".into();
+        summary = UNKNOWN_SUMMARY.to_owned();
     }
     if utf16_len(&summary) > SUMMARY_LIMIT {
         summary = format!("{}…", js_trim_end(&slice_utf16(&summary, SUMMARY_LIMIT - 1)));
     }
     let fingerprint_status = if kind == "reauth" || status == 0.0 || status.is_nan() { String::new() } else { num_text(status) };
     let fingerprint = if kind == "unknown" { details.clone() } else { format!("{kind}:{fingerprint_status}") };
-    Presentation { kind, summary, recovery, recovery_template, params, provider_kind: descriptor.kind, reset_at, retry_after_ms, details, fingerprint }
+    let (severity, show_details, retryable) = kind_treatment(&kind);
+    Presentation {
+        kind,
+        summary,
+        recovery,
+        recovery_template,
+        params,
+        severity,
+        show_details,
+        retryable,
+        provider_kind: descriptor.kind,
+        reset_at,
+        retry_after_ms,
+        details,
+        fingerprint,
+    }
 }
 
 #[cfg(test)]
@@ -506,18 +544,73 @@ mod tests {
         assert_eq!(found.recovery, "Try again in 2m.");
         assert_eq!(found.params, Some(json!({ "wait": "2m" })));
         assert_eq!(found.fingerprint, "rate-limit:429");
+        assert_eq!((found.severity, found.show_details, found.retryable), ("transient", false, true));
         let quota = describe(json!({ "status": 429, "quotaScope": "day", "resetAt": NOW + 3_600_000.0 }));
-        assert_eq!(quota.recovery, "It resets at 23:13. Switch accounts or providers to continue now.");
+        assert_eq!(quota.recovery, "Resets at 23:13. Switch accounts or providers to continue now.");
+        assert_eq!((quota.severity, quota.show_details, quota.retryable), ("action", false, false));
     }
+
     #[test]
     fn persisted_summaries_and_wording_map_back() {
         assert_eq!(describe(json!("The provider usage limit was reached.")).provider_kind, "quota_exhausted");
         let model = describe(json!({ "status": 400, "message": "The model `x` does not exist" }));
         assert_eq!(model.kind, "model-unavailable");
+        assert_eq!((model.severity, model.show_details, model.retryable), ("action", true, true));
         assert!(names_unavailable_model(Some(&json!({ "error": { "code": "Model_Not_Found" } }))));
         assert!(!names_unavailable_model(Some(&json!("For model x, tool lookup: route not found"))));
-        assert_eq!(describe(json!({ "message": "fetch failed" })).kind, "connection");
-        assert_eq!(describe(json!({ "message": "boom\nsecond" })).summary, "boom");
+        let conn = describe(json!({ "message": "fetch failed" }));
+        assert_eq!((conn.kind.as_str(), conn.severity, conn.show_details, conn.retryable), ("connection", "transient", true, true));
+        assert!(conn.summary.ends_with('.'), "connection summary keeps its sentence period: {}", conn.summary);
+        // Unknown failures never head with raw text; raw text stays in details.
+        let unknown = describe(json!({ "message": "Io(Os { code: 5, kind: PermissionDenied, message: \"Access is denied.\" })" }));
+        assert_eq!((unknown.kind.as_str(), unknown.summary.as_str(), unknown.recovery.as_str()), ("unknown", "Something went wrong.", "Try again."));
+        assert_eq!((unknown.severity, unknown.show_details, unknown.retryable), ("transient", true, true));
+        assert!(unknown.details.contains("PermissionDenied"));
+        assert_eq!(describe(json!({ "message": "boom\nsecond" })).summary, "Something went wrong.");
         assert_eq!(describe(json!(null)).summary, "Something went wrong.");
+    }
+
+    #[test]
+    fn per_type_severity_details_retryable_and_unified_sentences_match_desktop() {
+        let overloaded = describe(json!({ "errorKind": { "kind": "overloaded", "status": 529 }, "message": "API 529 overloaded" }));
+        assert_eq!(
+            (overloaded.severity, overloaded.show_details, overloaded.retryable, overloaded.recovery.as_str()),
+            ("transient", false, true, "Try again in a moment, or switch to another model.")
+        );
+        let rate = describe(json!({ "errorKind": { "kind": "rate_limited", "status": 429 }, "message": "429" }));
+        assert_eq!((rate.severity, rate.show_details, rate.retryable, rate.recovery.as_str()), ("transient", false, true, "Try again in a moment."));
+        let auth = describe(json!({ "errorKind": { "kind": "auth", "status": 401 }, "message": "API 401: invalid x-api-key" }));
+        assert_eq!((auth.summary.as_str(), auth.severity, auth.show_details, auth.retryable), ("Provider authentication failed.", "action", true, true));
+        let not_found = describe(json!({ "status": 404, "message": "endpoint /v1/missing not found" }));
+        assert_eq!(
+            (not_found.kind.as_str(), not_found.summary.as_str(), not_found.severity, not_found.show_details, not_found.retryable),
+            ("not-found", "The provider couldn't find the requested model or endpoint.", "action", true, true)
+        );
+        assert!(not_found.details.contains("/v1/missing"));
+        let req = describe(json!({ "status": 400, "message": "bad parameter" }));
+        assert_eq!(
+            (req.kind.as_str(), req.recovery.as_str(), req.severity, req.show_details, req.retryable),
+            ("request", "Review the details, then try again.", "action", true, true)
+        );
+        let policy = describe(json!({ "errorKind": { "kind": "policy" }, "message": "blocked" }));
+        assert_eq!(
+            (policy.severity, policy.show_details, policy.retryable, policy.recovery.as_str()),
+            ("action", true, false, "Rephrase the request, or choose another model.")
+        );
+        let billing = describe(json!({ "errorKind": { "kind": "billing" }, "message": "out of credits" }));
+        assert_eq!((billing.severity, billing.show_details, billing.retryable), ("action", false, false));
+        let entitlement = describe(json!({ "errorKind": { "kind": "entitlement" }, "message": "not in plan" }));
+        assert_eq!((entitlement.severity, entitlement.show_details, entitlement.retryable), ("action", false, false));
+        let tier = describe(json!({ "errorKind": { "kind": "service_tier_unavailable" }, "message": "flex down" }));
+        assert_eq!(
+            (tier.severity, tier.show_details, tier.retryable, tier.recovery.as_str()),
+            ("transient", false, false, "Switch to the standard tier, or try again later.")
+        );
+        let overflow = describe(json!({ "errorKind": { "kind": "context_overflow" }, "message": "too long" }));
+        assert_eq!(overflow.recovery, "Compact the conversation, or start a new one.");
+        let quota = describe(json!({ "errorKind": { "kind": "quota_exhausted" }, "message": "limit" }));
+        assert_eq!(quota.recovery, "Wait for the limit to reset, or choose another account.");
+        let value = overloaded.to_value();
+        assert_eq!((value["severity"].as_str(), value["showDetails"].as_bool(), value["retryable"].as_bool()), (Some("transient"), Some(false), Some(true)));
     }
 }

@@ -98,6 +98,43 @@ impl ServiceTool {
     }
 }
 
+/// Whether a `memory` call may change the stored entries: every op but `list`; an op it does not know counts as a change.
+pub fn memory_call_mutates(args: &JsonValue) -> bool {
+    args.get("op").and_then(JsonValue::as_str) != Some("list")
+}
+
+/// Whether a `tidy` call may change something: `check` and `fix` replace the last run `results` pages (`fix` with `apply`
+/// writes files too) and `install` downloads engines; `scan`, `rules` and `results` only report.
+pub fn tidy_call_mutates(args: &JsonValue) -> bool {
+    !matches!(args.get("action").and_then(JsonValue::as_str), Some("scan" | "rules" | "results"))
+}
+
+/// Whether a `media` call may change something: `generate` starts a job, `cancel` stops one and a `status` given a `path`
+/// copies the finished asset there; `list` and a `status` without one only report.
+pub fn media_call_mutates(args: &JsonValue) -> bool {
+    match args.get("action").and_then(JsonValue::as_str) {
+        Some("list") => false,
+        Some("status") => args.get("path").is_some_and(|path| !path.is_null()),
+        _ => true,
+    }
+}
+
+#[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
+fn reject_unknown_fields(args: &JsonValue, schema: &JsonValue, tool: &str) -> Result<(), mixdog_core_api::domain::tool::ToolError> {
+    if schema.get("additionalProperties") != Some(&JsonValue::Bool(false)) {
+        return Ok(());
+    }
+    let Some(object) = args.as_object() else {
+        return Err(super::util::invalid(tool, format!("{tool} arguments must be an object")));
+    };
+    let properties = schema.get("properties").and_then(JsonValue::as_object);
+    let extras: Vec<&str> = object.keys().map(String::as_str).filter(|key| !properties.is_some_and(|props| props.contains_key(*key))).collect();
+    if !extras.is_empty() {
+        return Err(super::util::invalid(tool, format!("{tool} does not accept field(s): {}", extras.join(", "))));
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl Tool for ServiceTool {
     fn spec(&self) -> &ToolSpec {
@@ -107,6 +144,8 @@ impl Tool for ServiceTool {
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         if self.spec.name == "setup" {
             super::setup_input::validate(&args, &self.spec.input_schema)?;
+        } else {
+            reject_unknown_fields(&args, &self.spec.input_schema, &self.spec.name)?;
         }
         let call = ServiceCall { thread: &ctx.thread_id, surface: ctx.surface, cwd: &ctx.cwd, args: &args, cancel: &ctx.cancel };
         let work = with_call_approvals(CallApprovals { gate: ctx.approvals.clone(), call_id: ctx.call_id.clone() }, self.service.call(call));

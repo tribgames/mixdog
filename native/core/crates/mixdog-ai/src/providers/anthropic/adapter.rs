@@ -2112,6 +2112,7 @@ impl AnthropicAdapter {
         let body = self.fetch_listing().await?;
         parse_listing(&body, self.codec.flavor(), &self.codec.config().caps).map_err(|e| {
             let mut err = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
+            err.lasting = true;
             err.message = format!("model listing is not JSON: {e}");
             err
         })

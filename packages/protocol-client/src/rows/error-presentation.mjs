@@ -80,12 +80,12 @@ export function isRejected429(value) {
 // Provider kind → presentation. Summaries are also the persisted form of a
 // failure, so each maps back to its kind when only the text survives.
 const KIND_COPY = {
-  overloaded: ['overloaded', 'The provider is busy right now.', 'Try again later or choose another model.'],
-  rate_limited: ['rate-limit', 'The provider is temporarily rate-limiting requests.', 'Try again shortly.'],
+  overloaded: ['overloaded', 'The provider is busy right now.', 'Try again in a moment, or switch to another model.'],
+  rate_limited: ['rate-limit', 'The provider is temporarily limiting requests.', 'Try again in a moment.'],
   quota_exhausted: [
     'quota',
-    'The provider usage limit was reached.',
-    'Wait for the limit to reset or choose another account.',
+    'You reached the provider usage limit.',
+    'Wait for the limit to reset, or choose another account.',
   ],
   entitlement: [
     'entitlement',
@@ -94,7 +94,7 @@ const KIND_COPY = {
   ],
   billing: [
     'billing',
-    'The provider account is out of credits or at its spend limit.',
+    'This provider account is out of credits or at its spend limit.',
     'Check your billing with the provider, then try again.',
   ],
   permission: [
@@ -105,25 +105,57 @@ const KIND_COPY = {
   context_overflow: [
     'context-overflow',
     'The conversation is too long for this model.',
-    'Compact the conversation or start a new one.',
+    'Compact the conversation, or start a new one.',
   ],
   request_too_large: [
     'payload-size',
     'The request exceeds the size limit.',
-    'Reduce the attachments or request size, then try again.',
+    'Remove some attachments or shorten the message, then try again.',
   ],
   policy: [
     'policy',
     'The provider refused this request under its safety policy.',
-    'Rephrase the request or choose another model.',
+    'Rephrase the request, or choose another model.',
   ],
   service_tier_unavailable: [
     'service-tier',
     'The requested service tier is unavailable right now.',
-    'Switch to the standard tier or try again later.',
+    'Switch to the standard tier, or try again later.',
   ],
 };
 const SUMMARY_KINDS = new Map(Object.entries(KIND_COPY).map(([providerKind, [, summary]]) => [summary, providerKind]));
+
+// Per presented kind: whether retrying is the remedy (a muted mark) or the
+// user must act first (red), whether the raw body says more than the
+// headline, and whether resending the same turn can succeed.
+const TRANSIENT = 'transient';
+const ACTION = 'action';
+const KIND_TREATMENT = {
+  overloaded: [TRANSIENT, false, true],
+  'rate-limit': [TRANSIENT, false, true],
+  connection: [TRANSIENT, true, true],
+  'service-tier': [TRANSIENT, false, false],
+  unknown: [TRANSIENT, true, true],
+  reauth: [ACTION, false, true],
+  authentication: [ACTION, true, true],
+  request: [ACTION, true, true],
+  'image-size': [ACTION, true, true],
+  'payload-size': [ACTION, true, true],
+  'latest-turn-size': [ACTION, false, true],
+  'context-overflow': [ACTION, true, true],
+  'model-unavailable': [ACTION, true, true],
+  'not-found': [ACTION, true, true],
+  'tool-schema': [ACTION, true, true],
+  permission: [ACTION, true, true],
+  policy: [ACTION, true, false],
+  quota: [ACTION, false, false],
+  entitlement: [ACTION, false, false],
+  billing: [ACTION, false, false],
+};
+
+// A failure of no known type heads with fixed copy; its text stays in the details.
+const UNKNOWN_SUMMARY = 'Something went wrong.';
+const UNKNOWN_RECOVERY = 'Try again.';
 
 function waitLabel(ms) {
   const seconds = Math.max(1, Math.ceil(ms / 1000));
@@ -203,17 +235,6 @@ const TOOL_SCHEMA_COPY = [
   'The provider rejected a tool definition.',
   'Disable the tool or MCP server named in the details, then try again.',
 ];
-
-// The first line of a provider message worth showing as-is; '' for a stack
-// frame, a markup page or a raw JSON body.
-function firstReadableLine(clean) {
-  const lines = clean
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const first = lines.find((line) => !/^at\s|^\{|^<!doctype|^<html/i.test(line)) || '';
-  return first && !/^[{[]|^<|(?:API|HTTP)\s+[45]\d\d.*[<{]/i.test(first) ? first : '';
-}
 
 // Only legacy items (no persisted descriptor) and untyped strings reach this.
 const LEGACY_TEXT_KINDS = [
@@ -302,12 +323,12 @@ export function describeError(value) {
       ))
   ) {
     kind = 'authentication';
-    summary = 'Provider authentication failed';
+    summary = 'Provider authentication failed.';
     recovery = 'Check your sign-in or API key, then try again.';
   } else if (rejected429) {
     kind = 'request';
     summary = 'The provider rejected this request.';
-    recovery = 'Review the request details before trying again.';
+    recovery = 'Review the details, then try again.';
   } else if (
     ['invalid_request', 'unknown', 'request_too_large'].includes(descriptor.kind) &&
     /image.*dimensions.*exceed|image.*(?:too large|maximum.*(?:size|dimension))|many-image requests|An attached image exceeds the provider limit/i.test(
@@ -316,7 +337,7 @@ export function describeError(value) {
   ) {
     kind = 'image-size';
     summary = 'An attached image exceeds the provider limit.';
-    recovery = 'Reduce the image dimensions or number of images, then try again.';
+    recovery = 'Use smaller or fewer images, then try again.';
   } else if (
     clean === MODEL_UNAVAILABLE_COPY[1] ||
     (MODEL_REFUSAL_KINDS.has(descriptor.kind) &&
@@ -332,9 +353,9 @@ export function describeError(value) {
     clean === NOT_FOUND_SUMMARY ||
     (MODEL_REFUSAL_KINDS.has(descriptor.kind) && (status === 404 || status === 410))
   ) {
-    // The provider's own words name what is missing; the next step is the same.
+    // What is missing is named in the details; the next step is the same.
     kind = 'not-found';
-    summary = firstReadableLine(clean) || NOT_FOUND_SUMMARY;
+    summary = NOT_FOUND_SUMMARY;
     recovery = MODEL_UNAVAILABLE_COPY[2];
   } else if (LATEST_TURN_RE.test(clean)) {
     // The latest message cannot fit the window (compact/runner.mjs): the
@@ -355,13 +376,13 @@ export function describeError(value) {
       recoveryTemplate = 'Try again in {{wait}}.';
       params = { wait: waitLabel(retryAfterMs) };
     } else if (descriptor.kind === 'quota_exhausted' && resetAt) {
-      recovery = `It resets at ${resetLabel(resetAt)}. Switch accounts or providers to continue now.`;
-      recoveryTemplate = 'It resets at {{time}}. Switch accounts or providers to continue now.';
+      recovery = `Resets at ${resetLabel(resetAt)}. Switch accounts or providers to continue now.`;
+      recoveryTemplate = 'Resets at {{time}}. Switch accounts or providers to continue now.';
       params = { time: resetLabel(resetAt) };
     }
   } else if (transport) {
     kind = 'connection';
-    summary = transport.replace(/\.$/, '');
+    summary = transport;
     recovery = 'Check the connection, then try again.';
   } else if (
     rejected429 ||
@@ -372,19 +393,24 @@ export function describeError(value) {
   ) {
     kind = 'request';
     summary = 'The provider rejected this request.';
-    recovery = 'Review the request details before trying again.';
+    recovery = 'Review the details, then try again.';
   } else {
-    summary = firstReadableLine(clean) || 'Something went wrong.';
+    summary = UNKNOWN_SUMMARY;
+    recovery = UNKNOWN_RECOVERY;
   }
-  summary = summary.replace(/\s+/g, ' ').trim() || 'Something went wrong.';
+  summary = summary.replace(/\s+/g, ' ').trim() || UNKNOWN_SUMMARY;
   if (summary.length > SUMMARY_LIMIT) summary = `${summary.slice(0, SUMMARY_LIMIT - 1).trimEnd()}…`;
   const fingerprintStatus = kind === 'reauth' ? '' : status || '';
+  const [severity, showDetails, retryable] = KIND_TREATMENT[kind] ?? KIND_TREATMENT.unknown;
   return {
     kind,
     summary,
     recovery,
     recoveryTemplate,
     params,
+    severity,
+    showDetails,
+    retryable,
     providerKind: descriptor.kind,
     resetAt,
     retryAfterMs,

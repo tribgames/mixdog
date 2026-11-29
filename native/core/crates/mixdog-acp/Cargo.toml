@@ -43,6 +43,7 @@ mixdog-core-review = { workspace = true }
 mixdog-core-run = { workspace = true }
 mixdog-core-session = { workspace = true }
 mixdog-imaging = { workspace = true }
+mixdog-js = { workspace = true }
 mixdog-protocol = { workspace = true }
 mixdog-rt = { workspace = true }
 mixdog-statefile = { workspace = true }

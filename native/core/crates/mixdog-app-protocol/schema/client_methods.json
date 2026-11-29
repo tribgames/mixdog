@@ -12419,6 +12419,17 @@
               },
               "type": "array"
             },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ProxyFailure"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why `models` are not the PC's whole answer, as its latest listing stated it; `shouldRetry` is `false` when the PC tells it (the user can act on it). Absent when they are, or when no cause is known."
+            },
             "result": {
               "enum": [
                 "models"
@@ -16156,6 +16167,34 @@
       },
       "type": "object"
     },
+    "SkippedFallback": {
+      "description": "One fallback route skipped before a turn failed.",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "providerName": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "route": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "provider",
+        "providerName",
+        "reason",
+        "route"
+      ],
+      "type": "object"
+    },
     "SortDirection": {
       "enum": [
         "asc",
@@ -19315,6 +19354,15 @@
               "additionalProperties": true,
               "type": [
                 "object",
+                "null"
+              ]
+            },
+            "skippedFallbacks": {
+              "items": {
+                "$ref": "#/definitions/SkippedFallback"
+              },
+              "type": [
+                "array",
                 "null"
               ]
             },

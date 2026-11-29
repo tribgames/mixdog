@@ -108,7 +108,7 @@ fn clamped_depth(args: &JsonValue, fallback: i64, cap: i64) -> usize {
 }
 
 /// `NOISE_DIR_NAMES` as `walkDir` excludes them: a Windows name matches in any case.
-fn is_noise(name: &str) -> bool {
+pub(super) fn is_noise(name: &str) -> bool {
     if cfg!(windows) { NOISE_DIRS.iter().any(|noise| noise.eq_ignore_ascii_case(name)) } else { NOISE_DIRS.contains(&name) }
 }
 
@@ -155,15 +155,26 @@ async fn native_rows(ctx: &ToolContext, abs: &AbsPath, walk: &Walk<'_>) -> Resul
         let mut parts = rel.components().map(|part| part.as_os_str().to_string_lossy());
         let Some(name) = parts.next_back() else { return false };
         (hidden || !name.starts_with('.'))
-            && parts.enumerate().all(|(i, part)| i + 1 < depth && (hidden || !part.starts_with('.')) && (include_noise || !NOISE_DIRS.contains(&part.as_ref())))
+            && parts.enumerate().all(|(i, part)| i + 1 < depth && (hidden || !part.starts_with('.')) && (include_noise || !is_noise(part.as_ref())))
     };
     let descent = Descent { max_depth: Some(depth), bare: if include_noise { Vec::new() } else { noise_bare() }, bare_dotted: !hidden, guard: None };
     match super::search::broad_listing(ctx, abs, descent, keep, ABSOLUTE_CAP).await {
         Ok(walked) if walked.complete && !walked.capped => {
-            let visited = walked.entries.len();
-            let rows =
-                walked.entries.into_iter().filter(|entry| kind.keeps(entry.kind)).enumerate().map(|(ordinal, entry)| row_under(root, entry, ordinal)).collect();
-            Ok(Some(Rows { rows, visited, truncated: false, warnings: Vec::new(), raw_path_ties: false, noise: 0 }))
+            let mut visited = 0usize;
+            let mut noise = 0usize;
+            let mut rows = Vec::new();
+            for entry in walked.entries {
+                if !include_noise && entry.kind == EntryKind::Dir && entry.path.as_path().file_name().is_some_and(|n| is_noise(&n.to_string_lossy())) {
+                    noise += 1;
+                    continue;
+                }
+                let ordinal = visited;
+                visited += 1;
+                if kind.keeps(entry.kind) {
+                    rows.push(row_under(root, entry, ordinal));
+                }
+            }
+            Ok(Some(Rows { rows, visited, truncated: false, warnings: Vec::new(), raw_path_ties: false, noise }))
         }
         Err(e) if matches!(e.code, mixdog_core_api::domain::tool::ToolErrorCode::Cancelled) => Err(e),
         _ => Ok(None),
@@ -334,16 +345,6 @@ fn iso_utc(t: SystemTime) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// The mode Node's native list-metadata server reports where the OS has no permission bits (`list_metadata_mode` of
-/// serve_search/protocol.rs): 777 for a directory, else 444 with the read-only attribute and 666 without.
-fn windows_mode_octal(stat: &LocatorStat) -> &'static str {
-    match (stat.kind, stat.readonly) {
-        (EntryKind::Dir, _) => "777",
-        (_, true) => "444",
-        (_, false) => "666",
-    }
-}
-
 #[cfg(unix)]
 #[allow(clippy::disallowed_methods, reason = "runs only as an interactive-lane job body (mode_octal)")]
 fn unix_mode(path: &std::path::Path) -> Option<u32> {
@@ -358,10 +359,7 @@ fn unix_mode(_: &std::path::Path) -> Option<u32> {
 
 /// `_metaModeOctal`: `mode & 0o7777` of the entry's own `lstat` in at least three octal digits. `?` is for a mode that
 /// cannot be read: the whole `st_mode`, file type included, is tested, so a file of mode 000 is `000`.
-async fn mode_octal(ctx: &ToolContext, path: &AbsPath, stat: &LocatorStat) -> String {
-    if cfg!(windows) {
-        return windows_mode_octal(stat).to_owned();
-    }
+async fn mode_octal(ctx: &ToolContext, path: &AbsPath) -> String {
     let full = path.as_path().to_path_buf();
     let Ok(job) = ctx.io.interactive.submit(&ctx.cancel, move |_| unix_mode(&full)) else { return "?".to_owned() };
     match job.await {
@@ -415,7 +413,7 @@ async fn meta_suffix(ctx: &ToolContext, path: &AbsPath, known: Option<LocatorSta
         Some(s) => s,
         None => match row_stat(ctx, path).await {
             Some(s) => s,
-            None => return "\t?\t?\t?".to_owned(),
+            None => return if cfg!(windows) { "\t?\t?".to_owned() } else { "\t?\t?\t?".to_owned() },
         },
     };
     let mtime = stat.modified.map(iso_utc).unwrap_or_else(|| "?".to_owned());
@@ -424,7 +422,7 @@ async fn meta_suffix(ctx: &ToolContext, path: &AbsPath, known: Option<LocatorSta
     } else {
         String::new()
     };
-    format!("\t{}\t{mtime}\t{}{lines}", stat.len, mode_octal(ctx, path, &stat).await)
+    if cfg!(windows) { format!("\t{}\t{mtime}{lines}", stat.len) } else { format!("\t{}\t{mtime}\t{}{lines}", stat.len, mode_octal(ctx, path).await) }
 }
 
 /// The integer argument `key` of list as Node's guard leaves it (arg-guard.mjs `guardList`, `checkHeadLimit`,
@@ -483,7 +481,7 @@ fn not_a_directory(abs: &AbsPath) -> ToolError {
     fail(mixdog_core_api::domain::tool::ToolErrorCode::Io { os_code: None }, format!("Error: not a directory — {}", fwd(abs.as_path())))
 }
 
-/// Reads every row's metadata, 64 at a time; whether any row had none.
+/// Reads every row's metadata, [`STATS_AHEAD`] at a time; whether any row had none.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 async fn stat_rows(ctx: &ToolContext, rows: &mut [Row]) -> Result<bool, ToolError> {
     use futures::StreamExt as _;
@@ -495,8 +493,8 @@ async fn stat_rows(ctx: &ToolContext, rows: &mut [Row]) -> Result<bool, ToolErro
                 row.stat = row_stat(ctx, &row.path).await;
                 row.stat.is_none()
             });
-            if stats.len() == 64 {
-                missing |= stats.next().await.expect("64 pending stat requests");
+            if stats.len() == STATS_AHEAD {
+                missing |= stats.next().await.expect("a full set of pending stat requests");
             }
         }
         while let Some(failed) = stats.next().await {
@@ -553,15 +551,16 @@ impl ListTool {
             Some(n) => (n as usize).min(page),
             None => page,
         };
-        if !arg_str(&args, "name").is_some_and(|name| !name.is_empty()) && has_glob_magic(raw) {
-            return find_files(ctx, &args).await;
-        }
+        let has_name = arg_str(&args, "name").is_some_and(|name| !name.is_empty());
         let abs = match super::read::guarded_target(ctx, raw).await? {
             Ok(abs) => abs,
             Err(refusal) => return Ok(text_output(refusal)),
         };
         let stat = match guarded(ctx, "list", ctx.files.stat_for_locator(ctx.io.interactive, abs.clone())).await? {
             Ok(s) => s,
+            Err(e) if !has_name && has_glob_magic(raw) && !matches!(e.kind, FsErrorKind::PermissionDenied) => {
+                return find_files(ctx, &args).await;
+            }
             Err(e) => return stat_failure(ctx, &e, &abs, raw).await,
         };
         if stat.kind != EntryKind::Dir {
@@ -569,7 +568,9 @@ impl ListTool {
                 return Err(not_a_directory(&abs));
             }
             let suffix = meta_suffix(ctx, &abs, Some(stat), meta).await;
-            return Ok(text_output(format!("{}\tfile{suffix}", fwd(abs.as_path()))));
+            let root_cwd = ctx.cwd.as_path().parent().is_none();
+            let shown = if root_cwd { fwd(abs.as_path()) } else { display_path(abs.as_path(), &ctx.cwd) };
+            return Ok(text_output(format!("{shown}\tfile{suffix}")));
         }
         let depth = clamped_depth(&args, 1, 10);
         let walk = Walk { raw, depth, hidden, include_noise, kind };
@@ -602,12 +603,24 @@ impl ListTool {
         let total = rows.len();
         let page = ranked_page(&mut rows, offset, limit, |a, b| row_order(sort, raw_path_ties, a, b));
         let mut lines = Vec::with_capacity(page.len() + 1);
-        for row in page {
-            let mut line = format!("{}\t{}", row.name, type_name(row.kind));
-            if meta != Metadata::None {
-                line.push_str(&meta_suffix(ctx, &row.path, row.stat, meta).await);
+        if meta == Metadata::None {
+            for row in page {
+                lines.push(format!("{}\t{}", row.name, type_name(row.kind)));
             }
-            lines.push(line);
+        } else {
+            use futures::StreamExt as _;
+            let items: Vec<_> = page.iter().map(|row| (row.name.clone(), row.kind, row.path.clone(), row.stat)).collect();
+            let rendered = guarded(ctx, "list", async move {
+                futures::stream::iter(items.into_iter().map(|(name, kind, path, stat)| async move {
+                    let suffix = meta_suffix(ctx, &path, stat, meta).await;
+                    format!("{name}\t{}{suffix}", type_name(kind))
+                }))
+                .buffered(STATS_AHEAD)
+                .collect::<Vec<_>>()
+                .await
+            })
+            .await?;
+            lines.extend(rendered);
         }
         if total.saturating_sub(offset) > page.len() {
             lines.push(window_marker("entries", offset as u64 + 1, (offset + page.len()) as u64, Some(total as u64), Some((offset + page.len()) as u64), None));
@@ -893,7 +906,7 @@ async fn stat_candidates(ctx: &ToolContext, entries: Vec<DirEntry>, filter: &Fin
             let stat = mixdog_rt::time::timeout(FIND_STAT_DEADLINE, ctx.files.stat_for_locator(ctx.io.interactive, entry.path.clone())).await;
             (entry, Some(stat.ok().and_then(Result::ok)))
         }))
-        .buffered(64);
+        .buffered(STATS_AHEAD);
         let mut rows = Vec::new();
         let mut unstatted = 0usize;
         let mut cache_safe = cache_safe;
@@ -1064,8 +1077,7 @@ async fn find_files(ctx: &ToolContext, args: &JsonValue) -> ToolOutcome {
             (1..parts.len()).all(|level| {
                 let ancestor = &parts[..level];
                 (name_pattern.is_some() && named(ancestor))
-                    || !((!include_noise && parts[..level - 1].iter().any(|p| NOISE_DIRS.contains(&p.as_str())))
-                        || (!hidden && ancestor[level - 1].starts_with('.')))
+                    || !((!include_noise && parts[..level - 1].iter().any(|p| is_noise(p.as_str()))) || (!hidden && ancestor[level - 1].starts_with('.')))
             })
         },
         FIND_ABSOLUTE_CAP,
@@ -1220,4 +1232,126 @@ async fn tree_list(ctx: &ToolContext, args: &JsonValue) -> ToolOutcome {
         ));
     }
     Ok(list_completion(text, complete, true))
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests build real work trees and inspect filesystem metadata")]
+mod list_audit_tests {
+    use std::sync::Arc;
+
+    use mixdog_core_api::domain::tool::Tool;
+    use mixdog_workspace::localfs::LocalFileService;
+    use serde_json::json;
+
+    use super::super::tests::{context_seeded, small_dir, text_of};
+    use super::{ListTool, iso_utc};
+
+    #[tokio::test]
+    async fn list_lists_real_bracketed_directory_instead_of_glob_search() {
+        let (_dir, root) = small_dir();
+        let ctx = context_seeded(
+            &root,
+            Arc::new(LocalFileService::new()),
+            vec![("[id]/a.ts".to_owned(), b"export {};\n".to_vec()), ("{slug}/b.ts".to_owned(), b"export {};\n".to_vec())],
+        )
+        .await;
+        let list = ListTool::new();
+        let (is_error, bracketed) = text_of(list.call(&ctx, json!({ "path": "[id]" })).await);
+        assert!(!is_error, "{bracketed}");
+        assert_eq!(bracketed, "a.ts\tfile");
+
+        let (is_error, braced) = text_of(list.call(&ctx, json!({ "path": "{slug}" })).await);
+        assert!(!is_error, "{braced}");
+        assert_eq!(braced, "b.ts\tfile");
+    }
+
+    #[tokio::test]
+    async fn list_pages_at_hundred_entries_by_default_and_supports_unlimited_limit_zero() {
+        let (_dir, root) = small_dir();
+        let seeds: Vec<(String, Vec<u8>)> = (0..300).map(|i| (format!("f{i:03}.txt"), b"x\n".to_vec())).collect();
+        let ctx = context_seeded(&root, Arc::new(LocalFileService::new()), seeds).await;
+        let (is_error, paged) = text_of(ListTool::new().call(&ctx, json!({})).await);
+        assert!(!is_error, "{paged}");
+        let paged_lines: Vec<&str> = paged.lines().collect();
+        assert_eq!(paged_lines.len(), 101, "{paged}");
+        assert!(paged.contains("[entries 1-100 of 300; offset:100 for more]"), "{paged}");
+
+        let (is_error, all) = text_of(ListTool::new().call(&ctx, json!({ "limit": 0 })).await);
+        assert!(!is_error, "{all}");
+        let all_lines: Vec<&str> = all.lines().collect();
+        assert_eq!(all_lines.len(), 300, "{all}");
+        assert!(!all.contains("[entries ") && !all.contains("[output capped"), "{all}");
+    }
+
+    #[tokio::test]
+    async fn list_declares_include_noise_in_schema_and_shows_noise_dirs() {
+        let list = ListTool::new();
+        assert_eq!(list.spec().input_schema["properties"]["include_noise"]["type"], json!("boolean"));
+        let (_dir, root) = small_dir();
+        let ctx = context_seeded(
+            &root,
+            Arc::new(LocalFileService::new()),
+            vec![("node_modules/pkg/index.js".to_owned(), b"1\n".to_vec()), ("keep.txt".to_owned(), b"2\n".to_vec())],
+        )
+        .await;
+        let (is_error, shown) = text_of(list.call(&ctx, json!({ "include_noise": true })).await);
+        assert!(!is_error, "{shown}");
+        assert!(shown.lines().any(|l| l == "node_modules\tdir"), "{shown}");
+        assert!(!shown.contains("noise entries excluded"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn list_meta_on_hundred_rows_matches_per_row_stat() {
+        let (_dir, root) = small_dir();
+        let seeds: Vec<(String, Vec<u8>)> = (0..100).map(|i| (format!("r{i:02}.txt"), format!("row {i}\n").repeat((i % 4) + 1).into_bytes())).collect();
+        let ctx = context_seeded(&root, Arc::new(LocalFileService::new()), seeds).await;
+        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "meta": true })).await);
+        assert!(!is_error, "{text}");
+        let rows: Vec<&str> = text.lines().collect();
+        assert_eq!(rows.len(), 100, "{text}");
+        for (i, row) in rows.iter().enumerate() {
+            let name = format!("r{i:02}.txt");
+            let cols: Vec<&str> = row.split('\t').collect();
+            let meta = std::fs::symlink_metadata(root.as_path().join(&name)).unwrap();
+            let expected_mtime = meta.modified().ok().map(iso_utc).unwrap_or_else(|| "?".to_owned());
+            let expected_lines = ((i % 4) + 1).to_string();
+            assert_eq!(cols[0], name, "{row}");
+            assert_eq!(cols[1], "file", "{row}");
+            assert_eq!(cols[2], meta.len().to_string(), "{row}");
+            assert_eq!(cols[3], expected_mtime, "{row}");
+            if cfg!(windows) {
+                assert_eq!(cols.len(), 5, "{row}");
+                assert_eq!(cols[4], expected_lines, "{row}");
+            } else {
+                assert_eq!(cols.len(), 6, "{row}");
+                assert_eq!(cols[5], expected_lines, "{row}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn list_of_single_file_uses_project_relative_path() {
+        let (_dir, root) = small_dir();
+        let ctx = context_seeded(&root, Arc::new(LocalFileService::new()), vec![("sub/file.txt".to_owned(), b"ok\n".to_vec())]).await;
+        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "path": "sub/file.txt" })).await);
+        assert!(!is_error, "{text}");
+        assert_eq!(text, "sub/file.txt\tfile");
+    }
+
+    #[tokio::test]
+    async fn list_deep_noise_filter_counts_noise_and_ignores_case_on_windows() {
+        let (_dir, root) = small_dir();
+        let noise_dir = if cfg!(windows) { "sub/NODE_MODULES/a.js" } else { "sub/node_modules/a.js" };
+        let ctx = context_seeded(
+            &root,
+            Arc::new(LocalFileService::new()),
+            vec![(noise_dir.to_owned(), b"x\n".to_vec()), ("sub/keep.txt".to_owned(), b"y\n".to_vec())],
+        )
+        .await;
+        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "path": ".", "depth": 2 })).await);
+        assert!(!is_error, "{text}");
+        assert!(text.lines().any(|l| l == "sub/keep.txt\tfile"), "{text}");
+        assert!(!text.to_lowercase().contains("node_modules"), "{text}");
+        assert!(text.contains("1 noise entries excluded (include_noise:true to show)"), "{text}");
+    }
 }

@@ -159,9 +159,16 @@ fn at_token_boundary(ch: Option<char>) -> bool {
     ch.is_none_or(char::is_whitespace)
 }
 
-/// The tool never opens a shell, so an operator can only reach git as literal argument text;
-/// the guard rejects commands written as shell pipelines.
-pub(super) fn command_has_shell_syntax(command: &str) -> bool {
+enum ShellSyntax {
+    UnclosedQuote(char),
+    Substitution(char),
+    Newline,
+    Operator(String),
+}
+
+/// The tool never opens a shell, so quoted text (single or double) is literal; the guard
+/// rejects unquoted shell operators, substitution tokens and newlines.
+fn find_shell_syntax(command: &str) -> Option<ShellSyntax> {
     let text: Vec<char> = command.chars().collect();
     let mut quote: Option<char> = None;
     let mut index = 0;
@@ -170,23 +177,33 @@ pub(super) fn command_has_shell_syntax(command: &str) -> bool {
         match quote {
             Some('\'') => {
                 if ch == '\'' {
+                    if text.get(index + 1) == Some(&'\'') {
+                        index += 2;
+                        continue;
+                    }
                     quote = None;
                 }
             }
             Some(_) => {
                 if ch == '\\' && text.get(index + 1) == Some(&'"') {
-                    index += 1;
-                } else if ch == '"' {
+                    index += 2;
+                    continue;
+                }
+                if ch == '"' {
+                    if text.get(index + 1) == Some(&'"') {
+                        index += 2;
+                        continue;
+                    }
                     quote = None;
-                } else if ch == '$' || ch == '`' {
-                    return true;
                 }
             }
             None => {
                 if ch == '\'' || ch == '"' {
                     quote = Some(ch);
-                } else if ch == '$' || ch == '`' || ch == '\n' || ch == '\r' {
-                    return true;
+                } else if ch == '$' || ch == '`' {
+                    return Some(ShellSyntax::Substitution(ch));
+                } else if ch == '\n' || ch == '\r' {
+                    return Some(ShellSyntax::Newline);
                 } else if SHELL_OPERATOR_CHARS.contains(ch) {
                     let mut end = index;
                     while end + 1 < text.len() && SHELL_OPERATOR_CHARS.contains(text[end + 1]) {
@@ -194,7 +211,7 @@ pub(super) fn command_has_shell_syntax(command: &str) -> bool {
                     }
                     let before = if index == 0 { None } else { Some(text[index - 1]) };
                     if at_token_boundary(before) && at_token_boundary(text.get(end + 1).copied()) {
-                        return true;
+                        return Some(ShellSyntax::Operator(text[index..=end].iter().collect()));
                     }
                     index = end;
                 }
@@ -202,7 +219,7 @@ pub(super) fn command_has_shell_syntax(command: &str) -> bool {
         }
         index += 1;
     }
-    quote.is_some()
+    quote.map(ShellSyntax::UnclosedQuote)
 }
 
 pub(super) enum GlobalFlag {
@@ -315,23 +332,10 @@ fn config_is_read_only(args: &[String]) -> bool {
     read_flag || positional.len() <= 1
 }
 
-/// Whether a `git` tool call may change the repository (`gitCommandMutates`): anything but a
-/// plain read-only command. The agent's result cache drops what such a call may have touched
-/// (`ResultReuse::after_call`); an unparsable command counts as a mutation.
-pub fn git_call_mutates(args: &JsonValue) -> bool {
-    let args = match args {
-        JsonValue::String(text) => serde_json::from_str::<JsonValue>(text).unwrap_or_else(|_| serde_json::json!({ "command": text })),
-        other => other.clone(),
-    };
-    if args.get("action").is_some_and(|a| !a.is_null() && a.as_str() != Some("command")) {
-        return true;
-    }
-    let command = match args.get("command") {
-        Some(JsonValue::String(text)) => text.clone(),
-        Some(JsonValue::Array(items)) => items.iter().map(|v| v.as_str().unwrap_or_default()).collect::<Vec<_>>().join(","),
-        _ => return true,
-    };
-    if command_has_shell_syntax(&command) {
+fn single_command_mutates(raw: &str) -> bool {
+    let prefixed = with_git_prefix(raw);
+    let command = unwrap_quoted_command(&prefixed);
+    if find_shell_syntax(&command).is_some() {
         return true;
     }
     let Some(tokens) = tokenize_direct_argv(&command).filter(|t| t.first().is_some_and(|f| is_git_program(f))) else {
@@ -344,6 +348,36 @@ pub fn git_call_mutates(args: &JsonValue) -> bool {
         return true;
     }
     !plan_is_read_only(operation, &tokens[index + 1..])
+}
+
+/// Whether a `git` tool call may change the repository (`gitCommandMutates`): anything but a
+/// plain read-only command or batch of read-only commands. The agent's result cache drops what
+/// such a call may have touched (`ResultReuse::after_call`); an unparsable command counts as a
+/// mutation.
+pub fn git_call_mutates(args: &JsonValue) -> bool {
+    let args = match args {
+        JsonValue::String(text) => serde_json::from_str::<JsonValue>(text).unwrap_or_else(|_| serde_json::json!({ "command": text })),
+        other => other.clone(),
+    };
+    if args.get("action").is_some_and(|a| !a.is_null() && a.as_str() != Some("command")) {
+        return true;
+    }
+    let Some(raw_command) = args.get("command") else {
+        return true;
+    };
+    match parse_stringified_array(raw_command) {
+        JsonValue::Array(items) => {
+            if items.is_empty() {
+                return true;
+            }
+            items.iter().any(|item| item.as_str().is_none_or(single_command_mutates))
+        }
+        JsonValue::String(text) => match split_chained_git_commands(&text) {
+            Some(chain) => chain.iter().any(|item| single_command_mutates(item)),
+            None => single_command_mutates(&text),
+        },
+        _ => true,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -375,12 +409,18 @@ fn unwrap_quoted_command(command: &str) -> String {
 
 pub(super) fn parse_command(raw_command: &str, work_dir: &Path) -> Result<Plan, String> {
     let command = unwrap_quoted_command(raw_command);
-    if command_has_shell_syntax(&command) {
-        let unquoted = Regex::new(r#""(?:\\.|[^"\\])*"|'[^']*'"#).map_or_else(|_| command.clone(), |re| re.replace_all(&command, "").into_owned());
-        return Err(format!(
-            "git command must not contain shell operators or substitution; multiple commands belong in the command array.{}",
-            if unquoted.contains('|') { " For | head/tail use output_limit, for | grep use the grep tool" } else { "" }
-        ));
+    if let Some(syntax) = find_shell_syntax(&command) {
+        return Err(match syntax {
+            ShellSyntax::UnclosedQuote(q) => format!("git command has an unclosed {q} quote"),
+            ShellSyntax::Substitution(ch) => {
+                format!("git command must not contain unquoted shell substitution '{ch}'; wrap it in quotes if it is literal text")
+            }
+            ShellSyntax::Newline => "git command must not contain unquoted newlines; multiple commands belong in the command array".to_owned(),
+            ShellSyntax::Operator(op) => format!(
+                "git command must not contain shell operator '{op}'; multiple commands belong in the command array.{}",
+                if op.contains('|') { " For | head/tail use output_limit, for | grep use the grep tool" } else { "" }
+            ),
+        });
     }
     let tokens = tokenize_direct_argv(&command).unwrap_or_default();
     if tokens.first().is_none_or(|t| !is_git_program(t)) {
@@ -452,7 +492,7 @@ pub(super) fn localize_config_plan(mut plan: Plan) -> Result<Plan, String> {
 }
 
 /// `git a && git b` written as one string runs as the command array; only top-level `&&`, `;`
-/// and newlines split.
+/// (at token boundaries, matching the shell-syntax guard) and newlines split.
 pub(super) fn split_chained_git_commands(command: &str) -> Option<Vec<String>> {
     let text: Vec<char> = command.chars().collect();
     let mut pieces: Vec<String> = Vec::new();
@@ -462,11 +502,15 @@ pub(super) fn split_chained_git_commands(command: &str) -> Option<Vec<String>> {
     while index < text.len() {
         let ch = text[index];
         if let Some(q) = quote {
-            if ch == '\\' && q == '"' {
+            if q == '"' && ch == '\\' && text.get(index + 1) == Some(&'"') {
                 index += 2;
                 continue;
             }
             if ch == q {
+                if text.get(index + 1) == Some(&q) {
+                    index += 2;
+                    continue;
+                }
                 quote = None;
             }
             index += 1;
@@ -478,12 +522,13 @@ pub(super) fn split_chained_git_commands(command: &str) -> Option<Vec<String>> {
             continue;
         }
         let next = text.get(index + 1).copied();
-        let width = if ch == '&' && next == Some('&') {
+        let before = if index == 0 { None } else { Some(text[index - 1]) };
+        let width = if (ch == '&' && next == Some('&') && at_token_boundary(before) && at_token_boundary(text.get(index + 2).copied()))
+            || (ch == '\r' && next == Some('\n'))
+        {
             2
-        } else if ch == ';' || ch == '\n' {
+        } else if (ch == ';' && at_token_boundary(before) && at_token_boundary(next)) || ch == '\n' {
             1
-        } else if ch == '\r' && next == Some('\n') {
-            2
         } else {
             0
         };
@@ -536,11 +581,44 @@ mod tests {
 
     #[test]
     fn shell_syntax_is_refused_but_literal_separators_pass() {
-        assert!(plan("git log | head").unwrap_err().contains("For | head/tail"));
-        assert!(plan("git status && git log").is_err());
+        let pipe = plan("git log | head").unwrap_err();
+        assert!(pipe.contains("'|'") && pipe.contains("For | head/tail"), "{pipe}");
+        assert!(plan("git status && git log").unwrap_err().contains("'&&'"));
         assert!(plan("git log --format=%h|%ad|%s").is_ok());
-        assert!(plan("git log \"$(x)\"").is_err());
+        assert_eq!(plan("git log \"$(x)\"").unwrap().args, ["$(x)"]);
+        assert!(plan("git log $(x)").unwrap_err().contains("'$'"));
         assert_eq!(plan("status").unwrap_err(), "command must begin with git");
+    }
+
+    #[test]
+    fn double_quoted_dollar_and_backticks_parse_as_literal_argv() {
+        let commit = plan("git commit -m \"a `b` $!\"").unwrap();
+        assert_eq!(commit.operation, "commit");
+        assert_eq!(commit.args, ["-m", "a `b` $!"]);
+        let grep = plan("git grep -E \"foo,$\"").unwrap();
+        assert_eq!(grep.args, ["-E", "foo,$"]);
+        assert!(plan("git commit -m $!").unwrap_err().contains("'$'"));
+        assert!(plan("git commit -m `id`").unwrap_err().contains("'`'"));
+    }
+
+    #[test]
+    fn read_only_command_arrays_and_chains_do_not_mutate() {
+        let m = |v: JsonValue| git_call_mutates(&v);
+        assert!(!m(serde_json::json!({"command": ["git status", "git log -1"]})));
+        assert!(!m(serde_json::json!({"command": "[\"git status\",\"git log -1\"]"})));
+        assert!(!m(serde_json::json!({"command": "git status && git log -1"})));
+        assert!(!m(serde_json::json!({"command": ["status", "log -1"]})));
+        assert!(m(serde_json::json!({"command": ["git status", "git add f.txt"]})));
+        assert!(m(serde_json::json!({"command": []})));
+    }
+
+    #[test]
+    fn semicolon_inside_a_word_does_not_split_chained_commands() {
+        assert!(split_chained_git_commands("git log --format=%h;%s").is_none());
+        let p = plan("git log --format=%h;%s").unwrap();
+        assert_eq!(p.operation, "log");
+        assert_eq!(p.args, ["--format=%h;%s"]);
+        assert_eq!(split_chained_git_commands("git status ; git log").unwrap(), ["git status", "git log"]);
     }
 
     #[test]

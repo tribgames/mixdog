@@ -1,5 +1,4 @@
-import { errorMessageText } from './ErrorNotice';
-import { showDesktopToast } from './desktop-toasts';
+import { showErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 
 /** Electron rejects loadURL with ERR_ABORTED (-3) when the user, or a newer
@@ -12,5 +11,5 @@ export function isAbortedLoad(error: unknown): boolean {
 /** Toast a load failure other than a user abort. */
 export function reportBrowserLoadFailure(error: unknown): void {
   if (isAbortedLoad(error)) return;
-  showDesktopToast(t('Unable to load page: {{error}}', { error: errorMessageText(error) }), 'error');
+  showErrorToast(t('Unable to load page'), error);
 }

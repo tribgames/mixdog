@@ -335,13 +335,14 @@ mod tools {
         let web = service(|_| {});
         let url = format!("{}/once", server.uri());
         let missing = format!("{}/missing", server.uri());
-        let error = call(&web, "web_fetch", json!({"url": [&url, &missing, &url]})).await.unwrap_err();
-        let partial = text(&Ok(*error.partial.expect("mixed batch has partial output")));
-        let slots: Vec<_> = partial.split("\n\n---\n\n").collect();
+        let out = call(&web, "web_fetch", json!({"url": [&url, &missing, &url]})).await;
+        assert!(out.is_ok(), "partial failure batch must succeed: {out:?}");
+        let shown = text(&out);
+        let slots: Vec<_> = shown.split("\n\n---\n\n").collect();
         assert_eq!(slots.len(), 3);
-        assert!(slots[0].starts_with("[web_fetch] 1/3 URL slots failed"));
+        assert!(slots[0].starts_with("[web_fetch] 1/3 failed\n\n"));
         assert!(slots[0].ends_with("same page"));
-        assert!(slots[1].contains("(error: HTTP 404)"));
+        assert_eq!(slots[1], format!("[{missing}] HTTP_ERROR: HTTP 404"));
         assert!(slots[2].ends_with("same page"));
     }
     #[tokio::test]
@@ -352,18 +353,15 @@ mod tools {
         let out = call(&web, "web_fetch", json!({"url": format!("{}/x", server.uri())})).await;
         let shown = text(&out);
         assert!(out.is_err());
-        assert!(shown.contains("Blocked request to private address: 127.0.0.1"), "{shown}");
-        assert!(shown.contains("errorCode: Error"), "{shown}");
+        assert!(shown.contains("Error: Blocked request to private address: 127.0.0.1"), "{shown}");
     }
-    /// Node 22: `formatResponse('fetch', …)` of the item `handleToolCall` builds when `assertPublicUrl`
-    /// throws: the message, `errorCode: 'Error'` (the error's name) and no diagnostics.
     #[tokio::test]
     async fn address_policy_block_is_nodes_plain_error_item() {
         let web = default_policy_web();
         let private = text(&call(&web, "web_fetch", json!({"url": "http://127.0.0.1:9/x"})).await);
-        assert_eq!(private, "[http://127.0.0.1:9/x]\n(error: Blocked request to private address: 127.0.0.1)\nerrorCode: Error");
+        assert_eq!(private, "[http://127.0.0.1:9/x] Error: Blocked request to private address: 127.0.0.1");
         let userinfo = text(&call(&web, "web_fetch", json!({"url": "http://user:p@example.com/"})).await);
-        assert_eq!(userinfo, "[http://user:p@example.com/]\n(error: Blocked URL with userinfo credentials: example.com)\nerrorCode: Error");
+        assert_eq!(userinfo, "[http://user:p@example.com/] Error: Blocked URL with userinfo credentials: example.com");
     }
     #[tokio::test]
     async fn redirects_are_followed_and_bounded() {
@@ -373,7 +371,7 @@ mod tools {
         Mock::given(path("/loop")).respond_with(ResponseTemplate::new(302).insert_header("location", "/loop")).mount(&server).await;
         let web = service(|_| {});
         let ok = text(&call(&web, "web_fetch", json!({"url": format!("{}/a", server.uri())})).await);
-        assert!(ok.starts_with(&format!("{}/b", server.uri())), "{ok}");
+        assert!(ok.starts_with(&format!("{}/a → {}/b", server.uri(), server.uri())), "{ok}");
         let bad = text(&call(&web, "web_fetch", json!({"url": format!("{}/loop", server.uri())})).await);
         assert!(bad.contains("Too many redirects (max 5)"), "{bad}");
     }
@@ -394,14 +392,21 @@ mod tools {
     }
     #[tokio::test]
     async fn body_policies() {
+        let dir = tempfile::tempdir().unwrap();
         let server = MockServer::start().await;
         Mock::given(path("/img")).respond_with(ResponseTemplate::new(200).set_body_raw(vec![1u8, 2], "image/png")).mount(&server).await;
         Mock::given(path("/big")).respond_with(ResponseTemplate::new(200).set_body_raw(vec![b'a'; 10 * 1024 * 1024 + 1], "text/plain")).mount(&server).await;
-        let web = service(|_| {});
-        let img = text(&call(&web, "web_fetch", json!({"url": format!("{}/img", server.uri())})).await);
-        assert!(img.contains("Blocked non-text content-type: image/png"), "{img}");
-        let big = text(&call(&web, "web_fetch", json!({"url": format!("{}/big", server.uri())})).await);
-        assert!(big.contains("response body too large"), "{big}");
+        let web = service(|c| c.data_dir = Some(dir.path().to_path_buf()));
+        let img_out = call(&web, "web_fetch", json!({"url": format!("{}/img", server.uri())})).await;
+        assert!(img_out.is_ok(), "{img_out:?}");
+        let img = text(&img_out);
+        assert!(img.contains("Saved binary response (image/png, 2 bytes) to:"), "{img}");
+        let big_out = call(&web, "web_fetch", json!({"url": format!("{}/big", server.uri())})).await;
+        assert!(big_out.is_ok(), "{big_out:?}");
+        let big = text(&big_out);
+        assert!(big.contains("[response truncated at 10 MB]"), "{big}");
+        assert!(big.contains("range=0..20000/10485760"), "{big}");
+        assert!(big.contains(&"a".repeat(20_000)), "first window must be returned");
     }
     #[tokio::test]
     async fn declared_charset_is_decoded() {
@@ -441,7 +446,7 @@ mod tools {
         let out = call(&web, "web_fetch", json!({"url": format!("{}/gone", server.uri())})).await;
         let shown = text(&out);
         assert!(out.is_err());
-        assert!(shown.contains("(error: HTTP 404)") && shown.contains("errorCode: HTTP_ERROR"), "{shown}");
+        assert_eq!(shown, format!("[{}/gone] HTTP_ERROR: HTTP 404", server.uri()));
     }
     #[tokio::test]
     async fn blocked_page_falls_through_to_the_render_stage() {
@@ -542,17 +547,19 @@ mod tools {
             assert!(matches!(single.code, ToolErrorCode::Failed { .. }));
             assert!(single.message_for_model.starts_with("Fetch failed: "));
             assert!(single.partial.is_none());
-            let batch = call(&web, name, json!({"url": [url(first), &missing, url(last)]})).await.unwrap_err();
-            let parts = batch.partial.expect("successful slots must be delivered").parts;
+            let batch = call(&web, name, json!({"url": [url(first), &missing, url(last)]})).await.expect("partial batch must succeed");
+            let parts = batch.parts;
             if name == "local_fetch" {
                 assert!(matches!(parts.as_slice(), [ToolPart::Text(summary), ToolPart::Text(first), ToolPart::Text(error), ToolPart::Text(last)]
-                    if summary.contains("1/3 URL slots failed") && first.ends_with("<p>first</p>") && error.contains(missing.as_str()) && last.ends_with("<p>last</p>")));
+                    if summary == &format!("[{name}] 1/3 failed") && first.ends_with("<p>first</p>") && error.contains(missing.as_str()) && !error.contains('\n') && last.ends_with("<p>last</p>")));
             } else {
                 assert!(
                     matches!(parts.as_slice(), [ToolPart::Text(summary), ToolPart::Text(first), ToolPart::Image { data: ImageData::Bytes(a), .. }, ToolPart::Text(error), ToolPart::Text(last), ToolPart::Image { data: ImageData::Bytes(b), .. }]
-                    if summary.contains("1/3 URL slots failed") && first.contains("/first") && a.as_slice() == [1] && error.contains(missing.as_str()) && last.contains("/last") && b.as_slice() == [2])
+                    if summary == &format!("[{name}] 1/3 failed") && first.contains("/first") && a.as_slice() == [1] && error.contains(missing.as_str()) && !error.contains('\n') && last.contains("/last") && b.as_slice() == [2])
                 );
             }
+            let all_failed = call(&web, name, json!({"url": [&missing, &missing]})).await;
+            assert!(all_failed.is_err(), "{name} all-failed batch must error");
         }
     }
     #[async_trait]
@@ -599,7 +606,7 @@ mod tools {
         let (a, b) = tokio::join!(call(&web, "web_search", json!({"query": "rust"})), call(&web, "web_search", json!({"query": " rust "})),);
         let first = text(&a);
         assert_eq!(first, text(&b));
-        assert_eq!(first, "answer for rust\n\n1. First\n   https://a.example/1\n   snip one\n\n2. https://b.example/2");
+        assert_eq!(first, "answer for rust\n\n1. First\n   https://a.example/1\n   snip one");
         call(&web, "web_search", json!({"query": "rust"})).await.unwrap();
         assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
     }
@@ -739,13 +746,13 @@ mod tools {
     async fn search_invalid_arguments_match_nodes_zod_payload() {
         let web = service(|_| {});
         let search: Vec<(serde_json::Value, String)> = vec![
-            (json!({}), union_missing("keywords", "undefined")),
-            (json!({"keywords": "  "}), union_missing("keywords", "undefined")),
-            (json!({"keywords": 7}), union_missing("keywords", "number")),
-            (json!({"keywords": []}), r#"{"error":"Invalid arguments","details":[{"origin":"array","code":"too_small","minimum":1,"inclusive":true,"path":["keywords"],"message":"Too small: expected array to have >=1 items"}]}"#.into()),
-            (json!({"query": ["a", ""]}), r#"{"error":"Invalid arguments","details":[{"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":["keywords",1],"message":"Too small: expected string to have >=1 characters"}]}"#.into()),
-            (json!({"keywords": [1, ""]}), r#"{"error":"Invalid arguments","details":[{"code":"invalid_union","errors":[[{"expected":"string","code":"invalid_type","path":[],"message":"Invalid input: expected string, received array"}],[{"expected":"string","code":"invalid_type","path":[0],"message":"Invalid input: expected string, received number"},{"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":[1],"message":"Too small: expected string to have >=1 characters"}]],"path":["keywords"],"message":"Invalid input"}]}"#.into()),
-            (json!({"keywords": [[]]}), r#"{"error":"Invalid arguments","details":[{"code":"invalid_union","errors":[[{"expected":"string","code":"invalid_type","path":[],"message":"Invalid input: expected string, received array"}],[{"expected":"string","code":"invalid_type","path":[0],"message":"Invalid input: expected string, received array"},{"origin":"array","code":"too_small","minimum":1,"inclusive":true,"path":[0],"message":"Too small: expected array to have >=1 items"}]],"path":["keywords"],"message":"Invalid input"}]}"#.into()),
+            (json!({}), union_missing("query", "undefined")),
+            (json!({"keywords": "  "}), union_missing("query", "undefined")),
+            (json!({"keywords": 7}), union_missing("query", "number")),
+            (json!({"keywords": []}), r#"{"error":"Invalid arguments","details":[{"origin":"array","code":"too_small","minimum":1,"inclusive":true,"path":["query"],"message":"Too small: expected array to have >=1 items"}]}"#.into()),
+            (json!({"query": ["a", ""]}), r#"{"error":"Invalid arguments","details":[{"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":["query",1],"message":"Too small: expected string to have >=1 characters"}]}"#.into()),
+            (json!({"keywords": [1, ""]}), r#"{"error":"Invalid arguments","details":[{"code":"invalid_union","errors":[[{"expected":"string","code":"invalid_type","path":[],"message":"Invalid input: expected string, received array"}],[{"expected":"string","code":"invalid_type","path":[0],"message":"Invalid input: expected string, received number"},{"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":[1],"message":"Too small: expected string to have >=1 characters"}]],"path":["query"],"message":"Invalid input"}]}"#.into()),
+            (json!({"keywords": [[]]}), r#"{"error":"Invalid arguments","details":[{"code":"invalid_union","errors":[[{"expected":"string","code":"invalid_type","path":[],"message":"Invalid input: expected string, received array"}],[{"expected":"string","code":"invalid_type","path":[0],"message":"Invalid input: expected string, received array"},{"origin":"array","code":"too_small","minimum":1,"inclusive":true,"path":[0],"message":"Too small: expected array to have >=1 items"}]],"path":["query"],"message":"Invalid input"}]}"#.into()),
             (json!({"keywords": "a", "maxResults": 0}), r#"{"error":"Invalid arguments","details":[{"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["maxResults"],"message":"Too small: expected number to be >=1"}]}"#.into()),
             (json!({"keywords": "a", "maxResults": 21}), r#"{"error":"Invalid arguments","details":[{"origin":"number","code":"too_big","maximum":20,"inclusive":true,"path":["maxResults"],"message":"Too big: expected number to be <=20"}]}"#.into()),
             (json!({"keywords": "a", "maxResults": 1e300}), r#"{"error":"Invalid arguments","details":[{"code":"too_big","maximum":9007199254740991,"note":"Integers must be within the safe integer range.","origin":"int","inclusive":true,"path":["maxResults"],"message":"Too big: expected int to be <=9007199254740991"},{"origin":"number","code":"too_big","maximum":20,"inclusive":true,"path":["maxResults"],"message":"Too big: expected number to be <=20"}]}"#.into()),
@@ -836,6 +843,135 @@ mod tools {
         assert_eq!(again.message, "fetch failed: getaddrinfo EAI_AGAIN h.example");
         assert_eq!(failure(other).kind, FetchKind::Network);
     }
+
+    struct CountingRenderer(Arc<AtomicUsize>);
+
+    #[async_trait]
+    impl PageRenderer for CountingRenderer {
+        async fn render(&self, url: &Url, _budget: Duration) -> Result<StagePage, FetchError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(StagePage { url: url.to_string(), content: "rendered".into(), extractor: "puppeteer".into(), ..StagePage::default() })
+        }
+    }
+
+    #[tokio::test]
+    async fn cloudflare_challenge_skips_browser_render_and_names_browser_tool() {
+        let server = MockServer::start().await;
+        Mock::given(path("/cf")).respond_with(ResponseTemplate::new(403).insert_header("cf-mitigated", "challenge")).expect(1).mount(&server).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let web = service(|c| c.renderer = Some(Arc::new(CountingRenderer(calls.clone()))));
+        let url = format!("{}/cf", server.uri());
+        let out = call(&web, "web_fetch", json!({"url": &url})).await;
+        assert!(out.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let shown = text(&out);
+        assert!(!shown.contains('\n'), "error must be one line: {shown}");
+        assert!(shown.contains("BLOCKED_CONTENT") && shown.contains("browser"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn pdf_response_is_saved_to_session_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = MockServer::start().await;
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n".to_vec();
+        Mock::given(path("/paper.pdf")).respond_with(ResponseTemplate::new(200).set_body_raw(pdf_bytes.clone(), "application/pdf")).mount(&server).await;
+        let web = service(|c| c.data_dir = Some(dir.path().to_path_buf()));
+        let out = call(&web, "web_fetch", json!({"url": format!("{}/paper.pdf", server.uri())})).await;
+        assert!(out.is_ok(), "{out:?}");
+        let shown = text(&out);
+        let prefix = format!("Saved binary response (application/pdf, {} bytes) to: ", pdf_bytes.len());
+        let saved_line = shown.lines().find(|line| line.starts_with(&prefix)).unwrap_or_else(|| panic!("missing saved path line: {shown}"));
+        let saved_path = std::path::Path::new(&saved_line[prefix.len()..]);
+        assert_eq!(saved_path.extension().and_then(|e| e.to_str()), Some("pdf"));
+        assert_eq!(std::fs::read(saved_path).unwrap(), pdf_bytes);
+        assert!(shown.contains("read tool") && shown.contains("office tool"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn oversized_page_truncates_at_cap_with_note() {
+        let server = MockServer::start().await;
+        Mock::given(path("/spec")).respond_with(ResponseTemplate::new(200).set_body_raw(vec![b'x'; 10 * 1024 * 1024 + 1], "text/plain")).mount(&server).await;
+        let web = service(|_| {});
+        let out = call(&web, "web_fetch", json!({"url": format!("{}/spec", server.uri())})).await;
+        assert!(out.is_ok(), "{out:?}");
+        let shown = text(&out);
+        assert!(shown.contains("[response truncated at 10 MB]"), "{shown}");
+        assert!(shown.contains("range=0..20000/10485760"), "{shown}");
+        assert!(shown.contains(&"x".repeat(20_000)));
+    }
+
+    #[tokio::test]
+    async fn web_search_schema_and_ignored_context_size_cache_key() {
+        let (fake, web) = searcher();
+        let spec = web.tools().into_iter().find(|t| t.spec().name == "web_search").unwrap().spec().clone();
+        let props = &spec.input_schema["properties"];
+        let locale_branches = props["locale"]["anyOf"].as_array().expect("locale must document object form");
+        assert!(locale_branches.iter().any(|b| b["type"] == "object" && b["properties"]["country"].is_object()));
+        assert!(props["contextSize"]["description"].as_str().unwrap().contains("OpenAI"));
+        assert!(props["site"]["description"].as_str().unwrap().contains("OR"));
+        call(&web, "web_search", json!({"query": "rust", "contextSize": "low"})).await.unwrap();
+        call(&web, "web_search", json!({"query": "rust", "contextSize": "high"})).await.unwrap();
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "ignored contextSize must not miss cache");
+    }
+
+    #[tokio::test]
+    async fn redirect_and_target_in_one_batch_deduplicate_fetch_and_label_redirect() {
+        let server = MockServer::start().await;
+        Mock::given(path("/from")).respond_with(ResponseTemplate::new(302).insert_header("location", "/target")).expect(1).mount(&server).await;
+        Mock::given(path("/target")).respond_with(html("<main>target body</main>")).expect(1).mount(&server).await;
+        let web = service(|_| {});
+        let from = format!("{}/from", server.uri());
+        let target = format!("{}/target", server.uri());
+        let out = call(&web, "web_fetch", json!({"url": [&from, &target]})).await;
+        assert!(out.is_ok(), "{out:?}");
+        let shown = text(&out);
+        let slots: Vec<_> = shown.split("\n\n---\n\n").collect();
+        assert_eq!(slots.len(), 2);
+        assert!(slots[0].starts_with(&format!("{from} → {target} (")), "{}", slots[0]);
+        assert!(slots[1].starts_with(&format!("{target} (")), "{}", slots[1]);
+        assert!(slots[0].ends_with("target body") && slots[1].ends_with("target body"));
+    }
+
+    #[tokio::test]
+    async fn fetch_errors_are_single_line_and_all_failed_batch_errors() {
+        let server = MockServer::start().await;
+        page(&server, "/ok", "<main>good</main>").await;
+        Mock::given(path("/err1")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
+        Mock::given(path("/err2")).respond_with(ResponseTemplate::new(410)).mount(&server).await;
+        let web = service(|_| {});
+        let ok = format!("{}/ok", server.uri());
+        let err1 = format!("{}/err1", server.uri());
+        let err2 = format!("{}/err2", server.uri());
+        let mixed = call(&web, "web_fetch", json!({"url": [&ok, &err1]})).await;
+        assert!(mixed.is_ok(), "partial failure batch must return Ok: {mixed:?}");
+        let mixed_text = text(&mixed);
+        assert!(mixed_text.starts_with("[web_fetch] 1/2 failed\n\n"), "{mixed_text}");
+        let slots: Vec<_> = mixed_text.split("\n\n---\n\n").collect();
+        assert_eq!(slots[1], format!("[{err1}] HTTP_ERROR: HTTP 404"));
+        let all_bad = call(&web, "web_fetch", json!({"url": [&err1, &err2]})).await;
+        assert!(all_bad.is_err(), "all-failed batch must return Err");
+        let all_text = text(&all_bad);
+        let bad_slots: Vec<_> = all_text.split("\n\n---\n\n").collect();
+        assert_eq!(bad_slots, [format!("[{err1}] HTTP_ERROR: HTTP 404"), format!("[{err2}] HTTP_ERROR: HTTP 410")]);
+    }
+
+    #[tokio::test]
+    async fn fetch_footer_drops_env_var_and_bytes_and_search_errors_name_query() {
+        let server = MockServer::start().await;
+        page(&server, "/ko", "<main>한글</main>").await;
+        let web = service(|_| {});
+        let urls: Vec<String> = (0..11).map(|i| format!("{}/ko?i={i}", server.uri())).collect();
+        let out = call(&web, "web_fetch", json!({"url": urls})).await;
+        assert!(out.is_ok(), "{out:?}");
+        let shown = text(&out);
+        assert!(shown.starts_with("[fetched first 10 of 11 URLs; call web_fetch again for the rest]\n\n"), "{shown}");
+        assert!(!shown.contains("FETCH_URL_CAP"), "{shown}");
+        let header = shown.lines().nth(2).unwrap_or_default();
+        assert!(header.contains("(range=0..2/2)") && !header.contains("bytes"), "{header}");
+        let bad_search = call(&web, "web_search", json!({})).await.unwrap_err();
+        assert!(bad_search.message_for_model.contains(r#""path":["query"]"#), "{}", bad_search.message_for_model);
+        assert!(!bad_search.message_for_model.contains("keywords"), "{}", bad_search.message_for_model);
+    }
 }
 
 mod page_entry_parity {
@@ -865,6 +1001,9 @@ mod page_entry_parity {
             excerpt: extracted.excerpt,
             excerpt_json_len: extracted.excerpt_json_len,
             redirects,
+            truncated: false,
+            has_cookies: false,
+            binary: None,
             failures: Vec::new(),
             attempts: Vec::new(),
         }
@@ -916,10 +1055,14 @@ mod search_semantics {
     use super::super::search::collapse;
     use super::super::search::format_results;
     use super::super::search::node_payload;
-    use super::super::search::normalize;
+    use super::super::search::normalize_for_site;
 
     fn args(query: &str, site: Option<&str>) -> SearchArgs {
         SearchArgs { query: query.into(), listed: false, site: site.map(str::to_string), locale: None, context_size: "low".into(), max_results: 10 }
+    }
+
+    fn normalize(result: NativeSearchResult, max_results: usize) -> SearchPayload {
+        normalize_for_site(result, None, max_results)
     }
 
     #[test]
@@ -981,5 +1124,30 @@ mod search_semantics {
             usage: None,
         };
         assert_eq!(format_results(&payload), "1. Pagenotfound guide\n   https://a.example/3\n   gone\n\n2. Not found: 404\n   https://a.example/4\n   gone");
+    }
+
+    #[test]
+    fn bare_sources_dropped_with_answer_and_kept_without() {
+        let cited =
+            SearchHit { title: "Cited A".into(), url: "https://a.example/1".into(), snippet: "summary of A".into(), from_call: false, published_date: None };
+        let bare = SearchHit {
+            title: "https://b.example/2".into(),
+            url: "https://b.example/2".into(),
+            snippet: String::new(),
+            from_call: false,
+            published_date: None,
+        };
+        let with_answer = SearchPayload {
+            provider: "xai".into(),
+            answer: "Answer citing A.".into(),
+            results: vec![cited.clone(), bare.clone()],
+            warnings: Vec::new(),
+            model: None,
+            usage: None,
+        };
+        let rendered = format_results(&with_answer);
+        assert!(rendered.contains("https://a.example/1") && !rendered.contains("https://b.example/2"), "{rendered}");
+        let empty_answer = SearchPayload { provider: "xai".into(), answer: String::new(), results: vec![bare], warnings: Vec::new(), model: None, usage: None };
+        assert_eq!(format_results(&empty_answer), "1. https://b.example/2");
     }
 }

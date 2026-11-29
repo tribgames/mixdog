@@ -425,6 +425,8 @@ pub struct RunFailure {
     pub carry: RunCarry,
     /// The provider the run stood on when it failed: the one a route switch moved it to, if any.
     pub provider: String,
+    /// Fallbacks skipped before the failure surfaced.
+    pub skipped_fallbacks: Vec<mixdog_protocol::SkippedFallback>,
 }
 
 /// The ask result: the terminal response plus the loop's aggregate usage.
@@ -576,6 +578,8 @@ pub struct Run {
     /// the start (`config.options.provider_state`), then each report of a provider.
     pub(crate) provider_state: Option<ProviderState>,
     pub(crate) provider_state_changed: bool,
+    /// Fallbacks skipped when the chain surfaced a failure.
+    pub(crate) skipped_fallbacks: Vec<mixdog_protocol::SkippedFallback>,
     /// How many times calls have left the session's transcript: the ids of the calls that enter it say so
     /// ([`crate::repair::ToolCallIds::in_session`]). The session's count, the transcript's and the run's own, whichever
     /// is highest.
@@ -724,6 +728,7 @@ impl Run {
             unprojected: false,
             outside: false,
             answer_by: Default::default(),
+            skipped_fallbacks: Vec::new(),
         }
     }
 
@@ -834,6 +839,7 @@ impl Run {
                 provider: self.provider.id().as_str().to_owned(),
                 transcript: self.messages,
                 carry: self.carry,
+                skipped_fallbacks: self.skipped_fallbacks,
             }),
         }
     }

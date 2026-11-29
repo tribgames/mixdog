@@ -9,8 +9,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
@@ -51,16 +49,13 @@ use crate::rows::block_text;
 use crate::session::AgentSession;
 use crate::session::ContextUse;
 use crate::session::Open;
-use crate::session::OpenSharedError;
 use crate::session::OwnedSession;
-use crate::session::RefuseBudget;
 use crate::session::not_offered;
 use crate::surface::TurnUsage;
 use crate::surface::input_excludes_cache;
 use crate::surface::provider_usage;
 use crate::turn::TurnEnd;
 
-const SHARED_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const SEARCH_SANDBOX_DIR: &str = "search-sandbox";
 const SEARCH_SANDBOX_FOLDER: &str = "the ACP web search sandbox folder";
@@ -388,22 +383,13 @@ impl AgentWebSearch {
                     };
                     AgentSession::open(self.agents.parts.processes.clone(), no_read_files, open, wake, Box::new(|| {})).await.map(OwnedSession::new)
                 }
-                ProcessScope::Shared => {
-                    let mut result = Err(Fault::Start(format!("{} did not open a session in time", preset.label)));
-                    for attempt in 0..2 {
-                        let attempt_deadline = (attempt > 0).then(|| tokio::time::Instant::now() + SHARED_OPEN_TIMEOUT);
-                        let (lease, existing) = match self.agents.shared_server_bounded(preset, &program, attempt_deadline).await {
-                            Ok(found) => found,
-                            Err(fault) => {
-                                result = Err(fault);
-                                break;
-                            }
-                        };
-                        let server = lease.server().clone();
+                // An open that fails says why, and leaves the server as it is: only the server's exit ends it.
+                ProcessScope::Shared => match self.agents.shared_server(preset, &program).await {
+                    Ok((lease, _)) => {
                         let open = Open {
                             preset: search_preset,
                             program: &program,
-                            cwd: cwd.clone(),
+                            cwd,
                             definitions: &self.agents.parts.definitions,
                             stored: None,
                             rules: Some(SEARCH_ONLY_RULES.to_owned()),
@@ -412,39 +398,10 @@ impl AgentWebSearch {
                             handed: None,
                             temp: None,
                         };
-                        // The deadline bounded the server's start; the open has the whole limit of its own.
-                        let timeout = (attempt_deadline.is_some() || existing).then_some(SHARED_OPEN_TIMEOUT);
-                        match AgentSession::open_on_shared_owned(lease, open, wake.clone(), Box::new(|| {}), timeout).await {
-                            Ok(owned) => {
-                                result = Ok(owned);
-                                break;
-                            }
-                            Err(OpenSharedError::TimedOut) => {
-                                tracing::warn!(
-                                    "[acp.search] {}'s shared server did not open a search session within {:?}: {}",
-                                    preset.id,
-                                    SHARED_OPEN_TIMEOUT,
-                                    if existing && attempt == 0 { "replacing it" } else { "giving up" }
-                                );
-                                self.agents.retire_wedged_shared(&server);
-                                if existing && attempt == 0 {
-                                    continue;
-                                }
-                                result = Err(Fault::Start(format!("{} did not open a session in time", preset.label)));
-                                break;
-                            }
-                            Err(OpenSharedError::Fault(Fault::Closed(_))) if existing && attempt == 0 => {
-                                self.agents.retire_wedged_shared(&server);
-                                continue;
-                            }
-                            Err(OpenSharedError::Fault(fault)) => {
-                                result = Err(fault);
-                                break;
-                            }
-                        }
+                        AgentSession::open_on_shared_owned(lease, open, wake, Box::new(|| {})).await
                     }
-                    result
-                }
+                    Err(fault) => Err(fault),
+                },
             }
         };
         let opened = tokio::select! {
@@ -662,34 +619,13 @@ struct SearchTurnOutcome {
     cancelled_prompt: Option<u64>,
 }
 
-enum PendingSearchRpc {
-    /// An in-flight tool *grant* response (`allow_once` / `allow_always`): mid-write interruption
-    /// breaks the connection so an uncancelled grant cannot slip through.
-    Grant { id: Value, write_state: Arc<AtomicU8> },
-    /// An in-flight permission *refusal* response: completes cleanly through bounded teardown
-    /// without breaking healthy sibling sessions on a busy shared connection.
-    Refusal { done: tokio::sync::oneshot::Receiver<()> },
-    /// An in-flight `not_offered` rejection for an unsupported RPC method.
-    Other { done: tokio::sync::oneshot::Receiver<()> },
-}
-
-async fn refuse_incoming_item(session: &Arc<AgentSession>, item: Incoming, refuse_budget: &mut RefuseBudget) {
+/// What the agent asked the search that no turn reads any more is answered: a permission request is cancelled, any other
+/// request refused as one not offered, and a call of a Mixdog tool refused.
+fn refuse_incoming_item(session: &AgentSession, item: Incoming) {
     match item {
-        Incoming::Request { id, method, .. } if method == "session/request_permission" => {
-            refuse_budget.refuse(session, id).await;
-        }
+        Incoming::Request { id, method, .. } if method == "session/request_permission" => session.refuse(id),
         Incoming::Request { id, method, .. } => {
-            if !session.connection.exited().is_cancelled() {
-                let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                let write_session = session.clone();
-                drop(mixdog_rt::spawn("acp.search.reject_rpc", mixdog_rt::TaskClass::Work, async move {
-                    if !write_session.connection.exited().is_cancelled() {
-                        write_session.connection.respond(id, Err(not_offered(&method))).await;
-                    }
-                    let _ = done_tx.send(());
-                }));
-                refuse_budget.wait_write(session, done_rx, "search unsupported RPC refusal timed out on stalled stdin").await;
-            }
+            session.answer(id, Err(not_offered(&method)));
         }
         Incoming::Tool(ask) => {
             ask.refuse("Mixdog tools are unavailable in web-search-only sessions.");
@@ -700,43 +636,22 @@ async fn refuse_incoming_item(session: &Arc<AgentSession>, item: Incoming, refus
 
 async fn drain_search_rpcs_and_detach(
     session: &Arc<AgentSession>,
-    pending: Option<PendingSearchRpc>,
     queue: VecDeque<Incoming>,
     mut stream: Option<tokio::sync::mpsc::UnboundedReceiver<Incoming>>,
-    refuse_budget: &mut RefuseBudget,
     cancel_prompt: Option<u64>,
 ) {
-    if let Some(pending) = pending {
-        match pending {
-            PendingSearchRpc::Grant { id, write_state } => {
-                abort_search_grant_write(session, refuse_budget, &write_state, id, "search permission grant write interrupted on teardown").await;
-            }
-            PendingSearchRpc::Refusal { done } => {
-                refuse_budget.wait_write(session, done, "search permission refusal write timed out on stalled stdin").await;
-            }
-            PendingSearchRpc::Other { done } => {
-                refuse_budget.wait_write(session, done, "search unsupported RPC refusal write timed out on stalled stdin").await;
-            }
-        }
-    }
     for item in queue {
-        refuse_incoming_item(session, item, refuse_budget).await;
+        refuse_incoming_item(session, item);
     }
-    // Keep `routing.turn` active while draining all currently buffered stream messages and finishing
-    // their refusal writes, so `RegisteredSearchSession::drop` cannot call `session.end()` early.
+    // Keep `routing.turn` active while answering every message already in the stream, so `RegisteredSearchSession::drop`
+    // cannot call `session.end()` early.
     if let Some(rx) = stream.as_mut() {
-        loop {
-            let batch: Vec<Incoming> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-            if batch.is_empty() {
-                break;
-            }
-            for item in batch {
-                refuse_incoming_item(session, item, refuse_budget).await;
-            }
+        while let Ok(item) = rx.try_recv() {
+            refuse_incoming_item(session, item);
         }
     }
     let ended = match stream {
-        Some(stream) => session.detach_quiet_with_budget(stream, refuse_budget).await,
+        Some(stream) => session.detach_quiet(stream).await,
         None => false,
     };
     if !ended && let Some(prompt_id) = cancel_prompt {
@@ -747,15 +662,12 @@ async fn drain_search_rpcs_and_detach(
 struct SearchTurnTeardownState {
     stream: Option<tokio::sync::mpsc::UnboundedReceiver<Incoming>>,
     queue: VecDeque<Incoming>,
-    pending: Option<PendingSearchRpc>,
     prompt_id: Option<u64>,
-    refuse_budget: RefuseBudget,
 }
 
-/// Unified RAII owner for a running search turn's stream, queued messages, and any currently
-/// dequeued RPC. Both explicit [`Self::teardown`] and [`Drop`] launch the same single
-/// non-cancellable cleanup task so dropping during `teardown().await` or mid-turn never loses
-/// pending/queued refusals, detach, or deferred `session.end()`.
+/// Unified RAII owner for a running search turn's stream and queued messages. Both explicit [`Self::teardown`] and [`Drop`]
+/// launch the same single non-cancellable cleanup task so dropping during `teardown().await` or mid-turn never loses
+/// queued refusals, detach, or deferred `session.end()`.
 struct SearchTurnGuard {
     session: Arc<AgentSession>,
     state: Option<SearchTurnTeardownState>,
@@ -764,17 +676,7 @@ struct SearchTurnGuard {
 
 impl SearchTurnGuard {
     fn new(session: Arc<AgentSession>, waiting: Vec<Incoming>, stream: tokio::sync::mpsc::UnboundedReceiver<Incoming>) -> Self {
-        Self {
-            session,
-            state: Some(SearchTurnTeardownState {
-                stream: Some(stream),
-                queue: waiting.into(),
-                pending: None,
-                prompt_id: None,
-                refuse_budget: RefuseBudget::new(),
-            }),
-            teardown_done: None,
-        }
+        Self { session, state: Some(SearchTurnTeardownState { stream: Some(stream), queue: waiting.into(), prompt_id: None }), teardown_done: None }
     }
 
     fn state_mut(&mut self) -> &mut SearchTurnTeardownState {
@@ -783,24 +685,14 @@ impl SearchTurnGuard {
 
     fn start_teardown(&mut self, cancel_prompt_on_drop: bool) {
         let Some(mut state) = self.state.take() else { return };
-        if let Some(PendingSearchRpc::Grant { write_state, .. }) = &state.pending
-            && write_state.compare_exchange(GRANT_BEFORE_WRITE, GRANT_CANCELLED_BEFORE_WRITE, Ordering::SeqCst, Ordering::SeqCst).is_err()
-            && write_state.compare_exchange(GRANT_WRITING, GRANT_DONE, Ordering::SeqCst, Ordering::SeqCst).is_ok()
-        {
-            // Break the connection synchronously inside Drop/teardown before the async cleanup task
-            // is scheduled so already-queued grant bytes cannot be delivered to the agent.
-            self.session.break_connection("search permission grant write interrupted on teardown");
-        }
         let session = self.session.clone();
-        let pending = state.pending.take();
         let queue = std::mem::take(&mut state.queue);
         let stream = state.stream.take();
         let cancel_prompt = if cancel_prompt_on_drop { state.prompt_id.take() } else { None };
-        let mut refuse_budget = state.refuse_budget;
         if tokio::runtime::Handle::try_current().is_ok() {
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
             drop(mixdog_rt::spawn("acp.search.turn_teardown", mixdog_rt::TaskClass::Work, async move {
-                drain_search_rpcs_and_detach(&session, pending, queue, stream, &mut refuse_budget, cancel_prompt).await;
+                drain_search_rpcs_and_detach(&session, queue, stream, cancel_prompt).await;
                 let _ = done_tx.send(());
             }));
             self.teardown_done = Some(done_rx);
@@ -895,7 +787,7 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
                 state.handle_update(quirks, update, report);
             }
             Incoming::Request { id, method, params } if method == "session/request_permission" => {
-                let (answer, is_grant) = decide_search_permission(&params, &mut state);
+                let (answer, _) = decide_search_permission(&params, &mut state);
                 if cancel.is_cancelled() {
                     guard.state_mut().queue.push_front(Incoming::Request { id, method, params });
                     cancelled_prompt = Some(prompt_id);
@@ -906,115 +798,17 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
                     let fault = session.closed();
                     break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
                 }
-                if is_grant {
-                    let write_state = Arc::new(AtomicU8::new(GRANT_BEFORE_WRITE));
-                    guard.state_mut().pending = Some(PendingSearchRpc::Grant { id: id.clone(), write_state: write_state.clone() });
-                    let granted = send_search_permission_grant_with_state(session, id, answer, cancel, write_state).await;
-                    if granted {
-                        guard.state_mut().pending = None;
-                    } else {
-                        // Leave `PendingSearchRpc::Grant` armed so the non-cancellable teardown task
-                        // finishes aborting or refusing it safely.
-                        if session.gone().is_cancelled() && !cancel.is_cancelled() {
-                            let fault = session.closed();
-                            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                        }
-                        cancelled_prompt = Some(prompt_id);
-                        break Err(TurnEnd::Interrupted);
-                    }
-                } else {
-                    if guard.state_mut().refuse_budget.stalled() || guard.state_mut().refuse_budget.remaining().is_zero() {
-                        guard.state_mut().refuse_budget.mark_stalled(session, "search permission refusal budget exhausted on stalled stdin");
-                        let fault = session.closed();
-                        break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                    }
-                    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                    let write_session = session.clone();
-                    drop(mixdog_rt::spawn("acp.search.refuse_write", mixdog_rt::TaskClass::Work, async move {
-                        if !write_session.connection.exited().is_cancelled() {
-                            write_session.connection.respond(id, Ok(answer)).await;
-                        }
-                        let _ = done_tx.send(());
-                    }));
-                    guard.state_mut().pending = Some(PendingSearchRpc::Refusal { done: done_rx });
-                    let limit = guard.state_mut().refuse_budget.remaining();
-                    let started = tokio::time::Instant::now();
-                    let done = match guard.state_mut().pending.as_mut() {
-                        Some(PendingSearchRpc::Refusal { done }) => done,
-                        _ => unreachable!(),
-                    };
-                    tokio::select! {
-                        biased;
-                        () = cancel.cancelled() => {
-                            guard.state_mut().refuse_budget.consume(started.elapsed());
-                            cancelled_prompt = Some(prompt_id);
-                            break Err(TurnEnd::Interrupted);
-                        }
-                        () = session.gone().cancelled() => {
-                            guard.state_mut().refuse_budget.consume(started.elapsed());
-                            let fault = session.closed();
-                            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                        }
-                        timed = mixdog_rt::time::timeout(limit, done) => {
-                            guard.state_mut().refuse_budget.consume(started.elapsed());
-                            guard.state_mut().pending = None;
-                            if timed.is_err() {
-                                guard
-                                    .state_mut()
-                                    .refuse_budget
-                                    .mark_stalled(session, "search permission refusal write timed out on stalled stdin");
-                                let fault = session.closed();
-                                break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                            }
-                        }
-                    }
-                }
-            }
-            Incoming::Request { id, method, .. } => {
-                if guard.state_mut().refuse_budget.stalled() || guard.state_mut().refuse_budget.remaining().is_zero() {
-                    guard.state_mut().refuse_budget.mark_stalled(session, "search unsupported RPC refusal budget exhausted on stalled stdin");
+                // Granted or refused, the answer goes in behind what was written to the agent before it, cancelled where
+                // it still waits there when the search is stopped; an input that takes nothing any more fails the search.
+                if !session.answer_permission(id, answer, cancel) {
                     let fault = session.closed();
                     break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
                 }
-                let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                let write_session = session.clone();
-                drop(mixdog_rt::spawn("acp.search.reject_rpc", mixdog_rt::TaskClass::Work, async move {
-                    if !write_session.connection.exited().is_cancelled() {
-                        write_session.connection.respond(id, Err(not_offered(&method))).await;
-                    }
-                    let _ = done_tx.send(());
-                }));
-                guard.state_mut().pending = Some(PendingSearchRpc::Other { done: done_rx });
-                let limit = guard.state_mut().refuse_budget.remaining();
-                let started = tokio::time::Instant::now();
-                let done = match guard.state_mut().pending.as_mut() {
-                    Some(PendingSearchRpc::Other { done }) => done,
-                    _ => unreachable!(),
-                };
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {
-                        guard.state_mut().refuse_budget.consume(started.elapsed());
-                        cancelled_prompt = Some(prompt_id);
-                        break Err(TurnEnd::Interrupted);
-                    }
-                    () = session.gone().cancelled() => {
-                        guard.state_mut().refuse_budget.consume(started.elapsed());
-                        let fault = session.closed();
-                        break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                    }
-                    timed = mixdog_rt::time::timeout(limit, done) => {
-                        guard.state_mut().refuse_budget.consume(started.elapsed());
-                        guard.state_mut().pending = None;
-                        if timed.is_err() {
-                            guard
-                                .state_mut()
-                                .refuse_budget
-                                .mark_stalled(session, "search unsupported RPC refusal write timed out on stalled stdin");
-                            let fault = session.closed();
-                            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                        }
-                    }
+            }
+            Incoming::Request { id, method, .. } => {
+                if !session.answer(id, Err(not_offered(&method))) {
+                    let fault = session.closed();
+                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
                 }
             }
             Incoming::Tool(ask) => {
@@ -1085,142 +879,6 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
                 None
             };
             SearchTurnOutcome { end, calls, citations, usage, cancelled_prompt }
-        }
-    }
-}
-
-const GRANT_BEFORE_WRITE: u8 = 0;
-const GRANT_WRITING: u8 = 1;
-const GRANT_DONE: u8 = 2;
-const GRANT_CANCELLED_BEFORE_WRITE: u8 = 3;
-
-struct SearchGrantCancelWaker {
-    armed: AtomicBool,
-    state: Arc<AtomicU8>,
-    connection: Arc<crate::connection::Connection>,
-    why: &'static str,
-    skip_if_exited: bool,
-}
-
-impl std::task::Wake for SearchGrantCancelWaker {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        if !self.armed.swap(false, Ordering::SeqCst) {
-            return;
-        }
-        if self.skip_if_exited && self.connection.exited().is_cancelled() {
-            return;
-        }
-        if self.state.compare_exchange(GRANT_BEFORE_WRITE, GRANT_CANCELLED_BEFORE_WRITE, Ordering::SeqCst, Ordering::SeqCst).is_err()
-            && self.state.load(Ordering::SeqCst) == GRANT_WRITING
-        {
-            self.connection.break_off(self.why);
-        }
-    }
-}
-
-struct SyncSearchGrantCancelHook {
-    waker_state: Arc<SearchGrantCancelWaker>,
-    _waiter: std::pin::Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
-}
-
-impl SyncSearchGrantCancelHook {
-    fn arm(token: &CancellationToken, state: Arc<AtomicU8>, connection: Arc<crate::connection::Connection>, why: &'static str, skip_if_exited: bool) -> Self {
-        let waker_state = Arc::new(SearchGrantCancelWaker { armed: AtomicBool::new(true), state, connection, why, skip_if_exited });
-        let mut waiter = Box::pin(token.clone().cancelled_owned());
-        let waker = std::task::Waker::from(waker_state.clone());
-        let mut cx = std::task::Context::from_waker(&waker);
-        if waiter.as_mut().poll(&mut cx).is_ready() {
-            std::task::Wake::wake_by_ref(&waker_state);
-        }
-        Self { waker_state, _waiter: waiter }
-    }
-
-    fn disarm(&self) {
-        self.waker_state.armed.store(false, Ordering::SeqCst);
-    }
-}
-
-impl Drop for SyncSearchGrantCancelHook {
-    fn drop(&mut self) {
-        self.disarm();
-    }
-}
-
-async fn abort_search_grant_write(session: &Arc<AgentSession>, refuse_budget: &mut RefuseBudget, write_state: &AtomicU8, id: Value, why: &str) {
-    let state = write_state.swap(GRANT_WRITING, Ordering::SeqCst);
-    if state == GRANT_BEFORE_WRITE || state == GRANT_CANCELLED_BEFORE_WRITE {
-        refuse_budget.refuse(session, id).await;
-        write_state.store(GRANT_DONE, Ordering::SeqCst);
-    } else if state == GRANT_WRITING {
-        session.break_connection(why);
-        write_state.store(GRANT_DONE, Ordering::SeqCst);
-    } else {
-        write_state.store(GRANT_DONE, Ordering::SeqCst);
-    }
-}
-
-#[cfg(test)]
-async fn send_search_permission_grant(
-    session: &Arc<AgentSession>,
-    refuse_budget: &mut RefuseBudget,
-    id: Value,
-    answer: Value,
-    cancel: &CancellationToken,
-) -> bool {
-    let write_state = Arc::new(AtomicU8::new(GRANT_BEFORE_WRITE));
-    let granted = send_search_permission_grant_with_state(session, id.clone(), answer, cancel, write_state.clone()).await;
-    if !granted {
-        abort_search_grant_write(session, refuse_budget, &write_state, id, "search permission grant write aborted").await;
-    }
-    granted
-}
-
-async fn send_search_permission_grant_with_state(
-    session: &Arc<AgentSession>,
-    id: Value,
-    answer: Value,
-    cancel: &CancellationToken,
-    write_state: Arc<AtomicU8>,
-) -> bool {
-    let cancel_hook =
-        SyncSearchGrantCancelHook::arm(cancel, write_state.clone(), session.connection.clone(), "search permission grant write stalled past turn stop", false);
-    let gone_hook = SyncSearchGrantCancelHook::arm(
-        session.gone(),
-        write_state.clone(),
-        session.connection.clone(),
-        "search permission grant write stalled on ended session",
-        true,
-    );
-    let write_id = id;
-    let write_state_for_send = write_state;
-    let respond = async move {
-        if write_state_for_send.compare_exchange(GRANT_BEFORE_WRITE, GRANT_WRITING, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-            return false;
-        }
-        session.connection.respond(write_id, Ok(answer)).await;
-        write_state_for_send.store(GRANT_DONE, Ordering::SeqCst);
-        true
-    };
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => {
-            cancel_hook.disarm();
-            gone_hook.disarm();
-            false
-        }
-        () = session.gone().cancelled() => {
-            cancel_hook.disarm();
-            gone_hook.disarm();
-            false
-        }
-        wrote = respond => {
-            cancel_hook.disarm();
-            gone_hook.disarm();
-            wrote
         }
     }
 }
@@ -1897,6 +1555,7 @@ fn refusal_to_error(preset: &AgentPreset, refusal: &Refusal) -> AcpSearchError {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
 
     use mixdog_core_api::domain::common::EventSource;
     use mixdog_core_api::domain::process::ProcessError;
@@ -2153,41 +1812,6 @@ mod tests {
         let mut state = SearchTurnState::default();
         state.handle_update(&session.preset.quirks, &params["update"], report);
         assert_eq!(state.seen_context, Some((1, ContextUse { used: 100, size: 1000 })));
-    }
-
-    #[tokio::test]
-    async fn grant_write_cancel_before_vs_during_write_behaves_safely() {
-        let _ = mixdog_rt::testing::tokens();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let (written_tx, mut written_rx) = mpsc::unbounded_channel();
-        let killed = Arc::new(AtomicBool::new(false));
-        let manager =
-            Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() });
-        let launch = Launch {
-            program: "fake-agent".into(),
-            args: Vec::new(),
-            env: Vec::new(),
-            env_remove: Vec::new(),
-            cwd: AbsPath::new(std::env::current_dir().unwrap()).unwrap(),
-        };
-        let (connection, _incoming) = Connection::start(manager, launch).await.unwrap();
-        let session = AgentSession::test_session_for(connection);
-        let mut budget = RefuseBudget::new();
-
-        // Cancel BEFORE write -> sends cancelled refusal, does NOT break connection.
-        let state_before = AtomicU8::new(GRANT_BEFORE_WRITE);
-        abort_search_grant_write(&session, &mut budget, &state_before, json!(99), "cancelled before write").await;
-        let msg = written_rx.recv().await.expect("refusal written");
-        assert_eq!(msg["id"], 99);
-        assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled");
-        assert!(!killed.load(Ordering::SeqCst), "cancel before write must keep connection alive");
-
-        // Cancel DURING write -> breaks connection instead of writing a conflicting response.
-        let state_writing = AtomicU8::new(GRANT_WRITING);
-        abort_search_grant_write(&session, &mut budget, &state_writing, json!(100), "cancelled mid-write").await;
-        assert!(killed.load(Ordering::SeqCst), "in-flight grant write cancel must break connection");
-        assert!(written_rx.try_recv().is_err(), "no conflicting second response written");
-        drop(event_tx);
     }
 
     #[test]
@@ -2632,18 +2256,10 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         assert!(session.gone().is_cancelled());
         assert!(!session.connection.exited().is_cancelled(), "sibling keeps shared connection alive");
 
-        // A permission RPC was already dequeued and reached send_search_permission_grant as the session detached:
-        // it must send an explicit cancelled refusal instead of leaving the live shared agent hung waiting.
-        let mut budget = RefuseBudget::new();
-        let cancel = CancellationToken::new();
-        let granted =
-            send_search_permission_grant(&session, &mut budget, json!(77), json!({ "outcome": { "outcome": "selected", "optionId": "allow-1" } }), &cancel)
-                .await;
-        assert!(!granted, "detached session must not report a grant");
-        let reply = mixdog_rt::time::timeout(Duration::from_secs(2), written_rx.recv())
-            .await
-            .expect("refusal written on live shared connection")
-            .expect("json-rpc reply");
+        // A permission RPC was already dequeued as the session detached: the search's teardown answers it cancelled instead
+        // of leaving the live shared agent hung waiting.
+        refuse_incoming_item(&session, Incoming::Request { id: json!(77), method: "session/request_permission".into(), params: json!({}) });
+        let reply = written_rx.recv().await.expect("refusal written on live shared connection");
         assert_eq!(reply["id"], 77);
         assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
         assert!(!killed.load(Ordering::SeqCst), "sending refusal on detached shared session must keep shared connection alive");
@@ -2988,75 +2604,6 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         .expect("SearchSandbox must remove its directory strictly after make_folder finishes");
     }
 
-    struct GatedScriptedAgent {
-        events: Mutex<Option<mpsc::UnboundedReceiver<ProcessEvent>>>,
-        written_tx: mpsc::UnboundedSender<Value>,
-        written_buf: Mutex<String>,
-        killed: Arc<AtomicBool>,
-        gate_match: Box<dyn Fn(&Value) -> bool + Send + Sync>,
-        gate_entered: Arc<tokio::sync::Notify>,
-        gate_release: Arc<tokio::sync::Notify>,
-        gate_armed: AtomicBool,
-    }
-
-    #[async_trait]
-    impl ProcessManager for GatedScriptedAgent {
-        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
-            Ok(SpawnedProcess { handle: request.handle, pid: 7777 })
-        }
-
-        fn subscribe(&self, _handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-            let rx = self.events.lock().unwrap().take().expect("GatedScriptedAgent supports one subscriber");
-            Ok(Box::new(ScriptedEvents(rx)))
-        }
-
-        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-            self.subscribe(handle, from_seq)
-        }
-
-        async fn write_stdin(&self, _handle: &ProcessHandle, bytes: Vec<u8>) -> Result<(), ProcessError> {
-            let mut lines = Vec::new();
-            {
-                let mut buf = self.written_buf.lock().unwrap();
-                buf.push_str(&String::from_utf8_lossy(&bytes));
-                while let Some(pos) = buf.find('\n') {
-                    let line: String = buf.drain(..=pos).collect();
-                    if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-                        lines.push(val);
-                    }
-                }
-            }
-            for val in lines {
-                if self.gate_armed.load(Ordering::SeqCst) && (self.gate_match)(&val) && self.gate_armed.swap(false, Ordering::SeqCst) {
-                    let release = self.gate_release.notified();
-                    tokio::pin!(release);
-                    release.as_mut().enable();
-                    self.gate_entered.notify_waiters();
-                    release.await;
-                }
-                let _ = self.written_tx.send(val);
-            }
-            Ok(())
-        }
-
-        fn close_stdin(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
-            Ok(())
-        }
-
-        fn resize_pty(&self, _handle: &ProcessHandle, _size: PtySize) -> Result<(), ProcessError> {
-            Ok(())
-        }
-
-        fn kill(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
-            self.killed.store(true, Ordering::SeqCst);
-            Ok(())
-        }
-
-        fn list(&self) -> Vec<ProcessInfo> {
-            Vec::new()
-        }
-    }
-
     #[tokio::test]
     async fn dropping_open_on_shared_during_first_answered_ends_session_and_router() {
         struct HangingProbeReadFiles {
@@ -3139,7 +2686,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             }
         });
 
-        let (lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
+        let (lease, _) = agents.shared_server(&official, &program).await.expect("shared server");
         let server = lease.server().clone();
         let cwd = AbsPath::new(std::env::current_dir().unwrap()).unwrap();
         let open = Open {
@@ -3168,7 +2715,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         let probe_wait = read_started.notified();
         tokio::pin!(probe_wait);
         probe_wait.as_mut().enable();
-        let mut open_fut = Box::pin(AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), on_exit, None));
+        let mut open_fut = Box::pin(AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), on_exit));
         tokio::select! {
             _ = open_fut.as_mut() => panic!("open_on_shared_owned should suspend inside first_answered"),
             () = probe_wait => {}
@@ -3399,13 +2946,13 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             }
         });
 
-        let (warm_lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
+        let (warm_lease, _) = agents.shared_server(&official, &program).await.expect("shared server");
         let server = warm_lease.server().clone();
         let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
         server.register(&sibling);
         drop(warm_lease);
 
-        let (lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
+        let (lease, _) = agents.shared_server(&official, &program).await.expect("shared server");
         let cwd = AbsPath::new(std::env::current_dir().unwrap()).unwrap();
         let open = Open {
             preset: &search_preset,
@@ -3430,7 +2977,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             })
         };
 
-        let owned = AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), on_exit, None).await.ok().expect("open");
+        let owned = AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), on_exit).await.ok().expect("open");
         let (tx, rx) = tokio::sync::oneshot::channel();
         assert!(tx.send(Ok::<_, Fault>(owned)).is_ok(), "oneshot send succeeds before receiver drop");
         drop(rx);
@@ -3459,188 +3006,6 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         .expect("dropping a oneshot holding an unconsumed OwnedSession must end the session and router");
 
         assert!(!killed.load(Ordering::SeqCst), "sibling must keep live shared server running");
-        assert!(!sibling.gone().is_cancelled());
-        driver.await.unwrap();
-        drop(event_tx);
-    }
-
-    #[tokio::test]
-    async fn open_on_shared_timeout_closes_late_session_new_reply_on_live_server() {
-        let _ = mixdog_rt::testing::tokens();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let (written_tx, mut written_rx) = mpsc::unbounded_channel();
-        let killed = Arc::new(AtomicBool::new(false));
-        let manager =
-            Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() });
-        let files = Arc::new(TrackingFiles::new());
-        let agents = test_agents_for_search(files, manager);
-        let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
-        let search_preset = search_only_preset(&official).expect("search preset");
-        let program = crate::session::Program::at("fake-agent");
-
-        let release_new = Arc::new(tokio::sync::Notify::new());
-        let close_seen = Arc::new(Mutex::new(None::<String>));
-        let close_notify = Arc::new(tokio::sync::Notify::new());
-        let driver_tx = event_tx.clone();
-        let driver_release = release_new.clone();
-        let driver_close = close_seen.clone();
-        let driver_close_notify = close_notify.clone();
-        let driver = tokio::spawn(async move {
-            let mut seq = 0u64;
-            let init = written_rx.recv().await.expect("initialize");
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": init["id"],
-                    "result": {
-                        "protocolVersion": 1,
-                        "agentInfo": { "name": "fake", "version": "1.5.2" },
-                        "agentCapabilities": { "sessionCapabilities": { "close": {} } }
-                    }
-                }),
-            );
-            let new_sess = written_rx.recv().await.expect("session/new");
-            driver_release.notified().await;
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": new_sess["id"],
-                    "result": { "sessionId": "sess-late-timeout" }
-                }),
-            );
-            while let Some(msg) = written_rx.recv().await {
-                if msg["method"] == "session/close" {
-                    *driver_close.lock().unwrap() = msg["params"]["sessionId"].as_str().map(str::to_owned);
-                    driver_close_notify.notify_waiters();
-                    emit_json(&driver_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": msg["id"], "result": {} }));
-                    break;
-                }
-            }
-        });
-
-        let (warm_lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
-        let server = warm_lease.server().clone();
-        let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
-        server.register(&sibling);
-        drop(warm_lease);
-
-        let (lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
-        let cwd = AbsPath::new(std::env::current_dir().unwrap()).unwrap();
-        let open = Open {
-            preset: &search_preset,
-            program: &program,
-            cwd,
-            definitions: &agents.parts.definitions,
-            stored: None,
-            rules: Some(SEARCH_ONLY_RULES.to_owned()),
-            held: None,
-            grants: Arc::default(),
-            handed: None,
-            temp: None,
-        };
-
-        let timed_out = AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), Box::new(|| {}), Some(Duration::from_millis(40))).await;
-        assert!(matches!(timed_out, Err(OpenSharedError::TimedOut)), "slow session/new must time out");
-
-        release_new.notify_waiters();
-
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let close_wait = close_notify.notified();
-                tokio::pin!(close_wait);
-                close_wait.as_mut().enable();
-                if close_seen.lock().unwrap().as_deref() == Some("sess-late-timeout") {
-                    return;
-                }
-                close_wait.await;
-            }
-        })
-        .await
-        .expect("late session/new reply after open_timeout must still close its remote session on a live server");
-
-        assert!(!killed.load(Ordering::SeqCst), "sibling must keep live shared server running");
-        assert!(!sibling.gone().is_cancelled());
-        driver.await.unwrap();
-        drop(event_tx);
-    }
-
-    /// A shared server that goes on serving a sibling while `session/new` takes longer than the open limit is slow,
-    /// not wedged: the open waits for its answer instead of timing out, which would retire the server under the sibling.
-    #[tokio::test]
-    async fn open_on_shared_outlasts_its_limit_while_the_server_serves_a_sibling() {
-        let _ = mixdog_rt::testing::tokens();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let (written_tx, mut written_rx) = mpsc::unbounded_channel();
-        let killed = Arc::new(AtomicBool::new(false));
-        let manager =
-            Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() });
-        let agents = test_agents_for_search(Arc::new(TrackingFiles::new()), manager);
-        let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
-        let search_preset = search_only_preset(&official).expect("search preset");
-        let program = crate::session::Program::at("fake-agent");
-        let limit = Duration::from_millis(100);
-
-        let driver_tx = event_tx.clone();
-        let driver = tokio::spawn(async move {
-            let mut seq = 0u64;
-            let init = written_rx.recv().await.expect("initialize");
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": init["id"],
-                    "result": {
-                        "protocolVersion": 1,
-                        "agentInfo": { "name": "fake", "version": "1.5.2" },
-                        "agentCapabilities": { "sessionCapabilities": { "close": {} } }
-                    }
-                }),
-            );
-            let new_sess = written_rx.recv().await.expect("session/new");
-            // The sibling's turn goes on for several limits before the open is answered.
-            let began = std::time::Instant::now();
-            while began.elapsed() < limit * 5 {
-                emit_json(
-                    &driver_tx,
-                    &mut seq,
-                    json!({
-                        "jsonrpc": "2.0",
-                        "method": "session/update",
-                        "params": { "sessionId": "sess-sibling", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "." } } }
-                    }),
-                );
-                tokio::task::yield_now().await;
-            }
-            emit_json(&driver_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": new_sess["id"], "result": { "sessionId": "sess-slow-open" } }));
-        });
-
-        let (warm_lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
-        let server = warm_lease.server().clone();
-        let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
-        server.register(&sibling);
-        drop(warm_lease);
-
-        let (lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
-        let open = Open {
-            preset: &search_preset,
-            program: &program,
-            cwd: AbsPath::new(std::env::current_dir().unwrap()).unwrap(),
-            definitions: &agents.parts.definitions,
-            stored: None,
-            rules: Some(SEARCH_ONLY_RULES.to_owned()),
-            held: None,
-            grants: Arc::default(),
-            handed: None,
-            temp: None,
-        };
-        let opened = AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), Box::new(|| {}), Some(limit)).await;
-        assert!(opened.is_ok(), "a server that serves a sibling meanwhile is not timed out");
-        assert!(!killed.load(Ordering::SeqCst));
         assert!(!sibling.gone().is_cancelled());
         driver.await.unwrap();
         drop(event_tx);
@@ -3704,13 +3069,13 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             }
         });
 
-        let (warm_lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
+        let (warm_lease, _) = agents.shared_server(&official, &program).await.expect("shared server");
         let server = warm_lease.server().clone();
         let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
         server.register(&sibling);
         drop(warm_lease);
 
-        let (lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
+        let (lease, _) = agents.shared_server(&official, &program).await.expect("shared server");
         let digest_started = Arc::new(tokio::sync::Notify::new());
         let cwd = AbsPath::new(std::env::current_dir().unwrap()).unwrap();
         let open = Open {
@@ -3733,7 +3098,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         let digest_wait = digest_started.notified();
         tokio::pin!(digest_wait);
         digest_wait.as_mut().enable();
-        let mut open_fut = Box::pin(AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), Box::new(|| {}), None));
+        let mut open_fut = Box::pin(AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), Box::new(|| {})));
         tokio::select! {
             _ = open_fut.as_mut() => panic!("open_on_shared_owned should suspend inside handed.current_digest()"),
             () = digest_wait => {}
@@ -3754,7 +3119,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
     }
 
     #[tokio::test]
-    async fn cancelling_shared_search_after_session_new_sent_closes_remote_session() {
+    async fn cancelling_shared_search_after_session_new_sent_cancels_the_request_and_closes_its_late_session() {
         let _ = mixdog_rt::testing::tokens();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (written_tx, mut written_rx) = mpsc::unbounded_channel();
@@ -3766,16 +3131,11 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
         let program = crate::session::Program::at("fake-agent");
 
-        let new_sent_notify = Arc::new(tokio::sync::Notify::new());
-        let release_new_reply = Arc::new(tokio::sync::Notify::new());
-        let close_seen_id = Arc::new(Mutex::new(None::<String>));
-        let close_seen_notify = Arc::new(tokio::sync::Notify::new());
-
+        let (new_sent, new_sent_rx) = tokio::sync::oneshot::channel::<Value>();
+        let (given_up, given_up_rx) = tokio::sync::oneshot::channel::<Value>();
+        let (answer, answer_rx) = tokio::sync::oneshot::channel::<()>();
+        let (closed, closed_rx) = tokio::sync::oneshot::channel::<String>();
         let driver_tx = event_tx.clone();
-        let driver_new_sent = new_sent_notify.clone();
-        let driver_release = release_new_reply.clone();
-        let driver_close_id = close_seen_id.clone();
-        let driver_close_notify = close_seen_notify.clone();
         let driver = tokio::spawn(async move {
             let mut seq = 0u64;
             let init = written_rx.recv().await.expect("initialize");
@@ -3795,258 +3155,371 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             );
             let new_sess = written_rx.recv().await.expect("session/new");
             assert_eq!(new_sess["method"], "session/new");
-            driver_new_sent.notify_waiters();
-
-            // Wait until the caller cancels `search()` before replying to `session/new`.
-            driver_release.notified().await;
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": new_sess["id"],
-                    "result": { "sessionId": "sess-orphan-check" }
-                }),
-            );
-
-            // Expect `session/close` for the newly opened session instead of leaving it orphaned.
+            let _ = new_sent.send(new_sess.clone());
+            let _ = given_up.send(written_rx.recv().await.expect("$/cancel_request"));
+            // This agent opens the session all the same, once the test has looked at what the stopped open left.
+            let _ = answer_rx.await;
+            emit_json(&driver_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": new_sess["id"], "result": { "sessionId": "sess-orphan-check" } }));
             while let Some(msg) = written_rx.recv().await {
                 if msg["method"] == "session/close" {
-                    let closed_id = msg["params"]["sessionId"].as_str().unwrap_or_default().to_owned();
-                    *driver_close_id.lock().unwrap() = Some(closed_id);
-                    driver_close_notify.notify_waiters();
                     emit_json(&driver_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": msg["id"], "result": {} }));
+                    let _ = closed.send(msg["params"]["sessionId"].as_str().unwrap_or_default().to_owned());
                     break;
                 }
             }
         });
 
-        // Pre-warm the shared server and register a sibling session so the shared connection stays alive.
-        let (warm_lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
+        // A sibling's turn keeps the shared server at work.
+        let (warm_lease, _) = agents.shared_server(&official, &program).await.expect("shared server");
         let server = warm_lease.server().clone();
         let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
         server.register(&sibling);
+        let sibling_turn = server.enter_use().expect("the sibling's turn");
         drop(warm_lease);
+        // The start's own hold of the server ends once the open that waited for the start has leased it.
+        tokio::task::yield_now().await;
+        assert_eq!(server.leases(), 0, "nothing but the sibling is on the server");
+        let tasks = tokio::runtime::Handle::current().metrics().num_alive_tasks();
 
         let backend = AgentWebSearch::new(agents.clone());
         let cancel = CancellationToken::new();
         let mut request = sample_request();
         request.model = DEFAULT_MODEL.into();
-
-        let new_wait = new_sent_notify.notified();
-        tokio::pin!(new_wait);
-        new_wait.as_mut().enable();
         let mut search_fut = Box::pin(backend.search(request, &cancel));
-        tokio::select! {
+        let new_sess = tokio::select! {
             _ = search_fut.as_mut() => panic!("search should wait for session/new reply"),
-            () = new_wait => {}
-        }
+            sent = new_sent_rx => sent.expect("session/new"),
+        };
 
-        // Cancel while `session/new` is in flight, then let the server send its delayed reply.
+        // Cancel while `session/new` is in flight: the search ends at once, and the agent is told the open was given up, by
+        // the open's own request id.
         cancel.cancel();
         let err = search_fut.await.expect_err("cancelled search must return Cancelled");
         assert_eq!(err.kind, AcpSearchErrorKind::Cancelled);
+        let given_up = given_up_rx.await.expect("$/cancel_request");
+        assert_eq!((given_up["method"].clone(), given_up["params"]["requestId"].clone()), (json!("$/cancel_request"), new_sess["id"].clone()));
+        assert!(given_up.get("id").is_none(), "a notification: {given_up}");
+        // Nothing waits for the answer: no task, no waiter, no lease, and the busy server stays.
+        let left = (tokio::runtime::Handle::current().metrics().num_alive_tasks(), server.connection.waiting_len(), server.leases());
+        assert_eq!(left, (tasks, 0, 0), "what the stopped open left (tasks, waiters, leases)");
+        assert_eq!(agents.shared_leases(&official.id), Some(0), "the server stays in use");
 
-        release_new_reply.notify_waiters();
-
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let close_wait = close_seen_notify.notified();
-                tokio::pin!(close_wait);
-                close_wait.as_mut().enable();
-                if close_seen_id.lock().unwrap().is_some() {
-                    return;
-                }
-                close_wait.await;
-            }
-        })
-        .await
-        .expect("cancelled shared open must close the newly opened remote session once session/new replies");
-        assert_eq!(close_seen_id.lock().unwrap().as_deref(), Some("sess-orphan-check"));
+        // The answer that comes all the same opens a session nobody holds: it is closed.
+        let _ = answer.send(());
+        assert_eq!(closed_rx.await.expect("session/close"), "sess-orphan-check");
         assert!(!killed.load(Ordering::SeqCst), "sibling must keep the live shared server running");
-
+        assert!(!sibling.gone().is_cancelled());
+        drop(sibling_turn);
         driver.await.unwrap();
         drop(event_tx);
     }
 
+    /// [`ScriptedAgent`] whose input refuses every write once `closed` is set, as the pipe of an agent that closed its
+    /// stdin refuses it while the agent goes on writing.
+    struct InputClosing {
+        agent: ScriptedAgent,
+        closed: AtomicBool,
+    }
+
+    #[async_trait]
+    impl ProcessManager for InputClosing {
+        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+            self.agent.spawn(request).await
+        }
+
+        fn subscribe(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.agent.subscribe(handle, from_seq)
+        }
+
+        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.agent.subscribe_holding(handle, from_seq)
+        }
+
+        async fn write_stdin(&self, handle: &ProcessHandle, bytes: Vec<u8>) -> Result<(), ProcessError> {
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(ProcessError::StdinClosed);
+            }
+            self.agent.write_stdin(handle, bytes).await
+        }
+
+        fn close_stdin(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+            self.agent.close_stdin(handle)
+        }
+
+        fn resize_pty(&self, handle: &ProcessHandle, size: PtySize) -> Result<(), ProcessError> {
+            self.agent.resize_pty(handle, size)
+        }
+
+        fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+            self.agent.kill(handle)
+        }
+
+        fn list(&self) -> Vec<ProcessInfo> {
+            self.agent.list()
+        }
+    }
+
+    /// The answer to `initialize` of a server that closes sessions, for the request `init`.
+    fn initialized(init: &Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": init["id"],
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": { "name": "fake", "version": "1.5.2" },
+                "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+            }
+        })
+    }
+
+    /// A search opened on a shared server whose input refuses its `session/new` fails with that reason, alone: the server
+    /// is neither killed nor retired, the open is tried once, and the sibling the server still streams to gets what it
+    /// writes, its answer included.
     #[tokio::test]
-    async fn dropping_search_future_during_inflight_refusal_write_preserves_sibling() {
+    async fn a_search_whose_open_the_servers_input_refuses_fails_alone_while_the_sibling_streams_on() {
         let _ = mixdog_rt::testing::tokens();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (written_tx, mut written_rx) = mpsc::unbounded_channel();
         let killed = Arc::new(AtomicBool::new(false));
-        let gate_entered = Arc::new(tokio::sync::Notify::new());
-        let gate_release = Arc::new(tokio::sync::Notify::new());
-        let manager = Arc::new(GatedScriptedAgent {
-            events: Mutex::new(Some(event_rx)),
-            written_tx,
-            written_buf: Mutex::new(String::new()),
-            killed: killed.clone(),
-            gate_match: Box::new(|val| val["id"] == 89),
-            gate_entered: gate_entered.clone(),
-            gate_release: gate_release.clone(),
-            gate_armed: AtomicBool::new(true),
-        });
-        let files = Arc::new(TrackingFiles::new());
-        let agents = test_agents_for_search(files, manager);
+        let agent = ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() };
+        let manager = Arc::new(InputClosing { agent, closed: AtomicBool::new(false) });
+        let agents = test_agents_for_search(Arc::new(TrackingFiles::new()), manager.clone());
         let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
         let program = crate::session::Program::at("fake-agent");
+        let mut seq = 0u64;
 
-        let replies = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let replies_notify = Arc::new(tokio::sync::Notify::new());
-        let driver_tx = event_tx.clone();
-        let driver_replies = replies.clone();
-        let driver_replies_notify = replies_notify.clone();
-        let driver = tokio::spawn(async move {
-            let mut seq = 0u64;
+        let answering = async {
             let init = written_rx.recv().await.expect("initialize");
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": init["id"],
-                    "result": {
-                        "protocolVersion": 1,
-                        "agentInfo": { "name": "fake", "version": "1.5.2" },
-                        "agentCapabilities": { "sessionCapabilities": { "close": {} } }
-                    }
-                }),
-            );
-            let new_sess = written_rx.recv().await.expect("session/new");
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": new_sess["id"],
-                    "result": { "sessionId": "sess-inflight-refusal" }
-                }),
-            );
-            let prompt = written_rx.recv().await.expect("session/prompt");
-            assert_eq!(prompt["method"], "session/prompt");
-
-            // Emit a disallowed tool permission RPC (id 89) to trigger a real in-flight refusal write,
-            // followed immediately by a queued second permission RPC (id 90).
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 89,
-                    "method": "session/request_permission",
-                    "params": {
-                        "sessionId": "sess-inflight-refusal",
-                        "toolCall": { "toolCallId": "cmd-1", "name": "run_command", "kind": "execute", "rawInput": { "command": "echo hi" } },
-                        "options": [
-                            { "optionId": "allow", "kind": "allow_once" },
-                            { "optionId": "reject", "kind": "reject_once" }
-                        ]
-                    }
-                }),
-            );
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 90,
-                    "method": "session/request_permission",
-                    "params": {
-                        "sessionId": "sess-inflight-refusal",
-                        "toolCall": { "toolCallId": "ws-2", "name": "search_web", "kind": "search", "rawInput": { "query": "rust" } },
-                        "options": [
-                            { "optionId": "allow", "kind": "allow_once" },
-                            { "optionId": "reject", "kind": "reject_once" }
-                        ]
-                    }
-                }),
-            );
-
-            while let Some(msg) = written_rx.recv().await {
-                if msg["method"] == "session/close" {
-                    emit_json(&driver_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": msg["id"], "result": {} }));
-                }
-                driver_replies.lock().unwrap().push(msg);
-                driver_replies_notify.notify_waiters();
-            }
-        });
-
-        let (warm_lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
+            emit_json(&event_tx, &mut seq, initialized(&init));
+        };
+        let (warmed, ()) = tokio::join!(agents.shared_server(&official, &program), answering);
+        let (warm_lease, _) = warmed.expect("shared server");
         let server = warm_lease.server().clone();
         let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
         server.register(&sibling);
+        let (_, mut stream) = sibling.attach(true);
+        let prompt = sibling.prompt(vec![json!({ "type": "text", "text": "work" })]).await.expect("the sibling's prompt");
+        assert_eq!(written_rx.recv().await.expect("the prompt")["method"], "session/prompt");
+        drop(warm_lease);
+
+        // The agent closes its stdin and goes on with the sibling's turn.
+        manager.closed.store(true, Ordering::SeqCst);
+        let err = AgentWebSearch::new(agents.clone()).search(sample_request(), &CancellationToken::new()).await.expect_err("the open fails");
+        assert!(err.message.contains("the agent's input could not be written"), "{}", err.message);
+        assert!(!killed.load(Ordering::SeqCst), "an open that failed ends no server");
+        assert!(!sibling.gone().is_cancelled() && !server.connection.exited().is_cancelled());
+        assert_eq!(agents.shared_leases(&official.id), Some(0), "the server is still the one in use");
+
+        let update = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "still here" } });
+        emit_json(&event_tx, &mut seq, json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "sess-sibling", "update": update } }));
+        emit_json(&event_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": prompt, "result": { "stopReason": "end_turn" } }));
+        assert!(matches!(stream.recv().await, Some(Incoming::Notification { method, .. }) if method == "session/update"));
+        assert!(matches!(stream.recv().await, Some(Incoming::Response { id, result: Ok(_) }) if id == prompt));
+        drop(event_tx);
+    }
+
+    /// A shared server that exits after the sibling's answer was read hands that answer to the sibling before its sessions
+    /// are told the server is gone, and the open that waited on it fails with the exit and what the agent said, tried once.
+    #[tokio::test]
+    async fn an_exit_after_a_siblings_answer_was_read_delivers_that_answer_first_and_fails_the_open_with_the_exit() {
+        let _ = mixdog_rt::testing::tokens();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (written_tx, mut written_rx) = mpsc::unbounded_channel();
+        let killed = Arc::new(AtomicBool::new(false));
+        let manager =
+            Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() });
+        let agents = test_agents_for_search(Arc::new(TrackingFiles::new()), manager);
+        let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
+        let program = crate::session::Program::at("fake-agent");
+        let mut seq = 0u64;
+
+        let answering = async {
+            let init = written_rx.recv().await.expect("initialize");
+            emit_json(&event_tx, &mut seq, initialized(&init));
+        };
+        let (warmed, ()) = tokio::join!(agents.shared_server(&official, &program), answering);
+        let (warm_lease, _) = warmed.expect("shared server");
+        let server = warm_lease.server().clone();
+        let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
+        server.register(&sibling);
+        let (_, mut stream) = sibling.attach(true);
+        let prompt = sibling.prompt(vec![json!({ "type": "text", "text": "work" })]).await.expect("the sibling's prompt");
+        assert_eq!(written_rx.recv().await.expect("the prompt")["method"], "session/prompt");
         drop(warm_lease);
 
         let backend = AgentWebSearch::new(agents.clone());
         let cancel = CancellationToken::new();
-        let mut request = sample_request();
-        request.model = DEFAULT_MODEL.into();
-
-        // Drive the real search future until the refusal write for id 89 enters `write_stdin`.
-        let entered = gate_entered.notified();
-        tokio::pin!(entered);
-        entered.as_mut().enable();
-        let mut search_fut = Box::pin(backend.search(request, &cancel));
+        let mut search_fut = Box::pin(backend.search(sample_request(), &cancel));
         tokio::select! {
-            biased;
-            () = entered => {}
-            _ = search_fut.as_mut() => panic!("search should suspend inside the gated refusal write"),
+            _ = search_fut.as_mut() => panic!("the search waits for its session/new"),
+            sent = written_rx.recv() => assert_eq!(sent.expect("session/new")["method"], "session/new"),
         }
+        // The agent answers the sibling, says why it ends, and exits, all read before the exit is handled.
+        let said = ProcessEvent::Output { seq: 0, stream: mixdog_core_api::domain::process::OutputStream::Stderr, bytes: b"the agent crashed\n".to_vec() };
+        let _ = event_tx.send(said);
+        emit_json(&event_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": prompt, "result": { "stopReason": "end_turn" } }));
+        let exit = mixdog_core_api::domain::process::ProcessExit { status: mixdog_core_api::domain::process::ExitStatus::Code(1), killed: None };
+        let _ = event_tx.send(ProcessEvent::Exited { seq: 0, exit });
 
-        // Drop the search future mid-refusal-write: must NOT break the shared connection or kill siblings!
-        drop(search_fut);
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        assert!(!killed.load(Ordering::SeqCst), "dropping during an in-flight refusal write must not kill the shared server");
-        assert!(!sibling.gone().is_cancelled(), "sibling session must remain alive while refusal write is in flight");
-
-        // Unblock the refusal write and verify both RPCs receive responses before session/close.
-        gate_release.notify_waiters();
-
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let wait = replies_notify.notified();
-                tokio::pin!(wait);
-                wait.as_mut().enable();
-                let seen = replies.lock().unwrap().clone();
-                let pos_89 = seen.iter().position(|m| m["id"] == 89 && m["result"]["outcome"]["optionId"] == "reject");
-                let pos_90 = seen.iter().position(|m| m["id"] == 90 && m["result"]["outcome"]["outcome"] == "cancelled");
-                let pos_close = seen.iter().position(|m| m["method"] == "session/close" && m["params"]["sessionId"] == "sess-inflight-refusal");
-                if let (Some(p89), Some(p90), Some(pclose)) = (pos_89, pos_90, pos_close) {
-                    assert!(p89 < pclose && p90 < pclose, "both refusal replies must finish before session/close: {seen:?}");
-                    return;
-                }
-                wait.await;
-            }
-        })
-        .await
-        .expect("dropping mid-refusal-write must finish in-flight refusal and queued refusal before session/close");
-
-        assert!(!killed.load(Ordering::SeqCst), "sibling must keep live shared connection alive");
-        assert!(!sibling.gone().is_cancelled());
-
+        let err = search_fut.await.expect_err("the open fails with the exit");
+        assert!(err.message.contains("the agent process ended: the agent crashed"), "{}", err.message);
+        sibling.gone().cancelled().await;
+        assert!(
+            matches!(stream.try_recv(), Ok(Incoming::Response { id, result: Ok(_) }) if id == prompt),
+            "the sibling's answer was delivered before it was told the server is gone"
+        );
+        assert!(!killed.load(Ordering::SeqCst), "nothing ended the server: it exited");
         drop(event_tx);
-        driver.abort();
     }
 
+    /// [`ScriptedAgent`] whose input has no room at once for the answer to the agent's request `refused` (the manager's
+    /// non-blocking write to a full input queue), and takes it once it waits for room.
+    struct NoRoomFor {
+        agent: ScriptedAgent,
+        refused: Value,
+    }
+
+    #[async_trait]
+    impl ProcessManager for NoRoomFor {
+        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+            self.agent.spawn(request).await
+        }
+
+        fn subscribe(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.agent.subscribe(handle, from_seq)
+        }
+
+        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.agent.subscribe_holding(handle, from_seq)
+        }
+
+        async fn write_stdin(&self, handle: &ProcessHandle, bytes: Vec<u8>) -> Result<(), ProcessError> {
+            let line = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+            if line.get("method").is_none() && line["id"] == self.refused {
+                return Err(ProcessError::Overloaded { queue: mixdog_core_api::domain::process::ProcessQueue::Input });
+            }
+            self.agent.write_stdin(handle, bytes).await
+        }
+
+        async fn write_stdin_whole(&self, handle: &ProcessHandle, bytes: Vec<u8>) -> Result<(), ProcessError> {
+            self.agent.write_stdin(handle, bytes).await
+        }
+
+        fn close_stdin(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+            self.agent.close_stdin(handle)
+        }
+
+        fn resize_pty(&self, handle: &ProcessHandle, size: PtySize) -> Result<(), ProcessError> {
+            self.agent.resize_pty(handle, size)
+        }
+
+        fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+            self.agent.kill(handle)
+        }
+
+        fn list(&self) -> Vec<ProcessInfo> {
+            self.agent.list()
+        }
+    }
+
+    /// A search whose answer to the agent's question the shared server's input has no room for at once has it go in once
+    /// it waited for room, and runs to the agent's own end: nothing gives it up, the server is neither killed nor retired,
+    /// and the sibling at work on the server gets what the agent sends it and has its own answer go in.
+    #[tokio::test]
+    async fn a_search_whose_answer_the_servers_input_has_no_room_for_at_once_goes_on_while_the_sibling_works_on() {
+        let _ = mixdog_rt::testing::tokens();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (written_tx, mut written_rx) = mpsc::unbounded_channel();
+        let killed = Arc::new(AtomicBool::new(false));
+        let agent = ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() };
+        let agents = test_agents_for_search(Arc::new(TrackingFiles::new()), Arc::new(NoRoomFor { agent, refused: json!(95) }));
+        let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
+        let program = crate::session::Program::at("fake-agent");
+        let mut seq = 0u64;
+
+        let answering = async {
+            let init = written_rx.recv().await.expect("initialize");
+            emit_json(&event_tx, &mut seq, initialized(&init));
+        };
+        let (warmed, ()) = tokio::join!(agents.shared_server(&official, &program), answering);
+        let (warm_lease, _) = warmed.expect("shared server");
+        let server = warm_lease.server().clone();
+        let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
+        server.register(&sibling);
+        let (_, mut stream) = sibling.attach(true);
+        let prompt = sibling.prompt(vec![json!({ "type": "text", "text": "work" })]).await.expect("the sibling's prompt");
+        assert_eq!(written_rx.recv().await.expect("the prompt")["method"], "session/prompt");
+        drop(warm_lease);
+
+        let mut request = sample_request();
+        request.model = DEFAULT_MODEL.into();
+        let asking = async {
+            let new = written_rx.recv().await.expect("session/new");
+            assert_eq!(new["method"], "session/new");
+            emit_json(&event_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": new["id"], "result": { "sessionId": "sess-search" } }));
+            let prompted = written_rx.recv().await.expect("the search's prompt");
+            assert_eq!(prompted["method"], "session/prompt");
+            emit_json(
+                &event_tx,
+                &mut seq,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 95,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": "sess-search",
+                        "toolCall": { "toolCallId": "cmd-1", "name": "run_command", "kind": "execute", "rawInput": { "command": "echo hi" } },
+                        "options": [{ "optionId": "allow", "kind": "allow_once" }, { "optionId": "reject", "kind": "reject_once" }]
+                    }
+                }),
+            );
+            let answer = written_rx.recv().await.expect("the answer to the agent's question");
+            assert!(answer.get("method").is_none() && answer["id"] == 95, "{answer}");
+            emit_json(&event_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": prompted["id"], "result": { "stopReason": "end_turn" } }));
+            let close = written_rx.recv().await.expect("the search session's close");
+            assert_eq!(close["method"], "session/close", "{close}");
+            emit_json(&event_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": close["id"], "result": {} }));
+        };
+        let (backend, cancel) = (AgentWebSearch::new(agents.clone()), CancellationToken::new());
+        let (searched, ()) = tokio::join!(backend.search(request, &cancel), asking);
+        let err = searched.expect_err("a search with no search_web call ends refused");
+        assert_eq!(err.kind, AcpSearchErrorKind::Refusal, "the search ran to the agent's own end: {}", err.message);
+        assert!(!killed.load(Ordering::SeqCst), "an answer that waited for room ends no server");
+        assert!(!sibling.gone().is_cancelled() && !server.connection.exited().is_cancelled());
+        assert_eq!(agents.shared_leases(&official.id), Some(0), "the server is still the one in use");
+
+        let update = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "still here" } });
+        emit_json(&event_tx, &mut seq, json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "sess-sibling", "update": update } }));
+        emit_json(
+            &event_tx,
+            &mut seq,
+            json!({ "jsonrpc": "2.0", "id": 96, "method": "session/request_permission", "params": { "sessionId": "sess-sibling", "options": [] } }),
+        );
+        assert!(matches!(stream.recv().await, Some(Incoming::Notification { method, .. }) if method == "session/update"));
+        assert!(matches!(stream.recv().await, Some(Incoming::Request { id, .. }) if id == json!(96)));
+        assert!(sibling.answer(json!(96), Ok(json!({ "outcome": { "outcome": "cancelled" } }))), "the sibling's answer is given");
+        // The search session's leaving the server after its close asks the agent to close it again.
+        loop {
+            let written = written_rx.recv().await.expect("the sibling's answer");
+            if written.get("method").is_none() && written["id"] == 96 {
+                break;
+            }
+        }
+        emit_json(&event_tx, &mut seq, json!({ "jsonrpc": "2.0", "id": prompt, "result": { "stopReason": "end_turn" } }));
+        assert!(matches!(stream.recv().await, Some(Incoming::Response { id, result: Ok(_) }) if id == prompt));
+        drop(event_tx);
+    }
+
+    /// A search turn's teardown dropped before its task ran still refuses what the agent asked, from the turn's queue and
+    /// its stream, before the session's deferred end closes the session.
     #[tokio::test]
     async fn dropping_search_turn_mid_teardown_finishes_refusals_before_session_end() {
         let _ = mixdog_rt::testing::tokens();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (written_tx, mut written_rx) = mpsc::unbounded_channel();
         let killed = Arc::new(AtomicBool::new(false));
-        let gate_entered = Arc::new(tokio::sync::Notify::new());
-        let gate_release = Arc::new(tokio::sync::Notify::new());
-        let manager = Arc::new(GatedScriptedAgent {
-            events: Mutex::new(Some(event_rx)),
-            written_tx,
-            written_buf: Mutex::new(String::new()),
-            killed: killed.clone(),
-            gate_match: Box::new(|val| val["id"] == 91),
-            gate_entered: gate_entered.clone(),
-            gate_release: gate_release.clone(),
-            gate_armed: AtomicBool::new(true),
-        });
+        let manager =
+            Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() });
         let files = Arc::new(TrackingFiles::new());
         let agents = test_agents_for_search(files.clone(), manager);
         let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
@@ -4093,13 +3566,13 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             }
         });
 
-        let (warm_lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
+        let (warm_lease, _) = agents.shared_server(&official, &program).await.expect("shared server");
         let server = warm_lease.server().clone();
         let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
         server.register(&sibling);
         drop(warm_lease);
 
-        let (lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
+        let (lease, _) = agents.shared_server(&official, &program).await.expect("shared server");
         let cwd = AbsPath::new(std::env::current_dir().unwrap()).unwrap();
         let open = Open {
             preset: &search_preset,
@@ -4113,7 +3586,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             handed: None,
             temp: None,
         };
-        let owned = AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), Box::new(|| {}), None).await.ok().expect("open");
+        let owned = AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), Box::new(|| {})).await.ok().expect("open");
         let session = owned.session().clone();
         let thread = ThreadId::from("acp-search:mid-teardown");
         let opening = agents.begin_opening(thread.clone());
@@ -4136,27 +3609,17 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         let _ =
             session.take(Incoming::Request { id: json!(93), method: "session/request_permission".into(), params: json!({ "sessionId": "sess-mid-teardown" }) });
 
-        let entered = gate_entered.notified();
-        tokio::pin!(entered);
-        entered.as_mut().enable();
         {
+            // The teardown's task is spawned on its first poll; the teardown is dropped while it waits for that task.
             let mut td_fut = Box::pin(guard.teardown());
             tokio::select! {
                 biased;
-                () = entered => {}
-                () = td_fut.as_mut() => panic!("teardown should suspend on gated refusal 91"),
+                () = td_fut.as_mut() => {}
+                () = std::future::ready(()) => {}
             }
-            // Drop `td_fut` mid-teardown!
         }
-        // Drop `guard` and `reg` while refusal 91 is still in flight in the non-cancellable cleanup task.
         drop(guard);
         drop(reg);
-
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        assert!(!session.gone().is_cancelled(), "session.end() must stay deferred until all refusals finish");
-        assert!(!replies.lock().unwrap().iter().any(|m| m["method"] == "session/close"), "session/close must not fire before refusals complete");
-
-        gate_release.notify_waiters();
 
         mixdog_rt::time::timeout(Duration::from_secs(2), async {
             loop {
@@ -4270,7 +3733,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             }
         });
 
-        let (warm_lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
+        let (warm_lease, _) = agents.shared_server(&official, &program).await.expect("shared server");
         let server = warm_lease.server().clone();
         let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
         server.register(&sibling);
@@ -4321,112 +3784,6 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         assert!(!killed.load(Ordering::SeqCst), "sibling must keep live shared connection alive");
         assert!(!sibling.gone().is_cancelled());
 
-        drop(event_tx);
-        driver.abort();
-    }
-
-    #[tokio::test]
-    async fn dropping_search_future_during_grant_writing_breaks_connection_synchronously() {
-        let _ = mixdog_rt::testing::tokens();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let (written_tx, mut written_rx) = mpsc::unbounded_channel();
-        let killed = Arc::new(AtomicBool::new(false));
-        let gate_entered = Arc::new(tokio::sync::Notify::new());
-        let gate_release = Arc::new(tokio::sync::Notify::new());
-        let manager = Arc::new(GatedScriptedAgent {
-            events: Mutex::new(Some(event_rx)),
-            written_tx,
-            written_buf: Mutex::new(String::new()),
-            killed: killed.clone(),
-            gate_match: Box::new(|val| val["id"] == 77 && val["result"]["outcome"]["optionId"] == "allow"),
-            gate_entered: gate_entered.clone(),
-            gate_release: gate_release.clone(),
-            gate_armed: AtomicBool::new(true),
-        });
-        let files = Arc::new(TrackingFiles::new());
-        let agents = test_agents_for_search(files, manager);
-        let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
-        let program = crate::session::Program::at("fake-agent");
-
-        let driver_tx = event_tx.clone();
-        let driver = tokio::spawn(async move {
-            let mut seq = 0u64;
-            let init = written_rx.recv().await.expect("initialize");
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": init["id"],
-                    "result": {
-                        "protocolVersion": 1,
-                        "agentInfo": { "name": "fake", "version": "1.5.2" },
-                        "agentCapabilities": { "sessionCapabilities": { "close": {} } }
-                    }
-                }),
-            );
-            let new_sess = written_rx.recv().await.expect("session/new");
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": new_sess["id"],
-                    "result": { "sessionId": "sess-grant-drop" }
-                }),
-            );
-            let prompt = written_rx.recv().await.expect("session/prompt");
-            assert_eq!(prompt["method"], "session/prompt");
-
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 77,
-                    "method": "session/request_permission",
-                    "params": {
-                        "sessionId": "sess-grant-drop",
-                        "toolCall": { "toolCallId": "ws-grant-1", "name": "search_web", "kind": "search", "rawInput": { "query": "rust" } },
-                        "options": [
-                            { "optionId": "allow", "kind": "allow_once" },
-                            { "optionId": "reject", "kind": "reject_once" }
-                        ]
-                    }
-                }),
-            );
-            while written_rx.recv().await.is_some() {}
-        });
-
-        let (warm_lease, _) = agents.shared_server_bounded(&official, &program, None).await.expect("shared server");
-        let server = warm_lease.server().clone();
-        let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
-        server.register(&sibling);
-        drop(warm_lease);
-
-        let backend = AgentWebSearch::new(agents);
-        let cancel = CancellationToken::new();
-        let mut request = sample_request();
-        request.model = DEFAULT_MODEL.into();
-
-        let entered = gate_entered.notified();
-        tokio::pin!(entered);
-        entered.as_mut().enable();
-        let mut search_fut = Box::pin(backend.search(request, &cancel));
-        tokio::select! {
-            biased;
-            () = entered => {}
-            _ = search_fut.as_mut() => panic!("search should suspend inside the gated grant write"),
-        }
-
-        assert!(!killed.load(Ordering::SeqCst), "connection must still be alive before drop");
-
-        // Dropping while `GRANT_WRITING` is in flight must synchronously break/kill the connection inside `Drop`,
-        // BEFORE any spawned async teardown task is polled.
-        drop(search_fut);
-        assert!(killed.load(Ordering::SeqCst), "dropping SearchTurnGuard during GRANT_WRITING must break the connection synchronously inside Drop");
-
-        gate_release.notify_waiters();
         drop(event_tx);
         driver.abort();
     }
@@ -4484,97 +3841,6 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         let (answer, is_grant) = decide_search_permission(&clean, &mut state);
         assert!(is_grant, "clean search_web request must still be granted");
         assert_eq!(answer["outcome"]["optionId"], "allow");
-    }
-
-    #[tokio::test]
-    async fn search_active_refusal_write_on_stalled_stdin_exits_bounded() {
-        let _ = mixdog_rt::testing::tokens();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let (written_tx, mut written_rx) = mpsc::unbounded_channel();
-        let killed = Arc::new(AtomicBool::new(false));
-        let gate_entered = Arc::new(tokio::sync::Notify::new());
-        let gate_release = Arc::new(tokio::sync::Notify::new());
-        let manager = Arc::new(GatedScriptedAgent {
-            events: Mutex::new(Some(event_rx)),
-            written_tx,
-            written_buf: Mutex::new(String::new()),
-            killed: killed.clone(),
-            gate_match: Box::new(|val| val["id"] == 95),
-            gate_entered: gate_entered.clone(),
-            gate_release: gate_release.clone(),
-            gate_armed: AtomicBool::new(true),
-        });
-        let files = Arc::new(TrackingFiles::new());
-        let agents = test_agents_for_search(files, manager);
-
-        let driver_tx = event_tx.clone();
-        let driver = tokio::spawn(async move {
-            let mut seq = 0u64;
-            let init = written_rx.recv().await.expect("initialize");
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": init["id"],
-                    "result": {
-                        "protocolVersion": 1,
-                        "agentInfo": { "name": "fake", "version": "1.5.2" },
-                        "agentCapabilities": { "sessionCapabilities": { "close": {} } }
-                    }
-                }),
-            );
-            let new_sess = written_rx.recv().await.expect("session/new");
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": new_sess["id"],
-                    "result": { "sessionId": "sess-stalled-refusal" }
-                }),
-            );
-            let prompt = written_rx.recv().await.expect("session/prompt");
-            assert_eq!(prompt["method"], "session/prompt");
-
-            // Trigger an active refusal write whose stdin write stalls indefinitely.
-            emit_json(
-                &driver_tx,
-                &mut seq,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 95,
-                    "method": "session/request_permission",
-                    "params": {
-                        "sessionId": "sess-stalled-refusal",
-                        "toolCall": { "toolCallId": "cmd-stall", "name": "run_command", "kind": "execute", "rawInput": { "CommandLine": "id" } },
-                        "options": [
-                            { "optionId": "allow", "kind": "allow_once" },
-                            { "optionId": "reject", "kind": "reject_once" }
-                        ]
-                    }
-                }),
-            );
-            while written_rx.recv().await.is_some() {}
-        });
-
-        let backend = AgentWebSearch::new(agents);
-        let cancel = CancellationToken::new();
-        let mut request = sample_request();
-        request.model = DEFAULT_MODEL.into();
-
-        // Without releasing `gate_release`, the active refusal write must time out under RefuseBudget,
-        // break the stalled connection, and return an error within a bounded duration.
-        let result = mixdog_rt::time::timeout(Duration::from_secs(2), backend.search(request, &cancel))
-            .await
-            .expect("active refusal write on stalled stdin must not hang the search turn");
-        let err = result.expect_err("stalled refusal write must fail the search turn");
-        assert_eq!(err.kind, AcpSearchErrorKind::Failed);
-        assert!(killed.load(Ordering::SeqCst), "stalled stdin during active refusal must break/kill the connection");
-
-        gate_release.notify_waiters();
-        drop(event_tx);
-        driver.abort();
     }
 
     #[tokio::test]
@@ -4660,16 +3926,18 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             }
         });
 
-        let (warm_lease, _) = agents.shared_server_bounded(&load_preset, &program, None).await.expect("shared server");
+        let (warm_lease, _) = agents.shared_server(&load_preset, &program).await.expect("shared server");
         let server = warm_lease.server().clone();
         let sibling = AgentSession::test_shared_session_for(server.clone(), "sess-sibling");
         server.register(&sibling);
+        // The sibling's turn is at work throughout: the opens left beside it leave the server running.
+        let _sibling_at_work = server.enter_use().expect("the sibling's turn on the server");
         drop(warm_lease);
 
         let cwd = AbsPath::new(std::env::current_dir().unwrap()).unwrap();
 
         // Open #1 suspends in `handed.current_digest()` BEFORE sending `session/load`.
-        let (lease1, _) = agents.shared_server_bounded(&load_preset, &program, None).await.expect("shared server 1");
+        let (lease1, _) = agents.shared_server(&load_preset, &program).await.expect("shared server 1");
         let digest1_started = Arc::new(tokio::sync::Notify::new());
         let digest1_release = Arc::new(tokio::sync::Notify::new());
         let open1 = Open {
@@ -4691,7 +3959,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         let wait1 = digest1_started.notified();
         tokio::pin!(wait1);
         wait1.as_mut().enable();
-        let mut open1_fut = Box::pin(AgentSession::open_on_shared_owned(lease1, open1, Arc::new(|| {}), Box::new(|| {}), None));
+        let mut open1_fut = Box::pin(AgentSession::open_on_shared_owned(lease1, open1, Arc::new(|| {}), Box::new(|| {})));
         tokio::select! {
             _ = open1_fut.as_mut() => panic!("open #1 should suspend in tool digest before session/load"),
             () = wait1 => {}
@@ -4703,7 +3971,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
 
         // Open #2 sends `session/load` and is dropped while `session/load` is in flight; when the reply arrives,
         // no spurious `session/close` is emitted against a concurrent Open #3 that completes and registers.
-        let (lease2, _) = agents.shared_server_bounded(&load_preset, &program, None).await.expect("shared server 2");
+        let (lease2, _) = agents.shared_server(&load_preset, &program).await.expect("shared server 2");
         let open2 = Open {
             preset: &load_preset,
             program: &program,
@@ -4719,7 +3987,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         let load1_wait = first_load_seen.notified();
         tokio::pin!(load1_wait);
         load1_wait.as_mut().enable();
-        let mut open2_fut = Box::pin(AgentSession::open_on_shared_owned(lease2, open2, Arc::new(|| {}), Box::new(|| {}), None));
+        let mut open2_fut = Box::pin(AgentSession::open_on_shared_owned(lease2, open2, Arc::new(|| {}), Box::new(|| {})));
         tokio::select! {
             _ = open2_fut.as_mut() => panic!("open #2 should wait for session/load reply"),
             () = load1_wait => {}
@@ -4728,7 +3996,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         release_first_load.notify_waiters();
 
         // Open #3 completes `session/load` and registers cleanly right after.
-        let (lease3, _) = agents.shared_server_bounded(&load_preset, &program, None).await.expect("shared server 3");
+        let (lease3, _) = agents.shared_server(&load_preset, &program).await.expect("shared server 3");
         let open3 = Open {
             preset: &load_preset,
             program: &program,
@@ -4741,12 +4009,11 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             handed: None,
             temp: None,
         };
-        let owned3 =
-            mixdog_rt::time::timeout(Duration::from_secs(2), AgentSession::open_on_shared_owned(lease3, open3, Arc::new(|| {}), Box::new(|| {}), None))
-                .await
-                .expect("open #3 should finish promptly")
-                .ok()
-                .expect("open #3 should register cleanly");
+        let owned3 = mixdog_rt::time::timeout(Duration::from_secs(2), AgentSession::open_on_shared_owned(lease3, open3, Arc::new(|| {}), Box::new(|| {})))
+            .await
+            .expect("open #3 should finish promptly")
+            .ok()
+            .expect("open #3 should register cleanly");
         tokio::time::sleep(Duration::from_millis(40)).await;
 
         assert_eq!(loads_seen.load(Ordering::SeqCst), 2, "only Open #2 and Open #3 should send session/load");

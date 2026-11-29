@@ -15,7 +15,7 @@ import { isContactAgentRow, MIXY_AGENT_ID } from '../shared/agent-contacts';
 import { AgentAvatar } from './agent-avatar';
 import { useLeadAvatar } from './lead-avatar-store';
 import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import { mixyAvatar } from './mixy-identity';
 import { bindCardKeys, cardKeysChanged, isTypingTarget, ownsKeyboard, watchCardKeyOwner } from './question-card-keys';
@@ -123,7 +123,7 @@ export interface ApprovalPromptProps {
   onClose?: () => void;
   /** Replaces the buttons: how it ended ("Allowed from Pixel"). */
   status?: string;
-  error?: string;
+  error?: ScreenNotice;
   busy?: boolean;
   kind?: string;
   agentMode?: boolean;
@@ -510,7 +510,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
       )}
       {preview && <div className="approval-preview">{preview}</div>}
       {children}
-      {error && <ErrorNotice error={error} />}
+      {error && <ErrorNotice {...screenNoticeProps(error)} />}
       {status ? (
         <p className="approval-status" role="status">
           {status}

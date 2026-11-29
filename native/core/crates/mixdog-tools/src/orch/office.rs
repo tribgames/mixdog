@@ -60,12 +60,24 @@ pub const ACTIONS: [&str; 24] = [
     "finalize",
     "close",
 ];
-/// Actions that only look at the document.
-const READ_ONLY_ACTIONS: [&str; 8] = ["snapshot", "get", "query", "issues", "validate", "describe", "render", "qa"];
+/// Actions that never write user documents on their own.
+const READ_ONLY_ACTIONS: [&str; 8] = ["detect", "transactions", "describe", "snapshot", "get", "diff", "issues", "validate"];
 
-/// Whether a call may change a file (`qa` with `autoFix` repairs the document).
+fn has_output_path(args: &Value) -> bool {
+    args.get("output").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())
+}
+
+/// Whether a call may change a file outside the session data directory (`query`/`render`/`qa` write when given an
+/// explicit `output`, and `qa` with `autoFix` repairs the document).
 pub fn writes(action: &str, args: &Value) -> bool {
-    !READ_ONLY_ACTIONS.contains(&action) || args.get("autoFix") == Some(&Value::Bool(true))
+    if READ_ONLY_ACTIONS.contains(&action) {
+        return false;
+    }
+    match action {
+        "query" | "render" => has_output_path(args),
+        "qa" => args.get("autoFix") == Some(&Value::Bool(true)) || has_output_path(args),
+        _ => true,
+    }
 }
 
 /// One side of a written file.
@@ -268,6 +280,20 @@ mod tests {
         assert!(!writes("snapshot", &json!({})));
         assert!(writes("qa", &json!({"autoFix": true})));
         assert!(writes("batch", &json!({})));
+    }
+
+    #[test]
+    fn writes_classifies_read_only_and_output_writing_actions() {
+        assert!(!writes("detect", &json!({})));
+        assert!(!writes("transactions", &json!({})));
+        assert!(!writes("describe", &json!({})));
+        assert!(!writes("render", &json!({})));
+        assert!(writes("render", &json!({ "output": "out.pdf" })));
+        assert!(!writes("qa", &json!({})));
+        assert!(writes("qa", &json!({ "output": "out.pdf" })));
+        assert!(writes("qa", &json!({ "autoFix": true })));
+        assert!(!writes("query", &json!({ "queryKind": "pdf-tables" })));
+        assert!(writes("query", &json!({ "queryKind": "pdf-tables", "output": "tables_dir" })));
     }
 
     #[test]

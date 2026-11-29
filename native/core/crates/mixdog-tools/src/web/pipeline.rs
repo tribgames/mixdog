@@ -15,7 +15,9 @@ use url::Url;
 use super::error::FetchError;
 use super::error::FetchKind;
 use super::extract::assert_readable;
+use super::http::DocumentBody;
 use super::http::Fetcher;
+use super::http::HopOutcome;
 use super::http::Redirect;
 use super::http::Session;
 use super::http::meta_refresh_target;
@@ -25,6 +27,12 @@ const HOST_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_META_REFRESH: usize = 3;
 pub const HTTP_STAGE: &str = "http";
 pub const RENDER_STAGE: &str = "puppeteer";
+
+#[derive(Clone, Debug)]
+pub struct BinaryPayload {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
 
 /// What a stage produced.
 #[derive(Clone, Debug, Default)]
@@ -41,6 +49,19 @@ pub struct StagePage {
     /// Node's `redirects`: the HTTP stage records them (an empty list included), the browser
     /// stage has none.
     pub redirects: Option<Vec<Redirect>>,
+    /// The HTTP response body exceeded `MAX_BODY_BYTES` and was cut at the cap.
+    pub truncated: bool,
+    /// Cookies were set during the fetch chain; never shared under another URL's cache key.
+    pub has_cookies: bool,
+    /// Present for non-text responses whose raw bytes are saved to session storage.
+    pub binary: Option<BinaryPayload>,
+}
+
+/// Resolves a cookieless redirect hop against the shared cache and in-flight table so each
+/// final URL in a batch is fetched at most once.
+#[async_trait]
+pub trait HopResolver: Send + Sync {
+    async fn resolve(&self, from: &str, target: &Url, hops: usize) -> Result<Option<StagePage>, FetchError>;
 }
 
 /// The browser-rendered stage (implemented over the core CDP client).
@@ -76,6 +97,9 @@ pub struct Page {
     pub excerpt: String,
     pub excerpt_json_len: usize,
     pub redirects: Option<Vec<Redirect>>,
+    pub truncated: bool,
+    pub has_cookies: bool,
+    pub binary: Option<BinaryPayload>,
     pub failures: Vec<Failure>,
     pub attempts: Vec<Attempt>,
 }
@@ -102,9 +126,29 @@ impl Page {
             excerpt_json_len: mixdog_js::utf16_len(&mixdog_js::json_stringify(&serde_json::json!(excerpt))),
             excerpt,
             redirects,
+            truncated: payload.get("truncated").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            has_cookies: false,
+            binary: None,
             failures,
             attempts,
         })
+    }
+
+    pub(super) fn to_stage(&self) -> StagePage {
+        StagePage {
+            url: self.url.clone(),
+            title: self.title.clone(),
+            content: self.content.clone(),
+            extractor: self.extractor.clone(),
+            format: self.format.clone(),
+            content_type: self.content_type.clone(),
+            excerpt: self.excerpt.clone(),
+            excerpt_json_len: self.excerpt_json_len,
+            redirects: self.redirects.clone(),
+            truncated: self.truncated,
+            has_cookies: self.has_cookies,
+            binary: self.binary.clone(),
+        }
     }
 }
 
@@ -148,12 +192,10 @@ fn redirects_from_node(hops: &[serde_json::Value]) -> Option<Vec<Redirect>> {
         .collect()
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PipelineFailure {
     pub error: FetchError,
     pub code: &'static str,
-    pub failures: Vec<Failure>,
-    pub attempts: Vec<Attempt>,
 }
 
 #[derive(Default)]
@@ -244,10 +286,6 @@ fn retryable_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
 }
 
-fn is_challenge(error: &FetchError) -> bool {
-    error.kind == FetchKind::Challenge && !matches!(error.status, Some(401 | 429))
-}
-
 impl Pipeline {
     pub fn new(fetcher: Arc<Fetcher>, renderer: Option<Arc<dyn PageRenderer>>) -> Self {
         Self { fetcher, renderer, pacer: HostPacer::default() }
@@ -255,11 +293,17 @@ impl Pipeline {
 
     /// Runs the stages within `budget`. A caller cancel or the total deadline cuts the running attempt, which is
     /// traced with the cut (Node aborts the stage with the abort reason); the run then fails with that reason.
-    #[allow(clippy::result_large_err, reason = "PipelineFailure retains the existing fetch failure trace; avoid boxing solely for this lint.")]
-    pub async fn run(&self, url: &Url, budget: Duration, cancel: &CancelView) -> Result<Page, PipelineFailure> {
+    pub async fn run_with_resolver(
+        &self,
+        url: &Url,
+        budget: Duration,
+        cancel: &CancelView,
+        hops: usize,
+        resolver: Option<&dyn HopResolver>,
+    ) -> Result<Page, PipelineFailure> {
         let cut = Cut { deadline: Instant::now() + budget, budget, cancel };
         let mut trace = Trace::default();
-        let outcome = self.run_stages(url, &cut, &mut trace).await;
+        let outcome = self.run_stages(url, &cut, &mut trace, hops, resolver).await;
         match outcome {
             Ok(page) => Ok(Page { failures: trace.failures, attempts: trace.attempts, ..page }),
             Err(mut error) => {
@@ -272,27 +316,24 @@ impl Pipeline {
                 {
                     error = cut.total();
                 }
-                Err(PipelineFailure { code: error.code(), error, failures: trace.failures, attempts: trace.attempts })
+                Err(PipelineFailure { code: error.code(), error })
             }
         }
     }
 
-    async fn run_stages(&self, url: &Url, cut: &Cut<'_>, trace: &mut Trace) -> Result<Page, FetchError> {
+    async fn run_stages(&self, url: &Url, cut: &Cut<'_>, trace: &mut Trace, hops: usize, resolver: Option<&dyn HopResolver>) -> Result<Page, FetchError> {
         let deadline = cut.deadline;
         let mut last: Option<FetchError> = None;
         for retry in 0..2 {
-            match self.attempt(HTTP_STAGE, url, cut, trace).await {
+            match self.attempt(HTTP_STAGE, url, cut, trace, hops, resolver).await {
                 Ok(page) => return Ok(page),
                 Err(error) => {
                     if cut.cancel.is_cancelled() || Instant::now() >= deadline {
                         return Err(error);
                     }
-                    if error.kind == FetchKind::Policy {
+                    // Policy blocks and Cloudflare challenges cannot be solved by retries or the browser render stage.
+                    if matches!(error.kind, FetchKind::Policy | FetchKind::Challenge) {
                         return Err(error);
-                    }
-                    if is_challenge(&error) {
-                        last = Some(error);
-                        break;
                     }
                     if let Some(status) = error.status
                         && !retryable_status(status)
@@ -319,16 +360,24 @@ impl Pipeline {
         }
         let last = last.expect("the loop exits with an error");
         // Rendering does not fix a rate limit or a failing upstream server.
-        if last.status.is_some_and(|status| status != 403) && !is_challenge(&last) {
+        if last.status.is_some_and(|status| status != 403) {
             return Err(last);
         }
         if self.renderer.is_none() {
             return Err(last);
         }
-        self.attempt(RENDER_STAGE, url, cut, trace).await
+        self.attempt(RENDER_STAGE, url, cut, trace, hops, None).await
     }
 
-    async fn attempt(&self, stage: &'static str, url: &Url, cut: &Cut<'_>, trace: &mut Trace) -> Result<Page, FetchError> {
+    async fn attempt(
+        &self,
+        stage: &'static str,
+        url: &Url,
+        cut: &Cut<'_>,
+        trace: &mut Trace,
+        hops: usize,
+        resolver: Option<&dyn HopResolver>,
+    ) -> Result<Page, FetchError> {
         // An attempt that never starts is not traced.
         if cut.cancel.is_cancelled() {
             return Err(cut.aborted());
@@ -338,20 +387,21 @@ impl Pipeline {
         }
         let deadline = cut.deadline;
         let started = Instant::now();
-        let host = url.host_str().unwrap_or_default().to_string();
-        let work = self.pacer.run(&host, async {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let budget = if stage == HTTP_STAGE {
-                Duration::from_millis(12_000.min((remaining.as_millis() as f64 * 0.45).floor() as u64).max(1))
-            } else {
-                remaining.max(Duration::from_millis(1))
-            };
-            let page = mixdog_rt::time::timeout(budget, self.execute(stage, url, budget))
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let budget = if stage == HTTP_STAGE {
+            Duration::from_millis(12_000.min((remaining.as_millis() as f64 * 0.45).floor() as u64).max(1))
+        } else {
+            remaining.max(Duration::from_millis(1))
+        };
+        let work = async {
+            let page = mixdog_rt::time::timeout(budget, self.execute(stage, url, budget, hops, resolver))
                 .await
                 .map_err(|_| FetchError::new(FetchKind::StageTimeout, format!("{stage} timed out")))??;
-            assert_readable(&page.content)?;
+            if page.binary.is_none() {
+                assert_readable(&page.content)?;
+            }
             Ok(page)
-        });
+        };
         // Node's abort wins over a stage result arriving in the same tick; a stage budget ending with the total one
         // fires first (its timer was armed later but due at the same instant, and the stage reports it).
         let result = tokio::select! {
@@ -374,6 +424,9 @@ impl Pipeline {
                     excerpt: page.excerpt,
                     excerpt_json_len: page.excerpt_json_len,
                     redirects: page.redirects,
+                    truncated: page.truncated,
+                    has_cookies: page.has_cookies,
+                    binary: page.binary,
                     failures: Vec::new(),
                     attempts: Vec::new(),
                 })
@@ -391,42 +444,102 @@ impl Pipeline {
         }
     }
 
-    async fn execute(&self, stage: &'static str, url: &Url, budget: Duration) -> Result<StagePage, FetchError> {
+    async fn execute(
+        &self,
+        stage: &'static str,
+        url: &Url,
+        budget: Duration,
+        hops: usize,
+        resolver: Option<&dyn HopResolver>,
+    ) -> Result<StagePage, FetchError> {
         match (stage, &self.renderer) {
-            (RENDER_STAGE, Some(renderer)) => renderer.render(url, budget).await,
-            _ => self.scrape_http(url).await,
+            (RENDER_STAGE, Some(renderer)) => {
+                let host = url.host_str().unwrap_or_default().to_string();
+                self.pacer.run(&host, renderer.render(url, budget)).await
+            }
+            _ => self.scrape_http(url, hops, resolver).await,
         }
     }
 
-    async fn scrape_http(&self, url: &Url) -> Result<StagePage, FetchError> {
+    async fn scrape_http(&self, url: &Url, initial_hops: usize, resolver: Option<&dyn HopResolver>) -> Result<StagePage, FetchError> {
         let session = Session::default();
-        let mut document = self.fetcher.fetch_document(url, &session).await?;
+        let mut current = url.clone();
         let mut redirects = Vec::new();
-        for hop in 0.. {
-            redirects.append(&mut document.redirects);
-            let content_type = document.content_type.to_lowercase();
-            let html = content_type.contains("text/html") || content_type.contains("application/xhtml+xml");
-            let Some(target) = html.then(|| meta_refresh_target(&document.body, &document.url)).flatten() else {
-                break;
-            };
-            if hop >= MAX_META_REFRESH {
-                return Err(FetchError::policy("Too many redirects (meta refresh)"));
+        let mut http_hops = initial_hops;
+        let mut meta_hops = 0usize;
+        loop {
+            let host = current.host_str().unwrap_or_default().to_string();
+            let outcome = self.pacer.run(&host, self.fetcher.fetch_document_hop(&current, &session, http_hops)).await?;
+            match outcome {
+                HopOutcome::Redirect { next, status } => {
+                    redirects.push(Redirect { url: current.to_string(), status: Some(status), location: next.to_string() });
+                    http_hops += 1;
+                    if !session.has_cookies()
+                        && let Some(resolver) = resolver
+                        && let Some(mut resolved) = resolver.resolve(url.as_str(), &next, http_hops).await?
+                    {
+                        if let Some(mut tail) = resolved.redirects.take() {
+                            redirects.append(&mut tail);
+                        }
+                        resolved.redirects = Some(redirects);
+                        return Ok(resolved);
+                    }
+                    current = next;
+                }
+                HopOutcome::Document(document) => match document.body {
+                    DocumentBody::Binary { mime, bytes } => {
+                        return Ok(StagePage {
+                            url: document.url.to_string(),
+                            content_type: mime.clone(),
+                            redirects: Some(redirects),
+                            truncated: document.truncated,
+                            has_cookies: session.has_cookies(),
+                            binary: Some(BinaryPayload { mime, bytes }),
+                            ..StagePage::default()
+                        });
+                    }
+                    DocumentBody::Text(body) => {
+                        let content_type = document.content_type.to_lowercase();
+                        let html = content_type.contains("text/html") || content_type.contains("application/xhtml+xml");
+                        if let Some(target) = html.then(|| meta_refresh_target(&body, &document.url)).flatten() {
+                            if meta_hops >= MAX_META_REFRESH {
+                                return Err(FetchError::policy("Too many redirects (meta refresh)"));
+                            }
+                            meta_hops += 1;
+                            redirects.push(Redirect { url: document.url.to_string(), status: None, location: target.to_string() });
+                            if !session.has_cookies()
+                                && let Some(resolver) = resolver
+                                && let Some(mut resolved) = resolver.resolve(url.as_str(), &target, 0).await?
+                            {
+                                if let Some(mut tail) = resolved.redirects.take() {
+                                    redirects.append(&mut tail);
+                                }
+                                resolved.redirects = Some(redirects);
+                                return Ok(resolved);
+                            }
+                            current = target;
+                            http_hops = 0;
+                            continue;
+                        }
+                        let final_url = document.url.clone();
+                        let extracted = self.fetcher.extract(document.url, body, document.content_type).await?;
+                        return Ok(StagePage {
+                            url: final_url.to_string(),
+                            title: extracted.title,
+                            content: extracted.content,
+                            extractor: extracted.extractor.to_string(),
+                            format: extracted.format.to_string(),
+                            content_type: extracted.content_type,
+                            excerpt: extracted.excerpt,
+                            excerpt_json_len: extracted.excerpt_json_len,
+                            redirects: Some(redirects),
+                            truncated: document.truncated,
+                            has_cookies: session.has_cookies(),
+                            binary: None,
+                        });
+                    }
+                },
             }
-            redirects.push(Redirect { url: document.url.to_string(), status: None, location: target.to_string() });
-            document = self.fetcher.fetch_document(&target, &session).await?;
         }
-        let final_url = document.url.clone();
-        let extracted = self.fetcher.extract(document.url, document.body, document.content_type).await?;
-        Ok(StagePage {
-            url: final_url.to_string(),
-            title: extracted.title,
-            content: extracted.content,
-            extractor: extracted.extractor.to_string(),
-            format: extracted.format.to_string(),
-            content_type: extracted.content_type,
-            excerpt: extracted.excerpt,
-            excerpt_json_len: extracted.excerpt_json_len,
-            redirects: Some(redirects),
-        })
     }
 }

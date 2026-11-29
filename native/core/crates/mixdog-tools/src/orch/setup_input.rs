@@ -49,6 +49,65 @@ fn check_route(action: &str, route: &Map<String, Value>) -> Result<(), ToolError
     Ok(())
 }
 
+/// Levenshtein edit distance over characters (for suggesting close action names).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0; b_chars.len() + 1];
+    for (i, ac) in a.chars().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b_chars.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b_chars.len()]
+}
+
+fn unknown_action_message(given: &str, names: &[&str]) -> String {
+    if given.is_empty() {
+        return "action is required; call setup with action:\"status\", domain:\"capabilities\" to list actions".to_owned();
+    }
+    let query = given.to_lowercase();
+    let query_tokens: Vec<&str> = query.split(['_', '-', ' ']).filter(|t| !t.is_empty()).collect();
+    let mut scored: Vec<(usize, usize, &str)> = names
+        .iter()
+        .filter_map(|&name| {
+            let lower = name.to_lowercase();
+            let dist = edit_distance(&query, &lower);
+            let name_tokens: Vec<&str> = lower.split('_').filter(|t| !t.is_empty()).collect();
+            let shared = query_tokens.iter().filter(|qt| name_tokens.iter().any(|nt| nt == *qt || nt.contains(*qt) || qt.contains(*nt))).count();
+            let contains = lower.contains(&query) || query.contains(&lower);
+            let max_dist = (query.chars().count().max(lower.chars().count()) / 2).max(3);
+            if contains || shared > 0 || dist <= max_dist {
+                let rank = if contains {
+                    0
+                } else if shared > 0 {
+                    1
+                } else {
+                    2
+                };
+                // Prefer higher token overlap within rank 1 by inverting `shared`.
+                let tie = if rank == 1 { usize::MAX - shared } else { dist };
+                Some((rank, tie, name))
+            } else {
+                None
+            }
+        })
+        .collect();
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(b.2)));
+    let suggestions: Vec<&str> = scored.into_iter().take(5).map(|(_, _, name)| name).collect();
+    if suggestions.is_empty() {
+        format!("unknown setup action \"{given}\"; call setup with action:\"status\", domain:\"capabilities\" to list actions")
+    } else {
+        format!(
+            "unknown setup action \"{given}\"; did you mean: {}? Call setup with action:\"status\", domain:\"capabilities\" to list all actions",
+            suggestions.join(", ")
+        )
+    }
+}
+
 /// Checks `args` against the `setup` contract; `schema` is the tool's input schema.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 pub fn validate(args: &Value, schema: &Value) -> Result<(), ToolError> {
@@ -56,7 +115,7 @@ pub fn validate(args: &Value, schema: &Value) -> Result<(), ToolError> {
     let given = args.get("action").and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or_default();
     let Some(fields) = table.get(given).and_then(Value::as_str) else {
         let names: Vec<&str> = table.keys().map(String::as_str).collect();
-        return Err(refuse(format!("action must be one of {}", names.join(", "))));
+        return Err(refuse(unknown_action_message(given, &names)));
     };
     let action = given;
     if action == "connect_connector" && args.get("connector").and_then(Value::as_str).is_some_and(|c| mixdog_js::js_trim(c).to_lowercase() == "github") {
@@ -151,5 +210,75 @@ mod tests {
         for args in [json!({"action": "install_local_model", "modelId": " m1 "}), json!({"action": "status"})] {
             assert!(validate(&args, &def["inputSchema"]).is_ok(), "{args}");
         }
+    }
+
+    #[test]
+    fn every_action_in_setup_fields_validates_with_minimal_arguments_against_reduced_schema() {
+        let def: Value = serde_json::from_str(include_str!("defs/setup.json")).unwrap();
+        let schema = &def["inputSchema"];
+        let table: Map<String, Value> = serde_json::from_str(ACTION_FIELDS).unwrap();
+        let sample = |action: &str, field: &str| -> Value {
+            match field {
+                "target" => json!("workflow"),
+                "route" => json!({"provider": "openai", "model": "gpt-5"}),
+                "agent" => json!("lead"),
+                "workflow" | "style" | "provider" | "model" | "name" | "modelId" | "jobId" | "query" | "repository" | "previewId" | "confirmationToken"
+                | "command" | "source" | "sessionId" | "projectPath" | "tool" | "lane" => json!("sample"),
+                "profile" => json!({"language": "en"}),
+                "autoclear" => json!({"enabled": true}),
+                "enabled" | "licenseAccepted" => json!(true),
+                "instructionFiles" => json!("all"),
+                "autoEffortBase" => json!("medium"),
+                "phase" => json!("runtime"),
+                "operation" => json!("verify"),
+                "minutes" => json!(60),
+                "providerAccount" => json!({"auto": true}),
+                "server" => json!({"name": "srv", "type": "http", "url": "https://example.test"}),
+                "skills" | "projects" | "botOrder" => json!([]),
+                "kind" => json!(if action == "set_media_default" { "image" } else { "skills" }),
+                "connector" => json!("gmail"),
+                "worktree" => json!({"newTaskDefault": "branch"}),
+                "networkProxy" => json!({"mode": "system"}),
+                "actionKind" => json!("comment"),
+                "permissionMode" => json!("ask"),
+                "permission" => json!("auto"),
+                "definitionKind" => json!("agent"),
+                "localContextWindow" => json!(32768),
+                "mode" => json!("balanced"),
+                "definition" => json!({"name": "helper", "body": "be helpful"}),
+                "automationKind" => json!("schedule"),
+                "entry" => json!({"name": "daily", "time": "0 9 * * *", "instructions": "check"}),
+                "webhook" => json!({"enabled": false}),
+                "desktop" => json!({"keepAwake": false}),
+                "appearance" => json!({"theme": "dark"}),
+                "project" => json!({"path": "/tmp/project"}),
+                "activityRailPins" => json!(["sessions"]),
+                "hookRule" => json!({"action": "ask"}),
+                "ruleIndex" => json!(0),
+                other => panic!("add minimal sample for required setup field `{other}` (action `{action}`)"),
+            }
+        };
+        for (action, spec) in &table {
+            let mut args = Map::new();
+            args.insert("action".into(), json!(action));
+            for token in spec.as_str().unwrap().split(' ').filter(|t| !t.is_empty()) {
+                if !token.ends_with('?') {
+                    args.insert(token.into(), sample(action, token));
+                }
+            }
+            let value = Value::Object(args);
+            assert!(validate(&value, schema).is_ok(), "action `{action}` failed minimal validation with {value}: {:?}", validate(&value, schema));
+        }
+    }
+
+    #[test]
+    fn unknown_action_suggests_closest_matches_instead_of_listing_all_actions() {
+        let msg = refusal(json!({"action": "set_mcp_enable"}));
+        assert!(msg.contains("set_mcp_enable"), "{msg}");
+        assert!(msg.contains("set_mcp_enabled"), "{msg}");
+        assert!(!msg.contains("revoke_linked_device"), "must not dump all 89 actions: {msg}");
+        assert!(msg.len() < 300, "error should stay compact, got {} bytes: {msg}", msg.len());
+        let empty = refusal(json!({"action": ""}));
+        assert!(empty.contains("capabilities"), "{empty}");
     }
 }

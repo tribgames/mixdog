@@ -171,6 +171,11 @@ impl ThreadPins {
     pub fn is_pinned(&self, thread: &str) -> bool {
         self.owned.contains_key(thread)
     }
+
+    /// Drops `thread` from the pin table and returns the session ids it owned.
+    pub fn release_thread(&mut self, thread: &str) -> Vec<String> {
+        self.owned.remove(thread).map(|ids| ids.into_iter().collect()).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -302,5 +307,16 @@ mod tests {
         let known = ThreadPins::known(&registry);
         assert!(!pins.finish_call("thread-1", &known, &registry));
         assert!(!pins.is_pinned("thread-1"));
+    }
+
+    #[test]
+    fn releasing_a_thread_drops_its_pin_and_returns_its_sessions() {
+        let (registry, env, mut pins) = (Registry::new(), environment(true), ThreadPins::default());
+        let before = ThreadPins::known(&registry);
+        registry.index(&env, &session("office_1", "a.docx"));
+        assert!(pins.finish_call("thread-1", &before, &registry));
+        assert_eq!(pins.release_thread("thread-1"), vec!["office_1".to_owned()]);
+        assert!(!pins.is_pinned("thread-1"));
+        assert!(pins.release_thread("thread-1").is_empty());
     }
 }

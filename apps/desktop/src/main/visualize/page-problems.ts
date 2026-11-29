@@ -61,9 +61,9 @@ export function classifyConsole(
   // A failed resource load is reported by the network layer (host.ts), with
   // its status; Chromium does not log it to the page console.
   if (/^Failed to load resource/.test(message)) return null;
-  // A fit-to-width mockup resizes what it observes whenever the panel resizes
-  // the frame; the off-screen render never resizes, so the notice would show
-  // only in the panel.
+  // A fit-to-width mockup resizes what it observes whenever layout settles or
+  // the panel resizes the frame; Chromium logs this deferral at error level
+  // both on and off screen even though nothing is broken.
   if (isResizeObserverDeferral(message)) return null;
   return { kind: report.level === 'error' ? 'console-error' : 'console-warn', message };
 }

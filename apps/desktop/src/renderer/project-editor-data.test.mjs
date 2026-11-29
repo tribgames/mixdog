@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ProjectEditorCache, parseCoreMemoryEntries, readProjectMemories } from './project-editor-data.ts';
+import { ipcErrorEnvelope, ipcErrorFromEnvelope } from '../shared/coded-error.ts';
+import {
+  ProjectEditorCache,
+  memoryRuntimeState,
+  parseCoreMemoryEntries,
+  readProjectMemories,
+} from './project-editor-data.ts';
 
 function deferred() {
   let resolve;
@@ -215,6 +221,32 @@ test('catalog pagination checks revisions per scope and retains every row', asyn
     })),
     /Memory changed/
   );
+});
+
+/** A core refusal as the page gets it: an Error with its code, carried across the window's IPC and `contextBridge`, which keep only the message. */
+const refusedOverIpc = (message, code) =>
+  new Error(ipcErrorFromEnvelope(structuredClone(ipcErrorEnvelope(Object.assign(new Error(message), { code })))).message);
+
+test("the memory runtime's refusal reads by its code across the window's IPC, not by its wording", () => {
+  assert.deepEqual(memoryRuntimeState(refusedOverIpc('memory runtime is starting (phase: recovering, 95 s)', 'MEMORY_RUNTIME_RECOVERING')), {
+    kind: 'starting',
+    phase: 'recovering',
+  });
+  assert.deepEqual(memoryRuntimeState(refusedOverIpc('the opening is still running', 'MEMORY_RUNTIME_INSTALLING')), {
+    kind: 'starting',
+    phase: 'installing',
+  });
+  assert.deepEqual(memoryRuntimeState(refusedOverIpc('postgres runtime: pg_ctl start failed: exited', 'MEMORY_RUNTIME_FAILED')), {
+    kind: 'failed',
+    cause: 'postgres runtime: pg_ctl start failed: exited',
+    retry: true,
+  });
+  assert.deepEqual(
+    memoryRuntimeState(refusedOverIpc('PostgreSQL cannot use the folder C:/Users/x: rename it.', 'MEMORY_RUNTIME_UNSUPPORTED_PATH')),
+    { kind: 'failed', cause: 'PostgreSQL cannot use the folder C:/Users/x: rename it.', retry: false }
+  );
+  assert.equal(memoryRuntimeState(new Error('memory runtime is starting (phase: installing, 135 s)')), undefined, 'no code, no state');
+  assert.equal(memoryRuntimeState(new Error('core list failed: offline')), undefined);
 });
 
 test('an unavailable catalog never becomes a cached empty project list', async () => {

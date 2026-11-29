@@ -9,6 +9,8 @@ import test from 'node:test';
 import {
   OutsideRecordedRootError,
   OutsideWorkingDirectoryError,
+  parseVisualizeRequest,
+  resolveCaptureOutput,
   resolveProjectOutput,
   resolveTargetWithin,
   resolveVisualizeTarget,
@@ -76,6 +78,26 @@ test('outputs stay inside the working directory', async () => {
     await assert.rejects(resolveProjectOutput(cwd, '../escape.png'), OutsideWorkingDirectoryError);
     await assert.rejects(resolveProjectOutput(cwd, join(base, 'elsewhere', 'o.png')), OutsideWorkingDirectoryError);
     assert.equal(await resolveProjectOutput(cwd, 'shots/o.png'), join(cwd, 'shots', 'o.png'));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('capture allows optional output, session scratchDir, and rejects escapes outside both roots', async () => {
+  const { base, cwd } = tree();
+  const scratch = join(base, 'scratch', 's.session');
+  try {
+    const inlineReq = parseVisualizeRequest({ sessionId: 's1', cwd, action: 'capture', input: { tab: 'v1' } });
+    assert.equal(inlineReq.action, 'capture');
+    assert.equal(inlineReq.output, undefined);
+
+    const scratchOut = join(scratch, 'shots', 'check.png');
+    assert.equal(await resolveCaptureOutput(cwd, scratchOut, scratch), scratchOut);
+    await assert.rejects(
+      resolveCaptureOutput(cwd, join(base, 'elsewhere', 'o.png'), scratch),
+      OutsideWorkingDirectoryError
+    );
+    await assert.rejects(resolveCaptureOutput(cwd, join(scratch, '..', 'escape.png'), scratch), OutsideWorkingDirectoryError);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

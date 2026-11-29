@@ -163,9 +163,10 @@ pub fn http_error(response: &ErrorResponse, operation: &str, secrets: &[String])
     out
 }
 
-/// A fault in the framing or the payload of a response: not retried.
+/// A fault in the framing or the payload of a response: not retried, and the same until the client or the endpoint changes.
 pub fn protocol_error(message: &str) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
+    error.lasting = true;
     error.code = Some("protocol".to_owned());
     error.message = format!("Devin protocol error: {message}");
     error

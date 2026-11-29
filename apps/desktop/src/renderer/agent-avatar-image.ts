@@ -5,6 +5,7 @@ import {
   avatarImageInfo,
 } from '../shared/core-src/runtime/shared/agent-avatar.mjs';
 import { t } from './i18n';
+import { WordedError } from './worded-error';
 
 export const AGENT_AVATAR_IMAGE_TYPES = ['image/png', 'image/gif', 'image/webp', 'image/jpeg'] as const;
 const SIZE = 256;
@@ -31,7 +32,7 @@ function squarePng(source: CanvasImageSource, width: number, height: number, siz
   canvas.width = size;
   canvas.height = size;
   const context = canvas.getContext('2d');
-  if (!context) throw new Error(t('Could not read the image.'));
+  if (!context) throw new WordedError(t('Could not read the image.'));
   context.imageSmoothingQuality = 'high';
   context.drawImage(source, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size);
   return canvas.toDataURL('image/png');
@@ -47,7 +48,7 @@ async function rasterizeAgentAvatar(file: File): Promise<string> {
     await image.decode();
     return squarePng(image, image.naturalWidth || SIZE, image.naturalHeight || SIZE, SIZE);
   } catch {
-    throw new Error(t('Could not read the image.'));
+    throw new WordedError(t('Could not read the image.'));
   } finally {
     URL.revokeObjectURL(source);
   }
@@ -64,15 +65,15 @@ export async function prepareAgentAvatarImage(file: File): Promise<AvatarStateUp
   const bytes = new Uint8Array(await file.arrayBuffer());
   const info = avatarImageInfo(bytes);
   if (!info?.animated) return { data: await rasterizeAgentAvatar(file) };
-  if (info.width !== info.height) throw new Error(t('An animated image must be square.'));
-  if (info.width > AGENT_AVATAR_IMAGE_MAX_SIDE) throw new Error(t('An animated image must be 512px or smaller.'));
+  if (info.width !== info.height) throw new WordedError(t('An animated image must be square.'));
+  if (info.width > AGENT_AVATAR_IMAGE_MAX_SIDE) throw new WordedError(t('An animated image must be 512px or smaller.'));
   let poster: string;
   try {
     const frame = await createImageBitmap(file);
     poster = squarePng(frame, frame.width, frame.height, info.width);
     frame.close();
   } catch {
-    throw new Error(t('Could not read the image.'));
+    throw new WordedError(t('Could not read the image.'));
   }
   return { data: `data:image/${info.format};base64,${base64(bytes)}`, poster };
 }

@@ -170,7 +170,7 @@ test('a same-address reload that clears the fault between two samples clears the
     setTabs() {},
   });
   await client.pollMetadata();
-  assert.match(failure?.detail ?? '', /renderer crashed/);
+  assert.match(failure?.detail?.cause ?? '', /renderer crashed/);
   // The reload landed between samples: same address, never loading, no new attach.
   latest = { ...frame(), fault: undefined };
   await client.pollMetadata();

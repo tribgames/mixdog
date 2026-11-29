@@ -14,8 +14,8 @@ use mixdog_office_base::values::plain_object;
 use serde_json::{Map, Value};
 
 use self::aliases::{
-    allowed_operation_fields, apply_field_aliases, author_initials, hoist_compose_sheet_table, hoist_freeze_pane_cell, hoist_geometry_properties,
-    single_cell_range_fault, text_or_empty,
+    allowed_operation_fields, apply_field_aliases, author_initials, hoist_compose_sheet_table, hoist_docx_paragraph_target, hoist_freeze_pane_cell,
+    hoist_geometry_properties, single_cell_range_fault, text_or_empty,
 };
 use self::checks::{
     Site, docx_style_definition_fault, docx_table_alignment_faults, required_input_fault, resolve_validation_rule, supplied_field, unknown_fields_fault,
@@ -150,6 +150,7 @@ fn operation_contract_faults(batch: &Batch, operation: &mut Value, index: usize)
         return vec![fault];
     }
     hoist_compose_sheet_table(format, &name, operation);
+    hoist_docx_paragraph_target(format, operation, &allowed);
     hoist_geometry_properties(&signature, operation, &allowed);
     let property_keys = property_key_set(format, &signature, backend);
     let missing: Vec<String> = signature.required.iter().filter(|field| !supplied_field(operation, field, stable_targets)).cloned().collect();

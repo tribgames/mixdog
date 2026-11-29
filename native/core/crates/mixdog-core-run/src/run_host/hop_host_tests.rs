@@ -554,7 +554,10 @@ async fn an_out_of_scope_agent_model_is_skipped_to_the_next_fallback() {
     let RouteDecision::Surface(surface) = hop.decide(ProviderError::new(ErrorKind::QuotaExhausted, DeliveryState::NotSent), None).await else {
         panic!("when out-of-scope agent is the only fallback, its refusal surfaces")
     };
-    assert!(surface.error.message.contains(AGENT_WRONG_MODEL_STATE), "{}", surface.error.message);
+    assert_eq!(surface.skipped_fallbacks.len(), 1, "{:?}", surface.skipped_fallbacks);
+    assert_eq!(surface.skipped_fallbacks[0].provider, AGENT);
+    assert_eq!(surface.skipped_fallbacks[0].model, AGENT_WRONG_MODEL);
+    assert!(surface.skipped_fallbacks[0].reason.contains(AGENT_WRONG_MODEL_STATE), "{:?}", surface.skipped_fallbacks[0]);
 }
 
 #[tokio::test]

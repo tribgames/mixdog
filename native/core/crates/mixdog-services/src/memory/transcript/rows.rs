@@ -69,7 +69,7 @@ pub struct TranscriptRow {
 /// `message.role` (legacy) or the top-level `type` of the current writer; synthetic
 /// reference-file, compaction, ack and internal-notification rows are dropped.
 pub fn transcript_row_from_line(parsed: &Value, now_ms: f64) -> Option<TranscriptRow> {
-    if parsed.get("memoryEligible") == Some(&Value::Bool(false)) {
+    if parsed.get("memoryEligible") == Some(&Value::Bool(false)) || parsed.get("sourceType").and_then(Value::as_str) == Some("memory-cycle") {
         return None;
     }
     let message = parsed.get("message").filter(|m| !m.is_null());
@@ -118,6 +118,7 @@ mod tests {
         assert_eq!((row.role, row.content.as_str()), ("assistant", "an answer"));
         assert!(transcript_row_from_line(&json!({"type": "summary", "message": {"content": "x"}}), 9.0).is_none());
         assert!(transcript_row_from_line(&json!({"type": "user", "memoryEligible": false, "message": {"content": "x"}}), 9.0).is_none());
+        assert!(transcript_row_from_line(&json!({"type": "user", "sourceType": "memory-cycle", "message": {"content": "x"}}), 9.0).is_none());
         assert!(transcript_row_from_line(&json!({"type": "user", "message": {"content": "   "}}), 9.0).is_none());
     }
 }

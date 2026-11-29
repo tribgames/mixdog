@@ -704,15 +704,20 @@ impl ThreadStore for MemStore {
     /// No checkpoint: every record is tail, folded by the session's own fold.
     fn decode(&self, _lane: &InLane<CpuInteractive>, id: &ThreadId, head: HeadRead, _window: WindowRead) -> Result<OpenedLog, CoreError> {
         let mut records = *head.0.downcast::<Vec<(u64, Record)>>().expect("MemStore head");
-        // An amended row opens as its amend body, as the real store's window reads it (`history_item`).
+        // An amended row opens as its amend body (or with extension amends folded), as the real store's window reads it (`history_item`).
         for at in 0..records.len() {
             let Record::Amend(amend) = &records[at].1 else { continue };
-            let (iid, body) = (amend.iid.clone(), amend.body.clone());
+            let (iid, amend_body) = (amend.iid.clone(), amend.body.clone());
             for (_, record) in &mut records[..at] {
                 if let Record::Item(item) = record
                     && item.iid.as_str() == iid.as_str()
                 {
-                    item.body = body.clone();
+                    match (&amend_body, &mut item.body) {
+                        (Slot::Inline(extension), Slot::Inline(body)) if super::transcript::is_extension(extension) => {
+                            *body = super::transcript::amended_body(iid.as_str(), std::mem::take(body), std::slice::from_ref(extension));
+                        }
+                        _ => item.body = amend_body.clone(),
+                    }
                 }
             }
         }
@@ -1458,10 +1463,16 @@ fn prompt_target(ordinal: u64, row: &ItemRecord) -> Option<mixdog_store::sqlite:
     Some(mixdog_store::sqlite::rewind::RewindTarget { level: 0, ordinal, iid: row.iid.as_str().to_owned(), text: text.clone() })
 }
 
-/// An amend replaces the body (and blob refs) of its live row, as the real store's readers see it.
+/// An amend replaces the body (and blob refs) of its live row, or extends a completion card's body, as the real store's
+/// readers see it.
 fn amend_row(rows: &mut [(u64, ItemRecord)], amend: &mixdog_store::schema::record::AmendRecord) {
     if let Some((_, row)) = rows.iter_mut().find(|(_, row)| row.iid.as_str() == amend.iid.as_str()) {
-        row.body = amend.body.clone();
+        match (&amend.body, &mut row.body) {
+            (Slot::Inline(extension), Slot::Inline(body)) if super::transcript::is_extension(extension) => {
+                *body = super::transcript::amended_body(amend.iid.as_str(), std::mem::take(body), std::slice::from_ref(extension));
+            }
+            _ => row.body = amend.body.clone(),
+        }
     }
 }
 
@@ -2266,6 +2277,13 @@ pub struct TestWork(pub AtomicBool);
 impl mixdog_core_run::run_host::guards::RunningWork for TestWork {
     async fn has_active(&self, _: &str, surface: &str, _: bool) -> bool {
         surface == "agent" && self.0.load(Ordering::SeqCst)
+    }
+    fn running(&self, _: &str, surface: &str, _: bool) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
+        let running = surface == "agent" && self.0.load(Ordering::SeqCst);
+        running
+            .then(|| mixdog_agent::agent_tool::flow::seams::RunningTask { task_id: "task_agent".into(), surface: surface.into(), label: "agent".into() })
+            .into_iter()
+            .collect()
     }
 }
 

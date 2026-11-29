@@ -277,7 +277,7 @@ fn allowed_domain(site: &str) -> String {
 
 /// A site filter may name several domains the way a search box takes them
 /// ("a.com OR b.com", "a.com, b.com", "site:a.com site:b.com").
-fn allowed_domains(site: &str) -> Vec<String> {
+pub(super) fn allowed_domains(site: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     js_trim(site)
         .split(|c: char| is_js_space(c) || c == ',' || c == '|')
@@ -291,6 +291,45 @@ fn allowed_domains(site: &str) -> Vec<String> {
         })
         .filter(|domain| !domain.is_empty() && seen.insert(domain.clone()))
         .collect()
+}
+
+pub(super) fn url_matches_domains(url: &str, title: &str, domains: &[String]) -> bool {
+    if domains.is_empty() {
+        return true;
+    }
+    let host_matches = |host: &str| {
+        let host = host.trim_end_matches('.');
+        domains.iter().any(|domain| {
+            let domain = domain.trim_end_matches('.');
+            host == domain || host.ends_with(&format!(".{domain}"))
+        })
+    };
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    if host_matches(&host) {
+        return true;
+    }
+    // Vertex AI grounding redirect URLs carry the target domain in `title`.
+    if host == "vertexaisearch.cloud.google.com" {
+        let title_domain = allowed_domain(title);
+        return !title_domain.is_empty() && host_matches(&title_domain);
+    }
+    false
+}
+
+fn filter_result_by_domains(citations: &mut Vec<NativeSource>, calls: &mut [SearchCall], domains: &[String]) {
+    if domains.is_empty() {
+        return;
+    }
+    citations.retain(|source| url_matches_domains(&source.url, &source.title, domains));
+    for call in calls {
+        call.sources.retain(|source| url_matches_domains(&source.url, &source.title, domains));
+        call.urls.retain(|url| url_matches_domains(url, &call.query, domains));
+    }
 }
 
 fn tool_types(candidate: &SearchCandidate) -> Vec<String> {
@@ -478,11 +517,20 @@ fn flatten_acp_citations(citations: &[NativeSource], calls: &[SearchCall]) -> Ve
 
 #[async_trait]
 impl NativeWebSearch for HostedWebSearch {
+    async fn honours_context_size(&self, thread: &ThreadId) -> bool {
+        matches!(
+            self.routes.resolve(thread).await,
+            Ok(SearchRouteResolution::Candidates(candidates))
+                if candidates.iter().any(|candidate| matches!(candidate.family, SearchFamily::Openai | SearchFamily::Acp))
+        )
+    }
+
     async fn search(&self, request: NativeSearchRequest, cancel: CancellationToken) -> Result<NativeSearchResult, NativeSearchError> {
         let candidates = match self.routes.resolve(&request.thread).await.map_err(NativeSearchError::Failed)? {
             SearchRouteResolution::Candidates(candidates) => candidates,
             SearchRouteResolution::Unavailable(message) => return Err(NativeSearchError::Unavailable(message)),
         };
+        let domains = request.site.as_deref().map(allowed_domains).unwrap_or_default();
         let mut errors: Vec<String> = Vec::new();
         let mut unavailable: Vec<String> = Vec::new();
         for candidate in candidates {
@@ -503,12 +551,14 @@ impl NativeWebSearch for HostedWebSearch {
                 };
                 match self.sender.send_acp(call, &cancel).await {
                     Ok(reply) => {
-                        let citations = flatten_acp_citations(&reply.citations, &reply.calls);
+                        let mut citations = flatten_acp_citations(&reply.citations, &reply.calls);
+                        let mut calls = reply.calls;
+                        filter_result_by_domains(&mut citations, &mut calls, &domains);
                         return Ok(NativeSearchResult {
                             provider: candidate.provider,
                             answer: js_trim(&reply.answer).to_string(),
                             citations,
-                            calls: reply.calls,
+                            calls,
                             model: reply.model.filter(|model| !model.is_empty()).or_else(|| Some(candidate.model).filter(|model| !model.is_empty())),
                             usage: reply.usage,
                         });
@@ -539,11 +589,14 @@ impl NativeWebSearch for HostedWebSearch {
             };
             match self.sender.send(call, &cancel).await {
                 Ok(reply) => {
+                    let mut citations = flatten_citations(&reply.citations, &reply.web_search_calls);
+                    let mut calls: Vec<SearchCall> = reply.web_search_calls.iter().map(search_call).collect();
+                    filter_result_by_domains(&mut citations, &mut calls, &domains);
                     return Ok(NativeSearchResult {
                         provider: candidate.provider,
                         answer: js_trim(&reply.content).to_string(),
-                        citations: flatten_citations(&reply.citations, &reply.web_search_calls),
-                        calls: reply.web_search_calls.iter().map(search_call).collect(),
+                        citations,
+                        calls,
                         model: reply.model.filter(|model| !model.is_empty()).or_else(|| Some(candidate.model).filter(|model| !model.is_empty())),
                         usage: reply.usage,
                     });

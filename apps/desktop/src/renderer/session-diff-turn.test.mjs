@@ -228,13 +228,15 @@ test('each file tab keeps its own outcome: another file failing late leaves a di
   await view.open(PLAN);
   await view.open(NOTES);
   await view.click(`[data-session-diff-tab="${PLAN}"] .browser-tab-select`);
-  await act(async () => notes.reject(new Error('notes could not be read')));
+  await act(async () => notes.reject(new Error('The notes could not be read.')));
   await view.settle();
   assert.equal(view.q('.error-notice'), null, 'the selected file shows its diff');
   assert.ok(view.section(PLAN).querySelector('.inline-diff'));
   // The failure is the other file's: its own tab says so.
   await view.click(`[data-session-diff-tab="${NOTES}"] .browser-tab-select`);
-  assert.match(view.q('.error-notice').textContent, /notes could not be read/);
+  // The read failure is unworded: the notice heads it, its text is behind Show details.
+  await view.click('.error-notice [aria-expanded]');
+  assert.match(view.q('.error-notice-details').textContent, /The notes could not be read/);
   await view.click(`[data-session-diff-tab="${PLAN}"] .browser-tab-select`);
   assert.equal(view.q('.error-notice'), null);
   assert.ok(view.section(PLAN).querySelector('.inline-diff'));
@@ -424,9 +426,10 @@ test('Refresh reads the list again first: the patch is asked once it answers, an
   assert.ok(view.section(PLAN).querySelector('.inline-diff'));
   gate = Promise.withResolvers();
   await view.click('.session-diff-refresh');
-  await act(async () => gate.reject(new Error('the record could not be read')));
+  await act(async () => gate.reject(new Error('The record could not be read.')));
   await view.settle();
-  assert.match(view.q('.error-notice').textContent, /the record could not be read/);
+  await view.click('.error-notice [aria-expanded]');
+  assert.match(view.q('.error-notice-details').textContent, /The record could not be read/);
   assert.equal(view.patchReads().length, 2);
 });
 

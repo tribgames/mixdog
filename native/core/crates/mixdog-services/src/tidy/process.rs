@@ -42,6 +42,8 @@ pub struct ProcessResult {
 pub struct RunOptions<'a> {
     pub cwd: &'a Path,
     pub env: Option<&'a HashMap<String, String>>,
+    /// `env` is set on top of this process's environment, which the child inherits as it is, instead of replacing it.
+    pub inherit_env: bool,
     pub input: Option<Vec<u8>>,
     pub timeout: Duration,
     pub cancel: Option<&'a CancellationToken>,
@@ -50,7 +52,7 @@ pub struct RunOptions<'a> {
 
 impl<'a> RunOptions<'a> {
     pub fn new(cwd: &'a Path) -> Self {
-        Self { cwd, env: None, input: None, timeout: DEFAULT_PROCESS_TIMEOUT, cancel: None, max_capture: MAX_CAPTURE_BYTES }
+        Self { cwd, env: None, inherit_env: false, input: None, timeout: DEFAULT_PROCESS_TIMEOUT, cancel: None, max_capture: MAX_CAPTURE_BYTES }
     }
 }
 
@@ -393,9 +395,9 @@ async fn feed_stdin(processes: Arc<dyn ProcessManager>, handle: ProcessHandle, i
     }
     let _ = processes.close_stdin(&handle);
 }
-fn env_spec(env: Option<&HashMap<String, String>>) -> EnvSpec {
+fn env_spec(env: Option<&HashMap<String, String>>, inherit: bool) -> EnvSpec {
     match env {
-        Some(env) => EnvSpec { inherit: false, set: env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), remove: Vec::new() },
+        Some(env) => EnvSpec { inherit, set: env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), remove: Vec::new() },
         None => EnvSpec { inherit: true, ..Default::default() },
     }
 }
@@ -442,7 +444,7 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
         handle: handle.clone(),
         command: CommandSpec::Argv { program: program.clone(), args: argv },
         cwd,
-        env: env_spec(options.env),
+        env: env_spec(options.env, options.inherit_env),
         pty: None,
         stdin_piped: options.input.is_some(),
         output: OutputMode::Separate,

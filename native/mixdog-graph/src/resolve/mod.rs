@@ -13,7 +13,8 @@ use languages::{
     rust_crate_src_for,
 };
 use manifests::{
-    JsPackage, TsConfigScope, by_key_length_desc, go_import_path, load_dart_packages, load_js_packages, load_php_psr4, load_rust_crate_srcs, load_ts_configs,
+    JsPackage, RustCrates, TsConfigScope, by_key_length_desc, go_import_path, load_dart_packages, load_js_packages, load_php_psr4, load_rust_crates,
+    load_ts_configs,
 };
 use paths::{file_stem_rel, is_same_or_under, normalize_import_spec, path_join_norm, rel_dir};
 
@@ -253,7 +254,7 @@ fn resolve_objc_header(rel: &str, spec: &str, file_set: &HashSet<String>, index:
 // In-memory analogue of JS `_buildGraphIndex` for the indexed resolvers
 // (go/java/kotlin/csharp plus convention indexes). Values are repo-relative rels.
 #[derive(Default)]
-struct GraphIndex {
+pub struct GraphIndex {
     package_members: HashMap<String, Vec<String>>,
     type_by_fqcn: HashMap<String, Vec<String>>,
     csharp_namespaces: HashMap<String, Vec<String>>,
@@ -266,7 +267,7 @@ struct GraphIndex {
     objc_headers: HashMap<String, Vec<String>>,
     ts_configs: Vec<TsConfigScope>,
     js_packages: Vec<(String, JsPackage)>,
-    rust_crate_srcs: Vec<String>,
+    rust_crates: RustCrates,
 }
 
 fn push_index_set(map: &mut HashMap<String, Vec<String>>, key: &str, value: &str) {
@@ -279,15 +280,24 @@ fn push_index_set(map: &mut HashMap<String, Vec<String>>, key: &str, value: &str
     }
 }
 
-fn build_graph_index(records: &[impl ImportRecord], root: &Path) -> GraphIndex {
-    // The manifest-backed fields; the record-backed maps start empty and are
-    // filled below.
+fn build_graph_index(records: &[impl ImportRecord], root: &Path, file_set: &HashSet<String>) -> GraphIndex {
+    let (mut has_dart, mut has_php, mut has_js_ts, mut has_rust) = (false, false, false, false);
+    for rec in records {
+        match rec.lang() {
+            "dart" => has_dart = true,
+            "php" => has_php = true,
+            "javascript" | "typescript" => has_js_ts = true,
+            "rust" => has_rust = true,
+            _ => {}
+        }
+    }
+    // Load only manifests for languages actually present in `records`.
     let mut index = GraphIndex {
-        dart_packages: load_dart_packages(root),
-        php_psr4: load_php_psr4(root),
-        ts_configs: load_ts_configs(root),
-        js_packages: load_js_packages(root),
-        rust_crate_srcs: load_rust_crate_srcs(root),
+        dart_packages: if has_dart { load_dart_packages(root) } else { HashMap::new() },
+        php_psr4: if has_php { load_php_psr4(root) } else { Vec::new() },
+        ts_configs: if has_js_ts { load_ts_configs(root) } else { Vec::new() },
+        js_packages: if has_js_ts { load_js_packages(root) } else { Vec::new() },
+        rust_crates: if has_rust { load_rust_crates(root, file_set) } else { RustCrates::default() },
         ..GraphIndex::default()
     };
     let mut go_mod_cache: HashMap<String, Option<(String, String)>> = HashMap::new();
@@ -375,15 +385,15 @@ fn resolve_java_like(spec: &str, index: &GraphIndex) -> Vec<String> {
 }
 
 /// `mod::` paths name a file directly; a `use` path may expand into several
-/// specs, each resolved against the importer's crate root.
+/// specs, each resolved against the importer's crate root or workspace crate map.
 fn resolve_rust_indexed(rel: &str, spec: &str, file_set: &HashSet<String>, index: &GraphIndex) -> Vec<String> {
     if spec.starts_with("mod::") {
         return resolve_rust_mod(rel, spec, file_set).into_iter().collect();
     }
-    let crate_src = rust_crate_src_for(rel, &index.rust_crate_srcs);
+    let crate_src = rust_crate_src_for(rel, &index.rust_crates.crate_srcs);
     let mut out = Vec::new();
     for one in expand_rust_use_spec(spec) {
-        if let Some(hit) = resolve_rust_use_path(rel, &one, file_set, &crate_src) {
+        if let Some(hit) = resolve_rust_use_path(rel, &one, file_set, &crate_src, &index.rust_crates.crates_by_name) {
             if !out.contains(&hit) {
                 out.push(hit);
             }
@@ -470,23 +480,41 @@ pub fn resolve_and_link_observing<R: ImportRecord + Sync>(records: &mut [R], roo
     manifests::observing(|| link_records(records, root, file_set)).1
 }
 
-fn link_records<R: ImportRecord + Sync>(records: &mut [R], root: &Path, file_set: &HashSet<String>) {
-    let index = build_graph_index(records, root);
-    let resolved: Vec<Vec<String>> = records
-        .par_iter()
-        .map(|rec| {
-            let mut out = Vec::new();
-            let mut seen = HashSet::new();
-            for spec in rec.raw_imports() {
-                for dep in resolve_indexed_graph_import(rec, spec, file_set, &index) {
-                    if dep != rec.rel() && seen.insert(dep.clone()) {
-                        out.push(dep);
-                    }
-                }
+/// Resolves forward import edges for every record (omitting reverse `importedBy` lists when the
+/// caller builds its own reverse index), returning the reusable [`GraphIndex`] and its observations.
+pub fn resolve_forward_with_index<R: ImportRecord + Sync>(records: &mut [R], root: &Path, file_set: &HashSet<String>) -> (GraphIndex, Vec<ObservedInput>) {
+    manifests::observing(|| {
+        let index = build_graph_index(records, root, file_set);
+        let resolved: Vec<Vec<String>> = records.par_iter().map(|rec| resolve_record_imports(rec, file_set, &index)).collect();
+        for (rec, resolved_imports) in records.iter_mut().zip(resolved) {
+            rec.set_edges(resolved_imports, Vec::new());
+        }
+        index
+    })
+}
+
+/// Builds a reusable [`GraphIndex`] over `records` without mutating them, returning observations.
+pub fn build_graph_index_observing<R: ImportRecord + Sync>(records: &[R], root: &Path, file_set: &HashSet<String>) -> (GraphIndex, Vec<ObservedInput>) {
+    manifests::observing(|| build_graph_index(records, root, file_set))
+}
+
+/// Resolves one record's raw imports using an already-built [`GraphIndex`].
+pub fn resolve_record_imports(rec: &impl ImportRecord, file_set: &HashSet<String>, index: &GraphIndex) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for spec in rec.raw_imports() {
+        for dep in resolve_indexed_graph_import(rec, spec, file_set, index) {
+            if dep != rec.rel() && seen.insert(dep.clone()) {
+                out.push(dep);
             }
-            out
-        })
-        .collect();
+        }
+    }
+    out
+}
+
+fn link_records<R: ImportRecord + Sync>(records: &mut [R], root: &Path, file_set: &HashSet<String>) {
+    let index = build_graph_index(records, root, file_set);
+    let resolved: Vec<Vec<String>> = records.par_iter().map(|rec| resolve_record_imports(rec, file_set, &index)).collect();
     // Reverse edges (importedBy), in record order, deduped per target.
     let mut reverse: HashMap<String, Vec<String>> = HashMap::new();
     for (i, deps) in resolved.iter().enumerate() {
@@ -573,6 +601,36 @@ mod tests {
         let file_set: HashSet<String> = ["first/src/Thing.php", "second/src/Thing.php"].into_iter().map(String::from).collect();
         assert_eq!(resolve_php_use("Aa\\Thing", &file_set, &index), vec!["first/src/Thing.php".to_string()]);
         assert_eq!(resolve_php_use("Bb\\Thing", &file_set, &index), vec!["second/src/Thing.php".to_string()]);
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn rust_cross_crate_and_nested_use_paths_resolve() {
+        let root = temp_root("rust-crates");
+        std::fs::create_dir_all(root.join("crates/alpha-core/src/sub")).expect("alpha dirs");
+        std::fs::create_dir_all(root.join("crates/beta/src")).expect("beta dirs");
+        std::fs::write(root.join("crates/alpha-core/Cargo.toml"), "[package]\nname = \"alpha-core\"\n").expect("alpha Cargo.toml");
+        std::fs::write(root.join("crates/beta/Cargo.toml"), "[package]\nname = \"beta\"\n").expect("beta Cargo.toml");
+
+        let file_set: HashSet<String> =
+            ["crates/alpha-core/src/lib.rs", "crates/alpha-core/src/a.rs", "crates/alpha-core/src/sub/b.rs", "crates/beta/src/lib.rs"]
+                .into_iter()
+                .map(String::from)
+                .collect();
+
+        let rust_crates = load_rust_crates(&root, &file_set);
+        let index = GraphIndex { rust_crates, ..GraphIndex::default() };
+
+        assert_eq!(resolve_rust_indexed("crates/alpha-core/src/lib.rs", "crate::a::f", &file_set, &index), vec!["crates/alpha-core/src/a.rs".to_string()]);
+        assert_eq!(
+            resolve_rust_indexed("crates/alpha-core/src/sub/b.rs", "super::super::a::f", &file_set, &index),
+            vec!["crates/alpha-core/src/a.rs".to_string()]
+        );
+        assert_eq!(
+            resolve_rust_indexed("crates/beta/src/lib.rs", "alpha_core::{a::f, sub::{b::g, self}}", &file_set, &index),
+            vec!["crates/alpha-core/src/a.rs".to_string(), "crates/alpha-core/src/sub/b.rs".to_string(), "crates/alpha-core/src/lib.rs".to_string(),]
+        );
 
         std::fs::remove_dir_all(&root).ok();
     }

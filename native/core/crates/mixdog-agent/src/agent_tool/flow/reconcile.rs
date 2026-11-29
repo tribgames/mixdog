@@ -26,9 +26,11 @@ use serde_json::Value;
 use super::early::EarlyNotice;
 use super::result::WorkerResult;
 use super::result::completion_value;
+use super::result::naming_still_running;
 use super::review::TurnReview;
 use super::seams::TurnError;
 use super::seams::TurnResult;
+use super::seams::TurnSessions;
 use crate::agent_tool::board::Completion;
 use crate::agent_tool::board::JobBoard;
 use crate::agent_tool::board::JobSnapshot;
@@ -266,6 +268,9 @@ pub struct TerminalHook {
     pub agent: String,
     pub early: Arc<EarlyNotice>,
     pub notify_context: super::notify::NotifyContext,
+    /// The worker's session: the report names the tasks it started that still run.
+    pub sessions: Arc<dyn TurnSessions>,
+    pub session_id: String,
 }
 
 impl TerminalHook {
@@ -276,6 +281,7 @@ impl TerminalHook {
             review.complete();
         }
         let value = completion_value(&self.identity, terminal, self.canonical, &self.agent);
+        let value = naming_still_running(value, &self.sessions.running_tasks(&self.session_id));
         self.job.set_terminal_value(value.clone());
         // A cancelled job reports once, as `cancelled`, when its turn settles.
         if self.job.is_cancelled() {

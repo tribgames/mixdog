@@ -4,6 +4,7 @@ use super::*;
 
 /// The observation a snapshot answer made: its ref set (stamped with the document and revision) and where the page was scrolled.
 pub(super) struct Observation {
+    pub(super) version: u64,
     pub(super) refs: RefSet,
     /// The snapshot the refs were made of: a ref minted afterwards for a selector match joins it.
     pub(super) payload: BrowserSnapshotPayload,
@@ -15,6 +16,7 @@ pub(super) struct Observation {
 pub(super) struct FactsStore {
     pub(super) facts: Mutex<HashMap<String, PageFacts>>,
     pub(super) snapshots: Mutex<HashMap<String, Arc<Observation>>>,
+    next_version: AtomicU64,
 }
 
 impl FactsStore {
@@ -27,9 +29,20 @@ impl FactsStore {
     }
 
     pub(super) fn record_snapshot(&self, result: &HostBrowserSnapshotResult) {
-        let refs = RefSet::from_payload(&result.snapshot_id, &result.payload).with_document(&result.document_id, result.revision);
+        let refs = RefSet::from_payload(&result.snapshot_id, &result.payload)
+            .with_document(&result.document_id, result.revision)
+            .with_observation(result.observation.as_deref());
+        let version = self.next_version.fetch_add(1, Ordering::SeqCst) + 1;
         locked(&self.snapshots)
-            .insert(result.facts.page_id.clone(), Arc::new(Observation { refs, payload: result.payload.clone(), scroll_y: result.payload.scroll_y }));
+            .insert(result.facts.page_id.clone(), Arc::new(Observation { version, refs, payload: result.payload.clone(), scroll_y: result.payload.scroll_y }));
+    }
+
+    pub(super) fn current_version(&self) -> u64 {
+        self.next_version.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn latest_observation(&self, page_id: &str) -> Option<Arc<Observation>> {
+        locked(&self.snapshots).get(page_id).cloned()
     }
 
     /// Selector matches the snapshot did not list, given refs minted by the host (`registerCssRef`): they join the page's ref set of
@@ -54,7 +67,8 @@ impl FactsStore {
         // The snapshot still covered what it covered: a minted match is not part of what the page's scan reported.
         refs.covered_elements = held.refs.covered_elements;
         let scroll_y = held.scroll_y;
-        snapshots.insert(page_id.to_owned(), Arc::new(Observation { refs, payload, scroll_y }));
+        let version = self.next_version.fetch_add(1, Ordering::SeqCst) + 1;
+        snapshots.insert(page_id.to_owned(), Arc::new(Observation { version, refs, payload, scroll_y }));
     }
 
     pub(super) fn get(&self, page_id: &str) -> Option<PageFacts> {

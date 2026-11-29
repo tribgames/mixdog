@@ -441,8 +441,10 @@ export function NotificationsPanel({
   const [picked, setPicked] = useState<string | null>(null);
   const notices = (
     <>
-      {readError != null && <ErrorNotice error={readError} onRetry={retry} />}
-      {writeError != null && <ErrorNotice error={writeError} />}
+      {readError != null && (
+        <ErrorNotice failed={t("Couldn't load notification settings.")} error={readError} onRetry={retry} />
+      )}
+      {writeError != null && <ErrorNotice failed={t("Couldn't save notification settings.")} error={writeError} />}
     </>
   );
   if (!state) return notices;

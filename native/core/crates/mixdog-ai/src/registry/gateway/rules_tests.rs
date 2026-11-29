@@ -193,7 +193,7 @@ async fn a_model_request_never_follows_a_redirect_so_the_gateways_key_cannot_lea
 
     let labelled = GatewayHttp::new(answering(307)).refusing_redirects_as("xai");
     let error = labelled.send(post("https://api.x.ai/v1/chat/completions", &[], "{}"), TOKEN_GROK).await.err().expect("refused");
-    assert_eq!(error.message, "[xai] refusing to follow a redirect from api.x.ai");
+    assert_eq!(error.message, "xAI API answered with a redirect from api.x.ai, which is not followed");
 
     let mut listing = post("https://gw.test/v1/models", &[], "");
     listing.method = "GET".into();

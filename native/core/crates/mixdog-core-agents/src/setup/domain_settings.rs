@@ -221,8 +221,8 @@ impl SetupActions for DomainSettings {
                 let model = args.get("modelId").and_then(Value::as_str).unwrap_or_default();
                 let tokens = args.get("localContextWindow").cloned().unwrap_or(Value::Null);
                 self.call("localProvider/setLocalProviderContext", json!({ "modelId": model, "tokens": tokens })).await?;
-                // The facade answers the whole tool-module settings, not the local provider's view.
-                self.call("config/getToolModuleSettings", json!({})).await
+                let tools = self.call("config/getToolModuleSettings", json!({})).await?;
+                Ok(json!({ "localProvider": tools.get("localProvider").cloned().unwrap_or(Value::Null) }))
             }
             "list_models" => {
                 let query = models::Query::of(args);
@@ -236,5 +236,40 @@ impl SetupActions for DomainSettings {
             }
             other => Err(PortError::Unavailable { capability: format!("setup.{other}"), message: format!("setup {other} is not a domain setting") }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mixdog_core_api::ids::ThreadId;
+
+    use super::*;
+
+    struct StubDomains;
+
+    #[async_trait]
+    impl DomainCalls for StubDomains {
+        async fn call(&self, method: &'static str, _params: Value) -> Result<Value, CoreError> {
+            match method {
+                "localProvider/setLocalProviderContext" => Ok(json!({ "ok": true })),
+                "config/getToolModuleSettings" => Ok(json!({
+                    "localProvider": { "enabled": true, "installed": true, "contextWindow": 32768 },
+                    "memory": { "enabled": true },
+                    "git": { "enabled": true },
+                })),
+                other => panic!("unexpected method {other}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn set_local_context_returns_only_local_provider_settings() {
+        let domain = DomainSettings::new(Arc::new(StubDomains));
+        let args = json!({ "action": "set_local_context", "modelId": "qwen", "localContextWindow": 32768 });
+        let thread = ThreadId::from("sess_1");
+        let out = domain.run(&SetupCall { action: "set_local_context", args: &args, thread: &thread }).await.unwrap();
+        assert_eq!(out, json!({ "localProvider": { "enabled": true, "installed": true, "contextWindow": 32768 } }));
+        assert!(out.get("memory").is_none());
+        assert!(out.get("git").is_none());
     }
 }

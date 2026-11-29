@@ -70,10 +70,10 @@ use super::hygiene::preflight_powershell_hygiene;
 use super::invocation::EVAL_SCRIPT;
 use super::invocation::POWERSHELL_BOOTSTRAP;
 use super::invocation::build_powershell_filter_tee_plan;
+use super::invocation::extract_powershell_last_exit_code;
 use super::invocation::filter_rescue_note;
-use super::invocation::frame_powershell_script;
-use super::invocation::prefix_powershell_skill_function;
-use super::invocation::prefix_powershell_utf8;
+use super::invocation::frame_powershell_with_setup;
+use super::invocation::render_powershell_skill_function;
 use super::invocation::wrap_with_snapshot;
 use super::jobs::ExecRuntime;
 use super::jobs::ExitFacts;
@@ -89,7 +89,6 @@ use super::shell_choice::chosen_shell;
 use super::shell_choice::default_program;
 use super::snapshot::SnapshotRequest;
 use super::spill;
-use super::wake::WakeReason;
 use super::warning::place_warnings_after_status;
 use super::warning::prepend_warning;
 use crate::orch::util::spec_from_def;
@@ -125,8 +124,6 @@ pub(super) enum PromotionReason {
     Timeout,
     /// New user input.
     Input,
-    /// A notification arrived.
-    Notification,
 }
 
 fn background_message(reason: PromotionReason, elapsed_ms: u64) -> String {
@@ -134,9 +131,6 @@ fn background_message(reason: PromotionReason, elapsed_ms: u64) -> String {
     let verb = match reason {
         PromotionReason::Timeout => format!("moved to background at timeout after {secs}s"),
         PromotionReason::Input => format!("moved to background on new user input after {secs}s"),
-        PromotionReason::Notification => {
-            format!("moved to background after {secs}s because a notification arrived (delivered to you now)")
-        }
         PromotionReason::Background => "started in the background".to_owned(),
         PromotionReason::Threshold => format!("moved to background after the {secs}s hold"),
     };
@@ -568,6 +562,9 @@ struct ForegroundOutput {
     benign_search: bool,
     hint: String,
     attach_rescue: bool,
+    has_stdout: bool,
+    has_stderr: bool,
+    last_exit_code: Option<i32>,
 }
 
 impl ForegroundOutput {
@@ -594,6 +591,7 @@ fn foreground_payload(
     exit: Option<ProcessExit>,
     analysis_command: &str,
     windows: bool,
+    powershell: bool,
     rescue: bool,
 ) -> ForegroundOutput {
     job.foreground_streams(|[out, err]| {
@@ -602,8 +600,18 @@ fn foreground_payload(
         let err_edge = err.spilled_piece();
         let benign_search = check_benign && !err.has_non_whitespace() && is_benign_search_exit_one(analysis_command, 1, false, "");
         let may_have_failed = clean_exit != Some(0) && !benign_search;
-        let err_raw = (cached.is_none() && (err_edge.is_none() || (windows && may_have_failed))).then(|| err.capture());
-        let err_text = cached.map_or_else(|| ansi_stripped(err_raw.as_deref().unwrap_or("")), |text| text[1].into());
+        let inspect_ps_marker = powershell && clean_exit == Some(0) && err.has_non_whitespace();
+        let err_raw = (cached.is_none() && (err_edge.is_none() || (windows && may_have_failed) || inspect_ps_marker)).then(|| err.capture());
+        let mut err_text = cached.map_or_else(|| ansi_stripped(err_raw.as_deref().unwrap_or("")), |text| text[1].into());
+        let last_exit_code = if inspect_ps_marker {
+            let (stripped, code) = extract_powershell_last_exit_code(&err_text);
+            if code.is_some() && err_edge.is_none() {
+                err_text = Cow::Owned(stripped);
+            }
+            code
+        } else {
+            None
+        };
         let hint = if windows && may_have_failed { powershell_bashism_hint(analysis_command, &err_text) } else { String::new() };
         let err_empty = if err_edge.is_some() { !err.has_non_whitespace() } else { mixdog_js::js_trim(&err_text).is_empty() };
         let check_stdout = rescue && may_have_failed && err_empty;
@@ -617,7 +625,16 @@ fn foreground_payload(
             err_edge.unwrap_or_else(|| stripped_shell_piece(err_text, &shown_path(err.log))),
         ];
         let bodies = fit_pieces(&pieces, delivery_full_chars() - 1.0);
-        ForegroundOutput { payload: render_shell_output_body(&bodies[0], &bodies[1]), exit, benign_search, hint, attach_rescue }
+        ForegroundOutput {
+            payload: render_shell_output_body(&bodies[0], &bodies[1]),
+            exit,
+            benign_search,
+            hint,
+            attach_rescue,
+            has_stdout: !out_empty,
+            has_stderr: !err_empty,
+            last_exit_code,
+        }
     })
 }
 
@@ -710,13 +727,27 @@ async fn completed(
     let warning_block = [survivor_warning.as_str(), rewrite_note].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
     let exit = job.exit();
     let mut output = match compaction {
-        Some(c) => ForegroundOutput { payload: compacted_payload(job, &c), exit, ..ForegroundOutput::default() },
+        Some(c) => {
+            let (has_stdout, has_stderr, last_exit_code) = job.foreground_streams(|[out, err]| {
+                let has_out = out.has_non_whitespace();
+                if runtime.config.powershell && err.has_non_whitespace() {
+                    let raw = err.capture();
+                    let text = ansi_stripped(&raw);
+                    let (stripped, code) = extract_powershell_last_exit_code(&text);
+                    (has_out, err.spilled_piece().is_some() || !mixdog_js::js_trim(&stripped).is_empty(), code)
+                } else {
+                    (has_out, err.has_non_whitespace(), None)
+                }
+            });
+            ForegroundOutput { payload: compacted_payload(job, &c), exit, has_stdout, has_stderr, last_exit_code, ..ForegroundOutput::default() }
+        }
         None => foreground_payload(
             job,
             cached.as_ref().map(|text| text.each_ref().map(String::as_str)),
             exit,
             analysis_command,
             runtime.config.windows,
+            runtime.config.powershell,
             tee_tail.is_some(),
         ),
     };
@@ -743,7 +774,7 @@ fn render_foreground_result(
     cancel: &tokio_util::sync::CancellationToken,
     tee_tail: Option<&str>,
 ) -> ToolOutcome {
-    let ForegroundOutput { mut payload, exit, benign_search, hint, attach_rescue } = output;
+    let ForegroundOutput { mut payload, exit, benign_search, hint, attach_rescue, has_stdout, has_stderr, last_exit_code } = output;
     let clean_exit = clean_exit_code(exit);
     let benign = clean_exit == Some(1) && benign_search;
     if attach_rescue
@@ -803,11 +834,19 @@ fn render_foreground_result(
             Err(failed(ToolErrorCode::Unavailable { capability: "shell".into(), reason: format!("signal {signal}") }, text))
         }
         (None, ExitStatus::Code(code)) => {
-            let marker = format!(
+            let mut marker = format!(
                 "[exit code: {code}]{}{}",
                 if code != 0 { exit_class_diagnostic(code) } else { String::new() },
                 if benign { "\n[outcome: no-match]" } else { "" }
             );
+            if code == 0 {
+                if let Some(last) = last_exit_code {
+                    marker.push_str(&format!("\n[note: final $LASTEXITCODE={last}]"));
+                }
+                if has_stderr {
+                    marker.push_str(if has_stdout { "\n[note: stderr non-empty; shown after stdout]" } else { "\n[note: stderr non-empty]" });
+                }
+            }
             Ok(text_output(compose(marker, false, code != 0 && !benign)))
         }
     }
@@ -817,7 +856,7 @@ fn render_foreground_result(
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 fn backgrounded(job: &Job, command: &str, guard_note: &str, message: &str) -> ToolOutcome {
     let block = job.render(true, None);
-    let partial = job.read_output(ReadOptions { digest: true, ..ReadOptions::default() });
+    let partial = job.read_output(ReadOptions { digest: true, initial: true, ..ReadOptions::default() });
     let mut lines = Vec::new();
     if !guard_note.is_empty() {
         lines.push(guard_note.to_owned());
@@ -897,7 +936,7 @@ mod tests {
             assert!(err.capture().trim().is_empty(), "retained tail must be pure whitespace");
             assert!(err.has_non_whitespace(), "dropped error must still register as non-whitespace");
         });
-        let failed = foreground_payload(&failed_job, None, exit_one, "grep x f", false, true);
+        let failed = foreground_payload(&failed_job, None, exit_one, "grep x f", false, false, true);
         assert!(!failed.benign_search, "error followed by >FINISHED_KEEP whitespace must not be benign no-match");
         assert!(!failed.attach_rescue, "non-empty spilled stderr must not trigger empty-output rescue");
         let rendered = render_foreground_result(failed, "grep x f", "", 0, &cancel, None).unwrap();
@@ -911,8 +950,33 @@ mod tests {
         ws_only_job.foreground_streams(|[_, err]| {
             assert!(!err.has_non_whitespace(), "spilled whitespace-only stderr stays empty");
         });
-        let benign = foreground_payload(&ws_only_job, None, exit_one, "grep x f", false, false);
+        let benign = foreground_payload(&ws_only_job, None, exit_one, "grep x f", false, false, false);
         assert!(benign.benign_search, "spilled whitespace-only stderr still classifies as benign no-match");
+    }
+
+    #[test]
+    fn exit_zero_marks_non_empty_stderr_and_nonzero_last_exit_code() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let exit_zero = Some(ProcessExit { status: ExitStatus::Code(0), killed: None });
+        let text_of = |output: ForegroundOutput| {
+            let rendered = render_foreground_result(output, "cmd", "", 0, &cancel, None).unwrap();
+            match rendered.parts.into_iter().next() {
+                Some(ToolPart::Text(text)) => text,
+                other => panic!("unexpected parts: {other:?}"),
+            }
+        };
+
+        let mixed = Job::test_with_output(b"a\nc\n", b"fatal: bad ref\n");
+        let mixed_out = text_of(foreground_payload(&mixed, None, exit_zero, "cmd", true, true, false));
+        assert_eq!(mixed_out, "[exit code: 0]\n[note: stderr non-empty; shown after stdout]\n\na\nc\nfatal: bad ref\n");
+
+        let last_only = Job::test_with_output(b"after\n", b"[note: final $LASTEXITCODE=5]\n");
+        let last_only_out = text_of(foreground_payload(&last_only, None, exit_zero, "cmd", true, true, false));
+        assert_eq!(last_only_out, "[exit code: 0]\n[note: final $LASTEXITCODE=5]\n\nafter\n");
+
+        let both = Job::test_with_output(b"after\n", b"fatal: nope\n[note: final $LASTEXITCODE=128]\n");
+        let both_out = text_of(foreground_payload(&both, None, exit_zero, "cmd", true, true, false));
+        assert_eq!(both_out, "[exit code: 0]\n[note: final $LASTEXITCODE=128]\n[note: stderr non-empty; shown after stdout]\n\nafter\nfatal: nope\n");
     }
 
     /// An integral number is an integer whatever its spelling (`90000.0`, `9e4`): both integer arguments reach the typed
@@ -974,6 +1038,11 @@ mod tests {
     }
 }
 
+struct FedScript {
+    setup: String,
+    body: String,
+}
+
 /// The spec, the filter-rescue tee file and the PowerShell script fed on stdin to `POWERSHELL_BOOTSTRAP` (Node's fresh
 /// pwsh spawn, `shell-run-spawn.mjs`).
 #[allow(clippy::too_many_arguments, reason = "Shared by foreground and queued background shell spawns without coupling to ToolContext.")]
@@ -988,20 +1057,23 @@ async fn shell_command_spec(
     cwd: &AbsPath,
     launcher_dir: Option<&Path>,
     env: &mut EnvSpec,
-) -> (CommandSpec, Option<PathBuf>, Option<String>) {
+) -> (CommandSpec, Option<PathBuf>, Option<FedScript>) {
     let skill = runtime.config.skill_runtime.as_ref();
     if runtime.config.windows && runtime.config.powershell {
         // Filter-swallow rescue: tee the unfiltered producer stream of an exactly-recognised filter pipeline, so a
-        // failing run can attach the original tail in this call. Then the UTF-8 console preamble.
+        // failing run can attach the original tail in this call. UTF-8 runs inside POWERSHELL_BOOTSTRAP and the skill
+        // function runs in the setup block so user script line numbers stay 1-based.
         let tmp = std::env::temp_dir().to_string_lossy().into_owned();
         let tee = build_powershell_filter_tee_plan(command, &spill::fresh_token(), &tmp, std::path::MAIN_SEPARATOR);
         let body = tee.as_ref().map_or_else(|| command.to_owned(), |t| t.command.clone());
         let tee_path = tee.map(|t| PathBuf::from(t.tee_path));
+        let setup = skill.map(render_powershell_skill_function).unwrap_or_default();
         let spec = CommandSpec::Shell { script: POWERSHELL_BOOTSTRAP.to_owned(), shell: Some(shell_program) };
-        (spec, tee_path, Some(prefix_powershell_utf8(&body, skill)))
+        (spec, tee_path, Some(FedScript { setup, body }))
     } else if runtime.config.powershell {
+        let setup = skill.map(render_powershell_skill_function).unwrap_or_default();
         let spec = CommandSpec::Shell { script: POWERSHELL_BOOTSTRAP.to_owned(), shell: Some(shell_program) };
-        (spec, None, Some(prefix_powershell_skill_function(command, skill)))
+        (spec, None, Some(FedScript { setup, body: command.to_owned() }))
     } else if !runtime.config.windows && (shell_program.contains("bash") || shell_program.contains("zsh")) {
         // The command travels in the environment, not argv, behind a snapshot of the user's shell state when one can
         // be made.
@@ -1087,7 +1159,7 @@ struct SpawnPlan {
     spec: CommandSpec,
     env: mixdog_core_api::domain::process::EnvSpec,
     tee_path: Option<PathBuf>,
-    fed_script: Option<String>,
+    fed_script: Option<FedScript>,
 }
 
 #[allow(clippy::too_many_arguments, reason = "Shared by foreground and queued background shell spawns without coupling to ToolContext.")]
@@ -1383,14 +1455,14 @@ impl ShellTool {
 fn feed_script(
     processes: &Arc<dyn ProcessManager>,
     job: &Arc<Job>,
-    mut script: String,
+    mut script: FedScript,
     fresh: &ProcessHandle,
     hand_off: &str,
 ) -> tokio::sync::oneshot::Receiver<ProcessError> {
-    if job.handle != *fresh {
-        script.insert_str(0, hand_off);
+    if job.handle != *fresh && !hand_off.is_empty() {
+        script.setup.insert_str(0, hand_off);
     }
-    let framed = frame_powershell_script(&script);
+    let framed = frame_powershell_with_setup(&script.setup, &script.body);
     drop(script);
     let (failed, failure) = tokio::sync::oneshot::channel();
     let (processes, job, handle) = (Arc::clone(processes), Arc::clone(job), job.handle.clone());
@@ -1603,8 +1675,8 @@ impl ShellTool {
 
         let reason: PromotionReason;
         if hold > 0 {
-            // New user input or a notification ends the hold, the same wake `task wait` uses.
-            let wait = runtime.config.wake.begin(&ctx.thread_id);
+            // New user input ends a foreground hold; an explicit `background: true` start is never labelled as ended by it.
+            let wait = (args.background != Some(true)).then(|| runtime.config.wake.begin(&ctx.thread_id));
             // A caller that must have the answer sooner gets it when the hold would end then: the command moves to the
             // background as at the end of its hold, whatever the hold or a run limit within it would do.
             let own_end = at_hold_end.map(|reason| (std::time::Instant::now() + Duration::from_millis(hold), reason));
@@ -1616,6 +1688,12 @@ impl ShellTool {
             let hold_timer = async {
                 match ends {
                     Some((at, _)) => mixdog_rt::time::sleep(at.saturating_duration_since(std::time::Instant::now())).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let wait_released = async {
+                match &wait {
+                    Some(w) => w.released().await,
                     None => std::future::pending::<()>().await,
                 }
             };
@@ -1648,11 +1726,8 @@ impl ShellTool {
                 () = hold_timer => {
                     reason = ends.map_or(PromotionReason::Threshold, |(_, reason)| reason);
                 }
-                () = wait.released() => {
-                    reason = match wait.wake().map(|w| w.reason) {
-                        Some(WakeReason::Notification) => PromotionReason::Notification,
-                        _ => PromotionReason::Input,
-                    };
+                () = wait_released => {
+                    reason = PromotionReason::Input;
                 }
             }
         } else {

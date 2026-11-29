@@ -490,6 +490,8 @@ fn glob_base_dir(raw: &str) -> String {
 /// The declared filesystem paths/roots read by `name`/`args`, or `None` when the call's read scope cannot be bounded.
 pub(crate) fn read_targets(name: &str, args: &JsonValue, cwd: &Path) -> Option<Vec<String>> {
     match bare(name).to_lowercase().as_str() {
+        // These read no workspace file.
+        "load_tool" | "skill" | "web_search" => Some(Vec::new()),
         "read" => {
             let target = match (args.get("file_path").filter(|v| !v.is_null()), args.get("path").filter(|v| !v.is_null())) {
                 (Some(v), None) | (None, Some(v)) => v,
@@ -666,21 +668,27 @@ pub(crate) fn read_targets(name: &str, args: &JsonValue, cwd: &Path) -> Option<V
 }
 
 /// Whether a mutating or reuse-invalidating call (`writer`) may affect what `reader` observes.
-/// Returns `false` only when both calls declare concrete paths that are provably disjoint.
+/// Returns `false` only when the reader reads no workspace path, or when both calls declare concrete paths that are
+/// provably disjoint.
 pub(crate) fn may_affect_read(writer_name: &str, writer_args: &JsonValue, reader_name: &str, reader_args: &JsonValue, cwd: &Path) -> bool {
-    let Some(written) = write_targets(writer_name, writer_args, cwd) else {
+    let Some(read) = read_targets(reader_name, reader_args, cwd) else {
         return true;
     };
-    let Some(read) = read_targets(reader_name, reader_args, cwd) else {
+    if read.is_empty() {
+        return false;
+    }
+    let Some(written) = write_targets(writer_name, writer_args, cwd) else {
         return true;
     };
     written.iter().any(|w| read.iter().any(|r| paths_overlap(w, r)))
 }
 
 impl Barriers {
-    pub(crate) fn has_reuse_invalidator_for(&self, name: &str, args: &JsonValue, cwd: &Path) -> bool {
+    /// Whether a started reuse invalidator whose run has not settled for good (`settled` of its id) may write what
+    /// `name`/`args` reads.
+    pub(crate) fn has_reuse_invalidator_for(&self, name: &str, args: &JsonValue, cwd: &Path, settled: impl Fn(&str) -> bool) -> bool {
         let read = read_targets(name, args, cwd);
-        self.started.iter().any(|call| {
+        self.started.iter().filter(|call| !settled(&call.id)).any(|call| {
             let Some(written) = &call.reuse_writes else {
                 return false;
             };
@@ -715,6 +723,11 @@ impl Barriers {
             .map(|s| s.id.clone())
             .collect();
         Preceding { has: [is_edit(name), shell || mutation, shell || git_mutation], edits, git, patches, ids }
+    }
+
+    /// Whether the started call `id` has settled.
+    pub(crate) fn finished(&self, id: &str) -> bool {
+        self.started.iter().any(|call| call.id == id && *call.done.borrow())
     }
 
     /// Chains the call's settlement into the barriers later calls wait on.

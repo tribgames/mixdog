@@ -315,6 +315,29 @@ mod tests {
         );
         let error = listing.list_models().await.expect_err("not a list");
         assert!(error.message.contains("Unexpected token '<', \"<html>nope</html>\" is not valid JSON"), "{}", error.message);
+        assert!(error.user_can_act(), "the user is told: the endpoint is not a model list");
+    }
+
+    /// Regression: a model list the endpoint refuses (a wrong URL or method, 404/400/405) is the user's to fix and told; a
+    /// request timeout (408) or a server failure passes by itself.
+    #[tokio::test]
+    async fn a_refused_model_list_is_told_unless_it_passes_by_itself() {
+        for (status, told) in [(404_u16, true), (400, true), (405, true), (408, false), (503, false)] {
+            let http = Arc::new(Replay::new(move |_| (status, b"{}".to_vec())));
+            let listing = CustomListing::new(
+                "custom-listing",
+                Protocol::OpenaiChat,
+                "http://x.test/v1",
+                Vec::new(),
+                http,
+                Arc::new(StaticCredential(Some(("authorization".to_owned(), "Bearer k".to_owned())))),
+                false,
+                &json!({}),
+                ListingLookup::new(),
+            );
+            let error = listing.list_models().await.expect_err("refused");
+            assert_eq!((error.status, error.user_can_act()), (Some(status), told), "{status}");
+        }
     }
 
     /// A discovery whose request outlives the timer its protocol arms throws what the real Node provider's discovery
@@ -457,13 +480,9 @@ impl CustomListing {
         let ok = response.is_success();
         let body = response.read_all().await?;
         if !ok {
-            let kind = match status {
-                401 => ErrorKind::Auth,
-                403 => ErrorKind::Permission,
-                429 => ErrorKind::RateLimited,
-                s if s >= 500 => ErrorKind::Transient,
-                _ => ErrorKind::Unknown,
-            };
+            // The shared status table: a 4xx it reads as the request's own answers the URL, method or request the user
+            // configured.
+            let kind = crate::retry::classify::kind_from_status(status).unwrap_or(ErrorKind::Unknown);
             let mut error = ProviderError::new(kind, DeliveryState::Accepted);
             error.status = Some(status);
             error.message = format!("{} models {status}", self.id);

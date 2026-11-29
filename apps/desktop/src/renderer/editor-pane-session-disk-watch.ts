@@ -2,6 +2,7 @@ import { useEffect, type RefObject } from 'react';
 import type { EditorFileLoad } from './editor-file-loader';
 import { startEditorDiskWatch } from './editor-disk-watch';
 import { fileAccessError } from './editor-pane-session-errors';
+import type { ScreenNotice } from './ErrorNotice';
 
 /** While the tab is active, a newer mtime on disk reloads a clean buffer and
  *  flags a dirty one as changed on disk. Binary and oversized files are
@@ -37,7 +38,7 @@ export function useEditorDiskWatch({
   held?: RefObject<boolean>;
   reload: () => void;
   setDiskChanged: (changed: boolean) => void;
-  setSaveError: (message: string) => void;
+  setSaveError: (notice: ScreenNotice) => void;
 }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: api is the window bridge, re-read each render and kept as a dependency so a re-installed bridge restarts the watch.
   useEffect(() => {

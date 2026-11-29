@@ -148,6 +148,23 @@ impl From<CoreError> for HostError {
     }
 }
 
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Core(error) => error.fmt(f),
+            Self::Rpc { message, code, .. } => {
+                if !message.is_empty() {
+                    f.write_str(message)
+                } else {
+                    write!(f, "host request failed (code {code})")
+                }
+            }
+        }
+    }
+}
+
+impl std::error::Error for HostError {}
+
 #[async_trait]
 pub trait HostChannel: Send + Sync {
     /// A `host/*` server request to the connection that claimed the host role (`host/claim`)

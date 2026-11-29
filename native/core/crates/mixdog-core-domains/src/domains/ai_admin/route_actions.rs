@@ -264,7 +264,9 @@ impl SetupActions for RouteActions {
             "set_route" => {
                 let source = args.get("route").unwrap_or(&Value::Null);
                 let options = SetRouteOptions { keep_main_model: Some(false), ..SetRouteOptions::default() };
-                let next = self.writes.set_route(thread, &route_input(source), &options).await.map_err(fail)?;
+                // Saving the Main route targets the pre-session cell so a calling bot or established chat keeps its own live route.
+                let target = ThreadId::from(super::route_set_service::PRE_SESSION);
+                let next = self.writes.set_route(&target, &route_input(source), &options).await.map_err(fail)?;
                 let mut out = Obj::new();
                 out.insert("route".into(), next);
                 out.extend(self.receipt(thread, source, "lead", None).await);

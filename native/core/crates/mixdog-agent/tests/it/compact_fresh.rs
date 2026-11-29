@@ -554,3 +554,72 @@ async fn retained_answered_instruction_keeps_its_plain_assistant_reply() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_second_compaction_with_empty_prefix_strips_the_old_todo_state() {
+    use mixdog_agent::message_row::{message_of, row_of};
+    use serde_json::json;
+
+    let owner = replay_owner();
+    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
+    let archive = PreviewArchive { session: "strip-todo-state".into() };
+    let ctx = FreshContext {
+        tail: TailContext { meter: &meter, rows: &Rows, archive: &archive, redactor: &compact_support::NoRedaction, preview: true },
+        attachments: &NoAttachments,
+    };
+    let rows = vec![
+        json!({ "role": "user", "content": "earlier ask" }),
+        json!({ "role": "assistant", "content": "earlier answer" }),
+        json!({ "role": "user", "content": "finish the task" }),
+    ];
+    let messages: Vec<_> = rows.iter().map(|row| message_of(row).unwrap()).collect();
+
+    let first_prefix =
+        "<system-reminder>\n<todo_state>\nContext was compacted; your todo list:\n0/1\nTasks\n  1. [>] step 3\n</todo_state>\n</system-reminder>";
+    let first = fresh_context_compact_messages(
+        &ctx,
+        &messages,
+        100_000,
+        &FreshOptions { force: true, context_window: 500_000, latest_user_prefix: first_prefix.into(), ..Default::default() },
+    )
+    .await
+    .unwrap();
+    assert!(first.messages.iter().any(|m| m.text().contains("<todo_state>")), "first compaction attaches todo_state");
+
+    // Second compaction on the same latest request with an empty prefix (every step closed): no <todo_state> left.
+    let second = fresh_context_compact_messages(
+        &ctx,
+        &first.messages,
+        100_000,
+        &FreshOptions { force: true, context_window: 500_000, latest_user_prefix: String::new(), ..Default::default() },
+    )
+    .await
+    .unwrap();
+    for msg in &second.messages {
+        assert!(!msg.text().contains("<todo_state>"), "stale todo_state survived: {}", msg.text());
+        assert!(!row_of(msg).to_string().contains("<todo_state>"), "stale todo_state survived in stored row: {}", row_of(msg));
+    }
+    assert!(second.messages.iter().any(|m| m.text() == "finish the task"), "latest user prompt preserved");
+
+    // When the first compaction also carried <goal_state>, stripping <todo_state> keeps <goal_state>.
+    let both_prefix = "<system-reminder>\n<goal_state>ship it</goal_state>\n</system-reminder>\n\n<system-reminder>\n<todo_state>\n0/1\nTasks\n  1. [>] step 3\n</todo_state>\n</system-reminder>";
+    let with_both = fresh_context_compact_messages(
+        &ctx,
+        &messages,
+        100_000,
+        &FreshOptions { force: true, context_window: 500_000, latest_user_prefix: both_prefix.into(), ..Default::default() },
+    )
+    .await
+    .unwrap();
+    let stripped = fresh_context_compact_messages(
+        &ctx,
+        &with_both.messages,
+        100_000,
+        &FreshOptions { force: true, context_window: 500_000, latest_user_prefix: String::new(), ..Default::default() },
+    )
+    .await
+    .unwrap();
+    let latest = stripped.messages.last().expect("latest");
+    assert!(!latest.text().contains("<todo_state>"), "todo_state stripped: {}", latest.text());
+    assert!(latest.text().contains("<goal_state>ship it</goal_state>"), "goal_state preserved: {}", latest.text());
+}

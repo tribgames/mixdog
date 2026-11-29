@@ -1,4 +1,3 @@
-import { errorMessage } from './editor-pane-session-errors';
 import { Check, ChevronDown, ChevronUp, Pencil, RefreshCw } from 'lucide-react';
 import {
   useCallback,
@@ -12,7 +11,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { DesktopCapability } from '../shared/contract';
-import { ErrorNotice } from './ErrorNotice';
+import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps, WordedError } from './ErrorNotice';
 import { t, uiFormatLocale } from './i18n';
 import { closeOnUserScroll } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
@@ -602,7 +601,7 @@ function useProviderAccountPool(
   );
   const [pending, setPending] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const generation = useRef(0);
   const mutating = useRef(false);
   const invoke = useCallback(
@@ -610,10 +609,10 @@ function useProviderAccountPool(
       if (source) {
         return capability === 'getProviderAccounts' ? source.read() : source.update(record(args[1]));
       }
-      if (!api?.invokeCapability) throw new Error(t('Account controls are unavailable.'));
+      if (!api?.invokeCapability) throw new WordedError(t('Account controls are unavailable.'));
       const response = await invokeOrHeld(api, { capability, args });
       const result = record(response?.value);
-      if (!Array.isArray(result.accounts)) throw new Error(t('Account list could not be loaded.'));
+      if (!Array.isArray(result.accounts)) throw new WordedError(t('Account list could not be loaded.'));
       return result as unknown as Pool;
     },
     [api, source]
@@ -627,7 +626,7 @@ function useProviderAccountPool(
         setError('');
       }
     } catch (cause) {
-      if (generation.current === stamp) setError(errorMessage(cause));
+      if (generation.current === stamp) setError(caughtNotice(cause));
     }
   }, [invoke, provider, setPool]);
   useEffect(() => {
@@ -668,7 +667,7 @@ function useProviderAccountPool(
       }
       onChange?.();
     } catch (cause) {
-      setError(errorMessage(cause));
+      setError(caughtNotice(cause));
     } finally {
       mutating.current = false;
       setPending(false);
@@ -690,7 +689,7 @@ function useProviderAccountPool(
       // reset credits) and the shared dashboard re-measures to settle `checking`.
       void refreshUsageDashboard(api, { force: true, providers: [provider] });
     } catch (cause) {
-      if (generation.current === stamp) setError(errorMessage(cause));
+      if (generation.current === stamp) setError(caughtNotice(cause));
     } finally {
       setRefreshing(false);
     }
@@ -955,7 +954,7 @@ export function ProviderAccountsList({
           );
         })}
       </ol>
-      {error && <ErrorNotice error={error} className="provider-accounts-error" />}
+      {error && <ErrorNotice {...screenNoticeProps(error)} className="provider-accounts-error" />}
     </section>
   );
 }

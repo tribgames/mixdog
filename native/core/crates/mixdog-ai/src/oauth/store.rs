@@ -15,6 +15,9 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
+use mixdog_core_api::domain::provider::DeliveryState;
+use mixdog_core_api::domain::provider::ErrorKind;
+use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
 use mixdog_rt::InteractiveIo;
@@ -94,6 +97,45 @@ pub enum Probe<T> {
     Present(T),
     Absent,
     Unreadable,
+}
+
+/// Why a credential file cannot be used now, as its read or write stated it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unusable {
+    /// The document is there and broken: not JSON, not an object, or not the credential's shape.
+    Broken,
+    /// The OS refused the read or write for a reason that holds until the user fixes it: the file's permissions, a
+    /// read-only volume, a full disk, storage without the operation (file locks).
+    Refused,
+    /// The read or write failed for a reason that passes: a sharing violation, a busy lock, a lane that did not run it.
+    Failed,
+}
+
+impl From<&io::Error> for Unusable {
+    fn from(error: &io::Error) -> Self {
+        match error.kind() {
+            // This module's writes refuse a broken stored document with it.
+            io::ErrorKind::InvalidData => Self::Broken,
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::StorageFull | io::ErrorKind::Unsupported => Self::Refused,
+            _ => Self::Failed,
+        }
+    }
+}
+
+impl Unusable {
+    /// It stays so until the user acts: repairs the file or its volume, or signs in again.
+    pub fn lasting(self) -> bool {
+        self != Self::Failed
+    }
+
+    /// The provider's failure for a credential file that cannot be used, `message` its text; every provider's credential
+    /// read and write is classified here, by what that read or write stated.
+    pub fn provider_error(self, message: impl Into<String>) -> ProviderError {
+        let mut error = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
+        error.lasting = self.lasting();
+        error.message = message.into();
+        error
+    }
 }
 
 #[derive(Clone)]
@@ -243,6 +285,15 @@ impl CredentialFile {
         }
         let path = self.path_now().await;
         self.io.read_job(move |_| read_checked(&path)).await
+    }
+
+    /// The typed credential: `None` when signed out, `Err` a file that cannot be used now, with what its read stated.
+    pub async fn credential<T: DeserializeOwned>(&self) -> Result<Option<T>, Unusable> {
+        match self.load_document_checked().await.map_err(|error| Unusable::from(&error))? {
+            Probe::Present(map) => serde_json::from_value(Value::Object(map)).map(Some).map_err(|_| Unusable::Broken),
+            Probe::Absent => Ok(None),
+            Probe::Unreadable => Err(Unusable::Broken),
+        }
     }
 
     /// The typed view of the file; a document that does not fit `T` is
@@ -423,6 +474,27 @@ mod tests {
         assert_eq!(doc["access"], "new");
         f.remove().await.unwrap();
         assert_eq!(f.load_document().await, Probe::Absent);
+    }
+
+    /// Regression: an unusable credential is classified by what its read or write stated: a broken document and a refusal
+    /// by the OS last until the user acts, while a job its lane did not run says nothing about the file and passes.
+    #[tokio::test]
+    async fn an_unusable_credential_is_classified_by_what_its_read_stated() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = file(&dir);
+        fs::write(f.path(), "[ half").unwrap();
+        let broken = f.credential::<Tokens>().await.unwrap_err();
+        assert_eq!(broken, Unusable::Broken);
+        assert!(broken.provider_error("the credential file cannot be read").user_can_act());
+        fs::write(f.path(), r#"{"access":"a"}"#).unwrap();
+        assert_eq!(f.credential::<Tokens>().await.unwrap_err(), Unusable::Broken, "a document that is not the credential's shape");
+        let unrun = Unusable::from(&io::Error::other(LaneUnrun));
+        assert_eq!(unrun, Unusable::Failed);
+        assert!(!unrun.provider_error("the credential file cannot be read").user_can_act(), "a read that never ran is no answer");
+        assert!(Unusable::from(&io::Error::from(io::ErrorKind::PermissionDenied)).lasting());
+        assert!(!Unusable::from(&io::Error::from(io::ErrorKind::TimedOut)).lasting(), "a busy lock passes");
+        f.remove().await.unwrap();
+        assert_eq!(f.credential::<Tokens>().await.unwrap(), None);
     }
 
     /// A read-lane job submitted while the lane's queue is full is not refused (which its callers read as nothing

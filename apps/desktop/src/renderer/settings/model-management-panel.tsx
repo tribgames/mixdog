@@ -6,7 +6,7 @@ import { errorMessage } from '../editor-pane-session-errors';
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
 import { scrimDismiss } from '../scrim-dismiss';
-import { ErrorNotice, errorSummary } from '../ErrorNotice';
+import { describeError, ErrorNotice, errorSummary } from '../ErrorNotice';
 import {
   connectedProviderEntries,
   customProviderDisplayNames,
@@ -15,6 +15,8 @@ import {
 } from '../model-catalog';
 import {
   heldModelManagementCatalog,
+  heldModelManagementCatalogState,
+  type ModelCatalogState,
   readModelManagementCatalog,
   subscribeModelManagementCatalog,
 } from '../model-catalog-cache';
@@ -53,9 +55,38 @@ interface ManagedProvider {
   kind: string;
   models: ManagedModel[];
   shown: number;
-  /** Why the provider's model list failed (ErrorNotice's input); null when it did not. */
+  /** Why the provider's model list failed, when the user can act on it (ErrorNotice's input); null otherwise. */
   catalogError: unknown;
+  /** No model, and the provider's listing has not answered yet: its models are still on their way. */
+  loading: boolean;
+  /** No model, and the listing answered with a cause that passes: it is asked again on its own. */
+  unloaded: boolean;
   clientManagedVisibility?: boolean;
+}
+
+/** The provider's console lists no model this account can use (`console_no_models`). */
+function noConsoleModels(reason: unknown): boolean {
+  return record(record(reason).errorKind).code === 'console_no_models';
+}
+
+/** The next step under a headline of the app's own, where it has one. */
+function reasonRecovery(reason: unknown): string | undefined {
+  return noConsoleModels(reason) ? t('Check the setup in the OpenCode console, then refresh.') : undefined;
+}
+
+/** A told listing reason's headline: the app's own copy for a failure it has words for (a sign-in, a plan, a limit),
+ *  else what failed, with the reason's own text behind "Show details". */
+function reasonSummary(reason: unknown): string | undefined {
+  if (noConsoleModels(reason)) return t('No models are available.');
+  return describeError(reason).kind === 'unknown' ? t("Couldn't load models") : undefined;
+}
+
+/** The Providers page control that fixes a told reason, by the kind it presents as: a sign-in, or the address the
+ *  provider is reached at (nothing answers there, or the name does not exist). */
+const REASON_REMEDY: Record<string, string> = { reauth: 'Sign in', authentication: 'Sign in', connection: 'Providers' };
+
+function reasonRemedy(reason: unknown): string | undefined {
+  return REASON_REMEDY[describeError(reason).kind];
 }
 
 function providerKind(entry: RecordValue): string {
@@ -66,9 +97,11 @@ function providerKind(entry: RecordValue): string {
 }
 
 /** Connected providers with their models (newest first) and saved states.
- *  Unconnected providers are not listed at all. */
+ *  Unconnected providers are not listed at all. `data.catalogState`, when a
+ *  read said, is how each provider's listing ended, read with those models. */
 export function modelManagementProviders(data: Record<string, unknown>): ManagedProvider[] {
   const setup = data.providerSetup;
+  const state = (data.catalogState as ModelCatalogState | undefined) ?? null;
   const catalog = orderModelsByRecency(Array.isArray(data.models) ? (data.models as DesktopModelOption[]) : []);
   const autoHidden = autoHiddenModelKeys(catalog);
   const customFlags = customModelHiddenFlags(setup);
@@ -127,13 +160,21 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
         saved: { shown: false, favorite: hiddenFavorites.has(model) },
       });
     }
+    // A host that states its failures with the rows is read from that one read; an older one states the reason with
+    // the provider setup, and every provider it lists has answered.
+    const failures = state?.failed ?? null;
+    const reason = failures ? failures.get(id) : entry.catalogError;
+    const failed = failures ? failures.has(id) : reason != null;
+    const answered = state == null || failures == null || failed || state.complete.has(id);
     return {
       id,
       name: resolveProviderDisplayName(id, names),
       kind: providerKind(entry),
       models,
       shown: models.filter((row) => row.saved.shown).length,
-      catalogError: providerCatalogFailure(entry),
+      catalogError: providerCatalogFailure({ catalogError: reason }),
+      loading: models.length === 0 && !answered,
+      unloaded: models.length === 0 && failed && reason == null,
       clientManagedVisibility: entry.custom === true && record(setup).managedByClient === true,
     };
   });
@@ -143,10 +184,12 @@ function shownLabel(shown: number, total: number): string {
   return t('{{shown}} / {{total}} shown', { shown, total });
 }
 
-export function ModelManagementPanel({ api, data, snapshot, run }: PanelContext) {
+export function ModelManagementPanel({ api, data, snapshot, run, openCategory }: PanelContext) {
   const subscribe = useCallback((listener: () => void) => subscribeModelManagementCatalog(api, listener), [api]);
   const getModels = useCallback(() => heldModelManagementCatalog(api), [api]);
+  const getState = useCallback(() => heldModelManagementCatalogState(api), [api]);
   const models = useSyncExternalStore(subscribe, getModels) ?? data.models;
+  const catalogState = useSyncExternalStore(subscribe, getState);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<unknown>(null);
   const [openId, setOpenId] = useState(takeRequestedModelManagementProvider);
@@ -161,14 +204,14 @@ export function ModelManagementPanel({ api, data, snapshot, run }: PanelContext)
   const providers = useMemo(() => {
     // While the data reloads, the list (and any open card) stays as it was.
     if (!ready) return [...lastProviders.current.values()];
-    const next = modelManagementProviders({ ...data, models });
+    const next = modelManagementProviders({ ...data, models, catalogState });
     if (pendingSetup) {
       const seen = new Set(next.map((provider) => provider.id));
       next.push(...[...lastProviders.current.values()].filter((provider) => !seen.has(provider.id)));
     }
     lastProviders.current = new Map(next.map((provider) => [provider.id, provider]));
     return next;
-  }, [data, models, ready, pendingSetup]);
+  }, [data, models, catalogState, ready, pendingSetup]);
   const found = providers.find((provider) => provider.id === openId) || null;
   const openSnapshot = useRef<ManagedProvider | null>(null);
   if (found) openSnapshot.current = found;
@@ -209,7 +252,9 @@ export function ModelManagementPanel({ api, data, snapshot, run }: PanelContext)
               <b>{provider.name}</b>
               <small>{provider.kind}</small>
               {provider.catalogError != null && (
-                <small className="model-mgmt-provider-error">{errorSummary(provider.catalogError)}</small>
+                <small className="model-mgmt-provider-error">
+                  {reasonSummary(provider.catalogError) ?? errorSummary(provider.catalogError)}
+                </small>
               )}
             </span>
             <span className="model-mgmt-provider-count">{shownLabel(provider.shown, provider.models.length)}</span>
@@ -226,6 +271,7 @@ export function ModelManagementPanel({ api, data, snapshot, run }: PanelContext)
           refreshing={refreshing}
           refreshError={refreshError}
           onRefresh={() => void refresh()}
+          onOpenProviders={openCategory && (() => openCategory('providers'))}
           onSave={async (changes) => {
             await run('setModelPreferences', [open.id, changes], 'model-preferences', true, false, 'throw');
           }}
@@ -256,6 +302,7 @@ export function ModelManagementCard({
   refreshing,
   refreshError,
   onRefresh,
+  onOpenProviders,
   onSave,
   onClose,
 }: {
@@ -267,6 +314,8 @@ export function ModelManagementCard({
   refreshing: boolean;
   refreshError: unknown;
   onRefresh(): void;
+  /** Opens the Providers page, where a sign-in is made; absent where the host has none. */
+  onOpenProviders?: () => void;
   onSave(changes: ModelPreferenceChange[]): Promise<void>;
   onClose(): void;
 }) {
@@ -284,7 +333,12 @@ export function ModelManagementCard({
   );
   const shown = provider.models.filter((row) => stateOf(row).shown).length;
   const failedEmpty = provider.catalogError != null && provider.models.length === 0;
+  const remedy = provider.catalogError != null ? reasonRemedy(provider.catalogError) : undefined;
   const needle = query.trim().toLocaleLowerCase();
+  let emptyText = t('No matching models.');
+  if (needle) emptyText = t('No models match “{{query}}”', { query: query.trim() });
+  else if (provider.loading) emptyText = t('Loading models…');
+  else if (provider.unloaded) emptyText = t("Couldn't load models");
   const rows = provider.models.filter((row) => {
     if (needle && !`${row.name} ${row.model}`.toLocaleLowerCase().includes(needle)) return false;
     if (filter === 'shown') return stateOf(row).shown;
@@ -411,12 +465,27 @@ export function ModelManagementCard({
             </p>
           )}
           {refreshError != null && <ErrorNotice error={refreshError} role="status" />}
-          {provider.catalogError != null && <ErrorNotice error={provider.catalogError} role="status" />}
+          {provider.catalogError != null && (
+            <ErrorNotice
+              error={provider.catalogError}
+              summary={reasonSummary(provider.catalogError)}
+              recovery={reasonRecovery(provider.catalogError)}
+              role="status"
+              action={
+                onOpenProviders &&
+                remedy && (
+                  <button type="button" onClick={onOpenProviders}>
+                    {t(remedy)}
+                  </button>
+                )
+              }
+            />
+          )}
           {rows.length === 0 ? (
             // A failed list is explained by the notice above; "No matching models" would hide it.
             !failedEmpty && (
               <div className="model-mgmt-empty mx-empty-state" ref={emptyStateHost}>
-                <b>{needle ? t('No models match “{{query}}”', { query: query.trim() }) : t('No matching models.')}</b>
+                <b>{emptyText}</b>
                 {needle && <ActionButton onClick={() => setQuery('')}>{t('Clear search')}</ActionButton>}
               </div>
             )

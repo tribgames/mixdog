@@ -30,6 +30,7 @@ use crate::locks::path_key;
 /// A `gh` run limit, as before: a request that has not answered by then is killed.
 const RUN_LIMIT: Duration = Duration::from_secs(120);
 const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_LARGE_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 const DIAGNOSTIC_CHARS: usize = 12_000;
 
 const WRITE_UNCERTAIN: &str = " The write was not retried. Check the remote state before trying again.";
@@ -198,8 +199,9 @@ impl GhRunner for ProcessGh {
         } else {
             self.spec(command.args.clone(), command.hostname.as_deref(), cwd, stdin)
         };
+        let max_output = if command.large_output { MAX_LARGE_OUTPUT_BYTES } else { MAX_OUTPUT_BYTES };
         spec.time_limit = Some(RUN_LIMIT);
-        spec.max_output = MAX_OUTPUT_BYTES;
+        spec.max_output = max_output;
         let uncertain = if command.mutation { WRITE_UNCERTAIN } else { "" };
         let program = spec.program.clone();
         match self.exec.run(spec, cancel).await {
@@ -215,7 +217,7 @@ impl GhRunner for ProcessGh {
                 text: format!("GitHub CLI did not answer within {} seconds.{uncertain}", RUN_LIMIT.as_secs()),
             }),
             Err(ScmFailure::OutputTooLarge { .. }) => {
-                Err(ScmFailure::Command { domain: GITHUB_DOMAIN, text: format!("GitHub CLI output exceeded {MAX_OUTPUT_BYTES} bytes.{uncertain}") })
+                Err(ScmFailure::Command { domain: GITHUB_DOMAIN, text: format!("GitHub CLI output exceeded {max_output} bytes.{uncertain}") })
             }
             Err(other) => Err(other),
         }
@@ -254,6 +256,7 @@ fn finish(request: &GithubRequest, command: &GhCommand, repo: &str, hostname: &s
     }
     let mut response = json!({ "action": request.action(), "repo": repo, "hostname": hostname, "data": data });
     if command.list {
+        let total_count = command.collection.and_then(|_| response["data"].get("total_count")).and_then(Value::as_u64);
         let items = match command.collection {
             Some(key) => response["data"].get(key).cloned(),
             None => Some(response["data"].clone()),
@@ -261,7 +264,10 @@ fn finish(request: &GithubRequest, command: &GhCommand, repo: &str, hostname: &s
         let Some(Value::Array(items)) = items else {
             return Err(ScmFailure::Command { domain: GITHUB_DOMAIN, text: "GitHub returned an invalid list.".into() });
         };
-        let has_more = items.len() as u64 == command.limit;
+        let has_more = match total_count {
+            Some(total) => !items.is_empty() && command.page.saturating_sub(1).saturating_mul(command.limit).saturating_add(items.len() as u64) < total,
+            None => items.len() as u64 == command.limit,
+        };
         // The REST issues list also contains pull requests; paging follows the unfiltered page.
         let shown: Vec<Value> = if request.action() == "issue.list" {
             items.into_iter().filter(|item| item.get("pull_request").is_none_or(|v| v.is_null() || v == &Value::Bool(false))).collect()
@@ -271,6 +277,9 @@ fn finish(request: &GithubRequest, command: &GhCommand, repo: &str, hostname: &s
         response["data"] = Value::Array(shown);
         response["page"] = json!(command.page);
         response["hasMore"] = json!(has_more);
+        if let Some(total) = total_count {
+            response["totalCount"] = json!(total);
+        }
     }
     Ok(response)
 }
@@ -386,6 +395,153 @@ mod tests {
         let dir = temp.join(format!("mixdog-clone-{}", std::process::id()));
         assert!(clone_destination(&dir.to_string_lossy()).is_ok());
     }
+
+    struct StubRunner {
+        handler: Box<dyn Fn(&GhCommand) -> Result<GhOutput, ScmFailure> + Send + Sync>,
+    }
+
+    #[async_trait]
+    impl GhRunner for StubRunner {
+        async fn raw(&self, command: &GhCommand, _cwd: &Path, _cancel: &CancellationToken) -> Result<GhOutput, ScmFailure> {
+            (self.handler)(command)
+        }
+    }
+
+    fn stub_client(handler: impl Fn(&GhCommand) -> Result<GhOutput, ScmFailure> + Send + Sync + 'static) -> GhClient {
+        GhClient::new(Arc::new(StubRunner { handler: Box::new(handler) }), RepoLocks::new())
+    }
+
+    #[tokio::test]
+    async fn pr_comment_is_listed_by_pr_comments() {
+        let posted: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let store = posted.clone();
+        let client = stub_client(move |cmd| {
+            let endpoint = cmd.args.get(1).map(String::as_str).unwrap_or("");
+            let method = cmd.args.iter().position(|a| a == "--method").and_then(|i| cmd.args.get(i + 1)).map(String::as_str).unwrap_or("");
+            if endpoint == "repos/o/n/issues/5/comments" && method == "POST" {
+                let body: Value = serde_json::from_str(cmd.input.as_deref().unwrap_or("{}")).unwrap();
+                let comment = json!({"id": 101, "body": body["body"], "user": {"login": "octo"}, "created_at": "2026-11-29T00:00:00Z"});
+                store.lock().unwrap().push(comment.clone());
+                return Ok(GhOutput { code: Some(0), stdout: comment.to_string(), stderr: String::new() });
+            }
+            if endpoint.starts_with("repos/o/n/issues/5/comments?") && method == "GET" {
+                let rows = Value::Array(store.lock().unwrap().clone());
+                return Ok(GhOutput { code: Some(0), stdout: rows.to_string(), stderr: String::new() });
+            }
+            panic!("unexpected command: {cmd:?}");
+        });
+        let cwd = std::env::temp_dir();
+        let cancel = CancellationToken::new();
+        client.execute(&json!({"action": "pr.comment", "repo": "o/n", "number": 5, "body": "LGTM"}), &cwd, &cancel).await.unwrap();
+        let listed = client.execute(&json!({"action": "pr.comments", "repo": "o/n", "number": 5}), &cwd, &cancel).await.unwrap();
+        assert_eq!(listed["data"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["data"][0]["body"], "LGTM");
+    }
+
+    #[tokio::test]
+    async fn run_logs_failed_fetches_each_failed_job_individually() {
+        let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_ref = seen.clone();
+        let client = stub_client(move |cmd| {
+            seen_ref.lock().unwrap().push(cmd.args.clone());
+            let endpoint = cmd.args.get(1).map(String::as_str).unwrap_or("");
+            if endpoint.starts_with("repos/o/n/actions/runs/42/jobs?") {
+                let body = json!({
+                    "total_count": 3,
+                    "jobs": [
+                        {"id": 10, "name": "build", "status": "completed", "conclusion": "success"},
+                        {"id": 11, "name": "test-linux", "status": "completed", "conclusion": "failure"},
+                        {"id": 12, "name": "deploy", "status": "in_progress", "conclusion": null}
+                    ]
+                });
+                return Ok(GhOutput { code: Some(0), stdout: body.to_string(), stderr: String::new() });
+            }
+            if endpoint == "repos/o/n/actions/jobs/11/logs" {
+                return Ok(GhOutput { code: Some(0), stdout: "2026-11-29T00:00:00Z ##[error]boom\n".into(), stderr: String::new() });
+            }
+            panic!("unexpected command: {cmd:?}");
+        });
+        let got = client
+            .execute(&json!({"action": "run.logs", "repo": "o/n", "id": 42, "failed": true}), &std::env::temp_dir(), &CancellationToken::new())
+            .await
+            .unwrap();
+        let text = got["data"].as_str().unwrap();
+        assert!(text.contains("=== job: test-linux (id: 11) ==="));
+        assert!(text.contains("##[error]boom"));
+        assert!(seen.lock().unwrap().iter().all(|args| args.first().map(String::as_str) == Some("api")));
+    }
+
+    #[tokio::test]
+    async fn pr_checks_resolves_head_sha_and_lists_check_runs() {
+        let sha = "d".repeat(40);
+        let sha_clone = sha.clone();
+        let client = stub_client(move |cmd| {
+            let endpoint = cmd.args.get(1).map(String::as_str).unwrap_or("");
+            if endpoint == "repos/o/n/pulls/9" {
+                return Ok(GhOutput { code: Some(0), stdout: json!({"number": 9, "head": {"sha": sha_clone}}).to_string(), stderr: String::new() });
+            }
+            if endpoint == format!("repos/o/n/commits/{sha_clone}/check-runs?per_page=30&page=1") {
+                return Ok(GhOutput {
+                    code: Some(0),
+                    stdout: json!({"total_count": 1, "check_runs": [{"id": 1, "name": "ci", "status": "completed", "conclusion": "success"}]}).to_string(),
+                    stderr: String::new(),
+                });
+            }
+            panic!("unexpected command: {cmd:?}");
+        });
+        let got = client.execute(&json!({"action": "pr.checks", "repo": "o/n", "number": 9}), &std::env::temp_dir(), &CancellationToken::new()).await.unwrap();
+        assert_eq!(got["data"][0]["name"], "ci");
+        assert_eq!(got["totalCount"], 1);
+        assert_eq!(got["hasMore"], false);
+    }
+
+    #[tokio::test]
+    async fn cache_list_includes_usage() {
+        let client = stub_client(move |cmd| {
+            let endpoint = cmd.args.get(1).map(String::as_str).unwrap_or("");
+            if endpoint.starts_with("repos/o/n/actions/caches?") {
+                return Ok(GhOutput {
+                    code: Some(0),
+                    stdout: json!({"total_count": 1, "actions_caches": [{"id": 7, "key": "cargo-1", "ref": "refs/heads/main", "size_in_bytes": 1024}]})
+                        .to_string(),
+                    stderr: String::new(),
+                });
+            }
+            if endpoint == "repos/o/n/actions/cache/usage" {
+                return Ok(GhOutput {
+                    code: Some(0),
+                    stdout: json!({"full_name": "o/n", "active_caches_count": 1, "active_caches_size_in_bytes": 1024}).to_string(),
+                    stderr: String::new(),
+                });
+            }
+            panic!("unexpected command: {cmd:?}");
+        });
+        let got = client.execute(&json!({"action": "cache.list", "repo": "o/n"}), &std::env::temp_dir(), &CancellationToken::new()).await.unwrap();
+        assert_eq!(got["usage"]["active_caches_count"], 1);
+        assert_eq!(got["usage"]["active_caches_size_in_bytes"], 1024);
+        assert_eq!(got["data"][0]["key"], "cargo-1");
+    }
+
+    #[tokio::test]
+    async fn list_has_more_uses_total_count_on_exact_last_page() {
+        let total = Arc::new(Mutex::new(2u64));
+        let total_ref = total.clone();
+        let client = stub_client(move |_| {
+            let count = *total_ref.lock().unwrap();
+            let body = json!({"total_count": count, "workflow_runs": [{"id": 1}, {"id": 2}]});
+            Ok(GhOutput { code: Some(0), stdout: body.to_string(), stderr: String::new() })
+        });
+        let cwd = std::env::temp_dir();
+        let cancel = CancellationToken::new();
+        let exact = client.execute(&json!({"action": "run.list", "repo": "o/n", "limit": 2, "page": 1}), &cwd, &cancel).await.unwrap();
+        assert_eq!(exact["hasMore"], false);
+        assert_eq!(exact["totalCount"], 2);
+
+        *total.lock().unwrap() = 3;
+        let more = client.execute(&json!({"action": "run.list", "repo": "o/n", "limit": 2, "page": 1}), &cwd, &cancel).await.unwrap();
+        assert_eq!(more["hasMore"], true);
+        assert_eq!(more["totalCount"], 3);
+    }
 }
 
 impl GhClient {
@@ -491,11 +647,131 @@ impl GhClient {
             std::fs::create_dir(dest)?;
         }
         dispatchable(cancel)?;
+        if action == "pr.checks" {
+            let number = request.number("number").unwrap_or(0);
+            let pr_cmd = commands::api_get(format!("repos/{repo_name}/pulls/{number}"), &hostname);
+            let pr_raw = run_text(self.runner.as_ref(), &pr_cmd, cwd, cancel).await?;
+            let pr_value: Value = serde_json::from_str(pr_raw.trim())
+                .map_err(|_| ScmFailure::Command { domain: GITHUB_DOMAIN, text: "GitHub returned an unreadable response.".into() })?;
+            let head_sha = pr_value
+                .get("head")
+                .and_then(|head| head.get("sha"))
+                .and_then(Value::as_str)
+                .filter(|sha| !sha.is_empty())
+                .ok_or_else(|| ScmFailure::Command { domain: GITHUB_DOMAIN, text: "GitHub returned a pull request without a head sha.".into() })?;
+            let checks_cmd = commands::check_runs_command(&repo_name, head_sha, &hostname, command.page, command.limit);
+            let checks_raw = run_text(self.runner.as_ref(), &checks_cmd, cwd, cancel).await?;
+            return finish(&request, &checks_cmd, &repo_name, &hostname, &checks_raw);
+        }
+        if action == "run.logs" && request.number("job").is_none() && request.flag("failed") == Some(true) {
+            let run_id = request.number("id").unwrap_or(0);
+            let combined = self.fetch_failed_job_logs(&repo_name, run_id, &hostname, cwd, cancel).await?;
+            return Ok(json!({ "action": action, "repo": repo_name, "hostname": hostname, "data": combined }));
+        }
         let raw = run_text(self.runner.as_ref(), &command, cwd, cancel).await.map_err(|error| match error {
             ScmFailure::Cancelled if mutates => ScmFailure::GithubWriteCancelledAfterDispatch,
             other => other,
         })?;
-        finish(&request, &command, &repo_name, &hostname, &raw)
+        let mut response = finish(&request, &command, &repo_name, &hostname, &raw)?;
+        if action == "run.view" {
+            let run_id = request.number("id").unwrap_or(0);
+            let jobs_cmd = commands::api_get(format!("repos/{repo_name}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"), &hostname);
+            match run_text(self.runner.as_ref(), &jobs_cmd, cwd, cancel).await {
+                Ok(jobs_raw) => {
+                    if let Ok(jobs_json) = serde_json::from_str::<Value>(jobs_raw.trim())
+                        && let Some(obj) = response.get_mut("data").and_then(Value::as_object_mut)
+                    {
+                        if let Some(jobs) = jobs_json.get("jobs").cloned() {
+                            obj.insert("jobs".into(), jobs);
+                        }
+                        if let Some(total) = jobs_json.get("total_count").cloned() {
+                            obj.insert("jobs_total_count".into(), total);
+                        }
+                    }
+                }
+                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+                Err(_) => {}
+            }
+        } else if action == "cache.list" {
+            let usage_cmd = commands::api_get(format!("repos/{repo_name}/actions/cache/usage"), &hostname);
+            match run_text(self.runner.as_ref(), &usage_cmd, cwd, cancel).await {
+                Ok(usage_raw) => {
+                    if let Ok(usage_json) = serde_json::from_str::<Value>(usage_raw.trim())
+                        && let Some(obj) = response.as_object_mut()
+                    {
+                        let mut usage = serde_json::Map::new();
+                        if let Some(count) = usage_json.get("active_caches_count").cloned() {
+                            usage.insert("active_caches_count".into(), count);
+                        }
+                        if let Some(size) = usage_json.get("active_caches_size_in_bytes").cloned() {
+                            usage.insert("active_caches_size_in_bytes".into(), size);
+                        }
+                        if !usage.is_empty() {
+                            obj.insert("usage".into(), Value::Object(usage));
+                        }
+                    }
+                }
+                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+                Err(_) => {}
+            }
+        }
+        Ok(response)
+    }
+
+    async fn fetch_failed_job_logs(&self, repo: &str, run_id: u64, hostname: &str, cwd: &Path, cancel: &CancellationToken) -> Result<String, ScmFailure> {
+        let mut all_jobs = Vec::new();
+        for page in 1u64..=5 {
+            let jobs_cmd = commands::api_get(format!("repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}"), hostname);
+            let raw = run_text(self.runner.as_ref(), &jobs_cmd, cwd, cancel).await?;
+            let json: Value = serde_json::from_str(raw.trim())
+                .map_err(|_| ScmFailure::Command { domain: GITHUB_DOMAIN, text: "GitHub returned an unreadable response.".into() })?;
+            let Some(jobs) = json.get("jobs").and_then(Value::as_array) else {
+                break;
+            };
+            let fetched = jobs.len();
+            all_jobs.extend(jobs.iter().cloned());
+            let total = json.get("total_count").and_then(Value::as_u64);
+            let more = match total {
+                Some(total) => fetched > 0 && (all_jobs.len() as u64) < total,
+                None => fetched == 100,
+            };
+            if !more {
+                break;
+            }
+        }
+        let failed: Vec<(u64, String)> = all_jobs
+            .iter()
+            .filter(|job| matches!(job.get("conclusion").and_then(Value::as_str), Some("failure" | "timed_out" | "startup_failure" | "action_required")))
+            .filter_map(|job| {
+                let id = job.get("id").and_then(Value::as_u64)?;
+                let name = job.get("name").and_then(Value::as_str).unwrap_or("job").to_owned();
+                Some((id, name))
+            })
+            .collect();
+        if failed.is_empty() {
+            return Ok("No failed jobs found.".to_owned());
+        }
+        let mut out = String::new();
+        for (job_id, job_name) in failed {
+            let cmd = commands::job_logs_command(repo, job_id, hostname);
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&format!("=== job: {job_name} (id: {job_id}) ===\n"));
+            match run_text(self.runner.as_ref(), &cmd, cwd, cancel).await {
+                Ok(text) => {
+                    out.push_str(&text);
+                    if !text.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+                Err(error) => {
+                    out.push_str(&format!("[failed to fetch job log: {error}]\n"));
+                }
+            }
+        }
+        Ok(out)
     }
 }
 /// A clone destination must be an explicit, absolute, new directory (`cloneDestination`, client.mjs).

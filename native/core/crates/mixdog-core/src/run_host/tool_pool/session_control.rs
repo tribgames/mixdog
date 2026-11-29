@@ -336,6 +336,17 @@ fn iso(ms: f64) -> String {
     chrono::DateTime::from_timestamp_millis(ms as i64).map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)).unwrap_or_default()
 }
 
+fn project_name_of_cwd(cwd: &str) -> String {
+    let trimmed = cwd.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return cwd.to_owned();
+    }
+    match trimmed.rsplit(['/', '\\']).next() {
+        Some(base) if !base.is_empty() && !base.ends_with(':') => base.to_owned(),
+        _ => cwd.to_owned(),
+    }
+}
+
 /// One listed row (`sessionListOutput`'s row): rich (bot, activity, preview) only for `own`.
 fn list_row(listed: &ListedRow, own: bool) -> Value {
     let row = &listed.row;
@@ -351,7 +362,8 @@ fn list_row(listed: &ListedRow, own: bool) -> Value {
         out.insert("status".into(), status);
     }
     if truthy(row.get("cwd")) {
-        out.insert("cwd".into(), row["cwd"].clone());
+        let cwd = value_to_string(&row["cwd"]);
+        out.insert("cwd".into(), json!(project_name_of_cwd(&cwd)));
     }
     if listed.archived {
         out.insert("archived".into(), json!(true));
@@ -747,5 +759,45 @@ impl SessionListing for StoreListing {
         let (working, agent_working) = self.directory.in_flight();
         let pool = self.pool.list().await.map_err(|error| error.to_string())?;
         Ok(LiveSources { working: working.into_iter().map(|id| id.as_str().to_owned()).collect(), agent_working, pool, now: (self.now_ms)() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_row_shortens_cwd_to_project_name_and_respects_page_byte_cap() {
+        assert_eq!(project_name_of_cwd("C:/Users/me/projects/mixdog"), "mixdog");
+        assert_eq!(project_name_of_cwd("C:\\Work\\app\\"), "app");
+        assert_eq!(project_name_of_cwd("/srv/repo"), "repo");
+        assert_eq!(project_name_of_cwd("C:/"), "C:/");
+
+        let listed = ListedRow {
+            row: json!({ "id": "sess_1", "title": "Check", "status": "idle", "cwd": "C:/Users/me/projects/mixdog" }).as_object().cloned().unwrap(),
+            archived: false,
+        };
+        assert_eq!(list_row(&listed, false)["cwd"], "mixdog");
+
+        let raw: Vec<ListedRow> = (0..60)
+            .map(|i| ListedRow {
+                row: json!({
+                    "id": format!("sess_{i:03}"),
+                    "title": format!("Session title {i} {}", "x".repeat(120)),
+                    "status": "idle",
+                    "cwd": "C:/Users/me/projects/mixdog",
+                    "lastUsedAt": 1_760_000_000_000_i64 - i as i64,
+                })
+                .as_object()
+                .cloned()
+                .unwrap(),
+                archived: false,
+            })
+            .collect();
+        let sessions: Vec<Value> = raw.iter().map(|r| list_row(r, true)).collect();
+        let page = fit_list_page(sessions, &raw, None, &|r| encode_catalog_cursor(&r.row)).unwrap();
+        assert!(output_bytes(&page) <= PAGE_BYTES);
+        assert!(page["sessions"].as_array().unwrap().len() < raw.len());
+        assert!(page["nextCursor"].is_string());
     }
 }

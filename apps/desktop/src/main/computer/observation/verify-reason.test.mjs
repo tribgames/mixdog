@@ -358,3 +358,70 @@ test('a tiny budget still gives the provider its 2 s floor', async () => {
   });
   assert.deepEqual(budgets, [2_000]);
 });
+
+test('verify absent passes match_texts and stops early on repeated failed completeness checks', async (t) => {
+  fakeClock(t);
+  const requests = [];
+  const satisfiedHost = {
+    assertExecutionNotAborted() {},
+    sessionIdFor: () => 's1',
+    async callPowerShell(request) {
+      requests.push(request);
+      return {
+        ok: true,
+        result: {
+          exists: true,
+          title: 'Chromium',
+          text_complete: true,
+          matched_texts: [],
+          elements: [{ role: 'Text', name: 'A'.repeat(200), value: '' }],
+        },
+      };
+    },
+  };
+  const satisfied = JSON.parse(
+    (
+      await verifyWindowState(satisfiedHost, {
+        action: 'verify',
+        window_id: 'hwnd:0x1',
+        expect: [{ absent: 'Generating' }],
+        timeout_ms: 5_000,
+      })
+    ).text
+  );
+  assert.equal(satisfied.decision, 'satisfied');
+  assert.deepEqual(requests[0].match_texts, ['Generating']);
+
+  let calls = 0;
+  const incompleteHost = {
+    assertExecutionNotAborted() {},
+    sessionIdFor: () => 's1',
+    async callPowerShell() {
+      calls += 1;
+      return {
+        ok: true,
+        result: {
+          exists: true,
+          title: 'Chromium',
+          text_complete: false,
+          incomplete_reasons: ['element_cap_reached'],
+          elements: [{ role: 'Button', name: 'Stop', value: '' }],
+        },
+      };
+    },
+  };
+  const early = JSON.parse(
+    (
+      await verifyWindowState(incompleteHost, {
+        action: 'verify',
+        window_id: 'hwnd:0x1',
+        expect: [{ absent: 'Generating' }],
+        timeout_ms: 30_000,
+      })
+    ).text
+  );
+  assert.equal(early.decision, 'unknown');
+  assert.equal(calls, 2);
+  assert.deepEqual(early.incomplete_reasons, ['element_cap_reached']);
+  assert.match(early.unknown_hint, /element_cap_reached/);
+});

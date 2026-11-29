@@ -12,57 +12,55 @@ dependencies:
 
 # Image generation and editing (media tool · Media Studio)
 
-Use `media` for still-image generation and editing; read this guide before the first call.
-
-The `media` tool schema and `list` own the controls, lane catalog and sign-in state; this file owns how a picture is asked for, checked, and saved.
+Use `media` for still images; read before first call. Tool schema and `list` own controls, lanes, and sign-in; this file owns briefs, review, and saving.
 
 ## 1. Which kind of job
 
-**Hard rule — generate or edit, decided first**:
+**Hard rule — generate or edit first**:
 
-- _Generate_ — a new image (product shot, hero, social card, illustration, icon, texture, concept), or a deliverable needs one. Images attached only as style, mood, or composition guidance still make this a generate with references.
-- _Edit_ — an existing image is kept and part of it changed: background swap, object removal, lighting or weather, text replacement, style transfer, compositing, cutout. The source goes in `references` as the edit target.
+- _Generate_ — new image (product shot, hero, card, illustration, icon, texture, concept). Images attached only for style/mood/composition are still generate with `references`.
+- _Edit_ — keep an existing image and change part of it (background, object removal, lighting, text, style transfer, composite, cutout); source goes in `references`.
 
-**Hard rule — not this tool**: a repository's own SVG, icon, or logo system; simple shapes, wireframes, and diagrams better drawn in SVG, HTML/CSS, or a chart library; charts, tables, and the user's own photographs.
-**Hard rule — no signed-in lane, no picture**: when `list` (or a failed `generate`) reports no image lane, continue without and say so; never substitute a placeholder, a stock-photo URL, or an emoji.
-**Default — one generation per job, one corrected retry**: a miss is retried once with a single targeted change (§2 step 4); a second miss is reported as "not achieved". Generation costs the user credits: no speculative variants or "another option" regenerations unless asked.
+**Hard rule — not this tool**: repo SVGs/icons/logos; simple shapes/wireframes/diagrams better in SVG/HTML/CSS/chart libs; charts, tables, user photos.
+**Hard rule — no lane, no picture**: if `list` or `generate` reports no image lane, continue without and say so; never substitute placeholders, stock URLs, or emojis.
+**Default — one generation, one corrected retry**: retry a miss once with one targeted change (§2.4); report a second miss as "not achieved". No speculative variants unless asked.
 
 ## 2. Call order
 
-1. `media action:'list' kind:'image'` once per session before the first generate: signed-in lanes, models, and `remembered` — the lane/model a generate runs on when none is passed. Add `model:` for that model's controls; pass a control only when that model lists it.
-2. **Hard rule — pick the source in this order**: a source the user names (GPT / ChatGPT / Codex / OpenAI, Grok, Gemini, Antigravity …) is passed as `lane`, resolved from `list`; if it is not signed in, say so rather than swap. The runtime takes no aliases: GPT / ChatGPT / Codex / OpenAI mean lane `openai-oauth`. Otherwise omit `lane`/`model`; the runtime uses the configured default (pinned), else the current Studio selection or last image generation (remembered), else the signed-in ChatGPT lane (`openai-oauth`), else the first signed-in lane. Pass `lane`/`model` for capability only when the job needs one the selected model lacks (reference count, exact text, a listed resolution).
-3. `media action:'generate' kind:'image', prompt, path, + controls`. The result reports lane, model, `laneSource` (`requested` = a lane explicitly selected in the call (a model alone is not), `pinned` = the user's configured default for images, `remembered` = their last choice, `first` = the default lane or the first available signed-in lane), and the options used. A pinned default that errors is reported, not swapped.
-4. **Hard rule — look before using**: open the file with `read` and check subject, style, composition, the exclusions, any in-image text, and — for an edit — every item in the preserve list. A miss is fixed by changing one variable in the prompt and restating every invariant; never rewrite the whole prompt, and on an edit re-edit only the residual region with the same locks.
-5. The result is also a Studio asset (`assetId`); the file at `path` is the copy the work uses.
+1. `media action:'list' kind:'image'` once per session: signed-in lanes, models, and `default` (`lane`, `model`, `laneSource`: `pinned`/`remembered`/`first`, `controls` for bare generate). Add `model:` only for another model's controls; pass a control only if listed.
+2. **Hard rule — source priority**: if the user names a source (GPT/ChatGPT/Codex/OpenAI → `openai-oauth`; Grok, Gemini, Antigravity…), pass `lane` from `list` (no aliases); if unsigned, say so instead of swapping. `model` alone uses pinned lane if it lists it, else sole lane listing it (else pass `lane`). Otherwise omit `lane`/`model`: runtime uses `pinned` (never falls back), else `remembered`, else `openai-oauth`, else first signed-in lane. Override for capability only when needed (references, exact text, resolution).
+3. `media action:'generate' kind:'image', prompt, path, + controls`. Returns `output`, `mime`, `lane`, `model`, `laneSource` (`requested` = explicit `lane` or unique `model`, `pinned`, `remembered`, `first`), `options`, and `revisedPrompt` only if changed (input prompt not echoed). Mismatched `path` extension auto-adjusts (`output` is final). On wait timeout, returns `ok:true`, `status:'running'`, `nextAction` (`job`, `path`) — poll `status` (also takes `assetId` or expired `job` with saved asset), never regenerate. Pinned error is reported, not swapped.
+4. **Hard rule — inspect before use**: `read` `output`; check subject, style, composition, exclusions, text, and edit locks. Fix a miss by changing one variable and restating invariants (never rewrite whole prompt; re-edit only residual region with same locks).
+5. Also saved as Studio `assetId`; `output` is the working copy.
 
 ## 3. Prompt invariants
 
-When drafting a prompt for a job type, a mockup, a logo, or any edit, read `references/prompt-forms.md` for the line template, the edit brief, the anti-patterns, and the aspect table. These hold for every prompt:
+Read `references/prompt-forms.md` for templates, edit briefs, anti-patterns, and aspects. Always:
 
-- **Labeled lines in priority order**, never JSON: scene first, subject first when identity or product fidelity dominates. Only lines that change pixels.
-- **Specificity**: a detailed user prompt is normalized and nothing is added; a generic one gets composition, intended use, and scene concreteness — never extra characters, props, brands, palettes, story beats, or placement the layout does not call for.
-- **Exclusions follow the use**: a field for copy (hero, cover, OG, background) excludes text, logos, watermarks, and faces unless asked; an illustration or a scene with people excludes only logos and watermarks; a portrait keeps its face.
-- **Narrative, not tags**: no keyword piles, quality tokens, or precision specs; one intent per line.
-- **An edit names the delta and the locks**: the desired result, the one change, and the fragile properties to preserve (face, pose, silhouette, logo geometry, text spelling, framing, lighting). "Keep everything else the same" alone is weak; repeat the lock list on every retry. A removal says what replaces it. A source carrying drawn markup is sent clean, with the markup translated into instructions.
-- **Text**: a field for copy gets none; the page sets its own type. When text must appear, or copy must be exact, read `references/text.md` first. Copy that must be exact is composited with a real font, not generated.
+- **Labeled lines in priority order**, never JSON (scene first, or subject first for identity/product fidelity); only lines that change pixels.
+- **Specificity**: normalize detailed user prompts without adding; add only composition/use/concrete scene to generic ones — never unrequested people, props, brands, palettes, or beats.
+- **Exclusions**: copy fields (hero/cover/OG/bg) exclude text, logos, watermarks, faces unless asked; scenes/illustrations exclude logos/watermarks; portraits keep faces.
+- **Narrative, not tags**: no keyword piles or quality tokens; one intent per line.
+- **Edits name delta + locks**: desired result, one change, fragile locks (face, pose, silhouette, logo, text, framing, lighting). Repeat locks on retry; removals state replacement; send clean source without drawn markup.
+- **Text**: none in copy fields. When text is needed, read `references/text.md`; composite exact copy with a real font.
 
 ## 4. References, aspect, transparency
 
-- `references:` take file paths (cap: `maxReferences`): the user's own file or one this session generated — never a downloaded third-party image. Each gets an index and a role in the prompt (`Image 1: base scene. Image 2: subject identity.`) plus the relationship. The reference whose fidelity matters most (face, logo, product) goes first; several faces that must stay recognizable are composed into one reference first. Use references for continuity: a series that must share a look, a recognizable product, a still that the video skill will animate.
-- **Aspect comes from where the picture will live**, never from a previous generation (table in `references/prompt-forms.md`). Pass only a listed value; a model listing none gets none, so put the ratio in the prompt's composition. Resolution: highest listed for a hero, print, or full-bleed frame; default for drafts, thumbnails, and icons.
-- **Cutouts**: for cutouts, stickers, icons, logos, background removal, and edits of an image that must stay transparent, pass `background: transparent` when the model lists it (`auto` drops alpha on edits). Otherwise generate on a stated solid background (`pure solid white #FFFFFF`, or black for reflective subjects; no gradient, no floor, no shadow, no vignette) and remove it afterwards. Never write "transparent background" in the prompt: it burns in a fake checkerboard.
+- `references:` paths (cap `maxReferences`): user's or session-generated files only, never downloaded third-party images. Index and assign roles (`Image 1: base. Image 2: subject.`), highest-fidelity subject first; composite multiple faces into one ref first. Use for continuity.
+- **Aspect** matches destination (`references/prompt-forms.md`), never a prior run; pass only listed values (else describe ratio in prompt). Resolution: highest for hero/print/full-bleed; default for drafts/thumbnails/icons.
+- **Cutouts**: pass `background: transparent` when listed (`auto` drops alpha on edits); else solid `#FFFFFF` (or black for reflective; no gradient/floor/shadow/vignette) and remove afterwards. Never write "transparent background" in prompt.
 
 ## 5. Saving, reporting, provenance
 
-- **Never overwrite**: an existing file gets a sibling (`hero-v2.png`) unless replacement was asked; output goes beside the work that uses it or where the user named.
-- **Report** the final path, the lane/model that produced it (said to the user in plain words), options, and the final prompt (edit: the change and locks).
-- **Declare generated media where it lands** (notes, caption, alt text, or message) with lane/model and prompt; never present it as a photograph of a real event, place, or person.
+- **Never overwrite**: refuses existing target (`MEDIA_TARGET_EXISTS`) without `overwrite:true` (re-copying same asset allowed). Use a sibling (`hero-v2.png`) unless replacement was asked; save beside the work or where requested.
+- **Report** `output`, lane/model in plain words, options, and final prompt (edit: change + locks).
+- **Declare generated media** where used (notes/caption/alt/message) with lane/model and prompt; never present as a real photo.
 
 ## 6. Failure
 
-A `generate` error carries `lanes` or `available`: choose from it and call again, or continue without. `MEDIA_USAGE_LIMIT`: tell the user the reset time. `MEDIA_PARTIAL_ONLY`: no final image, nothing saved.
+Pre-start errors return `lanes`/`available`: pick from them or continue without. Post-start failures return `job`, `code`, and optional `resetsAt`/`imageRefusal`. `MEDIA_USAGE_LIMIT`: report `resetsAt`. `MEDIA_PARTIAL_ONLY`: nothing saved. `MEDIA_PROMPT_TOO_LONG`: >8,000 chars.
 
 ## Resources
 
-- `references/prompt-forms.md` — when drafting a prompt for a job type, an edit, or a reference composition; choosing an aspect.
-- `references/text.md` — when the image must contain text or copy must be exact.
+- `references/prompt-forms.md` — prompt templates, edits, references, aspects.
+- `references/text.md` — in-image text and exact copy.

@@ -131,6 +131,14 @@ fn pick(value: &Value, keys: &[&str]) -> Map<String, Value> {
     keys.iter().filter_map(|k| value.get(*k).map(|v| ((*k).to_string(), v.clone()))).collect()
 }
 
+/// Replaces `instructions` with its character count to avoid echoing large prompts back.
+fn compact_instructions(out: &mut Map<String, Value>) {
+    if let Some(instructions) = out.shift_remove("instructions") {
+        let chars = instructions.as_str().map_or(0, |s| s.chars().count());
+        out.insert("instructionsChars".into(), chars.into());
+    }
+}
+
 /// `publicAutomation`: the entry keys plus the derived timing and secret flag; an attachment
 /// is shown by kind, name, type and size only.
 fn public_automation(row: &Value) -> Map<String, Value> {
@@ -222,9 +230,23 @@ impl AutomationSetup {
     /// `automationStatus`: the `schedules` / `webhooks` status domain; the webhooks one adds the
     /// listener block. A runtime that lists no array for the domain fails as Node's `.map` does.
     pub async fn status(&self, domain: &str) -> Result<Value, PortError> {
+        self.status_with_detail(domain, false).await
+    }
+
+    /// `automationStatus` with `detail`: `schedules` omits full `instructions` unless `detail` is true.
+    pub async fn status_with_detail(&self, domain: &str, detail: bool) -> Result<Value, PortError> {
         let setup = self.admin.get_channel_setup().await.map_err(failed)?;
         let entries = match setup.get(domain) {
-            Some(Value::Array(rows)) => rows.iter().map(|row| Value::Object(public_automation(row))).collect(),
+            Some(Value::Array(rows)) => rows
+                .iter()
+                .map(|row| {
+                    let mut entry = public_automation(row);
+                    if domain == "schedules" && !detail {
+                        compact_instructions(&mut entry);
+                    }
+                    Value::Object(entry)
+                })
+                .collect(),
             None => return Err(error("Cannot read properties of undefined (reading 'map')")),
             Some(Value::Null) => return Err(error("Cannot read properties of null (reading 'map')")),
             Some(_) => return Err(error("status[domain].map is not a function")),
@@ -326,7 +348,11 @@ impl AutomationSetup {
 
         let next = merged_entry(thread, kind, input, &previous, overwrite)?;
         let result = if kind == "schedule" { self.admin.save_schedule(&next).await } else { self.admin.save_webhook(&next).await };
-        let mut out = public_automation(&result.map_err(failed)?);
+        let saved = result.map_err(|msg| {
+            if !overwrite && msg.contains("already exists") { failed(format!("{msg} Pass entry.overwrite: true to update it.")) } else { failed(msg) }
+        })?;
+        let mut out = public_automation(&saved);
+        compact_instructions(&mut out);
         if kind == "webhook" {
             out.insert("secretSet".into(), Value::Bool(true));
             out.insert(

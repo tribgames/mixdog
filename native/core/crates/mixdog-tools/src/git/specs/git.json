@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "compressible": true
   },
-  "description": "Run Git here, never through shell. An array runs in order and stops on failure; batch read-only commands in one. diff for known changes, status to discover them; history only when needed. git diff or git diff -- <paths> includes untracked files. Set include_stage_ids:true to select changes, then action:stage with diff_id/change_ids. Staging rejects stale or cross-Project diffs and returns per-file staged counts. Worktrees are managed only: action:worktree; git worktree add/remove/list/prune map to managed operations (add -b keeps the session in place; add --detach makes a read-only snapshot worktree, removed when its turn ends, and is the one add a delegated worker may run; list --porcelain stays raw git; move/lock/unlock/repair are refused). Merge or remove only when the user asks.",
+  "description": "Run Git here, never via shell. Array runs in order, stops on error; batch read-only calls. diff for known changes, status to discover (plain status→--short --branch); history only when needed. 120s timeout/cmd. git diff [-- <paths>] includes untracked. include_stage_ids:true then action:stage with diff_id/change_ids (rejects stale/cross-Project; returns per-file counts). Managed worktrees only: action:worktree or git worktree add/remove/list/prune (add -b stays in place; add --detach makes turn-scoped read-only snapshot, allowed for workers; list --porcelain stays raw; move/lock/unlock/repair refused). Merge/remove only on user request.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -20,7 +20,7 @@
           "stage",
           "worktree"
         ],
-        "description": "Default command. stage uses diff_id/change_ids instead of command. worktree uses worktree_action and its fields."
+        "description": "Default command. stage uses diff_id/change_ids; worktree uses worktree_action."
       },
       "command": {
         "anyOf": [
@@ -36,21 +36,21 @@
             "maxItems": 10
           }
         ],
-        "description": "Full commands starting with git; shell-style quoting, no pipes/redirects/substitution (a && chain runs as the array). Mutations allowed."
+        "description": "git commands (no shell). '...' and \"...\" are literal (incl. $/backticks); embed quotes via '' or \"\"/\\\"; other \\ literal. No unquoted pipes/redirects/operators/$/backticks (use array for &&). Mutations allowed."
       },
       "output_limit": {
         "type": "integer",
         "minimum": 1,
         "maximum": 1000,
-        "description": "Body line cap; staging IDs are not capped. Default 500; git log defaults to 100. A cut ends with [output capped …] naming how to continue."
+        "description": "Body lines (staging IDs uncapped). Default 500 (log 100); also capped at 40k chars/cmd (60k/array). Cuts end with [output capped …]."
       },
       "include_stage_ids": {
         "type": "boolean",
-        "description": "Include staging IDs outside the body cap for git diff or git diff -- <paths> only. Default false."
+        "description": "Include uncapped staging IDs for git diff [-- <paths>] only. Default false."
       },
       "diff_id": {
         "type": "string",
-        "description": "stage: exact diff_id from git diff."
+        "description": "stage: diff_id from git diff."
       },
       "change_ids": {
         "anyOf": [
@@ -66,7 +66,7 @@
             "maxItems": 50
           }
         ],
-        "description": "stage: exact change ID or IDs to stage, including new files."
+        "description": "stage: change ID(s) to stage, incl. new files."
       },
       "worktree_action": {
         "type": "string",
@@ -78,23 +78,23 @@
           "list",
           "prune"
         ],
-        "description": "enter: create or re-enter the managed worktree (branch: that branch, create: new); return: back to the project folder, worktree kept; merge: into its merge target; remove; list; prune."
+        "description": "enter: create/re-enter (branch/create); return: back to project, keep worktree; merge: into target; remove; list; prune."
       },
       "session_id": {
         "type": "string",
-        "description": "enter/return/merge/remove: another session (it must be idle); default the caller."
+        "description": "enter/return/merge/remove: idle target session; default caller."
       },
       "name": {
         "type": "string",
-        "description": "enter: the new worktree name (branch <prefix><name>)."
+        "description": "enter: new worktree name (branch <prefix><name>)."
       },
       "branch": {
         "type": "string",
-        "description": "enter: use the worktree of this branch instead. remove: this session's worktree of that branch."
+        "description": "enter/remove: target branch's worktree."
       },
       "create": {
         "type": "boolean",
-        "description": "enter with branch: create that branch."
+        "description": "enter with branch: create branch."
       },
       "carry": {
         "type": "string",
@@ -102,15 +102,15 @@
           "leave",
           "carry"
         ],
-        "description": "enter: the user answer to WORKTREE_DIRTY_CHOICE (uncommitted project-folder changes)."
+        "description": "enter: user answer to WORKTREE_DIRTY_CHOICE."
       },
       "confirm_large": {
         "type": "boolean",
-        "description": "enter or git worktree add: the user accepted the WORKTREE_LARGE_REPO_CONFIRM size."
+        "description": "enter/add: user confirmed WORKTREE_LARGE_REPO_CONFIRM."
       },
       "force": {
         "type": "boolean",
-        "description": "remove: discard dirty/unmerged work; only on explicit user request."
+        "description": "remove: discard dirty/unmerged; explicit user request only."
       }
     },
     "additionalProperties": false

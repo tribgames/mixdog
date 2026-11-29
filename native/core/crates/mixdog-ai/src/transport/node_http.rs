@@ -38,11 +38,13 @@ use tokio::io::AsyncWrite;
 
 use crate::netproxy::NetworkProxy;
 use crate::netproxy::Subscription;
+use crate::netproxy::tunnel::TlsFailure;
 use crate::netproxy::tunnel::TunnelError;
 use crate::netproxy::tunnel::open_proxy_tunnel;
 use crate::netproxy::tunnel::tls_code;
 
 use super::fault::fault_from_io;
+use super::fault::lookup_error;
 use super::link::BodyStream;
 use super::link::HttpResponse;
 use super::link::Surface;
@@ -283,8 +285,14 @@ fn loggable_route(url: &url::Url, proxy: &Option<String>) -> String {
 }
 
 fn tunnel_error(err: TunnelError, surface: Surface) -> ProviderError {
+    let lasting = match &err {
+        TunnelError::Tls(failure) => failure.refused(),
+        TunnelError::Refused { lasting, .. } | TunnelError::Dns { definite: lasting } => *lasting,
+        TunnelError::Connect(io) => fault_from_io(io, true).definite(),
+        _ => false,
+    };
     let (fault, code, message) = match err {
-        TunnelError::Dns => (Some(TransportFault::Dns), None, "dns".to_owned()),
+        TunnelError::Dns { .. } => (Some(TransportFault::Dns), None, "dns".to_owned()),
         TunnelError::Connect(io) => (Some(fault_from_io(&io, true)), None, io.to_string()),
         TunnelError::Io(io) => (Some(fault_from_io(&io, false)), None, io.to_string()),
         TunnelError::Tls(failure) => (None, Some(tls_code(&failure).to_owned()), failure.error.to_string()),
@@ -296,20 +304,23 @@ fn tunnel_error(err: TunnelError, surface: Surface) -> ProviderError {
         Some(fault) => ProviderError::transport(fault, DeliveryState::NotSent),
         None => ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent),
     };
+    // A tunnel TLS refuses, a proxy that refuses this client the tunnel, or one the network answered definitely does not
+    // exist or listen, stays so until the proxy or trust settings change; a dropped, slow or busy tunnel passes.
+    error.lasting = lasting;
     error.code = code;
     error.message = surface.text(|| message);
     error
 }
 
-fn dns_error(surface: Surface) -> ProviderError {
-    let mut error = ProviderError::transport(TransportFault::Dns, DeliveryState::NotSent);
-    error.message = surface.text(|| format!("{:?}", TransportFault::Dns));
+fn dns_error(definite: bool, surface: Surface) -> ProviderError {
+    let mut error = lookup_error(definite, DeliveryState::NotSent);
+    error.message = surface.text(|| TransportFault::Dns.to_string());
     error
 }
 
 fn io_error(err: &io::Error, connecting: bool, delivery: DeliveryState, surface: Surface) -> ProviderError {
     let fault = fault_from_io(err, connecting);
-    let message = surface.text(|| format!("{fault:?}"));
+    let message = surface.text(|| fault.to_string());
     let mut error = ProviderError::transport(fault, delivery);
     error.message = message;
     error
@@ -323,8 +334,10 @@ fn timed_out(code: &str, text: &str, delivery: DeliveryState, surface: Surface) 
     error
 }
 
+/// A request that cannot be formed (its URL, a header): it stays so until the configuration that names them changes.
 fn refused(text: String, surface: Surface) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
+    error.lasting = true;
     error.message = surface.text(|| text);
     error
 }
@@ -486,6 +499,67 @@ mod tests {
         assert!(!line.contains("s3cret") && !line.contains("user") && !line.contains("token"));
         assert_eq!(loggable_route(&target, &Some("not a url user:pw@".to_owned())), "https://api.anthropic.com:443 via proxy");
         assert_eq!(loggable_route(&target, &None), "https://api.anthropic.com:443");
+    }
+
+    /// Regression: a proxy tunnel's TLS that rustls refuses (an expired certificate) is the user's to fix and told; a socket
+    /// closed mid-handshake passes by itself and is not.
+    #[test]
+    fn only_a_refused_tunnel_tls_is_the_users_to_fix() {
+        let refused = io::Error::new(io::ErrorKind::InvalidData, rustls::Error::InvalidCertificate(rustls::CertificateError::Expired));
+        let closed = io::Error::new(io::ErrorKind::UnexpectedEof, "tls handshake eof");
+        let told = |error| tunnel_error(TunnelError::Tls(TlsFailure { error }), Surface::Fetch).user_can_act();
+        assert!(told(refused), "an expired certificate is told");
+        assert!(!told(closed), "a socket closed mid-handshake is not");
+    }
+
+    /// A proxy on a local port that reads the tunnel request and answers `reply`, once.
+    async fn proxy_answering(reply: Vec<u8>, socks: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 1024];
+            if socks {
+                let _ = socket.read(&mut buffer).await;
+                socket.write_all(&[5, 0]).await.unwrap();
+            }
+            let _ = socket.read(&mut buffer).await;
+            let _ = socket.write_all(&reply).await;
+            let _ = socket.shutdown().await;
+        });
+        format!("{}://{addr}", if socks { "socks5" } else { "http" })
+    }
+
+    /// Regression: a proxy's refusal of the tunnel is told only when its answer states one that lasts: an HTTP proxy's
+    /// status read as every provider status is (407 and 403 last; 408, 429 and 5xx pass), a SOCKS5 reply by its RFC 1928
+    /// code (a ruleset or a refused connection lasts; a server failure, an unreachable network or an expired TTL passes).
+    #[tokio::test]
+    async fn a_proxy_refusal_is_told_only_when_its_answer_lasts() {
+        let keepalive = KeepaliveSchedule::SPEC.tcp;
+        let told = |error: TunnelError| tunnel_error(error, Surface::Fetch).user_can_act();
+        for (status, lasting) in [(407, true), (403, true), (408, false), (429, false), (502, false)] {
+            let proxy = proxy_answering(format!("HTTP/1.1 {status} Refused\r\ncontent-length: 0\r\n\r\n").into_bytes(), false).await;
+            let error = open_proxy_tunnel(&proxy, "origin.invalid", 443, &keepalive).await.err().expect("the tunnel is refused");
+            assert_eq!(told(error), lasting, "CONNECT answered {status}");
+        }
+        for (reply, lasting) in [(0x02, true), (0x05, true), (0x01, false), (0x03, false), (0x04, false), (0x06, false)] {
+            let proxy = proxy_answering(vec![5, reply, 0, 1, 0, 0, 0, 0, 0, 0], true).await;
+            let error = open_proxy_tunnel(&proxy, "origin.invalid", 443, &keepalive).await.err().expect("the tunnel is refused");
+            assert_eq!(told(error), lasting, "SOCKS5 reply {reply}");
+        }
+    }
+
+    /// Regression: a connection the peer refused (nothing listens at the address) is a definite answer the user can act
+    /// on, told on every OS: the refusal the OS reports (ECONNREFUSED on Linux and macOS, WSAECONNREFUSED on Windows) reads
+    /// as std's `ConnectionRefused`. A lookup is told only when the resolver answered that the name has no address.
+    #[tokio::test]
+    async fn a_refused_connection_and_a_definite_lookup_are_told() {
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let proxy = format!("http://{closed}");
+        let error = open_proxy_tunnel(&proxy, "origin.invalid", 443, &KeepaliveSchedule::SPEC.tcp).await.err().expect("nothing listens");
+        assert!(tunnel_error(error, Surface::Fetch).user_can_act(), "a refused connection is told");
+        assert!(dns_error(true, Surface::Fetch).user_can_act(), "the resolver answered that the name has no address");
+        assert!(!dns_error(false, Surface::Fetch).user_can_act(), "no answer from the resolver");
     }
 
     /// How a response body ends mid-way.
@@ -1253,7 +1327,7 @@ fn pin_from_env() -> Option<Pinned> {
 }
 fn chain_error(err: &(dyn std::error::Error + 'static), delivery: DeliveryState, surface: Surface) -> ProviderError {
     let fault = super::fault::fault_from_chain(err, false);
-    let message = surface.text(|| format!("{fault:?}"));
+    let message = surface.text(|| fault.to_string());
     let mut error = ProviderError::transport(fault, delivery);
     error.message = message;
     error
@@ -1330,6 +1404,8 @@ impl NodeClient {
         match &self.policy {
             Some(policy) => policy.route_for_url(url.as_str()).await.map(|route| route.proxy).map_err(|e| {
                 let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
+                // The proxy settings cannot route the request until they change.
+                error.lasting = true;
                 error.message = e.to_string();
                 error
             }),
@@ -1362,7 +1438,7 @@ impl NodeClient {
         if let Some(proxy) = proxy {
             return Ok(Box::new(open_proxy_tunnel(proxy, host, port, &self.tcp).await.map_err(|e| tunnel_error(e, surface))?));
         }
-        let addrs = tokio::net::lookup_host((host, port)).await.map_err(|_| dns_error(surface))?;
+        let addrs = tcp::lookup(host, port).await.map_err(|unresolved| dns_error(unresolved.definite, surface))?;
         let mut failure = None;
         for addr in addrs {
             match tcp::connect(addr, &self.tcp).await {
@@ -1370,7 +1446,8 @@ impl NodeClient {
                 Err(e) => failure = Some(e),
             }
         }
-        Err(failure.map_or_else(|| dns_error(surface), |e| io_error(&e, true, DeliveryState::NotSent, surface)))
+        // No address at all is the resolver's answer that the name has none.
+        Err(failure.map_or_else(|| dns_error(true, surface), |e| io_error(&e, true, DeliveryState::NotSent, surface)))
     }
 
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
@@ -1379,14 +1456,23 @@ impl NodeClient {
             Some(config) => config,
             None => tls_config().map_err(|e| io_error(&e, true, DeliveryState::NotSent, surface))?,
         };
-        let name = rustls::pki_types::ServerName::try_from(host).map_err(|_| ProviderError::transport(TransportFault::Tls, DeliveryState::NotSent))?;
+        // A host TLS cannot name, or a handshake TLS refuses (the certificate, the protocol), stays so until the URL, the proxy
+        // or the trust settings change.
+        let refused_tls = || {
+            let mut error = ProviderError::transport(TransportFault::Tls, DeliveryState::NotSent);
+            error.lasting = true;
+            error
+        };
+        let name = rustls::pki_types::ServerName::try_from(host).map_err(|_| refused_tls())?;
         let tls = tokio_rustls::TlsConnector::from(config).connect(name, tcp_stream).await.map_err(|e| {
             // A socket reset during the handshake is the socket's fault, as undici reports it (`ECONNRESET`), not TLS's.
             if matches!(e.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted) {
                 return io_error(&e, false, DeliveryState::NotSent, surface);
             }
-            let mut error = ProviderError::transport(TransportFault::Tls, DeliveryState::NotSent);
-            error.message = surface.text(|| e.to_string());
+            let failure = TlsFailure { error: e };
+            let mut error = refused_tls();
+            error.lasting = failure.refused();
+            error.message = surface.text(|| failure.error.to_string());
             error
         })?;
         let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");

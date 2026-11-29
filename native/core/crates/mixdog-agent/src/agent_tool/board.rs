@@ -76,9 +76,12 @@ pub struct JobMeta {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub fast: Option<bool>,
+    pub reused: bool,
     pub respawned: bool,
     pub resumed: bool,
     pub effort_auto: Option<mixdog_ai::effort::EffortAuto>,
+    /// Prior failed task id that an automatic wake job continues.
+    pub continues_task_id: Option<String>,
 }
 
 /// Who started a job.
@@ -137,6 +140,8 @@ pub enum CancelNotice {
     Now,
     /// Owner teardown.
     Never,
+    /// Owner's own close: reports once settled only if the run produced partial output.
+    PartialOnly,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -194,6 +199,7 @@ impl JobSnapshot {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CancelState {
     Pending,
+    PendingPartialOnly,
     Silent,
     Delivered,
 }
@@ -280,6 +286,11 @@ fn matches_scope(task: &Record, scope: &Scope, include_unattributed: bool) -> bo
     scope.host_pid.is_some() && task.host_pid == scope.host_pid
 }
 
+/// A running job `session_id` started (its caller, else its owner).
+fn runs_for(task: &Record, session_id: &str) -> bool {
+    task.status == "running" && task.notify_session.as_deref() == Some(session_id)
+}
+
 fn escape_field(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
@@ -337,6 +348,19 @@ fn body_of(task: &Record) -> String {
     }
 }
 
+/// The authored body of an agent task (`content` on a JSON result, else `body_of`).
+fn authored_agent_body(task: &Record) -> String {
+    let authored = task.result.as_ref().filter(|result| matches!(result, TaskResult::Json(_))).and_then(TaskResult::content).map(str::to_owned);
+    authored.unwrap_or_else(|| body_of(task))
+}
+
+fn has_cancel_output(kind: JobKind, task: &Record) -> bool {
+    match kind {
+        JobKind::ToolCall => !body_of(task).is_empty(),
+        JobKind::Agent => !authored_agent_body(task).is_empty(),
+    }
+}
+
 /// `renderBackgroundTaskNotification` for the board's surface. A tool call's reads as that tool's call, with its result.
 fn notification_of(kind: JobKind, task: &Record) -> String {
     if kind == JobKind::ToolCall {
@@ -345,14 +369,19 @@ fn notification_of(kind: JobKind, task: &Record) -> String {
         return render_completion(&task.task_id, "", &task.status, &format!("Tool call \"{}\"", task.operation), &body_of(task), error, detail);
     }
     // An agent's authored `content` is the notification's body; the renderer serves views only.
-    let authored = task.result.as_ref().filter(|result| matches!(result, TaskResult::Json(_))).and_then(TaskResult::content).map(str::to_owned);
-    let body = authored.unwrap_or_else(|| body_of(task));
+    let body = authored_agent_body(task);
     let appendix = task.appendix.as_ref().map(|f| f(task.meta.session_id.as_deref())).unwrap_or_default();
     let result = if appendix.is_empty() { body } else { [body, appendix].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n") };
     let tag = task.meta.tag.clone().filter(|t| !t.is_empty()).or_else(|| task.label.clone()).unwrap_or_default();
     let error = task.error.as_deref().unwrap_or_default();
-    let detail = if task.status == "cancelled" { error } else { "" };
-    render_agent_completion(&task.task_id, &tag, &task.status, &result, error, detail)
+    let detail = if task.status == "cancelled" {
+        error.to_owned()
+    } else if let Some(prior) = task.meta.continues_task_id.as_deref().filter(|s| !s.is_empty()) {
+        format!("auto-resumed after failed task {prior}")
+    } else {
+        String::new()
+    };
+    render_agent_completion(&task.task_id, &tag, &task.status, &result, error, &detail)
 }
 
 struct Outgoing {
@@ -730,7 +759,14 @@ impl JobBoard {
     /// `hasActiveBackgroundTasks({ callerSessionId, surface: 'agent' })`: a job the session
     /// started (its caller, else its owner) is still running. A job with no session is nobody's.
     pub fn has_running(&self, session_id: &str) -> bool {
-        self.lock().tasks.iter().any(|t| t.status == "running" && t.notify_session.as_deref() == Some(session_id))
+        self.lock().tasks.iter().any(|t| runs_for(t, session_id))
+    }
+
+    /// The jobs [`Self::has_running`] counts, as (task id, label), in the order they started.
+    pub fn running_of(&self, session_id: &str) -> Vec<(String, String)> {
+        let state = self.lock();
+        let label = |t: &Record| t.label.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| t.operation.clone());
+        state.tasks.iter().filter(|t| runs_for(t, session_id)).map(|t| (t.task_id.clone(), label(t))).collect()
     }
 
     /// The job view's list for a scope (`listJobs`): [`JobBoard::list_jobs`], then, when the scope
@@ -858,12 +894,27 @@ impl JobBoard {
         }
     }
 
+    /// Returns the task id of the newest job on `session_id` if that job ended in `failed`.
+    pub fn latest_failed_for_session(&self, session_id: &str) -> Option<String> {
+        let id = js_trim(session_id);
+        if id.is_empty() {
+            return None;
+        }
+        let state = self.lock();
+        let latest = state
+            .tasks
+            .iter()
+            .filter(|t| t.meta.session_id.as_deref() == Some(id))
+            .fold(None::<&Record>, |best, task| if best.is_none_or(|b| task.started_ms >= b.started_ms) { Some(task) } else { best })?;
+        (latest.status == "failed").then(|| latest.task_id.clone())
+    }
+
     /// `notifyTaskCompletion`: exactly once with a body (a header-only preview may precede).
     fn notify_locked(&self, task: &mut Record, effects: &mut Effects) -> bool {
         if !is_terminal(&task.status) || task.acknowledged {
             return false;
         }
-        if matches!(task.cancel_state, Some(CancelState::Pending | CancelState::Silent)) {
+        if matches!(task.cancel_state, Some(CancelState::Pending | CancelState::PendingPartialOnly | CancelState::Silent)) {
             return false;
         }
         let has_body = !body_of(task).is_empty();
@@ -967,7 +1018,7 @@ impl JobBoard {
     }
 
     fn resolve_pending(task: &mut Record, next: CancelState) -> bool {
-        if task.cancel_state != Some(CancelState::Pending) {
+        if !matches!(task.cancel_state, Some(CancelState::Pending | CancelState::PendingPartialOnly)) {
             return false;
         }
         if let Some(timer) = task.cancel_timer.take() {
@@ -982,7 +1033,12 @@ impl JobBoard {
         let sent = {
             let mut state = self.lock();
             let Some(task) = state.tasks.iter_mut().find(|t| t.task_id == task_id) else { return false };
-            Self::resolve_pending(task, CancelState::Delivered) && self.notify_locked(task, &mut effects)
+            if task.cancel_state == Some(CancelState::PendingPartialOnly) && !has_cancel_output(self.inner.kind, task) {
+                Self::resolve_pending(task, CancelState::Silent);
+                false
+            } else {
+                Self::resolve_pending(task, CancelState::Delivered) && self.notify_locked(task, &mut effects)
+            }
         };
         self.run(effects);
         sent
@@ -1062,7 +1118,7 @@ impl JobBoard {
                 if notice == CancelNotice::Never {
                     task.cancel_state = Some(CancelState::Silent);
                 } else {
-                    task.cancel_state = Some(CancelState::Pending);
+                    task.cancel_state = Some(if notice == CancelNotice::PartialOnly { CancelState::PendingPartialOnly } else { CancelState::Pending });
                     let board = self.clone();
                     let id = task.task_id.clone();
                     task.cancel_timer = Some(mixdog_rt::ticker().register(Instant::now() + CANCEL_NOTIFY_GRACE, move || {
@@ -1085,7 +1141,7 @@ impl JobBoard {
         {
             let mut state = self.lock();
             let Some(task) = state.tasks.iter_mut().find(|t| t.task_id == task_id) else { return };
-            if task.status != "cancelled" || task.cancel_state != Some(CancelState::Pending) {
+            if task.status != "cancelled" || !matches!(task.cancel_state, Some(CancelState::Pending | CancelState::PendingPartialOnly)) {
                 return;
             }
             if result.is_some() {
@@ -1105,6 +1161,9 @@ impl Tasks for JobBoard {
     }
     fn cancel(&self, task_id: &str, reason: &str) {
         JobBoard::cancel(self, task_id, reason, CancelNotice::Default);
+    }
+    fn cancel_owner_close(&self, task_id: &str, reason: &str) {
+        JobBoard::cancel(self, task_id, reason, CancelNotice::PartialOnly);
     }
     fn cancel_owned(&self, session_id: &str, reason: &str) {
         self.cancel_all(&CancelAll {
@@ -1162,7 +1221,7 @@ fn render_task(kind: JobKind, task: &JobSnapshot) -> String {
     if let Some(fast) = meta.fast {
         lines.push(format!("fast: {fast}"));
     }
-    for (key, on) in [("respawned", meta.respawned), ("resumed", meta.resumed)] {
+    for (key, on) in [("reused", meta.reused), ("respawned", meta.respawned), ("resumed", meta.resumed)] {
         if on {
             lines.push(format!("{key}: true"));
         }

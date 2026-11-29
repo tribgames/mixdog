@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { useStudioMediaJobs } from './studio-media-state.ts';
+import { screenNoticeText } from './ErrorNotice.tsx';
 
 const job = (index, extra = {}) => ({
   id: `job-${index}`,
@@ -93,7 +94,7 @@ async function mountJobs(
     refreshed.push(kind);
     return refreshAssetKind(kind);
   };
-  const setError = (error) => errors.push(error);
+  const setError = (notice) => errors.push(screenNoticeText(notice));
   function Harness() {
     state.current = useStudioMediaJobs({
       active: true,

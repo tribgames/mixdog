@@ -124,7 +124,15 @@ struct Host(Arc<Provider>);
 #[async_trait]
 impl ExplorerHost for Host {
     async fn route(&self) -> Result<ExplorerRoute, String> {
-        Ok(ExplorerRoute { model: "m".into(), provider: self.0.clone(), effort: None, fast: false, model_parameters: None, owner_session_id: None })
+        Ok(ExplorerRoute {
+            model: "m".into(),
+            provider: self.0.clone(),
+            effort: None,
+            fast: false,
+            model_parameters: None,
+            owner_session_id: None,
+            fallback: None,
+        })
     }
     fn tools(&self) -> ToolSet {
         ToolSet::new(Vec::new())
@@ -224,9 +232,10 @@ async fn explore(provider: Arc<Provider>, deadline: Duration) -> Result<mixdog_t
     backend();
     let explorer = AgentExplorer::new(Arc::new(Host(provider)), &env(), tool_env());
     let thread = ThreadId::from("t");
+    let turn_id = TurnId::from("explore:test:1");
     let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).unwrap();
     let cancel = CancellationToken::new();
-    explorer.explore(ExploreRun { query: "where?", thread: &thread, cwd: &cwd, cancel: &cancel, deadline: Instant::now() + deadline }).await
+    explorer.explore(ExploreRun { query: "where?", thread: &thread, turn_id: &turn_id, cwd: &cwd, cancel: &cancel, deadline: Instant::now() + deadline }).await
 }
 
 #[tokio::test(start_paused = true)]
@@ -301,4 +310,296 @@ async fn at_the_deadline_the_earlier_turns_text_and_the_streamed_tail_are_joined
     assert_eq!(earlier_only.text, "first");
     let blank = Provider::scripted(vec![(vec![StreamEvent::TextDelta(" \n ".into())], true)]);
     assert_eq!(explore(blank, Duration::from_millis(150)).await, Err(ExploreFailure::TimedOut));
+}
+
+#[tokio::test(start_paused = true)]
+async fn wrap_up_limit_yields_final_answer_before_deadline() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::AtomicI64;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
+
+    struct ControlledClock(Arc<AtomicI64>);
+    impl mixdog_agent::env::Clock for ControlledClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    struct AlwaysToolsUntilWrapUp {
+        id: ProviderId,
+        policy: RetryPolicy,
+        keepalive: KeepaliveSchedule,
+        codec: MockCodec,
+        clock: Arc<AtomicI64>,
+        calls: AtomicU64,
+        saw_no_tools: AtomicBool,
+    }
+
+    #[async_trait]
+    impl ProviderAdapter for AlwaysToolsUntilWrapUp {
+        fn release_send(&self, _: &str) {}
+        fn id(&self) -> &ProviderId {
+            &self.id
+        }
+        fn codec(&self) -> &dyn WireCodec {
+            &self.codec
+        }
+        fn retry_policy(&self) -> &RetryPolicy {
+            &self.policy
+        }
+        fn keepalive(&self) -> &KeepaliveSchedule {
+            &self.keepalive
+        }
+        async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+            if request.options.tool_choice.as_deref() == Some("none") {
+                self.saw_no_tools.store(true, Ordering::SeqCst);
+                let events = vec![
+                    StreamEvent::TextDelta("src/found.rs:12 done".into()),
+                    StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
+                ];
+                return Ok(Box::new(Stream { events: events.into(), hang: false }));
+            }
+            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            self.clock.fetch_add(40_000, Ordering::SeqCst);
+            let events = vec![
+                StreamEvent::ToolCallDone(mixdog_core_api::domain::provider::ToolCall {
+                    id: format!("c{n}"),
+                    name: "nope".into(),
+                    arguments: serde_json::json!({}),
+                    native_type: None,
+                }),
+                StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+            ];
+            Ok(Box::new(Stream { events: events.into(), hang: false }))
+        }
+    }
+
+    struct WrapHost(Arc<AlwaysToolsUntilWrapUp>);
+    #[async_trait]
+    impl ExplorerHost for WrapHost {
+        async fn route(&self) -> Result<ExplorerRoute, String> {
+            Ok(ExplorerRoute {
+                model: "m".into(),
+                provider: self.0.clone(),
+                effort: None,
+                fast: false,
+                model_parameters: None,
+                owner_session_id: None,
+                fallback: None,
+            })
+        }
+        fn tools(&self) -> ToolSet {
+            ToolSet::new(Vec::new())
+        }
+    }
+
+    backend();
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let provider = Arc::new(AlwaysToolsUntilWrapUp {
+        id: ProviderId::from("scripted"),
+        policy: RetryPolicy::codex_default(),
+        keepalive: KeepaliveSchedule::SPEC,
+        codec: MockCodec,
+        clock: clock.clone(),
+        calls: AtomicU64::new(0),
+        saw_no_tools: AtomicBool::new(false),
+    });
+    let mut run_env = env();
+    run_env.clock = Arc::new(ControlledClock(clock));
+    let explorer = AgentExplorer::new(Arc::new(WrapHost(provider.clone())), &run_env, tool_env());
+    let thread = ThreadId::from("t");
+    let turn_id = TurnId::from("explore:wrap:1");
+    let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).unwrap();
+    let cancel = CancellationToken::new();
+    let answer = explorer
+        .explore(ExploreRun {
+            query: "where?",
+            thread: &thread,
+            turn_id: &turn_id,
+            cwd: &cwd,
+            cancel: &cancel,
+            deadline: Instant::now() + Duration::from_secs(120),
+        })
+        .await
+        .expect("wrap-up forces final text before hard deadline");
+    assert_eq!((answer.text.as_str(), answer.late), ("src/found.rs:12 done", false));
+    assert!(provider.saw_no_tools.load(Ordering::SeqCst));
+}
+
+#[tokio::test(start_paused = true)]
+async fn suffix_citation_expands_to_unique_tool_returned_path() {
+    use mixdog_core_api::domain::tool::{Tool, ToolAnnotations, ToolContext, ToolOutcome, ToolOutput, ToolPart, ToolSpec};
+
+    struct StubGrep {
+        spec: ToolSpec,
+    }
+
+    #[async_trait]
+    impl Tool for StubGrep {
+        fn spec(&self) -> &ToolSpec {
+            &self.spec
+        }
+        async fn call(&self, _: &ToolContext, _: mixdog_protocol::JsonValue) -> ToolOutcome {
+            Ok(ToolOutput {
+                parts: vec![ToolPart::Text(
+                    "# native/core/crates/mixdog-core/src/run_host/explorer_host.rs:108 [lines 108-108]\nfn route()\nsrc/a/mod.rs:1: a\nsrc/b/mod.rs:2: b"
+                        .to_owned(),
+                )],
+                ..ToolOutput::default()
+            })
+        }
+    }
+
+    struct ToolHost {
+        provider: Arc<Provider>,
+        tools: ToolSet,
+    }
+
+    #[async_trait]
+    impl ExplorerHost for ToolHost {
+        async fn route(&self) -> Result<ExplorerRoute, String> {
+            Ok(ExplorerRoute {
+                model: "m".into(),
+                provider: self.provider.clone(),
+                effort: None,
+                fast: false,
+                model_parameters: None,
+                owner_session_id: None,
+                fallback: None,
+            })
+        }
+        fn tools(&self) -> ToolSet {
+            self.tools.clone()
+        }
+    }
+
+    backend();
+    assert!(mixdog_agent::explorer::system_prompt().contains("Copy each path exactly as the tool printed it."));
+    let grep: Arc<dyn Tool> = Arc::new(StubGrep {
+        spec: ToolSpec {
+            name: "grep".to_owned(),
+            title: None,
+            aliases: Vec::new(),
+            description: "grep".to_owned(),
+            trigger: None,
+            public: true,
+            input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            annotations: ToolAnnotations::default(),
+            parallel_safe: true,
+            exclusive_with: Vec::new(),
+        },
+    });
+    let provider = Provider::scripted(vec![
+        (
+            vec![
+                StreamEvent::ToolCallDone(mixdog_core_api::domain::provider::ToolCall {
+                    id: "g1".into(),
+                    name: "grep".into(),
+                    arguments: serde_json::json!({}),
+                    native_type: None,
+                }),
+                StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+            ],
+            false,
+        ),
+        (
+            vec![
+                StreamEvent::TextDelta("See explorer_host.rs:108 and mod.rs:1".into()),
+                StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
+            ],
+            false,
+        ),
+    ]);
+    let host = Arc::new(ToolHost { provider, tools: ToolSet::new(vec![grep]) });
+    let explorer = AgentExplorer::new(host, &env(), tool_env());
+    let thread = ThreadId::from("t");
+    let turn_id = TurnId::from("explore:path:1");
+    let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).unwrap();
+    let cancel = CancellationToken::new();
+    let answer = explorer
+        .explore(ExploreRun {
+            query: "where?",
+            thread: &thread,
+            turn_id: &turn_id,
+            cwd: &cwd,
+            cancel: &cancel,
+            deadline: Instant::now() + Duration::from_secs(60),
+        })
+        .await
+        .unwrap();
+    assert_eq!(answer.text, "See native/core/crates/mixdog-core/src/run_host/explorer_host.rs:108 and mod.rs:1");
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_normal_completion_salvages_earlier_assistant_text() {
+    assert!(mixdog_agent::explorer::system_prompt().contains("[mixdog-runtime]"));
+    let empty_end = || (vec![StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }], false);
+    let provider = Provider::scripted(vec![
+        (
+            vec![
+                StreamEvent::TextDelta("src/a.rs:10 found".into()),
+                StreamEvent::ToolCallDone(mixdog_core_api::domain::provider::ToolCall {
+                    id: "c1".into(),
+                    name: "nope".into(),
+                    arguments: serde_json::json!({}),
+                    native_type: None,
+                }),
+                StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+            ],
+            false,
+        ),
+        // Initial empty response plus 3 empty-nudge replies exhaust EMPTY_NUDGE_MAX so the run completes empty.
+        empty_end(),
+        empty_end(),
+        empty_end(),
+        empty_end(),
+    ]);
+    let answer = explore(provider, Duration::from_secs(60)).await.unwrap();
+    assert_eq!((answer.text.as_str(), answer.late), ("src/a.rs:10 found", false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_explorers_in_one_call_have_distinct_trace_identities_and_usage_footer() {
+    use mixdog_core_api::domain::provider::Usage;
+    use mixdog_core_api::domain::tool::{CallOptions, Tool, ToolContext, ToolPart};
+    use mixdog_protocol::ToolCallId;
+    use mixdog_tools::orch::explore::ExploreTool;
+
+    backend();
+    let done = || {
+        vec![
+            StreamEvent::Usage(Usage { input_tokens: 100, output_tokens: 25, ..Usage::default() }),
+            StreamEvent::TextDelta("src/x.rs:1 ok".into()),
+            StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
+        ]
+    };
+    let provider = Provider::scripted(vec![(done(), false), (done(), false)]);
+    let explorer = Arc::new(AgentExplorer::new(Arc::new(Host(provider)), &env(), tool_env()));
+    let tool = ExploreTool::new(explorer);
+    let tokens = mixdog_rt::testing::tokens();
+    let ctx = ToolContext {
+        call_id: ToolCallId::from("call-7"),
+        thread_id: ThreadId::from("sess-7"),
+        turn_id: TurnId::from("turn-7"),
+        tool: "explore".to_owned(),
+        cwd: mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).unwrap(),
+        surface: SurfaceKind::Lead,
+        cancel: CancellationToken::new(),
+        deadline: None,
+        progress: Arc::new(MockProgress::default()),
+        io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+        approvals: Arc::new(MockApprovalGate::default()),
+        files: Arc::new(MockFileService::default()),
+        processes: Arc::new(MockProcessManager::default()),
+        options: CallOptions::default(),
+        review: None,
+    };
+    let (lines, _guard) = mixdog_rt::node_log::capture_trace();
+    let out = tool.call(&ctx, serde_json::json!({ "query": ["first", "second"] })).await.unwrap();
+    let captured: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    assert!(captured.iter().any(|l| l.contains("turn=explore:call-7:1")), "missing explorer 1 trace in {captured:?}");
+    assert!(captured.iter().any(|l| l.contains("turn=explore:call-7:2")), "missing explorer 2 trace in {captured:?}");
+    let Some(ToolPart::Text(rendered)) = out.parts.first() else { panic!("expected text output") };
+    assert_eq!(rendered, "## Q1: first\nsrc/x.rs:1 ok\n\n## Q2: second\nsrc/x.rs:1 ok");
 }

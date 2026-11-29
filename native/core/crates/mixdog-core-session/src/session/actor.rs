@@ -83,7 +83,6 @@ use mixdog_store::schema::record::RewindRecord;
 use mixdog_store::schema::record::RunPhase;
 use mixdog_store::schema::record::RunRecord;
 use mixdog_store::schema::record::TurnEndForm;
-use mixdog_tools::exec::WakeReason;
 use mixdog_tools::policy::SessionSurface;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -2507,6 +2506,7 @@ impl SessionActor {
         self.deps.runtime_hooks.started(&self.id, self.runtime);
         self.load_persisted_prompts();
         self.pump();
+        self.cell.queue_holds_work.store(self.queue_holds_work(), SeqCst);
         // Nobody watches it until a client attaches (a worker, a headless run never does): it starts on the idle clock.
         self.arm_idle_evict();
         // `applyResolvedCwd` of the opened session's cwd (`resume.mjs:158`): unchanged.
@@ -2527,6 +2527,7 @@ impl SessionActor {
     fn publish_flags(&mut self) {
         self.cell.turn_held.store(self.ask_lock_held(), SeqCst);
         self.cell.turn_pending.store(self.turn_pending(), SeqCst);
+        self.cell.queue_holds_work.store(self.queue_holds_work(), SeqCst);
         self.cell.ui_busy.store(self.ui_busy(), SeqCst);
         self.cell.compacting.store(self.compactions > 0, SeqCst);
         self.cell.gated.store(self.compaction_held(), SeqCst);
@@ -2604,7 +2605,11 @@ impl SessionActor {
         let moves = HeaderMoves::of(&record, &self.projected.header);
         let window_before = (self.projected.header.get("contextWindow").cloned(), self.projected.header.get("rawContextWindow").cloned());
         let change = Change::Record { record: record.clone(), display };
+        let queue_len_before = self.projected.queue.len();
         self.projected.apply(&change, None);
+        if self.projected.queue.len() < queue_len_before {
+            self.sync_wake_pending();
+        }
         if moves.cwd {
             self.follow_head();
         }
@@ -4947,7 +4952,7 @@ impl SessionActor {
     }
 
     /// `set({ spinner: { ...spinner, ...fields } })`: nothing while no spinner is shown.
-    fn patch_spinner<const N: usize>(&mut self, fields: [(&str, Value); N]) {
+    fn patch_spinner<'a>(&mut self, fields: impl IntoIterator<Item = (&'a str, Value)>) {
         if self.spinner().is_none() {
             return;
         }
@@ -5014,7 +5019,7 @@ impl SessionActor {
             // A finished thinking row is a record of the turn that is no message of it: it reads the same live, in a
             // snapshot, in any window and after a reload, and the model's context holds none of it.
             RunShown::Reasoning(item) => {
-                if let ThreadItem::Reasoning { id, content, .. } = &item {
+                if let ThreadItem::Reasoning { id, content, .. } = item.as_ref() {
                     self.show_reasoning(&turn, id.as_str(), content);
                 }
             }
@@ -5582,7 +5587,7 @@ impl SessionActor {
         }
     }
 
-    /// The card of a completion, stored: its id.
+    /// The card of a completion, stored as the completion itself (the row is built from it on every read): its id.
     fn store_card(&mut self, content: &str, meta: &Value) -> Option<String> {
         let previous = match self.projected.live.last() {
             Some(live) => Some(live.item.clone()),
@@ -5590,19 +5595,21 @@ impl SessionActor {
         };
         let completion = super::transcript::Completion { content, meta };
         let id = new_id();
-        let (row, extends) = super::transcript::agent_response_row(&completion, &id, previous.as_ref(), self.deps.clock.now_ms())?;
+        let now = self.deps.clock.now_ms();
+        let (row, extends) = super::transcript::agent_response_row(&completion, &id, previous.as_ref(), now)?;
         if !extends {
-            self.show_stored(None, &id, Value::Object(row))?;
+            self.show_stored(None, &id, super::transcript::stored_card(&completion, &id, now))?;
             return Some(id);
         }
-        // The card extended is a record: its body is amended, and the row in view is replaced where it stands.
+        // The card extended is a record: an amend adds this completion to it, and the row in view is replaced where it stands.
         let id = row.get("id").and_then(Value::as_str)?.to_owned();
         let iid = text(&id, "itemId").ok()?;
         let mut card = super::transcript::row_item(row.clone(), &super::transcript::RowCtx { turn: None, message: None, counts_prompt: false, source: None });
         super::reads::mark_history_position(&mut card, &id, 0);
         let note =
             Note::new("item/completed", &ItemNotificationParams { thread_id: self.id.clone(), turn_id: TurnId::from(""), item: card.clone(), room_view: None });
-        let amend = Record::Amend(AmendRecord { iid, op: None, refs: Vec::new().try_into().expect("empty list fits"), body: Slot::Inline(Value::Object(row)) });
+        let body = super::transcript::stored_extension(&completion, now);
+        let amend = Record::Amend(AmendRecord { iid, op: None, refs: Vec::new().try_into().expect("empty list fits"), body: Slot::Inline(body) });
         let entry = self.accept_record_entry(amend, Class::Normal, Display::None, Vec::new(), Vec::new());
         self.accept_view_after(Some(entry), Change::Card(card), vec![note], Vec::new());
         Some(id)
@@ -5730,13 +5737,9 @@ impl SessionActor {
             }
             return;
         }
-        let due_now = within_priority(&entry, Priority::Next);
         let record = Record::Queue(QueueRecord { qid: id(&qid), action: QueueAction::Enqueue, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
         self.accept_record(record, Class::Normal, Display::None, Vec::new(), acks(durable));
-        // A `later` notice is not due for delivery while the turn runs, so it wakes no wait.
-        if due_now {
-            self.deps.wakes.interrupt(&self.id, WakeReason::Notification, Some(task_id).filter(|id| !id.is_empty()));
-        }
+        // A running turn takes the completion where it next takes its queue; a wait of its tools goes on.
         if live && self.run.is_none() {
             self.start_next_queued();
         }
@@ -6141,6 +6144,13 @@ impl SessionActor {
         self.outbox.begin_unit(false);
         // The turn stores its end as a record of its own, and is marked so before a row of it is projected.
         self.starting_end = Some((turn.clone(), TurnEndForm::Display));
+        if wake {
+            for qid in &work.qids {
+                if self.projected.queue.iter().any(|q| q.qid == *qid) {
+                    self.accept_record(dequeue(qid), Class::Control, Display::None, Vec::new(), Vec::new());
+                }
+            }
+        }
         self.accept_record(Record::Item(input_row), Class::Normal, input_display, Vec::new(), row_effects);
         // `startUsageMetricsTurn` goes out with the turn's first save (the user message's), not the debounce: a process
         // killed before that save keeps neither.
@@ -6191,6 +6201,7 @@ impl SessionActor {
         #[cfg(any(test, feature = "test-support"))]
         self.ledger(format!("run:admitted:{}", work.id));
         self.deps.wakes.reset(&self.id);
+        self.sync_wake_pending();
         self.run = Some(RunSlot {
             journal: Default::default(),
             prompt: prompt_state.clone(),

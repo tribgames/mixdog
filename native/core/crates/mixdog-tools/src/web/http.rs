@@ -3,6 +3,8 @@
 //! function is cancel-safe by drop; the caller owns deadlines.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use reqwest::Client;
@@ -38,13 +40,30 @@ const SAFE_IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "im
 #[derive(Clone, Default)]
 pub struct Session {
     jar: Arc<Jar>,
+    has_cookies: Arc<AtomicBool>,
+}
+
+impl Session {
+    pub fn has_cookies(&self) -> bool {
+        self.has_cookies.load(Ordering::Relaxed)
+    }
+}
+
+pub enum DocumentBody {
+    Text(String),
+    Binary { mime: String, bytes: Vec<u8> },
 }
 
 pub struct Document {
     pub url: Url,
     pub content_type: String,
-    pub body: String,
-    pub redirects: Vec<Redirect>,
+    pub body: DocumentBody,
+    pub truncated: bool,
+}
+
+pub enum HopOutcome {
+    Redirect { next: Url, status: u16 },
+    Document(Document),
 }
 
 /// One redirect hop as Node records it: an HTTP hop has a status code, a meta refresh has none.
@@ -100,7 +119,7 @@ pub fn assert_document_response(status: u16, headers: &HeaderMap) -> Result<(), 
         return Ok(());
     }
     let mut error = if challenged {
-        FetchError::new(FetchKind::Challenge, "Challenge response (cf-mitigated: challenge)")
+        FetchError::new(FetchKind::Challenge, "Challenge response (cf-mitigated: challenge); use the browser tool instead")
     } else {
         FetchError::new(FetchKind::Http, format!("HTTP {status}"))
     };
@@ -145,6 +164,42 @@ async fn read_capped(mut response: Response) -> Result<Vec<u8>, FetchError> {
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+async fn read_up_to_cap(mut response: Response) -> Result<(Vec<u8>, bool), FetchError> {
+    let declared_over = response.content_length().is_some_and(|length| length > MAX_BODY_BYTES as u64);
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| FetchError::network(&error))? {
+        let remaining = MAX_BODY_BYTES.saturating_sub(body.len());
+        if chunk.len() > remaining {
+            body.extend_from_slice(&chunk[..remaining]);
+            return Ok((body, true));
+        }
+        body.extend_from_slice(&chunk);
+        if body.len() == MAX_BODY_BYTES {
+            if declared_over {
+                return Ok((body, true));
+            }
+            while let Some(next) = response.chunk().await.map_err(|error| FetchError::network(&error))? {
+                if !next.is_empty() {
+                    return Ok((body, true));
+                }
+            }
+            return Ok((body, false));
+        }
+    }
+    Ok((body, false))
+}
+
+async fn read_document_body(response: Response) -> Result<(DocumentBody, bool), FetchError> {
+    let content_type = header_text(response.headers(), CONTENT_TYPE).to_lowercase();
+    let (bytes, truncated) = read_up_to_cap(response).await?;
+    if !content_type.is_empty() && !is_text_content_type(&content_type) {
+        let mime = mixdog_js::js_trim(content_type.split(';').next().unwrap_or_default()).to_string();
+        return Ok((DocumentBody::Binary { mime, bytes }, truncated));
+    }
+    let encoding = charset_of(&content_type).and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes())).unwrap_or(encoding_rs::UTF_8);
+    Ok((DocumentBody::Text(encoding.decode_with_bom_removal(&bytes).0.into_owned()), truncated))
 }
 
 async fn read_text(response: Response) -> Result<String, FetchError> {
@@ -218,27 +273,23 @@ impl Fetcher {
         Ok(next)
     }
 
-    pub async fn fetch_document(&self, url: &Url, session: &Session) -> Result<Document, FetchError> {
-        let mut current = url.clone();
-        let mut redirects = Vec::new();
-        for hops in 0.. {
-            self.policy.check_url(&current)?;
-            let response = self.send(&current, session.jar.cookies(&current)).await?;
-            let set_cookies = response.headers().get_all(SET_COOKIE);
-            session.jar.set_cookies(&mut set_cookies.iter(), &current);
-            let status = response.status().as_u16();
-            if is_redirect(status) {
-                let next = self.next_hop(&current, &response, hops)?;
-                redirects.push(Redirect { url: current.to_string(), status: Some(status), location: next.to_string() });
-                current = next;
-                continue;
-            }
-            assert_document_response(status, response.headers())?;
-            let content_type = header_text(response.headers(), CONTENT_TYPE);
-            let body = read_text(response).await?;
-            return Ok(Document { url: current, content_type, body, redirects });
+    pub async fn fetch_document_hop(&self, url: &Url, session: &Session, hops: usize) -> Result<HopOutcome, FetchError> {
+        self.policy.check_url(url)?;
+        let response = self.send(url, session.jar.cookies(url)).await?;
+        let mut set_cookies = response.headers().get_all(SET_COOKIE).iter().peekable();
+        if set_cookies.peek().is_some() {
+            session.has_cookies.store(true, Ordering::Relaxed);
+            session.jar.set_cookies(&mut set_cookies, url);
         }
-        unreachable!("the redirect loop returns or errors")
+        let status = response.status().as_u16();
+        if is_redirect(status) {
+            let next = self.next_hop(url, &response, hops)?;
+            return Ok(HopOutcome::Redirect { next, status });
+        }
+        assert_document_response(status, response.headers())?;
+        let content_type = header_text(response.headers(), CONTENT_TYPE);
+        let (body, truncated) = read_document_body(response).await?;
+        Ok(HopOutcome::Document(Document { url: url.clone(), content_type, body, truncated }))
     }
 
     /// One request on behalf of the browser (address policy applied): the

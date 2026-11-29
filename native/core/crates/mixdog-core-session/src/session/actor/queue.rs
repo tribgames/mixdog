@@ -58,7 +58,7 @@ impl SessionActor {
         // are written again first).
         if self.drain_gated() {
             #[cfg(any(test, feature = "test-support"))]
-            if !self.projected.queue.is_empty() {
+            if self.queue_holds_work() {
                 self.cell.gate_holds.fetch_add(1, SeqCst);
             }
             self.drain_held = true;
@@ -236,13 +236,6 @@ impl SessionActor {
         reply: Option<Effect>,
         submission: Option<String>,
     ) {
-        let mut paired = false;
-        for next in &batch {
-            let dequeued = self.accept_record_entry(dequeue(&next.qid), Class::Control, Display::None, Vec::new(), Vec::new());
-            if !std::mem::replace(&mut paired, true) {
-                self.outbox.pair(dequeued);
-            }
-        }
         // A channel notice that is no completion is a user injection too (`isStaleUserInjection`).
         let entries: Vec<Value> = batch.iter().map(|next| self.late_delivery(&next.entry)).collect();
         for entry in &entries {
@@ -253,6 +246,8 @@ impl SessionActor {
         let row = completions::batch_row(&entries);
         let input = TurnInput { prompt: PromptContent::Text(row["content"].as_str().unwrap_or_default().to_owned()), options: None };
         // The batch is one work: named by its first completion, and recreatable through every original completion queue id.
+        // Its dequeues land in the same atomic outbox unit as its input row and start (`begin_run`), so a crash cannot
+        // persist a delivered receipt without the transcript row.
         let qids: Vec<String> = batch.iter().map(|next| next.qid.clone()).collect();
         let work = WorkRef { id: qids.first().cloned().unwrap_or_else(new_id), qids, submissions: submission.into_iter().collect(), handback: None };
         self.start_run_with(DeferredStart { input, body: row, op_ref, reply, prompt: None, wake: true, retried: false, work });

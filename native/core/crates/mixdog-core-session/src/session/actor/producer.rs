@@ -525,7 +525,11 @@ impl SessionActor {
             let _ = reply.send(Vec::new());
             return;
         }
-        let _ = reply.send(self.preview_steers(request, None));
+        let preview = self.preview_steers(request, None);
+        if preview.is_empty() {
+            self.sync_wake_pending();
+        }
+        let _ = reply.send(preview);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -539,7 +543,12 @@ impl SessionActor {
         gate: Arc<super::super::run::SteerConsumeGate>,
         reply: super::super::run::SteerConsumeReply,
     ) {
-        if !self.active(&turn) || qids.is_empty() {
+        if !self.active(&turn) {
+            let _ = reply.send(Ok((Vec::new(), None)));
+            return;
+        }
+        if qids.is_empty() {
+            self.sync_wake_pending();
             let _ = reply.send(Ok((Vec::new(), None)));
             return;
         }
@@ -549,6 +558,7 @@ impl SessionActor {
         }
         let preview = self.preview_steers(request, Some(&qids));
         if preview.is_empty() {
+            self.sync_wake_pending();
             let _ = reply.send(Ok((Vec::new(), None)));
             return;
         }
@@ -612,7 +622,12 @@ impl SessionActor {
         prepared: Result<Vec<(Vec<QueuedId>, Value, RowFacts)>, CoreError>,
         reply: super::super::run::SteerConsumeReply,
     ) {
-        if !self.active(&turn) || qids.is_empty() {
+        if !self.active(&turn) {
+            let _ = reply.send(Ok((Vec::new(), None)));
+            return;
+        }
+        if qids.is_empty() {
+            self.sync_wake_pending();
             let _ = reply.send(Ok((Vec::new(), None)));
             return;
         }
@@ -708,6 +723,7 @@ impl SessionActor {
             }
         }
         if taken.is_empty() {
+            self.sync_wake_pending();
             let _ = reply.send(Ok((Vec::new(), None)));
             return;
         }
@@ -782,23 +798,19 @@ impl SessionActor {
         for qid in taken.iter().chain(dropped) {
             self.accept_record(dequeue(qid.as_str()), Class::Control, Display::None, Vec::new(), Vec::new());
         }
-        // A user message the drain left queued (beyond its priority) is still unanswered: a `task wait` must not start.
+        self.sync_wake_pending();
+    }
+
+    /// The waits' gate as the queue stands now: a user message it still holds undelivered (one a drain left beyond its
+    /// priority included) keeps a `task wait` from starting until it is delivered or gone.
+    pub(super) fn sync_wake_pending(&self) {
         let user_pending = self.projected.queue.iter().any(|q| {
-            !taken.iter().chain(dropped).any(|t| t.as_str() == q.qid)
+            !self.queued_stopped(q)
                 && !completions::is_notification(&q.entry)
                 && !super::super::goal_lane::is_goal_entry(&q.entry)
                 && !pending::is_slash_entry(&q.entry)
         });
-        // Likewise a notification due now (a `later` channel notice is not due before the turn ends).
-        let notice_pending = self
-            .projected
-            .queue
-            .iter()
-            .any(|q| {
-                !taken.iter().chain(dropped).any(|t| t.as_str() == q.qid) && completions::is_notification(&q.entry) && within_priority(&q.entry, Priority::Next)
-            })
-            .then_some(None);
-        self.deps.wakes.boundary(&self.id, user_pending, notice_pending);
+        self.deps.wakes.sync_pending(&self.id, user_pending);
     }
 
     /// The queue a drain leaves past what it took (`taken`): not steered, not claimed by a wake, within the drain's priority

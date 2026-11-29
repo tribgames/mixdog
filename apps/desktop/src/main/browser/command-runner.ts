@@ -125,7 +125,9 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
     if (!['hide', 'downloads'].includes(action)) await lifecycle.restoreSession(ownerSessionId);
     if (action === 'list_tabs') return tabs.listTabs(ownerSessionId);
     if (action === 'downloads') return downloads.listDownloads(ownerSessionId, command, signal);
-    if (action === 'close_tab') return tabs.closeBackgroundTab(ownerSessionId, tab);
+    if (action === 'close_tab') {
+      return tabs.closeBackgroundTabs(ownerSessionId, { tab, tabs: command.tabs, all: command.all === true });
+    }
     if (action === 'hide') {
       lifecycle.requestBrowserSurface(ownerSessionId, 'hide');
       return { text: 'Browser panel hide requested; tabs and page state are preserved.' };

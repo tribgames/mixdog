@@ -480,9 +480,6 @@ impl Evaluator<'_> {
     }
 
     fn call_implementation(&self, name: &str) -> Result<crate::registry::Function, Failure> {
-        if name == "ISBLANK" {
-            return Err(refuse("ISBLANK, which cannot tell an empty cell from empty text here"));
-        }
         if NEEDS_REFERENCE.contains(&name) {
             return Err(refuse(format!("{name}, which answers about a cell this engine reads as a value")));
         }
@@ -757,7 +754,6 @@ mod tests {
         assert_eq!(number("=COUNTIF(A1:A2,\"n~*\")"), 5.0);
         assert_eq!(refusal("=ROW(A1)"), "ROW, which answers about a cell this engine reads as a value");
         assert_eq!(refusal("=FORMULATEXT(A1)"), "FORMULATEXT, which answers about a cell this engine reads as a value");
-        assert_eq!(refusal("=ISBLANK(A9)"), "ISBLANK, which cannot tell an empty cell from empty text here");
         let date_format = "TEXT with a date format, which this engine cannot render";
         assert_eq!(refusal("=TEXT(A1,\"yyyy-mm-dd\")"), date_format);
         // A format of digits and of quoted or escaped letters is no date format; a missing one reads as `undefined`.

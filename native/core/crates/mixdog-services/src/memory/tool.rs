@@ -22,8 +22,6 @@ use crate::memory::core::{action, store::DeleteSettlement};
 use crate::memory::recall::RecallOutcome;
 use crate::memory::service::LocalMemory;
 use crate::memory::service::MemoryModule;
-use crate::memory::service::RUNTIME_NOT_READY;
-use crate::memory::service::maintenance::{Action, parse_action};
 
 /// Whose memory a session reads and writes.
 #[async_trait]
@@ -71,18 +69,35 @@ struct Host {
 /// `requestJson`'s text for a call past its cap (`rpc.mjs`).
 const TOOL_CALL_TIMED_OUT: &str = "memory proxy request timed out: POST /api/tool";
 
+const ALLOWED_MEMORY_OPS: [&str; 4] = ["add", "edit", "delete", "list"];
+
+fn check_memory_operation(args: &Value) -> Result<(), PortError> {
+    if args.get("action").is_some() {
+        return Err(PortError::Failed {
+            capability: "memory".into(),
+            message: "memory tool accepts only op: add, edit, delete, list; maintenance actions are not available here".into(),
+        });
+    }
+    let op = args.get("op").and_then(Value::as_str).map(js_trim).unwrap_or_default();
+    if !ALLOWED_MEMORY_OPS.contains(&op) {
+        return Err(PortError::Failed { capability: "memory".into(), message: "memory tool requires op: add, edit, delete, list".into() });
+    }
+    Ok(())
+}
+
 struct MemoryToolService(Arc<Host>);
 
 #[async_trait]
 impl ToolService for MemoryToolService {
     fn settles_cancellation(&self, args: &Value) -> bool {
-        parse_action(args) == Ok(Action::Core) && action::is_delete(args)
+        check_memory_operation(args).is_ok() && action::is_delete(args)
     }
 
     async fn call(&self, call: ServiceCall<'_>) -> Result<Vec<ToolPart>, PortError> {
         if call.cancel.is_cancelled() {
             return Err(PortError::Cancelled);
         }
+        check_memory_operation(call.args)?;
         let args = tokio::select! {
             biased;
             () = call.cancel.cancelled() => return Err(PortError::Cancelled),
@@ -246,9 +261,11 @@ impl Host {
         args_for_caller(call.args, call.cwd.as_path(), self.callers.memory_caller(call.thread).await)
     }
 
-    /// What Node's proxy puts around a tool call: the wait for the runtime (60 s for the child's ready message and 30 s for a live port,
-    /// [`RUNTIME_READY_WAIT`] after the opening's launch), refused with the proxy's text when it never comes up, then `work` under
-    /// the call's own cap (`calls.mjs:94`). An interrupted delete whose commit won still settles.
+    /// What Node's proxy puts around a tool call: the wait for the runtime ([`RUNTIME_READY_WAIT`] from the call's arrival), refused with the
+    /// opening's step and running time while it still runs or with its cause when it failed, then `work` under the call's own cap
+    /// (`calls.mjs:94`). An interrupted delete whose commit won still settles.
+    ///
+    /// [`RUNTIME_READY_WAIT`]: crate::memory::service::RUNTIME_READY_WAIT
     async fn within_proxy<T>(
         &self,
         call: &ServiceCall<'_>,
@@ -260,7 +277,7 @@ impl Host {
         tokio::select! {
             biased;
             () = call.cancel.cancelled() => return Err(PortError::Cancelled),
-            ready = self.memory.ready() => if ready.is_err() { return Err(failed(RUNTIME_NOT_READY)) },
+            ready = self.memory.ready() => if let Err(refused) = ready { return Err(failed(&refused.message)) },
         }
         wait_for_reply(
             settlement,

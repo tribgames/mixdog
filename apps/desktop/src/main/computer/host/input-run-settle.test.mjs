@@ -145,3 +145,41 @@ test('an unconfirmed recovery still hands the desktop back to the user', async (
   assert.deepEqual(f.takeovers, ['input_recovery_unconfirmed']);
   assert.equal(f.state.failureCode, 'input_recovery_unconfirmed');
 });
+
+test('list_windows honors limit on both windows array and filtered text', async () => {
+  const executionContext = new AsyncLocalStorage();
+  const host = {
+    sessionIdFor: () => 'a',
+    executionContext,
+    sessionDesktopAnchor: new Map(),
+    verifyInputRecovery: async () => undefined,
+    settleWindowTransition: async () => ({ transition: null, settleDelayMs: 0 }),
+    takeOverComputer: () => {},
+    recordDiagnostic: () => {},
+  };
+  const result = {
+    text: [
+      'Windows:',
+      'hwnd:0x1 | app=a pid=1 class=C | "One" | 100x100 at 0,0',
+      'hwnd:0x2 | app=b pid=2 class=C | "Two" | 100x100 at 0,0',
+      'hwnd:0x3 | app=c pid=3 class=C | "Three" | 100x100 at 0,0',
+    ].join('\n'),
+    windows: [
+      { id: 'hwnd:0x1', title: 'One', pid: 1 },
+      { id: 'hwnd:0x2', title: 'Two', pid: 2 },
+      { id: 'hwnd:0x3', title: 'Three', pid: 3 },
+    ],
+  };
+  const reply = await executionContext.run({ sessionId: 'a', aborted: false }, () =>
+    settleInputRun(host, {}, {
+      run: { command: { action: 'list_windows', limit: 2 }, action: 'list_windows', isMutation: false, actionTimings: {} },
+      prepared: {},
+      response: { result },
+      commandStartedAt: 0,
+    })
+  );
+  assert.equal(result.windows.length, 2);
+  assert.match(reply.text, /hwnd:0x1/);
+  assert.match(reply.text, /hwnd:0x2/);
+  assert.doesNotMatch(reply.text, /hwnd:0x3/);
+});

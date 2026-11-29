@@ -15,7 +15,7 @@
     "properties": {
       "command": {
         "type": "string",
-        "description": "Command. PowerShell: ; between independent commands, if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } between dependent ones; no Bash heredocs or </dev/null; Select-Object shapes program output, not file reads; multiline python/node via @'…'@ | python - (node -); 2>$null; /c/→C:\\; $PID is reserved."
+        "description": "PowerShell: ; independent, if ($LASTEXITCODE) { return } dependent; single-quote jq/regex, never \\\"; no Bash heredocs/</dev/null; Select-Object shapes command output only; multiline python/node via @'…'@ | python - (node -); 2>$null; /c/→C:\\; $PID reserved."
       },
       "cwd": {
         "type": "string",

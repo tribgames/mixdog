@@ -3,8 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { DesktopGitCliStatus, DesktopLibreOfficeStatus } from '../../shared/contract';
 import { t } from '../i18n';
-import { showDesktopToast } from '../desktop-toasts';
-import { ErrorNotice } from '../ErrorNotice';
+import { showDesktopToast, showErrorToast } from '../desktop-toasts';
+import { ErrorNotice, type ScreenNotice, screenNoticeProps } from '../ErrorNotice';
 import { record } from '../record-utils';
 import { REMOTE_CONNECTION_READY_EVENT } from '../remote-connection-state';
 import { subscribeSetupChanges } from '../setup-change-refresh';
@@ -83,6 +83,12 @@ function localGitUnavailableMessage(code: unknown, fallbackReason: unknown, enab
     default:
       return typeof fallbackReason === 'string' ? fallbackReason : '';
   }
+}
+
+/** A section read that failed, headed by the read that failed. */
+function sectionNotice(data: Record<string, unknown>, key: string): ScreenNotice {
+  const error = sectionError(data, key);
+  return error ? { failed: t("Couldn't read this feature's status."), error } : '';
 }
 
 function voiceProgress(snapshot: unknown): { text: string; percent: number | null } {
@@ -180,7 +186,7 @@ type FeatureState = {
   info: RecordValue;
   /** Computer Use only: the OS still lacks something that blocks work. */
   readinessBlocking: boolean;
-  statusError?: string;
+  statusError?: ScreenNotice;
   /** Code Tidy only: installed, but a core engine it should have is missing. */
   enginesMissing?: boolean;
 };
@@ -353,14 +359,20 @@ function FeatureDetailDialog({
       {ready && !installed && requirement ? (
         <ExtensionNote>{t('Requires {{name}}', { name: requirement })}</ExtensionNote>
       ) : null}
-      <ErrorNotice
-        errors={[
-          state.statusError,
-          action?.status === 'failed' ? action.message : '',
-          feature.id === 'localProvider' && !state.localProvider.running ? state.localProvider.lastError : '',
-          feature.id === 'localProvider' ? record(state.localProvider.hardware).error : '',
-        ]}
-      />
+      {state.statusError && <ErrorNotice {...screenNoticeProps(state.statusError)} />}
+      <ErrorNotice errors={[action?.status === 'failed' ? action.message : '']} />
+      {feature.id === 'localProvider' && (
+        <>
+          <ErrorNotice
+            failed={t('The local model server stopped.')}
+            errors={[state.localProvider.running ? '' : state.localProvider.lastError]}
+          />
+          <ErrorNotice
+            failed={t("Couldn't check this PC's GPU.")}
+            errors={[record(state.localProvider.hardware).error]}
+          />
+        </>
+      )}
       {ready && installed && dependency && (dependency.status?.installed === false || repairing) && (
         <ExtensionSection
           title={dependency.name}
@@ -688,8 +700,7 @@ export function BuiltInFeaturesPanel({
     })().catch((error: unknown) => {
       setAction({ id, status: 'failed', retryDesktopInstall: desktopInstall, message: reason(error) });
       // A failed `run` already surfaced its error through the settings error toast.
-      if (announce && !runFailed.current)
-        showDesktopToast(t('Could not install {{name}}: {{error}}', { name, error: reason(error) }), 'error');
+      if (announce && !runFailed.current) showErrorToast(t('Could not install {{name}}', { name }), reason(error));
     });
   };
   // Retry/Install for one missing Code Tidy engine: only that engine is
@@ -736,7 +747,7 @@ export function BuiltInFeaturesPanel({
     // so an Install pill never flashes into a toggle (or back).
     const module = record(toolModules[feature.id]);
     let ready = typeof module.enabled === 'boolean' && typeof module.installed === 'boolean';
-    let statusError = ready ? '' : sectionError(data, 'toolModules');
+    let statusError = ready ? '' : sectionNotice(data, 'toolModules');
     if (!ready && (requestedModules || (!api.invokeCapability && !api.readCapabilities))) {
       statusError ||= t('This host did not provide feature status.');
     }
@@ -761,7 +772,7 @@ export function BuiltInFeaturesPanel({
       statusError = t('LibreOffice installation is unavailable on this host.');
     } else if (feature.id === 'voice') {
       ready = typeof voice.enabled === 'boolean' && typeof voice.installed === 'boolean';
-      statusError = ready ? '' : sectionError(data, 'voice');
+      statusError = ready ? '' : sectionNotice(data, 'voice');
       if (!ready && (sectionLoaded(data, 'voice') || (!api.invokeCapability && !api.readCapabilities))) {
         statusError ||= t('Voice transcription is unavailable on this host.');
       }

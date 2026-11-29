@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useState, type CSSProperties } 
 import { useRootFlag } from './expanded-surface-flag';
 
 import type { RemoteScreenDisplaySummary } from '../shared/remote-webrtc';
-import { ErrorNotice } from './ErrorNotice';
+import { caughtNotice, ErrorNotice, screenNoticeProps, WordedError } from './ErrorNotice';
 import { ProgressSpinner } from './ProgressSpinner';
 import { ScreenHeaderRow, ScreenStateCard } from './RemoteScreenChrome';
 import { t } from './i18n';
@@ -103,7 +103,7 @@ function RemoteScreenOverlay() {
     const api = window.mixdogDesktop;
     setPhase({ kind: 'loading' });
     if (!remoteWebrtcHost(api) || !api.remoteScreenDisplays) {
-      setPhase({ kind: 'error', reason: t('This PC does not offer screen viewing.') });
+      setPhase({ kind: 'error', reason: new WordedError(t('This PC does not offer screen viewing.')) });
       return undefined;
     }
     api.remoteScreenDisplays().then(
@@ -133,7 +133,11 @@ function RemoteScreenOverlay() {
   } else if (phase.kind === 'error') {
     body = (
       <ScreenStateCard>
-        <ErrorNotice error={phase.reason} title={t('Could not list the PC displays')} role="status" />
+        <ErrorNotice
+          {...screenNoticeProps(caughtNotice(phase.reason))}
+          title={t('Could not list the PC displays')}
+          role="status"
+        />
         <div className="remote-screen-actions">
           <button type="button" className="remote-screen-primary" onClick={pickAgain}>
             {t('Try again')}

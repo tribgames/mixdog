@@ -1,3 +1,4 @@
+import { isSearchable } from '../../session-secrets';
 import { redactBrowserText } from '../redaction';
 import { mutateRef } from './ref-mutation';
 import { actionRef, adoptResolvedTargets } from './target';
@@ -125,10 +126,17 @@ export const formActions = defineBrowserActions({
     }
     const fields = Array.isArray(command.fields) ? command.fields : [];
     // A code or secret the caller marked: registered before the page sees it,
-    // so no reply, snapshot or error of this session repeats it.
+    // so no reply, snapshot or error of this session repeats it. Several
+    // fields also spell one value in order (a code typed one character per
+    // box is that code). Only searchable values are registered: the page's
+    // registry replaces each value it holds wherever it appears.
     if (command.sensitive === true) {
-      for (const value of [command.text, ...fields.flatMap((field) => [field?.text, field?.value])]) {
-        if (typeof value === 'string' && value) refActions.rememberSecret(guest, value);
+      const entered = fields
+        .map((field) => (typeof field?.text === 'string' ? field.text : field?.value))
+        .filter((value): value is string => typeof value === 'string' && value !== '');
+      const joined = entered.length > 1 ? [entered.join('')] : [];
+      for (const value of [command.text, ...entered, ...joined]) {
+        if (typeof value === 'string' && isSearchable(value)) refActions.rememberSecret(guest, value);
       }
     }
     if (!fields.length) {

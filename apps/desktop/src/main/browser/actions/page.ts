@@ -61,10 +61,12 @@ export const pageActions = defineBrowserActions({
     const maxChars = browserCharLimit(command.maxChars, EVALUATE_DEFAULT_CHARS, READ_MAX_CHARS);
     // A script that provably leaves the page alone keeps the refs the caller
     // already holds, so its reply skips a snapshot that would repeat the last.
+    const asksSnapshot = command.snapshot === 'brief' || command.snapshot === 'full';
     const keepsRefs =
       command.internalStep !== true &&
       !expected &&
       !hasScreenshotOptions &&
+      !asksSnapshot &&
       !SNAPSHOT_REQUEST_FIELDS.some((field) => command[field] !== undefined) &&
       Boolean(state.peek(guest)?.refSet);
     const url = guest.getURL();
@@ -109,7 +111,7 @@ export const pageActions = defineBrowserActions({
     }
     state.invalidateInteraction(guest);
     const snapshot = await actionSnapshot();
-    return { ...snapshot, text: `${result}\n\n${snapshot.text}` };
+    return { ...snapshot, text: snapshot.text ? `${result}\n\n${snapshot.text}` : result };
   },
 
   async intercept({ guest, command, signal, services }) {

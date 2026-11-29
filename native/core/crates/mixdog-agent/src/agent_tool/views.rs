@@ -32,6 +32,7 @@ use super::progress::ToolSilence;
 use super::progress::WatchdogPolicy;
 use super::progress::WatchdogState;
 use super::progress::frozen_progress;
+use super::progress::is_active_stage;
 use super::progress::progress_fields;
 use super::scope::Scope;
 use super::scope::clean;
@@ -56,6 +57,25 @@ impl Stamp {
             Self::Ms(ms) => Some(ms.to_string()),
             Self::Text(text) if text.is_empty() => None,
             Self::Text(text) => Some(text.clone()),
+        }
+    }
+
+    /// Epoch milliseconds for sorting regardless of whether the source stored a number or ISO text.
+    pub fn as_ms(&self) -> Option<i64> {
+        match self {
+            Self::Ms(ms) if *ms > 0 => Some(*ms),
+            Self::Ms(_) => None,
+            Self::Text(text) => {
+                let trimmed = js_trim(text);
+                if trimmed.is_empty() {
+                    return None;
+                }
+                if let Ok(ms) = trimmed.parse::<i64>() {
+                    return (ms > 0).then_some(ms);
+                }
+                let parsed = mixdog_js::time::date_parse(trimmed);
+                (parsed.is_finite() && parsed > 0.0).then_some(parsed as i64)
+            }
         }
     }
 }
@@ -218,28 +238,63 @@ fn is_terminal_job(status: &str) -> bool {
     matches!(lowered(status).as_str(), "completed" | "failed" | "cancelled" | "canceled")
 }
 
+fn apply_turn_stage(now_ms: i64, turn_stage: Option<(TurnStage, i64)>, progress: &mut Progress) -> bool {
+    let Some((stage, at)) = turn_stage else { return false };
+    if stage == TurnStage::Started && progress.worker_stage != "unknown" {
+        return false;
+    }
+    let waited = Some((now_ms - at).max(0) / 1000).filter(|secs| *secs >= 5 && stage != TurnStage::Started);
+    progress.worker_stage = stage.word().to_owned();
+    progress.last_progress = match waited {
+        Some(secs) => format!("{} ({secs}s)", stage.describe()),
+        None => stage.describe().to_owned(),
+    };
+    progress.diagnostic = progress.last_progress.clone();
+    progress.silent_for_secs = None;
+    true
+}
+
 impl JobViews {
     pub fn new(board: JobBoard, registry: Arc<dyn Registry>, workers: Arc<dyn Workers>, clock: Arc<dyn Clock>) -> Self {
         Self { board, registry, workers, clock }
     }
 
     /// `sessionProgressExtras`.
-    async fn progress_of(&self, session_id: &str, task_status: Option<&str>) -> Progress {
+    async fn progress_of(
+        &self,
+        session_id: &str,
+        task_status: Option<&str>,
+        fallback_status: Option<&str>,
+        fallback_stage: Option<&str>,
+        turn_stage: Option<(TurnStage, i64)>,
+    ) -> Progress {
+        let now = self.clock.now_ms();
         let facts = self.workers.session_status(session_id).await;
         let live = self.workers.live(session_id);
-        progress_fields(&ProgressInput {
-            now: self.clock.now_ms(),
-            session_status: facts.as_ref().and_then(|f| f.status.as_deref()),
-            runtime_stage: live.runtime_stage.as_deref(),
-            snapshot: live.snapshot.as_ref(),
-            runtime: live.runtime.as_ref(),
-            policy: live.policy,
-            watchdog_state: Some(&live.watchdog_state),
-            queued_followups: live.queued_followups,
-            task_status,
-            last_tool_call: None,
-            tool_silence: live.tool_silence.as_ref(),
-        })
+        let build = |session_status: Option<&str>| {
+            progress_fields(&ProgressInput {
+                now,
+                session_status,
+                runtime_stage: live.runtime_stage.as_deref(),
+                snapshot: live.snapshot.as_ref(),
+                runtime: live.runtime.as_ref(),
+                policy: live.policy,
+                watchdog_state: Some(&live.watchdog_state),
+                queued_followups: live.queued_followups,
+                task_status,
+                last_tool_call: None,
+                tool_silence: live.tool_silence.as_ref(),
+            })
+        };
+        let raw_status = facts.as_ref().and_then(|f| f.status.as_deref()).filter(|s| !s.is_empty());
+        let mut progress = build(raw_status);
+        if !apply_turn_stage(now, turn_stage, &mut progress)
+            && progress.worker_stage == "unknown"
+            && let Some(fallback) = fallback_stage.filter(|s| !s.is_empty()).or_else(|| fallback_status.filter(|s| !s.is_empty()))
+        {
+            progress = build(Some(fallback));
+        }
+        progress
     }
 
     async fn apply_job_progress(&self, view: &mut TaskView, job: &JobData) {
@@ -259,7 +314,9 @@ impl JobViews {
             view.stage = Some(frozen.worker_stage.clone());
             apply(view, frozen);
         } else if let Some(session_id) = job.meta.session_id.as_deref().filter(|s| !s.is_empty()) {
+            let mut closed = false;
             if let Some(facts) = self.workers.session(session_id).await {
+                closed = facts.closed;
                 if let Some(provider) = facts.provider.as_deref().filter(|p| !p.is_empty())
                     && let Some(model) = facts.model.as_deref().filter(|m| !m.is_empty())
                 {
@@ -270,22 +327,20 @@ impl JobViews {
                 }
                 view.worker_status =
                     Some(if facts.closed { "closed".to_owned() } else { facts.status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "idle".to_owned()) });
-                view.stage = Some(self.progress_of(session_id, None).await.worker_stage);
+                view.stage = Some(self.progress_of(session_id, None, None, None, None).await.worker_stage);
             }
-            let mut live = self.progress_of(session_id, Some(&job.status)).await;
+            let mut live = self.progress_of(session_id, Some(&job.status), None, None, None).await;
             // Until the session started the job's turn, what it reports is of an earlier turn: the card names the stage
             // the job's own turn waits in. Once started, the stage stands in only where the session reports none.
-            if let Some((stage, at)) = job.turn_stage
-                && (stage != TurnStage::Started || live.worker_stage == "unknown")
-            {
-                let waited = Some((self.clock.now_ms() - at).max(0) / 1000).filter(|secs| *secs >= 5 && stage != TurnStage::Started);
-                live.worker_stage = stage.word().to_owned();
-                live.last_progress = match waited {
-                    Some(secs) => format!("{} ({secs}s)", stage.describe()),
-                    None => stage.describe().to_owned(),
-                };
-                live.diagnostic = live.last_progress.clone();
-                live.silent_for_secs = None;
+            if apply_turn_stage(self.clock.now_ms(), job.turn_stage, &mut live) {
+                view.stage = Some(live.worker_stage.clone());
+            }
+            if !closed && is_active_stage(&live.worker_stage) {
+                view.worker_status = Some("running".to_owned());
+                if view.stage.as_deref().is_none_or(|s| s == "unknown" || !is_active_stage(s)) {
+                    view.stage = Some(live.worker_stage.clone());
+                }
+            } else if view.stage.as_deref() == Some("unknown") && live.worker_stage != "unknown" {
                 view.stage = Some(live.worker_stage.clone());
             }
             apply(view, live);
@@ -330,6 +385,9 @@ impl JobViews {
         } else if meta.resumed {
             view.resumed = true;
             view.note = Some("previous session reaped — resumed from its saved transcript, prior context kept".to_owned());
+        } else if meta.reused {
+            view.reused = true;
+            view.note = Some("reused open session — brief delivered as a follow-up, prior context kept; close first for a fresh session".to_owned());
         }
         self.apply_job_progress(&mut view, &job).await;
         view.elapsed = elapsed_from_stamps(job.started_at.as_deref().unwrap_or_default(), job.finished_at.as_deref().unwrap_or_default(), now);
@@ -427,6 +485,15 @@ impl Views for JobViews {
 
     async fn list(&self, scope: &Scope, options: ListOptions) -> Result<Vec<WorkerRow>, String> {
         self.registry.refresh_tags_from_sessions(options.scan_sessions, scope).await?;
+        let mut running_stages: std::collections::HashMap<String, (TurnStage, i64)> = std::collections::HashMap::new();
+        for job in self.board.list_jobs(scope) {
+            if !job.is_terminal()
+                && let Some(session_id) = job.meta.session_id.filter(|s| !s.is_empty())
+                && let Some(stage) = job.turn_stage
+            {
+                running_stages.insert(session_id, stage);
+            }
+        }
         let mut rows = Vec::new();
         for (tag, facts) in self.workers.entries(options.scan_sessions, scope).await {
             // An agent its owner closed (and no turn started on since) is not listed, as Node's list drops it once closed.
@@ -444,8 +511,18 @@ impl Views for JobViews {
             if !listed {
                 continue;
             }
-            let progress = self.progress_of(&facts.id, None).await;
+            let turn_stage = running_stages.get(&facts.id).copied();
+            let progress = self.progress_of(&facts.id, None, Some(&status), Some(&stage), turn_stage).await;
             let hung = progress.diagnostic.starts_with("tool possibly hung").then(|| progress.diagnostic.clone());
+            let stamp = facts
+                .updated_at
+                .as_ref()
+                .and_then(Stamp::as_ms)
+                .or_else(|| facts.last_used_at.as_ref().and_then(Stamp::as_ms))
+                .map(|ms| ms.to_string())
+                .or_else(|| facts.updated_at.as_ref().and_then(Stamp::shown))
+                .or_else(|| facts.last_used_at.as_ref().and_then(Stamp::shown))
+                .unwrap_or_default();
             rows.push(WorkerRow {
                 tag,
                 active: facts.awaiting_user || is_active_worker(&status, &stage),
@@ -454,7 +531,7 @@ impl Views for JobViews {
                 last_progress: Some(progress.last_progress),
                 tool_silent_for: progress.tool_silent_for,
                 hung_diagnostic: hung,
-                stamp: facts.updated_at.as_ref().and_then(Stamp::shown).or_else(|| facts.last_used_at.as_ref().and_then(Stamp::shown)).unwrap_or_default(),
+                stamp,
             });
         }
         Ok(rows)
@@ -477,7 +554,7 @@ impl Views for JobViews {
             }
             let finished = task.is_terminal();
             rows.push(JobRow {
-                stamp: iso_from_ms(task.finished_ms.unwrap_or(task.started_ms)),
+                stamp: task.finished_ms.unwrap_or(task.started_ms).to_string(),
                 task_id: task.task_id,
                 kind: task.operation,
                 status: task.status,
@@ -643,5 +720,84 @@ mod route_sync_tests {
             (card.view.provider.as_deref(), card.view.model.as_deref(), card.view.effort.as_deref(), card.view.fast),
             (Some("openai"), Some("gpt-5"), None, Some(false))
         );
+    }
+
+    #[tokio::test]
+    async fn list_resolves_running_turn_stage_and_normalizes_mixed_stamps() {
+        struct ListWorkers(Vec<(String, WorkerFacts)>);
+        #[async_trait]
+        impl Workers for ListWorkers {
+            async fn session(&self, id: &str) -> Option<WorkerFacts> {
+                self.0.iter().find(|(_, f)| f.id == id).map(|(_, f)| f.clone())
+            }
+            fn live(&self, _: &str) -> WorkerLive {
+                WorkerLive::default()
+            }
+            async fn entries(&self, _: bool, _: &Scope) -> Vec<(String, WorkerFacts)> {
+                self.0.clone()
+            }
+        }
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+        let board = JobBoard::new(clock.clone(), None, None);
+        let task_id = board
+            .register(NewJob {
+                operation: "spawn".into(),
+                meta: JobMeta { tag: Some("busy".into()), session_id: Some("sess_busy".into()), ..JobMeta::default() },
+                ..NewJob::default()
+            })
+            .unwrap();
+        board.set_turn_stage(&task_id, TurnStage::Opening);
+        let workers = Arc::new(ListWorkers(vec![
+            (
+                "busy".into(),
+                WorkerFacts {
+                    id: "sess_busy".into(),
+                    status: Some("running".into()),
+                    updated_at: Some(Stamp::Text("2026-11-10T00:00:00.000Z".into())),
+                    ..WorkerFacts::default()
+                },
+            ),
+            (
+                "idle-iso".into(),
+                WorkerFacts {
+                    id: "sess_idle".into(),
+                    status: Some("idle".into()),
+                    updated_at: Some(Stamp::Text("2026-11-01T00:00:00.000Z".into())),
+                    ..WorkerFacts::default()
+                },
+            ),
+        ]));
+        let views = JobViews::new(board, Arc::new(StubRegistry), workers, clock);
+        let rows = views
+            .list(&Scope::default(), ListOptions { scan_sessions: false, include_idle: true, include_closed: true, include_terminal: false })
+            .await
+            .unwrap();
+        let busy = rows.iter().find(|r| r.tag == "busy").expect("busy row");
+        assert_eq!(busy.last_progress.as_deref(), Some("opening the worker session"));
+        assert!(busy.stamp.parse::<i64>().is_ok(), "expected epoch ms stamp, got {}", busy.stamp);
+        let idle = rows.iter().find(|r| r.tag == "idle-iso").expect("idle row");
+        assert_eq!(idle.last_progress.as_deref(), Some("idle"));
+        assert!(idle.stamp.parse::<i64>().is_ok(), "expected epoch ms stamp, got {}", idle.stamp);
+        assert!(busy.stamp.parse::<i64>().unwrap() > idle.stamp.parse::<i64>().unwrap());
+    }
+
+    #[tokio::test]
+    async fn live_job_card_aligns_worker_status_and_stage_for_active_turn_stages() {
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+        let board = JobBoard::new(clock.clone(), None, None);
+        let task_id = board
+            .register(NewJob {
+                operation: "send".into(),
+                meta: JobMeta { tag: Some("scout".into()), session_id: Some("sess_w1".into()), ..JobMeta::default() },
+                ..NewJob::default()
+            })
+            .unwrap();
+        board.set_turn_stage(&task_id, TurnStage::Opening);
+        let workers = Arc::new(StubWorkers(Mutex::new(WorkerFacts { id: "sess_w1".into(), status: Some("idle".into()), ..WorkerFacts::default() })));
+        let views = JobViews::new(board, Arc::new(StubRegistry), workers, clock);
+        let card = views.card(&task_id, &Scope::default(), false).await.expect("card");
+        assert_eq!(card.view.worker_status.as_deref(), Some("running"));
+        assert_eq!(card.view.stage.as_deref(), Some("opening"));
+        assert_eq!(card.view.worker_stage.as_deref(), Some("opening"));
     }
 }

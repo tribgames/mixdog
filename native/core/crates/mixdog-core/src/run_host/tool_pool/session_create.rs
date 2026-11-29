@@ -181,9 +181,17 @@ fn with_effort(mut route: Map<String, Value>, value: &Value, rows: &[Value]) -> 
     Ok(route)
 }
 
+fn is_visible_and_signed_in(row: &Value) -> bool {
+    let hidden = row.get("hidden") == Some(&Value::Bool(true)) || row.get("savedHidden") == Some(&Value::Bool(true));
+    let unauthenticated = row.get("authenticated") == Some(&Value::Bool(false));
+    !hidden && !unauthenticated
+}
+
 /// `routeByDisplayName(text, rows, explicitEffort)`: the route of a catalog display name, a
 /// trailing effort word read as the effort only when the whole text names no model.
-fn route_by_display_name(text: &str, rows: &[Value], explicit_effort: bool) -> Result<Map<String, Value>, String> {
+/// When multiple providers share a display name, prefer `preferred_provider` (the Lead route's
+/// provider) or the only signed-in visible provider; otherwise put those picks first in the error.
+fn route_by_display_name(text: &str, rows: &[Value], explicit_effort: bool, preferred_provider: Option<&str>) -> Result<Map<String, Value>, String> {
     let lower = |v: Option<&Value>| clean(v).to_lowercase();
     let wanted = mixdog_js::js_trim(text).to_lowercase();
     let cut = wanted.rfind(' ').filter(|cut| *cut > 0);
@@ -218,13 +226,37 @@ fn route_by_display_name(text: &str, rows: &[Value], explicit_effort: bool) -> R
             None => distinct.push(row),
         }
     }
-    if distinct.len() > 1 {
-        return Err(format!("session: model \"{}\" is ambiguous; use provider/model: {}", mixdog_js::js_trim(text), choices(&distinct)));
-    }
-    let route = Map::from_iter([
-        ("provider".to_owned(), distinct[0].get("provider").cloned().unwrap_or(Value::Null)),
-        ("model".to_owned(), json!(row_id(distinct[0]))),
-    ]);
+    let picked = if distinct.len() == 1 {
+        distinct[0]
+    } else {
+        let pref = preferred_provider.map(|p| mixdog_js::js_trim(p).to_lowercase()).filter(|p| !p.is_empty());
+        let lead_matches: Vec<&Value> = match &pref {
+            Some(p) => distinct.iter().copied().filter(|r| lower(r.get("provider")) == *p).collect(),
+            None => Vec::new(),
+        };
+        if lead_matches.len() == 1 {
+            lead_matches[0]
+        } else {
+            let visible: Vec<&Value> = distinct.iter().copied().filter(|r| is_visible_and_signed_in(r)).collect();
+            if lead_matches.is_empty() && visible.len() == 1 {
+                visible[0]
+            } else {
+                let ordered: Vec<&Value> = if !lead_matches.is_empty() {
+                    lead_matches
+                        .iter()
+                        .copied()
+                        .chain(distinct.iter().copied().filter(|r| lower(r.get("provider")) != *pref.as_deref().unwrap_or("")))
+                        .collect()
+                } else if !visible.is_empty() && visible.len() < distinct.len() {
+                    visible.iter().copied().chain(distinct.iter().copied().filter(|r| !is_visible_and_signed_in(r))).collect()
+                } else {
+                    distinct
+                };
+                return Err(format!("session: model \"{}\" is ambiguous; use provider/model: {}", mixdog_js::js_trim(text), choices(&ordered)));
+            }
+        }
+    };
+    let route = Map::from_iter([("provider".to_owned(), picked.get("provider").cloned().unwrap_or(Value::Null)), ("model".to_owned(), json!(row_id(picked)))]);
     match effort {
         Some(effort) if !explicit_effort => with_effort(route, &json!(effort), rows),
         _ => Ok(route),
@@ -369,7 +401,15 @@ impl SessionSend {
                         Some(preset) => Some(route_fields(preset)),
                         None => {
                             let rows = catalog.insert(self.catalog.rows().await?);
-                            Some(route_by_display_name(&name, rows, effort.is_some())?)
+                            let preferred = self
+                                .create
+                                .lead_route()
+                                .await
+                                .ok()
+                                .flatten()
+                                .and_then(|r| r.get("provider").and_then(Value::as_str).map(|p| mixdog_js::js_trim(p).to_owned()))
+                                .filter(|p| !p.is_empty());
+                            Some(route_by_display_name(&name, rows, effort.is_some(), preferred.as_deref())?)
                         }
                     }
                 }
@@ -740,7 +780,7 @@ mod tests {
 
     #[test]
     fn a_display_name_names_its_route_whatever_its_case() {
-        let route = route_by_display_name("  gpt 5 ", &catalog(), false).expect("one model is named");
+        let route = route_by_display_name("  gpt 5 ", &catalog(), false, None).expect("one model is named");
         assert_eq!(Value::Object(route), json!({ "provider": "openai", "model": "gpt-5" }));
     }
 
@@ -748,9 +788,9 @@ mod tests {
     fn an_unknown_display_name_lists_every_choice_and_a_trailing_effort_word_points_at_the_effort_field() {
         let choices = "GPT 5 (openai/gpt-5); Claude X (anthropic/claude-x)";
         let lead = "is neither a provider/model route, a preset name nor a model display name. Choices: ";
-        assert_eq!(route_by_display_name("nothing", &catalog(), false), Err(format!("session: model \"nothing\" {lead}{choices}")));
+        assert_eq!(route_by_display_name("nothing", &catalog(), false, None), Err(format!("session: model \"nothing\" {lead}{choices}")));
         assert_eq!(
-            route_by_display_name("nothing high", &catalog(), false),
+            route_by_display_name("nothing high", &catalog(), false, None),
             Err(format!("session: model \"nothing high\" {lead}{choices}. To set the reasoning effort, pass it as the effort field"))
         );
     }
@@ -759,9 +799,36 @@ mod tests {
     fn a_display_name_two_models_share_is_ambiguous_and_names_them() {
         let rows = vec![json!({ "id": "m1", "provider": "a", "display": "Dup" }), json!({ "id": "m2", "provider": "b", "display": "Dup" })];
         assert_eq!(
-            route_by_display_name("Dup", &rows, false),
+            route_by_display_name("Dup", &rows, false, None),
             Err("session: model \"Dup\" is ambiguous; use provider/model: Dup (a/m1); Dup (b/m2)".to_owned())
         );
+    }
+
+    #[test]
+    fn ambiguous_display_name_prefers_lead_provider_or_sole_visible_provider() {
+        let rows = vec![
+            json!({ "id": "claude-opus-4-6", "provider": "openrouter", "display": "Claude Opus 4.6" }),
+            json!({ "id": "claude-opus-4-6", "provider": "anthropic", "display": "Claude Opus 4.6" }),
+            json!({ "id": "claude-opus-4-6", "provider": "bedrock", "display": "Claude Opus 4.6" }),
+        ];
+        let picked = route_by_display_name("Claude Opus 4.6", &rows, false, Some("anthropic")).expect("Lead provider breaks ambiguity");
+        assert_eq!(Value::Object(picked), json!({ "provider": "anthropic", "model": "claude-opus-4-6" }));
+
+        let mostly_hidden = vec![
+            json!({ "id": "m1", "provider": "openrouter", "display": "Claude Opus 4.6", "savedHidden": true }),
+            json!({ "id": "m2", "provider": "anthropic", "display": "Claude Opus 4.6" }),
+            json!({ "id": "m3", "provider": "bedrock", "display": "Claude Opus 4.6", "authenticated": false }),
+        ];
+        let sole = route_by_display_name("Claude Opus 4.6", &mostly_hidden, false, None).expect("sole signed-in visible provider wins");
+        assert_eq!(Value::Object(sole), json!({ "provider": "anthropic", "model": "m2" }));
+
+        let two_on_lead = vec![
+            json!({ "id": "m1", "provider": "other", "display": "Dup" }),
+            json!({ "id": "m2", "provider": "anthropic", "display": "Dup" }),
+            json!({ "id": "m3", "provider": "anthropic", "display": "Dup" }),
+        ];
+        let err = route_by_display_name("Dup", &two_on_lead, false, Some("anthropic")).unwrap_err();
+        assert_eq!(err, "session: model \"Dup\" is ambiguous; use provider/model: Dup (anthropic/m2); Dup (anthropic/m3); Dup (other/m1)");
     }
 
     #[test]

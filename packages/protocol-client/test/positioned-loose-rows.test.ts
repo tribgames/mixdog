@@ -14,7 +14,6 @@ import {
   windowWant,
   type WindowWant,
   WINDOW_PAGE_ROWS,
-  WINDOW_TAIL_MAX_ROWS,
   WINDOW_VIEW_MAX_ROWS,
 } from '../src/transcript-window.ts';
 
@@ -272,16 +271,19 @@ test('what the window owes is asked for by one definition: a hole is read with w
   assert.equal(holed.wants.length, 1, 'one read');
 });
 
-test('a tail past its bound is read anew with no reader moving, and with no reader at all', async () => {
-  const many = Array.from({ length: WINDOW_TAIL_MAX_ROWS + 1 }, (_, i) =>
-    unit(`g${String(i).padStart(4, '0')}`, 1_000 + i)
-  );
-  const client = fakeClient(snapshot(many.slice(0, -1)));
+test('a tail past twice what the core gave is read anew with no reader moving, and with no reader at all', async () => {
+  const records = Array.from({ length: 17 }, (_, i) => unit(`g${String(i).padStart(4, '0')}`, 1_000 + i));
+  // The window first held is the tail the core gave: eight records.
+  const client = fakeClient(snapshot(records.slice(0, 8)));
   const sent = client as unknown as ProtocolClient<SessionFold>;
   // Each record that arrives is a change of the thread: the lane asks what the window owes.
   assert.equal(await keepTranscriptWindow(sent, 't'), true);
-  assert.deepEqual(client.wants, [], 'within its bound');
-  client.fold = insert(client.fold, many.at(-1)!);
+  for (const record of records.slice(8, -1)) {
+    client.fold = insert(client.fold, record);
+    assert.equal(await keepTranscriptWindow(sent, 't'), true);
+  }
+  assert.deepEqual(client.wants, [], 'within twice what the core gave');
+  client.fold = insert(client.fold, records.at(-1)!);
   void keepTranscriptWindow(sent, 't');
   await settled();
   assert.deepEqual(client.wants, [{ ranges: [], followTail: true, pinned: [] }]);
@@ -364,31 +366,38 @@ test('a read of what the window owes that fails is asked again by one rule: anot
   assert.equal(anew().length, 3);
 });
 
-test('a fresh tail larger than the bound is not read anew for every record: only once it holds twice what the core gave', async () => {
-  // Thirty-two records of a hundred rows each: the core's fresh tail alone is past the bound.
+test('the tail is bounded by the rows the core last gave it, however large: read anew past twice those, and bounded by that read from then on', async () => {
+  // Thirty-two records of a hundred rows each: the tail the core gave.
   const big = (id: string, ordinal: number) => ({
     position: pos(id),
     ordinal,
     items: Array.from({ length: 100 }, (_, k) => reply(k === 0 ? id : `${id}.${k}`)),
   });
-  const fresh = Array.from({ length: 32 }, (_, n) => big(`f${n}`, 1_000 + n));
-  const client = fakeClient(snapshot(fresh));
+  const client = fakeClient(snapshot(Array.from({ length: 32 }, (_, n) => big(`f${n}`, 1_000 + n))));
   const sent = client as unknown as ProtocolClient<SessionFold>;
-  // Past the bound as given: read anew once, and the core gives the same tail.
-  void keepTranscriptWindow(sent, 't');
-  await settled();
-  assert.equal(client.wants.length, 1);
-  client.land({ ...client.fold, held: { ...client.fold.held!, version: 11 } });
-  await settled();
-  for (let n = 0; n < 20; n += 1) {
+  assert.equal(await keepTranscriptWindow(sent, 't'), true, 'the window first held is what the core gave');
+  for (let n = 0; n < 32; n += 1) {
     client.fold = insert(client.fold, big(`m${n}`, 2_000 + n));
     await keepTranscriptWindow(sent, 't');
   }
-  assert.equal(client.wants.length, 1, 'no read for the records that arrive on it');
-  for (let n = 20; n < 33; n += 1) client.fold = insert(client.fold, big(`m${n}`, 2_000 + n));
+  assert.equal(client.wants.length, 0, 'no read for the records that arrive within twice what it was given');
+  client.fold = insert(client.fold, big('m32', 2_032));
   void keepTranscriptWindow(sent, 't');
   await settled();
-  assert.equal(client.wants.length, 2, 'read anew at twice the rows it was given');
+  assert.equal(client.wants.length, 1, 'read anew past twice the rows it was given');
+  // The core gives its newest four records: they are the bound from here on.
+  const read = snapshot(Array.from({ length: 4 }, (_, n) => big(`m${29 + n}`, 2_029 + n)));
+  client.land({ ...read, held: { ...read.held!, version: 11 } });
+  await settled();
+  for (let n = 33; n < 37; n += 1) {
+    client.fold = insert(client.fold, big(`m${n}`, 2_000 + n));
+    await keepTranscriptWindow(sent, 't');
+  }
+  assert.equal(client.wants.length, 1, 'within twice what the read gave');
+  client.fold = insert(client.fold, big('m37', 2_037));
+  void keepTranscriptWindow(sent, 't');
+  await settled();
+  assert.equal(client.wants.length, 2, 'read anew past twice what the read gave');
 });
 
 test('an id two records show is still shown by the other when the one it was last told for is let go', () => {
@@ -438,8 +447,8 @@ test('each reader holds what is near it: two in one stretch apart, one paging fa
   const both = windowWant(held, a, [b]);
   assert.equal(both?.ranges.at(-1)?.at, 'before');
   assert.ok(rowsKept(alone) <= 2 + WINDOW_VIEW_MAX_ROWS, `one reader: ${rowsKept(alone)} rows kept`);
-  // The window's largest size: the tail, and for each reader its bound and the page it asks for.
-  const most = WINDOW_TAIL_MAX_ROWS + 2 * (WINDOW_VIEW_MAX_ROWS + WINDOW_PAGE_ROWS);
+  // The window's largest size: the tail's two rows, and for each reader its bound and the page it asks for.
+  const most = 2 + 2 * (WINDOW_VIEW_MAX_ROWS + WINDOW_PAGE_ROWS);
   assert.ok(rowsKept(both) + WINDOW_PAGE_ROWS <= most, `two readers: ${rowsKept(both)} rows kept`);
   assert.ok(
     rowsKept(both) <= 2 + 2 * WINDOW_VIEW_MAX_ROWS,
@@ -570,9 +579,7 @@ test('a record that lands before everything the tail holds states a hole too', (
 });
 
 test("two readers of one window: one's move never lets go of the stretch the other stands in", async () => {
-  const many = Array.from({ length: WINDOW_TAIL_MAX_ROWS + 300 }, (_, i) =>
-    unit(`g${String(i).padStart(4, '0')}`, 1_000 + i)
-  );
+  const many = Array.from({ length: 2_348 }, (_, i) => unit(`g${String(i).padStart(4, '0')}`, 1_000 + i));
   let s = snapshot(many);
   s = at(
     s,
@@ -591,25 +598,31 @@ test("two readers of one window: one's move never lets go of the stretch the oth
   const inTail = { kind: 'read', first: 'g1000', last: 'g1010', reader: 'right' } as const;
   const retained = (want: WindowWant | null) =>
     want?.ranges.flatMap((range) => (range.at === 'retain' ? [range.id] : [])) ?? null;
+  // The tail is past its bound.
+  const owed = (move: Parameters<typeof windowWant>[1], others: Parameters<typeof windowWant>[2] = []) =>
+    windowWant(held, move, others, true);
   // A reader off the end of a tail past its bound keeps its own rows and the other's stretch.
-  const offEnd = windowWant(held, inTail, [inHit]);
+  const offEnd = owed(inTail, [inHit]);
   assert.deepEqual(retained(offEnd), ['q:hit']);
   assert.equal(offEnd?.ranges.at(-1)?.at, 'around');
   // Alone, the stretch apart is nobody's: it goes with the tail read anew.
-  assert.deepEqual(retained(windowWant(held, inTail)), []);
+  assert.deepEqual(retained(owed(inTail)), []);
   // The mirror: a reader following the end reads the tail anew, and the one who stands in its stretch off the end,
-  // however long it stands there, keeps the rows around its view and nothing more.
+  // however long it stands there, keeps the rows around its view and nothing more. A reader at the end keeps its own.
   const theirs = { at: 'around', position: pos('g1000'), before: 96, after: 11 + 96 };
-  for (const follower of [
-    { kind: 'follow', reader: 'left' },
-    { kind: 'read', first: 'g2340', last: 'g2347', end: true, reader: 'left' },
-  ] as const)
-    assert.deepEqual(windowWant(held, follower, [inTail]), { ranges: [theirs], followTail: true, pinned: [] });
+  assert.deepEqual(owed({ kind: 'follow', reader: 'left' }, [inTail]), {
+    ranges: [theirs],
+    followTail: true,
+    pinned: [],
+  });
+  assert.deepEqual(owed({ kind: 'read', first: 'g2340', last: 'g2347', end: true, reader: 'left' }, [inTail]), {
+    ranges: [{ at: 'around', position: pos('g2340'), before: 96, after: 8 + 96 }, theirs],
+    followTail: true,
+    pinned: [],
+  });
   // A record opened by one keeps the other's stretch, and the rows the other reads.
-  assert.deepEqual(retained(windowWant(held, { kind: 'at', position: pos('z9'), reader: 'right' }, [inHit])), [
-    'q:hit',
-  ]);
-  assert.deepEqual(windowWant(held, { kind: 'at', position: pos('z9'), reader: 'left' }, [inTail])?.ranges, [
+  assert.deepEqual(retained(owed({ kind: 'at', position: pos('z9'), reader: 'right' }, [inHit])), ['q:hit']);
+  assert.deepEqual(owed({ kind: 'at', position: pos('z9'), reader: 'left' }, [inTail])?.ranges, [
     { at: 'around', position: pos('z9'), before: 96, after: 96 },
     theirs,
   ]);
@@ -634,9 +647,12 @@ test("two readers of one window: one's move never lets go of the stretch the oth
       ['z8', 'z9'],
     ]
   );
-  // The moves sent say who stands where: the second reader's page keeps the first one's stretch.
-  const client = fakeClient(more);
+  // The moves sent say who stands where: the second reader's page keeps the first one's stretch. The core gave a
+  // thousand rows of the tail; it has grown past twice that since.
+  const client = fakeClient(snapshot(many.slice(0, 1_000)));
   const sent = client as unknown as ProtocolClient<SessionFold>;
+  await keepTranscriptWindow(sent, 't');
+  client.fold = more;
   void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'a1', last: 'a3', reader: 'left' });
   await settled();
   for (const version of [13, 14]) {
@@ -652,9 +668,7 @@ test("two readers of one window: one's move never lets go of the stretch the oth
 });
 
 test('a reader exists as long as its pane shows the thread: withdrawn, what only it held is released', async () => {
-  const many = Array.from({ length: WINDOW_TAIL_MAX_ROWS - 200 }, (_, i) =>
-    unit(`g${String(i).padStart(4, '0')}`, 1_000 + i)
-  );
+  const many = Array.from({ length: 600 }, (_, i) => unit(`g${String(i).padStart(4, '0')}`, 1_000 + i));
   let s = snapshot(many);
   s = at(
     s,
@@ -674,7 +688,7 @@ test('a reader exists as long as its pane shows the thread: withdrawn, what only
   const retained = (want: WindowWant) => want.ranges.flatMap((range) => (range.at === 'retain' ? [range.id] : []));
   // Pane A reads the stretch apart; pane B follows the end. Nothing is asked: the window serves both.
   void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'a2', last: 'a2', reader: 'A' });
-  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'g1840', last: 'g1847', end: true, reader: 'B' });
+  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'g0592', last: 'g0599', end: true, reader: 'B' });
   await settled();
   assert.deepEqual(client.wants, []);
   // A closes, or shows another session: its withdrawal lets go of the stretch only it held.
@@ -691,29 +705,32 @@ test('a reader exists as long as its pane shows the thread: withdrawn, what only
   void moveTranscriptWindow(sent, 't', { kind: 'follow', reader: 'A' });
   await settled();
   let grown = client.fold;
-  for (let n = 0; n < 400; n += 1) grown = insert(grown, unit(`n${n}`, 9_000 + n));
+  for (let n = 0; n <= many.length; n += 1) grown = insert(grown, unit(`n${n}`, 9_000 + n));
   client.land(grown);
-  const before = rows();
-  assert.ok(before > WINDOW_TAIL_MAX_ROWS, 'the tail grew past its bound');
-  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'n390', last: 'n399', end: true, reader: 'B' });
+  assert.ok(rows() > 2 * many.length, 'the tail grew past twice what the core gave');
+  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'n590', last: 'n599', end: true, reader: 'B' });
   await settled();
   assert.deepEqual(
     client.wants.at(-1),
-    { ranges: [], followTail: true, pinned: [] },
-    'the tail is read anew, nothing of A kept'
+    { ranges: [{ at: 'around', position: pos('n590'), before: 96, after: 10 + 96 }], followTail: true, pinned: [] },
+    "the tail is read anew with B's view, nothing of A kept"
   );
 });
 
 test('a reader standing still off the end does not keep the tail from being bounded', () => {
-  const many = Array.from({ length: WINDOW_TAIL_MAX_ROWS + 300 }, (_, i) =>
-    unit(`g${String(i).padStart(4, '0')}`, 1_000 + i)
-  );
+  const many = Array.from({ length: 2_348 }, (_, i) => unit(`g${String(i).padStart(4, '0')}`, 1_000 + i));
   let s = snapshot(many);
-  // B sits a screen up and does not move; A follows the run.
+  // B sits a screen up and does not move; A follows the run. The tail is past its bound.
   const still = { kind: 'read', first: 'g2300', last: 'g2310', reader: 'B' } as const;
-  const want = windowWant(s.held!, { kind: 'read', first: 'g2340', last: 'g2347', end: true, reader: 'A' }, [still]);
+  const bOf = { at: 'around', position: pos('g2300'), before: 96, after: 11 + 96 };
+  const want = windowWant(
+    s.held!,
+    { kind: 'read', first: 'g2340', last: 'g2347', end: true, reader: 'A' },
+    [still],
+    true
+  );
   assert.deepEqual(want, {
-    ranges: [{ at: 'around', position: pos('g2300'), before: 96, after: 11 + 96 }],
+    ranges: [{ at: 'around', position: pos('g2340'), before: 96, after: 8 + 96 }, bOf],
     followTail: true,
     pinned: [],
   });
@@ -735,11 +752,15 @@ test('a reader standing still off the end does not keep the tail from being boun
   );
   assert.equal(s.held!.units.size, 2348 - 2204, 'what is held is what the two readers are near');
   // The run goes on for long with B still: every bound crossed is read anew, B's rows kept as its own stretch.
-  for (let n = 0; n < WINDOW_TAIL_MAX_ROWS; n += 1)
+  for (let n = 0; n < 400; n += 1)
     s = at(s, 'thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unit(`n${n}`, 9_000 + n) } });
-  const again = windowWant(s.held!, { kind: 'read', first: 'n2040', last: 'n2047', end: true, reader: 'A' }, [still]);
-  assert.equal(again?.ranges.length, 1);
-  assert.deepEqual(again?.ranges[0], { at: 'around', position: pos('g2300'), before: 96, after: 11 + 96 });
+  const again = windowWant(
+    s.held!,
+    { kind: 'read', first: 'n390', last: 'n399', end: true, reader: 'A' },
+    [still],
+    true
+  );
+  assert.deepEqual(again?.ranges, [{ at: 'around', position: pos('n390'), before: 96, after: 10 + 96 }, bOf]);
 });
 
 test('a waiting move gives way only to a later move of its own reader: a page asked by one pane is sent while another streams at the end', async () => {

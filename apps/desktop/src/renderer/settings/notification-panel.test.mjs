@@ -511,7 +511,10 @@ test('a failed first read shows the error with a retry that loads the panel', as
   const { document } = await mountPanel(t, made);
   const alert = document.querySelector('[role="alert"]');
   assert.ok(alert, 'the failure is announced');
-  assert.match(alert.textContent, /connection lost/);
+  // The read that failed heads the notice; its own error is behind Show details.
+  assert.match(alert.textContent, /Couldn't load notification settings\./);
+  await clickEl(alert.querySelector('[aria-expanded]'));
+  assert.match(alert.querySelector('.error-notice-details').textContent, /connection lost/);
   assert.deepEqual(groupTitles(document), []);
   fail = false;
   await clickEl([...alert.querySelectorAll('button')].find((button) => button.textContent.includes('Retry')));
@@ -527,7 +530,10 @@ test('a failed write shows its error and rolls the control back', async (t) => {
   await clickEl(toggle);
   await settle();
   assert.equal(checkbox(document, 'Taskbar flash').checked, true, 'rolled back');
-  assert.match(document.querySelector('[role="alert"]').textContent, /no/);
+  const alert = document.querySelector('[role="alert"]');
+  assert.match(alert.textContent, /Couldn't save notification settings\./);
+  await clickEl(alert.querySelector('[aria-expanded]'));
+  assert.match(alert.querySelector('.error-notice-details').textContent, /\bno\b/);
 });
 
 test('desktop unsupported result is localized and arbitrary errors stay unchanged', async (t) => {

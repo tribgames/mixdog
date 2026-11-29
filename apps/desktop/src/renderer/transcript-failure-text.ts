@@ -21,7 +21,7 @@ const FIXED_REASONS: ReadonlyMap<string, () => string> = new Map([
   ['Refused by the provider safety policy', () => t('Refused by the provider safety policy')],
 ]);
 
-const FIXED_REASON_RE = /^(.+?)(?:\s+\(([^()]+)\))?\.?$/;
+const FIXED_REASON_RE = /^(.+?)(?:\s+\(([^()]+)\))?(\.)?$/;
 
 // Timeout sentences carrying a duration, the provider name and an attempt
 // count (presentErrorText); each part is re-spoken through keyed copy.
@@ -104,6 +104,15 @@ function localizedLatestTurnReason(text: string): string | null {
     localized.push(spoken);
   }
   return localized.join(' ');
+}
+
+/** A fixed reason heading an error notice: localized as a reason, keeping the
+ *  sentence end it was written with in the UI language's own mark. */
+export function localizedFailureHeadline(reason: string): string {
+  const text = String(reason || '').trim();
+  const match = FIXED_REASON_RE.exec(text);
+  const spoken = localizedTurnFailureReason(text);
+  return match?.[3] && FIXED_REASONS.has(match[1]) ? t('{{sentence}}.', { sentence: spoken }) : spoken;
 }
 
 /** Localize a runtime failure reason when it is one of the fixed sentences;

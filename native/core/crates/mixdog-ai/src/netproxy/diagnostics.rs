@@ -255,7 +255,7 @@ fn tunnel_error_code(error: &TunnelError, proxy: &str) -> String {
             _ => tls_code(failure).to_owned(),
         },
         TunnelError::TimedOut => "UND_ERR_HEADERS_TIMEOUT".into(),
-        TunnelError::Dns => "ENOTFOUND".into(),
+        TunnelError::Dns { .. } => "ENOTFOUND".into(),
         TunnelError::Connect(error) | TunnelError::Io(error) => io_code(error).unwrap_or("UNKNOWN").to_owned(),
     }
 }

@@ -97,6 +97,32 @@ export function createTabTargeting(host: TabTargetingHost) {
     return page ? [name, page] : null;
   }
 
+  /** Side-effect-free lookup of an existing page by page id, v1-style visible
+   *  position, or background tab name. Returns null when absent or destroyed. */
+  function findTabGuest(sessionId: string, tab: string): WebContents | null {
+    if (!tab) return null;
+    if (PAGE_ID.test(tab)) {
+      const picked = visibleGuests(sessionId).find(
+        (guest) => !guest.isDestroyed() && stablePageId(guest).toLowerCase() === tab.toLowerCase()
+      );
+      if (picked) return picked;
+      const found = backgroundEntryByPageId(sessionId, tab);
+      return found && !found[1].window.isDestroyed() && !found[1].guest.isDestroyed() ? found[1].guest : null;
+    }
+    const visibleMatch = VISIBLE_POSITION.exec(tab);
+    if (visibleMatch) {
+      const picked = visibleGuests(sessionId)[Number(visibleMatch[1]) - 1];
+      return picked && !picked.isDestroyed() ? picked : null;
+    }
+    try {
+      const backgroundName = normalizeBackgroundTabName(tab, { required: true });
+      const page = backgroundPages(sessionId).get(backgroundName);
+      return page && !page.window.isDestroyed() && !page.guest.isDestroyed() ? page.guest : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Whether a tab reference names one of the session's visible pages, by
    *  page id or by the `v1`-style position list_tabs prints beside it. */
   function visibleTabMatches(sessionId: string, tab: string): boolean {
@@ -106,5 +132,5 @@ export function createTabTargeting(host: TabTargetingHost) {
     return list.some((guest) => stablePageId(guest).toLowerCase() === tab.toLowerCase());
   }
 
-  return { resolveTargetGuest, backgroundTabEntry, visibleTabMatches };
+  return { resolveTargetGuest, backgroundTabEntry, visibleTabMatches, findTabGuest };
 }

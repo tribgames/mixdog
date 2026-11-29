@@ -167,10 +167,59 @@ pub enum Precondition {
     Revision { expected: Arc<str>, actual: Arc<str> },
 }
 
-/// For logs only; never parsed and never sent as error text.
 impl fmt::Display for CoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
+        match self {
+            Self::ServerShuttingDown { .. } => f.write_str("server is shutting down"),
+            Self::CoreMigrating { kind, done, total } => write!(f, "migrating {kind} ({done}/{total})"),
+            Self::ThreadNotFound { .. } => f.write_str("conversation not found"),
+            Self::ThreadClosing { .. } => f.write_str("conversation is closing"),
+            Self::TurnNotActive { .. } => f.write_str("no active turn"),
+            Self::ItemNotFound { .. } => f.write_str("message item not found"),
+            Self::QueuedEntryNotFound { .. } => f.write_str("queued entry not found"),
+            Self::PreconditionFailed { .. } => f.write_str("precondition failed"),
+            Self::PermissionDenied { method, .. } => write!(f, "permission denied for {method}"),
+            Self::CapabilityUnavailable { capability, detail } => {
+                if detail.is_empty() {
+                    write!(f, "{capability} is unavailable")
+                } else {
+                    write!(f, "{capability} is unavailable: {detail}")
+                }
+            }
+            Self::OpFenced { .. } => f.write_str("operation was superseded"),
+            Self::ConnectionClosed => f.write_str("connection closed"),
+            Self::InvalidParams { path, expected } => write!(f, "invalid {path}: expected {expected}"),
+            Self::OpIdConflict { .. } => f.write_str("conflicting operation id"),
+            Self::OpIdExpired { .. } => f.write_str("operation id has expired"),
+            Self::OpIdRequired => f.write_str("operation id is required"),
+            Self::CursorInvalidated { .. } => f.write_str("history cursor is no longer valid"),
+            Self::InputTooLarge { limit } => write!(f, "input exceeds the {limit}-byte limit"),
+            Self::Internal { incident_id } => write!(f, "internal error (incident {incident_id})"),
+            Self::BarrierFailed { scope, io_kind } => write!(f, "storage barrier failed in {scope} ({io_kind})"),
+            Self::StorageIndeterminate { scope } => write!(f, "storage state is indeterminate in {scope}"),
+            Self::StorageUnsupported { op, os_error } => write!(f, "storage operation {op} is unsupported: {os_error}"),
+            Self::ExternalOutcomeUnknown { effect, target, .. } => write!(f, "outcome of {effect} on {target} is unknown"),
+            Self::ProviderError { status: Some(status), kind, .. } => write!(f, "provider error ({kind}, HTTP {status})"),
+            Self::ProviderError { status: None, kind, .. } => write!(f, "provider error ({kind})"),
+            Self::Cancelled { by } => {
+                if by.is_empty() {
+                    f.write_str("cancelled")
+                } else {
+                    write!(f, "cancelled by {by}")
+                }
+            }
+            Self::StoreDamaged { .. } => f.write_str("conversation store is damaged"),
+            Self::ItemTooLarge { limit } => write!(f, "item exceeds the {limit}-byte limit"),
+            Self::CatalogRebuilding { done, total } => write!(f, "rebuilding catalog ({done}/{total})"),
+            Self::BlobNotFound { .. } => f.write_str("attachment not found"),
+            Self::BlobCorrupt { .. } => f.write_str("attachment is corrupt"),
+            Self::DomainError { message: Some(message), .. } => f.write_str(message),
+            Self::DomainError { code: Some(code), domain, .. } => write!(f, "{domain} error: {code}"),
+            Self::DomainError { domain, .. } => write!(f, "{domain} error"),
+            Self::InvalidServerRequestResponse { detail, .. } => write!(f, "invalid response: {detail}"),
+            Self::WindowFull { .. } => f.write_str("conversation write queue is full; try again shortly"),
+            Self::QueueFull { .. } => f.write_str("request queue is full; try again shortly"),
+        }
     }
 }
 
@@ -179,5 +228,19 @@ impl std::error::Error for CoreError {}
 impl From<mixdog_rt::LaneFull> for CoreError {
     fn from(full: mixdog_rt::LaneFull) -> Self {
         CoreError::QueueFull { queue: full.lane.name().into() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_uses_human_text_not_debug_struct_syntax() {
+        let queue_full = CoreError::QueueFull { queue: "io-interactive".into() };
+        let shown = queue_full.to_string();
+        assert!(!shown.contains("QueueFull"), "must not leak Debug syntax: {shown}");
+        assert!(!shown.contains("io-interactive"), "must not leak internal lane id: {shown}");
+        assert_eq!(shown, "request queue is full; try again shortly");
     }
 }

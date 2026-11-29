@@ -1,6 +1,7 @@
 //! Save and close for one Office session: Microsoft Office sessions go through the Office host, portable sessions persist through
 //! the snapshot already on disk. Both refuse while a transaction is open (`core/office-finalize/session-save.mjs`).
 
+use mixdog_fsio::WriteProof;
 use mixdog_js::value_to_string;
 use mixdog_office_base::values::truthy;
 use mixdog_office_design::library::Environment;
@@ -44,12 +45,15 @@ pub async fn save_session<H: ComHost>(host: &H, handle: &SessionHandle) -> Resul
 }
 
 /// `closeSession(session, { save, signal })`: the session saved when asked, its Office document closed, and the session released.
-pub async fn close_session<H: Host>(
+/// When `remove_unmodified` is true and the session holds an unmodified working copy it created, that copy is removed from disk.
+pub async fn close_session<P: WriteProof, H: Host>(
+    proof: &P,
     host: &H,
     registry: &Registry,
     env: &Environment,
     handle: &SessionHandle,
     save: bool,
+    remove_unmodified: bool,
     signal: Option<&CancellationToken>,
 ) -> Result<Value, String> {
     let (id, microsoft_office) = {
@@ -76,11 +80,19 @@ pub async fn close_session<H: Host>(
         save_session(host, handle).await?;
     }
     registry.release(env, handle);
-    let (target, ownership) = {
+    let (source, target, ownership, should_remove) = {
         let session = lock(handle);
-        (session.target.clone(), session.com.ownership.clone())
+        let should_remove =
+            remove_unmodified && !save && !session.created && session.working_copy_created && session.snapshot_version == 0 && session.has_working_copy();
+        (session.source.clone(), session.target.clone(), session.com.ownership.clone(), should_remove)
     };
-    Ok(closed_record(id, target, ownership, cleanup, unconfirmed))
+    let reported_path = if should_remove {
+        let _ = mixdog_fsio::remove_file(proof, &target);
+        if source.is_empty() { target } else { source }
+    } else {
+        target
+    };
+    Ok(closed_record(id, reported_path, ownership, cleanup, unconfirmed))
 }
 
 /// The answer of a close: `reaped` and `warning` appear only when the application's own close was not confirmed.

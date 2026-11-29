@@ -52,7 +52,7 @@ export function useEditorLspSession({
   active: boolean;
   codeGraph?(mode: EditorCodeGraphMode, query: string): Promise<string>;
   onOutline(rows: EditorOutlineItem[]): void;
-  onLanguageError(message: string): void;
+  onLanguageError(reason: unknown): void;
 }) {
   const api = window.mixdogDesktop;
   const readModel = useCallback(
@@ -202,7 +202,7 @@ export function useEditorLspSession({
         onLanguageError('');
         return await applyLspWorkspaceEdit(graphContextRef.current, edit, confirmationLabel);
       } catch (reason) {
-        onLanguageError(reason instanceof Error ? reason.message : String(reason));
+        onLanguageError(reason);
         return false;
       }
     },

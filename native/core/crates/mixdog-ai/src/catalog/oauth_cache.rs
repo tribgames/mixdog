@@ -528,8 +528,20 @@ impl OauthModelCache {
         listing: Arc<dyn mixdog_core_api::domain::provider::ModelListing>,
     ) -> Result<Arc<Refreshed>, mixdog_core_api::domain::provider::ProviderError> {
         let (ticket, started) = (self.accounts.ticket(), (self.now_ms)());
-        let listed = listing.list_roster().await?;
+        let mut listed = listing.list_roster().await?;
         let published = self.publish(&listed, ticket, started).await;
+        // The rest of a partial roster is this fetch's: written as it would have been, unless a newer fetch was written first.
+        if let Some(rest) = listed.rest.take() {
+            let cache = self.clone();
+            listed.rest = Some(mixdog_core_api::domain::provider::RosterRest::new(move || {
+                let (cache, rest) = (cache.clone(), rest.clone());
+                async move {
+                    let whole = rest.complete().await?;
+                    cache.publish(&whole, ticket, started).await;
+                    Some(whole)
+                }
+            }));
+        }
         Ok(Arc::new(Refreshed { listed, published }))
     }
 

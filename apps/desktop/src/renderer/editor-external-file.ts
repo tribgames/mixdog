@@ -1,5 +1,4 @@
-import { showDesktopToast } from './desktop-toasts';
-import { errorMessageText } from './ErrorNotice';
+import { showErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { openConfirmedFile } from './file-launch-confirmation';
 import { isRemoteHostRenderer } from './remote-ui-projection';
@@ -31,6 +30,6 @@ export async function openEditorFileExternally(
       confirmedPath ? open(projectPath, relPath, accessToken, confirmedPath) : open(projectPath, relPath, accessToken)
     );
   } catch (error) {
-    showDesktopToast(t('Unable to open file: {{error}}', { error: errorMessageText(error) }), 'error');
+    showErrorToast(t('Unable to open file'), error);
   }
 }

@@ -141,7 +141,7 @@ impl GrokFlow {
         let endpoint = |key: &str| document.get(key).and_then(Value::as_str).map(str::to_owned);
         match (success, endpoint("authorization_endpoint"), endpoint("token_endpoint")) {
             (true, Some(authorization), Some(token)) => Ok((authorization, token)),
-            _ => Err(failed("grok_discovery_failed", "[grok-oauth] discovery returned no endpoints")),
+            _ => Err(failed("grok_discovery_failed", "Grok OAuth discovery returned no endpoints")),
         }
     }
 }

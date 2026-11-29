@@ -185,7 +185,7 @@ async fn read_frames(
 }
 
 fn fault_text(fault: &TransportFault) -> String {
-    format!("stream failed: {fault:?}")
+    format!("The stream failed: {fault}")
 }
 
 #[cfg(test)]

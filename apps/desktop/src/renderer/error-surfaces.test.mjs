@@ -295,7 +295,11 @@ test('a failed remote approval stays actionable and explains the failure', async
       const approve = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Allow');
       await act(async () => approve.click());
       assert.equal(attempts, 1);
-      assert.match(document.querySelector('.error-notice').textContent, /connection temporarily lost/);
+      // Raw text is not a headline: it explains the failure under its details.
+      const notice = document.querySelector('.error-notice');
+      assert.doesNotMatch(notice.textContent, /connection temporarily lost/);
+      await act(async () => notice.querySelector('[aria-expanded]').click());
+      assert.match(notice.textContent, /connection temporarily lost/);
       assert.equal(approve.disabled, false);
     } finally {
       await act(async () => updateClaimQueue(() => []));
@@ -340,5 +344,7 @@ test('successful remote screen reads do not erase an unsuccessful user gesture',
       await new Promise((resolve) => setTimeout(resolve, 30));
     });
     assert.equal(controls, 1);
-    assert.match(document.querySelector('.error-notice').textContent, /gesture could not be delivered/);
+    const notice = document.querySelector('.error-notice');
+    await act(async () => notice.querySelector('[aria-expanded]').click());
+    assert.match(notice.textContent, /gesture could not be delivered/);
   }));

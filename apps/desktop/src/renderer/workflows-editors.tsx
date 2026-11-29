@@ -9,7 +9,8 @@ import { modelRouteWrite } from '../shared/model-route-write';
 import { leadRouteFrom } from './draft-pane-prefs-store';
 import { forgetAgentAvatarImages } from './agent-avatar-image-cache';
 import { t } from './i18n';
-import { showDesktopToast } from './notifications';
+import { showDesktopToast, showErrorToast } from './notifications';
+import type { ScreenNotice } from './ErrorNotice';
 import { record } from './record-utils';
 import { announceSetupChange } from './setup-change-refresh';
 import { SidebarLoadingDialog } from './sidebar-dialog';
@@ -36,7 +37,7 @@ export function useWorkflowEditors({
   api: Partial<Pick<DesktopApi, 'invokeCapability' | 'setModelRoute'>> | undefined;
   active: boolean;
   run: CapabilityRunner['run'];
-  setError(error: string): void;
+  setError(error: ScreenNotice): void;
   setMainRoute(route: RecordValue): void;
   /** The panel deactivated: anything else it shows over the lists closes too. */
   onDismiss(): void;
@@ -77,9 +78,7 @@ export function useWorkflowEditors({
       show(record(result?.value));
     } catch (reason) {
       if (detailRequestRef.current !== requestId) return;
-      showDesktopToast(reason instanceof Error ? reason.message : String(reason), 'error', {
-        scope: `${kind}:open:${id}`,
-      });
+      showErrorToast(t("Couldn't open {{name}}.", { name: title }), reason, { scope: `${kind}:open:${id}` });
     } finally {
       if (detailRequestRef.current === requestId) setLoadingEditor(null);
     }
@@ -156,7 +155,7 @@ export function useWorkflowEditors({
         setRouteEditor(null);
         showDesktopToast(t('Saved "{{name}}" route.', { name: routeEditor.label }), 'success');
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : String(reason));
+        setError({ failed: t("Couldn't save the route."), error: reason });
       }
       return;
     }
@@ -247,7 +246,7 @@ export function WorkflowEditorDialogs({
   providerNames?: Record<string, string>;
   webSearchModels: DesktopModelOption[];
   busy: boolean;
-  error: string;
+  error: ScreenNotice;
 }) {
   const { editor, agentEditor, routeEditor, loadingEditor } = editors;
   // Opening a model editor reads the current catalog, as Settings does.

@@ -1288,11 +1288,15 @@ test('a rejected MCP server edit keeps the editor open with what was typed and s
         .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     });
     assert.equal(command()?.value, 'unity --edited', `${category}: the editor stays open with the edit`);
+    // The host's uncoded refusal: the save that failed heads it in the editor, its text behind Show details.
+    const notice = document.body.querySelector('.extensions-mcp-dialog .error-notice');
     assert.match(
-      document.body.querySelector('.extensions-mcp-dialog').textContent,
-      /MCP server command is not allowed\./,
+      notice.textContent,
+      /Couldn't save the MCP server\./,
       `${category}: the refusal is shown in the editor`
     );
+    await act(async () => notice.querySelector('[aria-expanded]').click());
+    assert.match(notice.querySelector('.error-notice-details').textContent, /MCP server command is not allowed\./);
     await pane.unmount();
   }
 });

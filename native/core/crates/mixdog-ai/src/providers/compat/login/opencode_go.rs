@@ -14,6 +14,9 @@ use mixdog_core_api::domain::login::LoginFlow;
 use mixdog_core_api::domain::login::LoginSession;
 use mixdog_core_api::domain::login::LoginState;
 use mixdog_core_api::domain::login::LoginTarget;
+use mixdog_core_api::domain::provider::DeliveryState;
+use mixdog_core_api::domain::provider::ErrorKind;
+use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ProviderId;
 
@@ -21,8 +24,8 @@ use super::Http;
 use crate::oauth::CredentialFile;
 use crate::oauth::FlowGuard;
 use crate::oauth::Pace;
-use crate::oauth::Probe;
 use crate::oauth::RefreshFailure;
+use crate::oauth::Unusable;
 use crate::oauth::classify_refresh_failure;
 use crate::oauth::device;
 use crate::oauth::device::Poll;
@@ -32,6 +35,7 @@ use crate::oauth::http::call_under;
 use crate::oauth::http::failed;
 use crate::oauth::lease::LockProcess;
 use crate::oauth::lease::REFRESH_LEASE;
+use crate::oauth::lease::lease_error;
 use crate::oauth::lease::refresh_lock_path;
 use crate::oauth::scrub::scrubbed_excerpt;
 use crate::oauth::scrub::scrubbed_prefix;
@@ -222,6 +226,39 @@ pub enum RefreshError {
     /// Try again later; the status is that of the answer, when there was one.
     #[error("{0}")]
     Failed(String, Option<u16>),
+    /// It stays so until the user acts: repairs the credential file or its volume, or signs in again.
+    #[error("{0}")]
+    Lasting(String),
+    /// The token endpoint was not reached: the transport's own failure, as it classified it where it arose.
+    #[error("token refresh: {}", .0.message)]
+    Unreached(ProviderError),
+}
+
+impl RefreshError {
+    fn unusable(why: Unusable, message: String) -> Self {
+        if why.lasting() { Self::Lasting(message) } else { Self::Failed(message, None) }
+    }
+}
+
+impl From<RefreshError> for ProviderError {
+    fn from(failure: RefreshError) -> Self {
+        let lasting = matches!(failure, RefreshError::Lasting(_));
+        let (kind, status, message) = match failure {
+            RefreshError::Unreached(mut error) => {
+                error.message = format!("token refresh: {}", error.message);
+                return error;
+            }
+            RefreshError::Reauth(message, status) => (ErrorKind::Auth, Some(status), format!("OpenCode sign-in expired: {message}")),
+            RefreshError::Failed(message, status) => (ErrorKind::Transient, status, message),
+            RefreshError::Lasting(message) => (ErrorKind::Transient, None, message),
+        };
+        let mut error = ProviderError::new(kind, DeliveryState::NotSent);
+        error.lasting = lasting;
+        error.status = status;
+        error.reauth_required = kind == ErrorKind::Auth;
+        error.message = message;
+        error
+    }
 }
 
 /// The stored credential, refreshed when it is about to expire.
@@ -270,13 +307,13 @@ impl OpenCodeGoAuth {
     }
 
     async fn stored(&self) -> Result<OpenCodeGoCredentials, RefreshError> {
-        match self.file.load::<OpenCodeGoCredentials>().await {
-            Probe::Present(credentials) => {
+        match self.file.credential::<OpenCodeGoCredentials>().await {
+            Ok(Some(credentials)) => {
                 self.file.keep(&[&credentials.access_token, &credentials.refresh_token]);
                 Ok(credentials)
             }
-            Probe::Absent => Err(RefreshError::Reauth("credentials removed".into(), 401)),
-            Probe::Unreadable => Err(RefreshError::Failed("credential file is unreadable".into(), None)),
+            Ok(None) => Err(RefreshError::Reauth("credentials removed".into(), 401)),
+            Err(why) => Err(RefreshError::unusable(why, "credential file is unreadable".into())),
         }
     }
 
@@ -334,10 +371,11 @@ impl OpenCodeGoAuth {
             .refresh_once(&held.refresh_token.clone(), move |file| async move {
                 let this = Self { http, pace, file };
                 let (lock, process) = (refresh_lock_path(this.file.path()), LockProcess::this_process());
-                this.file
-                    .lease(&lock, &process, &*this.pace, REFRESH_LEASE, this.refresh_unshared(held, force, pinned))
-                    .await
-                    .unwrap_or_else(|error| Err(RefreshError::Failed(format!("token refresh: {error}"), None)))
+                this.file.lease(&lock, &process, &*this.pace, REFRESH_LEASE, this.refresh_unshared(held, force, pinned)).await.unwrap_or_else(|error| {
+                    let failure = lease_error(error);
+                    let message = format!("token refresh: {}", failure.message);
+                    Err(if failure.lasting { RefreshError::Lasting(message) } else { RefreshError::Failed(message, None) })
+                })
             })
             .await
             .unwrap_or_else(|lost| Err(RefreshError::Failed(lost.to_string(), None)))
@@ -359,13 +397,17 @@ impl OpenCodeGoAuth {
         if rotated && ((force && !pinned) || disk.expires_at == 0 || disk.expires_at >= self.pace.now_ms() + skew) {
             return Ok(adopted(disk));
         }
-        let reply = post_json(
-            &self.http,
-            "/auth/device/token",
-            serde_json::json!({"grant_type": "refresh_token", "refresh_token": disk.refresh_token, "client_id": CLIENT_ID}),
+        let grant = serde_json::json!({"grant_type": "refresh_token", "refresh_token": disk.refresh_token, "client_id": CLIENT_ID});
+        let reply = crate::oauth::http::try_call_under(
+            self.http.as_ref(),
+            OPENCODE_CONSOLE,
+            "POST",
+            &endpoint("/auth/device/token"),
+            json_headers(Vec::new()),
+            grant.to_string().into_bytes(),
         )
         .await
-        .map_err(|f| RefreshError::Failed(format!("token refresh: {f:?}"), None))?;
+        .map_err(RefreshError::Unreached)?;
         if !reply.ok() {
             if reply.status == 401 || classify_refresh_failure(Some(reply.status), &reply.body) == RefreshFailure::Definitive {
                 // Another process may have rotated the pair while we held the old one.
@@ -380,7 +422,7 @@ impl OpenCodeGoAuth {
         }
         let doc = reply.json().unwrap_or(JsonValue::Null);
         let grant =
-            grant_from(&doc, self.pace.now_ms()).map_err(|_| RefreshError::Failed("token response is missing access_token or refresh_token".into(), None))?;
+            grant_from(&doc, self.pace.now_ms()).map_err(|_| RefreshError::Lasting("token response is missing access_token or refresh_token".into()))?;
         // A grant naming another organization moves the account to it; its
         // name is unknown until the next sign-in.
         let org_changed = grant.org_id.as_ref().is_some_and(|o| Some(o) != disk.org_id.as_ref());
@@ -412,7 +454,7 @@ impl OpenCodeGoAuth {
                 update,
             )
             .await
-            .map_err(|e| RefreshError::Failed(e.to_string(), None))?;
+            .map_err(|e| RefreshError::unusable(Unusable::from(&e), format!("the refreshed credential could not be stored: {e}")))?;
         // A sign-in or another refresh replaced the pair meanwhile: it wins.
         if published { Ok(RefreshAnswer { credential: next, renewed_from: Some(disk.refresh_token) }) } else { self.stored().await.map(adopted) }
     }
@@ -422,6 +464,7 @@ impl OpenCodeGoAuth {
 mod tests {
     use super::*;
     use crate::oauth::CredentialIo;
+    use crate::oauth::Probe;
     use crate::oauth::http::testing::Scripted;
     use crate::oauth::http::testing::finish;
     use crate::oauth::pace::FakePace;
@@ -514,6 +557,24 @@ mod tests {
         let dead = OpenCodeGoAuth::new(Scripted::new(&[(401, "")]), pace, file);
         let current = dead.stored().await.unwrap();
         assert!(matches!(dead.refresh(current, true, false).await, Err(RefreshError::Reauth(..))));
+    }
+
+    /// Regression: a refresh whose answer lacks the tokens it grants, or whose new pair cannot be stored for a reason that
+    /// lasts (the OS refused the write), is told; a store its lane did not run passes.
+    #[tokio::test]
+    async fn a_lasting_refresh_failure_is_told_and_a_passing_one_is_not() {
+        mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let file = store(&dir);
+        file.save(&stored("A1", "R1", 0)).await.unwrap();
+        let tokenless = OpenCodeGoAuth::new(Scripted::new(&[(200, r#"{"expires_in":3600}"#)]), Arc::new(FakePace::default()), file);
+        let error = tokenless.ensure_fresh(true).await.unwrap_err();
+        assert!(matches!(error, RefreshError::Lasting(_)), "{error:?}");
+        assert!(ProviderError::from(error).user_can_act());
+        let denied = RefreshError::unusable(Unusable::from(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)), "not stored".into());
+        assert!(ProviderError::from(denied).user_can_act());
+        let unrun = RefreshError::unusable(Unusable::from(&std::io::Error::other(crate::oauth::LaneUnrun)), "not stored".into());
+        assert!(!ProviderError::from(unrun).user_can_act());
     }
 
     #[tokio::test]

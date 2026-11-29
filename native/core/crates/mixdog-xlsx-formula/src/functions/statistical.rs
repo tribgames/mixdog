@@ -292,8 +292,12 @@ fn eval_multi_criteria(name: &str, args: &[Value]) -> Result<Value, Failure> {
 }
 fn eval_counta_countblank(name: &str, args: &[Value]) -> Value {
     let a = flatten(args);
-    let count = a.iter().filter(|v| matches!(v, Value::Undefined | Value::Null) || matches!(v, Value::Text(s) if s.is_empty())).count();
-    Value::Number(if name == "COUNTBLANK" { count } else { a.len() - count } as f64)
+    let count = if name == "COUNTBLANK" {
+        a.iter().filter(|v| matches!(v, Value::Undefined | Value::Null) || matches!(v, Value::Text(s) if s.is_empty())).count()
+    } else {
+        a.iter().filter(|v| !matches!(v, Value::Undefined | Value::Null)).count()
+    };
+    Value::Number(count as f64)
 }
 fn eval_countif(args: &[Value]) -> Value {
     let a = flatten(&[arg(args, 0).clone()]);
@@ -696,4 +700,18 @@ functions! {
     percentrank_exc => "PERCENTRANK.EXC", percentrank_inc => "PERCENTRANK.INC", permut => "PERMUT", permutationa => "PERMUTATIONA", quartile_exc => "QUARTILE.EXC", quartile_inc => "QUARTILE.INC",
     rank_avg => "RANK.AVG", rank_eq => "RANK.EQ", rsq => "RSQ", skew => "SKEW", skew_p => "SKEW.P", slope => "SLOPE", small => "SMALL", standardize => "STANDARDIZE",
     stdev_p => "STDEV.P", stdev_s => "STDEV.S", stdeva => "STDEVA", stdevpa => "STDEVPA", steyx => "STEYX", trend => "TREND", trimmean => "TRIMMEAN", var_p => "VAR.P", var_s => "VAR.S", vara => "VARA", varpa => "VARPA",
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counta_and_countblank_distinguish_missing_cells_from_empty_text() {
+        let row = Value::Array(vec![Value::Null, Value::Text(String::new()), Value::Number(42.0)]);
+        assert_eq!(counta(&[row.clone()]).expect("counta"), Value::Number(2.0));
+        assert_eq!(counta(&[Value::Text(String::new())]).expect("counta empty text"), Value::Number(1.0));
+        assert_eq!(counta(&[Value::Null]).expect("counta null"), Value::Number(0.0));
+        assert_eq!(countblank(&[row]).expect("countblank"), Value::Number(2.0));
+    }
 }

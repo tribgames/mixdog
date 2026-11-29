@@ -49,6 +49,8 @@ use mixdog_core_api::domain::common::AbsPath;
 pub(crate) struct EagerStarted {
     id: String,
     read_only: bool,
+    /// The earlier calls that had not finished when this read started and may change what it reads.
+    behind: Vec<String>,
 }
 
 /// A successfully executed tool that represents real edit or progress.
@@ -64,7 +66,14 @@ fn output_meta(output: Option<&ToolOutput>, key: &str) -> Option<serde_json::Val
     output?.meta.as_ref()?.get(key).cloned()
 }
 
-pub(crate) type EditGroup = Arc<Mutex<(u32, u32)>>;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EditGroupState {
+    pub(crate) total: u32,
+    pub(crate) done: u32,
+    pub(crate) skip: u32,
+}
+
+pub(crate) type EditGroup = Arc<Mutex<EditGroupState>>;
 /// The result-reuse writes, the outputs and the reuse kinds of a batch's calls, each by call index.
 type CacheRefs<'a> = (&'a mut [Option<Box<dyn ReuseWrite>>], &'a [Option<ToolOutput>], &'a [Option<ReuseKind>]);
 
@@ -170,8 +179,20 @@ pub(crate) fn edit_groups(calls: &[ToolCall]) -> HashMap<String, EditGroup> {
     counts
         .into_iter()
         .filter(|(_, (total, news))| *total >= 2 && news.len() as u32 == *total)
-        .map(|(key, (total, _))| (key, Arc::new(Mutex::new((total, 0)))))
+        .map(|(key, (total, _))| (key, Arc::new(Mutex::new(EditGroupState { total, done: 0, skip: 0 }))))
         .collect()
+}
+
+fn introduced_occurrences(call: &ToolCall) -> u32 {
+    let Some(a) = call.arguments.as_object() else {
+        return 0;
+    };
+    let (Some(old), Some(new)) =
+        (a.get("old_string").or_else(|| a.get("old_str")).and_then(|v| v.as_str()), a.get("new_string").or_else(|| a.get("new_str")).and_then(|v| v.as_str()))
+    else {
+        return 0;
+    };
+    if old.is_empty() { 0 } else { new.matches(old).count() as u32 }
 }
 
 /// What the repeat guards know a call by: its normalized failure signature and its argument shape.
@@ -188,7 +209,23 @@ fn edit_key(call: &ToolCall) -> Option<String> {
 }
 
 async fn run_one(call: ToolCall, env: Arc<CallEnv>, cwd: AbsPath, group: Option<EditGroup>, dispatch_started_at: Option<i64>) -> Executed {
-    let executed = crate::tools::execute_call_at(call.clone(), Arc::clone(&env), cwd, None, dispatch_started_at).await;
+    let initial = group.as_ref().and_then(|g| {
+        let g = g.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let remaining = g.total.saturating_sub(g.done);
+        (remaining >= 1 && g.skip > 0).then_some(mixdog_core_api::domain::tool::EditOccurrence { expected: remaining, skip: g.skip })
+    });
+    let executed = crate::tools::execute_call_at(call.clone(), Arc::clone(&env), cwd, initial, dispatch_started_at).await;
+    if initial.is_some() {
+        if !executed.failed
+            && let Some(group) = group
+        {
+            let introduced = introduced_occurrences(&call);
+            let mut g = group.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            g.done += 1;
+            g.skip = g.skip.saturating_add(introduced);
+        }
+        return executed;
+    }
     retry_in_group(call, env, group, executed).await
 }
 
@@ -198,25 +235,84 @@ pub(crate) async fn retry_in_group(call: ToolCall, env: Arc<CallEnv>, group: Opt
     let Some(group) = group else {
         return executed;
     };
-    let remaining = {
+    let (remaining, skip) = {
         let g = group.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        g.0.saturating_sub(g.1)
+        (g.total.saturating_sub(g.done), g.skip)
     };
+    let introduced = introduced_occurrences(&call);
     if remaining >= 1 && executed.conflict {
-        let occurrence = (remaining >= 2).then_some(mixdog_core_api::domain::tool::EditOccurrence { expected: remaining });
+        let occurrence = (remaining >= 2 || skip > 0).then_some(mixdog_core_api::domain::tool::EditOccurrence { expected: remaining, skip });
         let rerun = crate::tools::execute_call_occupying(call, env, occurrence).await;
         let intervals: Vec<(i64, i64)> = executed.intervals().into_iter().chain(rerun.intervals()).collect();
-        if !rerun.failed {
-            let span = executed.tool_ms + rerun.tool_ms;
-            executed = rerun;
-            executed.tool_ms = span;
-        }
+        let span = executed.tool_ms + rerun.tool_ms;
+        executed = rerun;
+        executed.tool_ms = span;
         executed.execution_intervals = intervals;
     }
     if !executed.failed {
-        group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 += 1;
+        let mut g = group.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.done += 1;
+        g.skip = g.skip.saturating_add(introduced);
     }
     executed
+}
+
+/// Explains a same-response `old_string not found` failure when an earlier succeeded edit to the
+/// same file in this batch had the target text before it ran.
+fn annotate_prior_edit_miss(call: &ToolCall, message: &mut AgentMessage, history: &[(usize, Arc<String>)]) -> bool {
+    let Content::Text(text) = &message.message.content else {
+        return false;
+    };
+    if !text.contains("old_string not found") {
+        return false;
+    }
+    let Some(old) = call.arguments.get("old_string").or_else(|| call.arguments.get("old_str")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let norm_old = old.replace("\r\n", "\n").replace('\r', "\n");
+    for (edit_num, before) in history.iter().rev() {
+        let norm_before = before.replace("\r\n", "\n").replace('\r', "\n");
+        let Some(at) = norm_before.find(&norm_old) else {
+            continue;
+        };
+        let start_line = norm_before[..at].matches('\n').count() + 1;
+        let span_breaks = norm_old.strip_suffix('\n').unwrap_or(&norm_old).matches('\n').count();
+        let end_line = start_line + span_breaks;
+        let range = if start_line == end_line { format!("line {start_line}") } else { format!("lines {start_line}\u{2013}{end_line}") };
+        let lines: Vec<&str> = norm_before.split('\n').collect();
+        let ex_start = (start_line - 1).saturating_sub(3);
+        let ex_end = lines.len().min(ex_start.saturating_add(10));
+        let mut rows: Vec<String> = Vec::new();
+        let mut chars = 0usize;
+        for raw in lines.get(ex_start..ex_end).unwrap_or_default() {
+            let shown = if mixdog_js::utf16_len(raw) > 240 { format!("{}…", mixdog_js::slice_utf16(raw, 240)) } else { (*raw).to_owned() };
+            chars += mixdog_js::utf16_len(&shown) + 1;
+            if chars > 3000 {
+                rows.push("…".to_owned());
+                break;
+            }
+            rows.push(shown);
+        }
+        let excerpt = if rows.is_empty() {
+            String::new()
+        } else {
+            format!("\ntext before edit #{edit_num} (lines {}-{}):\n{}", ex_start + 1, ex_start + rows.len(), rows.join("\n"))
+        };
+        let note = format!("matches the text before edit #{edit_num} of this response ({range})");
+        let updated = match text.split_once('\n') {
+            Some((head, tail)) => match head.strip_suffix(')') {
+                Some(prefix) => format!("{prefix} — {note}){excerpt}\n{tail}"),
+                None => format!("{head} ({note}){excerpt}\n{tail}"),
+            },
+            None => match text.strip_suffix(')') {
+                Some(prefix) => format!("{prefix} — {note}){excerpt}"),
+                None => format!("{text} ({note}){excerpt}"),
+            },
+        };
+        message.message.content = Content::Text(updated.into());
+        return true;
+    }
+    false
 }
 
 /// The trace kind of a tool: the skill tools, then `apply_patch` / `code_graph` (builtin), the `mcp__`
@@ -268,13 +364,15 @@ fn single_call_firsts(calls: &[ToolCall]) -> Vec<Option<String>> {
 }
 
 /// A step's calls as the batch judges them, from its first call: the execution view ([`Run::execution_view`]) with each
-/// call's bridging and `call_tool` refusal, each call's identical twin before it, and the first call of its one-per-turn tool.
+/// call's bridging and `call_tool` refusal, each call's identical twin before it, the first call of its one-per-turn tool, and
+/// whether it can fail validation, judged once when first asked.
 pub(crate) struct StepCalls {
     calls: Vec<ToolCall>,
     bridged: Vec<bool>,
     unprojected: Vec<Option<String>>,
     dups: HashMap<usize, String>,
     single_of: Vec<Option<String>>,
+    malformed: Vec<std::sync::OnceLock<bool>>,
 }
 
 /// What the batch has made of a step's calls: the repeat guards hold the outcomes of the calls before `recorded`, and `runs`
@@ -302,7 +400,28 @@ impl Run {
         let (calls, bridged, unprojected) = self.execution_view(wire_calls);
         let dups = intra_turn_duplicates(&calls, &self.tools);
         let single_of = single_call_firsts(&calls);
-        StepCalls { calls, bridged, unprojected, dups, single_of }
+        let malformed = std::iter::repeat_with(std::sync::OnceLock::new).take(calls.len()).collect();
+        StepCalls { calls, bridged, unprojected, dups, single_of, malformed }
+    }
+
+    /// Whether the call `i` of `step` can record a failed validation ([`crate::tools::ToolSet::may_fail_validation`]).
+    fn malformed(&self, step: &StepCalls, i: usize) -> bool {
+        *step.malformed[i].get_or_init(|| self.tools.may_fail_validation(&step.calls[i]))
+    }
+
+    /// Whether `call` only reads: a read-only call, or one the result cache serves.
+    fn read_like(&self, call: &ToolCall) -> bool {
+        self.tools.call_read_only(&call.name, &call.arguments) || uses_result_cache(&call.name)
+    }
+
+    /// Whether the earlier call `writer` may change what the read `reader` observes: a workspace write what its targets may
+    /// overlap ([`may_affect_read`]); any other write what a call of a tool with writing calls of its own reads, and nothing
+    /// a tool that declares every call read-only reads.
+    fn may_change_read(&self, writer: &ToolCall, reader: &ToolCall, cwd: &std::path::Path) -> bool {
+        if invalidates_reuse(&writer.name, &writer.arguments) {
+            return may_affect_read(&writer.name, &writer.arguments, &reader.name, &reader.arguments, cwd);
+        }
+        !self.tools.call_read_only(&writer.name, &writer.arguments) && !self.tools.declares_read_only(&reader.name) && !uses_result_cache(&reader.name)
     }
 
     /// The batch answered the call `id` with `answer`, without its run: no retry is due and a place the retry took is given
@@ -323,7 +442,7 @@ impl Run {
         if let Some(slot) = self.eager_settles.get(&call.id) {
             let due = edit_key(call).and_then(|k| groups.get(&k)).is_some_and(|g| {
                 let g = g.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                g.0 > g.1
+                g.total > g.done
             });
             let mut s = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             s.retry_due = due;
@@ -374,17 +493,28 @@ impl Run {
         })
     }
 
-    /// Whether a read-type call `k` of `step` sits behind an earlier call that may run and touch what `k` reads.
-    fn behind_affecting_change(&self, step: &StepCalls, decided: Decided<'_>, k: usize, cwd: &std::path::Path) -> bool {
+    /// Whether the call `i` of `step` has finished: its outcome is in, or its early run settled for good.
+    fn has_finished(&self, step: &StepCalls, decided: Decided<'_>, i: usize) -> bool {
+        decided.is_finished(i) || self.settled_early(&step.calls[i].id)
+    }
+
+    /// Whether the early run of the call `id` settled for good: it settled, and not as an ambiguous edit, which its edit
+    /// group may run again.
+    fn settled_early(&self, id: &str) -> bool {
+        self.barriers.finished(id) && !self.eager_settles.get(id).is_some_and(|slot| slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ambiguous)
+    }
+
+    /// The earlier calls of `step` that may run, have not finished, and may change what the read-type call `k` reads: a
+    /// run of `k` started now reads from before them.
+    fn behind_affecting_change(&self, step: &StepCalls, decided: Decided<'_>, k: usize, cwd: &std::path::Path) -> Vec<String> {
         let call = &step.calls[k];
-        if !(self.tools.read_only(&call.name) || uses_result_cache(&call.name)) {
-            return false;
+        if !self.read_like(call) {
+            return Vec::new();
         }
-        (0..k).any(|i| {
-            decided.of(i) != Some(false)
-                && invalidates_reuse(&step.calls[i].name, &step.calls[i].arguments)
-                && may_affect_read(&step.calls[i].name, &step.calls[i].arguments, &call.name, &call.arguments, cwd)
-        })
+        (0..k)
+            .filter(|&i| decided.of(i) != Some(false) && !self.has_finished(step, decided, i) && self.may_change_read(&step.calls[i], call, cwd))
+            .map(|i| step.calls[i].id.clone())
+            .collect()
     }
 
     /// The call `k` of `step` as it will run (a `call_tool` as its target) when nothing in the batch could answer it
@@ -409,8 +539,8 @@ impl Run {
             return None;
         }
         let name = &call.name;
-        let changes = !self.tools.read_only(name) && !uses_result_cache(name);
-        if (uses_result_cache(name) && self.barriers.has_reuse_invalidator_for(name, &call.arguments, cwd.as_path()))
+        let changes = !self.read_like(call);
+        if (uses_result_cache(name) && self.barriers.has_reuse_invalidator_for(name, &call.arguments, cwd.as_path(), |id| self.settled_early(id)))
             || (changes && !(0..k).all(|i| self.clears_the_way(step, decided, i)))
         {
             return None;
@@ -424,7 +554,7 @@ impl Run {
         if self.with_repeat_ref(|repeat| repeat.could_answer(&earlier, &sig, &shape_sig)) {
             return None;
         }
-        let dedup = self.tools.dedup_eligible(name) && (step.bridged[k] || self.tools.get(name).is_some());
+        let dedup = self.tools.dedup_eligible(name, &call.arguments) && (step.bridged[k] || self.tools.get(name).is_some());
         if !bypass_reuse
             && (dedup || uses_result_cache(name))
             && let Some(reuse) = self.env.reuse.clone()
@@ -440,11 +570,7 @@ impl Run {
     /// early), its outcome is recorded, or the batch decided not to run it.
     fn clears_the_way(&self, step: &StepCalls, decided: Decided<'_>, i: usize) -> bool {
         let call = &step.calls[i];
-        self.tools.read_only(&call.name)
-            || uses_result_cache(&call.name)
-            || i < decided.recorded
-            || decided.of(i) == Some(false)
-            || self.eager_started.iter().any(|e| e.id == call.id)
+        self.read_like(call) || i < decided.recorded || decided.of(i) == Some(false) || self.eager_started.iter().any(|e| e.id == call.id)
     }
 
     /// Starts the call `k` of `step` (`call` as the wire carries it) ahead of the batch's decision, as the provider streams
@@ -465,6 +591,7 @@ impl Run {
         let bypass_reuse = self.has_unfinished_reuse_invalidator(step, decided, k);
         let Some(exec) = self.admit_eager(step, k, decided, cwd, bypass_reuse).await else { return };
         let name = exec.name.clone();
+        let read_only = self.read_like(&exec);
         let mut env = self.call_env();
         let id = call.id.clone();
         let (observer, early_id) = (Arc::clone(&self.env.observer), id.clone());
@@ -491,7 +618,7 @@ impl Run {
             retry_due: false,
             ambiguous: false,
             turn: None,
-            standing: if behind { Standing::Undecided } else { Standing::Kept },
+            standing: if behind.is_empty() { Standing::Kept } else { Standing::Undecided },
             held: None,
         }));
         self.eager_settles.insert(id.clone(), Arc::clone(&slot));
@@ -548,7 +675,7 @@ impl Run {
             drop(settler);
             executed
         });
-        self.eager_started.push(EagerStarted { id: id.clone(), read_only: self.tools.read_only(&name) || uses_result_cache(&name) });
+        self.eager_started.push(EagerStarted { id: id.clone(), read_only, behind });
         self.eager.insert(id, handle);
     }
 
@@ -584,14 +711,19 @@ impl Run {
         self.streamed_ids.contains(id)
     }
 
-    /// What the call `j` of `step` is: surface denial, one-per-turn tools, intra-turn twin and repeat-failure guards.
-    async fn decide(&mut self, step: &StepCalls, j: usize, sig: &str, shape_sig: &str) -> Decision {
+    /// What the call `j` of `step` is: surface denial, one-per-turn tools, intra-turn twin and repeat-failure guards. The
+    /// guards answer it only when they hold every earlier outcome (`settled`); before that the batch decides it only once no
+    /// state the earlier calls can leave lets a guard answer it, so it runs.
+    async fn decide(&mut self, step: &StepCalls, j: usize, sig: &str, shape_sig: &str, settled: bool) -> Decision {
         let call = &step.calls[j];
         if step.unprojected[j].is_none() && !crate::tools::is_invalid_args_marker(&call.arguments) {
             self.env.gate.refresh_policy(&GateCall::new(call.name.clone(), call.arguments.clone())).await;
         }
         if let Some(decision) = self.prejudge(step, j) {
             return decision;
+        }
+        if !settled {
+            return Decision::Run;
         }
         match self.with_repeat(|repeat| repeat.skip(&call.name, sig, shape_sig)) {
             Some(text) => Decision::Skip(AgentMessage::tool_text(&call.id, text, ToolKind::Error)),
@@ -652,7 +784,7 @@ impl Run {
                     None => true,
                 };
                 let (sig, shape_sig) = guard_keys(&step.calls[i], cwd);
-                Earlier::Runs { sig, shape_sig, guarded }
+                Earlier::Runs { sig, shape_sig, guarded, malformed: self.malformed(step, i) }
             })
             .collect()
     }
@@ -665,11 +797,11 @@ impl Run {
         }
     }
 
-    /// Bookkeeping once a call has its result, in call order.
+    /// Bookkeeping once a call has its result, in call order; only a `malformed` call records a failed validation.
     /// Returns whether the body is a cache candidate (stored after the batch's
     /// budgets, so cache and transcript receive the same body).
-    fn record_executed(&mut self, executed: &Executed, sigs: (String, String), later_mutation: bool) -> bool {
-        self.with_repeat(|repeat| repeat.record(executed.failed, sigs.0, sigs.1, executed.arg_failure));
+    fn record_executed(&mut self, executed: &Executed, sigs: (String, String), malformed: bool, later_mutation: bool) -> bool {
+        self.with_repeat(|repeat| repeat.record(executed.failed, sigs.0, sigs.1, executed.arg_failure && malformed));
         // A body that predates a later mutation of the batch is not cached.
         executed.reuse_write.is_some()
             && !executed.failed
@@ -710,7 +842,7 @@ impl Run {
         let batch_started_at = self.env.clock.now_ms();
         let n = wire_calls.len();
         let step = self.step_calls(wire_calls);
-        let (calls, bridged) = (&step.calls, &step.bridged);
+        let calls = &step.calls;
         let groups = edit_groups(calls);
         let wrap_up = self.turn_limits().and_then(|l| l.wrap_up_at_ms);
         let cwd = self.cwd_now();
@@ -734,6 +866,8 @@ impl Run {
         let env = self.call_env();
         let mut running: FuturesUnordered<CallFuture> = FuturesUnordered::new();
         let mut streamed: HashSet<usize> = HashSet::new();
+        let mut prior_edits: HashMap<String, Vec<(usize, Arc<String>)>> = HashMap::new();
+        let mut edit_seq: usize = 0;
         let mut aborted = false;
         let (reach_tx, reach_rx) = tokio::sync::watch::channel(0usize);
         let mut reached: Option<usize> = None;
@@ -754,13 +888,18 @@ impl Run {
                     continue;
                 }
                 let (sig, shape_sig) = guard_keys(call, &cwd);
-                // Earlier outcomes not recorded yet could change this decision.
-                let unrecorded = j - recorded;
-                if unrecorded > 0 && self.with_repeat_ref(|repeat| repeat.could_fire(unrecorded)) {
-                    break;
+                // Earlier outcomes not recorded yet change this decision only when a guard could answer it in a state they
+                // can leave.
+                let settled = recorded == j;
+                if !settled {
+                    let runs: Vec<Option<bool>> = (0..j).map(|i| evaluated[i].then_some(ready[i])).collect();
+                    let earlier = self.unrecorded(&step, Decided { recorded, runs: &runs, finished: &finished }, j, &cwd);
+                    if self.with_repeat_ref(|repeat| repeat.could_answer(&earlier, &sig, &shape_sig)) {
+                        break;
+                    }
                 }
                 evaluated[j] = true;
-                match self.decide(&step, j, &sig, &shape_sig).await {
+                match self.decide(&step, j, &sig, &shape_sig, settled).await {
                     Decision::Skip(message) => {
                         self.pass(&call.id, &message);
                         staged[j] = Some(message);
@@ -776,15 +915,31 @@ impl Run {
             // 2. Record finished outcomes in call order.
             while recorded < n && finished[recorded] {
                 if let Some(mut result) = executed[recorded].take() {
-                    let later_mutation =
-                        (recorded + 1..n).any(|k| !self.tools.read_only(&calls[k].name) || invalidates_reuse(&calls[k].name, &calls[k].arguments));
+                    let later_mutation = (recorded + 1..n).any(|k| invalidates_reuse(&calls[k].name, &calls[k].arguments));
                     let sig_pair = std::mem::take(&mut sigs[recorded]);
-                    if self.record_executed(&result, sig_pair, later_mutation) {
+                    let malformed = self.malformed(&step, recorded);
+                    if self.record_executed(&result, sig_pair, malformed, later_mutation) {
                         writes[recorded] = result.reuse_write.take();
                     }
                     hits[recorded] = result.cache_hit.as_ref().map(|(_, kind)| *kind);
                     if result.failed {
                         self.restore_failed_call_body(wire_calls, &wire_calls[recorded].id);
+                    }
+                    if crate::barriers::is_edit(&calls[recorded].name) {
+                        edit_seq += 1;
+                        let before = result.output.as_mut().and_then(|o| o.edit_before.take());
+                        let file_key = crate::barriers::edit_path_key(&calls[recorded].arguments, &cwd);
+                        if !result.failed {
+                            if let (Some(key), Some(before)) = (file_key, before) {
+                                prior_edits.entry(key).or_default().push((edit_seq, before));
+                            }
+                        } else if let Some(key) = file_key
+                            && let Some(history) = prior_edits.get(&key)
+                            && annotate_prior_edit_miss(&calls[recorded], &mut result.message, history)
+                            && streamed.contains(&recorded)
+                        {
+                            self.env.observer.early_result_replaced(self.env.observer.send_generation(), &calls[recorded].id, Some(result.message.clone()));
+                        }
                     }
                     outputs[recorded] = result.output.take();
                     was_executed[recorded] = true;
@@ -817,19 +972,13 @@ impl Run {
                     self.try_eager(wire_call, &started_in, &step, k, decided, Some(batch_started_at)).await;
                 }
                 let call = calls[j].clone();
-                let read_only = self.tools.get(&call.name).is_some_and(|t| t.spec().annotations.read_only_hint == Some(true))
-                    || (bridged[j] && self.tools.read_only(&call.name));
-                let reuse_candidate = uses_result_cache(&call.name);
-                let read_like = read_only || reuse_candidate;
-                let affects = |i: usize| {
-                    !skipped[i]
-                        && invalidates_reuse(&calls[i].name, &calls[i].arguments)
-                        && may_affect_read(&calls[i].name, &calls[i].arguments, &call.name, &call.arguments, &cwd)
-                };
-                let intervening = read_like && (0..j).any(affects);
+                let read_like = self.read_like(&call);
+                let affects = |i: usize| !skipped[i] && self.may_change_read(&calls[i], &call, &cwd);
+                let behind = self.eager_started.iter().find(|e| e.id == call.id).map(|e| e.behind.clone()).unwrap_or_default();
+                let intervening = read_like && (0..j).any(|i| behind.contains(&calls[i].id) && affects(i));
                 let kept = self.eager.contains_key(&call.id) && (!read_like || !intervening);
                 // The one place a streamed run's standing is decided, from the same answer the rerun is: every call before
-                // this one has been decided by now, so `intervening` counts those that run.
+                // this one has been decided by now, so `intervening` counts those that run of the ones its start was behind.
                 if self.eager.contains_key(&call.id)
                     && let Some(slot) = self.eager_settles.get(&call.id)
                 {

@@ -59,8 +59,7 @@ async fn a_list_formatter_check_lists_then_names_each_unformatted_file_once() {
     let result = runner_for("gofmt").unwrap().check(&request(&script, &["a.go", "b.go", "c.go"])).await;
     assert_eq!(*script.calls.lock().unwrap(), vec![("gofmt".to_owned(), names(&["-l", "a.go", "b.go", "c.go"]))]);
     assert_eq!(result.changed_files, names(&["a.go", "b.go"]));
-    assert!(result.diagnostics.iter().all(|d| d.fixable && d.severity == "warning" && d.code == "gofmt"));
-    assert_eq!(result.diagnostics[0].message, "gofmt would reformat this file");
+    assert!(result.diagnostics.is_empty(), "a file to format is named once, as a file to format");
     assert!(result.error.is_none());
 }
 

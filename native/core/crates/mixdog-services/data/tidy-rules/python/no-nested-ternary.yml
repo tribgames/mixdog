@@ -2,9 +2,18 @@ id: no-nested-ternary
 language: Python
 severity: warning
 message: Nested conditional expressions must be flattened.
-note: An `a if c else b` inside another one hides its branches. Rewrite as if/elif/else, early returns, or a dict lookup; this rule has no autofix.
+note: An `a if c else b` directly in another one's branch hides its branches. Rewrite as if/elif/else, early returns, or a dict lookup; this rule has no autofix. One inside a call or a lambda within a branch is not nested here; a chain is reported once, at its outermost expression.
+# The grammar names no fields here: the branches are the first and third named children, the condition the second.
 rule:
   kind: conditional_expression
-  has:
-    kind: conditional_expression
-    stopBy: end
+  any:
+    - has: { nthChild: 1, kind: conditional_expression }
+    - has: { nthChild: 3, kind: conditional_expression }
+    - has: { nthChild: 1, kind: parenthesized_expression, has: { kind: conditional_expression } }
+    - has: { nthChild: 3, kind: parenthesized_expression, has: { kind: conditional_expression } }
+  not:
+    any:
+      - all: [ { nthChild: 1 }, { inside: { kind: conditional_expression } } ]
+      - all: [ { nthChild: 3 }, { inside: { kind: conditional_expression } } ]
+      - inside: { kind: parenthesized_expression, nthChild: 1, inside: { kind: conditional_expression } }
+      - inside: { kind: parenthesized_expression, nthChild: 3, inside: { kind: conditional_expression } }

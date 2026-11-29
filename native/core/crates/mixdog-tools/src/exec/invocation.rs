@@ -23,22 +23,55 @@ macro_rules! lazy_re {
     }};
 }
 
-/// `$OutputEncoding` feeds native-program stdin: BOM-less, since Windows PowerShell 5.1 prepends
-/// a U+FEFF preamble for `[Text.Encoding]::UTF8` (it breaks `python -`).
-pub const POWERSHELL_UTF8_PREFIX: &str = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=New-Object System.Text.UTF8Encoding $false;";
-
 /// What every PowerShell run executes as its `-Command`; the script itself
-/// arrives on stdin, framed by [`frame_powershell_script`]. Input and output are UTF-8 before the
-/// script compiles, so a parse error is reported as `ParserError: <message>` in UTF-8 instead of
-/// PowerShell's own text in the console code page, and a script whose last command failed exits 1.
+/// arrives on stdin, framed by [`frame_powershell_script`] or [`frame_powershell_with_setup`].
+/// Input and output (including `$OutputEncoding`) are UTF-8 before the script compiles, optional
+/// setup code runs before compiling the user script (keeping line numbers 1-based), formatted
+/// output flushes through `Out-Default` before any `exit`, and native `$LASTEXITCODE` is
+/// preserved instead of being squashed to 1.
 /// An input that ends before the length its first line declares runs nothing and exits 1: the end
 /// of a part of the script is never taken for the end of all of it.
-pub const POWERSHELL_BOOTSTRAP: &str = r#"$null = . ([scriptblock]::Create('$null')); [Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $__mixdogIn = [Console]::In.ReadToEnd(); $__mixdogAt = $__mixdogIn.IndexOf("`n"); if ($__mixdogAt -lt 1 -or "$($__mixdogIn.Length - $__mixdogAt - 1)" -cne $__mixdogIn.Substring(0, $__mixdogAt)) { [Console]::Error.WriteLine('the command arrived incomplete and was not run'); exit 1 }; try { $__mixdogScript = [scriptblock]::Create($__mixdogIn.Substring($__mixdogAt + 1) + "`nif (-not `$?) { exit 1 }") } catch { [Console]::Error.WriteLine('ParserError: ' + $_.Exception.GetBaseException().Message); exit 1 }; $__mixdogIn = $null; . $__mixdogScript"#;
+pub const POWERSHELL_BOOTSTRAP: &str = r#"$null = . ([scriptblock]::Create('$null')); [Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false); $__mixdogIn = [Console]::In.ReadToEnd(); $__mixdogAt = $__mixdogIn.IndexOf("`n"); if ($__mixdogAt -lt 1) { [Console]::Error.WriteLine('the command arrived incomplete and was not run'); exit 1 }; $__mixdogHdr = $__mixdogIn.Substring(0, $__mixdogAt).Split(' '); $__mixdogLen = 0; $__mixdogSetupLen = 0; if ($__mixdogHdr.Length -gt 2 -or -not [int]::TryParse($__mixdogHdr[0], [ref]$__mixdogLen) -or ($__mixdogIn.Length - $__mixdogAt - 1) -ne $__mixdogLen -or ($__mixdogHdr.Length -gt 1 -and (-not [int]::TryParse($__mixdogHdr[1], [ref]$__mixdogSetupLen) -or $__mixdogSetupLen -lt 0 -or $__mixdogSetupLen -gt $__mixdogLen))) { [Console]::Error.WriteLine('the command arrived incomplete and was not run'); exit 1 }; $__mixdogRest = $__mixdogIn.Substring($__mixdogAt + 1); $__mixdogIn = $null; if ($__mixdogSetupLen -gt 0) { . ([scriptblock]::Create($__mixdogRest.Substring(0, $__mixdogSetupLen))) }; $__mixdogBody = $__mixdogRest.Substring($__mixdogSetupLen); $__mixdogRest = $null; try { $__mixdogScript = [scriptblock]::Create($__mixdogBody + "`n`$__mixdogOk = `$?") } catch { [Console]::Error.WriteLine('ParserError: ' + $_.Exception.GetBaseException().Message); exit 1 }; $__mixdogBody = $null; $__mixdogOk = $null; $global:LASTEXITCODE = $null; . $__mixdogScript | Out-Default; $__mixdogEc = $global:LASTEXITCODE; if ($__mixdogOk -eq $false) { if ($null -ne $__mixdogEc -and $__mixdogEc -ne 0) { exit $__mixdogEc } else { exit 1 } } elseif ($null -eq $__mixdogOk -and $null -ne $__mixdogEc -and $__mixdogEc -ne 0) { exit $__mixdogEc } elseif ($__mixdogOk -eq $true -and $null -ne $__mixdogEc -and $__mixdogEc -ne 0) { [Console]::Error.WriteLine("[note: final `$LASTEXITCODE=$__mixdogEc]") }"#;
+
+pub const POWERSHELL_LAST_EXIT_MARKER_PREFIX: &str = "[note: final $LASTEXITCODE=";
+
+/// Extracts and strips the trailing `[note: final $LASTEXITCODE=<N>]` marker line emitted by
+/// [`POWERSHELL_BOOTSTRAP`] when a script exited 0 after an earlier native command failed.
+pub fn extract_powershell_last_exit_code(stderr: &str) -> (String, Option<i32>) {
+    let trimmed = stderr.trim_end_matches(['\r', '\n']);
+    let (prefix, last_line) = match trimmed.rfind('\n') {
+        Some(pos) => (&trimmed[..=pos], &trimmed[pos + 1..]),
+        None => ("", trimmed),
+    };
+    let line = last_line.strip_suffix('\r').unwrap_or(last_line);
+    if let Some(rest) = line.strip_prefix(POWERSHELL_LAST_EXIT_MARKER_PREFIX)
+        && let Some(num) = rest.strip_suffix(']')
+        && let Ok(code) = num.parse::<i32>()
+        && code != 0
+    {
+        return (prefix.to_owned(), Some(code));
+    }
+    (stderr.to_owned(), None)
+}
 
 /// `script` as [`POWERSHELL_BOOTSTRAP`] takes it: its length in UTF-16 code units (what .NET counts
 /// once it has decoded the input, and JavaScript's `length`) on a line of its own, then the script.
 pub fn frame_powershell_script(script: &str) -> String {
     let mut framed = format!("{}\n", script.encode_utf16().count());
+    framed.push_str(script);
+    framed
+}
+
+/// `setup` + `script` as [`POWERSHELL_BOOTSTRAP`] takes them: `setup` runs in its own scriptblock
+/// before `script` compiles, so `script` error line numbers stay 1-based.
+pub fn frame_powershell_with_setup(setup: &str, script: &str) -> String {
+    if setup.is_empty() {
+        return frame_powershell_script(script);
+    }
+    let setup_len = setup.encode_utf16().count();
+    let total_len = setup_len + script.encode_utf16().count();
+    let mut framed = format!("{total_len} {setup_len}\n");
+    framed.push_str(setup);
     framed.push_str(script);
     framed
 }
@@ -161,23 +194,6 @@ pub fn skill_launcher_dir(rt: &SkillRuntime, data_dir: &str) -> String {
     format!("{base}{sep}skill-launchers{sep}{hex}")
 }
 
-/// Defines `mixdog-skill-node` in front of a PowerShell command unless it is already there.
-pub fn prefix_powershell_skill_function(command: &str, rt: Option<&SkillRuntime>) -> String {
-    let Some(rt) = rt else { return command.to_owned() };
-    let function = render_powershell_skill_function(rt);
-    if mixdog_js::js_trim_start(command).starts_with(&format!("{function}\n")) { command.to_owned() } else { format!("{function}\n{command}") }
-}
-
-/// The UTF-8 console preamble, then the skill function, then the command.
-pub fn prefix_powershell_utf8(command: &str, rt: Option<&SkillRuntime>) -> String {
-    let trimmed = mixdog_js::js_trim_start(command);
-    let body = match trimmed.strip_prefix(POWERSHELL_UTF8_PREFIX) {
-        Some(rest) => lazy_re!(r"^[ \t]*\r?\n", "").replace_all_with(rest, |_| String::new()).to_string(),
-        None => command.to_owned(),
-    };
-    format!("{POWERSHELL_UTF8_PREFIX}\n{}", prefix_powershell_skill_function(&body, rt))
-}
-
 // ---- filter-swallow rescue (shell-analysis.mjs buildPowerShellFilterTeePlan) ----
 
 const PURE_FILTER_HEADS: [&str; 9] = ["select-string", "sls", "select-object", "select", "where-object", "where", "foreach-object", "%", "findstr"];
@@ -250,7 +266,10 @@ pub fn build_powershell_filter_tee_plan(command: &str, token: &str, tmp_dir: &st
     }
     let exit_ref = format!("$__mixdogProducerExit{token}");
     let producer = format!("& {{ $global:LASTEXITCODE = 0; {}; {exit_ref}.Value = $global:LASTEXITCODE }}", stages[0]);
-    let rewritten = format!("{head}{exit_ref} = [ref]0; {producer} | Tee-Object -FilePath '{tee_path}' | {}; exit {exit_ref}.Value", stages[1..].join(" | "));
+    let rewritten = format!(
+        "{head}{exit_ref} = [ref]0; {producer} | Tee-Object -FilePath '{tee_path}' | {}; if ({exit_ref}.Value -ne 0) {{ $global:LASTEXITCODE = {exit_ref}.Value; return }}",
+        stages[1..].join(" | ")
+    );
     Some(TeePlan { command: rewritten, tee_path })
 }
 
@@ -479,7 +498,7 @@ mod tests {
         let tee = |command: &str| build_powershell_filter_tee_plan(command, "0a1b2c3d", "TMPDIR", '\\').map(|p| p.command.replace("0a1b2c3d", "TOKEN"));
         let wrapped = |producer: &str, filters: &str| {
             format!(
-                "$__mixdogProducerExitTOKEN = [ref]0; & {{ $global:LASTEXITCODE = 0; {producer}; $__mixdogProducerExitTOKEN.Value = $global:LASTEXITCODE }} | Tee-Object -FilePath 'TMPDIR\\mixdog-tee-TOKEN.log' | {filters}; exit $__mixdogProducerExitTOKEN.Value"
+                "$__mixdogProducerExitTOKEN = [ref]0; & {{ $global:LASTEXITCODE = 0; {producer}; $__mixdogProducerExitTOKEN.Value = $global:LASTEXITCODE }} | Tee-Object -FilePath 'TMPDIR\\mixdog-tee-TOKEN.log' | {filters}; if ($__mixdogProducerExitTOKEN.Value -ne 0) {{ $global:LASTEXITCODE = $__mixdogProducerExitTOKEN.Value; return }}"
             )
         };
         assert_eq!(tee("npm test 2>&1 | Select-String FAIL"), Some(wrapped("npm test 2>&1", "Select-String FAIL")));
@@ -511,19 +530,12 @@ mod tests {
     }
 
     #[test]
-    fn the_powershell_prefixes_stack_once() {
-        assert_eq!(
-            POWERSHELL_UTF8_PREFIX,
-            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=New-Object System.Text.UTF8Encoding $false;"
-        );
-        let rt = runtime(
-            &serde_json::json!({ "platform": "linux", "interpreter": "/usr/bin/node", "entry": "/opt/m/src/skill-script-entry.mjs", "electron": false }),
-        );
-        let once = prefix_powershell_utf8("echo hi", Some(&rt));
-        assert_eq!(once, format!("{POWERSHELL_UTF8_PREFIX}\n{}\necho hi", render_powershell_skill_function(&rt)));
-        // Prefixing an already prefixed command leaves one preamble and one function.
-        assert_eq!(prefix_powershell_utf8(&once, Some(&rt)), once);
-        assert_eq!(prefix_powershell_utf8("echo hi", None), format!("{POWERSHELL_UTF8_PREFIX}\necho hi"));
+    fn powershell_framing_separates_setup_and_extracts_last_exit_marker() {
+        assert_eq!(frame_powershell_with_setup("", "echo hi"), "7\necho hi");
+        assert_eq!(frame_powershell_with_setup("function f {}", "echo hi"), "20 13\nfunction f {}echo hi");
+        assert_eq!(extract_powershell_last_exit_code("warn\n[note: final $LASTEXITCODE=5]\n"), ("warn\n".to_owned(), Some(5)));
+        assert_eq!(extract_powershell_last_exit_code("[note: final $LASTEXITCODE=4]\r\n"), (String::new(), Some(4)));
+        assert_eq!(extract_powershell_last_exit_code("plain stderr\n"), ("plain stderr\n".to_owned(), None));
     }
     #[test]
     fn the_snapshot_script_dumps_functions_options_and_aliases_and_ends_with_the_sourced_path() {

@@ -115,6 +115,11 @@ impl<C> Schedule<C> {
         self.pins.retain(|_, pinned| *pinned != worker);
     }
 
+    /// A thread's session unloaded or was deleted: drop its pin and return the worker that held it.
+    pub(crate) fn release_thread(&mut self, thread: &ThreadId) -> Option<u32> {
+        self.pins.remove(thread)
+    }
+
     /// How many queued calls could start now if a free worker existed: the calls under their
     /// thread's cap whose thread is not tied to a particular worker.
     pub(crate) fn demand(&self) -> usize {
@@ -196,6 +201,20 @@ mod tests {
         s.next(&[3]).unwrap();
         s.finished(&t("a"), 3, Some(true));
         s.worker_gone(3);
+        s.enqueue(t("a"), 2, "a2");
+        assert_eq!(pick(&mut s, &[4]).unwrap(), ("a2".into(), 4));
+    }
+
+    #[test]
+    fn releasing_a_thread_drops_its_pin_and_reports_its_worker() {
+        let mut s = Schedule::new(2);
+        s.enqueue(t("a"), 1, "a1");
+        s.next(&[3]).unwrap();
+        s.finished(&t("a"), 3, Some(true));
+        assert!(s.pins_worker(3));
+        assert_eq!(s.release_thread(&t("a")), Some(3));
+        assert!(!s.pins_worker(3));
+        assert_eq!(s.release_thread(&t("a")), None);
         s.enqueue(t("a"), 2, "a2");
         assert_eq!(pick(&mut s, &[4]).unwrap(), ("a2".into(), 4));
     }

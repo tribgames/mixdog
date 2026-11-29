@@ -2,11 +2,11 @@ import type { Dispatch, SetStateAction } from 'react';
 import { t } from './i18n';
 import { isSshConnectionWindow } from './desktop-connection';
 import { showDesktopToast } from './desktop-toasts';
-import { fileDownloadFailureMessage, saveBlobOnDevice } from './file-download-transfer';
+import { fileDownloadFailureNotice, saveBlobOnDevice } from './file-download-transfer';
 import { downloadAndOpenServerFile, revealFileFromWindow } from './server-transfers';
 import { base64Bytes, type MediaBytes, mediaFile } from './studio-pane-support';
 import { callCapability, type MediaAsset, type MediaAssetRead, type StudioApi } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
+import { rawNotice, type ScreenNotice, WordedError } from './ErrorNotice';
 
 type AssetUrl = (id: string, variant: 'original') => string;
 type MediaOpenApi = StudioApi | undefined;
@@ -73,7 +73,7 @@ export function createStudioMediaActions({
   fullUrls: Record<string, string>;
   localTransport: boolean;
   setCopied: (copied: boolean) => void;
-  setError: (message: string) => void;
+  setError: (notice: ScreenNotice) => void;
   setFullUrls: Dispatch<SetStateAction<Record<string, string>>>;
   setHoverId: (id: string) => void;
 }) {
@@ -92,7 +92,7 @@ export function createStudioMediaActions({
       asset.id,
       { variant: 'original' },
     ])) as MediaAssetRead | null;
-    if (!result?.base64) throw new Error(t('Could not read this media file.'));
+    if (!result?.base64) throw new WordedError(t('Could not read this media file.'));
     return { bytes: base64Bytes(result.base64), mime: result.mime || asset.mime };
   };
 
@@ -103,7 +103,7 @@ export function createStudioMediaActions({
       const file = mediaFile(asset, await readOriginalMedia(asset));
       await saveBlobOnDevice(file, file.name);
     } catch (reason) {
-      setError(fileDownloadFailureMessage(reason));
+      setError(fileDownloadFailureNotice(reason, t("Couldn't save this file.")));
     }
   };
 
@@ -111,7 +111,7 @@ export function createStudioMediaActions({
     try {
       await openMediaAssetFromWindow(api, asset.id);
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(rawNotice(reason));
     }
   };
 
@@ -119,7 +119,7 @@ export function createStudioMediaActions({
     try {
       await openMediaFolderFromWindow(api, asset.id);
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(rawNotice(reason));
     }
   };
 

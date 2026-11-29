@@ -2,9 +2,17 @@ id: no-nested-ternary
 language: Java
 severity: warning
 message: Nested ternary expressions must be flattened.
-note: A ternary inside a ternary hides its branches. Rewrite as if/else, early returns, or a lookup table; this rule has no autofix.
+note: A ternary directly in another ternary's branch hides its branches. Rewrite as if/else, early returns, or a lookup table; this rule has no autofix. A ternary inside a call, a function or JSX within a branch is not nested here; a chain is reported once, at its outermost ternary.
 rule:
   kind: ternary_expression
-  has:
-    kind: ternary_expression
-    stopBy: end
+  any:
+    - has: { field: consequence, kind: ternary_expression }
+    - has: { field: alternative, kind: ternary_expression }
+    - has: { field: consequence, kind: parenthesized_expression, has: { kind: ternary_expression } }
+    - has: { field: alternative, kind: parenthesized_expression, has: { kind: ternary_expression } }
+  not:
+    any:
+      - inside: { kind: ternary_expression, field: consequence }
+      - inside: { kind: ternary_expression, field: alternative }
+      - inside: { kind: parenthesized_expression, inside: { kind: ternary_expression, field: consequence } }
+      - inside: { kind: parenthesized_expression, inside: { kind: ternary_expression, field: alternative } }

@@ -13,15 +13,15 @@ test('provider-thinking and agent-watchdog timeouts are localized with their val
   try {
     assert.equal(
       localizeErrorCopy('Model still thinking: no output in 465s; Antigravity sent nothing yet; attempts: 2.'),
-      '모델이 아직 생각 중입니다: 465s 동안 출력이 없고 Antigravity에서 아직 아무것도 보내지 않았습니다. 시도 2회.'
+      '모델이 아직 응답을 생성하는 중입니다(465s 동안 출력 없음, Antigravity 응답 대기 중 · 시도 2회).'
     );
     assert.equal(
       localizeErrorCopy('Model still thinking: no output in 1m; the provider sent nothing yet.'),
-      '모델이 아직 생각 중입니다: 1m 동안 출력이 없고 프로바이더에서 아직 아무것도 보내지 않았습니다.'
+      '모델이 아직 응답을 생성하는 중입니다(1m 동안 출력 없음, 프로바이더 응답 대기 중).'
     );
     assert.equal(
       localizeErrorCopy('Agent watchdog stopped the run: no model response in 481s.'),
-      '에이전트 감시가 실행을 중지했습니다: 481s 동안 모델 응답이 없습니다.'
+      '481s 동안 모델 응답이 없어 실행을 중지했습니다.'
     );
   } finally {
     await i18n.changeLanguage('en');

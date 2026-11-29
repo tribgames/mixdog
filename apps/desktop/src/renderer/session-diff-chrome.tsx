@@ -91,7 +91,20 @@ export function SessionDiffHeader({
  *  null once there is a diff to list. */
 export function sessionDiffStatus(
   sessionId: string,
-  { loading, ready, unsupported, error }: { loading: boolean; ready: boolean; unsupported: boolean; error: string },
+  {
+    loading,
+    ready,
+    unsupported,
+    error,
+    failed,
+  }: {
+    loading: boolean;
+    ready: boolean;
+    unsupported: boolean;
+    error: string;
+    /** The read that failed, heading an unclassified cause. */
+    failed: string;
+  },
   onRetry: () => void
 ): ReactNode {
   if (!sessionId)
@@ -101,7 +114,7 @@ export function sessionDiffStatus(
       </p>
     );
   if (loading && !ready) return <InitialSurface />;
-  if (error) return <ErrorNotice error={error} onRetry={onRetry} />;
+  if (error) return <ErrorNotice failed={failed} error={error} onRetry={onRetry} />;
   if (unsupported)
     return (
       <p className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>

@@ -105,19 +105,41 @@ function Get-WindowPredicates($req) {
     $act = $cr.Activate()
     try { $els = $win.FindAll($TS::Descendants, $cond) } finally { $act.Dispose() }
     $observations = New-Object System.Collections.ArrayList
-    $textComplete = $true
+    $incompleteReasons = New-Object System.Collections.Generic.List[string]
+    $addIncomplete = {
+        param([string]$reason)
+        if (-not $incompleteReasons.Contains($reason)) { [void]$incompleteReasons.Add($reason) }
+    }
+    $matchTexts = @()
+    if ($null -ne $req.match_texts) {
+        $matchTexts = @($req.match_texts | Where-Object { $_ -is [string] -and $_.Length -gt 0 })
+    }
+    $hasMatchTexts = $matchTexts.Count -gt 0
+    $matchedSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $checkMatches = {
+        param([string]$raw)
+        if (-not $hasMatchTexts -or [string]::IsNullOrEmpty($raw)) { return }
+        $normalized = [regex]::Replace($raw, '[\r\n\t]+', ' ')
+        foreach ($needle in $matchTexts) {
+            if ($matchedSet.Contains($needle)) { continue }
+            if ($normalized.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $raw.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                [void]$matchedSet.Add($needle)
+            }
+        }
+    }
     $readText = -not (([string]$info.ClassName) -like 'Chrome_WidgetWin*')
     foreach ($el in $els) {
-        if ($observations.Count -ge $max) { $textComplete = $false; break }
+        if ($observations.Count -ge $max) { & $addIncomplete 'element_cap_reached'; break }
         if ($el.Cached.IsOffscreen) { continue }
         $ct = $el.Cached.ControlType.ProgrammaticName -replace 'ControlType\.', ''
         $name = ''
-        try { $name = [string]$el.Cached.Name } catch { $textComplete = $false }
+        try { $name = [string]$el.Cached.Name } catch { & $addIncomplete 'name_read_failed' }
         $value = ''
         if (@('Edit', 'ComboBox', 'Document', 'Spinner') -contains $ct) {
             $cachedValue = Get-CachedSupported $el ([System.Windows.Automation.ValuePattern]::ValueProperty)
             if ($null -ne $cachedValue) { $value = [string]$cachedValue }
-            elseif (Get-CachedFlag $el $AE::IsValuePatternAvailableProperty) { $textComplete = $false }
+            elseif (Get-CachedFlag $el $AE::IsValuePatternAvailableProperty) { & $addIncomplete 'value_read_failed' }
         }
         # A terminal or document body has no value; its visible lines are what
         # a present/absent predicate has to match.
@@ -127,11 +149,12 @@ function Get-WindowPredicates($req) {
             -not (Get-CachedFlag $el $AE::IsValuePatternAvailableProperty) -and
             (Get-CachedFlag $el $AE::IsTextPatternAvailableProperty)) {
             $lines = Get-VisibleTextLines $el
-            if ($null -eq $lines) { $textComplete = $false }
+            if ($null -eq $lines) { & $addIncomplete 'text_pattern_read_failed' }
             else {
                 foreach ($line in $lines) {
-                    if ($observations.Count -ge $max) { $textComplete = $false; break }
-                    if ($line.Length -gt 200) { $textComplete = $false }
+                    if ($observations.Count -ge $max) { & $addIncomplete 'element_cap_reached'; break }
+                    if ($hasMatchTexts) { & $checkMatches $line }
+                    elseif ($line.Length -gt 200) { & $addIncomplete 'text_truncated' }
                     [void]$observations.Add([ordered]@{
                             role    = [string]$ct
                             name    = (Format-ObservationValue $line 200)
@@ -142,7 +165,8 @@ function Get-WindowPredicates($req) {
             }
         }
         if ([string]::IsNullOrWhiteSpace($name) -and [string]::IsNullOrWhiteSpace($value)) { continue }
-        if ($name.Length -gt 200 -or $value.Length -gt 200) { $textComplete = $false }
+        if ($hasMatchTexts) { & $checkMatches ($name + ' ' + $value) }
+        elseif ($name.Length -gt 200 -or $value.Length -gt 200) { & $addIncomplete 'text_truncated' }
         [void]$observations.Add([ordered]@{
                 role    = [string]$ct
                 name    = (Format-ObservationValue $name 200)
@@ -150,26 +174,29 @@ function Get-WindowPredicates($req) {
                 enabled = [bool]$el.Cached.IsEnabled
             })
     }
-    if ($observations.Count -lt $max) {
+    # A UIA pass that filled the cap exactly still reads MSAA: only a visible
+    # node beyond it shows the cap cut text off.
+    if (-not $incompleteReasons.Contains('element_cap_reached')) {
         $msaaLimit = [Math]::Min(5000, [Math]::Max(100, $max * 5))
         try {
             $msaaSnapshot = [MixMsaa]::SnapshotWithStatus($info.Handle, $info.Id, $msaaLimit)
             $msaaNodes = @($msaaSnapshot.Nodes)
-            if (-not $msaaSnapshot.Complete) { $textComplete = $false }
+            if (-not $msaaSnapshot.Complete) { & $addIncomplete 'msaa_incomplete' }
         }
         catch {
             $msaaNodes = @()
-            $textComplete = $false
+            & $addIncomplete 'msaa_failed'
         }
         foreach ($node in $msaaNodes) {
-            if ($observations.Count -ge $max) { $textComplete = $false; break }
             # SnapshotWithStatus already refreshed each node. Re-reading the
             # entire tree doubles cross-process calls and can mix two layouts.
             if ($node.Width -le 0 -or $node.Height -le 0) { continue }
             $msaaName = [string]$node.Name
             $msaaValue = [string]$node.Value
             if ([string]::IsNullOrWhiteSpace($msaaName) -and [string]::IsNullOrWhiteSpace($msaaValue)) { continue }
-            if ($msaaName.Length -gt 200 -or $msaaValue.Length -gt 200) { $textComplete = $false }
+            if ($observations.Count -ge $max) { & $addIncomplete 'element_cap_reached'; break }
+            if ($hasMatchTexts) { & $checkMatches ($msaaName + ' ' + $msaaValue) }
+            elseif ($msaaName.Length -gt 200 -or $msaaValue.Length -gt 200) { & $addIncomplete 'text_truncated' }
             [void]$observations.Add([ordered]@{
                     role    = (Format-ObservationValue ([string]$node.ControlType) 100)
                     name    = (Format-ObservationValue $msaaName 200)
@@ -178,14 +205,21 @@ function Get-WindowPredicates($req) {
                 })
         }
     }
-    return @{
-        text          = ('window predicate state: ' + $info.Title)
-        window_id     = $info.Id
-        title         = [string]$info.Title
-        exists        = $true
-        returned      = $observations.Count
-        text_complete = $textComplete -and $observations.Count -gt 0
-        elements      = @($observations)
+    if ($observations.Count -eq 0 -and $incompleteReasons.Count -eq 0) {
+        & $addIncomplete 'no_elements'
     }
+    $textComplete = ($incompleteReasons.Count -eq 0) -and ($observations.Count -gt 0)
+    $result = @{
+        text               = ('window predicate state: ' + $info.Title)
+        window_id          = $info.Id
+        title              = [string]$info.Title
+        exists             = $true
+        returned           = $observations.Count
+        text_complete      = $textComplete
+        incomplete_reasons = @($incompleteReasons)
+        elements           = @($observations)
+    }
+    if ($hasMatchTexts) { $result.matched_texts = @($matchedSet) }
+    return $result
 }
 

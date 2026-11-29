@@ -153,12 +153,19 @@ async fn fill_stored_login(context: &mut dyn FormContext, account: &str) -> Resu
     Ok(())
 }
 
-/// A code or secret the caller marked is registered before the page sees it, so no reply, snapshot or error of this session
-/// repeats it.
+/// A code or secret the caller marked is registered before the page sees it, so no field, reply, snapshot or error of this
+/// session repeats it: the text, each field's, and for several fields the value they spell together in order (a code typed one
+/// character per box is that code; the registry searches replies only for a value long enough to search for).
 fn remember_secrets(context: &dyn FormContext, command: &Value, fields: &[Value]) {
     let actions = context.ref_actions();
-    let marked = std::iter::once(command.get("text")).chain(fields.iter().flat_map(|field| [field.get("text"), field.get("value")]));
-    for value in marked.flatten().filter_map(Value::as_str).filter(|value| !value.is_empty()) {
+    let entered: Vec<&str> = fields
+        .iter()
+        .filter_map(|field| field.get("text").and_then(Value::as_str).or_else(|| field.get("value").and_then(Value::as_str)))
+        .filter(|text| !text.is_empty())
+        .collect();
+    let joined = (entered.len() > 1).then(|| entered.concat());
+    let marked = command.get("text").and_then(Value::as_str).into_iter().chain(entered).chain(joined.as_deref());
+    for value in marked.filter(|value| !value.is_empty()) {
         (actions.remember_secret)(value);
     }
 }
@@ -525,8 +532,9 @@ mod tests {
         host.finish().expect("two fills");
     }
 
+    /// Each field's text and, for several fields, the code they spell together: the boxes of a segmented code are that code.
     #[tokio::test]
-    async fn a_sensitive_fill_registers_every_text_before_the_page_sees_it() {
+    async fn a_sensitive_fill_registers_every_text_and_the_code_its_fields_spell_before_the_page_sees_it() {
         let (mut context, _, _) = context(
             json!({"sensitive": true, "text": "t0", "fields": [{"ref": "p1-s2-e1", "text": "t1", "value": ""}, {"ref": "p1-s2-e2", "value": "t2"}]}),
             vec![],
@@ -535,7 +543,7 @@ mod tests {
         let sink = secrets.clone();
         context.actions.remember_secret = Arc::new(move |value: &str| sink.lock().expect("secrets").push(value.to_string()));
         let _ = fill(&mut context).await;
-        assert_eq!(*secrets.lock().expect("secrets"), ["t0", "t1", "t2"]);
+        assert_eq!(*secrets.lock().expect("secrets"), ["t0", "t1", "t2", "t1t2"]);
     }
 
     #[tokio::test]

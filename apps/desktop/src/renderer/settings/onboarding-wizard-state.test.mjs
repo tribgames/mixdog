@@ -84,7 +84,7 @@ test('a failed read is reported with the others still applied, and load(true) fo
       return { ok: true, value: { title: 'Dev' } };
     })
   );
-  assert.deepEqual(errors, ['', 'setup down']);
+  assert.deepEqual(errors, ['', { failed: "Couldn't load your setup.", error: 'setup down' }]);
   assert.deepEqual(seen.hook.providerSetup, {});
   assert.deepEqual(seen.hook.profile, { title: 'Dev' });
   await act(async () => seen.hook.load(true));

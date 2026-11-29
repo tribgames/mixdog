@@ -11,7 +11,6 @@ type SourceControlErrorKind =
 
 type SourceControlErrorPresentation = {
   kind: SourceControlErrorKind;
-  summary: string;
   details: string;
 };
 
@@ -64,37 +63,10 @@ function classifyError(details: string): SourceControlErrorKind {
   return 'generic';
 }
 
-function compactSummary(details: string): string {
-  const lines = details
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const useful =
-    lines.find((line) => !/^(?:To\s+\S+|hint:|error:\s*failed to push some refs)/i.test(line)) ?? lines[0] ?? '';
-  const summary = useful
-    .replace(/^(?:fatal|error|remote):\s*/i, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!summary) return t('The action could not be completed.');
-  return summary.length > 220 ? `${summary.slice(0, 219).trimEnd()}…` : summary;
-}
-
+/** A Git failure: its class and Git's own output, which only the details show. */
 export function describeSourceControlError(reason: unknown): SourceControlErrorPresentation {
   const details = cleanErrorDetails(reason);
-  const kind = classifyError(details);
-  const summary = compactSummary(details);
-  const flattenedDetails = details.replace(/\s+/g, ' ').trim();
-  const keepDetails =
-    Boolean(details) &&
-    (kind !== 'generic' ||
-      details.includes('\n') ||
-      flattenedDetails.length > 220 ||
-      /^(?:fatal|error|remote):/i.test(details));
-  return {
-    kind,
-    summary,
-    details: keepDetails ? details : '',
-  };
+  return { kind: classifyError(details), details };
 }
 
 function presentationCopy(presentation: SourceControlErrorPresentation): {
@@ -132,16 +104,17 @@ function presentationCopy(presentation: SourceControlErrorPresentation): {
     default:
       return {
         title: t('Git action failed'),
-        message: presentation.summary,
+        message: t('Review the details, then try again.'),
       };
   }
 }
 
-export function sourceControlErrorToastText(reason: unknown): string {
+/** A Git failure as a toast: the classified line as its headline, the Git output as its details. */
+export function sourceControlErrorToast(reason: unknown): { text: string; details: string } {
   const presentation = describeSourceControlError(reason);
   const copy = presentationCopy(presentation);
-  const headline = `${copy.title} — ${copy.message}`.trim();
-  return presentation.details ? `${headline}\n\n${presentation.details}` : headline;
+  const text = `${copy.title} — ${copy.message}`;
+  return { text, details: presentation.details || text };
 }
 
 /** Git failures paint through the shared ErrorNotice; only the Git-specific

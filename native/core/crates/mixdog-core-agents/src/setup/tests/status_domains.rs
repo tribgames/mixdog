@@ -271,7 +271,7 @@ async fn the_summary_gathers_route_workflow_style_profile_features_and_onboardin
     assert_eq!(shown["features"]["memory"], json!({ "enabled": true }));
     assert_eq!(shown["onboarding"], json!({ "done": true }));
     let keys: Vec<&str> = shown.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["domain", "route", "workflow", "outputStyle", "profile", "features", "onboarding"]);
+    assert_eq!(keys, ["domain", "route", "saved", "thisSession", "workflow", "outputStyle", "profile", "features", "onboarding"]);
 
     let empty = Table::of(json!({ "config/getOutputStyle": {}, "config/getProfile": {}, "config/getToolModuleSettings": {}, "voice/getVoiceStatus": {} }));
     let shown = read(&empty, "summary", |service, table, config| {
@@ -280,4 +280,47 @@ async fn the_summary_gathers_route_workflow_style_profile_features_and_onboardin
     })
     .await;
     assert_eq!((shown["workflow"].clone(), shown["outputStyle"].clone(), shown["onboarding"].clone()), (Value::Null, Value::Null, Value::Null));
+}
+
+#[tokio::test]
+async fn model_and_summary_status_report_saved_and_this_session_separately() {
+    struct SplitLive;
+    #[async_trait]
+    impl LiveRoute for SplitLive {
+        fn route(&self, _: &ThreadId) -> Value {
+            json!({ "provider": "anthropic", "model": "claude-bot", "effort": "medium" })
+        }
+        fn saved_route(&self) -> Value {
+            json!({ "provider": "openai", "model": "gpt-main", "effort": "high" })
+        }
+        fn lead_fallbacks(&self) -> Value {
+            json!([{ "provider": "google", "model": "gemini-fb" }])
+        }
+        async fn positions(&self, _: &ThreadId, _: bool) -> Result<Value, PortError> {
+            Ok(json!({}))
+        }
+    }
+
+    let table = Table::of(json!({
+        "config/getOutputStyle": {},
+        "config/getProfile": {},
+        "config/getToolModuleSettings": {},
+        "voice/getVoiceStatus": {},
+    }));
+    let model = read(&table, "model", |service, _, _| service.with_status(Arc::new(ModelStatus::new(Arc::new(SplitLive))))).await;
+    assert_eq!(model["saved"]["model"], "gpt-main");
+    assert_eq!(model["saved"]["provider"], "openai");
+    assert_eq!(model["saved"]["fallbacks"], json!([{ "provider": "google", "model": "gemini-fb" }]));
+    assert_eq!(model["thisSession"]["model"], "claude-bot");
+    assert_eq!(model["thisSession"]["provider"], "anthropic");
+    assert_eq!(model["route"]["model"], "claude-bot");
+
+    let summary = read(&table, "summary", |service, table, config| {
+        let features = features_of(&table, config, &[]);
+        service.with_status(Arc::new(SummaryStatus::new(table, facts(Value::Null, Value::Null, json!([])), features, Arc::new(SplitLive))))
+    })
+    .await;
+    assert_eq!(summary["saved"]["model"], "gpt-main");
+    assert_eq!(summary["thisSession"]["model"], "claude-bot");
+    assert_eq!(summary["route"]["model"], "claude-bot");
 }

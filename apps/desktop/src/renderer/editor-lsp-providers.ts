@@ -849,7 +849,7 @@ export function ensureLspCommands(): void {
             arguments: Array.isArray(command.arguments) ? command.arguments : [],
           });
         }
-      })().catch((reason) => context.onLanguageError?.(reason instanceof Error ? reason.message : String(reason)));
+      })().catch((reason) => context.onLanguageError?.(reason));
     });
   }
   if (!lspCommandInstalled) {
@@ -863,7 +863,7 @@ export function ensureLspCommands(): void {
           command: command.command,
           arguments: Array.isArray(command.arguments) ? command.arguments : [],
         })
-        .catch((reason) => context.onLanguageError?.(reason instanceof Error ? reason.message : String(reason)));
+        .catch((reason) => context.onLanguageError?.(reason));
     });
   }
 }

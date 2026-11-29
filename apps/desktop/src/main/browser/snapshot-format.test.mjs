@@ -372,3 +372,43 @@ test('unreported downloads are those started or finished after the last report',
   );
   assert.deepEqual(unreportedDownloads(downloads, 400), []);
 });
+
+test('deep elements indent relative to each other and same-origin links print as paths', () => {
+  const text = formatSnapshot(
+    payload({
+      elements: [
+        {
+          ref: 'p1-s1-e1',
+          role: 'link',
+          name: 'Local',
+          tag: 'ax',
+          depth: 5,
+          href: 'https://example.test/docs/intro?tab=api',
+        },
+        {
+          ref: 'p1-s1-e2',
+          role: 'link',
+          name: 'LongQuery',
+          tag: 'ax',
+          depth: 6,
+          href: `https://example.test/search?q=${'a'.repeat(80)}`,
+        },
+        {
+          ref: 'p1-s1-e3',
+          role: 'link',
+          name: 'External',
+          tag: 'ax',
+          depth: 7,
+          href: 'https://other.test/home',
+        },
+      ],
+      totalElements: 3,
+    }),
+    diagnostics()
+  );
+  assert.match(text, /^Snapshot: p1-s1$/m);
+  const lines = text.split('\n').filter((line) => line.includes('[p1-s1-e'));
+  assert.equal(lines[0], '  [p1-s1-e1] link "Local" href=/docs/intro?tab=api');
+  assert.equal(lines[1], `    [p1-s1-e2] link "LongQuery" href=/search?q=${'a'.repeat(80)}`);
+  assert.equal(lines[2], '      [p1-s1-e3] link "External" href=https://other.test/home');
+});

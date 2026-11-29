@@ -122,7 +122,9 @@ test('only non-abort load failures toast', () => {
     reportBrowserLoadFailure(new Error("ERR_CONNECTION_REFUSED (-102) loading 'http://x/'"));
     assert.equal(toasts.length, 1);
     assert.equal(toasts[0].tone, 'error');
-    assert.match(toasts[0].text, /Unable to load page: .*ERR_CONNECTION_REFUSED/);
+    // A fixed headline; the raw failure rides along as its details only.
+    assert.equal(toasts[0].text, 'Unable to load page');
+    assert.match(toasts[0].details, /ERR_CONNECTION_REFUSED/);
   } finally {
     if (descriptor) Object.defineProperty(globalThis, 'window', descriptor);
     else delete globalThis.window;

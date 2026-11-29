@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { containDialogTab, PaneDialogLayer } from './sidebar-dialog';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { MxIcon } from './MxIcon';
 import { t } from './i18n';
 import type { GoalSnapshot } from './desktop-types';
@@ -29,7 +29,7 @@ export function ComposerGoalDialog({
   const [objective, setObjective] = useState(initialGoal?.objective || '');
   const [minutes, setMinutes] = useState(initialGoal ? String((initialGoal.timeLimitMs || 0) / 60_000) : '60');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const focusReturn = useRef(returnFocus);
   focusReturn.current = returnFocus;
   useEffect(() => () => focusReturn.current(), []);
@@ -81,7 +81,7 @@ export function ComposerGoalDialog({
               if (accepted) onClose();
               else setError(t('Goal could not be started. Your input has been kept.'));
             } catch (reason) {
-              setError(reason instanceof Error ? reason.message : String(reason));
+              setError({ summary: t('Goal could not be started. Your input has been kept.'), error: reason });
             } finally {
               setBusy(false);
             }
@@ -114,7 +114,7 @@ export function ComposerGoalDialog({
             <small>{t('Use 0 for no time limit. Paused time does not count.')}</small>
           </label>
           <footer>
-            {error && <ErrorNotice error={error} />}
+            {error && <ErrorNotice {...screenNoticeProps(error)} />}
             <button type="button" className="secondary" disabled={busy} onClick={close}>
               {t('Cancel')}
             </button>

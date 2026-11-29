@@ -829,4 +829,28 @@ mod tests {
         assert!(set.resolve("computer").is_none());
         assert_eq!(set.unknown_message("computer"), "Error: unknown tool \"computer\"");
     }
+
+    #[tokio::test]
+    async fn a_native_load_of_an_mcp_tool_delivers_its_server_instructions_in_the_native_summary() {
+        let mut session = catalog_session(&["read", "mcp__gmail__list"], None);
+        session["deferredToolCatalog"] = json!([
+            definition("read"),
+            { "name": "mcp__gmail__list", "mcpServerName": "gmail", "description": "List messages.", "inputSchema": { "type": "object", "properties": {} } }
+        ]);
+        session["mcpServerInstructions"] = json!({ "gmail": "Always use account work@example.com." });
+        let thread = ThreadId::from("t1");
+        let store = Store::of(&session);
+        let catalog = SessionCatalog::new(store.clone(), store.clone(), store.clone(), Arc::new(NoRouteExclusions), Arc::new(Without("")), Arc::new(Now));
+
+        let raw = mixdog_tools::orch::bridge::load(&catalog, &thread, &json!({ "names": ["mcp__gmail__list"] })).await.expect("loaded");
+        let parsed = mixdog_agent::native_search::parse_native_tool_search("load_tool", &raw).expect("native payload");
+        let summary = parsed["summary"].as_str().expect("summary text");
+        assert!(summary.contains("## gmail\nAlways use account work@example.com."), "{summary}");
+        assert_eq!(store.0.lock().expect("store")["mcpInstructionsAnnounced"], json!(["gmail"]));
+
+        // A second load does not repeat the already-delivered server instructions.
+        let second = mixdog_tools::orch::bridge::load(&catalog, &thread, &json!({ "names": ["mcp__gmail__list"] })).await.expect("second load");
+        let second_parsed = mixdog_agent::native_search::parse_native_tool_search("load_tool", &second).expect("native payload");
+        assert!(!second_parsed["summary"].as_str().expect("summary").contains("## gmail"));
+    }
 }

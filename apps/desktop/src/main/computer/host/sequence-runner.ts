@@ -364,7 +364,11 @@ export function createSequenceRunner(host: SequenceRunnerHost) {
       stoppedReason || (observationUnavailable ? String(capture.metadata.code || 'observation_unavailable') : '');
     let escalation = 'inspect_failed_step';
     if (stoppedReason === 'target_transition') escalation = 'switch_target';
-    else if (observationUnavailable) escalation = 'recapture';
+    else if (
+      observationUnavailable ||
+      ['user_input_active', 'input_observation_unavailable', 'stale_frame'].includes(stoppedReason)
+    )
+      escalation = 'recapture';
     let verdict: Record<string, unknown> = { decision: 'escalate', recommended: escalation };
     if (completed && !observationUnavailable) {
       verdict = { decision: 'verify_fresh_state' };

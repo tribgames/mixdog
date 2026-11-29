@@ -152,7 +152,13 @@ async fn send_input(cx: &ActionContext<'_>, steps: Vec<InputStep>, ref_id: Optio
 
 /// One attempt at the point of a ref, waiting out a blocker that clears (a covered, moving or disabled element). A blocker that does
 /// not clear while the wait lasts says so with a fresh snapshot, so it can be dismissed by ref.
-async fn ref_point_waiting(host: &dyn BrowserHost, page: &dyn ActionPage, cancel: &CancelView, ref_id: String) -> Result<Point, HostCallError> {
+async fn ref_point_waiting(
+    host: &dyn BrowserHost,
+    page: &dyn ActionPage,
+    command: &Value,
+    cancel: &CancelView,
+    ref_id: String,
+) -> Result<Point, HostCallError> {
     let page_id = page.facts().page_id;
     let expect = expect_for(page, Some(&ref_id));
     let target = RefTarget { page_id: &page_id, snapshot_id: snapshot_of_ref(&ref_id), ref_id: &ref_id, expect: Some(&expect) };
@@ -183,7 +189,8 @@ async fn ref_point_waiting(host: &dyn BrowserHost, page: &dyn ActionPage, cancel
     };
     // Capturing guidance only after the wait expired matters: capturing during each probe would retire the ref being waited on.
     let format = |snapshot: &HostBrowserSnapshotResult| page.format_snapshot(snapshot);
-    match with_covered_guidance(host, &page_id, error, &format, cancel.token()).await {
+    let params = page.snapshot_params(command);
+    match with_covered_guidance(host, params, error, &format, cancel.token()).await {
         RefError::Host(error) => Err(error),
         other => Err(HostCallError::Failed { message: other.to_string() }),
     }
@@ -191,8 +198,8 @@ async fn ref_point_waiting(host: &dyn BrowserHost, page: &dyn ActionPage, cancel
 
 /// A ref resolved to its point under stale-ref recovery: a stale ref is found again once, before anything is dispatched.
 async fn recovered_point(cx: &mut ActionContext<'_>, source_ref: &str) -> Result<Point, ActionError> {
-    let (host, page, cancel) = (cx.host, cx.page, cx.cancel);
-    let point = with_ref_recovery(page.recovery_host(), cx.recovery, source_ref, |candidate| ref_point_waiting(host, page, cancel, candidate)).await?;
+    let (host, page, command, cancel) = (cx.host, cx.page, cx.command, cx.cancel);
+    let point = with_ref_recovery(page.recovery_host(), cx.recovery, source_ref, |candidate| ref_point_waiting(host, page, command, cancel, candidate)).await?;
     Ok(point)
 }
 

@@ -33,6 +33,7 @@ mod kind {
     pub const CREDIT: u8 = 3;
     pub const BROWSER: u8 = 4;
     pub const BYE: u8 = 5;
+    pub const RELEASE: u8 = 6;
     pub const READY: u8 = 16;
     pub const CHUNK: u8 = 17;
     pub const RESULT: u8 = 18;
@@ -114,6 +115,11 @@ pub fn browser(id: u32, answer: &Result<String, String>) -> Bytes {
 
 pub fn bye() -> Bytes {
     encode(kind::BYE, 0, &[])
+}
+
+pub fn release(thread: &str) -> Bytes {
+    let body = serde_json::json!({ "thread": thread });
+    encode(kind::RELEASE, 0, &serde_json::to_vec(&body).unwrap_or_default())
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]

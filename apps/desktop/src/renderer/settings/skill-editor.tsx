@@ -193,7 +193,7 @@ export function SkillEditorDialog({
       }}
       footer={
         <>
-          {formError && <ErrorNotice error={formError} />}
+          {formError && <ErrorNotice summary={formError} />}
           <button type="button" className="secondary" disabled={busy} onClick={onClose}>
             {t(readOnly ? 'Close' : 'Cancel')}
           </button>

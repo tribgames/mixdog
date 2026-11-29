@@ -178,8 +178,8 @@ fn check_sheet_cells(at: &str, cells: &[Value], violations: &mut Vec<Violation>)
         {
             push(violations, &cell_path, "cell.style must be an object when present");
         }
-        if cell.get("dataType").is_some_and(|data_type| data_type.as_str() != Some("text")) {
-            push(violations, &cell_path, "cell.dataType must be 'text' when present");
+        if cell.get("dataType").is_some_and(|data_type| !matches!(data_type.as_str(), Some("text" | "error"))) {
+            push(violations, &cell_path, "cell.dataType must be 'text' or 'error' when present");
         }
         if cell.get("note").is_some_and(|note| !note.is_string()) {
             push(violations, &cell_path, "cell.note must be a string when present");
@@ -360,7 +360,7 @@ mod tests {
                 "/sheet[S]/cell[B2]|cell path /x does not match its reference",
                 "/sheet[S]/cell[B2]|cell must report a value key",
                 "/sheet[S]/cell[B2]|cell.style must be an object when present",
-                "/sheet[S]/cell[B2]|cell.dataType must be 'text' when present",
+                "/sheet[S]/cell[B2]|cell.dataType must be 'text' or 'error' when present",
                 "/sheet[S]/cell[B2]|cell.note must be a string when present",
             ]
         );
@@ -434,5 +434,21 @@ mod tests {
             describe_office_snapshot_violations(&office_snapshot_contract_violations(&json!({ "format": "pptx" }), "pptx", false)),
             "/: slideCount must be a non-negative integer"
         );
+    }
+
+    #[test]
+    fn xlsx_error_cell_data_type_is_accepted() {
+        let document = json!({
+            "format": "xlsx",
+            "sheets": [{
+                "name": "Data",
+                "path": "/sheet[Data]",
+                "visibility": "visible",
+                "cells": [
+                    { "path": "/sheet[Data]/cell[A1]", "ref": "A1", "value": "#REF!", "dataType": "error", "style": {} }
+                ]
+            }]
+        });
+        assert!(messages(&document, "xlsx", false).is_empty());
     }
 }

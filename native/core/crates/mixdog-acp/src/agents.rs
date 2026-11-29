@@ -41,10 +41,6 @@ pub const DEFAULT_MODEL: &str = "default";
 /// How long a new turn waits for an agent to close a previously cancelled prompt before dropping the stuck session.
 const CANCEL_CLOSE_GRACE: Duration = Duration::from_secs(2);
 
-/// How long opening or reopening a session on an already-running shared server may wait before retiring that server
-/// as wedged and starting a fresh one.
-const SHARED_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// What happened to the account an agent's CLI is signed in with, as the core is told of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountEvent {
@@ -307,6 +303,9 @@ pub struct Agents {
     pub(crate) sessions: Mutex<HashMap<ThreadId, Arc<AgentSession>>>,
     /// The one server of each preset whose process serves all its sessions, by preset id, while it starts and runs.
     pub(crate) shared: Mutex<HashMap<String, crate::shared::SharedSlot>>,
+    /// The servers that left their preset's slot to the next one because each holds a session it could not release: each
+    /// serves only its own sessions until the last leaves it. Changed under `shared`'s lock.
+    pub(crate) draining: Mutex<Vec<Arc<crate::shared::SharedServer>>>,
     /// Held while `probe-cache.json` is read or replaced.
     pub(crate) probe_writes: tokio::sync::Semaphore,
     /// Held from a build's unpack until nothing of it writes any more ([`crate::registry::Unpacking`]).
@@ -322,8 +321,8 @@ pub struct Agents {
     pub(crate) stop_token: CancellationToken,
     /// The stops of shared servers under way, each resolving once its server has exited: the app's stop waits for them.
     pub(crate) stops: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    /// The threads whose agent is being started, each with its start's number.
-    pub(crate) opening: Mutex<HashMap<ThreadId, u64>>,
+    /// The threads whose agent is being started, each with its start: one that leaves this map ends where it stands.
+    pub(crate) opening: Mutex<HashMap<ThreadId, Start>>,
     /// The threads whose session a retired server held, each being reopened on a new server: a turn of the thread
     /// meanwhile waits for that reopen.
     resuming: Mutex<HashMap<ThreadId, Resuming>>,
@@ -351,7 +350,6 @@ pub struct Agents {
     /// The sessions' tools, handed to every agent started once they are bound; unbound, an agent is handed none.
     tools: OnceLock<Arc<dyn crate::mcp::SessionTools>>,
     cancel_close_grace_ms: AtomicU64,
-    shared_open_timeout_ms: AtomicU64,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -364,23 +362,37 @@ pub(crate) enum ExistingSession {
     Open { stored: Option<crate::runs::Stored>, abandoned: bool },
 }
 
+/// A thread's start of its agent as [`Agents::opening`] holds it: its number, and what fires once it leaves the map (the
+/// thread's close, a newer start, the end of a reopen), which ends the start where it stands.
+pub(crate) struct Start {
+    id: u64,
+    ended: CancellationToken,
+}
+
+impl Drop for Start {
+    fn drop(&mut self) {
+        self.ended.cancel();
+    }
+}
+
 /// One start of a thread's agent, for as long as it is the thread's current one.
 pub(crate) struct Opening<'a> {
     agents: &'a Agents,
     thread: ThreadId,
     id: u64,
+    ended: CancellationToken,
 }
 
 impl Opening<'_> {
     pub(crate) fn current(&self) -> bool {
-        lock(&self.agents.opening).get(&self.thread) == Some(&self.id)
+        lock(&self.agents.opening).get(&self.thread).is_some_and(|start| start.id == self.id)
     }
 }
 
 impl Drop for Opening<'_> {
     fn drop(&mut self) {
         let mut opening = lock(&self.agents.opening);
-        if opening.get(&self.thread) == Some(&self.id) {
+        if opening.get(&self.thread).is_some_and(|start| start.id == self.id) {
             opening.remove(&self.thread);
         }
     }
@@ -402,6 +414,7 @@ impl Agents {
             windows: Mutex::default(),
             sessions: Mutex::default(),
             shared: Mutex::default(),
+            draining: Mutex::default(),
             probe_writes: tokio::sync::Semaphore::new(1),
             unpacking: Arc::new(tokio::sync::Semaphore::new(1)),
             accounts: Mutex::default(),
@@ -422,7 +435,6 @@ impl Agents {
             wake: OnceLock::new(),
             tools: OnceLock::new(),
             cancel_close_grace_ms: AtomicU64::new(CANCEL_CLOSE_GRACE.as_millis() as u64),
-            shared_open_timeout_ms: AtomicU64::new(SHARED_OPEN_TIMEOUT.as_millis() as u64),
         })
     }
 
@@ -433,15 +445,6 @@ impl Agents {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_cancel_close_grace(&self, grace: Duration) {
         self.cancel_close_grace_ms.store(grace.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    fn shared_open_timeout(&self) -> Duration {
-        Duration::from_millis(self.shared_open_timeout_ms.load(std::sync::atomic::Ordering::Relaxed))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_shared_open_timeout(&self, timeout: Duration) {
-        self.shared_open_timeout_ms.store(timeout.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Binds the sessions' tools: every agent started from here on is handed its session's tool surface.
@@ -813,9 +816,7 @@ impl Agents {
         let _held = self.hold_shared(thread, preset);
         match self.resolve_running(thread, preset, &cwd, stored, rules.as_deref()).await? {
             ExistingSession::Reuse(running, _use) => Ok(running),
-            ExistingSession::Open { stored, abandoned } => {
-                self.open_session(thread, preset, cwd, stored, rules, abandoned).await.map(|(session, _use)| session)
-            }
+            ExistingSession::Open { stored, .. } => self.open_session(thread, preset, cwd, stored, rules).await.map(|(session, _use)| session),
         }
     }
 
@@ -887,8 +888,8 @@ impl Agents {
                 }
             }
             // A session reopened on its preset's shared server keeps the server running until the new one is on it,
-            // unless the detached session still has an unclosed prompt or pending cancel (let an empty server retire).
-            if running.preset.id == preset.id && !running.holds_cancelled_prompt() && !running.has_pending_cancel() {
+            // unless the detached session still has an unclosed prompt (let an empty server retire).
+            if running.preset.id == preset.id && !running.holds_cancelled_prompt() {
                 _held = running.hold_server();
             }
             self.end_process(thread);
@@ -899,8 +900,9 @@ impl Agents {
     /// Tracks `thread` in `Agents::opening` for the duration of a session spawn until registration or drop.
     pub(crate) fn begin_opening(&self, thread: ThreadId) -> Opening<'_> {
         let id = self.next_check.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        lock(&self.opening).insert(thread.clone(), id);
-        Opening { agents: self, thread, id }
+        let ended = CancellationToken::new();
+        lock(&self.opening).insert(thread.clone(), Start { id, ended: ended.clone() });
+        Opening { agents: self, thread, id, ended }
     }
 
     #[cfg(test)]
@@ -908,8 +910,8 @@ impl Agents {
         lock(&self.opening).len()
     }
 
-    /// Opens a fresh or reopened agent session for `thread`, bounding opens on an existing shared server so a
-    /// wedged server is retired and replaced instead of hanging indefinitely.
+    /// Opens a fresh or reopened agent session for `thread`. An open waits for the agent's answer however long it takes,
+    /// ended only by that answer, the end of the agent's process, or its caller's leaving.
     pub(crate) async fn open_session(
         self: &Arc<Self>,
         thread: &ThreadId,
@@ -917,7 +919,6 @@ impl Agents {
         cwd: AbsPath,
         stored: Option<crate::runs::Stored>,
         rules: Option<String>,
-        abandoned: bool,
     ) -> Result<(Arc<AgentSession>, Option<crate::shared::SessionUse>), Refusal> {
         if !self.enabled() {
             return Err(Refusal::Off);
@@ -927,11 +928,11 @@ impl Agents {
         }
         // A close of the thread while its agent starts ends the start: the agent it would hold is never kept.
         let opening = self.begin_opening(thread.clone());
-        self.open_as(opening, thread, preset, cwd, stored, rules, abandoned).await
+        self.open_as(opening, thread, preset, cwd, stored, rules).await
     }
 
-    /// [`Self::open_session`] as the thread's start `opening`.
-    #[allow(clippy::too_many_arguments, reason = "the open's own arguments and the start it is")]
+    /// [`Self::open_session`] as the thread's start `opening`, which ends where it stands once it is the thread's start no
+    /// more: what it began goes with it.
     async fn open_as(
         self: &Arc<Self>,
         opening: Opening<'_>,
@@ -940,7 +941,25 @@ impl Agents {
         cwd: AbsPath,
         stored: Option<crate::runs::Stored>,
         rules: Option<String>,
-        abandoned: bool,
+    ) -> Result<(Arc<AgentSession>, Option<crate::shared::SessionUse>), Refusal> {
+        let ended = opening.ended.clone();
+        tokio::select! {
+            biased;
+            // The feature's switch ends every start: such a start is refused as the switch refuses a new one.
+            () = ended.cancelled() => Err(if self.enabled() { Refusal::Closed } else { Refusal::Off }),
+            opened = self.open_while(&opening, thread, preset, cwd, stored, rules) => opened,
+        }
+    }
+
+    /// [`Self::open_as`] while `opening` is the thread's start.
+    async fn open_while(
+        self: &Arc<Self>,
+        opening: &Opening<'_>,
+        thread: &ThreadId,
+        preset: &AgentPreset,
+        cwd: AbsPath,
+        stored: Option<crate::runs::Stored>,
+        rules: Option<String>,
     ) -> Result<(Arc<AgentSession>, Option<crate::shared::SessionUse>), Refusal> {
         // The CLI is checked before its ACP mode is started: one too old for it is never run in it. The start is
         // held against an update of the CLI until the session is among those the update looks at.
@@ -994,74 +1013,37 @@ impl Agents {
                 AgentSession::open(self.parts.processes.clone(), self.parts.files.clone(), open, wake, make_on_exit()).await.map(|session| (session, None))
             }
             // The preset's one server, started by the first session that needs it, serves this one beside the others.
+            // An open that fails says why, and leaves the server as it is: only the server's exit ends it.
             ProcessScope::Shared => {
-                let mut result = Err(Fault::Start(format!("{} did not open a session in time", preset.label)));
-                for attempt in 0..2 {
-                    let attempt_deadline = (abandoned || attempt > 0).then(|| tokio::time::Instant::now() + self.shared_open_timeout());
-                    let serving = tokio::time::Instant::now();
-                    let (lease, existing) = match self.shared_server_bounded(preset, &program, attempt_deadline).await {
-                        Ok(found) => found,
-                        Err(fault) => {
-                            result = Err(fault);
-                            break;
+                let serving = tokio::time::Instant::now();
+                match self.shared_server(preset, &program).await {
+                    Ok((lease, existing)) => {
+                        mixdog_rt::turn_trace!(
+                            "[acp] {}'s shared server {} after {}ms",
+                            preset.id,
+                            if existing { "was running" } else { "started" },
+                            serving.elapsed().as_millis()
+                        );
+                        // A start the thread's close (or a reopen's end) ended while the server started opens nothing on it.
+                        if !opening.current() {
+                            return Err(Refusal::Closed);
                         }
-                    };
-                    mixdog_rt::turn_trace!(
-                        "[acp] {}'s shared server {} after {}ms",
-                        preset.id,
-                        if existing { "was running" } else { "started" },
-                        serving.elapsed().as_millis()
-                    );
-                    // A start the thread's close (or a reopen's end) ended while the server started opens nothing on it.
-                    if !opening.current() {
-                        return Err(Refusal::Closed);
+                        let open = Open {
+                            preset,
+                            program: &program,
+                            cwd,
+                            definitions: &self.parts.definitions,
+                            stored,
+                            rules,
+                            held,
+                            grants,
+                            handed: make_handed(),
+                            temp: None,
+                        };
+                        AgentSession::open_on_shared_owned(lease, open, wake, make_on_exit()).await.map(crate::session::OwnedSession::into_parts)
                     }
-                    let server = lease.server().clone();
-                    let open = Open {
-                        preset,
-                        program: &program,
-                        cwd: cwd.clone(),
-                        definitions: &self.parts.definitions,
-                        stored: stored.clone(),
-                        rules: rules.clone(),
-                        held: held.clone(),
-                        grants: grants.clone(),
-                        handed: make_handed(),
-                        temp: None,
-                    };
-                    // The deadline bounded the server's start; the open has the whole limit of its own, so a slow
-                    // start leaves a healthy server's `session/new` its time.
-                    let timeout = (attempt_deadline.is_some() || existing).then(|| self.shared_open_timeout());
-                    match AgentSession::open_on_shared_owned(lease, open, wake.clone(), make_on_exit(), timeout).await {
-                        Ok(owned) => {
-                            result = Ok(owned.into_parts());
-                            break;
-                        }
-                        Err(crate::session::OpenSharedError::TimedOut) => {
-                            tracing::warn!(
-                                "[acp] {}'s shared server did not open a session within {:?}: {}",
-                                preset.id,
-                                self.shared_open_timeout(),
-                                if existing && attempt == 0 { "replacing it" } else { "giving up" }
-                            );
-                            self.retire_wedged_shared(&server);
-                            if existing && attempt == 0 {
-                                continue;
-                            }
-                            result = Err(Fault::Start(format!("{} did not open a session in time", preset.label)));
-                            break;
-                        }
-                        Err(crate::session::OpenSharedError::Fault(Fault::Closed(_))) if existing && attempt == 0 => {
-                            self.retire_wedged_shared(&server);
-                            continue;
-                        }
-                        Err(crate::session::OpenSharedError::Fault(fault)) => {
-                            result = Err(fault);
-                            break;
-                        }
-                    }
+                    Err(fault) => Err(fault),
                 }
-                result
             }
         };
         let (session, use_guard) = match opened {
@@ -1150,15 +1132,13 @@ impl Agents {
     /// turn after.
     pub async fn unrun(&self, thread: &ThreadId, why: &str) {
         let Some(session) = self.running(thread) else { return };
-        session.abandon_waiting(&format!("The turn this was asked in did not start: {why}")).await;
+        session.abandon_waiting(&format!("The turn this was asked in did not start: {why}"));
     }
 
     /// Holds open the shared server `thread`'s session runs on, where it is `preset`'s, while the lease is kept: the
     /// session is about to be ended and another opened on the server.
     pub(crate) fn hold_shared(&self, thread: &ThreadId, preset: &AgentPreset) -> Option<crate::shared::Lease> {
-        self.running(thread)
-            .filter(|running| running.preset.id == preset.id && !running.holds_cancelled_prompt() && !running.has_pending_cancel())
-            .and_then(|running| running.hold_server())
+        self.running(thread).filter(|running| running.preset.id == preset.id && !running.holds_cancelled_prompt()).and_then(|running| running.hold_server())
     }
 
     pub(crate) fn abandon_shared(&self, preset: &AgentPreset, session_id: &str) {
@@ -1230,7 +1210,7 @@ impl Agents {
     fn stop_resuming(&self, thread: &ThreadId) {
         if let Some(resuming) = lock(&self.resuming).remove(thread) {
             let mut opening = lock(&self.opening);
-            if opening.get(thread) == Some(&resuming.opening) {
+            if opening.get(thread).is_some_and(|start| start.id == resuming.opening) {
                 opening.remove(thread);
             }
         }
@@ -1257,22 +1237,23 @@ impl Agents {
                     continue;
                 }
                 let id = self.next_check.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                opening.insert(thread.clone(), id);
+                let ended = CancellationToken::new();
+                opening.insert(thread.clone(), Start { id, ended: ended.clone() });
                 let done = CancellationToken::new();
                 resuming.insert(thread.clone(), Resuming { opening: id, done: done.clone() });
                 let stored = crate::runs::Stored { session_id: session.session_id.clone(), prompt: session.prompt.clone() };
-                reopens.push((thread.clone(), session.preset.clone(), session.cwd.clone(), stored, session.rules.clone(), id, done));
+                reopens.push((thread.clone(), session.preset.clone(), session.cwd.clone(), stored, session.rules.clone(), (id, ended), done));
             }
             (held, reopens)
         };
         for (_, session) in held {
             session.end();
         }
-        for (thread, preset, cwd, stored, rules, id, done) in reopens {
+        for (thread, preset, cwd, stored, rules, (id, ended), done) in reopens {
             let agents = self.clone();
             drop(mixdog_rt::spawn("acp.shared.reopen", mixdog_rt::TaskClass::Work, async move {
-                let opening = Opening { agents: &agents, thread: thread.clone(), id };
-                drop(agents.open_as(opening, &thread, &preset, cwd, Some(stored), rules, false).await);
+                let opening = Opening { agents: &agents, thread: thread.clone(), id, ended };
+                drop(agents.open_as(opening, &thread, &preset, cwd, Some(stored), rules).await);
                 {
                     let mut resuming = lock(&agents.resuming);
                     if resuming.get(&thread).is_some_and(|resuming| resuming.opening == id) {
@@ -1293,27 +1274,32 @@ impl Agents {
             return;
         }
         let id = self.next_check.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let let_go = CancellationToken::new();
         {
             let mut ahead = lock(&self.ahead);
             let slots = ahead.entry(thread.clone()).or_default();
             match slots.get(&preset.id) {
-                Some(AheadSlot::Starting(_)) => return,
+                Some(AheadSlot::Starting { .. }) => return,
                 Some(AheadSlot::Held(held)) if held.serves() => return,
-                _ => slots.insert(preset.id.clone(), AheadSlot::Starting(id)),
+                _ => slots.insert(preset.id.clone(), AheadSlot::Starting { id, _let_go: let_go.clone().drop_guard() }),
             };
         }
         let (agents, thread, preset) = (self.clone(), thread.clone(), preset.clone());
         drop(mixdog_rt::spawn("acp.shared.ahead", mixdog_rt::TaskClass::Work, async move {
             let started = async {
                 let (program, _starting) = agents.ready_program(&preset).await.ok()?;
-                let (lease, _) = agents.shared_server_bounded(&preset, &program, None).await.ok()?;
+                let (lease, _) = agents.shared_server(&preset, &program).await.ok()?;
                 lease.server().ahead()
-            }
-            .await;
+            };
+            let started = tokio::select! {
+                biased;
+                () = let_go.cancelled() => None,
+                started = started => started,
+            };
             // The thread let go of meanwhile keeps nothing: the hold ends here, and a server serving none retires.
             let mut ahead = lock(&agents.ahead);
             let Some(slots) = ahead.get_mut(&thread) else { return };
-            if !matches!(slots.get(&preset.id), Some(AheadSlot::Starting(slot)) if *slot == id) {
+            if !matches!(slots.get(&preset.id), Some(AheadSlot::Starting { id: slot, .. }) if *slot == id) {
                 return;
             }
             match started {
@@ -1381,8 +1367,11 @@ impl Agents {
 
 /// A thread's hold on a shared server it had started ahead.
 enum AheadSlot {
-    /// The start under way, by its id: one the thread let go of meanwhile is not kept.
-    Starting(u64),
+    /// The start under way, by its id: one the thread let go of meanwhile is not kept, and stops waiting for the server.
+    Starting {
+        id: u64,
+        _let_go: tokio_util::sync::DropGuard,
+    },
     Held(crate::shared::Ahead),
 }
 

@@ -485,7 +485,9 @@ test('a refused mutation shows its message in the card', async (t) => {
   });
   await view.click(view.q('.turn-changes-action'));
   await settle();
-  assert.match(view.q('.turn-changes-error').textContent, /Worktree moved on/);
+  // The runtime's uncoded refusal: the card's notice heads it, its text is behind Show details.
+  await view.click(view.q('.turn-changes-error [aria-expanded]'));
+  assert.match(view.q('.turn-changes-error .error-notice-details').textContent, /Worktree moved on/);
   assert.equal(view.q('.turn-changes-action').disabled, false);
 });
 
@@ -510,7 +512,9 @@ test('a mutation refused for a stale revision rereads the checkpoint so a retry 
   await settle();
   const reads = view.calls.filter((call) => call.capability === 'getTurnChanges');
   assert.equal(reads.length, 2, 'the refusal rereads the checkpoint');
-  assert.match(view.q('.turn-changes-error').textContent, /turn changes changed; refresh/, 'the error stays visible');
+  assert.ok(view.q('.turn-changes-error'), 'the error stays visible');
+  await view.click(view.q('.turn-changes-error [aria-expanded]'));
+  assert.match(view.q('.turn-changes-error .error-notice-details').textContent, /turn changes changed; refresh/);
   assert.equal(view.qa('.turn-changes-file')[1].dataset.reverted, 'true', 'the reread state is shown');
   await view.click(view.q('.turn-changes-action'));
   await settle();

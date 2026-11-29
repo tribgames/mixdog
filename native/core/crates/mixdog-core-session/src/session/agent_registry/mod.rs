@@ -2793,7 +2793,7 @@ impl LiveSessions for super::SessionDirectory {
     }
 
     fn has_live_work(&self, session: &str) -> bool {
-        self.running(session) || self.handle(&ThreadId::from(session)).is_some_and(|h| !h.cell.queued.load().is_empty())
+        self.running(session) || self.handle(&ThreadId::from(session)).is_some_and(|h| h.cell.queue_holds_work.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     fn runtime_stage(&self, session: &str) -> Option<String> {

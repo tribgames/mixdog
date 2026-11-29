@@ -114,7 +114,14 @@ impl ModelListing for Fetch {
             used.clone_into(&mut self.sampled.lock().unwrap());
         }
         let rows = self.answer.clone().map_err(|kind| ProviderError::new(kind, DeliveryState::NotSent))?;
-        Ok(ListedRoster { rows, provenance: if self.seed { Provenance::Seed } else { Provenance::Fetched }, identity: self.sampled.lock().unwrap().clone() })
+        Ok(ListedRoster {
+            rows,
+            provenance: if self.seed { Provenance::Seed } else { Provenance::Fetched },
+            identity: self.sampled.lock().unwrap().clone(),
+            cause: None,
+            rest: None,
+            on_published: None,
+        })
     }
 }
 
@@ -219,12 +226,12 @@ async fn an_expired_roster_is_fetched_again_and_replaced() {
 #[tokio::test]
 async fn a_failed_fetch_past_the_ttl_shows_no_list_and_leaves_the_file() {
     let first = setup(tempfile::tempdir().unwrap(), Some(listed()), FETCHED_AT);
-    assert!(first.source.listing().await.unwrap().stale.is_none(), "a fetched roster is not stale");
+    assert!(first.source.listing().await.unwrap().complete, "a fetched roster is the provider's whole answer");
     let before = first.file();
     let failing = setup(first.dir, None, FETCHED_AT + 30 * HOUR);
     let shown = failing.source.listing().await.unwrap();
     assert!(shown.rows.is_empty(), "the expired roster is not the answer");
-    assert!(shown.stale.is_some(), "and the list says why it is empty");
+    assert!(!shown.complete && shown.reason.is_some(), "and the list says why it is empty");
     assert_eq!(failing.fetches(), 1);
     assert_eq!(failing.file(), before, "the file is not rewritten by a failed fetch");
 }
@@ -233,7 +240,7 @@ async fn a_failed_fetch_past_the_ttl_shows_no_list_and_leaves_the_file() {
 async fn a_failed_fetch_with_no_roster_is_an_unavailable_list() {
     let none = setup(tempfile::tempdir().unwrap(), None, FETCHED_AT);
     let shown = none.source.listing().await.unwrap();
-    assert!(shown.rows.is_empty() && shown.stale.is_some());
+    assert!(shown.rows.is_empty() && !shown.complete && shown.reason.is_some());
 }
 
 /// A rejected credential shows no list, not even one kept within its TTL for an older client.
@@ -246,7 +253,8 @@ async fn a_rejected_credential_shows_no_list_not_a_kept_one() {
     rejected.answer = Err(ErrorKind::Auth);
     let rig = setup_with(first.dir, rejected, FETCHED_AT + HOUR, who("acct-a", "0.170.0"), RosterAccounts::default());
     let shown = rig.source.listing().await.unwrap();
-    assert!(shown.rows.is_empty() && shown.stale.is_some(), "the rejection shows no list");
+    assert!(shown.rows.is_empty() && !shown.complete, "the rejection shows no list");
+    assert_eq!(shown.reason.map(|reason| reason.kind), Some(ErrorKind::Auth), "and says it was refused");
     assert_eq!(rig.file(), before, "the last good roster stays on disk");
 }
 
@@ -258,7 +266,7 @@ async fn an_empty_answer_does_not_replace_a_roster_and_the_kept_roster_is_shown_
     let empty = setup(first.dir, Some(Vec::new()), FETCHED_AT + 30 * HOUR);
     let shown = empty.source.listing().await.unwrap();
     assert_eq!(ids(&shown.rows), ["gpt-6.2-astra"]);
-    assert!(shown.stale.is_some());
+    assert!(!shown.complete);
     assert_eq!(empty.file(), before, "a successful answer of nothing does not destroy the good list");
 }
 
@@ -272,7 +280,7 @@ async fn a_seed_is_never_written_and_never_replaces_a_fetched_roster() {
     let rig = setup_with(first.dir, seeded, FETCHED_AT + 30 * HOUR, first.identity.clone(), RosterAccounts::default());
     let shown = rig.source.listing().await.unwrap();
     assert_eq!(ids(&shown.rows), ["gpt-6.2-astra"]);
-    assert!(shown.stale.is_some());
+    assert!(!shown.complete);
     assert_eq!(rig.file(), before);
 
     // With nothing fetched before, the seed is what there is, and still nothing is written.
@@ -397,7 +405,7 @@ impl ModelListing for Switching {
         }
         let answer = self.answers.iter().find(|(who, _)| *who == identity).and_then(|(_, rows)| rows.clone());
         let rows = answer.ok_or_else(|| ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent))?;
-        Ok(ListedRoster { rows, provenance: Provenance::Fetched, identity })
+        Ok(ListedRoster::fetched(rows, identity))
     }
 }
 
@@ -431,7 +439,7 @@ async fn a_switch_during_a_failing_fetch_delivers_the_new_accounts_list() {
 
     let shown = listed.await.unwrap().unwrap();
     assert_eq!(ids(&shown.rows), ["gpt-9-private"], "the listing is B's");
-    assert!(shown.stale.is_none());
+    assert!(shown.complete);
     assert_eq!(*listing.fetched.lock().unwrap(), [a.clone(), b.clone()]);
     assert!(file_of(dir.path(), &b).exists() && !file_of(dir.path(), &a).exists(), "B's list is kept, A's discarded");
 }
@@ -490,7 +498,7 @@ impl ModelListing for MovesAfterSample {
     }
 
     async fn list_roster(&self) -> Result<ListedRoster, ProviderError> {
-        Ok(ListedRoster { rows: private_model("gpt-9-private"), provenance: Provenance::Fetched, identity: self.b.clone() })
+        Ok(ListedRoster::fetched(private_model("gpt-9-private"), self.b.clone()))
     }
 }
 

@@ -202,7 +202,8 @@ impl EvaluateDone {
 
     /// The reply of a script that may have changed the page: its result ahead of the fresh snapshot's reply.
     pub fn changed_reply(&self, snapshot: ToolReply) -> ToolReply {
-        ToolReply { text: format!("{}\n\n{}", self.result_text, snapshot.text), ..snapshot }
+        let text = if snapshot.text.is_empty() { self.result_text.clone() } else { format!("{}\n\n{}", self.result_text, snapshot.text) };
+        ToolReply { text, ..snapshot }
     }
 }
 
@@ -306,10 +307,12 @@ pub async fn evaluate(call: &PageCall<'_>, ctx: &ReplyContext<'_>, request: &Eva
     let timeout_ms = bounded_integer(input.get("timeoutMs"), 5_000, 500, 30_000) as u32;
     let max_chars = char_limit(input.get("maxChars"), EVALUATE_DEFAULT_CHARS, READ_MAX_CHARS);
     // A script that provably leaves the page alone keeps the refs the caller already holds, so its reply skips a snapshot that would
-    // repeat the last.
+    // repeat the last. Asking explicitly for `snapshot: "brief"` or `"full"` requests a fresh snapshot even when unchanged.
+    let asks_snapshot = matches!(input.get("snapshot").and_then(Value::as_str), Some("brief" | "full"));
     let keeps_refs = input.get("internalStep") != Some(&Value::Bool(true))
         && !request.has_postcondition
         && !request.has_screenshot_options
+        && !asks_snapshot
         && !SNAPSHOT_REQUEST_FIELDS.iter().any(|field| input.contains_key(*field))
         && request.refs.is_some();
 

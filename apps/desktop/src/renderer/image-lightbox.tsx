@@ -12,9 +12,9 @@ import {
 } from 'lucide-react';
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { showDesktopToast } from './desktop-toasts';
+import { showNoticeToast } from './desktop-toasts';
 import { setImageLightboxOpener } from './image-lightbox-host';
-import { fileDownloadFailureMessage, saveUrlOnDevice } from './file-download-transfer';
+import { fileDownloadFailureNotice, saveUrlOnDevice } from './file-download-transfer';
 import { t } from './i18n';
 import { DownloadSessionContext, startProjectFileDownload } from './project-file-download';
 import { isRemoteHostRenderer } from './remote-ui-projection';
@@ -96,7 +96,9 @@ function saveLightboxItem(sessionId: string, item: Pick<LightboxItem, 'src' | 'n
       await saveUrlOnDevice(item.src, item.name);
     }
   };
-  void run().catch((error: unknown) => showDesktopToast(fileDownloadFailureMessage(error), 'error'));
+  void run().catch((error: unknown) =>
+    showNoticeToast(fileDownloadFailureNotice(error, t("Couldn't save the image.")))
+  );
 }
 
 // One viewer mounted on demand for callers outside a React tree.

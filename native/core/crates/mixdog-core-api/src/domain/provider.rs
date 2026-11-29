@@ -1812,7 +1812,7 @@ impl StreamEvent {
 }
 // Errors (PW §3)
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum ErrorKind {
     Overloaded,
     RateLimited,
@@ -1895,7 +1895,20 @@ pub enum TransportFault {
     /// The provider answered, and the compressed body does not decode (a corrupt or cut compressed stream).
     CorruptBody,
 }
+/// Whether the connect's OS error `code` is a definite answer from the network rather than none: the peer refused the
+/// connection (nothing listens at the address), read through the platform's own mapping of the code (ECONNREFUSED on
+/// Linux and macOS, WSAECONNREFUSED on Windows). A timeout or an unreachable network or host states no answer.
+pub fn definite_os_answer(code: i32) -> bool {
+    std::io::Error::from_raw_os_error(code).kind() == std::io::ErrorKind::ConnectionRefused
+}
+
 impl TransportFault {
+    /// The network gave a definite answer to the connect ([`definite_os_answer`]). A connect that timed out or found no
+    /// route states none.
+    pub fn definite(&self) -> bool {
+        matches!(self, Self::Connect { os_code: Some(code) } if definite_os_answer(*code))
+    }
+
     /// The code Node gives the error of this fault (`error.code`, or its `cause`'s): `ECONNRESET` for a reset,
     /// `UND_ERR_SOCKET` for a peer that closed (undici's `SocketError`: "other side closed"), `ENOTFOUND` for a failed lookup,
     /// and for a connect or I/O failure the name of its OS error: `ECONNREFUSED`, `ETIMEDOUT` or `EPIPE`.
@@ -1918,6 +1931,29 @@ impl TransportFault {
                 _ => None,
             },
             _ => None,
+        }
+    }
+}
+
+/// The fault as a user reads it: what happened to the connection, with the code Node names for it where there is one.
+impl std::fmt::Display for TransportFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let code = self.errno_name().map(|code| format!(" ({code})")).unwrap_or_default();
+        match self {
+            Self::Connect { .. } => write!(f, "Could not connect to the server{code}"),
+            Self::Dns => write!(f, "The server's host name could not be resolved{code}"),
+            Self::Reset => write!(f, "The connection was reset{code}"),
+            Self::Closed => f.write_str("The server closed the connection before the response completed"),
+            Self::Tls => f.write_str("The secure connection could not be established"),
+            Self::H2GoAway { code } => write!(f, "The server closed the connection (HTTP/2 code {code})"),
+            Self::H2RstStream { code } => write!(f, "The server ended the request (HTTP/2 code {code})"),
+            Self::WsClose { code: Some(code) } => write!(f, "The WebSocket connection closed (code {code})"),
+            Self::WsClose { code: None } => f.write_str("The WebSocket connection closed"),
+            Self::KeepaliveExpired { .. } => f.write_str("The connection stopped responding"),
+            Self::TruncatedStream => f.write_str("The response ended before it was complete"),
+            Self::Io { .. } => write!(f, "The connection failed{code}"),
+            Self::TooManyEncodings => f.write_str("The response names more content encodings than are supported"),
+            Self::CorruptBody => f.write_str("The compressed response could not be decoded"),
         }
     }
 }
@@ -1971,6 +2007,7 @@ impl std::fmt::Debug for ProviderError {
             tail_refusal,
             image_refusal,
             fallback_model,
+            lasting,
         } = &*self.0;
         f.debug_struct("ProviderError")
             .field("kind", kind)
@@ -2007,6 +2044,7 @@ impl std::fmt::Debug for ProviderError {
             .field("tail_refusal", tail_refusal)
             .field("image_refusal", image_refusal)
             .field("fallback_model", fallback_model)
+            .field("lasting", lasting)
             .finish()
     }
 }
@@ -2127,6 +2165,10 @@ pub struct ProviderErrorFields {
     /// A ladder that ran elsewhere (the PC's, in the model-proxy client mode) ended this overload by naming the model to
     /// send again with; the loop's own decider takes that verdict as it stands.
     pub fallback_model: Option<Box<str>>,
+    /// The cause stays until the user acts on it (a configuration, a credential file or an endpoint to correct) though the
+    /// kind leaves it open or transient to the send's retry ladder. Set where the cause arises; read through
+    /// [`ProviderError::user_can_act`].
+    pub lasting: bool,
 }
 impl ProviderError {
     /// A request whose images were not all carried: nothing was sent, and the message names every blocker.
@@ -2190,7 +2232,15 @@ impl ProviderError {
             tail_refusal: None,
             image_refusal: None,
             fallback_model: None,
+            lasting: false,
         }))
+    }
+
+    /// The user can act on this failure: it comes back unchanged until they do (a kind the retry ladder surfaces, or a
+    /// cause marked [`ProviderErrorFields::lasting`]), unlike one that passes by itself (a lost connection, a timeout, a
+    /// busy provider).
+    pub fn user_can_act(&self) -> bool {
+        self.kind.is_deterministic() || self.lasting
     }
 
     /// The message, moved out of the error.
@@ -2198,8 +2248,11 @@ impl ProviderError {
         self.0.message
     }
 
+    /// A failure of the link. One the network answered definitely ([`TransportFault::definite`]) is the user's to fix and
+    /// lasts; a timeout, a reset or a lost connection passes.
     pub fn transport(fault: TransportFault, delivery: DeliveryState) -> Self {
         let mut err = Self::new(ErrorKind::Transient, delivery);
+        err.lasting = fault.definite();
         err.transport = Some(fault);
         err
     }
@@ -2683,7 +2736,7 @@ pub trait ModelListing: Send + Sync {
             error.message = "the signed-in account changed while the model list was being fetched".to_owned();
             return Err(error);
         }
-        Ok(ListedRoster { rows, provenance: Provenance::Fetched, identity })
+        Ok(ListedRoster::fetched(rows, identity))
     }
 
     /// Who the listing is for now: the roster a catalog keeps on disk is that identity's alone. A provider whose listing
@@ -2701,16 +2754,101 @@ pub trait ModelListing: Send + Sync {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provenance {
     Fetched,
+    /// Rows standing in for a listing that could not be completed (the provider's seed, or nothing).
     Seed,
-    Proxied { complete: bool },
+    Proxied {
+        complete: bool,
+    },
+    /// The rows the provider stated, without the catalog that completes them. Never stored and never shown over a kept
+    /// roster; [`ListedRoster::rest`] completes the same answer once that catalog is there.
+    Partial,
 }
 
-/// One fetch of a roster: its rows, whether the provider stated them, and whose credential asked.
+/// One fetch of a roster: its rows, whether the provider stated them, why not, and whose credential asked.
 #[derive(Clone, Debug)]
 pub struct ListedRoster {
     pub rows: Vec<ModelRecord>,
     pub provenance: Provenance,
     pub identity: RosterIdentity,
+    /// Why `rows` are not the provider's whole answer, as the listing stated it where the cause arose; `None` for a whole
+    /// answer, or one that stated none (a provider that answered with nothing).
+    pub cause: Option<ProviderError>,
+    /// For a [`Provenance::Partial`] roster: the whole roster of the same answer, once what it lacked is there.
+    pub rest: Option<RosterRest>,
+    /// What the listing's adapter takes on with this roster, once the catalog publishes it.
+    pub on_published: Option<RosterEffect>,
+}
+
+impl ListedRoster {
+    /// The provider's whole answer.
+    pub fn fetched(rows: Vec<ModelRecord>, identity: RosterIdentity) -> Self {
+        Self { rows, provenance: Provenance::Fetched, identity, cause: None, rest: None, on_published: None }
+    }
+
+    pub fn with_effect(mut self, effect: RosterEffect) -> Self {
+        self.on_published = Some(effect);
+        self
+    }
+}
+
+/// The state a listing's adapter takes on with a roster (the wires its models ride on, the rows its readers describe). A
+/// listing only computes its answer; the catalog runs this where the answer is published, so a result a later one overtook,
+/// or one of an account no longer signed in, changes nothing.
+#[derive(Clone)]
+pub struct RosterEffect(Arc<dyn Fn() + Send + Sync>);
+
+impl RosterEffect {
+    pub fn new(effect: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(effect))
+    }
+
+    pub fn run(&self) {
+        (self.0)();
+    }
+
+    /// This effect, then `next`.
+    pub fn then(self, next: Option<Self>) -> Self {
+        match next {
+            Some(next) => Self::new(move || {
+                self.run();
+                next.run();
+            }),
+            None => self,
+        }
+    }
+}
+
+impl std::fmt::Debug for RosterEffect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RosterEffect")
+    }
+}
+
+type RosterRestFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Option<ListedRoster>> + Send>>;
+type RosterRestFn = Arc<dyn Fn() -> RosterRestFuture + Send + Sync>;
+
+/// The rest of a partial roster: the whole roster of the same answer (the same response, account and identity), or `None`
+/// while what it lacked still cannot be read. Shared by clones; the work runs where it is awaited.
+#[derive(Clone)]
+pub struct RosterRest(RosterRestFn);
+
+impl RosterRest {
+    pub fn new<F>(rest: impl Fn() -> F + Send + Sync + 'static) -> Self
+    where
+        F: std::future::Future<Output = Option<ListedRoster>> + Send + 'static,
+    {
+        Self(Arc::new(move || Box::pin(rest())))
+    }
+
+    pub async fn complete(&self) -> Option<ListedRoster> {
+        (self.0)().await
+    }
+}
+
+impl std::fmt::Debug for RosterRest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RosterRest")
+    }
 }
 
 /// What a saved roster belongs to (`RosterIdentity`): the credential's account (an opaque fingerprint), the endpoint it

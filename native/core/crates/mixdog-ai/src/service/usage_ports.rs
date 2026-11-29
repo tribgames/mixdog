@@ -306,32 +306,31 @@ impl ProviderUsageSource {
 }
 
 /// `ensureAuth()` of the command-code provider: no file, an unreadable one or a blank key.
-const COMMAND_CODE_SIGNED_OUT: &str = "[command-code-oauth] credentials not found — open /providers in mixdog to sign in first";
+const COMMAND_CODE_SIGNED_OUT: &str = "Command Code credentials not found — sign in first in Providers";
 
 /// `ensureAuth()` of the Muse Code provider: no file, an unreadable one, or a pair with a blank token.
-const MUSE_SIGNED_OUT: &str = "[muse-code-oauth] credentials not found — open /providers in mixdog to sign in first";
+const MUSE_SIGNED_OUT: &str = "Muse Code credentials not found — sign in first in Providers";
 
 /// `reauthError(detail, status)` of `muse-code-oauth.mjs`.
 fn muse_reauth(detail: &str, status: u16) -> UsageError {
-    UsageError { status: Some(status), message: format!("[muse-code-oauth] {detail} — open /providers in mixdog to sign in again") }
+    UsageError { status: Some(status), message: format!("Muse Code: {detail} — sign in again in Providers") }
 }
 
 /// `ensureAuth()` of the OpenCode Go provider: no file, an unreadable one, or a pair with a blank token.
-const OPENCODE_SIGNED_OUT: &str = "[opencode-go-oauth] credentials not found — open /providers in mixdog to sign in first";
+const OPENCODE_SIGNED_OUT: &str = "OpenCode Go OAuth credentials not found — sign in first in Providers";
 
 /// `openCodeGoReauthError(detail, status)`.
 fn opencode_reauth(detail: &str, status: u16) -> UsageError {
     let shown = if detail.is_empty() { String::new() } else { format!(" ({detail})") };
-    UsageError {
-        status: Some(status),
-        message: format!("[opencode-go-oauth] invalid_grant: OpenCode sign-in expired{shown} — open /providers in mixdog to sign in again"),
-    }
+    UsageError { status: Some(status), message: format!("OpenCode Go OAuth sign-in expired{shown} — sign in again in Providers") }
 }
 
 fn opencode_failure(error: RefreshError) -> UsageError {
     match error {
         RefreshError::Reauth(detail, status) => opencode_reauth(&detail, status),
-        RefreshError::Failed(message, status) => UsageError { status, message: format!("[opencode-go-oauth] {message}") },
+        RefreshError::Failed(message, status) => UsageError { status, message: format!("OpenCode Go OAuth: {message}") },
+        RefreshError::Lasting(message) => UsageError { status: None, message: format!("OpenCode Go OAuth: {message}") },
+        RefreshError::Unreached(error) => UsageError { status: error.status, message: format!("OpenCode Go OAuth: token refresh: {}", error.message) },
     }
 }
 
@@ -359,9 +358,9 @@ impl ProviderUsageSource {
         let Some(Held::Antigravity(auth)) = self.held(usage_antigravity::PROVIDER_ID, account_id)? else { unreachable!("the provider is held") };
         // `ensureAccessToken` throws a plain `Error` (no status) when nothing is signed in. The turn path's auth types
         // that same failure as a 401 re-auth, so the usage read tells it apart by asking for the sign-in first.
-        auth.current().await.map_err(|error| UsageError::new(format!("[antigravity-oauth] {}", error.message)))?;
+        auth.current().await.map_err(|error| UsageError::new(format!("Antigravity OAuth: {}", error.message)))?;
         let (authorization, tokens) =
-            auth.authorized().await.map_err(|error| UsageError { status: error.status, message: format!("[antigravity-oauth] {}", error.message) })?;
+            auth.authorized().await.map_err(|error| UsageError { status: error.status, message: format!("Antigravity OAuth: {}", error.message) })?;
         *sent = Some(UsageAuth::plain(tokens.to_json()));
         let bearer = authorization.headers.into_iter().find(|(name, _)| name == "authorization").map(|(_, value)| value).unwrap_or_default();
         let headers = vec![
@@ -374,7 +373,7 @@ impl ProviderUsageSource {
         let reply = RoutedUsageHttp::new(self.http.clone()).post_json(usage_antigravity::QUOTA_URL, &headers, &body, timeout).await?;
         if !(200..300).contains(&reply.status) {
             let detail = slice_utf16(&scrub_oauth_secrets(&reply.body, &[]), 300);
-            return Err(UsageError::new(format!("[antigravity-oauth] retrieveUserQuotaSummary failed: {} {detail}", reply.status)));
+            return Err(UsageError::new(format!("Antigravity OAuth quota request failed ({}): {detail}", reply.status)));
         }
         let summary: Value = serde_json::from_str(&reply.body)
             .map_err(|error| UsageError::new(mixdog_js::v8_json_parse_error(&reply.body).unwrap_or_else(|| error.to_string())))?;
@@ -560,7 +559,7 @@ impl ProviderUsageSource {
                 if identity(next.account_id.as_deref()) != identity(tokens.account_id.as_deref())
                     || identity(next.org_id.as_deref()) != identity(tokens.org_id.as_deref())
                 {
-                    return Err(UsageError::new("[opencode-go-oauth] the OpenCode sign-in changed during the request"));
+                    return Err(UsageError::new("The OpenCode sign-in changed during the request"));
                 }
                 *sent = stored_auth(&next);
                 match self.opencode_status(&next).await {
@@ -593,14 +592,13 @@ impl ProviderUsageSource {
             let detail = slice_utf16(js_trim(&scrub_oauth_secrets(&reply.body, &[key])), 300);
             let detail = if detail.is_empty() { String::new() } else { format!(": {detail}") };
             let message = if reply.status == 401 {
-                format!("[command-code-oauth] API key rejected (401) — open /providers in mixdog to sign in again{detail}")
+                format!("Command Code API key rejected (401) — sign in again in Providers{detail}")
             } else {
-                format!("[command-code-oauth] /alpha/billing/credits {}{detail}", reply.status)
+                format!("Command Code billing credits request failed ({}){detail}", reply.status)
             };
             return Err(UsageError { status: Some(reply.status), message });
         }
-        let body: Value =
-            serde_json::from_str(&reply.body).map_err(|_| UsageError::new("[command-code-oauth] /alpha/billing/credits returned invalid JSON"))?;
+        let body: Value = serde_json::from_str(&reply.body).map_err(|_| UsageError::new("Command Code billing credits response was not valid JSON"))?;
         Ok(usage_command_code::snapshot(&body, js_trim(&stored.user_id), now_ms()))
     }
 }

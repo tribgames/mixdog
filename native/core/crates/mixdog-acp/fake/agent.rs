@@ -1,7 +1,8 @@
 //! A stdio ACP agent for the integration suite. `--version` prints `FAKE_AGENT_VERSION`; `acp`
 //! serves the protocol, and the first word of a prompt chooses what the turn does: `stream`
 //! (thought, text, two tool calls, a plan), `permission` (asks before a call), `hang` (works until
-//! cancelled), `mute` (answers nothing until cancelled), `background` (ends its turn with a call
+//! cancelled), `mute` (answers nothing until cancelled), `hold <name>` (says it works, and answers once the test it tells
+//! `hold <name>` lets it go on, while it serves its other sessions), `background` (ends its turn with a call
 //! running, then replies on its own), `read <path>` (reads a file through the client), `whoami`
 //! (reports how it was started), `meta` (the `_meta` its session was opened with), and `servers`, `tools`,
 //! `tool <name> <json>` and `calls` (several such calls in one turn) (what the session's MCP server hands it), `cwd`
@@ -84,6 +85,8 @@ struct Agent {
     sessions: HashMap<String, Session>,
     /// How many sessions it opened: the next one is numbered after them.
     numbered: u64,
+    /// How many sessions it reopened.
+    reopens: u64,
     /// The session the message being handled is of.
     current: String,
     /// The requests of the agent's the client has not answered, each with its session.
@@ -165,6 +168,21 @@ fn wait_for(name: &str) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
+}
+
+/// Tells the test `line` as it happens, on a connection of its own to the address `FAKE_AGENT_EVENTS` names, and where
+/// `held` waits there until the test lets it go on (its word, or the end of the connection): an event the test waits for,
+/// never a file either side polls. Nothing is told where nobody listens.
+fn told(line: &str, held: bool) {
+    let Some(mut stream) = setting("FAKE_AGENT_EVENTS").and_then(|address| std::net::TcpStream::connect(address).ok()) else { return };
+    if stream.write_all(format!("{line}\n").as_bytes()).is_ok() && held {
+        let _ = std::io::BufReader::new(stream).read_line(&mut String::new());
+    }
+}
+
+/// Whether this process holds its `nth`-numbered `what` back: `FAKE_AGENT_HOLD_<WHAT>` names which (a number, from 1).
+fn holds(what: &str, nth: u64) -> bool {
+    setting(&format!("FAKE_AGENT_HOLD_{what}")).and_then(|held| held.parse::<u64>().ok()) == Some(nth)
 }
 
 /// A file of the official server's home (`GEMINI_HOME`), under its own folder there.
@@ -1100,6 +1118,18 @@ impl Agent {
                 self.end(&id);
             }
             "mute" => self.session().muted = Some(id),
+            // A model at work for as long as it takes: the turn says it works, tells the test `hold <rest>` and answers once
+            // the test lets it go on, while the agent goes on serving its other sessions.
+            "hold" => {
+                self.say("working");
+                let (session, name) = (self.current.clone(), rest.lines().next().unwrap_or_default().trim().to_owned());
+                std::thread::spawn(move || {
+                    told(&format!("hold {name}"), true);
+                    let done = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " done" } });
+                    send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": done } }));
+                    answer(&id, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 10, "outputTokens": 5, "cachedReadTokens": 2 } }));
+                });
+            }
             // A turn that ends with a call left running, which ends when a muted prompt is cancelled.
             "keep" => {
                 self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "k1", "title": "Watch", "kind": "execute", "status": "in_progress" }));
@@ -1280,7 +1310,9 @@ impl Agent {
         self.current = session;
         if matches!(what, Asked::Permission | Asked::ApprovedThenCompact { .. } | Asked::PendingPermComplete | Asked::SubagentChildPerm) {
             let outcome = &message["result"]["outcome"];
-            log(&format!("permission answered {} {}", self.current, outcome["outcome"].as_str().unwrap_or_default()));
+            let answered = format!("permission answered {} {}", self.current, outcome["outcome"].as_str().unwrap_or_default());
+            log(&answered);
+            told(&answered, false);
         }
         let Some(prompt) = self.session().asked.take() else { return };
         match what {
@@ -1513,37 +1545,43 @@ impl Agent {
             "initialize" => {
                 wait_for("FAKE_AGENT_INIT_UNTIL");
                 self.client = params["clientCapabilities"].clone();
-                answer(
-                    &id,
-                    json!({
-                        "protocolVersion": 1,
-                        "agentCapabilities": {
-                            "loadSession": true,
-                            // `FAKE_AGENT_STDIO_MCP`: an agent that starts its MCP servers as programs only.
-                            "mcpCapabilities": { "http": setting("FAKE_AGENT_STDIO_MCP").is_none() },
-                            // `FAKE_AGENT_EMBEDDED`: an agent that takes a file's text as an embedded resource.
-                            "promptCapabilities": { "image": setting("FAKE_AGENT_NO_IMAGES").is_none(), "embeddedContext": setting("FAKE_AGENT_EMBEDDED").is_some() },
-                            // `FAKE_AGENT_CLOSE_NULL`: an agent that states the close it does not offer as `null`.
-                            "sessionCapabilities": if setting("FAKE_AGENT_CLOSE_NULL").is_some() {
-                                json!({ "resume": {}, "close": null })
-                            } else if official() {
-                                json!({ "resume": {} })
-                            } else {
-                                json!({ "resume": {}, "close": {} })
-                            },
-                            // `FAKE_AGENT_NO_LOGOUT`: an agent that cannot be signed out through the protocol.
-                            "auth": if setting("FAKE_AGENT_NO_LOGOUT").is_some() { json!({}) } else { json!({ "logout": {} }) },
-                            // `FAKE_AGENT_NO_APPEND`: an agent whose system prompt takes nothing from its client.
-                            "_meta": { "antigravity": { "systemPrompt": { "append": setting("FAKE_AGENT_NO_APPEND").is_none() } } },
-                        },
-                        "agentInfo": { "name": "fake", "version": version() },
-                        "authMethods": if official() {
-                            json!([{ "id": "oauth-personal", "name": "Sign in with Google" }, { "id": "gemini-api-key", "name": "Use a Gemini API key" }])
+                let initialized = json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": true,
+                        // `FAKE_AGENT_STDIO_MCP`: an agent that starts its MCP servers as programs only.
+                        "mcpCapabilities": { "http": setting("FAKE_AGENT_STDIO_MCP").is_none() },
+                        // `FAKE_AGENT_EMBEDDED`: an agent that takes a file's text as an embedded resource.
+                        "promptCapabilities": { "image": setting("FAKE_AGENT_NO_IMAGES").is_none(), "embeddedContext": setting("FAKE_AGENT_EMBEDDED").is_some() },
+                        // `FAKE_AGENT_CLOSE_NULL`: an agent that states the close it does not offer as `null`.
+                        "sessionCapabilities": if setting("FAKE_AGENT_CLOSE_NULL").is_some() {
+                            json!({ "resume": {}, "close": null })
+                        } else if official() {
+                            json!({ "resume": {} })
                         } else {
-                            json!([])
+                            json!({ "resume": {}, "close": {} })
                         },
-                    }),
-                );
+                        // `FAKE_AGENT_NO_LOGOUT`: an agent that cannot be signed out through the protocol.
+                        "auth": if setting("FAKE_AGENT_NO_LOGOUT").is_some() { json!({}) } else { json!({ "logout": {} }) },
+                        // `FAKE_AGENT_NO_APPEND`: an agent whose system prompt takes nothing from its client.
+                        "_meta": { "antigravity": { "systemPrompt": { "append": setting("FAKE_AGENT_NO_APPEND").is_none() } } },
+                    },
+                    "agentInfo": { "name": "fake", "version": version() },
+                    "authMethods": if official() {
+                        json!([{ "id": "oauth-personal", "name": "Sign in with Google" }, { "id": "gemini-api-key", "name": "Use a Gemini API key" }])
+                    } else {
+                        json!([])
+                    },
+                });
+                // `FAKE_AGENT_HOLD_INIT=1`: `initialize` is answered once the test lets it go on, while the agent reads on.
+                if holds("INIT", 1) {
+                    std::thread::spawn(move || {
+                        told("held initialize", true);
+                        answer(&id, initialized);
+                    });
+                } else {
+                    answer(&id, initialized);
+                }
             }
             // The official server's sign-in: it names the page on its stderr and answers once the user signed in there
             // (`FAKE_AGENT_AUTH_HANGS`: never; `FAKE_AGENT_AUTH_FAILS`: with that error), its sign-in kept in its home.
@@ -1598,7 +1636,10 @@ impl Agent {
             "session/new" if setting("FAKE_AGENT_SILENT_NEW").is_some() => {}
             // `FAKE_AGENT_SILENT_CLOSE`: a close of a session that took a prompt is never answered.
             "session/close" if setting("FAKE_AGENT_SILENT_CLOSE").is_some() && self.session().prompted => {}
-            "session/close" => answer(&id, json!({})),
+            "session/close" => {
+                told(&format!("session/close {}", self.current), false);
+                answer(&id, json!({}));
+            }
             // The protocol's sign-out: the CLI forgets its own sign-in (`FAKE_AGENT_SIGNED_OUT_FILE` says it did).
             "logout" => {
                 wait_for("FAKE_AGENT_LOGOUT_UNTIL");
@@ -1621,17 +1662,31 @@ impl Agent {
                 if setting("FAKE_AGENT_EARLY_UPDATE").is_some() {
                     self.update(json!({ "sessionUpdate": "usage_update", "used": 7, "size": 700 }));
                 }
-                answer(
-                    &id,
-                    json!({
-                        "sessionId": self.current,
-                        // `FAKE_AGENT_MODELS`: the models listed (a JSON array of `{modelId, name}`) in place of the two,
-                        // or of the official server's one Gemini model.
-                        // `FAKE_AGENT_PLAN`: the plan the signed-in account is on.
-                        "_meta": { "antigravity": { "tier": setting("FAKE_AGENT_PLAN").map_or(Value::Null, |name| json!({ "name": name, "id": "a-tier" })) } },
-                        "models": { "currentModelId": "m1", "availableModels": setting("FAKE_AGENT_MODELS").and_then(|listed| serde_json::from_str::<Value>(&listed).ok()).unwrap_or_else(|| if official() { json!([{ "modelId": "gemini-a", "name": "Gemini A" }]) } else { json!([{ "modelId": "m1", "name": "Model One" }, { "modelId": "m2", "name": "Model Two" }]) }) },
-                    }),
-                );
+                let opened = json!({
+                    "sessionId": self.current,
+                    // `FAKE_AGENT_MODELS`: the models listed (a JSON array of `{modelId, name}`) in place of the two,
+                    // or of the official server's one Gemini model.
+                    // `FAKE_AGENT_PLAN`: the plan the signed-in account is on.
+                    "_meta": { "antigravity": { "tier": setting("FAKE_AGENT_PLAN").map_or(Value::Null, |name| json!({ "name": name, "id": "a-tier" })) } },
+                    "models": { "currentModelId": "m1", "availableModels": setting("FAKE_AGENT_MODELS").and_then(|listed| serde_json::from_str::<Value>(&listed).ok()).unwrap_or_else(|| if official() { json!([{ "modelId": "gemini-a", "name": "Gemini A" }]) } else { json!([{ "modelId": "m1", "name": "Model One" }, { "modelId": "m2", "name": "Model Two" }]) }) },
+                });
+                // `FAKE_AGENT_HOLD_NEW` (a number): the session the process opens that many-th is answered once the test
+                // lets it go on, while the agent reads on and serves its other sessions.
+                if holds("NEW", self.numbered) {
+                    log(&format!("held session/new {id}"));
+                    std::thread::spawn(move || {
+                        told(&format!("held session/new {id}"), true);
+                        answer(&id, opened);
+                        told(&format!("answered session/new {id}"), false);
+                    });
+                } else {
+                    answer(&id, opened);
+                }
+            }
+            // A request it is told its client gave up, by the request's id: this agent answers it all the same.
+            "$/cancel_request" => {
+                log(&format!("$/cancel_request {}", params["requestId"]));
+                told(&format!("$/cancel_request {}", params["requestId"]), false);
             }
             // `FAKE_AGENT_FORGETS`: a server that kept nothing of the sessions an earlier process of it held, and never gives
             // a new session the id of one it was asked for.
@@ -1655,7 +1710,19 @@ impl Agent {
                 let session = self.session();
                 session.resumed = method == "session/resume";
                 session.loaded = method == "session/load";
-                answer(&id, json!({}));
+                self.reopens += 1;
+                // `FAKE_AGENT_HOLD_REOPEN` (a number): the process's reopen that many-th is answered once the test lets it
+                // go on, while the agent reads on.
+                if holds("REOPEN", self.reopens) {
+                    let held = format!("held {method} {} {id}", self.current);
+                    std::thread::spawn(move || {
+                        told(&held, true);
+                        answer(&id, json!({}));
+                        told(&held.replacen("held", "answered", 1), false);
+                    });
+                } else {
+                    answer(&id, json!({}));
+                }
             }
             // A model request that is never answered.
             "session/set_model" if setting("FAKE_AGENT_SILENT_MODEL").is_some() => {}
@@ -1754,6 +1821,35 @@ fn login() {
     }
 }
 
+/// How much of one line the agent reads before `FAKE_AGENT_HOLD_LONG` holds it: more than any line of its client's but a
+/// prompt or a file that long.
+const LONG_LINE: usize = 64 * 1024;
+
+/// The next line of the agent's input, `None` at its end. Where `holds`, the first line longer than [`LONG_LINE`] is held
+/// once that much of it is read, the rest left in the input, until the test lets the agent read on.
+fn next_line(input: &mut impl BufRead, holds: &mut bool) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    loop {
+        let read = input.fill_buf().ok()?;
+        if read.is_empty() {
+            return (!line.is_empty()).then_some(line);
+        }
+        let (taken, ends) = match read.iter().position(|&byte| byte == b'\n') {
+            Some(end) => (end + 1, true),
+            None => (read.len(), false),
+        };
+        line.extend_from_slice(&read[..taken]);
+        input.consume(taken);
+        if ends {
+            return Some(line);
+        }
+        if *holds && line.len() > LONG_LINE {
+            *holds = false;
+            told("a long line arrives", true);
+        }
+    }
+}
+
 fn main() {
     run(std::env::args().skip(1).collect());
 }
@@ -1838,9 +1934,10 @@ pub fn run(args: Vec<String>) {
         std::fs::write(file, child.id().to_string()).unwrap();
     }
     let mut agent = Agent::default();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        if let Ok(message) = serde_json::from_str::<Value>(&line) {
+    let mut input = std::io::stdin().lock();
+    let mut holds_long = setting("FAKE_AGENT_HOLD_LONG").is_some();
+    while let Some(line) = next_line(&mut input, &mut holds_long) {
+        if let Ok(message) = serde_json::from_slice::<Value>(&line) {
             agent.handle(&message);
         }
     }

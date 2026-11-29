@@ -347,3 +347,83 @@ async fn an_automation_that_is_not_listed_is_not_found() {
     let message = refusal("delete_automation", json!({"automationKind": "schedule", "name": "nope"}), AccessScope::Human).await;
     assert_eq!(message, "Automation entry not found");
 }
+
+#[tokio::test]
+async fn save_automation_receipt_compacts_instructions_and_status_schedules_requires_detail_for_full_text() {
+    let prompt = "Run daily checks and summarize";
+    let state = json!({"schedules": [{"name": "daily", "owner": "reviewer", "time": "0 9 * * *", "instructions": prompt}], "webhooks": []});
+    let setup = setup_over(state);
+
+    let receipt = setup
+        .run(
+            "save_automation",
+            &json!({"automationKind": "schedule", "entry": {"name": "daily", "overwrite": true}}),
+            &ThreadId::from("t"),
+            &AccessScope::Human,
+        )
+        .await
+        .unwrap();
+    assert!(receipt.get("instructions").is_none(), "save receipt should omit full instructions: {receipt}");
+    assert_eq!(receipt["instructionsChars"], prompt.chars().count());
+
+    let compact = setup.status_with_detail("schedules", false).await.unwrap();
+    assert!(compact["entries"][0].get("instructions").is_none(), "compact status omits instructions: {compact}");
+    assert_eq!(compact["entries"][0]["instructionsChars"], prompt.chars().count());
+
+    let detailed = setup.status_with_detail("schedules", true).await.unwrap();
+    assert_eq!(detailed["entries"][0]["instructions"], prompt);
+}
+
+#[tokio::test]
+async fn duplicate_schedule_without_overwrite_suggests_overwrite_true() {
+    struct DuplicateAdmin;
+    #[async_trait]
+    impl AutomationAdmin for DuplicateAdmin {
+        async fn get_channel_setup(&self) -> Result<Value, String> {
+            Ok(json!({"schedules": [{"name": "daily", "owner": "reviewer"}], "webhooks": []}))
+        }
+        async fn save_schedule(&self, _: &Value) -> Result<Value, String> {
+            Err("schedule \"daily\" already exists".into())
+        }
+        async fn save_webhook(&self, entry: &Value) -> Result<Value, String> {
+            Ok(entry.clone())
+        }
+        async fn delete_schedule(&self, name: &str) -> Result<Value, String> {
+            Ok(json!({"name": name, "deleted": true}))
+        }
+        async fn delete_webhook(&self, name: &str) -> Result<Value, String> {
+            Ok(json!({"name": name, "deleted": true}))
+        }
+        async fn set_schedule_enabled(&self, name: &str, _: Option<&Value>) -> Result<Value, String> {
+            Ok(json!({"name": name, "enabled": true}))
+        }
+        async fn set_webhook_enabled(&self, name: &str, _: Option<&Value>) -> Result<Value, String> {
+            Ok(json!({"name": name, "enabled": true}))
+        }
+        async fn run_schedule_now(&self, _: &str) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        async fn run_webhook_now(&self, _: &str) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        async fn set_webhook_config(&self, _: Option<&Value>) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+    }
+
+    let setup = AutomationSetup::new(Arc::new(DuplicateAdmin), Arc::new(Agents));
+    let err = setup
+        .run(
+            "save_automation",
+            &json!({"automationKind": "schedule", "entry": {"name": "daily", "time": "0 9 * * *", "instructions": "x"}}),
+            &ThreadId::from("t"),
+            &AccessScope::Human,
+        )
+        .await
+        .unwrap_err();
+    let msg = match err {
+        PortError::Failed { message, .. } => message,
+        other => panic!("{other:?}"),
+    };
+    assert!(msg.contains("already exists") && msg.contains("Pass entry.overwrite: true to update it."), "{msg}");
+}

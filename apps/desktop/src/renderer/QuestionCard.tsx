@@ -331,7 +331,7 @@ export function QuestionCard({
           onKeyDown={moveFromInput}
         />
       </label>
-      {error && <ErrorNotice error={error} />}
+      {error && <ErrorNotice summary={error} />}
       <div className="question-foot">
         <span className="question-hint">{hint}</span>
         {index > 0 && (

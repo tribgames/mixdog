@@ -130,6 +130,15 @@ pub struct AssistantText {
     pub replay: String,
 }
 
+/// A task a session started that still runs and whose end wakes it (`awaitingBackgroundWork` counts it): the id `task`
+/// takes, its surface (`agent`, `tool`, `shell`) and what it runs.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct RunningTask {
+    pub task_id: String,
+    pub surface: String,
+    pub label: String,
+}
+
 /// The background shell jobs a timeout reap stopped (`takeStoppedShellJobs`): `stopped` are
 /// confirmed gone, `stopping` were killed but their processes are not yet confirmed gone.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -157,6 +166,10 @@ pub trait TurnSessions: Send + Sync {
     async fn run_turn(&self, request: TurnRequest) -> Result<TurnResult, TurnError>;
     /// `mgr.unloadSessionRuntime`: releases the process-local state of a session whose turn is over.
     fn unload_runtime(&self, session_id: &str, reason: &str);
+    /// The tasks the worker `session_id` started that still run, in the order they started. None by default.
+    fn running_tasks(&self, _session_id: &str) -> Vec<RunningTask> {
+        Vec::new()
+    }
     /// What the worker `session_id` reports reaches `owner_session_id`: a value the worker marks sensitive, now or
     /// later, is the owner's to redact too (`carrySensitiveValues`). Nothing by default.
     fn carry_marks(&self, _session_id: &str, _owner_session_id: &str) {}
@@ -252,6 +265,8 @@ pub struct TurnOutcome {
     pub result: Option<TurnResult>,
     /// The progress watchdog stopped the turn (`isAgentProgressWatchdogAbortError(abortCause)`).
     pub stalled: bool,
+    /// The turn ended in [`crate::run::AgentError::CompactFailed`].
+    pub compact_failed: bool,
 }
 
 pub trait TurnListener: Send + Sync {

@@ -119,9 +119,12 @@ fn parse_files(raw: &str) -> Vec<File> {
     let meta = Regex::new(r"^(deleted file mode |old mode |new mode |similarity index |rename from |rename to |copy from |copy to |GIT binary patch)")
         .expect("static pattern");
     let mut files = Vec::new();
+    if raw.is_empty() {
+        return files;
+    }
     let mut file: Option<File> = None;
     let mut in_hunk = false;
-    for line in raw.split('\n') {
+    for line in raw.strip_suffix('\n').unwrap_or(raw).split('\n') {
         if line.starts_with("diff --git ") {
             finish_file(&mut files, file.take());
             file = Some(File {
@@ -365,8 +368,7 @@ pub(super) fn build_selected_stage_patch(raw: &str, requested_ids: &[String]) ->
             continue;
         }
         if file.kind.is_some() {
-            let joined = file.lines.join("\n");
-            parts.push(joined.strip_suffix('\n').unwrap_or(&joined).to_owned());
+            parts.push(file.lines.join("\n"));
             selected.extend(file_selected.iter().map(|c| c.id.clone()));
             continue;
         }
@@ -411,6 +413,31 @@ mod tests {
         assert!(diff_snapshot_matches(&snapshot, RAW) && !diff_snapshot_matches(&snapshot, "x"));
         delete_diff_snapshot(&id);
         assert!(get_diff_snapshot(&id).is_none());
+    }
+
+    #[test]
+    fn selecting_a_non_last_binary_patch_preserves_its_trailing_blank_line() {
+        let raw = "\
+diff --git a/img.png b/img.png
+new file mode 100644
+index 0000000..1234567
+GIT binary patch
+literal 24
+bcmeAS@N?(olHy`uVBq!ia0vp^j35jEF{A?E
+
+literal 0
+HcmV?d00001
+
+diff --git a/u.txt b/u.txt
+new file mode 100644
+--- /dev/null
++++ b/u.txt
+@@ -0,0 +1 @@
++new
+";
+        let built = build_selected_stage_patch(raw, &["c1".to_owned()]);
+        assert!(built.missing.is_empty(), "{:?}", built.missing);
+        assert!(built.patch.ends_with("literal 0\nHcmV?d00001\n\n"), "{:?}", built.patch);
     }
 }
 

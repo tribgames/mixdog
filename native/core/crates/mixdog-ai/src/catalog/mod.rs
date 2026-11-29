@@ -25,8 +25,7 @@ mod sources;
 mod store;
 mod traits;
 
-pub use failures::CatalogFailureStore;
-pub use failures::Failure as CatalogFailure;
+pub use failures::ListingReason;
 pub use listing::ListingLookup;
 pub use listing::enrich_listed;
 pub use listing::keep_native;

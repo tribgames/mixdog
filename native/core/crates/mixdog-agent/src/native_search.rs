@@ -131,7 +131,7 @@ pub fn parse_native_tool_search(tool: &str, result: &str) -> Option<Value> {
             } else {
                 references.join(", ")
             };
-            format!("Loaded deferred tools: {named}")
+            if named.is_empty() { String::new() } else { format!("Loaded deferred tools: {named}") }
         }
     };
     let selected = parsed.get("selected").and_then(|selected| selected.get("tools"));
@@ -147,6 +147,20 @@ pub fn parse_native_tool_search(tool: &str, result: &str) -> Option<Value> {
     if !blocked.is_empty() {
         extra.push(format!("blocked: {}", blocked.join(", ")));
     }
-    let summary = if extra.is_empty() { base } else { format!("{base}\n{}", extra.join("; ")) };
+    let mut lines: Vec<String> = Vec::new();
+    if !base.is_empty() {
+        lines.push(base.clone());
+    }
+    if !extra.is_empty() {
+        lines.push(extra.join("; "));
+    }
+    for key in ["note", "mcpInstructions"] {
+        if let Some(text) = parsed.get(key).and_then(Value::as_str).map(js_trim).filter(|text| !text.is_empty())
+            && !base.contains(text)
+        {
+            lines.push(text.to_owned());
+        }
+    }
+    let summary = lines.join("\n");
     Some(json!({ "provider": provider, "toolReferences": references, "openaiTools": tools, "summary": summary }))
 }

@@ -336,6 +336,11 @@ impl ModelsDev {
         &self.projected
     }
 
+    /// The package the document states for `provider` itself, when it states one.
+    pub fn provider_package(&self, provider: &ProviderId) -> Option<&str> {
+        self.provider_npm.get(provider)?.as_deref()
+    }
+
     /// The package, family and output modalities of `id` as `provider` lists it, else as the first provider (in
     /// id order) that lists the model: a gateway serves other providers' models under their own ids. Read from the
     /// projected row; a model's own package wins over its provider's.

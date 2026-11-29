@@ -7,7 +7,7 @@ import {
   type DocumentPreview,
 } from './editor-document-model';
 import { t } from './i18n';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { ProgressSpinner } from './ProgressSpinner';
 import { ZoomFrame, type ZoomViewport } from './ZoomFrame';
 import { scaledSize } from './zoom-range';
@@ -71,7 +71,7 @@ export function EditorPaneDocumentSurface({
   pageErrors?: Record<number, DocumentPageError>;
   /** Remembers the zoom while this file stays open in its surface. */
   zoomKey?: string;
-  error: string;
+  error: ScreenNotice;
   loading: boolean;
   onRequestPages: RequestPages;
   onFirstPageLoad(): void;
@@ -106,7 +106,7 @@ export function EditorPaneDocumentSurface({
         )}
       </ZoomFrame>
       {/* A failed conversion keeps its message; "Open in default app" stays in ⋯. */}
-      {error && <ErrorNotice error={error} />}
+      {error && <ErrorNotice {...screenNoticeProps(error)} />}
     </div>
   );
 }
@@ -127,7 +127,7 @@ function DocumentPages({
   scale: number;
   viewport: ZoomViewport;
   preview: DocumentPreview;
-  error: string;
+  error: ScreenNotice;
   loading: boolean;
   onRequestPages: RequestPages;
   onFirstPageLoad(): void;

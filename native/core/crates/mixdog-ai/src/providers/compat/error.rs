@@ -157,7 +157,7 @@ pub fn classify_parts(profile: &CompatProfile, status: Option<u16>, headers: &[(
     err
 }
 
-const SIGN_IN_HINT: &str = "open /providers in mixdog to sign in again";
+const SIGN_IN_HINT: &str = "sign in again in Providers";
 
 pub(crate) fn opencode_inference_reauth(mut error: ProviderError) -> ProviderError {
     if error.status == Some(401) && error.kind == mixdog_core_api::domain::provider::ErrorKind::Auth && !error.reauth_required {
@@ -171,25 +171,25 @@ pub(crate) fn opencode_inference_reauth(mut error: ProviderError) -> ProviderErr
 
 /// A refusal that needs a new sign-in, worded as the provider words it.
 fn reauth_message(profile: &CompatProfile, refusal: &str) -> String {
-    let id = profile.id;
+    let name = crate::service::error_text::provider_display_name(profile.id);
     let refusal = mixdog_js::js_trim(refusal);
     match profile.chat.reauth {
         ReauthText::Plain => refusal.to_owned(),
         ReauthText::KeyRejected if refusal.is_empty() => {
-            format!("[{id}] API key rejected (401) — {SIGN_IN_HINT}")
+            format!("{name} API key rejected (401) — {SIGN_IN_HINT}")
         }
-        ReauthText::KeyRejected => format!("[{id}] API key rejected (401) — {SIGN_IN_HINT}: {refusal}"),
+        ReauthText::KeyRejected => format!("{name} API key rejected (401) — {SIGN_IN_HINT}: {refusal}"),
         ReauthText::ModelKeyRejected => {
             let detail = mixdog_js::slice_utf16(refusal, 300);
             let detail = mixdog_js::js_trim(&detail);
             if detail.is_empty() {
-                format!("[{id}] Model API key rejected — {SIGN_IN_HINT}")
+                format!("{name} Model API key rejected — {SIGN_IN_HINT}")
             } else {
-                format!("[{id}] Model API key rejected ({detail}) — {SIGN_IN_HINT}")
+                format!("{name} Model API key rejected ({detail}) — {SIGN_IN_HINT}")
             }
         }
         ReauthText::SignInExpired => {
-            format!("[{id}] invalid_grant: OpenCode sign-in expired (inference 401) — {SIGN_IN_HINT}")
+            format!("{name} sign-in expired (inference 401) — {SIGN_IN_HINT}")
         }
     }
 }

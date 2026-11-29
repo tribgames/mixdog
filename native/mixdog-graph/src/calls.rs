@@ -190,6 +190,21 @@ struct CallRule {
     rule: SerializableOutlineRule<ScanLang>,
     kind: &'static str,
     recv: Option<&'static str>,
+    direct_name: bool,
+}
+
+fn is_direct_name_rule(doc: &str) -> bool {
+    let mut found = false;
+    for line in doc.lines() {
+        if let Some(rest) = line.strip_prefix("name:") {
+            let val = rest.trim().trim_matches('"').trim_matches('\'');
+            if val != "$NAME" {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
 }
 
 struct LoadedCallRules {
@@ -247,9 +262,10 @@ fn parse_call_document(doc: &str, origin: &str, number: usize, rules: &mut Vec<C
                 return;
             }
             let recv = call_recv_of(doc);
+            let direct_name = is_direct_name_rule(doc);
             for rule in parsed {
                 match rule {
-                    SerializableOutlineRule::Item(_) => rules.push(CallRule { rule, kind, recv }),
+                    SerializableOutlineRule::Item(_) => rules.push(CallRule { rule, kind, recv, direct_name }),
                     SerializableOutlineRule::Member(_) => errors.push(format!(
                         "{origin}: document {number}: call rule `{}` uses `role: member`; \
                          call rules are always `role: item`",
@@ -302,6 +318,8 @@ pub struct CallExtractors {
     kinds: Vec<&'static str>,
     /// `# mixdog-call-recv:` per item extractor (literal fallback receiver).
     recvs: Vec<Option<&'static str>>,
+    /// True when the rule's `name:` template is literally `$NAME`.
+    direct_name: Vec<bool>,
     /// node kind id → extractor indices, in rule order.
     by_kind: Vec<Vec<usize>>,
     /// Rules of this grammar that parsed but cannot run.
@@ -317,6 +335,7 @@ impl CallExtractors {
         let mut items = Vec::new();
         let mut kinds = Vec::new();
         let mut recvs = Vec::new();
+        let mut direct_name = Vec::new();
         let mut errors = Vec::new();
         for entry in rules {
             if entry.rule.common().language != lang {
@@ -331,6 +350,7 @@ impl CallExtractors {
                     items.push(extractor);
                     kinds.push(entry.kind);
                     recvs.push(entry.recv);
+                    direct_name.push(entry.direct_name);
                 }
                 Err(error) => errors.push(format!("{lang}: call rule `{id}` does not compile: {error}")),
             }
@@ -338,15 +358,19 @@ impl CallExtractors {
 
         let by_kind = index_by_kind(lang, "call", &items, &mut errors);
 
-        Self { items, kinds, recvs, by_kind, errors }
+        Self { items, kinds, recvs, direct_name, by_kind, errors }
     }
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
+    pub(crate) fn has_anon_kinds(&self, ts_lang: &tree_sitter::Language) -> bool {
+        self.by_kind.iter().enumerate().any(|(kind, indices)| !indices.is_empty() && !ts_lang.node_kind_is_named(kind as u16))
+    }
+
     /// First call rule that matches this node, in rule order.
-    pub fn match_at<'t>(&self, node: &Node<'t, StrDoc<ScanLang>>) -> Option<RawCall> {
+    pub fn match_at<'t>(&self, node: &Node<'t, StrDoc<ScanLang>>, text: &str) -> Option<RawCall> {
         let indices = self.by_kind.get(node.kind_id() as usize)?;
         for &index in indices {
             let extractor = &self.items[index];
@@ -358,8 +382,12 @@ impl CallExtractors {
             let Some(name_node) = node_match.get_env().get_match("NAME") else {
                 continue;
             };
-            let bytes = extractor.common.name.generate_replacement(&node_match);
-            let name = <String as Content>::encode_bytes(&bytes).trim().to_string();
+            let name = if self.direct_name[index] {
+                text.get(name_node.range()).map(str::trim).unwrap_or_default().to_string()
+            } else {
+                let bytes = extractor.common.name.generate_replacement(&node_match);
+                <String as Content>::encode_bytes(&bytes).trim().to_string()
+            };
             if name.is_empty() {
                 continue;
             }
@@ -370,7 +398,8 @@ impl CallExtractors {
                 recv: node_match
                     .get_env()
                     .get_match("RECV")
-                    .map(|node| normalize_recv(&node.text()))
+                    .and_then(|node| text.get(node.range()))
+                    .map(normalize_recv)
                     .or_else(|| self.recvs[index].map(str::to_string))
                     .unwrap_or_default(),
                 kind: self.kinds[index],

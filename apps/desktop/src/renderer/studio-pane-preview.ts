@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { callCapability, type MediaAsset, type MediaAssetRead, type StudioApi } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
+import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import type { useStudioMediaUrls } from './studio-media-state';
 
 type StudioMediaUrls = ReturnType<typeof useStudioMediaUrls>;
@@ -13,7 +13,7 @@ export function useStudioSelectedPreview(
   assetUrl: StudioMediaUrls['assetUrl'],
   laneReady: StudioMediaUrls['laneReady'],
   selected: MediaAsset | null,
-  setError: (error: string) => void
+  setError: (error: ScreenNotice) => void
 ): string {
   const [previewUrl, setPreviewUrl] = useState('');
   const previewToken = useRef(0);
@@ -37,7 +37,7 @@ export function useStudioSelectedPreview(
         if (token !== previewToken.current) return;
         setPreviewUrl(result?.base64 ? `data:${result.mime || 'image/png'};base64,${result.base64}` : '');
       } catch (reason) {
-        if (token === previewToken.current) setError(errorMessage(reason));
+        if (token === previewToken.current) setError(rawNotice(reason));
       }
     })();
   }, [api, assetUrl, laneReady, selected, setError]);

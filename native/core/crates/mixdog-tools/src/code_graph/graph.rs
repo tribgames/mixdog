@@ -13,17 +13,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use mixdog_graph::calls::CallInfo;
 use mixdog_graph::lang::{lang_for, lang_static};
 use mixdog_graph::outline;
-use mixdog_graph::resolve::{ImportRecord, ObservedInput, extract_top_level_types, resolve_and_link_observing};
+use mixdog_graph::resolve::{
+    GraphIndex, ImportRecord, ObservedInput, build_graph_index_observing, extract_top_level_types, resolve_forward_with_index, resolve_record_imports,
+};
 use mixdog_graph::scan_lang::{ScanLang, scan_lang_for_path};
-use mixdog_graph::{MAX_FILE_BYTES, walk_classified_files_with_meta};
+use mixdog_graph::{MAX_FILE_BYTES, walk_classified_files_and_dirs};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
-use super::cache::GraphFiles;
-use super::cache::{CachedFile, GraphCache, Ledger, Receipts};
+use super::cache::{GraphCache, Ledger, Receipts};
 use super::roots::{identity_key, path_key};
-use super::symbols::{Sym, Symbols};
+use super::store::{DecodedCalls, DecodedRecord, DecodedTokens, PersistDelta};
+use super::symbols::{CompactCall, CompactCalls, Sym, Symbols, TokenCounts, pack_raw_calls};
 
 // File versions. A file's *discovery* fingerprint is `(size, mtime_ns)`: a file whose fingerprint equals the one a record
 // was made at is not read again (nobody hashes unchanged files). Session writes record a ledger revision (`note_identities`)
@@ -36,12 +37,14 @@ pub(super) fn digest_of(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+#[cfg(test)]
 pub(super) fn digest_hex(digest: &[u8; 32]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The digest a cached record carries; `None` for a record written without one (it is parsed again).
-fn digest_from_hex(hex: &str) -> Option<[u8; 32]> {
+#[cfg(test)]
+pub(super) fn digest_from_hex(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 {
         return None;
     }
@@ -73,9 +76,17 @@ pub(super) struct Record {
     pub top_level_types: Vec<String>,
     /// Sorted unique identifier tokens, as ids into the graph's word table (`Origin::intern`).
     pub tokens: Box<[u32]>,
+    /// Exact `KindRole::Identifier` node counts parallel to `tokens`.
+    pub token_counts: TokenCounts,
+    /// Compact index-time call sites (12 B/call), sorted by `(callee_word_id, line, col)`;
+    /// `None` means no call extraction ran for this file (unknown, not "no calls").
+    pub calls: Option<CompactCalls>,
     /// The Node-model bytes of the file's call sites; `None`: no call extraction ran for this file (unknown, not "no
-    /// calls"). The call sites themselves are not kept: [`Node::calls`] extracts them from the source when asked.
+    /// calls").
     pub calls_bytes: Option<u64>,
+    /// True when the file contains a `pub use` (Rust) or `export ... from` (JS/TS) re-export
+    /// statement; allows `exposing_files` to skip non-barrel importers without reading disk.
+    pub has_reexports: bool,
     /// Size and modification time (ns since the epoch) the file had when its bytes were read: the signature a later
     /// inventory is compared with, and the cache's signature for reusing the record.
     pub fingerprint: Option<(u64, u64)>,
@@ -86,15 +97,20 @@ pub(super) struct Record {
     pub read_at_ms: u64,
     /// Estimated heap bytes of the record (no source text is held).
     pub weight: u64,
-    /// The word table `tokens` index into: a record gives its tokens back when the last generation holding it is gone.
+    /// The word table `tokens` and `calls` index into: a record gives its words back when the last generation holding it is gone.
     words: Arc<Mutex<Words>>,
 }
 
 impl Drop for Record {
     fn drop(&mut self) {
         let mut words = self.words.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for id in self.tokens.iter() {
-            words.release(*id);
+        for &id in self.tokens.iter() {
+            words.release(id);
+        }
+        if let Some(calls) = &self.calls {
+            for &id in calls.callees() {
+                words.release(id);
+            }
         }
     }
 }
@@ -114,7 +130,9 @@ impl Record {
             + symbols
             + strings(&self.raw_imports)
             + strings(&self.top_level_types)
-            + 4 * self.tokens.len() as u64;
+            + 4 * self.tokens.len() as u64
+            + self.token_counts.heap_bytes()
+            + self.calls.as_ref().map_or(0, CompactCalls::heap_bytes);
         self
     }
 }
@@ -148,6 +166,9 @@ fn rel_of(root: &Path, path: &Path) -> Option<String> {
 /// the graph was built from it.
 pub(super) struct Origin {
     root: PathBuf,
+    /// Canonicalized `root` computed once per project lifetime so `open_source` avoids calling
+    /// `canonical(root)` on every file read.
+    canonical_root: PathBuf,
     stale: AtomicBool,
     stale_files: Mutex<Vec<String>>,
     /// Shared by every generation of one root: records carry ids into it, so a carried record stays valid.
@@ -188,9 +209,13 @@ impl Words {
     }
 
     fn acquire(&mut self, token: &str) -> u32 {
+        self.acquire_n(token, 1)
+    }
+
+    fn acquire_n(&mut self, token: &str, count: u32) -> u32 {
         let hash = self.hasher.hash_one(token);
         if let Some(&id) = self.ids.find(hash, |&id| word_in(&self.text, &self.spans, id) == token) {
-            self.refs[id as usize] += 1;
+            self.refs[id as usize] += count;
             return id;
         }
         let span = (self.text.len() as u32, token.len() as u32);
@@ -198,12 +223,12 @@ impl Words {
         let id = match self.free.pop() {
             Some(id) => {
                 self.spans[id as usize] = span;
-                self.refs[id as usize] = 1;
+                self.refs[id as usize] = count;
                 id
             }
             None => {
                 self.spans.push(span);
-                self.refs.push(1);
+                self.refs.push(count);
                 (self.spans.len() - 1) as u32
             }
         };
@@ -259,6 +284,56 @@ impl Words {
     fn heap_bytes(&self) -> u64 {
         (self.text.capacity() + 8 * self.spans.capacity() + 4 * (self.refs.capacity() + self.free.capacity()) + self.ids.allocation_size()) as u64
     }
+
+    /// Bulk-interns `base_words` with precomputed reference counts in one lock acquisition,
+    /// returning `(remap, is_identity)` so streamed cold-load records avoid per-file mutex locking
+    /// and per-token hashing.
+    fn bulk_acquire(&mut self, base_words: &[String], ref_counts: &[u32]) -> (Vec<u32>, bool) {
+        let mut remap = vec![u32::MAX; base_words.len()];
+        let mut is_identity = true;
+        if self.spans.is_empty() {
+            let live_count = ref_counts.iter().filter(|&&c| c > 0).count();
+            let text_bytes: usize = base_words.iter().zip(ref_counts).filter(|&(_, &c)| c > 0).map(|(w, _)| w.len()).sum();
+            self.text.reserve(text_bytes);
+            self.spans.reserve(live_count);
+            self.refs.reserve(live_count);
+            self.ids.reserve(live_count, |_| 0);
+            for (old_id, (word, &count)) in base_words.iter().zip(ref_counts).enumerate() {
+                if count == 0 {
+                    is_identity = false;
+                    continue;
+                }
+                let hash = self.hasher.hash_one(word.as_str());
+                let new_id = self.spans.len() as u32;
+                let span = (self.text.len() as u32, word.len() as u32);
+                self.text.push_str(word);
+                self.spans.push(span);
+                self.refs.push(count);
+                let Self { text, spans, ids, hasher, .. } = self;
+                ids.insert_unique(hash, new_id, |&id| hasher.hash_one(word_in(text, spans, id)));
+                remap[old_id] = new_id;
+                if new_id as usize != old_id {
+                    is_identity = false;
+                }
+            }
+            return (remap, is_identity);
+        }
+        for (old_id, (word, &count)) in base_words.iter().zip(ref_counts).enumerate() {
+            if count == 0 {
+                is_identity = false;
+                continue;
+            }
+            let new_id = self.acquire(word);
+            if count > 1 {
+                self.refs[new_id as usize] += count - 1;
+            }
+            remap[old_id] = new_id;
+            if new_id as usize != old_id {
+                is_identity = false;
+            }
+        }
+        (remap, is_identity)
+    }
 }
 
 /// The graph's words as they were when it was taken, by token id: a token no record holds reads as empty.
@@ -270,6 +345,10 @@ pub(super) struct WordTable {
 impl WordTable {
     pub fn get(&self, id: u32) -> &str {
         word_in(&self.text, &self.spans, id)
+    }
+
+    pub fn slot_count(&self) -> usize {
+        self.spans.len()
     }
 
     #[cfg(test)]
@@ -285,7 +364,15 @@ impl WordTable {
 
 impl Origin {
     fn new(root: &Path, invalid: Option<Arc<Ledger>>) -> Arc<Self> {
-        Arc::new(Self { root: root.to_path_buf(), stale: AtomicBool::new(false), stale_files: Mutex::default(), words: Arc::default(), invalid })
+        let canonical_root = mixdog_workspace::pathguard::canonical(root).unwrap_or_else(|_| root.to_path_buf());
+        Arc::new(Self {
+            root: root.to_path_buf(),
+            canonical_root,
+            stale: AtomicBool::new(false),
+            stale_files: Mutex::default(),
+            words: Arc::default(),
+            invalid,
+        })
     }
 
     /// The origin of the next generation: the same root and words, a stale mark of its own (a read that found a file
@@ -293,6 +380,7 @@ impl Origin {
     fn successor(&self) -> Arc<Self> {
         Arc::new(Self {
             root: self.root.clone(),
+            canonical_root: self.canonical_root.clone(),
             stale: AtomicBool::new(false),
             stale_files: Mutex::default(),
             words: self.words.clone(),
@@ -329,15 +417,67 @@ impl Origin {
         }
     }
 
-    /// The ids of `tokens`, sorted; each token is held once for the record that asks.
-    fn intern(&self, tokens: &[String]) -> Box<[u32]> {
-        let mut tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
-        tokens.sort_unstable();
-        tokens.dedup();
-        let mut words = self.words();
-        let mut ids: Vec<u32> = tokens.into_iter().map(|token| words.acquire(token)).collect();
-        ids.sort_unstable();
-        ids.into_boxed_slice()
+    /// Interns tokens + parallel `token_counts` under an already-locked `Words` table.
+    fn intern_tokens_with_counts_locked(words: &mut Words, tokens: &[String], counts: &TokenCounts) -> (Box<[u32]>, TokenCounts) {
+        let mut pairs: Vec<(u32, u32)> = tokens.iter().enumerate().map(|(i, tok)| (words.acquire(tok), counts.get(i))).collect();
+        pairs.sort_unstable_by_key(|&(id, _)| id);
+        let mut ids = Vec::with_capacity(pairs.len());
+        let mut raw_counts: Vec<u32> = Vec::with_capacity(pairs.len());
+        for (id, cnt) in pairs {
+            if ids.last().copied() == Some(id) {
+                words.release(id);
+                if let Some(last) = raw_counts.last_mut() {
+                    *last = (*last).max(cnt);
+                }
+            } else {
+                ids.push(id);
+                raw_counts.push(cnt);
+            }
+        }
+        (ids.into_boxed_slice(), TokenCounts::from_counts(&raw_counts))
+    }
+
+    /// Interns `.cglog` delta call groups into `CompactCalls` under an already-locked `Words` table.
+    fn intern_delta_calls_locked(words: &mut Words, groups: Vec<(String, Vec<CompactCall>)>) -> CompactCalls {
+        let total: usize = groups.iter().map(|(_, cs)| cs.len()).sum();
+        let mut entries = Vec::with_capacity(total);
+        for (name, calls) in groups {
+            for mut c in calls {
+                c.callee = words.acquire(&name);
+                entries.push(c);
+            }
+        }
+        CompactCalls::from_entries(entries)
+    }
+
+    /// Interns pre-packed `(callee_name, packed_u64)` calls sorted by `callee_name`, performing
+    /// one word-table lookup per unique callee in the file.
+    fn intern_packed_calls_locked(words: &mut Words, calls: &[(String, u64)]) -> CompactCalls {
+        let mut entries = Vec::with_capacity(calls.len());
+        let mut i = 0usize;
+        while i < calls.len() {
+            let name = calls[i].0.as_str();
+            let mut end = i + 1;
+            while end < calls.len() && calls[end].0 == name {
+                end += 1;
+            }
+            let callee = words.acquire_n(name, (end - i) as u32);
+            for &(_, packed) in &calls[i..end] {
+                entries.push((callee, packed));
+            }
+            i = end;
+        }
+        CompactCalls::from_packed_entries(entries)
+    }
+
+    /// Bulk-interns a snapshot's shared word table with precomputed reference counts.
+    fn bulk_intern_base(&self, base_words: &[String], ref_counts: &[u32]) -> (Vec<u32>, bool) {
+        self.words().bulk_acquire(base_words, ref_counts)
+    }
+
+    /// Looks up one word's current id in a single lock acquisition.
+    fn token_id(&self, name: &str) -> Option<u32> {
+        self.words().id_of(name)
     }
 }
 
@@ -361,55 +501,20 @@ impl Source {
     }
 }
 
-/// What was derived from files recently, across every graph and bounded in bytes (`MIXDOG_CODE_GRAPH_SOURCE_CACHE_MB`,
-/// default 8): least recently used first. An entry is keyed by the file's path and the version it was derived from (the
-/// content digest, the extraction language and schema). Source text has no such cache: every read verifies the file's
-/// bytes against its digest, so a cached text would only have saved decoding them.
-struct Lru<T> {
-    entries: Vec<(PathBuf, String, Arc<T>, u64)>,
-    bytes: u64,
-}
-
-impl<T> Lru<T> {
-    const fn new() -> Self {
-        Self { entries: Vec::new(), bytes: 0 }
-    }
-
-    fn get(&mut self, path: &Path, version: &str) -> Option<Arc<T>> {
-        let at = self.entries.iter().position(|(p, v, _, _)| p == path && v == version)?;
-        let entry = self.entries.remove(at);
-        let value = entry.2.clone();
-        self.entries.push(entry);
-        Some(value)
-    }
-
-    /// Keeps `value` unless it costs more than the whole `cap` (the caller serves it uncached); older entries go
-    /// while the bound is passed, so `bytes` never exceeds `cap`.
-    fn put(&mut self, path: PathBuf, version: String, value: Arc<T>, cost: u64, cap: u64) {
-        if cost > cap {
-            return;
-        }
-        self.bytes += cost;
-        self.entries.push((path, version, value, cost));
-        while self.bytes > cap {
-            self.bytes -= self.entries.remove(0).3;
-        }
-    }
-}
-
-static CALL_SITES: Mutex<Lru<Vec<CallInfo>>> = Mutex::new(Lru::new());
-
-/// Bytes and entry count of the call-site cache.
-#[cfg(test)]
-pub(super) fn call_site_cache_state() -> (u64, usize) {
-    let cache = CALL_SITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    (cache.bytes, cache.entries.len())
-}
-
 #[cfg(test)]
 thread_local! {
     /// How many of the calling thread's next disk reads of a source act as if the file had changed meanwhile.
     pub(super) static FORCED_MISMATCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn has_forced_mismatches() -> bool {
+    FORCED_MISMATCHES.with(|left| left.get() > 0)
+}
+
+#[cfg(not(test))]
+pub(super) fn has_forced_mismatches() -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -575,6 +680,453 @@ fn source_entry_bytes(rel: &str, text: &str) -> u64 {
 const SIGNATURE_UNITS: usize = 47;
 const SCHEMA_VERSION: &str = "sym-record-v2-unified-kinds";
 
+/// CSR inverted index mapping each dense `word_id` to the sorted slice of `node_idx`es carrying it.
+struct TokenIndex {
+    offsets: Box<[u32]>,
+    postings: Box<[u32]>,
+}
+
+impl TokenIndex {
+    fn build(nodes: &[Node], slot_count: usize) -> Self {
+        let mut counts = vec![0u32; slot_count];
+        for node in nodes {
+            for &id in node.tokens.iter() {
+                if (id as usize) < slot_count {
+                    counts[id as usize] += 1;
+                }
+            }
+        }
+        let mut offsets = vec![0u32; slot_count + 1];
+        let mut total = 0u32;
+        for (i, &c) in counts.iter().enumerate() {
+            offsets[i] = total;
+            total += c;
+        }
+        offsets[slot_count] = total;
+        let mut postings = vec![0u32; total as usize];
+        let mut cursor = offsets[..slot_count].to_vec();
+        for (node_idx, node) in nodes.iter().enumerate() {
+            for &id in node.tokens.iter() {
+                let slot = id as usize;
+                if slot < slot_count {
+                    postings[cursor[slot] as usize] = node_idx as u32;
+                    cursor[slot] += 1;
+                }
+            }
+        }
+        Self { offsets: offsets.into_boxed_slice(), postings: postings.into_boxed_slice() }
+    }
+
+    fn postings(&self, id: u32) -> &[u32] {
+        let slot = id as usize;
+        if slot + 1 >= self.offsets.len() {
+            return &[];
+        }
+        &self.postings[self.offsets[slot] as usize..self.offsets[slot + 1] as usize]
+    }
+
+    fn count(&self, id: usize) -> u32 {
+        if id + 1 >= self.offsets.len() {
+            return 0;
+        }
+        self.offsets[id + 1] - self.offsets[id]
+    }
+
+    fn heap_bytes(&self) -> u64 {
+        (4 * (self.offsets.len() + self.postings.len())) as u64
+    }
+}
+
+/// CSR reverse call-edge index mapping each dense `callee_word_id` to the sorted slice of
+/// `node_idx`es that contain at least one `CompactCall` targeting that callee.
+struct CallIndex {
+    offsets: Box<[u32]>,
+    postings: Box<[u32]>,
+}
+
+impl CallIndex {
+    fn build(nodes: &[Node], slot_count: usize) -> Self {
+        let mut counts = vec![0u32; slot_count];
+        for node in nodes {
+            let Some(calls) = &node.calls else { continue };
+            let mut prev = u32::MAX;
+            for &id in calls.callees() {
+                if id == prev {
+                    continue;
+                }
+                prev = id;
+                if (id as usize) < slot_count {
+                    counts[id as usize] += 1;
+                }
+            }
+        }
+        let mut offsets = vec![0u32; slot_count + 1];
+        let mut total = 0u32;
+        for (i, &c) in counts.iter().enumerate() {
+            offsets[i] = total;
+            total += c;
+        }
+        offsets[slot_count] = total;
+        let mut postings = vec![0u32; total as usize];
+        let mut cursor = offsets[..slot_count].to_vec();
+        for (node_idx, node) in nodes.iter().enumerate() {
+            let Some(calls) = &node.calls else { continue };
+            let mut prev = u32::MAX;
+            for &id in calls.callees() {
+                if id == prev {
+                    continue;
+                }
+                prev = id;
+                let slot = id as usize;
+                if slot < slot_count {
+                    postings[cursor[slot] as usize] = node_idx as u32;
+                    cursor[slot] += 1;
+                }
+            }
+        }
+        Self { offsets: offsets.into_boxed_slice(), postings: postings.into_boxed_slice() }
+    }
+
+    fn postings(&self, id: u32) -> &[u32] {
+        let slot = id as usize;
+        if slot + 1 >= self.offsets.len() {
+            return &[];
+        }
+        &self.postings[self.offsets[slot] as usize..self.offsets[slot + 1] as usize]
+    }
+
+    fn heap_bytes(&self) -> u64 {
+        (4 * (self.offsets.len() + self.postings.len())) as u64
+    }
+}
+
+type FileStamp = (u64, u64);
+type IgnoreFileStamp = (PathBuf, Option<FileStamp>);
+type PerDirScan = (Vec<PathBuf>, Vec<IgnoreFileStamp>, Vec<String>);
+
+/// Snapshot of the non-ignored directory set and ignore files discovered by a full inventory walk,
+/// allowing subsequent warm reconciles to verify the entire tree via parallel `read_dir` without
+/// re-parsing `.gitignore` globs or allocating/sorting all file entries.
+pub(super) struct DirSnapshot {
+    /// `(abs_dir, rel_dir)` for every non-ignored directory visited under `root` (`""` for root).
+    dirs: Box<[(PathBuf, String)]>,
+    /// All child directory paths (both visited and ignored/excluded) observed directly under `dirs`.
+    known_subdirs: HashSet<PathBuf>,
+    /// Ignore-rule files (`.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude`) and their `(size, mtime_ns)`.
+    ignore_files: Box<[IgnoreFileStamp]>,
+    /// Fast lookup set for ignore-file paths observed inside `dirs`.
+    known_ignore_paths: HashSet<PathBuf>,
+    /// Classified-extension regular files directly inside `dirs` with `len <= MAX_FILE_BYTES` that
+    /// were ignored during the full walk (bounded to `<= indexed_count` so memory stays O(N)).
+    ignored_files: HashSet<String>,
+}
+
+/// Result of synchronous `DirSnapshot::verify` on a warm reconcile.
+pub(super) enum FastVerify {
+    /// Zero files added, removed, or stamp-changed; structure and ignore rules unchanged.
+    Unchanged,
+    /// Only existing indexed files changed `(size, mtime_ns)`; structure and ignore rules unchanged.
+    Modified(Vec<String>),
+    /// New/deleted file, new directory, ignore-file change, or read_dir failure: run full walk.
+    FallbackFullWalk,
+}
+
+impl DirSnapshot {
+    fn build(root: &Path, visited_dirs: Vec<PathBuf>, indexed_rels: &HashSet<&str>) -> Option<Arc<Self>> {
+        let mut dirs: Vec<(PathBuf, String)> = Vec::with_capacity(visited_dirs.len());
+        for dir in visited_dirs {
+            let rel = if dir == root {
+                String::new()
+            } else {
+                match rel_of(root, &dir) {
+                    Some(r) => r,
+                    None => continue,
+                }
+            };
+            dirs.push((dir, rel));
+        }
+        dirs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        dirs.dedup_by(|a, b| a.0 == b.0);
+
+        let per_dir: Option<Vec<PerDirScan>> = dirs
+            .par_iter()
+            .map(|(dir_path, dir_rel)| {
+                let rd = std::fs::read_dir(dir_path).ok()?;
+                let mut subdirs = Vec::new();
+                let mut ignores = Vec::new();
+                let mut ignored_src = Vec::new();
+                for entry in rd {
+                    let entry = entry.ok()?;
+                    let ft = entry.file_type().ok()?;
+                    if ft.is_symlink() {
+                        continue;
+                    }
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    let path = entry.path();
+                    if ft.is_dir() {
+                        subdirs.push(path);
+                        continue;
+                    }
+                    if !ft.is_file() {
+                        continue;
+                    }
+                    if matches!(name_str.as_ref(), ".gitignore" | ".ignore" | ".rgignore") {
+                        let stamp = entry.metadata().ok().and_then(|m| stamp_of(&m));
+                        ignores.push((path, stamp));
+                        continue;
+                    }
+                    if Path::new(&name).extension().and_then(|s| s.to_str()).and_then(lang_for).is_none() {
+                        continue;
+                    }
+                    let Ok(meta) = entry.metadata() else { continue };
+                    if meta.len() > MAX_FILE_BYTES {
+                        continue;
+                    }
+                    let rel = if dir_rel.is_empty() { name_str.into_owned() } else { format!("{dir_rel}/{name_str}") };
+                    if !indexed_rels.contains(rel.as_str()) {
+                        ignored_src.push(rel);
+                    }
+                }
+                Some((subdirs, ignores, ignored_src))
+            })
+            .collect();
+
+        let per_dir = per_dir?;
+        let mut known_subdirs = HashSet::new();
+        let mut ignore_map: HashMap<PathBuf, Option<(u64, u64)>> = HashMap::new();
+        let mut ignored_files = HashSet::new();
+        let max_ignored = indexed_rels.len().max(1024);
+        for (subdirs, ignores, ignored_src) in per_dir {
+            known_subdirs.extend(subdirs);
+            for (p, st) in ignores {
+                ignore_map.insert(p, st);
+            }
+            if ignored_files.len() + ignored_src.len() > max_ignored {
+                return None;
+            }
+            ignored_files.extend(ignored_src);
+        }
+        // Also watch ancestor `.gitignore`/`.ignore`/`.git/info/exclude` files (and root probes).
+        for ancestor in root.ancestors() {
+            for name in [".gitignore", ".ignore", ".rgignore"] {
+                let p = ancestor.join(name);
+                ignore_map.entry(p.clone()).or_insert_with(|| std::fs::metadata(&p).ok().and_then(|m| stamp_of(&m)));
+            }
+            let exclude = ancestor.join(".git").join("info").join("exclude");
+            ignore_map.entry(exclude.clone()).or_insert_with(|| std::fs::metadata(&exclude).ok().and_then(|m| stamp_of(&m)));
+        }
+        let mut ignore_files: Vec<(PathBuf, Option<(u64, u64)>)> = ignore_map.into_iter().collect();
+        ignore_files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let known_ignore_paths: HashSet<PathBuf> = ignore_files.iter().map(|(p, _)| p.clone()).collect();
+        Some(Arc::new(Self { dirs: dirs.into_boxed_slice(), known_subdirs, ignore_files: ignore_files.into_boxed_slice(), known_ignore_paths, ignored_files }))
+    }
+
+    fn verify(&self, base: &Graph) -> FastVerify {
+        use std::sync::atomic::AtomicUsize;
+
+        for (path, prev_stamp) in self.ignore_files.iter() {
+            let now = std::fs::metadata(path).ok().and_then(|m| stamp_of(&m));
+            if now != *prev_stamp {
+                return FastVerify::FallbackFullWalk;
+            }
+        }
+        let fallback = AtomicBool::new(false);
+        let seen_indexed = AtomicUsize::new(0);
+        let modified: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+        self.dirs.par_iter().for_each(|(dir_path, dir_rel)| {
+            if fallback.load(Ordering::Relaxed) {
+                return;
+            }
+            let Ok(rd) = std::fs::read_dir(dir_path) else {
+                fallback.store(true, Ordering::Relaxed);
+                return;
+            };
+            let mut local_seen = 0usize;
+            let mut local_mod: Vec<String> = Vec::new();
+            for entry in rd {
+                let Ok(entry) = entry else {
+                    fallback.store(true, Ordering::Relaxed);
+                    return;
+                };
+                let Ok(ft) = entry.file_type() else {
+                    fallback.store(true, Ordering::Relaxed);
+                    return;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if ft.is_dir() {
+                    if !self.known_subdirs.contains(&entry.path()) {
+                        fallback.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    continue;
+                }
+                if !ft.is_file() {
+                    continue;
+                }
+                if matches!(name_str.as_ref(), ".gitignore" | ".ignore" | ".rgignore") {
+                    if !self.known_ignore_paths.contains(&entry.path()) {
+                        fallback.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    continue;
+                }
+                let Some(lang) = Path::new(&name).extension().and_then(|s| s.to_str()).and_then(lang_for) else {
+                    continue;
+                };
+                let Ok(meta) = entry.metadata() else {
+                    fallback.store(true, Ordering::Relaxed);
+                    return;
+                };
+                let rel = if dir_rel.is_empty() { name_str.into_owned() } else { format!("{dir_rel}/{name_str}") };
+                if let Some(node) = base.node(&rel) {
+                    if meta.len() > MAX_FILE_BYTES {
+                        fallback.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    local_seen += 1;
+                    if stamp_of(&meta) != node.fingerprint || node.lang != lang_static(lang) {
+                        local_mod.push(rel);
+                    }
+                } else if meta.len() <= MAX_FILE_BYTES && !self.ignored_files.contains(rel.as_str()) {
+                    fallback.store(true, Ordering::Relaxed);
+                    return;
+                }
+            }
+            seen_indexed.fetch_add(local_seen, Ordering::Relaxed);
+            if !local_mod.is_empty() {
+                modified.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(local_mod);
+            }
+        });
+
+        if fallback.load(Ordering::Relaxed) || seen_indexed.load(Ordering::Relaxed) != base.nodes.len() {
+            return FastVerify::FallbackFullWalk;
+        }
+        let mut modified = modified.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if modified.is_empty() {
+            FastVerify::Unchanged
+        } else {
+            modified.sort_unstable();
+            FastVerify::Modified(modified)
+        }
+    }
+
+    fn heap_bytes(&self) -> u64 {
+        let dirs: u64 = self.dirs.iter().map(|(p, r)| (std::mem::size_of::<(PathBuf, String)>() + p.as_os_str().len() + r.len()) as u64).sum();
+        let subdirs: u64 = self.known_subdirs.iter().map(|p| (24 + p.as_os_str().len()) as u64).sum();
+        let ignores: u64 = self.ignore_files.iter().map(|(p, _)| (48 + p.as_os_str().len()) as u64).sum();
+        let ignored: u64 = self.ignored_files.iter().map(|s| (24 + s.len()) as u64).sum();
+        dirs + subdirs + ignores + ignored
+    }
+}
+
+/// One distinct declared symbol name in the graph, referencing its canonical text zero-copy from
+/// `nodes[rep_node].symbols.get(rep_sym).name` and its sorted unique declaring `node_idx` slice.
+pub(super) struct SymbolGroup {
+    pub rep_node: u32,
+    pub rep_sym: u32,
+    pub start: u32,
+    pub len: u32,
+}
+
+/// Zero-copy CSR index of declared symbol names -> declaring node indices.
+struct SymbolIndex {
+    groups: Box<[SymbolGroup]>,
+    postings: Box<[u32]>,
+    by_name: hashbrown::HashTable<u32>,
+    hasher: hashbrown::DefaultHashBuilder,
+}
+
+impl SymbolIndex {
+    fn build(nodes: &[Node]) -> Self {
+        let hasher = hashbrown::DefaultHashBuilder::default();
+        let mut by_name: hashbrown::HashTable<u32> = hashbrown::HashTable::new();
+        // (rep_node, rep_sym, count, last_node_seen)
+        let mut meta: Vec<(u32, u32, u32, u32)> = Vec::new();
+
+        for (node_idx, node) in nodes.iter().enumerate() {
+            let n_idx = node_idx as u32;
+            for (sym_idx, sym) in node.symbols.iter().enumerate() {
+                if sym.name.is_empty() {
+                    continue;
+                }
+                let hash = hasher.hash_one(sym.name);
+                if let Some(&gid) = by_name.find(hash, |&g| {
+                    let (rn, rs, _, _) = meta[g as usize];
+                    nodes[rn as usize].symbols.get(rs as usize).name == sym.name
+                }) {
+                    let entry = &mut meta[gid as usize];
+                    if entry.3 != n_idx {
+                        entry.2 += 1;
+                        entry.3 = n_idx;
+                    }
+                } else {
+                    let gid = meta.len() as u32;
+                    meta.push((n_idx, sym_idx as u32, 1, n_idx));
+                    by_name.insert_unique(hash, gid, |&g| {
+                        let (rn, rs, _, _) = meta[g as usize];
+                        hasher.hash_one(nodes[rn as usize].symbols.get(rs as usize).name)
+                    });
+                }
+            }
+        }
+
+        let mut groups = Vec::with_capacity(meta.len());
+        let mut total = 0u32;
+        for &(rep_node, rep_sym, count, _) in &meta {
+            groups.push(SymbolGroup { rep_node, rep_sym, start: total, len: count });
+            total += count;
+        }
+        let mut postings = vec![0u32; total as usize];
+        let mut cursor: Vec<u32> = groups.iter().map(|g| g.start).collect();
+        let mut last_seen = vec![u32::MAX; meta.len()];
+
+        for (node_idx, node) in nodes.iter().enumerate() {
+            let n_idx = node_idx as u32;
+            for sym in node.symbols.iter() {
+                if sym.name.is_empty() {
+                    continue;
+                }
+                let hash = hasher.hash_one(sym.name);
+                if let Some(&gid) = by_name.find(hash, |&g| {
+                    let grp = &groups[g as usize];
+                    nodes[grp.rep_node as usize].symbols.get(grp.rep_sym as usize).name == sym.name
+                }) {
+                    let gi = gid as usize;
+                    if last_seen[gi] != n_idx {
+                        last_seen[gi] = n_idx;
+                        postings[cursor[gi] as usize] = n_idx;
+                        cursor[gi] += 1;
+                    }
+                }
+            }
+        }
+
+        Self { groups: groups.into_boxed_slice(), postings: postings.into_boxed_slice(), by_name, hasher }
+    }
+
+    fn postings(&self, nodes: &[Node], name: &str) -> &[u32] {
+        let hash = self.hasher.hash_one(name);
+        let Some(&gid) = self.by_name.find(hash, |&g| {
+            let grp = &self.groups[g as usize];
+            nodes[grp.rep_node as usize].symbols.get(grp.rep_sym as usize).name == name
+        }) else {
+            return &[];
+        };
+        let grp = &self.groups[gid as usize];
+        &self.postings[grp.start as usize..(grp.start + grp.len) as usize]
+    }
+
+    fn heap_bytes(&self) -> u64 {
+        (std::mem::size_of_val(&*self.groups) + 4 * self.postings.len() + self.by_name.allocation_size()) as u64
+    }
+}
+
 pub(super) struct Graph {
     pub nodes: Vec<Node>,
     /// Node positions, found by their rel.
@@ -582,6 +1134,12 @@ pub(super) struct Graph {
     hasher: hashbrown::DefaultHashBuilder,
     /// By node position: the positions of the other files that import it, in the order of their rels.
     reverse: Vec<Box<[u32]>>,
+    /// CSR inverted token index: `word_id -> sorted node indices`.
+    token_index: TokenIndex,
+    /// CSR reverse call-edge index: `callee_word_id -> sorted calling node indices`.
+    call_index: CallIndex,
+    /// Zero-copy CSR symbol declaration index: `symbol_name -> sorted declaring node indices`.
+    symbol_index: SymbolIndex,
     /// Eligible files that could not be verified in this generation (their bytes changed while they were read): they are
     /// not in the graph, no earlier record of them stands in for them, and the next query reconsiders them.
     pub unverified: Vec<String>,
@@ -595,6 +1153,13 @@ pub(super) struct Graph {
     pub signature: u64,
     /// What the import resolver looked at when it linked this graph, with the `(size, mtime)` of each as it was.
     inputs: Arc<Vec<ObservedInput>>,
+    /// Non-ignored directory snapshot for fast warm verification (carried across in-place edits).
+    dir_snapshot: Option<Arc<DirSnapshot>>,
+    /// Reusable file set and resolver index shared across barrel resolution (`exports.rs`) and
+    /// incremental relinking; populated during linking or lazily on first demand after a cold disk hit.
+    file_set: OnceLock<Arc<HashSet<String>>>,
+    graph_index: OnceLock<Arc<GraphIndex>>,
+    pub(super) exposing: super::exports::ExposingCache,
     origin: Arc<Origin>,
 }
 
@@ -602,8 +1167,10 @@ pub(super) struct Graph {
 thread_local! {
     /// How many files the calling thread's parses have read (a refresh on a thread parses few, on that thread).
     pub(super) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many project-wide inventory walks the calling thread has run.
+    /// How many project-wide inventory checks (fast or full) the calling thread has run.
     pub(super) static INVENTORIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many full `ignore::WalkBuilder` tree walks the calling thread has run.
+    pub(super) static FULL_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many source-digest verification reads the calling thread has run.
     pub(super) static VERIFIED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Runs on the reading thread after each read of a file, before its stamp is compared with the one before it.
@@ -617,14 +1184,6 @@ enum Slot {
     Node(Node),
     /// Its bytes changed while they were read: it is not in the graph this time.
     Unverified(String),
-}
-
-/// A re-parse's nodes on the next generation `origin`, the files it left unindexed, and whether an import changed.
-struct Reparsed {
-    origin: Arc<Origin>,
-    nodes: Vec<Node>,
-    unverified: Vec<String>,
-    imports_changed: bool,
 }
 
 /// One eligible file of an inventory.
@@ -658,28 +1217,55 @@ fn signature_of<'a>(files: impl Iterator<Item = (&'a str, Option<(u64, u64)>)>) 
     hasher.finish()
 }
 
-/// A record rebuilt from the cache's copy of the file.
-fn record_from_cache(file: CachedFile, digest: [u8; 32], read_at_ms: u64, path: &Path, lang: &'static str, origin: &Origin) -> Record {
-    Record {
-        rel: file.rel,
+/// A record rebuilt from a streamed v9 disk record, keeping packed symbols, token counts, compact
+/// calls, and remapped word IDs directly without re-packing or per-token mutex locking.
+#[allow(clippy::too_many_arguments, reason = "rebuilds one decoded record with pre-interned words")]
+fn record_from_decoded(
+    rec: DecodedRecord,
+    tokens: Box<[u32]>,
+    token_counts: TokenCounts,
+    calls: Option<CompactCalls>,
+    read_at_ms: u64,
+    path: &Path,
+    lang: &'static str,
+    origin: &Origin,
+) -> (Record, Vec<String>) {
+    let resolved_imports = rec.resolved_imports;
+    let record = Record {
+        rel: rec.rel,
         lang,
         scan_lang: scan_lang_for_path(path),
-        parse_error: file.parse_error,
-        symbols: Symbols::pack(file.symbols.iter().map(super::cache::CachedSymbol::view)),
-        raw_imports: file.raw_imports,
-        package_name: file.package_name,
-        namespace_name: file.namespace_name,
-        go_package_name: file.go_package_name,
-        top_level_types: file.top_level_types,
-        tokens: origin.intern(&file.tokens),
-        calls_bytes: file.calls_bytes,
-        fingerprint: Some((file.size, file.mtime_ns)),
-        digest,
+        parse_error: rec.parse_error,
+        symbols: rec.symbols,
+        raw_imports: rec.raw_imports,
+        package_name: rec.package_name,
+        namespace_name: rec.namespace_name,
+        go_package_name: rec.go_package_name,
+        top_level_types: rec.top_level_types,
+        tokens,
+        token_counts,
+        calls,
+        calls_bytes: rec.calls_bytes,
+        has_reexports: rec.has_reexports,
+        fingerprint: Some((rec.size, rec.mtime_ns)),
+        digest: rec.digest,
         read_at_ms,
         weight: 0,
         words: origin.words.clone(),
     }
-    .weigh()
+    .weigh();
+    (record, resolved_imports)
+}
+
+struct Reparsed {
+    origin: Arc<Origin>,
+    nodes: Vec<Node>,
+    unverified: Vec<String>,
+    raw_imports_changed: bool,
+    meta_changed: bool,
+    upserted_rels: Vec<String>,
+    removed_rels: Vec<String>,
+    reparsed_indices: Vec<usize>,
 }
 
 impl ImportRecord for Node {
@@ -726,14 +1312,13 @@ fn processed_hints(hints: &Receipts, nodes: &[Node], entries: &[Entry]) -> Recei
         .collect()
 }
 
-/// The import edges Node's graph takes from the `mixdog-graph` binary's records (graph-binary.mjs
-/// `_fileInfoFromRustRecord`): the binary's own `resolve_and_link` over every indexed file, with the project's
-/// manifests (go.mod, tsconfig/jsconfig, package.json workspaces, Cargo.toml, composer, pubspec) read under `root`.
-///
-/// Returns the observations the resolver used to make those edges.
-fn link(root: &Path, nodes: &mut [Node]) -> Vec<ObservedInput> {
-    let files: HashSet<String> = nodes.iter().map(|n| n.rel.clone()).collect();
-    resolve_and_link_observing(nodes, root, &files)
+/// The import edges Node's graph takes from the `mixdog-graph` binary's records: forward-only
+/// resolution (the graph builds its own compact reverse index in `Graph::assemble`), returning
+/// the reusable `(file_set, GraphIndex, ObservedInput)` triple.
+fn link_with_index(root: &Path, nodes: &mut [Node]) -> (Arc<HashSet<String>>, Arc<GraphIndex>, Vec<ObservedInput>) {
+    let files = Arc::new(nodes.iter().map(|n| n.rel.clone()).collect::<HashSet<String>>());
+    let (index, inputs) = resolve_forward_with_index(nodes, root, &files);
+    (files, Arc::new(index), inputs)
 }
 
 #[cfg(test)]
@@ -768,17 +1353,6 @@ mod bound_tests {
         assert!(ids.contains(&again), "a freed id is reused");
         assert_eq!((words.word(again), words.id_of("fresh")), ("fresh", Some(again)));
     }
-
-    #[test]
-    fn a_cache_never_passes_its_cap_and_serves_an_oversized_entry_uncached() {
-        let mut lru = Lru::<u8>::new();
-        lru.put("a".into(), "v".into(), Arc::new(0), 600, 1000);
-        lru.put("b".into(), "v".into(), Arc::new(0), 600, 1000);
-        assert_eq!((lru.bytes, lru.entries.len()), (600, 1), "the older entry made room");
-        lru.put("c".into(), "v".into(), Arc::new(0), 1001, 1000);
-        assert_eq!((lru.bytes, lru.entries.len()), (600, 1), "an entry over the whole cap is not kept");
-        assert!(lru.get(Path::new("b"), "v").is_some());
-    }
 }
 
 /// `(size, mtime_ns)` of a file, from one metadata call.
@@ -787,20 +1361,26 @@ fn stamp_of(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     Some((meta.len(), u64::try_from(nanos).ok()?))
 }
 
-/// Open a source within the selected root; refuse raced links and check the actual open handle.
-fn open_source(root: &Path, rel: &Path) -> Option<(mixdog_fsio::File, PathBuf)> {
-    use mixdog_workspace::ident::names_equal;
-    use mixdog_workspace::pathguard::canonical;
-    let mut path = canonical(root).ok()?;
+#[inline]
+fn is_regular_file_meta(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    meta.is_file()
+}
+
+/// Open a source within `canonical_root` with minimal syscalls; refuse non-normal components,
+/// symlinks/reparse points, and raced links by checking the open handle directly.
+fn open_source_raw(canonical_root: &Path, rel: &Path) -> Option<(mixdog_fsio::File, PathBuf)> {
+    let mut path = canonical_root.to_path_buf();
     for component in rel.components() {
         let std::path::Component::Normal(name) = component else { return None };
         path.push(name);
-        if std::fs::symlink_metadata(&path).ok()?.file_type().is_symlink() {
-            return None;
-        }
-    }
-    if !names_equal(canonical(&path).ok()?.as_os_str(), path.as_os_str()) || !std::fs::symlink_metadata(&path).ok()?.is_file() {
-        return None;
     }
     let mut options = mixdog_fsio::OpenOptions::new();
     options.read(true);
@@ -814,23 +1394,15 @@ fn open_source(root: &Path, rel: &Path) -> Option<(mixdog_fsio::File, PathBuf)> 
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(&mixdog_fsio::Unlaned, &path).ok()?;
-    (file.metadata(&mixdog_fsio::Unlaned).ok()?.is_file() && source_here(&file, &path)).then_some((file, path))
+    Some((file, path))
 }
 
 fn source_here(file: &mixdog_fsio::File, path: &Path) -> bool {
     use mixdog_workspace::ident::{handle_path, is_current_regular_leaf, names_equal};
     let file = file.as_std();
-    handle_path(file).is_ok_and(|p| names_equal(p.as_os_str(), path.as_os_str()))
-        && mixdog_workspace::pathguard::canonical(path).is_ok_and(|p| names_equal(p.as_os_str(), path.as_os_str()))
-        && is_current_regular_leaf(file, path)
+    handle_path(file).is_ok_and(|p| names_equal(p.as_os_str(), path.as_os_str())) && is_current_regular_leaf(file, path)
 }
-fn source_cache_cap() -> u64 {
-    static CAP: OnceLock<u64> = OnceLock::new();
-    *CAP.get_or_init(|| {
-        let mb = std::env::var("MIXDOG_CODE_GRAPH_SOURCE_CACHE_MB").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v > 0.0).unwrap_or(8.0);
-        (mb * 1024.0 * 1024.0) as u64
-    })
-}
+
 impl Node {
     /// The file's source, read from disk for an answer. The file must still be as
     /// the graph was built from it; when it is not, the graph is marked stale (the caller builds again) and the read
@@ -869,7 +1441,10 @@ impl Node {
             bytes.reserve_exact(size.min(MAX_FILE_BYTES) as usize);
         }
         let mut read = || -> Option<bool> {
-            let (file, path) = open_source(&self.origin.root, Path::new(&self.rel))?;
+            let (file, path) = open_source_raw(&self.origin.canonical_root, Path::new(&self.rel))?;
+            if !is_regular_file_meta(&file.metadata(&mixdog_fsio::Unlaned).ok()?) {
+                return Some(false);
+            }
             (&file).take(MAX_FILE_BYTES + 1).read_to_end(bytes).ok()?;
             Some(bytes.len() as u64 <= MAX_FILE_BYTES && source_here(&file, &path) && digest_of(bytes) == self.digest && (!for_body || !forced_mismatch()))
         };
@@ -884,24 +1459,42 @@ impl Node {
         Arc::new(Source::new(String::from_utf8(bytes).unwrap_or_default()))
     }
 
-    /// The call sites of the file (`None`: no call extraction ran for it), extracted from its source now and kept
-    /// in a bounded cache: nodes hold none, they are most of what a graph would weigh.
+    /// Full call sites of the file (`None`: no call extraction ran for it), extracted from its
+    /// verified source on demand (used by single-file `callees` for full receiver text and by
+    /// `ENCLOSING_OVERFLOW` fallback).
     pub fn calls(&self) -> Option<Arc<Vec<CallInfo>>> {
+        self.calls_with_source().map(|(calls, _)| calls)
+    }
+
+    /// Like [`calls`](Self::calls), returning the already-verified [`Source`] alongside the call sites.
+    pub fn calls_with_source(&self) -> Option<(Arc<Vec<CallInfo>>, Arc<Source>)> {
         self.calls_bytes?;
         self.fingerprint?;
         let bytes = self.verified_source()?;
-        let path = self.origin.root.join(&self.rel);
-        let version = format!("{}|{}|{SCHEMA_VERSION}", digest_hex(&self.digest), self.lang);
-        if let Some(calls) = CALL_SITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path, &version) {
-            return Some(calls);
-        }
         let source = self.source_from_verified(bytes);
-        let calls = Arc::new(self.scan_lang.and_then(|scan| outline::extract(source.text(), self.lang, scan).calls).unwrap_or_default());
-        if !self.origin.stale.load(Ordering::SeqCst) {
-            let cost = calls.iter().map(|c| (std::mem::size_of::<CallInfo>() + c.name.len() + c.recv.len() + c.in_symbol.len()) as u64).sum::<u64>() + 64;
-            CALL_SITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).put(path, version, calls.clone(), cost, source_cache_cap());
+        let calls = self.calls_from_verified(&source)?;
+        Some((calls, source))
+    }
+
+    /// Extracts full `CallInfo`s from an already-verified [`Source`].
+    pub fn calls_from_verified(&self, source: &Source) -> Option<Arc<Vec<CallInfo>>> {
+        self.calls_bytes?;
+        self.fingerprint?;
+        if source.text().is_empty() && self.fingerprint.is_some_and(|(size, _)| size > 0) {
+            return None;
         }
+        let calls = Arc::new(self.scan_lang.and_then(|scan| outline::extract(source.text(), self.lang, scan).calls).unwrap_or_default());
         Some(calls)
+    }
+
+    /// Compact index-time call sites for this file (`None` when no call extraction ran).
+    pub fn compact_calls(&self) -> Option<&CompactCalls> {
+        self.calls.as_ref()
+    }
+
+    /// Exact count of `KindRole::Identifier` AST nodes matching `id` in this file, in O(log T).
+    pub fn ident_count_by_id(&self, id: u32) -> u32 {
+        self.tokens.binary_search(&id).map_or(0, |pos| self.token_counts.get(pos))
     }
 
     /// A query read this file: its source-cache entries enter the resident graph's runtime caches now (again after a
@@ -929,6 +1522,10 @@ impl Node {
         let id = self.origin.words().id_of(name);
         id.is_some_and(|id| self.tokens.binary_search(&id).is_ok())
     }
+
+    pub fn has_token_id(&self, id: u32) -> bool {
+        self.tokens.binary_search(&id).is_ok()
+    }
 }
 impl Graph {
     /// The tokens still held by some record, as text.
@@ -946,6 +1543,10 @@ impl Graph {
         self.index.find(self.hasher.hash_one(rel), |&at| self.nodes[at as usize].rel == rel).map(|&at| at as usize)
     }
 
+    pub fn node_index(&self, rel: &str) -> Option<usize> {
+        self.position(rel)
+    }
+
     pub fn node(&self, rel: &str) -> Option<&Node> {
         self.position(rel).map(|at| &self.nodes[at])
     }
@@ -954,18 +1555,95 @@ impl Graph {
         self.position(rel).map(|at| self.reverse[at].iter().map(|&from| self.nodes[from as usize].rel.clone()).collect()).unwrap_or_default()
     }
 
-    /// Candidate files of a name: the ones whose tokens contain it.
+    /// Sorted indices of nodes that directly import `rel`.
+    pub fn dependent_indices(&self, rel: &str) -> &[u32] {
+        self.position(rel).map_or(&[], |at| &self.reverse[at])
+    }
+
+    /// Resolves a token string to its current dense word ID in one lock acquisition.
+    pub fn token_id(&self, name: &str) -> Option<u32> {
+        self.origin.token_id(name)
+    }
+
+    /// Sorted node indices whose tokens contain `name` (O(1) lookup via CSR `TokenIndex`).
+    pub fn token_postings(&self, name: &str) -> &[u32] {
+        self.origin.token_id(name).map_or(&[], |id| self.token_index.postings(id))
+    }
+
+    /// Sorted node indices that contain at least one `CompactCall` targeting `word_id`.
+    pub fn calling_postings_by_id(&self, id: u32) -> &[u32] {
+        self.call_index.postings(id)
+    }
+
+    /// Runs synchronous `DirSnapshot::verify` against disk when this generation carries a snapshot.
+    pub(super) fn verify_dir_snapshot(&self) -> Option<FastVerify> {
+        let snap = self.dir_snapshot.as_ref()?;
+        #[cfg(test)]
+        INVENTORIES.with(|n| n.set(n.get() + 1));
+        let started = std::time::Instant::now();
+        let res = snap.verify(self);
+        super::cache::note(|t| t.inventory_ms += super::cache::elapsed_ms(started));
+        Some(res)
+    }
+
+    /// Maps a ledger file identity (`<base_key>/<folded_rel>`) to the exact indexed `rel`, if present.
+    pub(super) fn rel_for_identity(&self, base_key: &str, identity: &str) -> Option<&str> {
+        let tail = identity.strip_prefix(base_key)?.strip_prefix('/')?;
+        if let Some(node) = self.node(tail) {
+            return Some(node.rel.as_str());
+        }
+        if cfg!(windows) { self.nodes.iter().find(|n| fold(&n.rel) == tail).map(|n| n.rel.as_str()) } else { None }
+    }
+
+    /// Sorted node indices that declare a native symbol named `name` (O(1) lookup via CSR `SymbolIndex`).
+    pub fn declaring_postings(&self, name: &str) -> &[u32] {
+        self.symbol_index.postings(&self.nodes, name)
+    }
+
+    /// Nodes declaring a native symbol named `name`, optionally filtered by `language`.
+    pub fn declaring_nodes<'a>(&'a self, name: &str, language: Option<&'a str>) -> impl Iterator<Item = &'a Node> {
+        let postings = self.declaring_postings(name);
+        postings.iter().map(|&idx| &self.nodes[idx as usize]).filter(move |n| language.is_none_or(|l| n.lang == l))
+    }
+
+    /// Distinct declared symbol groups and their flat declaring-node postings slice.
+    pub fn symbol_groups(&self) -> (&[SymbolGroup], &[u32]) {
+        (&self.symbol_index.groups, &self.symbol_index.postings)
+    }
+
+    /// Resolver observations captured when this generation's import edges were linked.
+    pub(super) fn observed_inputs(&self) -> &[ObservedInput] {
+        &self.inputs
+    }
+
+    /// Reusable set of indexed relative paths for this generation.
+    pub(super) fn file_set(&self) -> &Arc<HashSet<String>> {
+        self.file_set.get_or_init(|| Arc::new(self.nodes.iter().map(|n| n.rel.clone()).collect()))
+    }
+
+    /// Reusable import resolver index for this generation (populated during linking or built once
+    /// on first demand after a cold disk cache hit).
+    pub(super) fn graph_index(&self) -> &Arc<GraphIndex> {
+        self.graph_index.get_or_init(|| {
+            let files = self.file_set();
+            let (index, _) = build_graph_index_observing(&self.nodes, self.root(), files);
+            Arc::new(index)
+        })
+    }
+
+    /// Candidate files of a name: the ones whose tokens contain it (O(matches) via CSR `TokenIndex`).
     pub fn token_candidates<'a>(&'a self, name: &'a str, language: Option<&'a str>) -> impl Iterator<Item = &'a Node> {
         let key = format!("{}|{name}", language.unwrap_or("*"));
-        let candidates = move |n: &&'a Node| language.is_none_or(|l| n.lang == l) && n.has_token(name);
+        let postings = self.token_postings(name);
         let mut runtime = self.lookups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !runtime.keys.iter().any(|(k, _)| *k == key) {
-            let rels = js_strings(self.nodes.iter().filter(candidates).map(|n| n.rel.as_str()));
+            let rels =
+                js_strings(postings.iter().map(|&idx| &self.nodes[idx as usize]).filter(|n| language.is_none_or(|l| n.lang == l)).map(|n| n.rel.as_str()));
             let bytes = 24 + js_str(&key) + rels;
             runtime.keys.push((key, bytes));
         }
         drop(runtime);
-        self.nodes.iter().filter(candidates)
+        postings.iter().map(|&idx| &self.nodes[idx as usize]).filter(move |n| language.is_none_or(|l| n.lang == l))
     }
 
     /// Node `_formatNoSymbolMatches`: up to three other spellings of `symbol`, differing only in
@@ -998,172 +1676,485 @@ impl Graph {
         // The hints before the inventory, as a refresh takes them (`GraphCache::reconcile`).
         let key = identity_key(root)?;
         let hints = if excluded.is_empty() { cache.ledger().snapshot(&key) } else { Receipts::new() };
-        let entries = Self::inventory(root, &key, excluded)?;
-        let graph = Self::generation(root, &key, &entries, None, &hints, excluded.is_empty().then_some(cache))?;
+        let (entries, dir_snapshot) = Self::inventory_with_snapshot(root, &key, excluded)?;
+        let (graph, _) = Self::generation(root, &key, &entries, None, &hints, excluded.is_empty().then_some(cache), dir_snapshot)?;
         if excluded.is_empty() && !graph.unchanged {
-            cache.stage_with(root, key, GraphFiles(graph.clone()), graph.receipts.clone());
+            cache.stage_graph(root, key, graph.clone(), graph.receipts.clone());
         }
         Ok(graph)
     }
 
     /// The first generation of a scoped build of `root` over `entries`, every file parsed (as [`build`](Self::build) of a scope):
     /// the scope has no disk copy to start from.
-    pub(super) fn scoped(root: &Path, key: &str, entries: &[Entry]) -> Result<Arc<Graph>, String> {
-        Self::generation(root, key, entries, None, &Receipts::new(), None)
+    pub(super) fn scoped(root: &Path, key: &str, entries: &[Entry], dir_snapshot: Option<Arc<DirSnapshot>>) -> Result<Arc<Graph>, String> {
+        Self::generation(root, key, entries, None, &Receipts::new(), None, dir_snapshot).map(|(g, _)| g)
     }
-    /// The eligible files of `root` with their fingerprints, from one walk: what membership, fingerprints and a refresh
-    /// are all derived from. Nothing is parsed.
-    pub(super) fn inventory(root: &Path, key: &str, excluded: &[PathBuf]) -> Result<Vec<Entry>, String> {
+
+    /// Returns the eligible files of `root` with their fingerprints alongside a [`DirSnapshot`] of the non-ignored
+    /// directory tree for fast verification on subsequent warm reconciles.
+    pub(super) fn inventory_with_snapshot(root: &Path, key: &str, excluded: &[PathBuf]) -> Result<(Vec<Entry>, Option<Arc<DirSnapshot>>), String> {
         #[cfg(test)]
-        INVENTORIES.with(|n| n.set(n.get() + 1));
+        {
+            INVENTORIES.with(|n| n.set(n.get() + 1));
+            FULL_WALKS.with(|n| n.set(n.get() + 1));
+        }
         let started = std::time::Instant::now();
-        let entries = indexed_files(root, key, excluded);
+        let res = indexed_files_with_snapshot(root, key, excluded);
         super::cache::note(|t| t.inventory_ms += super::cache::elapsed_ms(started));
-        entries
+        res
     }
 
-    /// The first generation of `root`'s graph over `entries`, from the cache's parsed files where they still match and
-    /// where the payload processed the exact revision of each file in `hints` (revisions by folded rel; see
-    /// [`Ledger`]): a hinted file whose record the disk copy cannot vouch for is parsed.
-    pub(super) fn first(root: &Path, key: &str, entries: &[Entry], hints: &Receipts, cache: &GraphCache) -> Result<Arc<Graph>, String> {
-        Self::generation(root, key, entries, None, hints, Some(cache))
+    /// The first generation of `root`'s graph over `entries`, streamed from the v9 disk store where
+    /// records still match and are vouched for by `hints`.
+    pub(super) fn first(
+        root: &Path,
+        key: &str,
+        entries: &[Entry],
+        hints: &Receipts,
+        cache: &GraphCache,
+        dir_snapshot: Option<Arc<DirSnapshot>>,
+    ) -> Result<(Arc<Graph>, Option<PersistDelta>), String> {
+        Self::generation(root, key, entries, None, hints, Some(cache), dir_snapshot)
     }
 
-    /// The next generation over `entries`, the inventory of the tree now: a file added or whose fingerprint changed (or
-    /// that is hinted at a revision this generation did not process: a session tool wrote it since, a rewrite inside the
-    /// clock's granularity) is parsed, a file gone or no longer eligible is left out, every other record is shared with this
-    /// generation, and the edges are linked again over the whole set (an importer elsewhere may newly resolve, a package may
-    /// gain a member). A manifest change alone is the same refresh with nothing parsed. A file that could not be verified
-    /// last time has no record here and is parsed again.
-    pub(super) fn refreshed(&self, key: &str, entries: &[Entry], hints: &Receipts, cache: &GraphCache) -> Result<Arc<Graph>, String> {
-        Self::generation(&self.origin.root, key, entries, Some(self), hints, Some(cache))
+    /// The next generation over `entries`: carries unchanged records, re-parses only modified or
+    /// hinted files, incrementally re-links when possible, and returns a [`PersistDelta`] for
+    /// append-only delta persistence.
+    pub(super) fn refreshed(
+        &self,
+        key: &str,
+        entries: &[Entry],
+        hints: &Receipts,
+        cache: &GraphCache,
+        dir_snapshot: Option<Arc<DirSnapshot>>,
+    ) -> Result<(Arc<Graph>, Option<PersistDelta>), String> {
+        Self::generation(&self.origin.root, key, entries, Some(self), hints, Some(cache), dir_snapshot)
     }
 
-    fn generation(root: &Path, key: &str, entries: &[Entry], base: Option<&Graph>, hints: &Receipts, cache: Option<&GraphCache>) -> Result<Arc<Graph>, String> {
+    #[allow(clippy::too_many_arguments, reason = "central generation builder")]
+    fn generation(
+        root: &Path,
+        key: &str,
+        entries: &[Entry],
+        base: Option<&Graph>,
+        hints: &Receipts,
+        cache: Option<&GraphCache>,
+        dir_snapshot: Option<Arc<DirSnapshot>>,
+    ) -> Result<(Arc<Graph>, Option<PersistDelta>), String> {
         use std::sync::atomic::AtomicUsize;
         let origin = match (base, cache) {
             (Some(base), _) => base.origin.successor(),
             (None, Some(cache)) => Origin::new(root, Some(cache.ledger())),
             (None, None) => Origin::new(root, None),
         };
-        // Each cached file is taken at most once, by the worker whose file still matches it.
-        let (previous, disk_receipts, foreign): (HashMap<String, Mutex<Option<CachedFile>>>, Receipts, bool) = match (base, cache) {
-            (None, Some(cache)) => {
-                let started = std::time::Instant::now();
-                let copy = cache.load_with_receipts(root).unwrap_or_default();
-                let loaded = copy.files.into_iter().map(|(rel, file)| (rel, Mutex::new(Some(file)))).collect();
-                super::cache::note(|t| t.cache_load_ms += super::cache::elapsed_ms(started));
-                (loaded, copy.receipts, copy.foreign)
-            }
-            _ => (HashMap::new(), Receipts::new(), false),
+        let vouched = |entry: &Entry, receipts: &Receipts| {
+            [entry.identity.as_str(), Ledger::UNKNOWN].iter().all(|id| hints.get(*id).is_none_or(|revision| receipts.get(*id) == Some(revision)))
         };
-        let no_receipts = Receipts::new();
-        let base_receipts = base.map_or(&no_receipts, |b| &b.receipts);
-        let old: HashMap<&str, &Node> = base.map(|b| b.nodes.iter().map(|n| (n.rel.as_str(), n)).collect()).unwrap_or_default();
-        let (from_disk, carried, parsed, verified) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
-        let whole_set_cached = !previous.is_empty();
-        let previous_len = previous.len();
-        let one = |entry: &Entry| -> Result<Slot, String> {
-            // A record of a hinted file stands only where its artifact processed exactly the hinted revision.
-            // The unknown-location entry is every file's hint too.
-            let vouched = |receipts: &Receipts| {
-                [entry.identity.as_str(), Ledger::UNKNOWN].iter().all(|id| hints.get(*id).is_none_or(|revision| receipts.get(*id) == Some(revision)))
-            };
-            if let Some(node) = old.get(entry.rel.as_str())
-                && entry.stamp.is_some()
-                && node.lang == entry.lang
-                && node.fingerprint == entry.stamp
-                && vouched(base_receipts)
-            {
-                carried.fetch_add(1, Ordering::Relaxed);
-                return Ok(Slot::Node(Node::of(node.record.clone(), &origin)));
-            }
-            let hit = previous.get(&entry.rel).filter(|_| vouched(&disk_receipts)).and_then(|slot| {
-                let mut slot = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if slot.as_ref().is_some_and(|file| Some((file.size, file.mtime_ns)) == entry.stamp && digest_from_hex(&file.digest).is_some()) {
-                    slot.take()
-                } else {
-                    None
-                }
-            });
-            let record = match hit {
-                Some(file) if foreign && !settled(&file) => {
-                    verified.fetch_add(1, Ordering::Relaxed);
-                    let digest = digest_from_hex(&file.digest).expect("checked above");
-                    match verified_from_cache(root, entry, file, digest, &origin)? {
-                        Some((record, true)) => {
-                            from_disk.fetch_add(1, Ordering::Relaxed);
-                            record
-                        }
-                        Some((record, false)) => {
-                            parsed.fetch_add(1, Ordering::Relaxed);
-                            record
-                        }
-                        None => return Ok(Slot::Unverified(entry.rel.clone())),
-                    }
-                }
-                Some(file) => {
-                    from_disk.fetch_add(1, Ordering::Relaxed);
-                    let digest = digest_from_hex(&file.digest).expect("checked above");
-                    let read_at_ms = file.read_at_ms;
-                    record_from_cache(file, digest, read_at_ms, &entry.path, entry.lang, &origin)
-                }
-                None => {
-                    parsed.fetch_add(1, Ordering::Relaxed);
-                    match parse_record(root, &entry.path, entry.lang, &origin)? {
-                        Some(record) => record,
-                        None => return Ok(Slot::Unverified(entry.rel.clone())),
-                    }
-                }
-            };
-            Ok(Slot::Node(Node::of(Arc::new(record), &origin)))
-        };
-        let started = std::time::Instant::now();
+
         let mut nodes: Vec<Node> = Vec::with_capacity(entries.len());
         let mut unverified: Vec<String> = Vec::new();
-        for chunk in entries.chunks(256) {
-            // Few files are parsed on this thread: a refresh after a handful of edits is not worth a thread pool.
-            let made = if chunk.len() > 32 {
-                chunk.par_iter().map(&one).collect::<Result<Vec<Slot>, String>>()?
-            } else {
-                chunk.iter().map(&one).collect::<Result<Vec<Slot>, String>>()?
-            };
-            for slot in made {
-                match slot {
-                    Slot::Node(node) => nodes.push(node),
-                    Slot::Unverified(rel) => unverified.push(rel),
+        let mut persisted_inputs: Option<Vec<ObservedInput>> = None;
+        let mut carried_files_count = 0usize;
+        let mut from_disk_count = 0usize;
+        let mut parsed_count = 0usize;
+        let mut verified_count = 0usize;
+        let mut whole_set_cached = false;
+        let mut previous_total = 0usize;
+
+        // Tracking for incremental relink & PersistDelta when refreshing an in-memory base.
+        let mut upserted_rels: Vec<String> = Vec::new();
+        let mut removed_rels: Vec<String> = Vec::new();
+        let mut reparsed_indices: Vec<usize> = Vec::new();
+        let mut added_or_removed = false;
+        let mut meta_changed = false;
+        let mut raw_imports_changed = false;
+
+        if let Some(base) = base {
+            // Fast incremental refresh from in-memory `base`.
+            let old: HashMap<&str, &Node> = base.nodes.iter().map(|n| (n.rel.as_str(), n)).collect();
+            let new_rels: HashSet<&str> = entries.iter().map(|e| e.rel.as_str()).collect();
+            for node in &base.nodes {
+                if !new_rels.contains(node.rel.as_str()) {
+                    removed_rels.push(node.rel.clone());
+                    added_or_removed = true;
                 }
             }
+            let started = std::time::Instant::now();
+            let mut to_parse: Vec<usize> = Vec::new();
+            let mut slots: Vec<Option<Slot>> = (0..entries.len()).map(|_| None).collect();
+            for (idx, entry) in entries.iter().enumerate() {
+                if let Some(&node) = old.get(entry.rel.as_str())
+                    && entry.stamp.is_some()
+                    && node.lang == entry.lang
+                    && node.fingerprint == entry.stamp
+                    && vouched(entry, &base.receipts)
+                {
+                    carried_files_count += 1;
+                    let mut carried = Node::of(node.record.clone(), &origin);
+                    carried.resolved_imports = node.resolved_imports.clone();
+                    slots[idx] = Some(Slot::Node(carried));
+                } else {
+                    if !old.contains_key(entry.rel.as_str()) {
+                        added_or_removed = true;
+                    }
+                    to_parse.push(idx);
+                }
+            }
+            let parse_one = |&idx: &usize| -> Result<(usize, Slot), String> {
+                let entry = &entries[idx];
+                match parse_record(root, &entry.path, entry.lang, &origin)? {
+                    Some(record) => Ok((idx, Slot::Node(Node::of(Arc::new(record), &origin)))),
+                    None => Ok((idx, Slot::Unverified(entry.rel.clone()))),
+                }
+            };
+            let parsed_slots: Vec<(usize, Slot)> = if to_parse.len() > 32 {
+                to_parse.par_iter().map(parse_one).collect::<Result<Vec<_>, _>>()?
+            } else {
+                to_parse.iter().map(parse_one).collect::<Result<Vec<_>, _>>()?
+            };
+            parsed_count = to_parse.len();
+            for (idx, slot) in parsed_slots {
+                slots[idx] = Some(slot);
+            }
+            for (idx, slot) in slots.into_iter().enumerate() {
+                let Some(slot) = slot else { continue };
+                match slot {
+                    Slot::Node(mut node) => {
+                        if let Some(prev) = old.get(node.rel.as_str()) {
+                            if !Arc::ptr_eq(&node.record, &prev.record) {
+                                upserted_rels.push(node.rel.clone());
+                                if node.lang != prev.lang
+                                    || node.package_name != prev.package_name
+                                    || node.namespace_name != prev.namespace_name
+                                    || node.top_level_types != prev.top_level_types
+                                {
+                                    meta_changed = true;
+                                }
+                                if node.raw_imports != prev.raw_imports {
+                                    raw_imports_changed = true;
+                                } else {
+                                    node.resolved_imports = prev.resolved_imports.clone();
+                                }
+                                reparsed_indices.push(nodes.len());
+                            }
+                        } else {
+                            upserted_rels.push(node.rel.clone());
+                            added_or_removed = true;
+                            reparsed_indices.push(nodes.len());
+                        }
+                        nodes.push(node);
+                    }
+                    Slot::Unverified(rel) => {
+                        if old.contains_key(rel.as_str()) {
+                            removed_rels.push(rel.clone());
+                        }
+                        added_or_removed = true;
+                        unverified.push(rel);
+                    }
+                }
+                let _ = idx;
+            }
+            super::cache::note(|t| {
+                t.parse_ms += super::cache::elapsed_ms(started);
+                t.reused += carried_files_count;
+                t.parsed += parsed_count;
+                t.omitted += unverified.len();
+            });
+        } else {
+            // Cold load from streamed v8 disk store (or fresh build when no cache).
+            let streamed = match cache {
+                Some(cache) => {
+                    let started = std::time::Instant::now();
+                    let stamps: HashMap<&str, (u64, u64)> = entries.iter().filter_map(|e| e.stamp.map(|st| (e.rel.as_str(), st))).collect();
+                    let snap = cache.stream_snapshot(
+                        root,
+                        Some(&|rel: &str, size: u64, mtime_ns: u64, has_digest: bool| {
+                            has_digest && stamps.get(rel).is_some_and(|&(es, em)| es == size && em == mtime_ns)
+                        }),
+                    );
+                    super::cache::note(|t| t.cache_load_ms += super::cache::elapsed_ms(started));
+                    snap
+                }
+                None => None,
+            };
+
+            let started = std::time::Instant::now();
+            if let Some(mut snap) = streamed {
+                whole_set_cached = snap.total_files > 0;
+                previous_total = snap.total_files;
+                persisted_inputs = snap.persisted_inputs.take();
+
+                let mut fast_disk: Vec<(usize, DecodedRecord)> = Vec::with_capacity(snap.records.len());
+                let mut verify_disk: Vec<(usize, DecodedRecord)> = Vec::new();
+                let mut to_parse: Vec<usize> = Vec::new();
+
+                for (idx, entry) in entries.iter().enumerate() {
+                    let hit = if vouched(entry, &snap.receipts) {
+                        snap.records.remove(&entry.rel).filter(|rec| Some((rec.size, rec.mtime_ns)) == entry.stamp && rec.has_digest)
+                    } else {
+                        None
+                    };
+                    match hit {
+                        Some(rec) if snap.foreign && !settled_stamp(rec.read_at_ms, rec.mtime_ns) => verify_disk.push((idx, rec)),
+                        Some(rec) => fast_disk.push((idx, rec)),
+                        None => to_parse.push(idx),
+                    }
+                }
+
+                // Count live references to `snap.base_words` across fast_disk Base records (both
+                // token IDs and compact call callee IDs), then bulk-intern them in one lock.
+                let mut ref_counts = vec![0u32; snap.base_words.len()];
+                for (_, rec) in &fast_disk {
+                    if let DecodedTokens::Base(ids) = &rec.tokens {
+                        for &id in ids.iter() {
+                            if (id as usize) < ref_counts.len() {
+                                ref_counts[id as usize] += 1;
+                            }
+                        }
+                    }
+                    if let DecodedCalls::Base(calls) = &rec.calls {
+                        for &id in calls.callees() {
+                            if (id as usize) < ref_counts.len() {
+                                ref_counts[id as usize] += 1;
+                            }
+                        }
+                    }
+                }
+                let (remap, is_identity) = origin.bulk_intern_base(&snap.base_words, &ref_counts);
+
+                let mut slots: Vec<Option<Slot>> = (0..entries.len()).map(|_| None).collect();
+                for (idx, mut rec) in fast_disk {
+                    let entry = &entries[idx];
+                    let old_counts = std::mem::take(&mut rec.token_counts);
+                    let (tokens, token_counts) = match std::mem::replace(&mut rec.tokens, DecodedTokens::Base(Box::new([]))) {
+                        DecodedTokens::Base(ids) => {
+                            if is_identity {
+                                (ids, old_counts)
+                            } else {
+                                let mut pairs: Vec<(u32, u32)> = ids.iter().enumerate().map(|(i, &id)| (remap[id as usize], old_counts.get(i))).collect();
+                                pairs.sort_unstable_by_key(|&(id, _)| id);
+                                let new_ids: Box<[u32]> = pairs.iter().map(|&(id, _)| id).collect();
+                                let raw_counts: Vec<u32> = pairs.iter().map(|&(_, c)| c).collect();
+                                (new_ids, TokenCounts::from_counts(&raw_counts))
+                            }
+                        }
+                        DecodedTokens::Delta(toks) => {
+                            let mut words = origin.words();
+                            Origin::intern_tokens_with_counts_locked(&mut words, &toks, &old_counts)
+                        }
+                    };
+                    let calls = match std::mem::replace(&mut rec.calls, DecodedCalls::None) {
+                        DecodedCalls::None => None,
+                        DecodedCalls::Base(mut compact) => {
+                            if !is_identity {
+                                compact.remap_callees(&remap);
+                            }
+                            Some(compact)
+                        }
+                        DecodedCalls::Delta(groups) => {
+                            let mut words = origin.words();
+                            Some(Origin::intern_delta_calls_locked(&mut words, groups))
+                        }
+                    };
+                    let read_at_ms = rec.read_at_ms;
+                    let (record, resolved_imports) = record_from_decoded(rec, tokens, token_counts, calls, read_at_ms, &entry.path, entry.lang, &origin);
+                    let mut node = Node::of(Arc::new(record), &origin);
+                    node.resolved_imports = resolved_imports;
+                    slots[idx] = Some(Slot::Node(node));
+                    from_disk_count += 1;
+                }
+
+                let base_words = &snap.base_words;
+                let (v_reused, v_parsed, v_checked) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+                let verify_one = |(idx, rec): (usize, DecodedRecord)| -> Result<(usize, Slot), String> {
+                    let entry = &entries[idx];
+                    v_checked.fetch_add(1, Ordering::Relaxed);
+                    match verified_from_decoded(root, entry, rec, base_words, &origin)? {
+                        Some((record, resolved_imports, true)) => {
+                            v_reused.fetch_add(1, Ordering::Relaxed);
+                            let mut node = Node::of(Arc::new(record), &origin);
+                            node.resolved_imports = resolved_imports;
+                            Ok((idx, Slot::Node(node)))
+                        }
+                        Some((record, _, false)) => {
+                            v_parsed.fetch_add(1, Ordering::Relaxed);
+                            Ok((idx, Slot::Node(Node::of(Arc::new(record), &origin))))
+                        }
+                        None => Ok((idx, Slot::Unverified(entry.rel.clone()))),
+                    }
+                };
+                let verified_slots: Vec<(usize, Slot)> = if verify_disk.len() > 32 {
+                    verify_disk.into_par_iter().map(verify_one).collect::<Result<Vec<_>, _>>()?
+                } else {
+                    verify_disk.into_iter().map(verify_one).collect::<Result<Vec<_>, _>>()?
+                };
+                for (idx, slot) in verified_slots {
+                    slots[idx] = Some(slot);
+                }
+                from_disk_count += v_reused.load(Ordering::Relaxed);
+                parsed_count += v_parsed.load(Ordering::Relaxed);
+                verified_count += v_checked.load(Ordering::Relaxed);
+
+                let parse_one = |&idx: &usize| -> Result<(usize, Slot), String> {
+                    let entry = &entries[idx];
+                    match parse_record(root, &entry.path, entry.lang, &origin)? {
+                        Some(record) => Ok((idx, Slot::Node(Node::of(Arc::new(record), &origin)))),
+                        None => Ok((idx, Slot::Unverified(entry.rel.clone()))),
+                    }
+                };
+                let parsed_slots: Vec<(usize, Slot)> = if to_parse.len() > 32 {
+                    to_parse.par_iter().map(parse_one).collect::<Result<Vec<_>, _>>()?
+                } else {
+                    to_parse.iter().map(parse_one).collect::<Result<Vec<_>, _>>()?
+                };
+                parsed_count += to_parse.len();
+                for (idx, slot) in parsed_slots {
+                    slots[idx] = Some(slot);
+                }
+
+                for slot in slots.into_iter().flatten() {
+                    match slot {
+                        Slot::Node(node) => nodes.push(node),
+                        Slot::Unverified(rel) => unverified.push(rel),
+                    }
+                }
+            } else {
+                // Fresh cold build with no disk cache: schedule largest files first across the whole
+                // tree so heavy files start immediately (zero tail stragglers), in source-byte-bounded
+                // batches (16 * MAX_FILE_BYTES = 32 MiB of source text) so transient un-interned
+                // `ParsedFile` heap stays bounded on very large repos, interning each batch under
+                // one `Words` lock acquisition.
+                if entries.len() > 32 {
+                    const BATCH_SOURCE_BYTES: u64 = 16 * MAX_FILE_BYTES;
+                    let mut order: Vec<usize> = (0..entries.len()).collect();
+                    order.sort_unstable_by_key(|&i| std::cmp::Reverse(entries[i].stamp.map_or(0, |(size, _)| size)));
+                    let mut slots: Vec<Option<Slot>> = (0..entries.len()).map(|_| None).collect();
+                    let mut start = 0usize;
+                    while start < order.len() {
+                        let mut end = start;
+                        let mut batch_bytes = 0u64;
+                        while end < order.len() {
+                            let sz = entries[order[end]].stamp.map_or(0, |(size, _)| size);
+                            if end > start && batch_bytes.saturating_add(sz) > BATCH_SOURCE_BYTES {
+                                break;
+                            }
+                            batch_bytes = batch_bytes.saturating_add(sz);
+                            end += 1;
+                        }
+                        let parsed: Vec<(usize, Result<Option<ParsedFile>, String>)> = order[start..end]
+                            .par_iter()
+                            .map(|&i| {
+                                let entry = &entries[i];
+                                (i, parse_file_unlocked(root, &origin.canonical_root, &entry.path, entry.lang))
+                            })
+                            .collect();
+                        let mut words = origin.words();
+                        for (i, res) in parsed {
+                            match res? {
+                                Some(pf) => {
+                                    let record = finish_parsed_file(pf, &mut words, &origin.words);
+                                    slots[i] = Some(Slot::Node(Node::of(Arc::new(record), &origin)));
+                                }
+                                None => slots[i] = Some(Slot::Unverified(entries[i].rel.clone())),
+                            }
+                        }
+                        start = end;
+                    }
+                    for slot in slots.into_iter().flatten() {
+                        match slot {
+                            Slot::Node(node) => nodes.push(node),
+                            Slot::Unverified(rel) => unverified.push(rel),
+                        }
+                    }
+                } else {
+                    for entry in entries {
+                        match parse_record(root, &entry.path, entry.lang, &origin)? {
+                            Some(record) => nodes.push(Node::of(Arc::new(record), &origin)),
+                            None => unverified.push(entry.rel.clone()),
+                        }
+                    }
+                }
+                parsed_count = entries.len();
+            }
+
+            super::cache::note(|t| {
+                t.parse_ms += super::cache::elapsed_ms(started);
+                t.reused += from_disk_count;
+                t.parsed += parsed_count;
+                t.omitted += unverified.len();
+                t.verified += verified_count;
+            });
         }
-        super::cache::note(|t| {
-            t.parse_ms += super::cache::elapsed_ms(started);
-            t.reused += carried.load(Ordering::Relaxed) + from_disk.load(Ordering::Relaxed);
-            t.parsed += parsed.load(Ordering::Relaxed);
-            t.omitted += unverified.len();
-            t.verified += verified.load(Ordering::Relaxed);
-        });
-        // Cached files that no longer match are not needed past here.
-        drop(previous);
+
         origin.words().settle();
         let kept = nodes.len();
         let receipts = processed_hints(hints, &nodes, entries);
-        let started = std::time::Instant::now();
-        let inputs = link_stable(root, &mut nodes)?;
-        super::cache::note(|t| t.link_ms += super::cache::elapsed_ms(started));
-        // Every file came from the cache and none went away: Node's disk-cache hit (`_deserializeGraph`).
-        let unchanged = whole_set_cached && from_disk.load(Ordering::Relaxed) == kept && previous_len == kept && unverified.is_empty();
+        let unchanged = whole_set_cached && from_disk_count == kept && previous_total == kept && unverified.is_empty();
+
+        // Determine whether import linking can be skipped or done incrementally.
+        let mut carried_file_set: Option<Arc<HashSet<String>>> = None;
+        let mut carried_graph_index: Option<Arc<GraphIndex>> = None;
+        let mut links_valid = false;
+        let inputs: Arc<Vec<ObservedInput>> = if let Some(base) = base
+            && !added_or_removed
+            && !meta_changed
+            && unverified.is_empty()
+            && base.resolver_inputs_current()
+        {
+            if raw_imports_changed {
+                let started = std::time::Instant::now();
+                let fs = base.file_set().clone();
+                let gi = base.graph_index().clone();
+                for &idx in &reparsed_indices {
+                    let resolved = resolve_record_imports(&nodes[idx], &fs, &gi);
+                    nodes[idx].resolved_imports = resolved;
+                }
+                super::cache::note(|t| t.link_ms += super::cache::elapsed_ms(started));
+                carried_file_set = Some(fs);
+                carried_graph_index = Some(gi);
+            } else {
+                carried_file_set = base.file_set.get().cloned();
+                carried_graph_index = base.graph_index.get().cloned();
+            }
+            links_valid = true;
+            base.inputs.clone()
+        } else if unchanged
+            && let Some(disk_inputs) = persisted_inputs
+            && disk_inputs.iter().all(ObservedInput::is_current)
+        {
+            // Cold disk hit with coherent persisted edges and verified manifest observations:
+            // skip full linking completely (GraphIndex is built lazily only if needed).
+            links_valid = true;
+            Arc::new(disk_inputs)
+        } else {
+            let started = std::time::Instant::now();
+            let (fs, gi, linked_inputs) = link_stable_with_index(root, &mut nodes)?;
+            super::cache::note(|t| t.link_ms += super::cache::elapsed_ms(started));
+            carried_file_set = Some(fs);
+            carried_graph_index = Some(gi);
+            Arc::new(linked_inputs)
+        };
+
         let started = std::time::Instant::now();
         let mut graph = Self::assemble(nodes, origin);
         graph.unverified = unverified;
         graph.unchanged = unchanged;
-        graph.inputs = Arc::new(inputs);
+        graph.inputs = inputs;
+        graph.dir_snapshot = if graph.unverified.is_empty() { dir_snapshot } else { None };
+        if let Some(fs) = carried_file_set {
+            let _ = graph.file_set.set(fs);
+        }
+        if let Some(gi) = carried_graph_index {
+            let _ = graph.graph_index.set(gi);
+        }
         graph.signature = inventory_signature(entries);
         graph.receipts = receipts;
         if let Some(cache) = cache {
             graph.attach_lookups(key, base, cache);
         }
         super::cache::note(|t| t.assemble_ms += super::cache::elapsed_ms(started));
-        Ok(Arc::new(graph))
+        let delta = base.map(|_| PersistDelta { upserted_rels, removed_rels, links_valid });
+        Ok((Arc::new(graph), delta))
     }
 
     fn attach_lookups(&mut self, key: &str, base: Option<&Graph>, cache: &GraphCache) {
@@ -1272,6 +2263,10 @@ impl Graph {
             + self.origin.words().heap_bytes()
             + self.index.allocation_size() as u64
             + self.reverse.iter().map(|importers| 16 + 4 * importers.len() as u64).sum::<u64>()
+            + self.token_index.heap_bytes()
+            + self.call_index.heap_bytes()
+            + self.symbol_index.heap_bytes()
+            + self.dir_snapshot.as_ref().map_or(0, |s| s.heap_bytes())
     }
 
     /// graph-model.mjs:167 `_estimateGraphBaseBytes` of the graph Node holds for this file set: the object
@@ -1281,18 +2276,12 @@ impl Graph {
     fn base_bytes(&self, root_key: &str, from_disk: bool) -> u64 {
         let root_units = root_key.encode_utf16().count();
         let abs = |rel: &str| js_units(root_units + 1 + rel.encode_utf16().count());
-        let mut imported_by: HashMap<&str, Vec<&str>> = HashMap::new();
-        let mut reverse: Vec<(&str, Vec<&str>)> = Vec::new();
+        let mut imported_by: HashMap<&str, Vec<&str>> = HashMap::with_capacity(self.nodes.len());
         for node in &self.nodes {
             for target in &node.resolved_imports {
                 let sources = imported_by.entry(target.as_str()).or_default();
-                if !sources.contains(&node.rel.as_str()) {
+                if sources.last().copied() != Some(node.rel.as_str()) && !sources.contains(&node.rel.as_str()) {
                     sources.push(node.rel.as_str());
-                }
-                match reverse.iter_mut().find(|(t, _)| t == target) {
-                    Some((_, set)) if set.contains(&node.rel.as_str()) => {}
-                    Some((_, set)) => set.push(node.rel.as_str()),
-                    None => reverse.push((target.as_str(), vec![node.rel.as_str()])),
                 }
             }
         }
@@ -1325,7 +2314,7 @@ impl Graph {
                 + field("calls", calls);
             nodes += js_str(&node.rel) + object;
         }
-        let reverse_bytes = 48 + reverse.iter().map(|(t, set)| 24 + js_str(t) + 48 + set.iter().map(|s| 16 + js_str(s)).sum::<u64>()).sum::<u64>();
+        let reverse_bytes: u64 = 48 + imported_by.iter().map(|(t, set)| 24 + js_str(t) + 48 + set.iter().map(|s| 16 + js_str(s)).sum::<u64>()).sum::<u64>();
         let mut bytes = 48
             + field("cwd", js_units(root_units))
             + field("nodes", nodes)
@@ -1344,23 +2333,21 @@ impl Graph {
     }
 
     /// symbol-index.mjs:73 `_buildTokenIndex`'s byte count: per token its first file as a bare ordinal, a second
-    /// file turning it into an array, each further file one more item; 16 per node.
+    /// file turning it into an array, each further file one more item; 16 per node. Computed directly from
+    /// `self.token_index` in O(unique words) without hashing token strings.
     fn token_index_bytes(&self) -> u64 {
         let words = self.word_table();
-        let mut files: HashMap<&str, usize> = HashMap::new();
-        let mut bytes = 48 + 2 * 24;
-        for node in &self.nodes {
-            for id in node.tokens.iter() {
-                let token: &str = words.get(*id);
-                let seen = files.entry(token).or_insert(0);
-                bytes += match *seen {
-                    0 => 24 + js_str(token) + 8,
-                    1 => 24 + 2 * 16 - 8,
-                    _ => 16,
-                };
-                *seen += 1;
+        let mut bytes = 48 + 2 * 24 + 16 * self.nodes.len() as u64;
+        for id in 0..words.slot_count() {
+            let count = self.token_index.count(id) as u64;
+            if count == 0 {
+                continue;
             }
-            bytes += 16;
+            let token = words.get(id as u32);
+            bytes += 24 + js_str(token) + 8;
+            if count >= 2 {
+                bytes += (24 + 2 * 16 - 8) + (count - 2) * 16;
+            }
         }
         bytes
     }
@@ -1436,7 +2423,11 @@ impl Graph {
         let started = std::time::Instant::now();
         let mut nodes = Vec::with_capacity(self.nodes.len());
         let mut unverified: Vec<String> = self.unverified.iter().filter(|rel| !target_set.contains(rel.as_str())).cloned().collect();
-        let mut imports_changed = false;
+        let mut raw_imports_changed = false;
+        let mut meta_changed = false;
+        let mut upserted_rels = Vec::new();
+        let mut removed_rels = Vec::new();
+        let mut reparsed_indices = Vec::new();
         let (mut reused, mut parsed, mut omitted) = (0usize, 0usize, 0usize);
 
         for node in &self.nodes {
@@ -1452,29 +2443,36 @@ impl Graph {
             let path = self.origin.root.join(&node.rel);
             let eligible = std::fs::symlink_metadata(&path).ok().is_some_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES);
             if !eligible {
-                imports_changed = true;
+                meta_changed = true;
+                removed_rels.push(node.rel.clone());
                 continue;
             }
             parsed += 1;
             match parse_record(&self.origin.root, &path, node.lang, &origin)? {
                 Some(record) => {
-                    if carry_imports
-                        && (record.raw_imports != node.raw_imports
-                            || record.package_name != node.package_name
+                    if carry_imports {
+                        if record.package_name != node.package_name
                             || record.namespace_name != node.namespace_name
-                            || record.top_level_types != node.top_level_types)
-                    {
-                        imports_changed = true;
+                            || record.top_level_types != node.top_level_types
+                        {
+                            meta_changed = true;
+                        }
+                        if record.raw_imports != node.raw_imports {
+                            raw_imports_changed = true;
+                        }
                     }
                     let mut updated = Node::of(Arc::new(record), &origin);
                     if carry_imports {
                         updated.resolved_imports = node.resolved_imports.clone();
                     }
+                    upserted_rels.push(node.rel.clone());
+                    reparsed_indices.push(nodes.len());
                     nodes.push(updated);
                 }
                 None => {
                     unverified.push(node.rel.clone());
-                    imports_changed = true;
+                    removed_rels.push(node.rel.clone());
+                    meta_changed = true;
                     omitted += 1;
                 }
             }
@@ -1486,12 +2484,13 @@ impl Graph {
             t.omitted += omitted;
         });
         origin.words().settle();
-        Ok(Reparsed { origin, nodes, unverified, imports_changed })
+        Ok(Reparsed { origin, nodes, unverified, raw_imports_changed, meta_changed, upserted_rels, removed_rels, reparsed_indices })
     }
 
     /// Re-parses only `rels` against the current generation, carrying over every other node's
-    /// record and edges without walking the tree. Re-links only when a re-parsed file changed
-    /// its import metadata, was removed/unverified, or `force_relink` is set.
+    /// record and edges without walking the tree. Incrementally re-links only `rels` when only
+    /// `raw_imports` changed, and re-links everything only when package/namespace/types/membership
+    /// or manifests changed.
     pub(super) fn reparse_subset(
         &self,
         key: &str,
@@ -1499,16 +2498,37 @@ impl Graph {
         hints: &Receipts,
         force_relink: bool,
         cache: Option<&GraphCache>,
-    ) -> Result<Arc<Graph>, String> {
+    ) -> Result<(Arc<Graph>, PersistDelta), String> {
         let target_set: HashSet<&str> = rels.iter().map(String::as_str).collect();
-        let Reparsed { origin, mut nodes, unverified, imports_changed } = self.reparse_nodes(&target_set, true)?;
+        let Reparsed { origin, mut nodes, unverified, raw_imports_changed, meta_changed, upserted_rels, removed_rels, reparsed_indices } =
+            self.reparse_nodes(&target_set, true)?;
 
-        let inputs = if imports_changed || force_relink || !self.resolver_inputs_current() {
+        let carried_file_set: Option<Arc<HashSet<String>>>;
+        let carried_graph_index: Option<Arc<GraphIndex>>;
+        let mut links_valid = false;
+        let inputs = if meta_changed || force_relink || !self.resolver_inputs_current() {
             let linking = std::time::Instant::now();
-            let linked = link_stable(&self.origin.root, &mut nodes)?;
+            let (fs, gi, linked) = link_stable_with_index(&self.origin.root, &mut nodes)?;
             super::cache::note(|t| t.link_ms += super::cache::elapsed_ms(linking));
+            carried_file_set = Some(fs);
+            carried_graph_index = Some(gi);
             Arc::new(linked)
         } else {
+            if raw_imports_changed {
+                let linking = std::time::Instant::now();
+                let fs = self.file_set().clone();
+                let gi = self.graph_index().clone();
+                for &idx in &reparsed_indices {
+                    nodes[idx].resolved_imports = resolve_record_imports(&nodes[idx], &fs, &gi);
+                }
+                super::cache::note(|t| t.link_ms += super::cache::elapsed_ms(linking));
+                carried_file_set = Some(fs);
+                carried_graph_index = Some(gi);
+            } else {
+                carried_file_set = self.file_set.get().cloned();
+                carried_graph_index = self.graph_index.get().cloned();
+            }
+            links_valid = true;
             self.inputs.clone()
         };
 
@@ -1525,17 +2545,25 @@ impl Graph {
         let signature = signature_of(nodes.iter().map(|n| (n.rel.as_str(), n.fingerprint)));
 
         let assembling = std::time::Instant::now();
+        let keep_snapshot = removed_rels.is_empty() && unverified.is_empty();
         let mut graph = Self::assemble(nodes, origin);
         graph.unverified = unverified;
         graph.unchanged = false;
         graph.inputs = inputs;
+        graph.dir_snapshot = if keep_snapshot { self.dir_snapshot.clone() } else { None };
+        if let Some(fs) = carried_file_set {
+            let _ = graph.file_set.set(fs);
+        }
+        if let Some(gi) = carried_graph_index {
+            let _ = graph.graph_index.set(gi);
+        }
         graph.signature = signature;
         graph.receipts = receipts;
         if let Some(cache) = cache {
             graph.attach_lookups(key, Some(self), cache);
         }
         super::cache::note(|t| t.assemble_ms += super::cache::elapsed_ms(assembling));
-        Ok(Arc::new(graph))
+        Ok((Arc::new(graph), PersistDelta { upserted_rels, removed_rels, links_valid }))
     }
 
     /// Re-parses only `rels` on a standalone (`build_files`) graph without linking or caching.
@@ -1599,36 +2627,51 @@ impl Graph {
                 from.into_boxed_slice()
             })
             .collect();
+        let slot_count = origin.words().spans.len();
+        let token_index = TokenIndex::build(&nodes, slot_count);
+        let call_index = CallIndex::build(&nodes, slot_count);
+        let symbol_index = SymbolIndex::build(&nodes);
         Graph {
             nodes,
             index,
             hasher,
             reverse,
+            token_index,
+            call_index,
+            symbol_index,
             unverified: Vec::new(),
             receipts: Receipts::new(),
             unchanged: false,
             lookups: Lookups::default(),
             signature: 0,
             inputs: Arc::default(),
+            dir_snapshot: None,
+            file_set: OnceLock::new(),
+            graph_index: OnceLock::new(),
+            exposing: super::exports::ExposingCache::default(),
             origin,
         }
     }
 }
-/// The eligible files of a graph over `root`, sorted, each with its fingerprint: one parallel walk
-/// reading directory-entry metadata directly (no second per-file `stat` on Windows).
-fn indexed_files(root: &Path, key: &str, excluded: &[PathBuf]) -> Result<Vec<Entry>, String> {
+/// The eligible files of a graph over `root`, sorted, each with its fingerprint, plus a
+/// [`DirSnapshot`] of the non-ignored directory tree for fast warm verification. Prunes `.git`
+/// and any excluded nested project roots during traversal.
+fn indexed_files_with_snapshot(root: &Path, key: &str, excluded: &[PathBuf]) -> Result<(Vec<Entry>, Option<Arc<DirSnapshot>>), String> {
     let base = key.trim_end_matches('/');
     let prefixes: Vec<String> = excluded.iter().map(|path| path_key(path)).collect();
     let skip_dir = |dir: &Path| {
+        if dir.file_name().is_some_and(|n| n == ".git") {
+            return true;
+        }
         if prefixes.is_empty() {
             return false;
         }
         let dir_key = path_key(dir);
         prefixes.iter().any(|prefix| dir_key == *prefix || dir_key.starts_with(&format!("{prefix}/")))
     };
-    let mut candidates = walk_classified_files_with_meta(root, |p| p.extension().and_then(|s| s.to_str()).and_then(lang_for), skip_dir)?;
-    candidates.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(candidates
+    let (mut candidates, visited_dirs) = walk_classified_files_and_dirs(root, |p| p.extension().and_then(|s| s.to_str()).and_then(lang_for), skip_dir)?;
+    candidates.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let entries: Vec<Entry> = candidates
         .into_iter()
         .filter_map(|(path, lang, meta)| {
             if meta.len() > MAX_FILE_BYTES {
@@ -1638,15 +2681,25 @@ fn indexed_files(root: &Path, key: &str, excluded: &[PathBuf]) -> Result<Vec<Ent
             let identity = format!("{base}/{}", fold(&rel));
             Some(Entry { path, rel, lang: lang_static(lang), stamp: stamp_of(&meta), identity })
         })
-        .collect())
+        .collect();
+    let indexed_rels: HashSet<&str> = entries.iter().map(|e| e.rel.as_str()).collect();
+    let snapshot = DirSnapshot::build(root, visited_dirs, &indexed_rels);
+    Ok((entries, snapshot))
 }
 /// The bytes of a file and the fingerprint they were read at, from one observation: the metadata before and after the read
 /// must agree with each other and with the length read. `None`: the file changed while it was being read, the bytes may be
 /// a mixture and are discarded.
-fn read_observed(root: &Path, rel: &Path) -> Option<(Vec<u8>, (u64, u64))> {
-    let (file, path) = open_source(root, rel)?;
-    let before = stamp_of(&file.metadata(&mixdog_fsio::Unlaned).ok()?)?;
-    let mut bytes = Vec::new();
+fn read_observed(canonical_root: &Path, rel: &Path) -> Option<(Vec<u8>, (u64, u64))> {
+    let (file, path) = open_source_raw(canonical_root, rel)?;
+    let before_meta = file.metadata(&mixdog_fsio::Unlaned).ok()?;
+    if !is_regular_file_meta(&before_meta) {
+        return None;
+    }
+    let before = stamp_of(&before_meta)?;
+    if before.0 > MAX_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(before.0 as usize);
     (&file).take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
     #[cfg(test)]
     AFTER_READ.with(|hook| {
@@ -1661,15 +2714,112 @@ fn relative_to<'a>(root: &Path, path: &'a Path) -> Result<&'a Path, String> {
     path.strip_prefix(root).map_err(|e| format!("path is outside graph root ({}): {e}", path.display()))
 }
 
-/// Parses one file and drops its text: only what the graph keeps survives. `None`: the file could not be verified.
-fn parse_record(root: &Path, path: &Path, lang: &'static str, origin: &Origin) -> Result<Option<Record>, String> {
+/// Parsed file ready for bulk word-table interning without holding `Words` during tree-sitter parsing.
+struct ParsedFile {
+    rel: String,
+    lang: &'static str,
+    scan_lang: Option<ScanLang>,
+    parse_error: String,
+    symbols: Symbols,
+    raw_imports: Vec<String>,
+    package_name: String,
+    namespace_name: String,
+    go_package_name: String,
+    top_level_types: Vec<String>,
+    tokens: Vec<String>,
+    token_ident_counts: Vec<u32>,
+    calls: Option<Vec<(String, u64)>>,
+    calls_bytes: Option<u64>,
+    has_reexports: bool,
+    fingerprint: (u64, u64),
+    digest: [u8; 32],
+    read_at_ms: u64,
+}
+
+fn parse_file_unlocked(root: &Path, canonical_root: &Path, path: &Path, lang: &'static str) -> Result<Option<ParsedFile>, String> {
     #[cfg(test)]
     PARSED.with(|n| n.set(n.get() + 1));
     let relative = relative_to(root, path)?;
     let read_at_ms = wall_ms();
-    let Some((bytes, fingerprint)) = read_observed(root, relative) else { return Ok(None) };
+    let Some((bytes, fingerprint)) = read_observed(canonical_root, relative) else { return Ok(None) };
     let digest = digest_of(&bytes);
-    Ok(Some(record_of(relative, path, bytes, digest, fingerprint, read_at_ms, lang, origin)))
+    Ok(Some(parsed_file_of(relative, path, bytes, digest, fingerprint, read_at_ms, lang)))
+}
+
+#[allow(clippy::too_many_arguments, reason = "one file's parsed fields before word-table interning")]
+fn parsed_file_of(relative: &Path, path: &Path, bytes: Vec<u8>, digest: [u8; 32], fingerprint: (u64, u64), read_at_ms: u64, lang: &'static str) -> ParsedFile {
+    let rel = relative.to_string_lossy().replace('\\', "/");
+    let (text, parse_error) = match String::from_utf8(bytes) {
+        Ok(text) => (text, String::new()),
+        Err(_) => (String::new(), "unsupported source encoding; file not indexed".to_string()),
+    };
+    let scan_lang = scan_lang_for_path(path);
+    let extraction = match (scan_lang, parse_error.is_empty()) {
+        (Some(scan), true) => outline::extract(&text, lang, scan),
+        _ => outline::Extraction::default(),
+    };
+    let raw_calls = if parse_error.is_empty() { extraction.calls } else { None };
+    let calls_bytes = raw_calls.as_ref().map(|calls| 24 + calls.iter().map(|c| 8 + call_bytes(c)).sum::<u64>());
+    let calls = raw_calls.as_deref().map(|cs| pack_raw_calls(&extraction.symbols, cs));
+    let has_reexports = parse_error.is_empty() && super::exports::text_has_reexports(lang, &text);
+    let top_level_types = extract_top_level_types(&text, lang);
+    let symbols = Symbols::from_extraction(&extraction.symbols, &extraction.symbol_decl_cols);
+    ParsedFile {
+        rel,
+        lang,
+        scan_lang,
+        parse_error,
+        symbols,
+        raw_imports: extraction.imports,
+        package_name: extraction.package_name,
+        namespace_name: extraction.namespace_name,
+        go_package_name: extraction.go_package_name,
+        top_level_types,
+        tokens: extraction.tokens,
+        token_ident_counts: extraction.token_ident_counts,
+        calls,
+        calls_bytes,
+        has_reexports,
+        fingerprint,
+        digest,
+        read_at_ms,
+    }
+}
+
+fn finish_parsed_file(pf: ParsedFile, words: &mut Words, words_arc: &Arc<Mutex<Words>>) -> Record {
+    let raw_counts = TokenCounts::from_counts(&pf.token_ident_counts);
+    let (tokens, token_counts) = Origin::intern_tokens_with_counts_locked(words, &pf.tokens, &raw_counts);
+    let calls = pf.calls.as_deref().map(|cs| Origin::intern_packed_calls_locked(words, cs));
+    Record {
+        rel: pf.rel,
+        lang: pf.lang,
+        scan_lang: pf.scan_lang,
+        parse_error: pf.parse_error,
+        symbols: pf.symbols,
+        raw_imports: pf.raw_imports,
+        package_name: pf.package_name,
+        namespace_name: pf.namespace_name,
+        go_package_name: pf.go_package_name,
+        top_level_types: pf.top_level_types,
+        tokens,
+        token_counts,
+        calls,
+        calls_bytes: pf.calls_bytes,
+        has_reexports: pf.has_reexports,
+        fingerprint: Some(pf.fingerprint),
+        digest: pf.digest,
+        read_at_ms: pf.read_at_ms,
+        weight: 0,
+        words: words_arc.clone(),
+    }
+    .weigh()
+}
+
+/// Parses one file and drops its text: only what the graph keeps survives. `None`: the file could not be verified.
+fn parse_record(root: &Path, path: &Path, lang: &'static str, origin: &Origin) -> Result<Option<Record>, String> {
+    let Some(pf) = parse_file_unlocked(root, &origin.canonical_root, path, lang)? else { return Ok(None) };
+    let mut words = origin.words();
+    Ok(Some(finish_parsed_file(pf, &mut words, &origin.words)))
 }
 
 /// The coarsest step a file system's modification time takes (FAT's two seconds).
@@ -1682,79 +2832,85 @@ fn wall_ms() -> u64 {
 /// The cached file's stamp can only be the stamp of the bytes it was parsed from: it was last modified more than a step
 /// of the file system's clock before those bytes were read, so any rewrite since moved the modification time on. A
 /// record another lifetime wrote then stands on its stamp alone, as an index of git's does.
-fn settled(file: &CachedFile) -> bool {
-    file.read_at_ms > 0 && (file.mtime_ns / 1_000_000).saturating_add(STAMP_STEP_MS) < file.read_at_ms
+fn settled_stamp(read_at_ms: u64, mtime_ns: u64) -> bool {
+    read_at_ms > 0 && (mtime_ns / 1_000_000).saturating_add(STAMP_STEP_MS) < read_at_ms
 }
 
 /// The record of a cached file another lifetime of the ledger wrote, whose stamp may be the stamp of other bytes (a rewrite
 /// inside the clock's granularity that no notice of this lifetime covers): the source is read once, and the record stands
 /// when those bytes are the ones it was parsed from; otherwise the bytes read are parsed (`false`). `None`: the source could
 /// not be verified.
-fn verified_from_cache(root: &Path, entry: &Entry, file: CachedFile, digest: [u8; 32], origin: &Origin) -> Result<Option<(Record, bool)>, String> {
+fn verified_from_decoded(
+    root: &Path,
+    entry: &Entry,
+    mut rec: DecodedRecord,
+    base_words: &[String],
+    origin: &Origin,
+) -> Result<Option<(Record, Vec<String>, bool)>, String> {
     #[cfg(test)]
     VERIFIED_READS.with(|n| n.set(n.get() + 1));
     let relative = relative_to(root, &entry.path)?;
     let read_at_ms = wall_ms();
-    let Some((bytes, fingerprint)) = read_observed(root, relative) else { return Ok(None) };
+    let Some((bytes, fingerprint)) = read_observed(&origin.canonical_root, relative) else { return Ok(None) };
     let read = digest_of(&bytes);
-    if read == digest && Some(fingerprint) == entry.stamp {
-        return Ok(Some((record_from_cache(file, digest, read_at_ms, &entry.path, entry.lang, origin), true)));
+    if read == rec.digest && Some(fingerprint) == entry.stamp {
+        let old_counts = std::mem::take(&mut rec.token_counts);
+        let (tokens, token_counts, calls) = {
+            let mut words = origin.words();
+            let (tokens, token_counts) = match std::mem::replace(&mut rec.tokens, DecodedTokens::Base(Box::new([]))) {
+                DecodedTokens::Base(ids) => {
+                    let mut pairs: Vec<(u32, u32)> =
+                        ids.iter().enumerate().map(|(i, &id)| (words.acquire(&base_words[id as usize]), old_counts.get(i))).collect();
+                    pairs.sort_unstable_by_key(|&(id, _)| id);
+                    let mut out_ids = Vec::with_capacity(pairs.len());
+                    let mut out_cnt: Vec<u32> = Vec::with_capacity(pairs.len());
+                    for (id, cnt) in pairs {
+                        if out_ids.last().copied() == Some(id) {
+                            words.release(id);
+                            if let Some(last) = out_cnt.last_mut() {
+                                *last = (*last).max(cnt);
+                            }
+                        } else {
+                            out_ids.push(id);
+                            out_cnt.push(cnt);
+                        }
+                    }
+                    (out_ids.into_boxed_slice(), TokenCounts::from_counts(&out_cnt))
+                }
+                DecodedTokens::Delta(toks) => Origin::intern_tokens_with_counts_locked(&mut words, &toks, &old_counts),
+            };
+            let calls = match std::mem::replace(&mut rec.calls, DecodedCalls::None) {
+                DecodedCalls::None => None,
+                DecodedCalls::Base(compact) => {
+                    let entries: Vec<CompactCall> = compact
+                        .iter()
+                        .map(|mut c| {
+                            c.callee = words.acquire(&base_words[c.callee as usize]);
+                            c
+                        })
+                        .collect();
+                    Some(CompactCalls::from_entries(entries))
+                }
+                DecodedCalls::Delta(groups) => Some(Origin::intern_delta_calls_locked(&mut words, groups)),
+            };
+            (tokens, token_counts, calls)
+        };
+        let (record, resolved_imports) = record_from_decoded(rec, tokens, token_counts, calls, read_at_ms, &entry.path, entry.lang, origin);
+        return Ok(Some((record, resolved_imports, true)));
     }
     #[cfg(test)]
     PARSED.with(|n| n.set(n.get() + 1));
-    Ok(Some((record_of(relative, &entry.path, bytes, read, fingerprint, read_at_ms, entry.lang, origin), false)))
+    let pf = parsed_file_of(relative, &entry.path, bytes, read, fingerprint, read_at_ms, entry.lang);
+    let mut words = origin.words();
+    Ok(Some((finish_parsed_file(pf, &mut words, &origin.words), Vec::new(), false)))
 }
+type LinkedIndex = (Arc<HashSet<String>>, Arc<GraphIndex>, Vec<ObservedInput>);
 
-/// The record of `bytes`, read from `path` at `fingerprint`.
-#[allow(clippy::too_many_arguments, reason = "one file's observation and where its record goes")]
-fn record_of(
-    relative: &Path,
-    path: &Path,
-    bytes: Vec<u8>,
-    digest: [u8; 32],
-    fingerprint: (u64, u64),
-    read_at_ms: u64,
-    lang: &'static str,
-    origin: &Origin,
-) -> Record {
-    let rel = relative.to_string_lossy().replace('\\', "/");
-    let (text, parse_error) = match String::from_utf8(bytes) {
-        Ok(text) => (text, String::new()),
-        Err(_) => (String::new(), "unsupported source encoding; file not indexed".to_string()),
-    };
-    let scan_lang = scan_lang_for_path(path);
-    let extraction = match (scan_lang, parse_error.is_empty()) {
-        (Some(scan), true) => outline::extract(&text, lang, scan),
-        _ => outline::Extraction::default(),
-    };
-    let calls = if parse_error.is_empty() { extraction.calls } else { None };
-    let top_level_types = extract_top_level_types(&text, lang);
-    Record {
-        rel,
-        lang,
-        scan_lang,
-        parse_error,
-        symbols: Symbols::from(extraction.symbols),
-        raw_imports: extraction.imports,
-        package_name: extraction.package_name,
-        namespace_name: extraction.namespace_name,
-        go_package_name: extraction.go_package_name,
-        top_level_types,
-        tokens: origin.intern(&extraction.tokens),
-        calls_bytes: calls.as_ref().map(|calls| 24 + calls.iter().map(|c| 8 + call_bytes(c)).sum::<u64>()),
-        fingerprint: Some(fingerprint),
-        digest,
-        read_at_ms,
-        weight: 0,
-        words: origin.words.clone(),
-    }
-    .weigh()
-}
 /// Links, and links again while a file the resolver looked at changed after (or while) it was looked at: the edges
 /// are only kept with inputs whose stamps are the ones they were made from.
-fn link_stable(root: &Path, nodes: &mut [Node]) -> Result<Vec<ObservedInput>, String> {
+fn link_stable_with_index(root: &Path, nodes: &mut [Node]) -> Result<LinkedIndex, String> {
     for _ in 0..3 {
-        let mut inputs = link(root, nodes);
+        let (files, index, mut inputs) = link_with_index(root, nodes);
         #[cfg(test)]
         AFTER_LINK.with(|hook| {
             if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -1765,7 +2921,7 @@ fn link_stable(root: &Path, nodes: &mut [Node]) -> Result<Vec<ObservedInput>, St
         inputs.dedup();
         inputs.shrink_to_fit();
         if inputs.iter().all(ObservedInput::is_current) {
-            return Ok(inputs);
+            return Ok((files, index, inputs));
         }
     }
     Err("code_graph: the project's manifests kept changing while its imports were linked".to_owned())

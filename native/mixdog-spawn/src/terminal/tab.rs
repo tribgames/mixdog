@@ -85,11 +85,16 @@ pub(super) struct Tab {
     pub(super) pty_gate: Mutex<()>,
     /// Signalled when a held-tail flush has entered the feed (waited on with `state`).
     pub(super) flushed: Condvar,
+    /// Notifies async waiters whenever the replay cursor advances or the tab exits.
+    pub(super) output_tx: watch::Sender<(u64, bool)>,
     pub(super) events: Arc<dyn TerminalEvents>,
     pub(super) manager: LocalProcessManager,
 }
 
 impl Tab {
+    pub(super) fn notify_output(&self, state: &TabState) {
+        let _ = self.output_tx.send_replace((state.buffer.cursor(), state.exited));
+    }
     pub(super) fn lock(&self) -> MutexGuard<'_, TabState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -160,6 +165,7 @@ impl Tab {
             let mut state = self.lock();
             state.buffer.append(&text);
             Tab::emitted(&mut state, text.len());
+            self.notify_output(&state);
             false
         });
         self.lock().flushing = false;
@@ -224,6 +230,7 @@ impl Tab {
         }
         state.buffer.append(&line);
         Tab::emitted(&mut state, line.len());
+        self.notify_output(&state);
         line.into_bytes()
     }
 
@@ -314,8 +321,12 @@ impl TabFilter {
     pub(super) fn admitted_with(&mut self, ticker: Option<&mixdog_rt::Ticker>, dispatch: impl FnOnce(Arc<Tab>, u64) + Send + 'static) -> bool {
         let mut state = self.tab.lock();
         let text = std::mem::take(&mut self.text);
+        let grew = !text.is_empty();
         state.buffer.append(&text);
         Tab::emitted(&mut state, text.len());
+        if grew {
+            self.tab.notify_output(&state);
+        }
         let mut changed = false;
         for marker in self.markers.drain(..) {
             let change = state.activity.marker(marker);

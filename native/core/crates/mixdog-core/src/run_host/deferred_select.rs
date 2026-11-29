@@ -377,19 +377,6 @@ pub(super) fn render_tool_search(
             .unwrap_or_else(|| json!({ "provider": provider.to_lowercase(), "toolReferences": [], "openaiTools": [], "summary": "" }))
     });
     let already_schemas = if selection.native { Vec::new() } else { active_tool_schemas(&catalog, session, &already) };
-    let mut summary: Vec<String> = Vec::new();
-    if !loaded.is_empty() {
-        summary.push(format!("Loaded deferred tools: {}", loaded.join(", ")));
-    }
-    if !already.is_empty() {
-        summary.push(format!("Already active: {}", already.join(", ")));
-    }
-    let native_search = native_base.map(|mut base| {
-        if !summary.is_empty() {
-            base["summary"] = json!(summary.join("\n"));
-        }
-        base
-    });
     let mut notes: Vec<String> = Vec::new();
     if !disabled.is_empty() {
         notes.push(format!("Disabled in settings: {}. Do not retry unless the user turns it on.", disabled.join(", ")));
@@ -408,6 +395,26 @@ pub(super) fn render_tool_search(
     let told = pending_mcp_instructions(session, &catalog, &both);
     announce_mcp_servers(session, &told);
     let instructions = told.iter().map(|entry| entry.block.as_str()).collect::<Vec<_>>().join("\n");
+    let note = notes.join(" ");
+    let mut summary: Vec<String> = Vec::new();
+    if !loaded.is_empty() {
+        summary.push(format!("Loaded deferred tools: {}", loaded.join(", ")));
+    }
+    if !already.is_empty() {
+        summary.push(format!("Already active: {}", already.join(", ")));
+    }
+    if !note.is_empty() {
+        summary.push(note.clone());
+    }
+    if !instructions.is_empty() {
+        summary.push(instructions.clone());
+    }
+    let native_search = native_base.map(|mut base| {
+        if !summary.is_empty() {
+            base["summary"] = json!(summary.join("\n"));
+        }
+        base
+    });
     let mut out = Map::new();
     out.insert("selected".to_owned(), json!({ "mode": "select", "tools": selection.to_value() }));
     if let Some(native_search) = native_search {
@@ -431,8 +438,8 @@ pub(super) fn render_tool_search(
     mcp_fields(&mut out);
     let available: Vec<String> = permitted(surface, session, next_active).into_iter().filter(|name| deferred_available(session, name)).collect();
     insert_tool_lists(&mut out, surface, session, excluded, &catalog, available);
-    if !notes.is_empty() {
-        out.insert("note".to_owned(), json!(notes.join(" ")));
+    if !note.is_empty() {
+        out.insert("note".to_owned(), json!(note));
     }
     pretty(&Value::Object(out))
 }

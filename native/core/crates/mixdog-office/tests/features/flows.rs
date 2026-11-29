@@ -89,9 +89,12 @@ fn a_portable_open_works_on_a_copy_beside_the_source() {
     office.put("hubs.csv", "a,b\n1,2\n");
     let opened = office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable" }));
     let output = opened["output"].as_str().expect("output").replace('\\', "/");
-    assert!(output.ends_with("/hubs.mixdog-edit.csv"), "{output}");
+    assert!(output.ends_with("/hubs.csv"), "{output}");
+    assert!(!office.docs.join("hubs.mixdog-edit.csv").exists(), "no working copy before the first edit");
     let session = session_of(&opened);
-    office.call(json!({ "action": "batch", "session": session, "operations": [{ "op": "set_cell", "cell": "A1", "value": "changed" }] }));
+    let edited = office.call(json!({ "action": "batch", "session": session, "operations": [{ "op": "set_cell", "cell": "A1", "value": "changed" }] }));
+    let edit_output = edited["output"].as_str().expect("batch output").replace('\\', "/");
+    assert!(edit_output.ends_with("/hubs.mixdog-edit.csv"), "{edit_output}");
     assert_eq!(office.read("hubs.csv"), "a,b\n1,2\n");
     assert!(office.read("hubs.mixdog-edit.csv").starts_with("changed,b"));
 }
@@ -247,4 +250,80 @@ fn a_document_changed_by_another_program_during_a_transaction_blocks_commit_and_
         assert!(changes.iter().all(|change| change["kind"] == "modified"));
     }
     assert!(office.read("table.csv").contains("someone else"), "the other program's text is not overwritten");
+}
+
+#[test]
+fn pdf_read_render_close_leaves_source_folder_unchanged() {
+    let office = Harness::new();
+    let created = office.call(json!({
+        "action": "create",
+        "path": "sample.pdf",
+        "blocks": [{ "type": "paragraph", "text": "Hello read-only PDF." }]
+    }));
+    let create_session = session_of(&created);
+    office.call(json!({ "action": "close", "session": create_session }));
+
+    let list_docs = || -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(&office.docs).expect("read_dir").map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let before = list_docs();
+    assert_eq!(before, vec!["sample.pdf".to_owned()]);
+
+    let opened = office.call(json!({ "action": "open", "path": "sample.pdf" }));
+    let session = session_of(&opened);
+    let rendered = office.call(json!({ "action": "render", "session": session }));
+    assert!(rendered["output"].as_str().expect("render output").contains("previews"), "{rendered}");
+    assert_eq!(list_docs(), before, "open + render must not write beside the source");
+    let closed = office.call(json!({ "action": "close", "session": session }));
+    assert_eq!(closed["closed"], true);
+    assert_eq!(list_docs(), before, "close must leave the source folder unchanged");
+
+    // An explicit output working copy left unmodified is removed on close, reporting the source path.
+    let copy_opened = office.call(json!({ "action": "open", "path": "sample.pdf", "output": "unmodified-copy.pdf" }));
+    let copy_session = session_of(&copy_opened);
+    assert!(office.docs.join("unmodified-copy.pdf").exists());
+    let copy_closed = office.call(json!({ "action": "close", "session": copy_session }));
+    assert!(!office.docs.join("unmodified-copy.pdf").exists(), "unmodified working copy must be removed on close");
+    assert!(copy_closed["path"].as_str().expect("closed path").replace('\\', "/").ends_with("/sample.pdf"));
+    assert_eq!(list_docs(), before);
+}
+
+#[test]
+fn pdf_plain_query_finds_text_beyond_100kb_and_layout_honors_max_chars() {
+    let office = Harness::new();
+    let filler = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(110);
+    let mut blocks = Vec::new();
+    for _ in 0..20 {
+        blocks.push(json!({ "type": "paragraph", "text": filler }));
+        blocks.push(json!({ "type": "pagebreak" }));
+    }
+    blocks.push(json!({ "type": "paragraph", "text": "Final page contains ZEBRAMARK token." }));
+    let created = office.call(json!({ "action": "create", "path": "long.pdf", "blocks": blocks }));
+    let session = session_of(&created);
+    let page_count = created["document"]["pageCount"].as_u64().expect("pageCount");
+    assert!(page_count >= 21, "expected multi-page PDF exceeding 100 KB, got {page_count}");
+
+    let found = office.call(json!({ "action": "query", "session": session, "query": "ZEBRAMARK" }));
+    let matches = found["matches"].as_array().expect("matches");
+    assert!(!matches.is_empty(), "plain text query must find phrase beyond 100 KB: {found}");
+    assert_eq!(found["searchedPages"]["count"], json!(page_count));
+    assert_eq!(found["searchedPages"]["total"], json!(page_count));
+
+    let layout = office.call(json!({ "action": "query", "session": session, "queryKind": "pdf-layout", "maxChars": 1200 }));
+    assert_eq!(layout["truncated"], json!(true), "pdf-layout must honor maxChars: {layout}");
+    assert!(layout["pagination"]["nextCursor"].is_string(), "pdf-layout must emit nextCursor when truncated: {layout}");
+
+    let searched_layout = office.call(json!({
+        "action": "query",
+        "session": session,
+        "queryKind": "pdf-layout",
+        "query": "ZEBRAMARK"
+    }));
+    let matched_pages = searched_layout["pages"].as_array().expect("matched pages");
+    assert_eq!(matched_pages.len(), 1, "pdf-layout search must list page sizes only for matched pages: {searched_layout}");
+    assert_eq!(matched_pages[0]["page"], json!(page_count));
+    office.call(json!({ "action": "close", "session": session }));
 }

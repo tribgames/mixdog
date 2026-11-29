@@ -5,7 +5,7 @@ import type { StudioCleanupRequest } from './studio-cleanup';
 import { removeStudioAssetReferences, type StudioReferenceStore } from './studio-draft-cache';
 import type { StudioMediaJob } from './studio-media-state';
 import { callCapability, type MediaAsset, type MediaKind, type StudioApi } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
+import { rawNotice, type ScreenNotice } from './ErrorNotice';
 
 // Selection mode for bulk delete: a tile click toggles its check instead of
 // opening the detail.
@@ -28,7 +28,7 @@ export function useStudioSelection({
   referenceStore: StudioReferenceStore | undefined;
   reloadAssetKind: (assetKind: MediaKind, removedIds: readonly string[]) => Promise<unknown>;
   selected: MediaAsset | null;
-  setError: (message: string) => void;
+  setError: (notice: ScreenNotice) => void;
   setHoverId: (id: string) => void;
   setJobs: Dispatch<SetStateAction<StudioMediaJob[]>>;
   setSelected: (asset: MediaAsset | null) => void;
@@ -54,7 +54,7 @@ export function useStudioSelection({
       ])) as { ids?: string[] } | undefined;
       setCheckedIds(new Set(Array.isArray(preview?.ids) ? preview.ids : []));
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(rawNotice(reason));
     }
   };
   /** Bulk cleanup: the runtime names the matching ids first, the user confirms
@@ -80,7 +80,7 @@ export function useStudioSelection({
       exitSelection();
       await reloadAssetKind(kind, removed);
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(rawNotice(reason));
     }
   };
   return { checkedIds, cleanUp, exitSelection, selectAll, selecting, setSelecting, toggleChecked };

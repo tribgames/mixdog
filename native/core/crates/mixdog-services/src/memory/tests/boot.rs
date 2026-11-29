@@ -379,7 +379,7 @@ async fn a_stop_gives_up_on_a_postmaster_start_admitted_before_it_at_the_forced_
         })
     });
     let start = crate::memory::pg::cluster::Start {
-        health: Arc::new(Silent),
+        health: Some(Arc::new(Silent)),
         recovery_wait: std::time::Duration::ZERO,
         lock_wait: std::time::Duration::ZERO,
         before_spawn: Some(before_spawn),
@@ -421,7 +421,7 @@ async fn the_spawn_lock_is_nodes_file_beside_the_cluster() {
     });
     awaiting("the holder to take the spawn lock", held).await.unwrap().expect("the lock is taken");
     let start = crate::memory::pg::cluster::Start {
-        health: Arc::new(Silent),
+        health: Some(Arc::new(Silent)),
         recovery_wait: std::time::Duration::ZERO,
         lock_wait: std::time::Duration::ZERO,
         before_spawn: None,
@@ -434,13 +434,41 @@ async fn the_spawn_lock_is_nodes_file_beside_the_cluster() {
     assert!(refused.contains("atomic lock contended (try-once)") && refused.contains(&lock_file.display().to_string()), "{refused}");
     assert!(next.contains("initdb"), "{next}");
 }
-/// A stop while the install is held ends it and starts nothing; both waiting uses end with the install's cancellation, and a use after the stop gets Node's text.
-/// Node's proxy answers a call whose memory child is still starting at 90 s after the child's spawn (60 s ready timeout, `daemon-spawn.mjs:62`, then
-/// 30 s for a live port, `:141`), and every call arriving meanwhile shares that spawn (`start.mjs:40-44`): a call waits for a held install until 90 s
-/// after the opening's launch, a call joining 50 s later is answered at the same instant, and the opening goes on.
+/// A call that stops waiting for the opening leaves it running: only the stop ends an opening, so an install or a start that takes longer
+/// than one call's wait still completes for the calls after it.
 #[tokio::test(start_paused = true)]
-async fn a_memory_call_waits_for_a_held_install_until_ninety_seconds_after_its_launch() {
+async fn a_call_that_stops_waiting_does_not_cancel_the_opening() {
     use crate::memory::service::RUNTIME_READY_WAIT;
+    let dir = tempfile::tempdir().expect("dir");
+    let given = Arc::new(std::sync::Mutex::new(None::<tokio_util::sync::CancellationToken>));
+    let kept = given.clone();
+    let (install, installs, mut entered) = install_of(move |_, cancel| {
+        *kept.lock().expect("token") = Some(cancel.clone());
+        Box::pin(async move {
+            cancel.cancelled().await;
+            Err(MemoryError::Runtime("cancelled".to_owned()))
+        })
+    });
+    let stack = stack_over(dir.path(), PgRuntimeSource::Install(install)).await;
+    let module = stack.module();
+    let mut call = Box::pin(module.ready());
+    assert!(futures::poll!(&mut call).is_pending());
+    awaiting_for(std::time::Duration::from_secs(5), "the install to be entered", entered.recv()).await.expect("entered");
+    tokio::time::advance(RUNTIME_READY_WAIT).await;
+    let answered = matches!(futures::poll!(&mut call), std::task::Poll::Ready(Err(_)));
+    drop(call);
+    let cancelled = given.lock().expect("token").as_ref().expect("the install got its token").is_cancelled();
+    stack.stop().await.expect("stop");
+    assert!(answered, "the call is answered at the end of its wait");
+    assert!(!cancelled, "the call that left did not cancel the opening");
+    assert_eq!(installs.load(Ordering::SeqCst), 1);
+}
+/// A call waits for a held install 90 s from its own arrival: one that arrives 50 s into the opening still has its whole wait when the first is
+/// answered, and each is told the step the opening reached and how long it has run; the opening itself goes on.
+#[tokio::test(start_paused = true)]
+async fn a_memory_call_waits_ninety_seconds_from_its_arrival_and_is_told_the_openings_step() {
+    use crate::memory::service::{NotReady, RUNTIME_READY_WAIT};
+    const LATER: std::time::Duration = std::time::Duration::from_secs(50);
     let dir = tempfile::tempdir().expect("dir");
     let (install, installs, mut entered) = install_of(|_, cancel| {
         Box::pin(async move {
@@ -453,23 +481,91 @@ async fn a_memory_call_waits_for_a_held_install_until_ninety_seconds_after_its_l
     let mut first = Box::pin(module.ready());
     assert!(futures::poll!(&mut first).is_pending());
     awaiting_for(std::time::Duration::from_secs(5), "the install to be entered", entered.recv()).await.expect("entered");
-    tokio::time::advance(std::time::Duration::from_secs(50)).await;
-    // A call that arrives 50 s later joins the same opening and its limit.
+    tokio::time::advance(LATER).await;
     let mut second = Box::pin(module.ready());
     assert!(futures::poll!(&mut second).is_pending());
-    tokio::time::advance(RUNTIME_READY_WAIT - std::time::Duration::from_secs(50) - std::time::Duration::from_millis(1)).await;
-    let pending_before = futures::poll!(&mut first).is_pending() && futures::poll!(&mut second).is_pending();
-    tokio::time::advance(std::time::Duration::from_millis(1)).await;
-    let (one, two) = (futures::poll!(&mut first), futures::poll!(&mut second));
-    let answered = matches!(one, std::task::Poll::Ready(Err(_))) && matches!(two, std::task::Poll::Ready(Err(_)));
+    tokio::time::advance(RUNTIME_READY_WAIT - LATER).await;
+    let first_answer = futures::poll!(&mut first);
+    let second_waits = futures::poll!(&mut second).is_pending();
+    tokio::time::advance(LATER).await;
+    let second_answer = futures::poll!(&mut second);
     let still_installing = installs.load(Ordering::SeqCst) == 1 && !stack.is_open();
     stack.stop().await.expect("stop");
-    assert!(pending_before, "both calls wait until 90 s after the launch");
-    assert!(answered, "both calls are answered at 90 s after the launch");
-    assert!(still_installing, "the opening itself goes on past the calls' limit");
+    let told = |seconds: u64| -> std::task::Poll<Result<(), NotReady>> {
+        let message = format!("memory runtime is starting (phase: installing, {seconds} s)");
+        std::task::Poll::Ready(Err(NotReady { code: "MEMORY_RUNTIME_INSTALLING", message }))
+    };
+    assert_eq!(first_answer, told(90), "the first call is answered at the end of its own wait");
+    assert!(second_waits, "the later call still waits then");
+    assert_eq!(second_answer, told(140), "the later call is answered 90 s after its own arrival");
+    assert!(still_installing, "the opening itself goes on past the calls' waits");
 }
-/// The model's `memory` and `recall` tools wait for a first-use install no longer than Node's proxy does (90 s after the opening's launch) and are then refused
-/// with the proxy's text; the opening goes on.
+/// A call made while the memory database recovers from an unclean shutdown for longer than the call's wait is told so: the postmaster that
+/// says it is still starting is waited for past the recovery wait, and the call's answer names the recovery.
+#[tokio::test(start_paused = true)]
+async fn a_call_during_a_recovery_longer_than_its_wait_is_told_the_database_is_recovering() {
+    use crate::memory::service::{NotReady, RUNTIME_READY_WAIT};
+    struct Refusing(tokio::sync::mpsc::UnboundedSender<()>);
+    impl crate::memory::pg::cluster::Health for Refusing {
+        fn healthy(&self, _port: u16) -> futures::future::BoxFuture<'static, bool> {
+            let _ = self.0.send(());
+            Box::pin(async { false })
+        }
+    }
+    let dir = tempfile::tempdir().expect("dir");
+    let pgdata = dir.path().join("pgdata");
+    std::fs::create_dir_all(&pgdata).unwrap();
+    std::fs::write(pgdata.join("PG_VERSION"), "16\n").unwrap();
+    let postmaster = Fake::new(dir.path(), "postgres");
+    let started = crate::memory::tests::fakes::now_seconds();
+    std::fs::write(pgdata.join("postmaster.pid"), format!("{}\n{}\n{started}\n55920\n\n127.0.0.1\n0\nstarting\n", postmaster.id(), pgdata.display())).unwrap();
+    // `pg_control`'s state as the startup process writes it when its redo begins: `DB_IN_CRASH_RECOVERY` (4, `pg_control.h`) after the 8-byte
+    // system identifier and the two 4-byte version numbers.
+    let mut control = vec![0_u8; 32];
+    control[16..20].copy_from_slice(&4_u32.to_ne_bytes());
+    std::fs::create_dir_all(pgdata.join("global")).unwrap();
+    std::fs::write(pgdata.join("global").join("pg_control"), control).unwrap();
+    let (asked, mut questions) = tokio::sync::mpsc::unbounded_channel();
+    let start = crate::memory::pg::cluster::Start {
+        health: Some(Arc::new(Refusing(asked))),
+        recovery_wait: std::time::Duration::ZERO,
+        lock_wait: std::time::Duration::ZERO,
+        before_spawn: None,
+    };
+    let stack = MemoryStack::start_with(boot_over(dir.path(), PgRuntimeSource::Dir(dir.path().join("runtime"))), start).await.expect("built");
+    let module = stack.module();
+    let mut call = Box::pin(module.ready());
+    assert!(futures::poll!(&mut call).is_pending());
+    for question in 1..=3 {
+        awaiting_for(std::time::Duration::from_secs(10), &format!("the probe's question {question} of the start"), questions.recv()).await.expect("asked");
+    }
+    tokio::time::advance(RUNTIME_READY_WAIT).await;
+    let answer = futures::poll!(&mut call);
+    awaiting("the stop of the recovery wait", stack.stop()).await.expect("stop");
+    assert_eq!(
+        answer,
+        std::task::Poll::Ready(Err(NotReady { code: "MEMORY_RUNTIME_RECOVERING", message: "memory runtime is starting (phase: recovering, 90 s)".into() }))
+    );
+    assert!(pgdata.join("postmaster.pid").exists(), "the recovering postmaster was neither stopped nor given up on");
+}
+/// Every opening that fails writes its cause to the memory log (`memory-runtime-proxy.log`), whoever asked for it.
+#[tokio::test]
+async fn a_failed_opening_writes_its_cause_to_the_memory_log() {
+    let (lines, _capture) = mixdog_rt::node_log::capture();
+    let dir = tempfile::tempdir().expect("dir");
+    let (install, _installs, _entered) = install_of(|_, _| Box::pin(async { Err(MemoryError::Runtime("download failed: the proxy refused it".to_owned())) }));
+    let stack = stack_over(dir.path(), PgRuntimeSource::Install(install)).await;
+    assert!(stack.db().client().await.is_err());
+    stack.stop().await.expect("stop");
+    let logged: Vec<String> =
+        lines.lock().unwrap().iter().filter(|(origin, _, _)| *origin == mixdog_rt::node_log::Origin::MemoryWorker).map(|(_, _, line)| line.clone()).collect();
+    assert!(
+        logged.iter().any(|line| line == "[memory] the memory database did not open: postgres runtime: download failed: the proxy refused it"),
+        "{logged:?}"
+    );
+}
+/// The model's `memory` and `recall` tools wait for a first-use install no longer than Node's proxy does (90 s from the call) and are then refused
+/// with the opening's step and running time; the opening goes on.
 #[tokio::test(start_paused = true)]
 async fn the_memory_and_recall_tools_are_refused_ninety_seconds_into_a_held_install() {
     use crate::memory::service::RUNTIME_READY_WAIT;
@@ -496,15 +592,15 @@ async fn the_memory_and_recall_tools_are_refused_ninety_seconds_into_a_held_inst
     awaiting_for(std::time::Duration::from_secs(5), "the install to be entered", entered.recv()).await.expect("entered");
     tokio::time::advance(RUNTIME_READY_WAIT - std::time::Duration::from_millis(1)).await;
     for pending in &mut asked {
-        assert!(futures::poll!(pending.as_mut()).is_pending(), "a call waits until 90 s after the launch");
+        assert!(futures::poll!(pending.as_mut()).is_pending(), "a call waits until 90 s after it was made");
     }
     tokio::time::advance(std::time::Duration::from_millis(1)).await;
     for (pending, capability) in asked.iter_mut().zip(["memory", "recall"]) {
         match futures::poll!(pending.as_mut()) {
             std::task::Poll::Ready(Err(PortError::Failed { capability: got, message })) => {
-                assert_eq!((got.as_str(), message.as_str()), (capability, "memory runtime did not become ready"));
+                assert_eq!((got.as_str(), message.as_str()), (capability, "memory runtime is starting (phase: installing, 90 s)"));
             }
-            other => panic!("{capability}: expected the proxy's refusal, got {other:?}"),
+            other => panic!("{capability}: expected the opening's step, got {other:?}"),
         }
     }
     assert_eq!(installs.load(Ordering::SeqCst), 1);
@@ -566,13 +662,10 @@ async fn a_stop_gives_up_on_an_opening_that_ignores_the_cancel_at_the_forced_poi
     assert!(pending_before, "still waiting for the opening at 4.199 s");
     stopped.expect("stop goes on without the opening");
 }
-/// The stop dispatched to the fake postmaster (a live pid that is not a postgres, in a runtime without `pg_ctl`): on Windows the delivery through
-/// `pg_ctl stop -W` ran and failed; on Unix the pid is not signalled, as it is no postgres.
+/// The stop's dispatch over the published cluster's `postmaster.pid`, whose writer is gone (this test process holds its pid and started after the
+/// start it records): nothing is signalled, and the stop ends without an error.
 fn dispatched(stopped: crate::memory::error::Result<()>) {
-    #[cfg(windows)]
-    assert!(message(stopped).contains("pg_ctl failed"), "the dispatch ran `pg_ctl stop -W`");
-    #[cfg(unix)]
-    stopped.expect("a pid that is no postgres is left alone");
+    stopped.expect("a process that is not the file's writer is never signalled");
 }
 /// With a controlled clock: an embedding transaction (stack scope work), an analytics insert (trace sub-scope work) and the graceful stop's wait (a cycle
 /// run) are held; the shutdown began 3 s before the stack's stop. At shutdown start + 4 200 ms, with the clock not moved again, every held piece is dropped
@@ -650,15 +743,15 @@ pub(super) fn idle_cycles() -> crate::memory::boot::CycleBoot {
     }
     crate::memory::boot::CycleBoot { config: Arc::new(Off), llm: Arc::new(NoAgent), timer: Arc::new(NeverFires) }
 }
-/// A stack over `dir` whose opening published a cluster (its `postmaster.pid` names a port, its runtime has no `pg_ctl`: the release's `pg_ctl stop` runs and
-/// fails, so the stop's error says it ran) and whose cycle run is held until the returned sender sends.
+/// A stack over `dir` whose opening published a cluster (its `postmaster.pid` names a port and a writer that is gone: this test process holds its
+/// pid and started after the start it records, so nothing is signalled) and whose cycle run is held until the returned sender sends.
 async fn opened_stack_with_a_held_cycle(dir: &std::path::Path) -> (Arc<MemoryStack>, tokio::sync::oneshot::Sender<()>) {
     let mut boot = boot_over(dir, PgRuntimeSource::Dir(dir.join("runtime")));
     boot.cycles = Some(idle_cycles());
     let stack = MemoryStack::start(boot).await.expect("built");
     let pgdata = dir.join("pgdata");
     std::fs::create_dir_all(&pgdata).expect("pgdata");
-    pid_file(&pgdata, std::process::id(), 55_999);
+    crate::memory::tests::fakes::pid_file_started(&pgdata, std::process::id(), 1, 55_999);
     let lane = mixdog_rt::testing::tokens().durability_io;
     let cluster = crate::memory::pg::cluster::PgCluster::over(
         crate::memory::pg::cluster::PgRuntime::new(dir.join("runtime")),
@@ -977,7 +1070,26 @@ async fn the_end_of_an_opening_is_told_once_it_fails_too() {
         counted.fetch_add(1, Ordering::SeqCst);
     }));
     assert_eq!(told.load(Ordering::SeqCst), 0, "nothing opens until the database is used");
-    let used = stack.opened_as(false).await.map(drop);
+    let used = stack.opened().await.map(drop);
     assert!(message(used).contains("no network in this test"));
     assert_eq!(told.load(Ordering::SeqCst), 1);
+}
+/// The saved embedding dimension needs no database, so it is read while the memory database opens: an open held at its start (a bootstrap
+/// waiting on the server) does not hold it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn the_saved_dimension_is_read_while_the_memory_database_opens() {
+    use crate::memory::lifecycle::fences;
+    let runtime = PathBuf::from(std::env::var_os("MIXDOG_PG_RUNTIME").expect("MIXDOG_PG_RUNTIME names a bundled postgres runtime dir"));
+    let dir = tempfile::tempdir().expect("dir");
+    let (mut opening, release_open) = fences::arm("memory-db-open");
+    let (mut resolved, release_dims) = fences::arm("dims-resolved");
+    let stack = stack_over(dir.path(), PgRuntimeSource::Dir(runtime)).await;
+    let db = stack.db();
+    let using = tokio::spawn(async move { db.client().await.map(drop) });
+    awaiting("the memory database's open to be held", opening.recv()).await.expect("entered");
+    awaiting("the dimension to be read while the open is held", resolved.recv()).await.expect("entered");
+    drop((release_open, release_dims));
+    awaiting("the first use", using).await.expect("the use's task").expect("opens");
+    awaiting("the stop", stack.stop()).await.expect("stops");
 }

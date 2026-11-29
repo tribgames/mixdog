@@ -315,9 +315,16 @@ test('a release builds server bundles once and verifies its actual Linux package
     'desktop-linux-x64',
     'desktop-linux-arm64',
   ]) {
-    for (const dep of ['mixdogd', 'server-cores', 'desktop-build'])
+    for (const dep of ['server-cores', 'desktop-build'])
       assert.ok(needsOf(release.jobs[name]).includes(dep), `${name} starts once ${dep} is done`);
+    // A Unix package stages the four Unix cores server-cores waited for; only Windows waits for the Windows leg.
+    assert.equal(needsOf(release.jobs[name]).includes('mixdogd'), name === 'desktop-windows', `${name} and the mixdogd job`);
   }
+  // The four Unix legs upload their process-tree helper before the mixdogd server-cores waits for.
+  const uploads = load('mixdogd-build.yml').jobs.build.steps.map((step) => step.with?.name);
+  assert.ok(uploads.indexOf('treerun-${{ matrix.target }}') < uploads.indexOf('mixdogd-${{ matrix.target }}'));
+  const stage = load('desktop-package.yml').jobs.package.steps.find((step) => step.uses === './.github/actions/stage-mixdogd');
+  assert.equal(stage.with.pattern, "${{ inputs.platform == 'win32' && 'mixdogd-*' || 'mixdogd-*-{linux-gnu,apple-darwin}' }}");
   assert.equal(release.jobs['linux-verify-full'].with.server_cores_prebuilt, true);
   assert.equal(release.jobs['linux-verify-full'].with.packages_prebuilt, true);
   const called = asCalledByRelease();

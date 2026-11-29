@@ -104,8 +104,20 @@ fn strip_prefix_folded(base: &Path, file: &Path) -> Option<PathBuf> {
     Some(rest.as_path().to_path_buf())
 }
 
+fn hidden_segment(base: &Path, file: &Path) -> Option<String> {
+    let below = strip_prefix_folded(base, file)?;
+    below.components().find_map(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        name.starts_with('.').then(|| name.into_owned())
+    })
+}
+
 fn denied() -> WsError {
     WsError::coded(DENIED_CODE, NOT_A_PAGE)
+}
+
+fn denied_hidden(segment: &str) -> WsError {
+    WsError::coded(DENIED_CODE, format!("Hidden (dot-named) path segment '{segment}' cannot be served; {NOT_A_PAGE}"))
 }
 
 /// `pageLocation`: the real root and the real page for `rel` under `root`. The page must be a visible HTML file that stays inside the
@@ -114,11 +126,24 @@ pub fn page_location(root: &Path, rel: &str) -> WsResult<(PathBuf, PathBuf)> {
     let real_root = canonical(root)?;
     let requested = resolve(&real_root.join(rel.replace('\\', "/")));
     if page_asset_type(&real_root, &requested, None).is_none() {
+        if is_within(&real_root, &requested)
+            && let Some(segment) = hidden_segment(&real_root, &requested)
+        {
+            return Err(denied_hidden(&segment));
+        }
         return Err(denied());
     }
     let page = canonical(&requested)?;
     let html = matches!(file_extension(&page).as_str(), "html" | "htm");
-    if page_asset_type(&real_root, &page, None).is_none() || !html || !page.metadata()?.is_file() {
+    if page_asset_type(&real_root, &page, None).is_none() {
+        if is_within(&real_root, &page)
+            && let Some(segment) = hidden_segment(&real_root, &page)
+        {
+            return Err(denied_hidden(&segment));
+        }
+        return Err(denied());
+    }
+    if !html || !page.metadata()?.is_file() {
         return Err(denied());
     }
     Ok((real_root, page))
@@ -186,10 +211,29 @@ mod tests {
         let (real_root, page) = page_location(root, "sub\\index.html").unwrap();
         assert_eq!(real_root, canonical(root).unwrap());
         assert_eq!(page, canonical(&root.join("sub/index.html")).unwrap());
-        for rel in ["sub/app.js", ".hidden.html", "../x.html", "sub"] {
+        for rel in ["sub/app.js", "../x.html", "sub"] {
             let error = page_location(root, rel).unwrap_err();
             assert_eq!(error.reason.code(), DENIED_CODE, "{rel}");
             assert_eq!(error.message, NOT_A_PAGE, "{rel}");
         }
+    }
+
+    #[test]
+    fn page_location_names_hidden_dot_segment_in_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".secret")).unwrap();
+        std::fs::write(root.join(".hidden.html"), "<p>").unwrap();
+        std::fs::write(root.join(".secret/index.html"), "<p>").unwrap();
+
+        let file_err = page_location(root, ".hidden.html").unwrap_err();
+        assert_eq!(file_err.reason.code(), DENIED_CODE);
+        assert!(file_err.message.contains("Hidden (dot-named) path segment '.hidden.html'"), "{}", file_err.message);
+        assert!(file_err.message.contains(NOT_A_PAGE), "{}", file_err.message);
+
+        let dir_err = page_location(root, ".secret/index.html").unwrap_err();
+        assert_eq!(dir_err.reason.code(), DENIED_CODE);
+        assert!(dir_err.message.contains("Hidden (dot-named) path segment '.secret'"), "{}", dir_err.message);
+        assert!(dir_err.message.contains(NOT_A_PAGE), "{}", dir_err.message);
     }
 }

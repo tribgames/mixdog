@@ -64,12 +64,21 @@ fn answered(reply: Result<Value, HostError>, not_claimed: Option<&str>) -> Resul
         }
         Err(HostError::Rpc { data, message, .. }) => Err(ProxyError::Remote(data.unwrap_or(Value::String(message)))),
         Err(HostError::Core(ref error @ CoreError::CapabilityUnavailable { ref detail, .. })) => {
-            let (text, sent) = match not_claimed {
-                Some(text) if &**detail == mixdog_core_api::host::NOT_CLAIMED => (text, false),
+            // `absent`: no PC is connected, or the one connected is too old to claim this call.
+            let (text, sent, absent) = match not_claimed {
+                Some(text) if &**detail == mixdog_core_api::host::NOT_CLAIMED => (text, false, true),
                 // A PC that claimed the call, then closed, timed out or stopped vouching for it, may have sent it.
-                _ => (model_proxy_unavailable_text(error), lost_after_dispatch(detail) || &**detail == mixdog_core_api::host::LEASE_LAPSED),
+                _ => (
+                    model_proxy_unavailable_text(error),
+                    lost_after_dispatch(detail) || &**detail == mixdog_core_api::host::LEASE_LAPSED,
+                    &**detail == mixdog_core_api::host::NO_CLAIMANT,
+                ),
             };
-            Err(if sent { ProxyError::Lost(text.to_owned()) } else { ProxyError::Unavailable(text.to_owned()) })
+            Err(match (sent, absent) {
+                (true, _) => ProxyError::Lost(text.to_owned()),
+                (false, true) => ProxyError::Absent(text.to_owned()),
+                (false, false) => ProxyError::Unavailable(text.to_owned()),
+            })
         }
         Err(HostError::Core(_)) => Err(ProxyError::Cancelled),
     }

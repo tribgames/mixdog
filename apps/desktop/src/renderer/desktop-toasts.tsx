@@ -2,8 +2,8 @@ import { type Dispatch, useEffect, useLayoutEffect, useReducer, useRef, useState
 import { createPortal } from 'react-dom';
 import { Check, Sparkles, X } from 'lucide-react';
 import { t } from './i18n';
-import type { Toast } from './desktop-types';
-import { ErrorNotice, safeErrorDetails } from './ErrorNotice';
+import type { Toast, ToastAction } from './desktop-types';
+import { ErrorNotice, errorMessageText, safeErrorDetails, type ScreenNotice } from './ErrorNotice';
 import { groupToasts, reduceToasts } from './desktop-toast-state';
 import { reportRendererNotice } from './RendererRecovery';
 import { presentedModalDialog } from './surface-input-focus';
@@ -12,6 +12,8 @@ import { phoneSafeInsets } from './anchored-panel';
 import { relayPayloadTooLargeMessage } from '../shared/remote-payload-limit';
 import { type DesktopNotice, readDesktopNotice } from '../shared/desktop-notice';
 import { useSectionEntries } from './section-store';
+import { customProviderDisplayNames } from './model-catalog';
+import { readSidebarReference } from './sidebar-reference-cache';
 
 function toastTitle(tone: string): string {
   if (tone === 'success') return t('Completed');
@@ -24,7 +26,14 @@ export const DESKTOP_TOAST_EVENT = 'mixdog:desktop-toast';
 export const DESKTOP_TOAST_DISMISS_EVENT = 'mixdog:desktop-toast-dismiss';
 type DesktopToastTone = 'info' | 'success' | 'warn' | 'error';
 let sequence = 0;
-type DesktopToastOptions = { scope?: string; groupKey?: string; lifetime?: 'event' | 'state' };
+type DesktopToastOptions = {
+  scope?: string;
+  groupKey?: string;
+  lifetime?: 'event' | 'state';
+  details?: string;
+  headline?: boolean;
+  action?: ToastAction;
+};
 
 export function showDesktopToast(
   text: string,
@@ -42,13 +51,44 @@ export function showDesktopToast(
   return id;
 }
 
+/** An error toast headed by the app's own sentence; a raw error, if any, only behind "Show details". */
+export function showErrorToast(
+  headline: string,
+  error?: unknown,
+  options: Omit<DesktopToastOptions, 'details' | 'headline'> = {}
+): string | undefined {
+  const details = error === undefined ? '' : errorMessageText(error);
+  return showDesktopToast(headline, 'error', { ...options, headline: true, ...(details ? { details } : {}) });
+}
+
+/** A screen notice as an error toast: its sentence as the headline, a raw cause behind "Show details". */
+export function showNoticeToast(
+  notice: ScreenNotice,
+  options: Omit<DesktopToastOptions, 'details' | 'headline'> = {}
+): string | undefined {
+  if (typeof notice === 'string') return showDesktopToast(notice, 'error', { ...options, headline: true });
+  return showErrorToast(notice.summary || notice.failed || t('Something went wrong.'), notice.error, options);
+}
+
+const PROVIDER_SIGN_IN_KEY = 'provider-sign-in:';
+
+/** The core names a custom provider by its generated id; the provider setup
+ *  already loaded here knows the name the user gave it. */
+function signInProviderName(notice: DesktopNotice): string {
+  if (!notice.key.startsWith(PROVIDER_SIGN_IN_KEY)) return '';
+  const id = notice.key.slice(PROVIDER_SIGN_IN_KEY.length);
+  return customProviderDisplayNames(readSidebarReference('providerSetup'))[id] || '';
+}
+
 /** A main-process or service notice (shared/desktop-notice.ts) as its toast. */
 function desktopNoticeToast(notice: DesktopNotice): { text: string; tone: DesktopToastTone } {
   const name = notice.params.name || '';
   switch (notice.code) {
     case 'provider-sign-in-expired':
       return {
-        text: t('Your {{name}} sign-in has expired or was refused. Sign in again under Settings → Providers.', { name }),
+        text: t('Your {{name}} sign-in has expired or was refused. Sign in again under Settings → Providers.', {
+          name: signInProviderName(notice) || name,
+        }),
         tone: 'warn',
       };
     case 'connector-sign-in-expired':
@@ -95,12 +135,12 @@ export function dismissDesktopToast(id: string | undefined) {
 }
 
 /** State-owned errors also close on success or unmount, before their toast expires. */
-export function useErrorToast(error: string, scope: string) {
+export function useErrorToast(error: string, scope: string, details?: string) {
   useEffect(() => {
     if (!error) return;
-    const id = showDesktopToast(error, 'error', { scope, lifetime: 'state' });
+    const id = showDesktopToast(error, 'error', { scope, lifetime: 'state', ...(details ? { details } : {}) });
     return () => dismissDesktopToast(id);
-  }, [error, scope]);
+  }, [error, scope, details]);
 }
 
 type ToastRecords = ReturnType<typeof reduceToasts>;
@@ -158,7 +198,7 @@ function useStandingNoticeToasts() {
       standing.add(notice.key);
       if (shown.has(notice.key)) continue;
       const { text, tone } = desktopNoticeToast(notice);
-      shown.set(notice.key, showDesktopToast(text, tone, { groupKey: notice.key }));
+      shown.set(notice.key, showDesktopToast(text, tone, { groupKey: notice.key, headline: true }));
     }
     for (const [key, toastId] of shown) {
       if (standing.has(key)) continue;
@@ -287,12 +327,12 @@ export function DesktopToastRegion({
           scope: 'unknown',
         }),
         'error',
-        { scope: 'relay' }
+        { scope: 'relay', headline: true }
       );
     });
     const unsubscribeNotices = window.mixdogDesktop?.subscribeDesktopNotices?.((notice) => {
       const { text, tone } = desktopNoticeToast(notice);
-      showDesktopToast(text, tone, { groupKey: notice.key });
+      showDesktopToast(text, tone, { groupKey: notice.key, headline: true });
     });
     return () => {
       window.removeEventListener(DESKTOP_TOAST_EVENT, receive);
@@ -332,7 +372,25 @@ export function DesktopToastRegion({
         return (
           <article className="mx-toast" data-tone={entry.tone} key={entry.key}>
             {entry.tone === 'error' ? (
-              <ErrorNotice errors={entry.details} count={entry.count} onDismiss={dismiss} />
+              <ErrorNotice
+                errors={entry.details}
+                count={entry.count}
+                summary={entry.headline ? entry.text : undefined}
+                action={
+                  entry.action ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dismiss();
+                        entry.action?.run();
+                      }}
+                    >
+                      {entry.action.label}
+                    </button>
+                  ) : undefined
+                }
+                onDismiss={dismiss}
+              />
             ) : (
               <>
                 <ToastGlyph size={16} />

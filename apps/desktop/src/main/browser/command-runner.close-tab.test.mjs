@@ -98,3 +98,33 @@ test('a close that leaves the session a page keeps the panel as it is', async ()
 
   assert.deepEqual([...f.surfaces, ...other.surfaces], []);
 });
+
+test('closing two tabs in one call leaves both gone, and all:true closes disposable background pages only', async () => {
+  const f = fixture();
+  const one = page(10, 'https://example.test/one');
+  const two = page(11, 'https://example.test/two');
+  const kept = page(12, 'https://example.test/user');
+  f.backgroundPage('s', 'one', one);
+  f.backgroundPage('s', 'two', two);
+  const userEntry = f.backgroundPage('s', 'user-tab-1', kept);
+  userEntry.kind = 'user';
+
+  const multi = await f.run({ action: 'close_tab', tabs: ['one', 'two'], session_id: 's' });
+  assert.equal(multi.text, 'Closed 2 background tabs: "one", "two".');
+  assert.equal(one.isDestroyed(), true);
+  assert.equal(two.isDestroyed(), true);
+  assert.equal(f.sessions.backgroundPages('s').has('one'), false);
+  assert.equal(f.sessions.backgroundPages('s').has('two'), false);
+  assert.equal(f.sessions.backgroundPages('s').has('user-tab-1'), true);
+
+  const three = page(13, 'https://example.test/three');
+  const four = page(14, 'https://example.test/four');
+  f.backgroundPage('s', 'three', three);
+  f.backgroundPage('s', 'four', four);
+  const closedAll = await f.run({ action: 'close_tab', all: true, session_id: 's' });
+  assert.equal(closedAll.text, 'Closed 2 background tabs: "three", "four".');
+  assert.equal(three.isDestroyed(), true);
+  assert.equal(four.isDestroyed(), true);
+  assert.equal(kept.isDestroyed(), false, 'user-opened tab survives all:true');
+  assert.equal((await f.run({ action: 'close_tab', all: true, session_id: 's' })).text, 'No background tabs are open.');
+});

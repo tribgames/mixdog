@@ -5003,7 +5003,12 @@ export type ProxyAnswer = { "result": "sent", attempts: number, } | { "result": 
 /**
  * Whether the PC has an authoritative listing, even when it is empty.
  */
-complete?: boolean, } | { "result": "usable", usable: boolean, } | { "result": "route", route: ProxyWireRoute | null, } | { "result": "providerConfig",
+complete?: boolean,
+/**
+ * Why `models` are not the PC's whole answer, as its latest listing stated it; `shouldRetry` is `false` when the PC
+ * tells it (the user can act on it). Absent when they are, or when no cause is known.
+ */
+reason?: ProxyFailure, } | { "result": "usable", usable: boolean, } | { "result": "route", route: ProxyWireRoute | null, } | { "result": "providerConfig",
 /**
  * In the order the PC advertised them: a JSON object on the wire, whose key order Node keeps
  * (the setup lists custom providers in it).
@@ -5947,6 +5952,11 @@ name: string, };
 export type SkillsSkillsStatusParams = { threadId?: ThreadId, options?: JsonValue, };
 
 /**
+ * One fallback route skipped before a turn failed.
+ */
+export type SkippedFallback = { route: string, provider: string, providerName: string, model: string, reason: string, };
+
+/**
  * The grant a positioned snapshot installs. Its `windowVersion` is at least the snapshot's feed seq and above every
  * version the subscription held before: a subscription's window version never repeats.
  *
@@ -6787,7 +6797,7 @@ finalAssistantId?: ItemId,
 /**
  * A `failed` end's reason, details, error kind and quota stop.
  */
-detail?: string, errorDetails?: string, errorKind?: { [key in string]?: JsonValue }, quota?: { [key in string]?: JsonValue }, meta: ItemMeta, } | { "type": "statusRow", id: ItemId, kind: string, meta: ItemMeta, } | { "type": "roomRow", id: ItemId, room: RoomLine, text: MaybeBlob<string>, attachments?: Array<MessageAttachment>, images?: Array<ImageChip>, reactions?: Array<MessageReaction>, meta: ItemMeta, } | { "type": "agentJob", id: ItemId, tag?: string, taskId?: string, meta: ItemMeta, };
+detail?: string, errorDetails?: string, errorKind?: { [key in string]?: JsonValue }, quota?: { [key in string]?: JsonValue }, skippedFallbacks?: Array<SkippedFallback>, meta: ItemMeta, } | { "type": "statusRow", id: ItemId, kind: string, meta: ItemMeta, } | { "type": "roomRow", id: ItemId, room: RoomLine, text: MaybeBlob<string>, attachments?: Array<MessageAttachment>, images?: Array<ImageChip>, reactions?: Array<MessageReaction>, meta: ItemMeta, } | { "type": "agentJob", id: ItemId, tag?: string, taskId?: string, meta: ItemMeta, };
 
 export type ThreadItemsListParams = { threadId: ThreadId, turnId?: TurnId, cursor?: ItemsCursor, limit?: number, sortDirection?: SortDirection, byteBudget?: number, };
 

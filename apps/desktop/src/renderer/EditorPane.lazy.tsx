@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DownloadSessionContext } from './project-file-download';
-import { ErrorNotice } from './ErrorNotice';
+import { caughtNotice, ErrorNotice, screenNoticeProps, screenNoticeText } from './ErrorNotice';
 import { EditorBreadcrumbs } from './editor-breadcrumbs';
 import { useZoomBarVisible } from './zoom-bar-pref';
 import type { SideFileChrome } from './side-surface-strip';
@@ -259,7 +259,7 @@ export default function EditorPane({
     active,
     codeGraph,
     onOutline: setBreadcrumbOutline,
-    onLanguageError: setSaveError,
+    onLanguageError: (reason) => setSaveError(caughtNotice(reason)),
   });
   syncLspRef.current = syncLsp;
   const { portal: callHierarchyPortal, start: startCallHierarchy } = useEditorCallHierarchy({
@@ -285,7 +285,7 @@ export default function EditorPane({
       const uri = editorRef.current?.getModel()?.uri.toString();
       if (uri) publishOutline(uri, rows);
     },
-    onLanguageError: setSaveError,
+    onLanguageError: (reason) => setSaveError(caughtNotice(reason)),
     startCallHierarchy: () => {
       void startCallHierarchy();
     },
@@ -473,7 +473,7 @@ export default function EditorPane({
   if (error && !load) {
     return (
       <EditorPaneNoticeSurface breadcrumbs={editorBreadcrumbs}>
-        <ErrorNotice error={error} onRetry={reload} />
+        <ErrorNotice {...screenNoticeProps(error)} onRetry={reload} />
       </EditorPaneNoticeSurface>
     );
   }
@@ -560,9 +560,9 @@ export default function EditorPane({
         />
         {saveError && (
           <ProjectRecoveryNotice
-            key={`${projectPath}\0${saveError}`}
+            key={`${projectPath}\0${screenNoticeText(saveError)}`}
             projectPath={projectPath}
-            message={saveError}
+            message={screenNoticeText(saveError)}
             onOpenFile={(project, rel) => onOpenFile?.(project, rel)}
           />
         )}

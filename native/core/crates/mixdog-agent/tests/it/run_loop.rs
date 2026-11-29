@@ -656,6 +656,26 @@ async fn cache_admission_keeps_text_but_not_partial_or_structured_results() {
     }
 }
 
+/// A read's body is cached when the calls after it in its batch write no workspace file (a call of a tool that is not
+/// read-only), and not when one after it may (a shell).
+#[tokio::test]
+async fn a_read_followed_only_by_calls_that_write_no_workspace_file_is_cached() {
+    for (later, cached) in [("touch", true), ("shell", false)] {
+        let reuse = Arc::new(Stored::default());
+        let mut h = Harness::new(vec![
+            turn(vec![call("c1", "echo", json!({"n": 1})), call("c2", later, json!({"n": 2})), done(StopReason::ToolUse)]),
+            turn(vec![text("ok"), done(StopReason::EndTurn)]),
+        ]);
+        h.reuse = Some(reuse.clone());
+        let mut writer = Echo::tool().spec().clone();
+        writer.name = later.into();
+        writer.annotations = ToolAnnotations::default();
+        finish(h.run(config(), vec![Echo::tool(), Arc::new(Echo(writer))], vec![AgentMessage::user("go")])).await;
+        let stored = reuse.0.lock().unwrap().clone();
+        assert_eq!(stored.contains(&"echo:{\"n\":1}".to_owned()), cached, "after {later}: {stored:?}");
+    }
+}
+
 #[derive(Default)]
 struct WarmResults {
     lookups: std::sync::atomic::AtomicUsize,
@@ -1246,6 +1266,149 @@ async fn an_edit_behind_an_ambiguous_streamed_edit_runs_before_the_group_retry()
     let want: Vec<(String, Option<u32>)> = vec![("x1".into(), None), ("x2".into(), None), ("x1".into(), Some(2)), ("x2".into(), None)];
     assert_eq!(runs, want);
     assert_eq!(*file.text.lock().unwrap(), "one\ntwo\n");
+}
+
+/// A `read` of an [`AnchoredFile`]'s text.
+struct ReadsAnchored(ToolSpec, Arc<AnchoredFile>);
+
+#[async_trait]
+impl Tool for ReadsAnchored {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    async fn call(&self, _ctx: &ToolContext, _args: JsonValue) -> ToolOutcome {
+        let text = self.1.text.lock().unwrap().clone();
+        Ok(ToolOutput { parts: vec![ToolPart::Text(text.into())], ..ToolOutput::default() })
+    }
+}
+
+/// A reply streams two same-anchor edits of one file, both refused as ambiguous, then a read of the file: their group
+/// retries write it once the batch reaches them, so the settled first runs do not let the read start early, and it reads
+/// what the retries left.
+#[tokio::test]
+async fn a_read_streamed_after_ambiguous_edits_settled_reads_what_their_group_retries_leave() {
+    let file = AnchoredFile::new("same\nsame\n");
+    let edit = |id: &str, new: &str| call(id, "edit", json!({ "file_path": "a.txt", "old_string": "same", "new_string": new }));
+    let h = Harness::new(vec![
+        turn(vec![
+            edit("x1", "one"),
+            edit("x2", "two"),
+            Step::Until(file.ended.subscribe(), 2, "both streamed edits to end"),
+            call("r1", "read", json!({ "file_path": "a.txt" })),
+            done(StopReason::ToolUse),
+        ]),
+        turn(vec![text("ok"), done(StopReason::EndTurn)]),
+    ]);
+    let mut read = Echo::tool().spec().clone();
+    read.name = "read".into();
+    let tools: Vec<Arc<dyn Tool>> = vec![file.clone(), Arc::new(ReadsAnchored(read, file.clone()))];
+    let out = finish(h.run(config(), tools, vec![AgentMessage::user("go")])).await;
+    let body = out.transcript.iter().find(|m| m.tool_call_id() == Some("r1")).expect("read result").text();
+    assert_eq!(body, "one\ntwo\n");
+}
+
+struct SkipAwareFile {
+    spec: ToolSpec,
+    text: Mutex<String>,
+}
+
+impl SkipAwareFile {
+    fn new(text: &str) -> Arc<Self> {
+        let spec = ToolSpec {
+            name: "edit".into(),
+            title: None,
+            trigger: None,
+            public: true,
+            aliases: Vec::new(),
+            description: "edit".into(),
+            input_schema: json!({"type": "object"}),
+            annotations: ToolAnnotations { read_only_hint: Some(false), ..ToolAnnotations::default() },
+            parallel_safe: true,
+            exclusive_with: Vec::new(),
+        };
+        Arc::new(Self { spec, text: Mutex::new(text.into()) })
+    }
+}
+
+#[async_trait]
+impl Tool for SkipAwareFile {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+    async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
+        let (old, new) = (args["old_string"].as_str().unwrap(), args["new_string"].as_str().unwrap());
+        let mut text = self.text.lock().unwrap();
+        let positions: Vec<usize> = text.match_indices(old).map(|(i, _)| i).collect();
+        let replace_at = if let Some(occ) = ctx.options.edit_occurrence {
+            let needed = (occ.skip as usize) + (occ.expected as usize);
+            if occ.expected >= 1 && needed >= 2 && positions.len() == needed {
+                Some(positions[occ.skip as usize])
+            } else if occ.skip > 0 && positions.len() <= occ.skip as usize {
+                return Err(ToolError::new(ToolErrorCode::Conflict { matches: 0 }, "Error: edit failed (old_string not found)"));
+            } else {
+                None
+            }
+        } else if positions.len() == 1 {
+            Some(positions[0])
+        } else {
+            None
+        };
+        if let Some(at) = replace_at {
+            let before = text.clone();
+            let mut next = String::with_capacity(text.len());
+            next.push_str(&text[..at]);
+            next.push_str(new);
+            next.push_str(&text[at + old.len()..]);
+            *text = next;
+            Ok(ToolOutput { parts: vec![ToolPart::Text("Updated a.txt (1 replacement)".into())], edit_before: Some(Arc::new(before)), ..ToolOutput::default() })
+        } else if positions.is_empty() {
+            Err(ToolError::new(ToolErrorCode::Conflict { matches: 0 }, "Error: edit failed (old_string not found)\ncurrent file excerpt lines 1-1:\n..."))
+        } else {
+            Err(ToolError::new(
+                ToolErrorCode::Conflict { matches: positions.len() as u32 },
+                format!("Error: edit failed (old_string found {} times)", positions.len()),
+            ))
+        }
+    }
+}
+
+#[tokio::test]
+async fn same_anchor_edits_skip_earlier_replacements() {
+    let file = SkipAwareFile::new("x = 1\ny = 2\nx = 1\n");
+    let edit = |id: &str, new: &str| call(id, "edit", json!({ "file_path": "a.txt", "old_string": "x = 1", "new_string": new }));
+    let h = Harness::new(vec![
+        turn(vec![edit("x1", "x = 10"), edit("x2", "x = 20"), done(StopReason::ToolUse)]),
+        turn(vec![text("ok"), done(StopReason::EndTurn)]),
+    ]);
+    let out = finish(h.run(config(), vec![file.clone()], vec![AgentMessage::user("go")])).await;
+    assert_eq!(*file.text.lock().unwrap(), "x = 10\ny = 2\nx = 20\n");
+    for id in ["x1", "x2"] {
+        let msg = out.transcript.iter().find(|m| m.tool_call_id() == Some(id)).expect("tool result");
+        assert!(msg.text().contains("Updated a.txt"), "{id}: {}", msg.text());
+    }
+}
+
+#[tokio::test]
+async fn overlapping_same_response_edit_miss_names_earlier_edit() {
+    let file = SkipAwareFile::new("fn f() {\n    let a = 1;\n    let b = 2;\n}\n");
+    let h = Harness::new(vec![
+        turn(vec![
+            call(
+                "e1",
+                "edit",
+                json!({ "file_path": "a.txt", "old_string": "    let a = 1;\n    let b = 2;", "new_string": "    let a = 10;\n    let b = 20;" }),
+            ),
+            call("e2", "edit", json!({ "file_path": "a.txt", "old_string": "    let b = 2;\n}", "new_string": "    let b = 200;\n}" })),
+            done(StopReason::ToolUse),
+        ]),
+        turn(vec![text("ok"), done(StopReason::EndTurn)]),
+    ]);
+    let out = finish(h.run(config(), vec![file], vec![AgentMessage::user("go")])).await;
+    let miss = out.transcript.iter().find(|m| m.tool_call_id() == Some("e2")).expect("e2 result");
+    let body = miss.text();
+    assert!(body.contains("matches the text before edit #1 of this response (lines 3\u{2013}4)"), "{body}");
+    assert!(body.contains("text before edit #1"), "{body}");
+    assert!(body.contains("let b = 2;"), "{body}");
 }
 
 /// A read whose first run waits to be released and whose later runs answer at once; it counts the runs started and ended.
@@ -4111,8 +4274,15 @@ async fn a_switch_drops_the_left_providers_state_and_renews_its_one_shot_recover
 async fn a_surface_decision_ends_the_ask_with_the_error_it_carries() {
     let mut error = ProviderError::new(ErrorKind::Auth, DeliveryState::Accepted);
     error.message = "first failed\nEvery model in the fallback chain failed — a/m1: first failed; b/m2: second failed".into();
-    let route =
-        PlayRoute::new(RouteDecision::Surface(Box::new(ChainSurface { error, attempts: vec![json!({ "provider": "a" })], stopped_before: None })), Vec::new());
+    let route = PlayRoute::new(
+        RouteDecision::Surface(Box::new(ChainSurface {
+            error,
+            attempts: vec![json!({ "provider": "a" })],
+            stopped_before: None,
+            skipped_fallbacks: Vec::new(),
+        })),
+        Vec::new(),
+    );
     let mut h = Harness::new(vec![refused()]);
     h.route = Some(route);
     let failure = h.run(config(), vec![], vec![AgentMessage::user("go")]).run().await.expect_err("the chain ran out");
@@ -5785,7 +5955,7 @@ struct ReturnRoute {
 #[async_trait]
 impl RouteFallback for ReturnRoute {
     async fn advance(&self, error: ProviderError, _: Option<&mixdog_core_api::domain::provider::Usage>) -> RouteDecision {
-        RouteDecision::Surface(Box::new(mixdog_agent::env::ChainSurface { error, attempts: Vec::new(), stopped_before: None }))
+        RouteDecision::Surface(Box::new(mixdog_agent::env::ChainSurface { error, attempts: Vec::new(), stopped_before: None, skipped_fallbacks: Vec::new() }))
     }
     async fn reconsider(&self, _: Option<&mixdog_core_api::domain::provider::Usage>) -> Result<Option<RouteSwitch>, String> {
         let mut asked = self.asked.lock().unwrap();
@@ -6064,4 +6234,144 @@ async fn a_later_loader_keeps_its_receipt_and_only_registers_new_or_changed_sche
             assert!(repeat.native_tool_search.is_none(), "{name} repeated an identical schema");
         }
     }
+}
+
+/// A worker turn whose compactor fails keeps the compaction cause on its background task error (never the bare `"Compact failed."`).
+#[tokio::test]
+async fn a_worker_turn_whose_compactor_fails_keeps_the_cause_on_the_task() {
+    use mixdog_agent::agent_tool::board::{JobBoard, JobMeta, JobOwner, NewJob};
+    use mixdog_agent::agent_tool::error_text::PresentedErrorText;
+    use mixdog_agent::agent_tool::flow::early::EarlyNotice;
+    use mixdog_agent::agent_tool::flow::reconcile::JobHandle;
+    use mixdog_agent::agent_tool::flow::seams::{
+        AssistantText, OwnerNotify, ReviewHandle, StoppedShellJobs, SubagentEvents, TurnError, TurnKind, TurnRequest, TurnResult, TurnReviews, TurnSessions,
+        WorkerInbox,
+    };
+    use mixdog_agent::agent_tool::flow::turn::{TurnPlan, TurnRunner};
+    use mixdog_agent::agent_tool::flow::worker_turns::{Claim, TurnOwner};
+    use mixdog_agent::agent_tool::scope::Scope;
+
+    struct FailingCompactor(&'static str);
+    #[async_trait]
+    impl Compactor for FailingCompactor {
+        fn estimate_tokens(&self, messages: &[AgentMessage]) -> u64 {
+            messages.len() as u64 * 100
+        }
+        async fn reduces(&self, request: &CompactRequest<'_>) -> bool {
+            request.messages.len() > 2
+        }
+        async fn compact(&self, _: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
+            Err(CompactError::Failed(self.0.into()))
+        }
+    }
+
+    struct ScriptedWorkerTurn(&'static str);
+    #[async_trait]
+    impl TurnSessions for ScriptedWorkerTurn {
+        async fn message_count(&self, _: &str) -> usize {
+            0
+        }
+        async fn assistant_texts(&self, _: &str, _: usize) -> Vec<AssistantText> {
+            Vec::new()
+        }
+        fn take_stopped_shell_jobs(&self, _: &str) -> StoppedShellJobs {
+            StoppedShellJobs::default()
+        }
+        fn not_done_report(&self, _: &str) -> String {
+            String::new()
+        }
+        async fn run_turn(&self, _: TurnRequest) -> Result<TurnResult, TurnError> {
+            let mut h = Harness::new(vec![]);
+            h.real_compactor = Some(Arc::new(FailingCompactor(self.0)));
+            let mut cfg = config();
+            cfg.compact = Some(compact_settings());
+            match h.run(cfg, vec![], eleven_messages()).run().await {
+                Ok(_) => unreachable!("compactor always fails"),
+                Err(failure) => Err(TurnError::new(failure.error.to_string())),
+            }
+        }
+        fn unload_runtime(&self, _: &str, _: &str) {}
+    }
+
+    struct NoOwner;
+    impl TurnOwner for NoOwner {
+        fn claim(&self, _: &str, _: Option<Arc<JobHandle>>) -> Claim {
+            Claim::custom("sub-1".into(), Box::new(|_| {}))
+        }
+        fn observe(&self, _: &str) -> bool {
+            true
+        }
+    }
+    struct NoReview;
+    impl ReviewHandle for NoReview {
+        fn complete(&self, _: Vec<String>) {}
+    }
+    impl TurnReviews for NoReview {
+        fn begin(&self, _: &str, _: &str, _: &str, _: &str) -> Box<dyn ReviewHandle> {
+            Box::new(NoReview)
+        }
+    }
+    struct NoEvents;
+    impl SubagentEvents for NoEvents {
+        fn start(&self, _: &str, _: &str, _: &str) {}
+        fn stop(&self, _: &str, _: &str, _: &str, _: &str) {}
+    }
+    struct NoInbox;
+    impl WorkerInbox for NoInbox {
+        fn enqueue_completion(&self, _: &str, _: &str, _: &serde_json::Value) -> bool {
+            false
+        }
+    }
+    struct NoNotify;
+    impl OwnerNotify for NoNotify {
+        fn notify(&self, _: &str, _: &str, _: &serde_json::Value) -> bool {
+            false
+        }
+    }
+
+    let cause = "summary route returned HTTP 502 upstream";
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock(AtomicI64::new(1_700_000_000_000)));
+    let board = JobBoard::new(clock.clone(), None, None);
+    board.set_error_text(Arc::new(PresentedErrorText));
+    let task_id = board
+        .register(NewJob {
+            task_id: Some("task_compact_fail".into()),
+            operation: "spawn".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), owner_session_id: Some("lead".into()), host_pid: None },
+            meta: JobMeta { tag: Some("w1".into()), session_id: Some("sess_w1".into()), agent: Some("worker".into()), ..JobMeta::default() },
+            ..NewJob::default()
+        })
+        .unwrap();
+    let job = Arc::new(JobHandle::new(board.clone(), task_id.clone(), "spawn".into(), None));
+    let runner = TurnRunner::new(
+        Arc::new(ScriptedWorkerTurn(cause)),
+        Arc::new(NoOwner),
+        Arc::new(NoReview),
+        Arc::new(NoEvents),
+        Arc::new(NoInbox),
+        Arc::new(EarlyNotice::new(Arc::new(NoNotify), clock)),
+    );
+    let plan = TurnPlan {
+        kind: TurnKind::Spawn,
+        session_id: "sess_w1".into(),
+        parent_session_id: Some("lead".into()),
+        session_owner_id: Some("lead".into()),
+        tag: "w1".into(),
+        agent: "worker".into(),
+        identity: serde_json::Map::new(),
+        prompt: "do work".into(),
+        attachments: Vec::new(),
+        context: None,
+        cwd: "/work".into(),
+        skill_selection: None,
+        canonical: true,
+    };
+
+    let err = runner.run(plan, None, Some(job)).await.expect_err("worker turn must fail on compaction failure");
+    assert!(err.contains(cause), "returned error should name cause: {err}");
+    let snapshot = board.get(&task_id, &Scope::default()).expect("task recorded on board");
+    assert_eq!(snapshot.status, "failed");
+    let task_error = snapshot.error.as_deref().unwrap_or_default();
+    assert!(task_error.contains(cause), "task error must keep compaction cause, got: {task_error:?}");
+    assert_ne!(task_error, "Compact failed.");
 }

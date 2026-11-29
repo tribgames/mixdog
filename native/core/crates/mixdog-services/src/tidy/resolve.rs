@@ -38,9 +38,20 @@ pub struct ConfiguredEngine {
     pub cwd: Option<PathBuf>,
 }
 
+/// `structural` of `.mixdog/tidy.json`: rules the project turns off and paths it keeps from the
+/// structural pass.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StructuralConfig {
+    /// Rule ids (every language's pack of that rule) or pack ids (`<language>/<rule>`).
+    pub disable: Vec<String>,
+    /// Project-relative files or directories, matched at directory boundaries.
+    pub exclude: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TidyConfig {
     pub engines: HashMap<String, ConfiguredEngine>,
+    pub structural: StructuralConfig,
     /// `policy.downloads`, validated; empty when the file does not set it.
     pub downloads: String,
     pub present: bool,
@@ -102,7 +113,46 @@ fn parse_tidy_config(text: &str, root: &Path) -> Result<TidyConfig, String> {
         },
         Some(_) => return Err("policy must be an object".into()),
     }
+    match obj.get("structural") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(s)) => config.structural = structural_config(s)?,
+        Some(_) => return Err("structural must be an object of disable?, exclude?".into()),
+    }
     Ok(config)
+}
+
+fn string_list(value: Option<&Value>, key: &str) -> Result<Vec<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| v.as_str().map(mixdog_js::js_trim).filter(|s| !s.is_empty()).map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| format!("{key} must be an array of non-empty strings")),
+        Some(_) => Err(format!("{key} must be an array of non-empty strings")),
+    }
+}
+
+/// `structural.disable` must name shipped rules and `structural.exclude` paths inside the project:
+/// a name that matches nothing would silently disable or exclude nothing.
+fn structural_config(s: &serde_json::Map<String, Value>) -> Result<StructuralConfig, String> {
+    if let Some(key) = s.keys().find(|k| *k != "disable" && *k != "exclude") {
+        return Err(format!("structural.{key} is not a setting tidy has; it takes disable and exclude"));
+    }
+    let disable = string_list(s.get("disable"), "structural.disable")?;
+    let (packs, _) = super::structural::load_rule_packs();
+    if let Some(unknown) = disable.iter().find(|d| !packs.iter().any(|p| p.id == **d || p.rules.contains(d))) {
+        return Err(format!("structural.disable names \"{unknown}\", which is neither a rule id nor a pack id tidy ships (see action rules)"));
+    }
+    let mut exclude = Vec::new();
+    for raw in string_list(s.get("exclude"), "structural.exclude")? {
+        let path = super::languages::normalize_rel(&raw);
+        if Path::new(&path).has_root() || Path::new(&path).is_absolute() || path.split('/').any(|part| part == "..") {
+            return Err(format!("structural.exclude entry \"{raw}\" must be a path inside the project, relative to it"));
+        }
+        exclude.push(path.trim_end_matches('/').to_owned());
+    }
+    Ok(StructuralConfig { disable, exclude })
 }
 
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
@@ -708,6 +758,25 @@ mod tests {
         write(root, ".mixdog/tidy.json", "{oops");
         let read = read_tidy_config_blocking(root);
         assert!(read.present && read.error.starts_with(".mixdog/tidy.json: not valid JSON"), "{}", read.error);
+    }
+
+    /// A rule is disabled by its id or its pack id, and a name or path that matches nothing the
+    /// project could mean is refused rather than ignored.
+    #[test]
+    fn structural_settings_name_shipped_rules_and_paths_inside_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let error = |text: &str| parse_tidy_config(text, root).err().unwrap_or_default();
+        let config =
+            parse_tidy_config(r#"{"structural":{"disable":["no-debug-statement","tsx/no-any-cast"],"exclude":["./scripts\\live/","gen.ts"]}}"#, root).unwrap();
+        assert_eq!(
+            config.structural,
+            StructuralConfig { disable: vec!["no-debug-statement".into(), "tsx/no-any-cast".into()], exclude: vec!["scripts/live".into(), "gen.ts".into()] }
+        );
+        assert!(error(r#"{"structural":{"disable":["no-such-rule"]}}"#).contains("neither a rule id nor a pack id"));
+        assert!(error(r#"{"structural":{"exclude":["../x"]}}"#).contains("must be a path inside the project"));
+        assert!(error(r#"{"structural":{"ignore":[]}}"#).contains("structural.ignore is not a setting"));
+        assert!(error(r#"{"structural":{"disable":"no-debug-statement"}}"#).contains("must be an array"));
     }
 
     fn python() -> Option<String> {

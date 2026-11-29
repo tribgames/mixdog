@@ -44,7 +44,7 @@ import { usePublishDockPanelActions } from './dock-panel-actions';
 import type { DockAction } from './pane-dock-chrome';
 import { EMPTY_SNAPSHOT, type RecordValue } from './desktop-types';
 import { draftModelSelectionFromSnapshot } from './draft-pane-prefs-store';
-import { ErrorNotice, errorMessageText } from './ErrorNotice';
+import { caughtNotice, ErrorNotice, errorMessageText, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import { InitialSurface } from './InitialSurface';
 import { RouteChainEditor, routeChainComplete, routeWithEditedFallbacks } from './RouteChainEditor';
@@ -183,7 +183,7 @@ export function AgentProfileForm({
   /** Custom provider names from the provider setup, as the composer picker shows them. */
   providerNames?: Record<string, string>;
   busy: boolean;
-  error: string;
+  error: ScreenNotice;
   /** The last save was refused: the stored agent changed elsewhere. */
   conflict?: boolean;
   /** Turns a picked file into a state upload (tests stub it). */
@@ -353,7 +353,7 @@ export function AgentProfileForm({
       )}
       {dirty && (
         <footer className="agent-profile-footer">
-          {error && <ErrorNotice error={error} />}
+          {error && <ErrorNotice {...screenNoticeProps(error)} />}
           {/* The agent's threads rebuild their prompt for their next turn. */}
           <span className="agent-profile-footer-note">{t('Applies from the next message.')}</span>
           <button type="button" className="secondary" disabled={busy} onClick={reset}>
@@ -467,7 +467,7 @@ export function AgentProfilePane({
   const profile = loaded?.profile ?? null;
   const [reloads, setReloads] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   // A save refused because the agent changed elsewhere: the edits stay.
   const [conflict, setConflict] = useState(false);
   const [deletedHere, setDeleted] = useState(false);
@@ -510,7 +510,7 @@ export function AgentProfilePane({
           );
       })
       .catch((reason) => {
-        if (live) setError(errorMessageText(reason));
+        if (live) setError(caughtNotice(reason, t("Couldn't load this profile.")));
       });
     return () => {
       live = false;
@@ -535,7 +535,7 @@ export function AgentProfilePane({
       reload();
     } catch (reason) {
       if (isAgentDefinitionConflict(reason)) setConflict(true);
-      else setError(errorMessageText(reason));
+      else setError(caughtNotice(reason, t("Couldn't save this profile.")));
     } finally {
       setBusy(false);
     }
@@ -605,7 +605,7 @@ export function AgentProfilePane({
         {t('This bot was deleted.')}
       </p>
     );
-  if (!profile) return error ? <ErrorNotice error={error} /> : <InitialSurface />;
+  if (!profile) return error ? <ErrorNotice {...screenNoticeProps(error)} /> : <InitialSurface />;
   return (
     <div className="agent-profile">
       <AgentProfileForm

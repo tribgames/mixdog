@@ -46,6 +46,7 @@ where
     out.frame(wire::ready());
     let mut reader = FrameReader::new(input);
     let mut active: Option<Active> = None;
+    let mut pending_releases: Vec<String> = Vec::new();
 
     let status = loop {
         let event = tokio::select! {
@@ -56,7 +57,20 @@ where
         match event {
             Event::Finished(joined) => {
                 if let Some(call) = active.take() {
-                    out.frame(wire::result(call.link.id(), &answer(&call.link, joined)));
+                    let reply = answer(&call.link, joined);
+                    for thread in pending_releases.drain(..) {
+                        registry.run_release_hooks(&thread).await;
+                    }
+                    out.frame(wire::result(call.link.id(), &reply));
+                }
+            }
+            Event::Frame(Ok(Some(Inbound::Release { thread }))) => {
+                if active.is_some() {
+                    if !pending_releases.contains(&thread) {
+                        pending_releases.push(thread);
+                    }
+                } else {
+                    registry.run_release_hooks(&thread).await;
                 }
             }
             Event::Frame(Ok(Some(frame))) => match handle(frame, &registry, &out, &mut active) {
@@ -137,6 +151,7 @@ fn handle(frame: Inbound, registry: &Registry, out: &Output, active: &mut Option
             }
         }
         Inbound::Bye => return Ok(Next::Leave),
+        Inbound::Release { .. } => {}
     }
     Ok(Next::Continue)
 }

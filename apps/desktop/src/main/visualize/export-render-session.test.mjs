@@ -35,6 +35,7 @@ function fakeSession(partition, options) {
         partition,
         url,
         method: init?.method,
+        headers: init?.headers ? Object.fromEntries(new Headers(init.headers)) : undefined,
         redirect: init?.redirect,
         cache: init?.cache,
         credentials: init?.credentials,
@@ -84,6 +85,8 @@ function admitted(session, url, webContentsId) {
   return decision;
 }
 
+let onLoadConsole = [];
+
 class FakeWindow {
   constructor(options) {
     const preferences = options.webPreferences;
@@ -91,10 +94,13 @@ class FakeWindow {
     this.requests = [];
     this.loaded = null;
     this.servedDuring = null;
+    this.events = {};
     this.webContents = {
       id: windows.length + 1,
       session: this.session,
-      on: () => undefined,
+      on: (name, handler) => {
+        (this.events[name] ??= []).push(handler);
+      },
       setWindowOpenHandler: () => undefined,
       executeJavaScript: async () => false,
       capturePage: async () => ({
@@ -113,6 +119,9 @@ class FakeWindow {
     // A service or shared worker's request names no window: no render owns it.
     this.requests.push(['windowless', admitted(this.session, `${new URL(url).origin}/sw.js`, undefined)]);
     this.servedDuring = await served(this.session, `${url}asset.css?v=1`);
+    for (const entry of onLoadConsole) {
+      for (const handler of this.events['console-message'] ?? []) handler(entry);
+    }
     if (hold) {
       live.push(this);
       onLive?.();
@@ -144,7 +153,9 @@ registerHooks({
 
 const { OFFSCREEN_FETCH_PARTITION, OFFSCREEN_PARTITION } = await import('../offscreen-partition.ts');
 const { renderFileSnapshot } = await import('../file-snapshot.ts');
-const { inspectPageOffscreen, renderPageThumbnail } = await import('./export-render.ts');
+const { exportConsoleProblem, inspectPageOffscreen, ownOriginProxyHeaders, renderPageThumbnail } = await import(
+  './export-render.ts'
+);
 const { pathToFileURL } = await import('node:url');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
@@ -346,4 +357,52 @@ test('a finished render removes its abort listener', async () => {
   };
   await renderPageThumbnail('http://127.0.0.1:4100/signal/', false, { signal });
   assert.equal(listeners.size, 0);
+});
+
+test('own-origin proxy drops synthetic origin and host headers so CORS font loads succeed', async () => {
+  const cleaned = ownOriginProxyHeaders(
+    new Headers({ Origin: 'http://deadbeef.localhost', Host: 'deadbeef.localhost', Accept: '*/*' })
+  );
+  assert.equal(cleaned.has('origin'), false);
+  assert.equal(cleaned.has('host'), false);
+  assert.equal(cleaned.get('accept'), '*/*');
+
+  await twoLive(async ({ a, origin, shared }) => {
+    const before = sessionFetched.length;
+    const synthetic = origin(a);
+    const req = new Request(`${synthetic}/a/font.woff2`, {
+      headers: { Origin: synthetic, Host: new URL(synthetic).host, Accept: '*/*' },
+    });
+    const res = await shared.listeners.http(req);
+    assert.equal(res.status, 200);
+    const forwarded = sessionFetched.slice(before).at(-1);
+    assert.equal(forwarded.url, 'http://127.0.0.1:4102/a/font.woff2');
+    assert.equal('origin' in (forwarded.headers ?? {}), false);
+    assert.equal('host' in (forwarded.headers ?? {}), false);
+    assert.equal(forwarded.headers?.accept, '*/*');
+  });
+});
+
+test('off-screen console handler filters ResizeObserver deferrals and Electron warnings while keeping real errors', async () => {
+  assert.equal(
+    exportConsoleProblem('error', 'ResizeObserver loop completed with undelivered notifications.', 0),
+    null
+  );
+  assert.equal(exportConsoleProblem('error', 'ResizeObserver loop limit exceeded', 0), null);
+  assert.equal(exportConsoleProblem('warning', '%cElectron Security Warning (Insecure Content-Security-Policy)', 0), null);
+  assert.equal(exportConsoleProblem('error', 'ReferenceError: x is not defined', 12), 'error: ReferenceError: x is not defined (line 12)');
+
+  onLoadConsole = [
+    { level: 'error', message: 'ResizeObserver loop completed with undelivered notifications.', lineNumber: 0 },
+    { level: 'error', message: 'ResizeObserver loop limit exceeded', lineNumber: 0 },
+    { level: 'warning', message: '%cElectron Security Warning (test)', lineNumber: 0 },
+    { level: 'error', message: 'TypeError: boom', lineNumber: 7 },
+  ];
+  try {
+    // Network allowed: the fixture's foreign request is not a blocked-request problem here.
+    const read = await inspectPageOffscreen('http://127.0.0.1:4100/ro/', true, 'true');
+    assert.deepEqual(read.problems, ['error: TypeError: boom (line 7)']);
+  } finally {
+    onLoadConsole = [];
+  }
 });

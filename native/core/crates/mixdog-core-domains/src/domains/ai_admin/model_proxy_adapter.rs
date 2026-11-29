@@ -350,7 +350,7 @@ fn failure(error: SendError) -> p::ProviderError {
         }
         // The stream is alive, so this end did not give the call up: the link to the PC went.
         SendError::Cancelled => return lost(),
-        SendError::Admission(error) => transient(&format!("{error:?}"), p::DeliveryState::NotSent),
+        SendError::Admission(error) => transient(&error.to_string(), p::DeliveryState::NotSent),
     })
 }
 

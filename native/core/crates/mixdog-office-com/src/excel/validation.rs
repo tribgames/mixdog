@@ -1,10 +1,6 @@
 //! Data validation blocks and formula lineage (`Excel-ValidationRule`, `Excel-ValidationBlocks`, `Excel-FormulaPrecedents`,
 //! `Excel-FormulaLineage`).
 
-use std::sync::OnceLock;
-
-use regex::Regex;
-
 use crate::com::Result;
 use crate::com::Value as Com;
 use crate::ps::Value;
@@ -102,30 +98,186 @@ pub(super) fn validation_blocks(sheet: &Com, area: &Com) -> Result<Vec<Com>> {
     Ok(blocks)
 }
 
-fn precedent_pattern() -> &'static Regex {
-    static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| Regex::new(r"(?:(?P<sheet>[A-Za-z0-9_ .-]+)!)?\$?(?P<col>[A-Z]{1,3})\$?(?P<row>[1-9]\d*)").expect("the precedent pattern is valid"))
+fn is_formula_ident_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '.')
 }
 
-/// `Excel-FormulaPrecedents`: the cells a formula names, once each (apostrophes removed, the key compared ignoring case),
-/// on the sheet written before the `!` or else the current one.
+fn parse_formula_cell_at(formula: &str, pos: usize) -> Option<(String, usize)> {
+    let bytes = formula.as_bytes();
+    let mut i = pos;
+    if i < bytes.len() && bytes[i] == b'$' {
+        i += 1;
+    }
+    let col_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+        i += 1;
+    }
+    let col_len = i - col_start;
+    if !(1..=3).contains(&col_len) {
+        return None;
+    }
+    let col = formula[col_start..i].to_ascii_uppercase();
+    let mut col_num = 0u32;
+    for b in col.bytes() {
+        col_num = col_num * 26 + u32::from(b - b'A' + 1);
+    }
+    if col_num == 0 || col_num > 16_384 {
+        return None;
+    }
+    if i < bytes.len() && bytes[i] == b'$' {
+        i += 1;
+    }
+    let row_start = i;
+    if i >= bytes.len() || !bytes[i].is_ascii_digit() || bytes[i] == b'0' {
+        return None;
+    }
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let row: u32 = formula[row_start..i].parse().ok()?;
+    if row == 0 || row > 1_048_576 {
+        return None;
+    }
+    if let Some(next) = formula[i..].chars().next()
+        && (is_formula_ident_char(next) || matches!(next, '!' | '('))
+    {
+        return None;
+    }
+    Some((format!("{col}{row}"), i))
+}
+
+/// `Excel-FormulaPrecedents`: the cells and ranges a formula names, once each (ignoring string literals, function names,
+/// and error literals; the key compared ignoring case), on the sheet written before the `!` or else the current one.
 pub(super) fn formula_precedents(formula: &str, current_sheet: &str) -> Vec<Value> {
-    let clean = formula.replace('\'', "");
+    let bytes = formula.as_bytes();
     let mut seen: Vec<String> = Vec::new();
     let mut output = Vec::new();
-    for found in precedent_pattern().captures_iter(&clean) {
-        let sheet = found.name("sheet").map_or(current_sheet, |name| name.as_str());
-        let reference = format!("{}{}", &found["col"], &found["row"]);
+    let mut push_ref = |sheet: &str, reference: String, is_range: bool| {
         let key = format!("{sheet}!{reference}");
         if seen.iter().any(|known| payload::names_equal(known, &key)) {
-            continue;
+            return;
         }
         seen.push(key);
+        let kind = if is_range { "range" } else { "cell" };
         output.push(ordered(vec![
             ("sheet", Value::string(sheet)),
             ("ref", Value::String(reference.clone())),
-            ("path", Value::String(format!("/sheet[{sheet}]/cell[{reference}]"))),
+            ("path", Value::String(format!("/sheet[{sheet}]/{kind}[{reference}]"))),
         ]));
+    };
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'"' {
+                            i += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'\'' => {
+                i += 1;
+                let mut sheet = String::new();
+                let mut closed = false;
+                while i < bytes.len() {
+                    let ch = formula[i..].chars().next().unwrap();
+                    if ch == '\'' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'\'' {
+                            sheet.push('\'');
+                            i += 1;
+                            continue;
+                        }
+                        closed = true;
+                        break;
+                    }
+                    sheet.push(ch);
+                    i += ch.len_utf8();
+                }
+                if closed && i < bytes.len() && bytes[i] == b'!' {
+                    i += 1;
+                    if let Some((first, next)) = parse_formula_cell_at(formula, i) {
+                        if bytes.get(next) == Some(&b':')
+                            && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
+                        {
+                            push_ref(&sheet, format!("{first}:{second}"), true);
+                            i = after;
+                        } else {
+                            push_ref(&sheet, first, false);
+                            i = next;
+                        }
+                    }
+                }
+            }
+            b'#' => {
+                i += 1;
+                while i < bytes.len() {
+                    let ch = formula[i..].chars().next().unwrap();
+                    if ch.is_alphanumeric() || matches!(ch, '/' | '_' | '!' | '?') {
+                        i += ch.len_utf8();
+                        if matches!(ch, '!' | '?') {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                let ch = formula[i..].chars().next().unwrap();
+                let prev = formula[..i].chars().next_back();
+                let starts_token = !prev.is_some_and(|p| is_formula_ident_char(p) || p == '#');
+                if starts_token && ch != '$' && is_formula_ident_char(ch) {
+                    let mut end = i;
+                    while end < bytes.len() {
+                        let c = formula[end..].chars().next().unwrap();
+                        if !is_formula_ident_char(c) {
+                            break;
+                        }
+                        end += c.len_utf8();
+                    }
+                    if bytes.get(end) == Some(&b'!') {
+                        let sheet = &formula[i..end];
+                        i = end + 1;
+                        if let Some((first, next)) = parse_formula_cell_at(formula, i) {
+                            if bytes.get(next) == Some(&b':')
+                                && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
+                            {
+                                push_ref(sheet, format!("{first}:{second}"), true);
+                                i = after;
+                            } else {
+                                push_ref(sheet, first, false);
+                                i = next;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if starts_token
+                    && (ch == '$' || ch.is_ascii_alphabetic())
+                    && let Some((first, next)) = parse_formula_cell_at(formula, i)
+                {
+                    if bytes.get(next) == Some(&b':')
+                        && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
+                    {
+                        push_ref(current_sheet, format!("{first}:{second}"), true);
+                        i = after;
+                    } else {
+                        push_ref(current_sheet, first, false);
+                        i = next;
+                    }
+                    continue;
+                }
+                i += ch.len_utf8();
+            }
+        }
     }
     output
 }
@@ -159,7 +311,13 @@ mod tests {
     #[test]
     fn precedents_name_each_cell_once_on_its_own_sheet() {
         let found = formula_precedents("=SUM(A1:B2)+$C$3+'Data'!A1+Data!a1+A1", "Model");
-        assert_eq!(refs(&found), ["/sheet[Model]/cell[A1]", "/sheet[Model]/cell[B2]", "/sheet[Model]/cell[C3]", "/sheet[Data]/cell[A1]"]);
+        assert_eq!(refs(&found), ["/sheet[Model]/range[A1:B2]", "/sheet[Model]/cell[C3]", "/sheet[Data]/cell[A1]", "/sheet[Model]/cell[A1]"]);
+    }
+
+    #[test]
+    fn formula_precedents_keep_ranges_whole_and_ignore_strings_and_functions() {
+        let found = formula_precedents("=SUM(B2:B5)+ATAN2(1,1)+LOG10(10)+LEN(\"A1\")+IFERROR(B2:B5,#REF!)", "Model");
+        assert_eq!(refs(&found), ["/sheet[Model]/range[B2:B5]"]);
     }
 
     #[test]

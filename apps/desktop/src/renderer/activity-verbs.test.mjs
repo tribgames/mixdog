@@ -76,7 +76,10 @@ test('every localized spinner key exists in all 11 locales', () => {
 test('a stopping turn names the stop, whatever the turn was doing', async () => {
   await switchLanguage('en');
   for (const now of [0, 31_000, 400_000]) {
-    assert.equal(activityVerb({ mode: 'stopping', runtimeVerb: 'Working', anchor: 1_000, now: 1_000 + now }), 'Stopping…');
+    assert.equal(
+      activityVerb({ mode: 'stopping', runtimeVerb: 'Working', anchor: 1_000, now: 1_000 + now }),
+      'Stopping…'
+    );
   }
 });
 
@@ -124,11 +127,11 @@ test('reconnect text keeps English as authored and localizes the counter and an 
     assert.equal(reconnectActivityVerb('Reconnecting... 2/3'), `${catalog('ko')['Reconnecting…']} 2/3`);
     assert.equal(
       reconnectActivityVerb('Connection interrupted · retry 1/5 in 210s'),
-      '다시 연결하는 중… 1/5 · 3분 30초 후 다시 시도'
+      '다시 연결 중… 1/5 · 3분 30초 후 재시도'
     );
     assert.equal(
       reconnectActivityVerb('Rate limited by the provider · retry 9/10 in 5s'),
-      '프로바이더 요청 한도를 기다리는 중… 9/10 · 5초 후 다시 시도'
+      '요청 한도 초과로 대기 중… 9/10 · 5초 후 재시도'
     );
   } finally {
     await i18n.changeLanguage('en');
@@ -140,12 +143,12 @@ test('each retry reason has its own wording and only a lost connection says reco
     await switchLanguage('ko');
     const reconnecting = catalog('ko')['Reconnecting…'];
     const reasons = {
-      'Provider overloaded': '프로바이더 과부하… 2/5 · 15초 후 다시 시도',
-      'Provider server error': '프로바이더 서버 오류… 2/5 · 15초 후 다시 시도',
-      'Provider rejected the sign-in': '프로바이더가 로그인을 거부했습니다… 2/5 · 15초 후 다시 시도',
-      'No progress 10m': '프로바이더가 데이터를 보내지 않는 중… 2/5 · 15초 후 다시 시도',
-      'No first response 30s': '프로바이더 응답을 기다리는 중… 2/5 · 15초 후 다시 시도',
-      'Connection interrupted': '다시 연결하는 중… 2/5 · 15초 후 다시 시도',
+      'Provider overloaded': '프로바이더 혼잡으로 대기 중… 2/5 · 15초 후 재시도',
+      'Provider server error': '프로바이더 서버 오류… 2/5 · 15초 후 재시도',
+      'Provider rejected the sign-in': '프로바이더 로그인 거부됨… 2/5 · 15초 후 재시도',
+      'No progress 10m': '프로바이더 응답 끊김… 2/5 · 15초 후 재시도',
+      'No first response 30s': '프로바이더 응답 대기 중… 2/5 · 15초 후 재시도',
+      'Connection interrupted': '다시 연결 중… 2/5 · 15초 후 재시도',
     };
     for (const [reason, expected] of Object.entries(reasons)) {
       const verb = reconnectActivityVerb(`${reason} · retry 2/5 in 15s`);
@@ -161,7 +164,7 @@ test('a retry after a safety-filter refusal reads as a refusal, not a lost conne
   try {
     await switchLanguage('ko');
     const verb = reconnectActivityVerb('Safety filter refused the reply · retry 1/3 in 2s');
-    assert.equal(verb, '안전 필터가 응답을 거부했습니다… 1/3 · 2초 후 다시 시도');
+    assert.equal(verb, '안전 정책으로 응답 거부됨… 1/3 · 2초 후 재시도');
     assert.ok(!verb.includes(catalog('ko')['Reconnecting…']));
   } finally {
     await i18n.changeLanguage('en');
@@ -173,7 +176,7 @@ test('a retry with no end shows the attempt number alone', async () => {
     await switchLanguage('ko');
     assert.equal(
       reconnectActivityVerb('Connection interrupted · retry 7 in 60s'),
-      '다시 연결하는 중… 7 · 1분 후 다시 시도'
+      '다시 연결 중… 7 · 1분 후 재시도'
     );
   } finally {
     await i18n.changeLanguage('en');
@@ -198,10 +201,10 @@ test('a reconnect countdown anchors to the local clock whatever the runtime cloc
           now,
           language,
         });
-      assert.equal(paint(start), '다시 연결하는 중… 1/5 · 3분 30초 후 다시 시도', `skew ${skew}`);
-      assert.equal(paint(start + 1_000), '다시 연결하는 중… 1/5 · 3분 29초 후 다시 시도', `skew ${skew}`);
-      assert.equal(paint(start + 150_000), '다시 연결하는 중… 1/5 · 1분 후 다시 시도', `skew ${skew}`);
-      assert.equal(paint(start + 205_500), '다시 연결하는 중… 1/5 · 5초 후 다시 시도', `skew ${skew}`);
+      assert.equal(paint(start), '다시 연결 중… 1/5 · 3분 30초 후 재시도', `skew ${skew}`);
+      assert.equal(paint(start + 1_000), '다시 연결 중… 1/5 · 3분 29초 후 재시도', `skew ${skew}`);
+      assert.equal(paint(start + 150_000), '다시 연결 중… 1/5 · 1분 후 재시도', `skew ${skew}`);
+      assert.equal(paint(start + 205_500), '다시 연결 중… 1/5 · 5초 후 재시도', `skew ${skew}`);
       assert.equal(paint(start + 210_001), `${catalog('ko')['Reconnecting…']} 1/5`, `skew ${skew}`);
     }
   } finally {
@@ -215,8 +218,8 @@ test('a later publication of the same retry keeps its anchor', async () => {
     const published = 'Connection interrupted · retry 1/5 in 210s';
     const late = (now, retryInMs) =>
       activityVerb({ mode: 'reconnecting', runtimeVerb: published, retryKey: 'late', retryInMs, anchor: 1, now });
-    assert.equal(late(100_000, 60_000), '다시 연결하는 중… 1/5 · 1분 후 다시 시도');
-    assert.equal(late(101_000, 59_000), '다시 연결하는 중… 1/5 · 59초 후 다시 시도');
+    assert.equal(late(100_000, 60_000), '다시 연결 중… 1/5 · 1분 후 재시도');
+    assert.equal(late(101_000, 59_000), '다시 연결 중… 1/5 · 59초 후 재시도');
   } finally {
     await i18n.changeLanguage('en');
   }
@@ -255,6 +258,59 @@ test('state-mode verbs follow the active language and never come from the pool',
     assert.equal(activityVerbPool(), SPINNER_VERBS);
     assert.equal(activityVerb({ mode: 'compacting', anchor: 1, now: 1 }), 'Compacting conversation');
     assert.equal(activityVerb({ mode: 'model-thinking', anchor: 1, now: 1 }), 'Model thinking');
+  } finally {
+    await i18n.changeLanguage('en');
+  }
+});
+
+test('a structured first retry shows nothing: the band keeps its working verb', async () => {
+  try {
+    for (const language of ['en', 'ko']) {
+      await switchLanguage(language);
+      const verb = activityVerb({
+        mode: 'reconnecting',
+        runtimeVerb: 'Provider overloaded · retry 1/5 in 15s',
+        retry: { reasonClass: 'overloaded', attempt: 1, max: 5 },
+        retryKey: 'first',
+        retryInMs: 15_000,
+        anchor: 1_000,
+        now: 1_000,
+      });
+      assert.equal(verb, activityVerb({ mode: 'requesting', anchor: 1_000, now: 1_000 }), language);
+    }
+  } finally {
+    await i18n.changeLanguage('en');
+  }
+});
+
+test('from the second retry the status is worded from its fields, never from the engine line', async () => {
+  try {
+    await i18n.changeLanguage('en');
+    const paint = (retry, retryInMs, runtimeVerb = 'unrelated engine words') =>
+      activityVerb({
+        mode: 'reconnecting',
+        runtimeVerb,
+        retry,
+        retryKey: `k:${retry.reasonClass}`,
+        retryInMs,
+        anchor: 1,
+        now: 5_000,
+      });
+    const sec = (value) =>
+      new Intl.NumberFormat('en', { style: 'unit', unit: 'second', unitDisplay: 'short', useGrouping: false }).format(
+        value
+      );
+    assert.equal(
+      paint({ reasonClass: 'overloaded', attempt: 2, max: 5 }, 15_000),
+      `Provider overloaded… 2/5 · retry in ${sec(15)}`
+    );
+    assert.equal(paint({ reasonClass: 'stalled', attempt: 7, max: null }, 0), 'Provider stopped sending data… 7');
+    assert.equal(paint({ reasonClass: 'other', attempt: 3, max: 3 }, 2_000), `Reconnecting… 3/3 · retry in ${sec(2)}`);
+    await switchLanguage('ko');
+    assert.equal(
+      paint({ reasonClass: 'rate_limited', attempt: 2, max: 10 }, 5_000),
+      '요청 한도 초과로 대기 중… 2/10 · 5초 후 재시도'
+    );
   } finally {
     await i18n.changeLanguage('en');
   }

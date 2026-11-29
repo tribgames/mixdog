@@ -7,9 +7,11 @@
 //! arguments a project configured mean the same for every file; what it would have found from
 //! the file's place (a name, a configuration) the engine's plan passes as arguments.
 //!
-//! The text is the file's without its byte order mark, and it comes back with the file's line
-//! endings: formatting is about layout, and a formatter that ends every line its own way would
-//! otherwise rewrite every line of a checkout that ends them the other way.
+//! The text is the file's without its byte order mark. An engine with no setting for line
+//! endings gets its text back with the file's own ([`LineEndings::Source`]): formatting is about
+//! layout, and a formatter that ends every line its own way would otherwise rewrite every line of
+//! a checkout that ends them the other way. An engine that applies the project's own newline
+//! setting to what it prints is taken as it is ([`LineEndings::Engine`]).
 //!
 //! Stdout must be the formatted text and nothing else: an engine that runs project code which
 //! can print there (`mix format`) does not belong here.
@@ -41,10 +43,13 @@ fn with_line_endings_of(source: &[u8], formatted: String) -> Vec<u8> {
     }
 }
 
-/// The 1-based line where `formatted` first differs from `source`.
-fn first_changed_line(source: &[u8], formatted: &[u8]) -> i64 {
-    let same = source.iter().zip(formatted).take_while(|(a, b)| a == b).count();
-    source[..same].iter().filter(|b| **b == b'\n').count() as i64 + 1
+/// Whose line endings the formatted text keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LineEndings {
+    /// The file's: the engine has no line-ending setting and ends lines its own way.
+    Source,
+    /// The engine's: it applies the project's newline setting to what it prints.
+    Engine,
 }
 
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
@@ -73,12 +78,11 @@ enum One {
     Skipped,
     /// The engine ran and could not format this file.
     Unprocessed(String),
-    /// Formatted: the line where the formatted text first differs from the file, when it does,
-    /// and what the engine said.
-    Done(Option<i64>, String),
+    /// Formatted: whether the formatted text differs from the file, and what the engine said.
+    Done(bool, String),
 }
 
-async fn one(req: &RunRequest, id: &str, index: usize, write: bool, plan: Plan<'_>) -> One {
+async fn one(req: &RunRequest, id: &str, index: usize, write: bool, endings: LineEndings, plan: Plan<'_>) -> One {
     let lane = || One::Stopped(format!("{id} could not run: its lane did not do the file work"));
     let path = req.cwd.join(&req.files[index]);
     let source = match on_lane(req.lane, {
@@ -97,7 +101,7 @@ async fn one(req: &RunRequest, id: &str, index: usize, write: bool, plan: Plan<'
         None => (&[][..], &source[..]),
     };
     if text.is_empty() {
-        return One::Done(None, String::new());
+        return One::Done(false, String::new());
     }
     // What comes back is read as UTF-8: text in another encoding would not survive the trip.
     if std::str::from_utf8(text).is_err() {
@@ -118,11 +122,13 @@ async fn one(req: &RunRequest, id: &str, index: usize, write: bool, plan: Plan<'
     if r.code != 0 {
         return One::Unprocessed(said(&r));
     }
-    let formatted = with_line_endings_of(text, r.stdout);
+    let formatted = match endings {
+        LineEndings::Source => with_line_endings_of(text, r.stdout),
+        LineEndings::Engine => r.stdout.into_bytes(),
+    };
     if formatted == text {
-        return One::Done(None, r.stderr);
+        return One::Done(false, r.stderr);
     }
-    let line = first_changed_line(text, &formatted);
     if write {
         let whole = [mark, &formatted[..]].concat();
         match on_lane(req.lane, move || write_source(&path, &whole)).await {
@@ -131,11 +137,11 @@ async fn one(req: &RunRequest, id: &str, index: usize, write: bool, plan: Plan<'
             Err(_) => return lane(),
         }
     }
-    One::Done(Some(line), r.stderr)
+    One::Done(true, r.stderr)
 }
 
 /// Runs `id` over each of `req.files` through stdin; `write` puts the formatted text back.
-pub async fn format_each(req: &RunRequest, id: &str, write: bool, plan: Plan<'_>) -> RunnerResult {
+pub async fn format_each(req: &RunRequest, id: &str, write: bool, endings: LineEndings, plan: Plan<'_>) -> RunnerResult {
     let halted = AtomicBool::new(false);
     // One short-lived process per file: as many at once as the machine has threads.
     let at_once = std::thread::available_parallelism().map_or(1, usize::from);
@@ -145,7 +151,7 @@ pub async fn format_each(req: &RunRequest, id: &str, write: bool, plan: Plan<'_>
             if halted.load(Ordering::Relaxed) {
                 return One::Skipped;
             }
-            let outcome = one(req, id, index, write, plan).await;
+            let outcome = one(req, id, index, write, endings, plan).await;
             if matches!(outcome, One::Stopped(_)) {
                 halted.store(true, Ordering::Relaxed);
             }
@@ -153,10 +159,10 @@ pub async fn format_each(req: &RunRequest, id: &str, write: bool, plan: Plan<'_>
         }
     })
     .await;
-    fold_outcomes(req, id, write, outcomes)
+    fold_outcomes(req, write, outcomes)
 }
 
-fn fold_outcomes(req: &RunRequest, id: &str, write: bool, outcomes: Vec<One>) -> RunnerResult {
+fn fold_outcomes(req: &RunRequest, write: bool, outcomes: Vec<One>) -> RunnerResult {
     let mut result = RunnerResult::default();
     let mut checked = 0;
     for (file, outcome) in req.files.iter().zip(outcomes) {
@@ -164,20 +170,11 @@ fn fold_outcomes(req: &RunRequest, id: &str, write: bool, outcomes: Vec<One>) ->
             One::Stopped(why) => result.error = result.error.or(Some(why)),
             One::Skipped => {}
             One::Unprocessed(reason) => result.unprocessed.push((file.clone(), reason)),
-            One::Done(changed_at, stderr) => {
+            One::Done(changed, stderr) => {
                 checked += 1;
                 // A fix reports nothing as still to do: it has written the file.
-                if let Some(line) = changed_at.filter(|_| !write) {
+                if changed && !write {
                     result.changed_files.push(file.clone());
-                    result.diagnostics.push(diagnostic(DiagnosticInit {
-                        file,
-                        line,
-                        code: id,
-                        message: &format!("{id} would reformat this file (its first change is on this line)"),
-                        severity: "warning",
-                        fixable: true,
-                        ..Default::default()
-                    }));
                 }
                 // An engine repeats a configuration warning for every file.
                 if result.stderr_tail.is_empty() {
@@ -254,11 +251,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_first_line_ending_decides_the_style_and_the_first_difference_gives_the_line() {
+    fn the_first_line_ending_decides_the_style() {
         assert!(
             ends_lines_with_crlf(b"a\r\nb\n") && !ends_lines_with_crlf(b"a\nb\r\n") && !ends_lines_with_crlf(b"no newline") && !ends_lines_with_crlf(b"\n")
         );
-        assert_eq!((first_changed_line(b"a\nb\nc", b"a\nb\nd"), first_changed_line(b"x", b"y"), first_changed_line(b"a\n", b"a\n\n")), (3, 1, 2));
     }
 
     #[tokio::test]
@@ -267,37 +263,45 @@ pub(super) mod tests {
         let reply = |_: &[String], source: &str| ProcessResult { stdout: source.replace("\r\n", "\n").replace("x=1", "x = 1"), ..Default::default() };
         let (dir, _spawn, req) =
             project(&[("tidy.zig", "a\r\nb\r\n"), ("messy.zig", "a\r\nx=1\r\n"), ("unix.zig", "x=1\n")], &["tidy.zig", "messy.zig", "unix.zig"], reply);
-        let checked = format_each(&req, "fmt", false, &no_args).await;
-        assert_eq!(
-            (checked.changed_files.clone(), checked.diagnostics.iter().map(|d| d.line).collect::<Vec<_>>()),
-            (vec!["messy.zig".to_owned(), "unix.zig".to_owned()], vec![2, 1])
-        );
-        format_each(&req, "fmt", true, &no_args).await;
+        let checked = format_each(&req, "fmt", false, LineEndings::Source, &no_args).await;
+        assert_eq!(checked.changed_files, ["messy.zig", "unix.zig"]);
+        assert!(checked.diagnostics.is_empty(), "a file to format is named once, as a file to format");
+        format_each(&req, "fmt", true, LineEndings::Source, &no_args).await;
         let text = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!((text("tidy.zig"), text("messy.zig"), text("unix.zig")), ("a\r\nb\r\n".to_owned(), "a\r\nx = 1\r\n".to_owned(), "x = 1\n".to_owned()));
     }
 
     #[tokio::test]
     async fn a_formatter_that_ends_lines_with_crlf_does_not_rewrite_an_lf_file_and_a_kept_crlf_is_not_touched() {
-        // The engine ends every line with CR LF, as rustfmt does under `newline_style = "Windows"`,
-        // except for the text it is told to keep as it is.
+        // The engine ends every line with CR LF except for the text it is told to keep as it is.
         let reply = |_: &[String], source: &str| ProcessResult {
             stdout: if source.contains("keep") { source.replace("x=1", "x = 1") } else { source.replace('\n', "\r\n") },
             ..Default::default()
         };
         let (dir, _spawn, req) = project(&[("unix.rs", "a\nb\n"), ("mixed.rs", "a\n\"keep\r\n\"\nx=1\n")], &["unix.rs", "mixed.rs"], reply);
-        let checked = format_each(&req, "fmt", false, &no_args).await;
+        let checked = format_each(&req, "fmt", false, LineEndings::Source, &no_args).await;
         assert_eq!((checked.files_checked, checked.changed_files), (Some(2), vec!["mixed.rs".to_owned()]));
-        format_each(&req, "fmt", true, &no_args).await;
+        format_each(&req, "fmt", true, LineEndings::Source, &no_args).await;
         let text = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!((text("unix.rs"), text("mixed.rs")), ("a\nb\n".to_owned(), "a\n\"keep\r\n\"\nx = 1\n".to_owned()));
+    }
+
+    /// An engine that applies the project's newline setting (rustfmt) is written as it printed:
+    /// a dirty CR LF file comes back with the line endings that engine writes itself.
+    #[tokio::test]
+    async fn an_engine_that_owns_its_line_endings_is_written_as_it_printed() {
+        let reply = |_: &[String], source: &str| ProcessResult { stdout: source.replace("\r\n", "\n").replace("x=1", "x = 1"), ..Default::default() };
+        let (dir, _spawn, req) = project(&[("tidy.rs", "a\r\nb\r\n"), ("messy.rs", "a\r\nx=1\r\n")], &["tidy.rs", "messy.rs"], reply);
+        format_each(&req, "rustfmt", true, LineEndings::Engine, &no_args).await;
+        let text = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!((text("tidy.rs"), text("messy.rs")), ("a\nb\n".to_owned(), "a\nx = 1\n".to_owned()));
     }
 
     #[tokio::test]
     async fn text_that_is_not_utf8_is_left_alone_and_the_engine_runs_in_the_requests_directory() {
         let (dir, spawn, req) = project(&[("deep/a.ex", "a")], &["deep/a.ex", "latin.ex"], clean);
         std::fs::write(dir.path().join("latin.ex"), b"caf\xE9\n").unwrap();
-        let out = format_each(&req, "fmt", true, &no_args).await;
+        let out = format_each(&req, "fmt", true, LineEndings::Source, &no_args).await;
         assert_eq!((out.files_checked, out.unprocessed.clone()), (Some(1), vec![("latin.ex".to_owned(), "is not UTF-8 text".to_owned())]));
         assert_eq!(std::fs::read(dir.path().join("latin.ex")).unwrap(), b"caf\xE9\n");
         assert_eq!(spawn.0.lock().unwrap().iter().map(|c| c.1.clone()).collect::<Vec<_>>(), [dir.path().to_owned()]);
@@ -322,9 +326,8 @@ pub(super) mod tests {
             &["src/a.rs", "src/b.rs", "c.rs", "gone.rs", "empty.rs"],
             reply,
         );
-        let out = format_each(&req, "fmt", false, &no_args).await;
+        let out = format_each(&req, "fmt", false, LineEndings::Source, &no_args).await;
         assert_eq!((out.files_checked, out.changed_files.clone(), out.error.clone()), (Some(3), vec!["src/a.rs".to_owned()], None));
-        assert_eq!(out.diagnostics.iter().map(|d| (d.file.as_str(), d.line, d.fixable, d.code.as_str())).collect::<Vec<_>>(), [("src/a.rs", 2, true, "fmt")]);
         assert_eq!(out.unprocessed.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(), ["src/b.rs", "gone.rs"]);
         assert!(out.unprocessed[0].1.contains("unclosed delimiter") && out.unprocessed[1].1.contains("could not be read"));
         let calls = spawn.0.lock().unwrap();
@@ -341,7 +344,7 @@ pub(super) mod tests {
         };
         let tree = [("clean.rs", "tidy\n"), ("a.rs", "messy"), ("b.rs", "broken"), ("marked.rs", "\u{feff}messy")];
         let (dir, spawn, req) = project(&tree, &["clean.rs", "a.rs", "b.rs", "marked.rs"], reply);
-        let out = format_each(&req, "fmt", true, &no_args).await;
+        let out = format_each(&req, "fmt", true, LineEndings::Source, &no_args).await;
         assert_eq!((out.files_checked, out.unprocessed.len(), out.error.clone(), out.diagnostics.len()), (Some(3), 1, None, 0));
         let text = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!(
@@ -358,13 +361,13 @@ pub(super) mod tests {
             error: "fmt: program not found".into(),
             ..Default::default()
         });
-        let missing = format_each(&req, "fmt", false, &no_args).await;
+        let missing = format_each(&req, "fmt", false, LineEndings::Source, &no_args).await;
         assert_eq!((missing.files_checked, missing.error.as_deref()), (Some(0), Some("fmt could not run: fmt: program not found")));
         let (_dir, _spawn, mut req) = project(&[("a.rs", "a")], &["a.rs"], |_, _| ProcessResult { code: -1, ..Default::default() });
         let cancel = CancellationToken::new();
         cancel.cancel();
         req.cancel = Some(cancel);
-        let cancelled = format_each(&req, "fmt", true, &no_args).await;
+        let cancelled = format_each(&req, "fmt", true, LineEndings::Source, &no_args).await;
         assert_eq!((cancelled.files_checked, cancelled.error.as_deref()), (Some(0), Some("fmt was cancelled")));
     }
 }

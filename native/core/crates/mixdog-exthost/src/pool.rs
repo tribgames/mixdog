@@ -176,6 +176,11 @@ impl ExtHostPool {
         self.browser_launches.load(Ordering::Relaxed)
     }
 
+    /// Releases a thread's pin and tells its worker to drop the state held for that thread so normal idle retirement applies.
+    pub fn release_thread(&self, thread: &ThreadId) {
+        let _ = self.events.send(Event::ReleaseThread(thread.clone()));
+    }
+
     /// Closes the host: every worker is asked to leave (`BYE`), one still there after `CLOSE_GRACE`
     /// has its owner kill its group, and this returns when each owner has signalled and reaped, and
     /// the shared render browser has too. The core's stop procedure must await this before the
@@ -233,6 +238,7 @@ enum WorkerState {
         call: u32,
         thread: ThreadId,
         since_seq: u64,
+        released: bool,
     },
 }
 
@@ -344,9 +350,9 @@ impl Dispatcher {
             Event::Finished { worker, call, pin } => {
                 self.running.remove(&call);
                 if let Some(entry) = self.workers.get_mut(&worker)
-                    && let WorkerState::Busy { thread, .. } = std::mem::replace(&mut entry.state, WorkerState::Idle)
+                    && let WorkerState::Busy { thread, released, .. } = std::mem::replace(&mut entry.state, WorkerState::Idle)
                 {
-                    self.schedule.finished(&thread, worker, Some(pin));
+                    self.schedule.finished(&thread, worker, Some(pin && !released));
                 }
                 self.pump();
             }
@@ -359,6 +365,7 @@ impl Dispatcher {
                     }
                 }
             }
+            Event::ReleaseThread(thread) => self.on_release_thread(&thread),
             Event::CancelGrace { worker, call } => {
                 // The worker is still on the call whose caller walked away: its parser ignored the cancel.
                 if let Some(entry) = self.workers.get(&worker)
@@ -486,6 +493,35 @@ impl Dispatcher {
         self.pump();
     }
 
+    fn on_release_thread(&mut self, thread: &ThreadId) {
+        let mut target = self.schedule.release_thread(thread);
+        let had_pin = target.is_some();
+        let mut notified = false;
+        for (&worker, entry) in &mut self.workers {
+            if let WorkerState::Busy { thread: busy, released, .. } = &mut entry.state
+                && busy == thread
+            {
+                *released = true;
+                if let Some(io) = &entry.io {
+                    let _ = io.writer.send(frame::release(thread.as_str()));
+                    notified = true;
+                }
+                if target == Some(worker) {
+                    target = None;
+                }
+            }
+        }
+        if let Some(worker) = target
+            && let Some(io) = self.workers.get(&worker).and_then(|entry| entry.io.as_ref())
+        {
+            let _ = io.writer.send(frame::release(thread.as_str()));
+            notified = true;
+        }
+        if had_pin || notified {
+            self.pump();
+        }
+    }
+
     fn shutdown(&mut self) {
         self.shutting_down = true;
         for queued in self.schedule.drain() {
@@ -533,7 +569,7 @@ impl Dispatcher {
         let _ = queued.route.set(io.writer.clone());
         let _ = io.writer.send(frame::call(id, &queued.call.method, &queued.call.params, &paths, thread.as_str()));
         self.seq += 1;
-        entry.state = WorkerState::Busy { call: id, thread, since_seq: self.seq };
+        entry.state = WorkerState::Busy { call: id, thread, since_seq: self.seq, released: false };
         self.running.insert(id, worker);
     }
 
@@ -743,5 +779,86 @@ pub(crate) mod tests {
         let _ = dispatcher.events.send(Event::CloseGrace);
         mixdog_rt::time::timeout(watchdog, dispatcher.run(inbox)).await.expect("dispatcher teardown");
         result.expect("idle retirement releases the slot");
+    }
+
+    #[tokio::test]
+    async fn unloading_a_pinned_thread_arms_retirement_and_exits_the_worker() {
+        use std::time::Duration;
+
+        let spawn_io = mixdog_rt::testing::tokens().spawn_io;
+        let render_browser = RenderBrowserConfig { command: None, profile_root: std::env::temp_dir(), no_sandbox: false };
+        let config = ExtHostConfig {
+            program: fake_binary("ext_fake_worker"),
+            args: Vec::new(),
+            workers: 1,
+            pending_cap: 4,
+            spawn_io,
+            render_browser: render_browser.clone(),
+        };
+        let (events, mut inbox) = mpsc::unbounded_channel();
+        let status = Arc::new(ArcSwap::from_pointee(Vec::new()));
+        let exits = ChildExits::watch().unwrap();
+        let browser = browser::start(render_browser, spawn_io, Handle::current(), Arc::default(), exits.clone());
+        let mut dispatcher = Dispatcher::new(config, Handle::current(), events, browser, status, exits, timer_grace());
+        let watchdog = Duration::from_secs(30);
+        let thread = ThreadId::from("pinned-thread");
+
+        let (frames, mut reply) = mpsc::unbounded_channel();
+        dispatcher.on(Event::Enqueue {
+            id: 1,
+            queued: Queued {
+                call: ExtCall { thread: thread.clone(), method: "whoami".into(), params: serde_json::json!({"pin": true}), paths: Vec::new() },
+                out: Arc::new(CallOut { frames, outstanding: Arc::default() }),
+                route: Arc::default(),
+            },
+        });
+
+        mixdog_rt::time::timeout(watchdog, async {
+            let mut finished = false;
+            let mut answered = false;
+            while !(finished && answered) {
+                tokio::select! {
+                    event = inbox.recv() => {
+                        let event = event.expect("dispatcher events");
+                        finished |= matches!(event, Event::Finished { worker: 0, call: 1, pin: true });
+                        dispatcher.on(event);
+                    }
+                    frame = reply.recv(), if !answered => {
+                        assert!(matches!(frame, Some(ExtFrame::Done(Ok(_)))));
+                        answered = true;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("pinned call completes");
+
+        assert!(dispatcher.schedule.pins_worker(0), "the worker is pinned after a pinned call");
+        assert!(dispatcher.workers[&0].retirement_timer.is_none(), "a pinned worker does not arm idle retirement");
+
+        dispatcher.on(Event::ReleaseThread(thread));
+
+        assert!(!dispatcher.schedule.pins_worker(0), "releasing the thread clears its pin");
+        assert!(dispatcher.workers[&0].retirement_timer.is_some(), "releasing the pin arms the existing idle retirement timer");
+
+        dispatcher.retirement_due(0);
+        assert!(dispatcher.workers[&0].retiring, "idle retirement tells the worker to exit with BYE");
+
+        mixdog_rt::time::timeout(watchdog, async {
+            loop {
+                let event = inbox.recv().await.expect("dispatcher events");
+                let exited = matches!(event, Event::Exited(0));
+                dispatcher.on(event);
+                if exited {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the worker exits on BYE");
+
+        assert!(dispatcher.workers.is_empty(), "the retired worker left the pool");
+        let _ = dispatcher.events.send(Event::Shutdown(None));
+        mixdog_rt::time::timeout(watchdog, dispatcher.run(inbox)).await.expect("dispatcher teardown");
     }
 }

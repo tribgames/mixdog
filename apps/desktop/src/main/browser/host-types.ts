@@ -214,11 +214,17 @@ export interface BrowserCommand {
   includeScreenshot?: boolean;
   /** Reply with only what changed since the previous observation. */
   brief?: boolean;
+  /** Opt-in post-action snapshot detail: none, brief, or full. */
+  snapshot?: 'none' | 'brief' | 'full';
   /** inline keeps the screenshot in the reply; file writes it beside the run. */
   image_output?: string;
   /** Tab target: "v1"/"v2"… = visible tabs (list_tabs order); any other name
    *  = a named background page, created on demand with background:true. */
   tab?: string;
+  /** close_tab: multiple background tab names or page IDs. */
+  tabs?: string[];
+  /** close_tab: close all disposable background pages in this session. */
+  all?: boolean;
   /** Run against a hidden offscreen page instead of the visible tab. Shares
    *  the same partition, so cookies/logins carry over. */
   background?: boolean;
@@ -266,8 +272,9 @@ export function normalizeBrowserAction(command: Pick<BrowserCommand, 'action'>):
     .toLowerCase();
 }
 
-/** How much page text a snapshot may carry; evaluate replies keep it short
- *  because the script result already occupies the reply. */
+/** How much page text a snapshot may carry; for evaluate, maxChars caps the
+ *  script result (EVALUATE_DEFAULT_CHARS), not the appended snapshot's page
+ *  text, which stays at SNAPSHOT_TEXT_CHARS. */
 export function snapshotTextLimit(command: BrowserCommand): number {
   if (normalizeBrowserAction(command) === 'evaluate') {
     return SNAPSHOT_TEXT_CHARS;

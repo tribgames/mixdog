@@ -43,7 +43,7 @@ use self::toc_pages::number_docx_table_of_contents;
 use crate::session::registry::lock;
 use crate::session::{Backend, RecalculationCache, SessionHandle};
 
-pub use self::preview::{cached_office_preview, default_render_output};
+pub use self::preview::{cached_office_preview, default_render_output, default_render_output_in};
 
 /// What Microsoft Office may take to render a document (`timeoutMs: 300_000` of the render call).
 const OFFICE_RENDER_TIMEOUT: Duration = Duration::from_millis(300_000);

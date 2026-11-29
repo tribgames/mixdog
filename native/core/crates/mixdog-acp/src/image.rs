@@ -13,8 +13,6 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
@@ -50,9 +48,7 @@ use crate::rows::Picture;
 use crate::rows::block_text;
 use crate::session::AgentSession;
 use crate::session::Open;
-use crate::session::OpenSharedError;
 use crate::session::OwnedSession;
-use crate::session::RefuseBudget;
 use crate::session::not_offered;
 use crate::turn::PICTURE_MAX_BYTES;
 use crate::turn::TurnEnd;
@@ -65,7 +61,6 @@ pub const IMAGE_MODEL_LABEL: &str = "Antigravity Image";
 /// Fast Flash model tier preferred inside ephemeral image-only sessions when advertised by the
 /// server; `generate_image` always calls the server's own image model regardless of orchestrator.
 const PREFERRED_ORCHESTRATOR_MODEL: &str = "gemini-3.8-flash-low";
-const SHARED_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const IMAGE_SANDBOX_DIR: &str = "image-sandbox";
 const IMAGE_SANDBOX_FOLDER: &str = "the ACP image generation sandbox folder";
@@ -632,22 +627,13 @@ impl AgentImageGen {
                     };
                     AgentSession::open(self.agents.parts.processes.clone(), no_read_files, open, wake, Box::new(|| {})).await.map(OwnedSession::new)
                 }
-                ProcessScope::Shared => {
-                    let mut result = Err(Fault::Start(format!("{} did not open a session in time", preset.label)));
-                    for attempt in 0..2 {
-                        let attempt_deadline = (attempt > 0).then(|| tokio::time::Instant::now() + SHARED_OPEN_TIMEOUT);
-                        let (lease, existing) = match self.agents.shared_server_bounded(preset, &program, attempt_deadline).await {
-                            Ok(found) => found,
-                            Err(fault) => {
-                                result = Err(fault);
-                                break;
-                            }
-                        };
-                        let server = lease.server().clone();
+                // An open that fails says why, and leaves the server as it is: only the server's exit ends it.
+                ProcessScope::Shared => match self.agents.shared_server(preset, &program).await {
+                    Ok((lease, _)) => {
                         let open = Open {
                             preset: image_preset,
                             program: &program,
-                            cwd: cwd.clone(),
+                            cwd,
                             definitions: &self.agents.parts.definitions,
                             stored: None,
                             rules: Some(IMAGE_ONLY_RULES.to_owned()),
@@ -656,39 +642,10 @@ impl AgentImageGen {
                             handed: None,
                             temp: None,
                         };
-                        // The deadline bounded the server's start; the open has the whole limit of its own.
-                        let timeout = (attempt_deadline.is_some() || existing).then_some(SHARED_OPEN_TIMEOUT);
-                        match AgentSession::open_on_shared_owned(lease, open, wake.clone(), Box::new(|| {}), timeout).await {
-                            Ok(owned) => {
-                                result = Ok(owned);
-                                break;
-                            }
-                            Err(OpenSharedError::TimedOut) => {
-                                tracing::warn!(
-                                    "[acp.image] {}'s shared server did not open an image session within {:?}: {}",
-                                    preset.id,
-                                    SHARED_OPEN_TIMEOUT,
-                                    if existing && attempt == 0 { "replacing it" } else { "giving up" }
-                                );
-                                self.agents.retire_wedged_shared(&server);
-                                if existing && attempt == 0 {
-                                    continue;
-                                }
-                                result = Err(Fault::Start(format!("{} did not open a session in time", preset.label)));
-                                break;
-                            }
-                            Err(OpenSharedError::Fault(Fault::Closed(_))) if existing && attempt == 0 => {
-                                self.agents.retire_wedged_shared(&server);
-                                continue;
-                            }
-                            Err(OpenSharedError::Fault(fault)) => {
-                                result = Err(fault);
-                                break;
-                            }
-                        }
+                        AgentSession::open_on_shared_owned(lease, open, wake, Box::new(|| {})).await
                     }
-                    result
-                }
+                    Err(fault) => Err(fault),
+                },
             }
         };
         let opened = tokio::select! {
@@ -720,12 +677,14 @@ impl AgentImageGen {
         ImageSandbox { path, files: self.agents.parts.files.clone(), state: Arc::new(std::sync::Mutex::new(SandboxState::Cleaned)) }
     }
 
-    /// Ends the ephemeral image-only session through `SharedServer::detach` (`leaked = true`
-    /// triggers retirement as soon as the server is quiescent), removes its sandbox directory,
-    /// and deletes any generated image files/session brain folder written under the agent's home.
+    /// Ends the ephemeral image-only session through `SharedServer::detach` (a server that cannot
+    /// release it takes no session after it, and exits once the last session it serves has left),
+    /// removes its sandbox directory, and deletes any generated image files/session brain folder
+    /// written under the agent's home.
     async fn cleanup_session(&self, preset: &AgentPreset, mut registered: RegisteredImageSession, cancelled_prompt: Option<u64>, reported_paths: &[String]) {
         let session = registered.session.clone();
-        // Before its use ends: a server that retires then reopens the sessions still registered.
+        // Before it leaves the server: a server that retires as it leaves reopens the registered sessions that still name
+        // it.
         registered.unregister();
         if let Some(prompt_id) = cancelled_prompt {
             session.cancel(Some(prompt_id));
@@ -1136,29 +1095,13 @@ async fn decode_or_read_picture(picture: Picture, files: &dyn TextFiles, allowed
     }
 }
 
-enum PendingImageRpc {
-    Grant { id: Value, write_state: Arc<AtomicU8> },
-    Refusal { done: tokio::sync::oneshot::Receiver<()> },
-    Other { done: tokio::sync::oneshot::Receiver<()> },
-}
-
-async fn refuse_incoming_item(session: &Arc<AgentSession>, item: Incoming, refuse_budget: &mut RefuseBudget) {
+/// What the agent asked the image turn that no turn reads any more is answered: a permission request is cancelled, any
+/// other request refused as one not offered, and a call of a Mixdog tool refused.
+fn refuse_incoming_item(session: &AgentSession, item: Incoming) {
     match item {
-        Incoming::Request { id, method, .. } if method == "session/request_permission" => {
-            refuse_budget.refuse(session, id).await;
-        }
+        Incoming::Request { id, method, .. } if method == "session/request_permission" => session.refuse(id),
         Incoming::Request { id, method, .. } => {
-            if !session.connection.exited().is_cancelled() {
-                let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                let write_session = session.clone();
-                drop(mixdog_rt::spawn("acp.image.reject_rpc", mixdog_rt::TaskClass::Work, async move {
-                    if !write_session.connection.exited().is_cancelled() {
-                        write_session.connection.respond(id, Err(not_offered(&method))).await;
-                    }
-                    let _ = done_tx.send(());
-                }));
-                refuse_budget.wait_write(session, done_rx, "image unsupported RPC refusal timed out on stalled stdin").await;
-            }
+            session.answer(id, Err(not_offered(&method)));
         }
         Incoming::Tool(ask) => {
             ask.refuse("Mixdog tools are unavailable in image-generation-only sessions.");
@@ -1169,41 +1112,20 @@ async fn refuse_incoming_item(session: &Arc<AgentSession>, item: Incoming, refus
 
 async fn drain_image_rpcs_and_detach(
     session: &Arc<AgentSession>,
-    pending: Option<PendingImageRpc>,
     queue: VecDeque<Incoming>,
     mut stream: Option<tokio::sync::mpsc::UnboundedReceiver<Incoming>>,
-    refuse_budget: &mut RefuseBudget,
     cancel_prompt: Option<u64>,
 ) {
-    if let Some(pending) = pending {
-        match pending {
-            PendingImageRpc::Grant { id, write_state } => {
-                abort_image_grant_write(session, refuse_budget, &write_state, id, "image permission grant write interrupted on teardown").await;
-            }
-            PendingImageRpc::Refusal { done } => {
-                refuse_budget.wait_write(session, done, "image permission refusal write timed out on stalled stdin").await;
-            }
-            PendingImageRpc::Other { done } => {
-                refuse_budget.wait_write(session, done, "image unsupported RPC refusal write timed out on stalled stdin").await;
-            }
-        }
-    }
     for item in queue {
-        refuse_incoming_item(session, item, refuse_budget).await;
+        refuse_incoming_item(session, item);
     }
     if let Some(rx) = stream.as_mut() {
-        loop {
-            let batch: Vec<Incoming> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-            if batch.is_empty() {
-                break;
-            }
-            for item in batch {
-                refuse_incoming_item(session, item, refuse_budget).await;
-            }
+        while let Ok(item) = rx.try_recv() {
+            refuse_incoming_item(session, item);
         }
     }
     let ended = match stream {
-        Some(stream) => session.detach_quiet_with_budget(stream, refuse_budget).await,
+        Some(stream) => session.detach_quiet(stream).await,
         None => false,
     };
     if !ended && let Some(prompt_id) = cancel_prompt {
@@ -1214,9 +1136,7 @@ async fn drain_image_rpcs_and_detach(
 struct ImageTurnTeardownState {
     stream: Option<tokio::sync::mpsc::UnboundedReceiver<Incoming>>,
     queue: VecDeque<Incoming>,
-    pending: Option<PendingImageRpc>,
     prompt_id: Option<u64>,
-    refuse_budget: RefuseBudget,
 }
 
 struct ImageTurnGuard {
@@ -1227,17 +1147,7 @@ struct ImageTurnGuard {
 
 impl ImageTurnGuard {
     fn new(session: Arc<AgentSession>, waiting: Vec<Incoming>, stream: tokio::sync::mpsc::UnboundedReceiver<Incoming>) -> Self {
-        Self {
-            session,
-            state: Some(ImageTurnTeardownState {
-                stream: Some(stream),
-                queue: waiting.into(),
-                pending: None,
-                prompt_id: None,
-                refuse_budget: RefuseBudget::new(),
-            }),
-            teardown_done: None,
-        }
+        Self { session, state: Some(ImageTurnTeardownState { stream: Some(stream), queue: waiting.into(), prompt_id: None }), teardown_done: None }
     }
 
     fn state_mut(&mut self) -> &mut ImageTurnTeardownState {
@@ -1246,22 +1156,14 @@ impl ImageTurnGuard {
 
     fn start_teardown(&mut self, cancel_prompt_on_drop: bool) {
         let Some(mut state) = self.state.take() else { return };
-        if let Some(PendingImageRpc::Grant { write_state, .. }) = &state.pending
-            && write_state.compare_exchange(GRANT_BEFORE_WRITE, GRANT_CANCELLED_BEFORE_WRITE, Ordering::SeqCst, Ordering::SeqCst).is_err()
-            && write_state.compare_exchange(GRANT_WRITING, GRANT_DONE, Ordering::SeqCst, Ordering::SeqCst).is_ok()
-        {
-            self.session.break_connection("image permission grant write interrupted on teardown");
-        }
         let session = self.session.clone();
-        let pending = state.pending.take();
         let queue = std::mem::take(&mut state.queue);
         let stream = state.stream.take();
         let cancel_prompt = if cancel_prompt_on_drop { state.prompt_id.take() } else { None };
-        let mut refuse_budget = state.refuse_budget;
         if tokio::runtime::Handle::try_current().is_ok() {
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
             drop(mixdog_rt::spawn("acp.image.turn_teardown", mixdog_rt::TaskClass::Work, async move {
-                drain_image_rpcs_and_detach(&session, pending, queue, stream, &mut refuse_budget, cancel_prompt).await;
+                drain_image_rpcs_and_detach(&session, queue, stream, cancel_prompt).await;
                 let _ = done_tx.send(());
             }));
             self.teardown_done = Some(done_rx);
@@ -1349,7 +1251,7 @@ async fn run_image_turn(
                 state.handle_update(quirks, update);
             }
             Incoming::Request { id, method, params } if method == "session/request_permission" => {
-                let (answer, is_grant) = decide_image_permission(&params, &mut state, staged);
+                let (answer, _) = decide_image_permission(&params, &mut state, staged);
                 if cancel.is_cancelled() {
                     guard.state_mut().queue.push_front(Incoming::Request { id, method, params });
                     cancelled_prompt = Some(prompt_id);
@@ -1360,107 +1262,17 @@ async fn run_image_turn(
                     let fault = session.closed();
                     break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
                 }
-                if is_grant {
-                    let write_state = Arc::new(AtomicU8::new(GRANT_BEFORE_WRITE));
-                    guard.state_mut().pending = Some(PendingImageRpc::Grant { id: id.clone(), write_state: write_state.clone() });
-                    let granted = send_image_permission_grant_with_state(session, id, answer, cancel, write_state).await;
-                    if granted {
-                        guard.state_mut().pending = None;
-                    } else {
-                        if session.gone().is_cancelled() && !cancel.is_cancelled() {
-                            let fault = session.closed();
-                            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                        }
-                        cancelled_prompt = Some(prompt_id);
-                        break Err(TurnEnd::Interrupted);
-                    }
-                } else {
-                    if guard.state_mut().refuse_budget.stalled() || guard.state_mut().refuse_budget.remaining().is_zero() {
-                        guard.state_mut().refuse_budget.mark_stalled(session, "image permission refusal budget exhausted on stalled stdin");
-                        let fault = session.closed();
-                        break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                    }
-                    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                    let write_session = session.clone();
-                    drop(mixdog_rt::spawn("acp.image.refuse_write", mixdog_rt::TaskClass::Work, async move {
-                        if !write_session.connection.exited().is_cancelled() {
-                            write_session.connection.respond(id, Ok(answer)).await;
-                        }
-                        let _ = done_tx.send(());
-                    }));
-                    guard.state_mut().pending = Some(PendingImageRpc::Refusal { done: done_rx });
-                    let limit = guard.state_mut().refuse_budget.remaining();
-                    let started = tokio::time::Instant::now();
-                    let done = match guard.state_mut().pending.as_mut() {
-                        Some(PendingImageRpc::Refusal { done }) => done,
-                        _ => unreachable!(),
-                    };
-                    tokio::select! {
-                        biased;
-                        () = cancel.cancelled() => {
-                            guard.state_mut().refuse_budget.consume(started.elapsed());
-                            cancelled_prompt = Some(prompt_id);
-                            break Err(TurnEnd::Interrupted);
-                        }
-                        () = session.gone().cancelled() => {
-                            guard.state_mut().refuse_budget.consume(started.elapsed());
-                            let fault = session.closed();
-                            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                        }
-                        timed = mixdog_rt::time::timeout(limit, done) => {
-                            guard.state_mut().refuse_budget.consume(started.elapsed());
-                            guard.state_mut().pending = None;
-                            if timed.is_err() {
-                                guard.state_mut().refuse_budget.mark_stalled(session, "image permission refusal write timed out on stalled stdin");
-                                let fault = session.closed();
-                                break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                            }
-                        }
-                    }
-                }
-            }
-            Incoming::Request { id, method, .. } => {
-                if guard.state_mut().refuse_budget.stalled() || guard.state_mut().refuse_budget.remaining().is_zero() {
-                    guard.state_mut().refuse_budget.mark_stalled(session, "image unsupported RPC refusal budget exhausted on stalled stdin");
+                // Granted or refused, the answer goes in behind what was written to the agent before it, cancelled where
+                // it still waits there when the run is stopped; an input that takes nothing any more fails the image.
+                if !session.answer_permission(id, answer, cancel) {
                     let fault = session.closed();
                     break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
                 }
-                let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                let write_session = session.clone();
-                drop(mixdog_rt::spawn("acp.image.reject_rpc", mixdog_rt::TaskClass::Work, async move {
-                    if !write_session.connection.exited().is_cancelled() {
-                        write_session.connection.respond(id, Err(not_offered(&method))).await;
-                    }
-                    let _ = done_tx.send(());
-                }));
-                guard.state_mut().pending = Some(PendingImageRpc::Other { done: done_rx });
-                let limit = guard.state_mut().refuse_budget.remaining();
-                let started = tokio::time::Instant::now();
-                let done = match guard.state_mut().pending.as_mut() {
-                    Some(PendingImageRpc::Other { done }) => done,
-                    _ => unreachable!(),
-                };
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {
-                        guard.state_mut().refuse_budget.consume(started.elapsed());
-                        cancelled_prompt = Some(prompt_id);
-                        break Err(TurnEnd::Interrupted);
-                    }
-                    () = session.gone().cancelled() => {
-                        guard.state_mut().refuse_budget.consume(started.elapsed());
-                        let fault = session.closed();
-                        break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                    }
-                    timed = mixdog_rt::time::timeout(limit, done) => {
-                        guard.state_mut().refuse_budget.consume(started.elapsed());
-                        guard.state_mut().pending = None;
-                        if timed.is_err() {
-                            guard.state_mut().refuse_budget.mark_stalled(session, "image unsupported RPC refusal write timed out on stalled stdin");
-                            let fault = session.closed();
-                            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
-                        }
-                    }
+            }
+            Incoming::Request { id, method, .. } => {
+                if !session.answer(id, Err(not_offered(&method))) {
+                    let fault = session.closed();
+                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
                 }
             }
             Incoming::Tool(ask) => {
@@ -1721,126 +1533,6 @@ fn image_paths_allowed(input: &Value, staged: &[StagedReference]) -> bool {
         }
     }
     true
-}
-
-const GRANT_BEFORE_WRITE: u8 = 0;
-const GRANT_WRITING: u8 = 1;
-const GRANT_DONE: u8 = 2;
-const GRANT_CANCELLED_BEFORE_WRITE: u8 = 3;
-
-struct ImageGrantCancelWaker {
-    armed: AtomicBool,
-    state: Arc<AtomicU8>,
-    connection: Arc<crate::connection::Connection>,
-    why: &'static str,
-    skip_if_exited: bool,
-}
-
-impl std::task::Wake for ImageGrantCancelWaker {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        if !self.armed.swap(false, Ordering::SeqCst) {
-            return;
-        }
-        if self.skip_if_exited && self.connection.exited().is_cancelled() {
-            return;
-        }
-        if self.state.compare_exchange(GRANT_BEFORE_WRITE, GRANT_CANCELLED_BEFORE_WRITE, Ordering::SeqCst, Ordering::SeqCst).is_err()
-            && self.state.load(Ordering::SeqCst) == GRANT_WRITING
-        {
-            self.connection.break_off(self.why);
-        }
-    }
-}
-
-struct SyncImageGrantCancelHook {
-    waker_state: Arc<ImageGrantCancelWaker>,
-    _waiter: std::pin::Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
-}
-
-impl SyncImageGrantCancelHook {
-    fn arm(token: &CancellationToken, state: Arc<AtomicU8>, connection: Arc<crate::connection::Connection>, why: &'static str, skip_if_exited: bool) -> Self {
-        let waker_state = Arc::new(ImageGrantCancelWaker { armed: AtomicBool::new(true), state, connection, why, skip_if_exited });
-        let mut waiter = Box::pin(token.clone().cancelled_owned());
-        let waker = std::task::Waker::from(waker_state.clone());
-        let mut cx = std::task::Context::from_waker(&waker);
-        if waiter.as_mut().poll(&mut cx).is_ready() {
-            std::task::Wake::wake_by_ref(&waker_state);
-        }
-        Self { waker_state, _waiter: waiter }
-    }
-
-    fn disarm(&self) {
-        self.waker_state.armed.store(false, Ordering::SeqCst);
-    }
-}
-
-impl Drop for SyncImageGrantCancelHook {
-    fn drop(&mut self) {
-        self.disarm();
-    }
-}
-
-async fn abort_image_grant_write(session: &Arc<AgentSession>, refuse_budget: &mut RefuseBudget, write_state: &AtomicU8, id: Value, why: &str) {
-    let state = write_state.swap(GRANT_WRITING, Ordering::SeqCst);
-    if state == GRANT_BEFORE_WRITE || state == GRANT_CANCELLED_BEFORE_WRITE {
-        refuse_budget.refuse(session, id).await;
-        write_state.store(GRANT_DONE, Ordering::SeqCst);
-    } else if state == GRANT_WRITING {
-        session.break_connection(why);
-        write_state.store(GRANT_DONE, Ordering::SeqCst);
-    } else {
-        write_state.store(GRANT_DONE, Ordering::SeqCst);
-    }
-}
-
-async fn send_image_permission_grant_with_state(
-    session: &Arc<AgentSession>,
-    id: Value,
-    answer: Value,
-    cancel: &CancellationToken,
-    write_state: Arc<AtomicU8>,
-) -> bool {
-    let cancel_hook =
-        SyncImageGrantCancelHook::arm(cancel, write_state.clone(), session.connection.clone(), "image permission grant write stalled past turn stop", false);
-    let gone_hook = SyncImageGrantCancelHook::arm(
-        session.gone(),
-        write_state.clone(),
-        session.connection.clone(),
-        "image permission grant write stalled on ended session",
-        true,
-    );
-    let write_id = id;
-    let write_state_for_send = write_state;
-    let respond = async move {
-        if write_state_for_send.compare_exchange(GRANT_BEFORE_WRITE, GRANT_WRITING, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-            return false;
-        }
-        session.connection.respond(write_id, Ok(answer)).await;
-        write_state_for_send.store(GRANT_DONE, Ordering::SeqCst);
-        true
-    };
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => {
-            cancel_hook.disarm();
-            gone_hook.disarm();
-            false
-        }
-        () = session.gone().cancelled() => {
-            cancel_hook.disarm();
-            gone_hook.disarm();
-            false
-        }
-        wrote = respond => {
-            cancel_hook.disarm();
-            gone_hook.disarm();
-            wrote
-        }
-    }
 }
 
 fn options_of(params: &Value) -> Vec<(String, String)> {

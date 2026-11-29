@@ -244,6 +244,16 @@ fn canonical_text(reply: &str, action: &str, input: &Value) -> String {
         if let Some(Value::Object(observation)) = fields.get_mut("observation") {
             render_observation_lines(observation);
         }
+        if let Some(transition) = fields.get_mut("window_transition") {
+            *transition = super::computer_settle::trim_transition_windows(transition.take());
+        }
+        if let Some(Value::Array(rows)) = fields.get_mut("actions") {
+            for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                if let Some(transition) = row.get_mut("window_transition") {
+                    *transition = super::computer_settle::trim_transition_windows(transition.take());
+                }
+            }
+        }
         if fields.get("ok") == Some(&Value::Bool(false))
             && !fields.contains_key("recovery")
             && let Some(found) = result_recovery(fields, action, input)
@@ -355,7 +365,7 @@ fn extra_field_texts(rest: &Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
-fn element_line(element: &Value) -> Value {
+pub(super) fn element_line(element: &Value) -> Value {
     let Value::Object(fields) = element else { return element.clone() };
     const NAMED: [&str; 11] = ["mark", "ref", "role", "name", "value", "state", "source", "enabled", "has_keyboard_focus", "bounds", "actions"];
     let field = |key: &str| fields.get(key);

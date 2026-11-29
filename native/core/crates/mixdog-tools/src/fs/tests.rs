@@ -392,6 +392,35 @@ async fn a_blank_grep_scope_is_normalised_before_it_is_admitted() {
     assert!(error && text.contains("non-empty path strings"), "{text}");
 }
 
+/// A files grep cut to fit the byte cap stats each matching file as often as one whose answer fits does: its rows are
+/// ordered once per call, not again for each page size tried against the cap.
+#[tokio::test]
+async fn a_files_grep_cut_by_the_byte_cap_stats_each_file_as_one_that_fits_does() {
+    let stats_per_file = |files: usize| async move {
+        let (_dir, root) = small_dir();
+        let control = Arc::new(StatControl::record_locator_io());
+        let service = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
+        let seeds = (0..files).map(|i| (format!("folder_named_at_length_{i:03}/file_named_at_length_{i:03}.txt"), b"needle\n".to_vec())).collect();
+        let ctx = context_seeded(&root, service, seeds).await;
+        control.stats.as_ref().unwrap().lock().unwrap().clear();
+        let (_, text) = text_of(GrepTool::new().call(&ctx, serde_json::json!({ "pattern": "needle", "mode": "files" })).await);
+        let mut counts = std::collections::BTreeMap::<std::path::PathBuf, usize>::new();
+        for path in control.stats.as_ref().unwrap().lock().unwrap().iter().filter(|p| p.as_path().extension().is_some_and(|e| e == "txt")) {
+            *counts.entry(path.as_path().to_path_buf()).or_default() += 1;
+        }
+        (text, counts)
+    };
+    let (fits, fitting) = stats_per_file(3).await;
+    assert!(!fits.contains("response limit"), "{fits}");
+    assert_eq!(fitting.len(), 3, "{fitting:?}");
+    let once = *fitting.values().next().unwrap();
+    assert!(fitting.values().all(|&n| n == once), "{fitting:?}");
+    let (capped, counts) = stats_per_file(400).await;
+    assert!(capped.contains("response limit"), "{capped}");
+    assert_eq!(counts.len(), 400);
+    assert!(counts.values().all(|&n| n == once), "{once} stat(s) per file expected: {counts:?}");
+}
+
 /// A workspace link to a share is refused by `edit` and `write` before the target is stat'ed through it.
 #[cfg(unix)]
 #[tokio::test]
@@ -918,8 +947,8 @@ async fn glob_refuses_a_sort_that_is_not_natural_or_mtime_as_node_does() {
         assert!(!is_error, "{text}");
     }
 }
-/// The `meta` mode column is the entry's real permission bits where the OS has them (Node's `mode & 0o7777` of the
-/// `lstat`, a mode 000 included); Windows has the server's spelling: 777 for a directory, 666 for a file.
+/// The `meta` mode column is the entry's real permission bits on Unix (`mode & 0o7777` of `lstat`, mode 000 included),
+/// and omitted on Windows where POSIX permission bits do not exist.
 #[tokio::test]
 async fn list_meta_reports_the_modes_node_reports() {
     let dir = tempfile::tempdir().unwrap();
@@ -937,9 +966,17 @@ async fn list_meta_reports_the_modes_node_reports() {
     let ctx = context_seeded(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), Vec::new()).await;
     let (failed, text) = text_of(ListTool::new().call(&ctx, serde_json::json!({ "meta": true })).await);
     assert!(!failed, "{text}");
-    let row = |name: &str| text.lines().find(|l| l.split('\t').next() == Some(name)).unwrap_or_else(|| panic!("{text}")).split('\t').nth(4).unwrap().to_owned();
-    let (file, dir, none) = if cfg!(windows) { ("666", "777", "666") } else { ("640", "750", "000") };
-    assert_eq!((row("f.txt"), row("d"), row("z.txt")), (file.to_owned(), dir.to_owned(), none.to_owned()), "{text}");
+    let cols = |name: &str| {
+        text.lines().find(|l| l.split('\t').next() == Some(name)).unwrap_or_else(|| panic!("{text}")).split('\t').map(str::to_owned).collect::<Vec<_>>()
+    };
+    if cfg!(windows) {
+        let (f, d, z) = (cols("f.txt"), cols("d"), cols("z.txt"));
+        assert_eq!((f.len(), d.len(), z.len()), (5, 4, 5), "{text}");
+        assert_eq!((f[4].as_str(), z[4].as_str()), ("1", "1"), "{text}");
+        assert!(!text.contains("\t666") && !text.contains("\t777") && !text.contains("\t444"), "{text}");
+    } else {
+        assert_eq!((cols("f.txt")[4].as_str(), cols("d")[4].as_str(), cols("z.txt")[4].as_str()), ("640", "750", "000"), "{text}");
+    }
 }
 /// `-i` makes a grep of one root case-insensitive, as ripgrep's `-i` did in Node; without it the case matters.
 #[tokio::test]
@@ -966,7 +1003,7 @@ async fn a_grep_scan_ends_at_its_window_and_before_the_call_returns() {
     }
     let ctx = context_seeded(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), Vec::new()).await;
     let (failed, text) = text_of(GrepTool::new().call(&ctx, serde_json::json!({ "pattern": "needle", "limit": 10 })).await);
-    assert!(!failed && text.contains("[warning] anchor output capped at 200 matches"), "{text}");
+    assert!(!failed && !text.contains("[warning] anchor output capped"), "{text}");
     let probe = mixdog_workspace::localfs::probe::search(root.as_path());
     assert_eq!(probe, mixdog_workspace::localfs::probe::SearchProbe { found: 201, live: 0 });
 }
@@ -2176,9 +2213,9 @@ b/zz.rs"
     let (_, both) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "zz aaa" })).await);
     assert_eq!(both, "aaa/zz.rs");
     let (_, top) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "zz", "limit": 1 })).await);
-    assert_eq!(top, "aaa/zz.rs\n... (top 1; additional matches omitted)");
+    assert_eq!(top, "aaa/zz.rs\n[top 1 of 2 matches; narrow query or raise limit]");
     let (_, best_late) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "needle", "limit": 1 })).await);
-    assert_eq!(best_late, "late/needle\n... (top 1; additional matches omitted)");
+    assert_eq!(best_late, "late/needle\n[top 1 of 2 matches; narrow query or raise limit]");
 }
 /// `tool-output-limit.mjs`: each cap is its default unless its `MIXDOG_*_OUTPUT_MAX_BYTES` names a positive integer.
 #[test]
@@ -2335,10 +2372,13 @@ async fn list_sorts_by_size_and_filters_by_type_and_include_noise() {
     let run = |args: serde_json::Value| run_list(&ctx, args);
 
     let by_size = run(serde_json::json!({ "path": ".", "depth": 3, "type": "file", "sort": "size" })).await;
-    assert_eq!(by_size.lines().map(|l| l.split('\t').next().unwrap()).collect::<Vec<_>>(), ["docs/readme.md", "src/a.ts", "src/b.ts", "top.txt"], "{by_size}");
-    // Below the first level the listing is the search server's inventory: it names a noise directory itself, and nothing in it.
+    assert_eq!(
+        by_size.lines().map(|l| l.split('\t').next().unwrap()).collect::<Vec<_>>(),
+        ["docs/readme.md", "src/a.ts", "src/b.ts", "top.txt", "1 noise entries excluded (include_noise:true to show)"],
+        "{by_size}"
+    );
     let dirs = run(serde_json::json!({ "path": ".", "depth": 2, "type": "dir" })).await;
-    assert_eq!(dirs.lines().collect::<Vec<_>>(), ["docs\tdir", "node_modules\tdir", "src\tdir"], "{dirs}");
+    assert_eq!(dirs.lines().collect::<Vec<_>>(), ["docs\tdir", "src\tdir", "1 noise entries excluded (include_noise:true to show)"], "{dirs}");
     let first_level = run(serde_json::json!({ "path": ".", "type": "dir" })).await;
     // The one noise folder the walk left out is counted (issue #339).
     assert_eq!(first_level.lines().collect::<Vec<_>>(), ["docs\tdir", "src\tdir", "1 noise entries excluded (include_noise:true to show)"], "{first_level}");
@@ -2428,4 +2468,118 @@ async fn a_tree_listing_takes_its_turn_as_a_broad_search() {
     assert_eq!(telemetry["broad_searches"], 1, "{telemetry}");
     assert!(telemetry["broad_wait_ms"].as_u64().unwrap() >= 200, "{telemetry}");
     assert!(!gate.is_busy());
+}
+
+#[tokio::test]
+async fn edit_reports_typographic_normalization_and_preserves_em_dash() {
+    let (_dir, root, _review, ctx) = reviewed_workspace().await;
+    std::fs::write(root.as_path().join("typo.md"), "a \u{2014} b\n").unwrap();
+    let args = serde_json::json!({ "file_path": "typo.md", "old_string": "a - b", "new_string": "a - c" });
+    let out = EditTool::new().call(&ctx, args).await.unwrap();
+    let text = out
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            ToolPart::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert!(text.contains("(matched after typographic normalization)"), "{text}");
+    assert_eq!(out.edit_before.as_deref().map(String::as_str), Some("a \u{2014} b\n"));
+    assert_eq!(std::fs::read_to_string(root.as_path().join("typo.md")).unwrap(), "a \u{2014} c\n");
+}
+
+#[tokio::test]
+async fn edit_loose_tiers_preserve_unchanged_text_and_report_normalization() {
+    let (_dir, root, _review, ctx) = reviewed_workspace().await;
+
+    // NFC tier: decomposed Hangul in unchanged prefix/suffix stays decomposed and reports loose matching.
+    let nfd_hangul = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}";
+    let hangul_path = root.as_path().join("hangul.txt");
+    std::fs::write(&hangul_path, format!("{nfd_hangul} old {nfd_hangul}\n")).unwrap();
+    let nfc_args = serde_json::json!({
+        "file_path": "hangul.txt",
+        "old_string": "\u{D55C}\u{AE00} old \u{D55C}\u{AE00}",
+        "new_string": "\u{D55C}\u{AE00} new \u{D55C}\u{AE00}",
+    });
+    let (is_error, text) = text_of(EditTool::new().call(&ctx, nfc_args).await);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("(matched after typographic normalization)"), "{text}");
+    assert_eq!(std::fs::read_to_string(&hangul_path).unwrap(), format!("{nfd_hangul} new {nfd_hangul}\n"));
+
+    // Curly fallback via replace_all with differing spans preserves each span's unchanged typography.
+    let quotes_path = root.as_path().join("quotes.txt");
+    std::fs::write(&quotes_path, "say \u{201C}hi\u{201D} old\nsay \"hi\u{201D} old\n").unwrap();
+    let curly_args = serde_json::json!({
+        "file_path": "quotes.txt",
+        "old_string": "say \"hi\" old",
+        "new_string": "say \"hi\" new",
+        "replace_all": true,
+    });
+    let (is_error, text) = text_of(EditTool::new().call(&ctx, curly_args).await);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("(2 replacements) (matched after typographic normalization)"), "{text}");
+    assert_eq!(std::fs::read_to_string(&quotes_path).unwrap(), "say \u{201C}hi\u{201D} new\nsay \"hi\u{201D} new\n");
+}
+
+#[tokio::test]
+async fn edit_typographic_rematch_refuses_ambiguous_multi_match() {
+    let (_dir, root, _review, ctx) = reviewed_workspace().await;
+    let initial = "a \u{2014} b\nmid\na \u{2013} b\n";
+    let path = root.as_path().join("ambig.md");
+    std::fs::write(&path, initial).unwrap();
+    let args = serde_json::json!({ "file_path": "ambig.md", "old_string": "a - b", "new_string": "a - c" });
+    let err = EditTool::new().call(&ctx, args).await.unwrap_err();
+    assert_eq!(err.code, ToolErrorCode::Conflict { matches: 2 });
+    assert!(err.message_for_model.contains("Error: edit failed (old_string found 2 times at lines 1, 3"), "{}", err.message_for_model);
+    assert!(err.message_for_model.contains("replace_all"), "{}", err.message_for_model);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+}
+
+#[tokio::test]
+async fn edit_creates_missing_empty_file_and_refuses_existing_file() {
+    let (_dir, root, _review, ctx) = reviewed_workspace().await;
+    let create_empty = serde_json::json!({ "file_path": "empty.txt", "old_string": "", "new_string": "" });
+    let (is_error, text) = text_of(EditTool::new().call(&ctx, create_empty.clone()).await);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("0 bytes"), "{text}");
+    assert_eq!(std::fs::read(root.as_path().join("empty.txt")).unwrap(), b"");
+
+    let err = EditTool::new().call(&ctx, create_empty).await.unwrap_err();
+    assert_eq!(err.code, ToolErrorCode::Conflict { matches: 0 });
+    assert!(err.message_for_model.contains("file exists"), "{}", err.message_for_model);
+
+    let existing_non_empty = serde_json::json!({ "file_path": "a.txt", "old_string": "", "new_string": "" });
+    let err = EditTool::new().call(&ctx, existing_non_empty).await.unwrap_err();
+    assert_eq!(err.code, ToolErrorCode::Conflict { matches: 0 });
+}
+
+#[tokio::test]
+async fn edit_identical_strings_reports_whether_text_is_present_and_line() {
+    let (_dir, _root, _review, ctx) = reviewed_workspace().await;
+    let present = serde_json::json!({ "file_path": "a.txt", "old_string": "two", "new_string": "two" });
+    let err = EditTool::new().call(&ctx, present).await.unwrap_err();
+    assert!(err.message_for_model.contains("at line 2"), "{}", err.message_for_model);
+    assert!(!err.message_for_model.contains("re-read"), "{}", err.message_for_model);
+
+    let absent = serde_json::json!({ "file_path": "a.txt", "old_string": "nope", "new_string": "nope" });
+    let err = EditTool::new().call(&ctx, absent).await.unwrap_err();
+    assert!(err.message_for_model.contains("not present"), "{}", err.message_for_model);
+    assert!(!err.message_for_model.contains("re-read"), "{}", err.message_for_model);
+}
+
+#[tokio::test]
+async fn edit_missing_file_names_cause_and_create_hint_and_rejects_invalid_win32_chars() {
+    let (_dir, _root, _review, ctx) = reviewed_workspace().await;
+    let missing = serde_json::json!({ "file_path": "nope.txt", "old_string": "a", "new_string": "b" });
+    let err = EditTool::new().call(&ctx, missing).await.unwrap_err();
+    assert!(matches!(err.code, ToolErrorCode::NotFound { .. }), "{:?}", err.code);
+    assert!(err.message_for_model.contains("file does not exist; pass an empty old_string to create it"), "{}", err.message_for_model);
+
+    #[cfg(windows)]
+    {
+        let bad = serde_json::json!({ "file_path": "bad\"name.txt", "old_string": "", "new_string": "x" });
+        let err = EditTool::new().call(&ctx, bad).await.unwrap_err();
+        assert!(err.message_for_model.contains("invalid filename characters"), "{}", err.message_for_model);
+    }
 }

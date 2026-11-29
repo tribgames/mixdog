@@ -79,7 +79,11 @@ test('a first schedule save is usable before refresh settles, without discarding
   assert.equal(name().disabled, false);
 
   await act(async () => refresh.reject(new Error('channel read failed')));
-  assert.match(document.querySelector('.schedules-page [role="status"]').textContent, /refresh.*channel read failed/);
+  // The failed refresh heads its notice; the read's own error is behind Show details.
+  const status = document.querySelector('.schedules-page [role="status"]');
+  assert.match(status.textContent, /Could not refresh the schedule list\./);
+  await act(async () => status.querySelector('[aria-expanded]').click());
+  assert.match(status.querySelector('.error-notice-details').textContent, /channel read failed/);
   assert.equal(name().value, 'daily-report');
   assert.equal(saves.length, 1, 'neither double submit nor a failed refresh causes a duplicate write');
 });

@@ -68,6 +68,8 @@ pub trait TodoView: Send + Sync {
     /// Whether a call changes files, runs commands or mutates a repository
     /// (typed from the tool's annotations by the host).
     fn is_mutation(&self, call: &ToolCall) -> bool;
+    /// A turn started: clear any unanswered `ask_user` wait on this thread (`beginTodoTurn`).
+    fn turn_started(&self) {}
     /// A genuine user prompt arrived: the host's side of `beginTodoTurn` (a finished list's clearing).
     async fn genuine_prompt(&self);
 }
@@ -80,6 +82,7 @@ struct Check {
     /// `todoCheck.staleMutations`: absent until a todo call, a mutating call, a closed list or a fired reminder
     /// sets it, and a reset leaves a stored 0 (`todo-check.mjs` `staleTodoReminder`).
     stale_mutations: Option<u32>,
+    prompts_since_todo: u32,
     create_nudged: bool,
     user_wait: bool,
     /// `session.todoCheck` exists: a genuine prompt opened a cycle, or a check read it (`checkState`).
@@ -96,6 +99,7 @@ impl Check {
             awaiting_progress: flag("awaitingProgress"),
             audit_asked: flag("auditAsked"),
             stale_mutations: saved.get("staleMutations").is_some().then(|| count("staleMutations")),
+            prompts_since_todo: count("promptsSinceTodo"),
             create_nudged: flag("createNudged"),
             user_wait: false,
             kept: saved.is_object(),
@@ -109,6 +113,9 @@ impl Check {
         let mut saved = serde_json::json!({ "reminders": self.reminders, "awaitingProgress": self.awaiting_progress, "auditAsked": self.audit_asked });
         if let Some(stale) = self.stale_mutations {
             saved["staleMutations"] = stale.into();
+        }
+        if self.prompts_since_todo > 0 {
+            saved["promptsSinceTodo"] = self.prompts_since_todo.into();
         }
         if self.create_nudged {
             saved["createNudged"] = true.into();
@@ -141,17 +148,20 @@ impl TodoGuards {
         self
     }
 
-    /// A turn starts: `genuine` (a real user prompt) opens a new cycle.
+    /// A turn starts: `genuine` (a real user prompt) opens a new cycle while keeping the stale-list counter.
     pub fn begin_turn(&self, genuine: bool) {
         let mut check = lock(&self.check);
         check.user_wait = false;
         if genuine {
-            *check = Check { kept: true, ..Check::default() };
+            let stale_mutations = check.stale_mutations;
+            let prompts_since_todo = if stale_mutations.is_some() || check.prompts_since_todo > 0 { check.prompts_since_todo.saturating_add(1) } else { 0 };
+            *check = Check { kept: true, stale_mutations, prompts_since_todo, ..Check::default() };
         }
     }
 
     /// `beginTodoTurn` whole: the cycle state, and what the host does for a genuine prompt.
     pub async fn start_turn(&self, genuine: bool) {
+        self.view.turn_started();
         self.begin_turn(genuine);
         if genuine {
             self.view.genuine_prompt().await;
@@ -199,6 +209,7 @@ impl TurnGuards for TodoGuards {
         for call in calls {
             if call.name == TODO_TOOL {
                 check.stale_mutations = Some(0);
+                check.prompts_since_todo = 0;
                 continue;
             }
             // `mutatingCall`: `result?.toolKind` is neither `error` nor `skipped`, so a call with no result
@@ -214,6 +225,7 @@ impl TurnGuards for TodoGuards {
         let has_open = phases.iter().flat_map(|p| &p.tasks).any(|t| t.status.open());
         if !phases.is_empty() && !has_open {
             check.stale_mutations = Some(0);
+            check.prompts_since_todo = 0;
             return None;
         }
         if phases.is_empty() && check.create_nudged {
@@ -459,5 +471,36 @@ mod tests {
         }
         let guards = TodoGuards::new(Arc::new(Waiting(View { phases: open_list(), goal: false })), false);
         assert!(guards.completion_reminder(false).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_counter_persists_across_user_prompts_until_todo_or_close() {
+        let open = || Arc::new(View { phases: open_list(), goal: false });
+        let first = TodoGuards::new(open(), false);
+        first.start_turn(true).await;
+        let (calls, results) = batch(&["edit"; 4]);
+        assert!(first.stale_reminder(&calls, &results).await.is_none());
+
+        // Second user prompt keeps the mutation count and increments promptsSinceTodo.
+        let second = TodoGuards::new(open(), false).with_saved(first.saved().as_ref());
+        second.start_turn(true).await;
+        assert_eq!(second.saved().unwrap()["staleMutations"], 4);
+        assert_eq!(second.saved().unwrap()["promptsSinceTodo"], 1);
+        let (calls, results) = batch(&["edit"; 4]);
+        assert!(second.stale_reminder(&calls, &results).await.is_none());
+
+        // Third user prompt: 2 more mutations bring the total to 10 and fire the reminder.
+        let third = TodoGuards::new(open(), false).with_saved(second.saved().as_ref());
+        third.start_turn(true).await;
+        assert_eq!(third.saved().unwrap()["promptsSinceTodo"], 2);
+        let (calls, results) = batch(&["edit"; 2]);
+        let nudge = third.stale_reminder(&calls, &results).await.expect("tenth mutation across three prompts fires");
+        assert!(nudge.contains("The todo list has not moved for a while"), "{nudge}");
+        assert_eq!(third.saved().unwrap()["staleMutations"], 0);
+
+        // A todo call resets both staleMutations and promptsSinceTodo.
+        let (calls, results) = batch(&[TODO_TOOL]);
+        assert!(third.stale_reminder(&calls, &results).await.is_none());
+        assert!(third.saved().unwrap().get("promptsSinceTodo").is_none());
     }
 }

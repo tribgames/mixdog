@@ -91,7 +91,7 @@ use crate::reply::reply::PageReplyState;
 use crate::reply::reply::ReplyFile;
 use crate::reply::reply::ReplyOutcome;
 use crate::reply::reply::ToolReply;
-use crate::reply::tabs_text::closed_background_tab;
+use crate::reply::tabs_text::closed_background_tabs;
 use crate::reply::tabs_text::is_visible_tab_id;
 use crate::reply::tabs_text::list_tabs_text;
 use crate::reply::tabs_text::status_without_visible_page;
@@ -190,6 +190,8 @@ fn gone_facts(page_id: &str) -> PageFacts {
 #[derive(Default)]
 struct SlotState {
     refs: Option<RefSet>,
+    /// The `FactsStore` snapshot version `refs` reflects (or was invalidated at).
+    refs_version: u64,
     grounding: Option<VisualGrounding>,
     reply: PageReplyState,
     /// Where the page was scrolled when `refs` was observed.
@@ -647,28 +649,58 @@ impl Inner {
                 Ok(ToolReply::text(list_tabs_text(&listed.pages, listed.active_page_id.as_deref())))
             }
             Action::CloseTab => {
-                // `normalizeBackgroundTabName(tab, { required: true })` of `backgroundTabEntry`.
-                if tab.trim().is_empty() {
+                let all = truthy(command.get("all"));
+                let mut requested: Vec<String> = Vec::new();
+                if !tab.trim().is_empty() {
+                    requested.push(tab.to_owned());
+                }
+                if let Some(items) = command.get("tabs").and_then(Value::as_array) {
+                    for item in items {
+                        let Some(name) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                            return Err(RunError::Failed("a background tab name is required".to_owned()));
+                        };
+                        requested.push(name.to_owned());
+                    }
+                }
+                if !all && requested.is_empty() {
                     return Err(RunError::Failed("a background tab name is required".to_owned()));
                 }
                 let listed = self.host.pages_list(HostBrowserPagesListParams { session_id: session.to_owned() }, cancel).await?;
                 locked(&self.directory).observe_list(session, &listed.pages, listed.active_page_id.as_deref());
-                // A page id and a visible `vN` match in any case (`PAGE_ID` and `VISIBLE_POSITION` are `/i`); a name is exact.
-                let Some(found) = listed.pages.iter().find(|page| {
-                    page.page_id.eq_ignore_ascii_case(tab)
-                        || page.tab_id == tab.trim()
-                        || (is_visible_tab_id(&page.tab_id) && page.tab_id.eq_ignore_ascii_case(tab))
-                }) else {
-                    return Err(RunError::Failed(unknown_background_tab(tab)));
-                };
-                // Only the pane's own visible tab stays with the panel; a tab the person opened with "+" closes like any other.
-                if is_visible_tab_id(&found.tab_id) {
-                    return Err(RunError::Failed(visible_tab_close_refusal(tab)));
+                let mut targets: Vec<(String, String)> = Vec::new();
+                if all {
+                    for page in &listed.pages {
+                        if page.background {
+                            targets.push((page.page_id.clone(), page.tab_id.clone()));
+                        }
+                    }
+                } else {
+                    for wanted in &requested {
+                        // A page id and a visible `vN` match in any case (`PAGE_ID` and `VISIBLE_POSITION` are `/i`); a name is exact.
+                        let Some(found) = listed.pages.iter().find(|page| {
+                            page.page_id.eq_ignore_ascii_case(wanted)
+                                || page.tab_id == wanted.trim()
+                                || (is_visible_tab_id(&page.tab_id) && page.tab_id.eq_ignore_ascii_case(wanted))
+                        }) else {
+                            return Err(RunError::Failed(unknown_background_tab(wanted)));
+                        };
+                        // Only the pane's own visible tab stays with the panel; a tab the person opened with "+" closes like any other.
+                        if is_visible_tab_id(&found.tab_id) {
+                            return Err(RunError::Failed(visible_tab_close_refusal(wanted)));
+                        }
+                        if !targets.iter().any(|(id, _)| id == &found.page_id) {
+                            targets.push((found.page_id.clone(), found.tab_id.clone()));
+                        }
+                    }
                 }
-                let params = HostBrowserPagesCloseParams { page_id: found.page_id.clone(), reason: BrowserPageCloseReason::Agent };
-                self.host.pages_close(params, cancel).await?;
-                self.drop_page(&found.page_id);
-                Ok(ToolReply::text(closed_background_tab(&found.tab_id)))
+                let mut closed_names = Vec::with_capacity(targets.len());
+                for (page_id, tab_id) in targets {
+                    let params = HostBrowserPagesCloseParams { page_id: page_id.clone(), reason: BrowserPageCloseReason::Agent };
+                    self.host.pages_close(params, cancel).await?;
+                    self.drop_page(&page_id);
+                    closed_names.push(tab_id);
+                }
+                Ok(ToolReply::text(closed_background_tabs(&closed_names)))
             }
             Action::Hide => {
                 let params = HostBrowserPagesSurfaceParams { session_id: session.to_owned(), op: BrowserSurfaceOp::Hide, page_id: None };

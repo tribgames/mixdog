@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GithubRequest, GithubResult } from '../../shared/contract';
 import { confirmAction } from '../app-confirm';
 import { t } from '../i18n';
-import { ErrorNotice } from '../ErrorNotice';
+import { ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from '../ErrorNotice';
 import { useSurfaceActive } from '../surface-activity';
 import { GithubActionForm } from './GithubActionForm';
 import { GithubDetail } from './GithubDetail';
@@ -40,7 +40,7 @@ export function GithubPanel({
   const [hasMore, setHasMore] = useState(false);
   const [state, setState] = useState<'open' | 'closed' | 'all'>('open');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const [notice, setNotice] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [detail, setDetail] = useState<GithubRecord | null>(null);
@@ -105,7 +105,7 @@ export function GithubPanel({
       })
       .catch((reason) => {
         if (generation === epoch.current) {
-          setError(String(reason.message || reason));
+          setError(rawNotice(reason));
           setItems([]);
         }
       })
@@ -146,7 +146,7 @@ export function GithubPanel({
       setCommentPage(1);
       setMoreComments(nextComments?.hasMore === true);
     } catch (reason) {
-      if (generation === epoch.current) setError(String(reason instanceof Error ? reason.message : reason));
+      if (generation === epoch.current) setError(rawNotice(reason));
     } finally {
       if (generation === epoch.current) setLoading(false);
     }
@@ -174,7 +174,7 @@ export function GithubPanel({
       `${label}\n${repoRef.current}${input.number ? ` #${input.number}` : ''}${input.id ? ` #${input.id}` : ''}${warning}`,
       { danger }
     ).then((approved) => {
-      if (approved) return mutate(input).catch((reason) => setError(String(reason.message || reason)));
+      if (approved) return mutate(input).catch((reason) => setError(rawNotice(reason)));
     });
   };
   const beginForm = (input: GithubRequest) => {
@@ -194,7 +194,7 @@ export function GithubPanel({
       const result = await request({ action: 'run.logs', id: Number(detail.id) });
       if (generation === epoch.current) setLogs(String(result.data || '').slice(0, 100000));
     } catch (reason) {
-      if (generation === epoch.current) setError(String(reason instanceof Error ? reason.message : reason));
+      if (generation === epoch.current) setError(rawNotice(reason));
     } finally {
       setBusy(false);
     }
@@ -215,7 +215,7 @@ export function GithubPanel({
         setMoreComments(result.hasMore === true);
       })
       .catch((reason) => {
-        if (generation === epoch.current) setError(String(reason.message || reason));
+        if (generation === epoch.current) setError(rawNotice(reason));
       })
       .finally(() => setBusy(false));
   };
@@ -301,7 +301,7 @@ export function GithubPanel({
           </button>
         )}
       </div>
-      {error && <ErrorNotice error={error} />}
+      {error && <ErrorNotice {...screenNoticeProps(error)} />}
       {notice && <p role="status">{notice}</p>}
       {loading && (
         <p className="mx-empty-state" ref={emptyStateHost} role="status">

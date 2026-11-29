@@ -15,9 +15,9 @@
 //!   (`pre-dispatch-deny.mjs`, `explorer.mjs:51-52`) and holds read-only tools only;
 //! - the read-only I/O deadline every session run has (`agentLoop`'s calls pass `executeTool`'s
 //!   `runReadOnlyIoWithDeadline`), and no completion hook;
-//! - the thread and the cwd are placeholders: `AgentExplorer::explore` replaces both per query from
-//!   the calling thread and its cwd (`explorer.rs`, `tool_env.thread_id = run.thread`), as
-//!   `runExplorer({ cwd })`.
+//! - the thread, turn id and cwd are placeholders: `AgentExplorer::explore` replaces all three per
+//!   query from the calling thread, the per-explorer trace id (`explore:<call>:<i>`) and its cwd
+//!   (`explorer.rs`), as `runExplorer({ cwd })`.
 
 use std::sync::Arc;
 

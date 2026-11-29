@@ -206,10 +206,12 @@ async fn stage_print_and_land<H: AuthorHost>(
     let run = host.print_pdf(html, staging, html_source, &properties, frame, signal).await?;
     throw_if_authoring_cancelled(signal, None)?;
     let source_text = html_source.to_string_lossy().into_owned();
+    let has_source = host.exists(html_source).await;
+    let source_ref = has_source.then_some(source_text.as_str());
     if run.get("ok") != Some(&Value::Bool(true)) {
-        return Ok(Printed::Refused(print_failed_result(target, &source_text, &run)));
+        return Ok(Printed::Refused(print_failed_result(target, source_ref, &run)));
     }
-    if frame && let Some(refused) = sheet_count_refusal(target, &source_text, framed.as_deref(), &run) {
+    if frame && let Some(refused) = sheet_count_refusal(target, source_ref, framed.as_deref(), &run) {
         return Ok(Printed::Refused(refused));
     }
     host.release_overwritten_session(target).await?;
@@ -221,13 +223,15 @@ async fn stage_print_and_land<H: AuthorHost>(
 }
 
 /// The answer for a print that did not run: the layout gate's findings, else the browser's error.
-fn print_failed_result(target: &str, source_text: &str, run: &Value) -> Value {
+fn print_failed_result(target: &str, source_text: Option<&str>, run: &Value) -> Value {
     let layout = run.get("layout").filter(|layout| mixdog_office_base::values::truthy(layout));
     let mut result = Map::new();
     result.insert("ok".into(), json!(false));
     result.insert("reason".into(), json!(if layout.is_some() { "layout_gate" } else { "html_failed" }));
     result.insert("output".into(), json!(target));
-    result.insert("htmlSource".into(), json!(source_text));
+    if let Some(source) = source_text {
+        result.insert("htmlSource".into(), json!(source));
+    }
     match layout {
         Some(layout) => result.insert("findings".into(), layout.clone()),
         None => result.insert("error".into(), run.get("error").cloned().unwrap_or(Value::Null)),
@@ -245,22 +249,27 @@ fn print_failed_result(target: &str, source_text: &str, run: &Value) -> Value {
 }
 
 /// A designed-pages print whose sheet count differs from the deck's slide count.
-fn sheet_count_refusal(target: &str, source_text: &str, framed: Option<&Framed>, run: &Value) -> Option<Value> {
+fn sheet_count_refusal(target: &str, source_text: Option<&str>, framed: Option<&Framed>, run: &Value) -> Option<Value> {
     let slide_count = framed.and_then(|read| read.run.get("slideCount"));
     let slides = slide_count.map(|count| to_number_of(Some(count)));
     if !slides.is_none_or(|slides| slides != to_number_of(run.get("pageCount"))) {
         return None;
     }
     let slides = value_to_string(slide_count.unwrap_or(&Value::Null));
-    Some(json!({
-        "ok": false,
-        "reason": "html_failed",
-        "output": target,
-        "htmlSource": source_text,
-        "error": { "message": format!("{slides} section.slide pages printed onto {} sheets: a page is taller than the sheet, or the CSS hides or stacks pages in print. Keep every section.slide exactly the sheet's size and displayed.", value_to_string(run.get("pageCount").unwrap_or(&Value::Null))) },
-        "elapsedMs": run.get("elapsedMs").cloned().unwrap_or(Value::Null),
-        "nextAction": "Fix the HTML the error names and call author again.",
-    }))
+    let mut answer = Map::new();
+    answer.insert("ok".into(), json!(false));
+    answer.insert("reason".into(), json!("html_failed"));
+    answer.insert("output".into(), json!(target));
+    if let Some(source) = source_text {
+        answer.insert("htmlSource".into(), json!(source));
+    }
+    answer.insert(
+        "error".into(),
+        json!({ "message": format!("{slides} section.slide pages printed onto {} sheets: a page is taller than the sheet, or the CSS hides or stacks pages in print. Keep every section.slide exactly the sheet's size and displayed.", value_to_string(run.get("pageCount").unwrap_or(&Value::Null))) }),
+    );
+    answer.insert("elapsedMs".into(), run.get("elapsedMs").cloned().unwrap_or(Value::Null));
+    answer.insert("nextAction".into(), json!("Fix the HTML the error names and call author again."));
+    Some(Value::Object(answer))
 }
 
 /// Designed pages are the author's deck on paper: reviewed and finalized as one.
@@ -434,22 +443,24 @@ mod tests {
 
     #[test]
     fn a_print_that_did_not_run_reports_the_layout_findings_else_the_browser_error() {
-        let gated = print_failed_result("/w/a.pdf", "/w/a.html", &json!({ "layout": [{ "el": "h1" }], "elapsedMs": 3 }));
+        let gated = print_failed_result("/w/a.pdf", Some("/w/a.html"), &json!({ "layout": [{ "el": "h1" }], "elapsedMs": 3 }));
         assert_eq!(gated["reason"], "layout_gate");
         assert_eq!(gated["findings"], json!([{ "el": "h1" }]));
+        assert_eq!(gated["htmlSource"], "/w/a.html");
         assert!(gated["nextAction"].as_str().expect("text").starts_with("Nothing landed"));
-        let failed = print_failed_result("/w/a.pdf", "/w/a.html", &json!({ "error": { "message": "x" } }));
+        let failed = print_failed_result("/w/a.pdf", None, &json!({ "error": { "message": "x" } }));
         assert_eq!(
             (failed["reason"].clone(), failed["error"].clone(), failed["elapsedMs"].clone()),
             (json!("html_failed"), json!({ "message": "x" }), Value::Null)
         );
+        assert!(failed.get("htmlSource").is_none());
     }
 
     #[test]
     fn designed_pages_printed_onto_a_different_sheet_count_are_refused() {
         let framed = Framed { run: json!({ "slideCount": 3 }), audit: None, receipt: None, design_issues: Vec::new(), rounds: None };
-        assert!(sheet_count_refusal("/w/a.pdf", "/w/a.html", Some(&framed), &json!({ "pageCount": 3 })).is_none());
-        let refused = sheet_count_refusal("/w/a.pdf", "/w/a.html", Some(&framed), &json!({ "pageCount": 4 })).expect("refused");
+        assert!(sheet_count_refusal("/w/a.pdf", Some("/w/a.html"), Some(&framed), &json!({ "pageCount": 3 })).is_none());
+        let refused = sheet_count_refusal("/w/a.pdf", Some("/w/a.html"), Some(&framed), &json!({ "pageCount": 4 })).expect("refused");
         assert_eq!(refused["reason"], "html_failed");
         assert!(refused["error"]["message"].as_str().expect("text").starts_with("3 section.slide pages printed onto 4 sheets"));
     }

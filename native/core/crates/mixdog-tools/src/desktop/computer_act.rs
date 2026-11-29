@@ -219,7 +219,10 @@ fn failed_result(action: &str, error: ComputerError) -> Result<Map<String, Value
 
 /// The row of a step that ended in an error carries the sequence's own verdict, not the one a helper reply earns.
 fn caught_verdict(row: &mut Value) {
-    let recommended = if row["code"] == "user_input_active" { "recapture" } else { "inspect_failed_step" };
+    let recommended = match row["code"].as_str() {
+        Some("user_input_active" | "input_observation_unavailable" | "stale_frame") => "recapture",
+        _ => "inspect_failed_step",
+    };
     row["verdict"] = json!({ "decision": "escalate", "recommended": recommended });
 }
 
@@ -726,6 +729,120 @@ Elements: total=0", "window_id": "hwnd:0x2", "total_elements": 0, "elements": []
         assert!(with_desk.preflight(&planned, "hwnd:0x777", &CancellationToken::new()).await.unwrap().is_none());
         assert!(sent(&manager, "validate_background_input").is_empty(), "the helper was not asked about a step it never sees");
     }
+
+    #[tokio::test]
+    async fn ax_capture_keeps_idle_proof_for_foreground_ref_and_recaptures_pixels() {
+        let manager = Scripted::new(|request| {
+            Ok(match request["action"].as_str() {
+                Some("input_idle_state") => json!({"observer_ready": true, "monitor": "m1", "sequence": 7, "target_sequence": 7}),
+                Some("snapshot") => json!({
+                    "text": "Window: T [hwnd:0x2]\nElements: total=1 generation=1\n[s1:e0] Button \"Go\" @10,10",
+                    "window_id": "hwnd:0x2", "generation": 1, "total_elements": 1,
+                    "elements": [{"mark": 1, "ref": "s1:e0", "role": "Button", "name": "Go", "enabled": true, "x": 5, "y": 5, "width": 20, "height": 20, "actions": ["click"]}]
+                }),
+                Some("window_bounds") => json!({"window_id": "hwnd:0x2", "x": 0, "y": 0, "width": 200, "height": 200, "related_window_ids": ["hwnd:0x2"]}),
+                Some("click") => {
+                    json!({"action": "click", "text": "clicked", "window_id": "hwnd:0x2", "delivery": "foreground", "delivery_accepted": true, "effect": "confirmed", "verified": true})
+                }
+                Some("key") => {
+                    json!({"action": "key", "text": "sent", "window_id": "hwnd:0x2", "delivery": "foreground", "delivery_accepted": true, "effect": "confirmed", "verified": true})
+                }
+                _ => json!({"text": "ok"}),
+            })
+        });
+        let backend = backend(&manager);
+        backend
+            .run(ComputerRequest { action: ComputerAction::Capture, input: json!({"window_id": "hwnd:0x2", "mode": "ax"}) }, CancellationToken::new())
+            .await
+            .unwrap();
+        let ref_act = payload(
+            &backend
+                .run(
+                    ComputerRequest {
+                        action: ComputerAction::Act,
+                        input: json!({"window_id": "hwnd:0x2", "delivery": "foreground", "observe": "ax", "actions": [{"type": "click", "ref": "s1:e0"}]}),
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap(),
+        );
+        assert_eq!(ref_act["ok"], true, "{ref_act}");
+        let clicks = sent(&manager, "click");
+        assert_eq!(clicks.len(), 1);
+        assert_eq!((clicks[0]["observed_input_monitor_id"].clone(), clicks[0]["observed_input_user_sequence"].clone()), (json!("m1"), json!(7)));
+
+        // A foreground key step after ax capture also reuses the ax idle proof.
+        let key_act = payload(
+            &backend
+                .run(
+                    ComputerRequest {
+                        action: ComputerAction::Act,
+                        input: json!({"window_id": "hwnd:0x2", "delivery": "foreground", "observe": "ax", "actions": [{"type": "key", "keys": "{ENTER}"}]}),
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap(),
+        );
+        assert_eq!(key_act["ok"], true, "{key_act}");
+        let keys = sent(&manager, "key");
+        assert_eq!(keys.len(), 1);
+        assert_eq!((keys[0]["observed_input_monitor_id"].clone(), keys[0]["observed_input_user_sequence"].clone()), (json!("m1"), json!(7)));
+
+        // Pixel-addressed step after ax capture still needs a pixel frame and says recapture.
+        backend
+            .run(ComputerRequest { action: ComputerAction::Capture, input: json!({"window_id": "hwnd:0x2", "mode": "ax"}) }, CancellationToken::new())
+            .await
+            .unwrap();
+        let pixel_act = payload(
+            &backend
+                .run(
+                    ComputerRequest {
+                        action: ComputerAction::Act,
+                        input: json!({"window_id": "hwnd:0x2", "delivery": "foreground", "observe": "ax", "actions": [{"type": "click", "x": 10, "y": 20}]}),
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap(),
+        );
+        assert_eq!(pixel_act["ok"], false, "{pixel_act}");
+        assert_eq!(pixel_act["steps"][0]["code"], "stale_frame", "{pixel_act}");
+        assert_eq!(pixel_act["steps"][0]["verdict"]["recommended"], "recapture", "{pixel_act}");
+        assert_eq!(pixel_act["verdict"]["recommended"], "recapture", "{pixel_act}");
+    }
+
+    #[tokio::test]
+    async fn ref_first_act_without_observe_defaults_to_state_capture() {
+        let manager = Scripted::new(|request| {
+            Ok(match request["action"].as_str() {
+                Some("sequence_step") => quiet_step(request),
+                Some("input_idle_state") => json!({"observer_ready": true, "monitor": "m1", "sequence": 4, "target_sequence": 4}),
+                Some("window_bounds") => json!({"window_id": "hwnd:0x2", "x": 0, "y": 0, "width": 200, "height": 200, "related_window_ids": ["hwnd:0x2"]}),
+                Some("snapshot") => json!({
+                    "text": "Window: T [hwnd:0x2]\nElements: total=1 generation=1\n[s1:e0] Button \"Go\" @70,110",
+                    "window_id": "hwnd:0x2", "generation": 1, "total_elements": 1,
+                    "elements": [{"mark": 1, "ref": "s1:e0", "role": "Button", "name": "Go", "enabled": true, "x": 50, "y": 100, "width": 40, "height": 20, "actions": ["click"]}]
+                }),
+                Some("window_capture") => json!({
+                    "text": "captured", "window_id": "hwnd:0x2", "x": 0, "y": 0, "width": 200, "height": 200,
+                    "image_width": 200, "image_height": 200, "mime_type": "image/jpeg", "image_base64": "AQID"
+                }),
+                _ => json!({"text": "ok"}),
+            })
+        });
+        let backend = backend(&manager);
+        let parts = backend
+            .run(
+                ComputerRequest { action: ComputerAction::Act, input: json!({"window_id": "hwnd:0x2", "actions": [{"type": "click", "ref": "s1:e0"}]}) },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent(&manager, "window_capture").len(), 1, "ref-first act without observe should take a state capture with pixels");
+        assert!(parts.iter().any(|part| matches!(part, ToolPart::Image { .. })), "reply should carry the state capture image: {parts:?}");
+    }
 }
 
 /// The reply of a sequence: its rows, the verdict on how it ended, and the observation of the window it ended on. It names the
@@ -751,7 +868,7 @@ fn sequence_reply(window_id: &str, total_steps: usize, sequence: Sequence, mut c
     } else {
         let recommended = if stopped_reason == "target_transition" {
             "switch_target"
-        } else if unavailable {
+        } else if unavailable || matches!(stopped_reason.as_str(), "user_input_active" | "input_observation_unavailable" | "stale_frame") {
             "recapture"
         } else {
             "inspect_failed_step"

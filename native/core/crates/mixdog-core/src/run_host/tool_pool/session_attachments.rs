@@ -63,11 +63,22 @@ impl HandoffAttachments {
         let found = self
             .lane
             .submit(&CancellationToken::new(), move |lane| {
-                let options = Options { cwd, roots: session_roots(&candidates), scopes };
+                let roots = session_roots(&candidates);
+                let allowed_note = if roots.is_empty() {
+                    String::new()
+                } else {
+                    let listed: Vec<String> = roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
+                    format!(" (allowed folders: {})", listed.join(", "))
+                };
+                let options = Options { cwd, roots, scopes };
                 let blobs = BlobStore::new(&data_dir);
                 // `readAttachmentBuffer(id).length`: the stored bytes, verified against their address.
                 let stored_len = |id: &str| blobs.read(lane, &Digest::try_from(format!("sha256:{id}")).ok()?).ok().map(|bytes| bytes.len() as u64);
-                resolve_handoff_attachments(lane, &refs, &messages, &options, &surface, &stored_len, &|bytes| store_attachment(&blobs, lane, bytes))
+                resolve_handoff_attachments(lane, &refs, &messages, &options, &surface, &stored_len, &|bytes| store_attachment(&blobs, lane, bytes)).map_err(
+                    |error| {
+                        if error.ends_with("is outside this session's folders") && !allowed_note.is_empty() { format!("{error}{allowed_note}") } else { error }
+                    },
+                )
             })
             .map_err(|error| format!("{error:?}"))?
             .await
@@ -182,7 +193,7 @@ mod tests {
         let thread = ThreadId::from("sess_a");
         assert_eq!(
             attachments.resolve(&thread, &Header::default(), &json!([outside]), &cwd, "agent").await,
-            Err(format!("agent: attachment \"{outside}\" is outside this session's folders"))
+            Err(format!("agent: attachment \"{outside}\" is outside this session's folders (allowed folders: {cwd})"))
         );
         for record in [
             json!({ "cwd": other.to_string_lossy() }),

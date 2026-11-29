@@ -5,7 +5,7 @@
   approval. Stay in scope without reapproval; escalate scope changes,
   unapproved destructive actions or blockers. If user input is needed
   (sign-in, code, credential, answer), report what is needed; never wait or
-  poll.
+  poll for it.
 - Same failure twice (same error, timeout or hang) is a blocker: diagnose why
   once, and if the cause isn't found, stop and report it with the decisive
   error. Changing only a timeout, output path, retry count or wrapper is not

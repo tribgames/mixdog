@@ -32,8 +32,8 @@ use super::resolve::{DownloadPolicy, ResolveOptions, Resolved, resolve_engines};
 use super::run_engines::{SuiteOptions, SuiteRun, run_engine_suite};
 use super::shadow::detect_engine_shadows;
 use super::structural::{
-    GraphStructuralAdapter, PROBE_TIMEOUT, RulePack, StructuralEngineUnavailable, files_for_structural_group, groups_for_languages, load_rule_packs,
-    packs_for_languages, probe_graph_langs_within, resolve_structural_adapter_within, structural_unavailable_message,
+    GraphStructuralAdapter, PROBE_TIMEOUT, RulePack, StructuralEngineUnavailable, enabled_groups, files_for_structural_group, groups_for_languages,
+    load_rule_packs, packs_for_languages, probe_graph_langs_within, resolve_structural_adapter_within, structural_unavailable_message,
 };
 use super::worktree::{list_working_tree_changes, split_findings_by_worktree};
 use crate::lane::on_lane;
@@ -67,6 +67,7 @@ struct CachedRun {
     structural: Value,
     /// Every unprocessed group with all its files; the header showed the first page.
     unprocessed: Vec<Value>,
+    skipped: Vec<Value>,
 }
 
 pub struct TidyTool {
@@ -129,7 +130,7 @@ fn map_row_paths(row: &mut Value, map: impl Fn(&str) -> String) {
             }
         }
     }
-    for key in ["filesChanged", "ignored"] {
+    for key in ["filesChanged", "lineEndings", "ignored"] {
         for f in row.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
             if let Some(path) = f.as_str().map(&map) {
                 *f = json!(path);
@@ -172,7 +173,7 @@ fn rebase_onto(dir: &str, path: &str) -> String {
 /// there, given the files relative to it, and its paths come back project-relative. In apply mode
 /// the suite's own stop ends the whole pass, as within one suite.
 async fn run_suite(engines: &[&Resolved], options: &SuiteOptions) -> SuiteRun {
-    let mut all = SuiteRun { results: Vec::new(), failed: Vec::new() };
+    let mut all = SuiteRun { results: Vec::new(), failed: Vec::new(), checks: HashMap::new() };
     for group in engines.chunk_by(|a, b| a.cwd == b.cwd) {
         let mut ran = match group[0].cwd.as_deref() {
             None => run_engine_suite(group, options).await,
@@ -190,6 +191,8 @@ async fn run_suite(engines: &[&Resolved], options: &SuiteOptions) -> SuiteRun {
                     host: options.host.clone(),
                     spawn: options.spawn.clone(),
                     lane: options.lane,
+                    prior: options.prior.clone(),
+                    touched: options.touched.iter().map(|f| relative_to_dir(f, &prefix)).collect(),
                 };
                 let mut ran = run_engine_suite(group, &sub).await;
                 ran.results.iter_mut().for_each(|row| map_row_paths(row, |p| rebase_onto(&prefix, p)));
@@ -200,6 +203,7 @@ async fn run_suite(engines: &[&Resolved], options: &SuiteOptions) -> SuiteRun {
         let stopped = options.apply && ran.stopped();
         all.results.append(&mut ran.results);
         all.failed.append(&mut ran.failed);
+        all.checks.extend(ran.checks);
         if stopped {
             break;
         }
@@ -207,12 +211,15 @@ async fn run_suite(engines: &[&Resolved], options: &SuiteOptions) -> SuiteRun {
     all
 }
 
-async fn apply_after_preflight(preflight: SuiteRun, runnable: &[&Resolved], options: &SuiteOptions) -> SuiteRun {
+/// The apply pass after the preflight check: each engine the check did not fail writes what its
+/// check found (plus the files `touched` since), without checking again.
+async fn apply_after_preflight(preflight: SuiteRun, runnable: &[&Resolved], options: SuiteOptions, touched: Vec<String>) -> SuiteRun {
     let eligible: Vec<_> = runnable.iter().zip(&preflight.failed).filter_map(|(&engine, failed)| (!*failed).then_some(engine)).collect();
-    let applied = run_suite(&eligible, options).await;
+    let options = SuiteOptions { apply: true, prior: Some(Arc::new(preflight.checks)), touched, ..options };
+    let applied = run_suite(&eligible, &options).await;
     let stopper = applied.results.last().filter(|_| applied.stopped()).and_then(|r| r["id"].as_str()).unwrap_or("").to_owned();
     let mut applied = applied.results.into_iter().zip(applied.failed);
-    let mut merged = SuiteRun { results: Vec::new(), failed: Vec::new() };
+    let mut merged = SuiteRun { results: Vec::new(), failed: Vec::new(), checks: HashMap::new() };
     for (row, failed) in preflight.results.into_iter().zip(preflight.failed) {
         let (row, failed) = if failed {
             (row, failed)
@@ -250,8 +257,9 @@ fn filter_engine_row(mut row: Value, matches_row: &dyn Fn(&Value) -> bool, match
         rows.as_array().into_iter().flatten().filter(|r| matches_path(file_of(r))).cloned().collect()
     };
     row["diagnostics"] = json!(row["diagnostics"].as_array().into_iter().flatten().filter(|d| matches_row(d)).cloned().collect::<Vec<_>>());
-    row["filesChanged"] = json!(kept(&row["filesChanged"], |f| f.as_str().unwrap_or("")));
-    row["ignored"] = json!(kept(&row["ignored"], |f| f.as_str().unwrap_or("")));
+    for key in ["filesChanged", "lineEndings", "ignored"] {
+        row[key] = json!(kept(&row[key], |f| f.as_str().unwrap_or("")));
+    }
     row["unprocessed"] = json!(kept(&row["unprocessed"], |u| u["file"].as_str().unwrap_or("")));
     row
 }
@@ -319,89 +327,133 @@ fn not_run(engine: &Resolved, stopper: &str) -> Value {
 
 /// Why `engine` did not process `file` in this call, or `None` when it did. `row` is `None` for
 /// scan, which runs nothing: a runnable engine counts as processing its files.
-fn engine_gap(engine: &Resolved, file: &str, row: Option<(&Value, bool)>, scan: bool, given: usize, cwd: &Path) -> Option<String> {
+fn engine_gap(engine: &Resolved, file: &str, row: Option<(&Value, bool)>, scan: bool, given: usize, cwd: &Path) -> Option<Gap> {
+    let gap = |why: String| Some(Gap::Missed(why));
     let id = &engine.id;
     if let Some(why) = &engine.unavailable {
-        return Some(format!("{id} is unavailable: {why}"));
+        return gap(format!("{id} is unavailable: {why}"));
     }
     if engine.missing {
-        return Some(format!("{id} is missing"));
+        return gap(format!("{id} is missing"));
     }
     if let Some(why) = &engine.skipped {
-        return Some(format!("{id} was skipped: {why}"));
+        return gap(format!("{id} was skipped: {why}"));
     }
     if scan {
         return None;
     }
-    let Some((row, failed)) = row else { return Some(format!("{id} did not run")) };
+    let Some((row, failed)) = row else { return gap(format!("{id} did not run")) };
     if let Some(why) = row["skipped"].as_str().filter(|s| !s.is_empty()) {
-        return Some(format!("{id} was skipped: {why}"));
+        return gap(format!("{id} was skipped: {why}"));
     }
     let unprocessed = row["unprocessed"].as_array().map_or(&[][..], Vec::as_slice);
     if let Some(u) = unprocessed.iter().find(|u| u["file"].as_str().is_some_and(|f| match_file_key(f, cwd) == file)) {
-        return Some(format!("{id} could not process it: {}", mixdog_js::slice_utf16(u["reason"].as_str().unwrap_or(""), 160)));
+        return gap(format!("{id} could not process it: {}", mixdog_js::slice_utf16(u["reason"].as_str().unwrap_or(""), 160)));
     }
     // An `error` of an engine that completed its run only summarizes its unprocessed files.
     if engine_error(row, failed) {
-        return Some(format!("{id} failed: {}", mixdog_js::slice_utf16(row["error"].as_str().unwrap_or(""), 160)));
+        return gap(format!("{id} failed: {}", mixdog_js::slice_utf16(row["error"].as_str().unwrap_or(""), 160)));
     }
     let ignored = row["ignored"].as_array().map_or(&[][..], Vec::as_slice);
     if ignored.iter().filter_map(Value::as_str).any(|f| match_file_key(f, cwd) == file) {
-        return Some(format!("{id}'s configuration ignores it"));
+        return Some(Gap::Excluded(format!("{id}'s configuration excludes them")));
     }
     let checked = row["filesChecked"].as_u64().unwrap_or(0) as usize;
     if checked + ignored.len() + unprocessed.len() < given {
-        return Some(format!("{id} processed {checked} of the {given} file(s) it was given and did not name the rest"));
+        return gap(format!("{id} processed {checked} of the {given} file(s) it was given and did not name the rest"));
     }
     None
 }
 
-/// Per language, the files no formatter or linter engine processed in this call (scan: will
-/// process) and why. Structural rules are not engines here. `excluded` are files kept from every
-/// engine, with the reason.
-fn unprocessed_files(
+/// Why an engine did not process a file.
+enum Gap {
+    /// Coverage is missing or failed: the file is unchecked.
+    Missed(String),
+    /// The project's configuration of the engine deliberately leaves it out.
+    Excluded(String),
+}
+
+/// What no formatter or linter engine processed in this call (scan: will process), per language:
+/// `unprocessed` groups (coverage missing or failed, with every file) and `skipped` counts (left
+/// out on purpose: a project's engine configuration, the caller's engines filter). Structural
+/// rules are not engines here. `excluded` are files kept from every engine, with the reason.
+struct Coverage {
+    unprocessed: Vec<Value>,
+    skipped: Vec<Value>,
+}
+
+fn coverage(
     files: &[String],
     extensions: Option<&HashMap<String, String>>,
     engines: &[Resolved],
     results: Option<&SuiteRun>,
     excluded: &[(String, String)],
+    engines_filtered: bool,
     cwd: &Path,
-) -> Vec<Value> {
+) -> Coverage {
     let row_of = |id: &str| results.and_then(|rs| rs.results.iter().position(|r| r["id"] == id).map(|i| (&rs.results[i], rs.failed[i])));
     let engine_files: Vec<String> = files.iter().filter(|f| !excluded.iter().any(|(x, _)| x == *f)).cloned().collect();
     let given: HashMap<&str, usize> = engines.iter().map(|e| (e.id.as_str(), files_for_languages(&engine_files, &e.languages, extensions).len())).collect();
     let mut groups: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut skipped: Vec<(String, usize)> = Vec::new();
     for file in files {
         let language = language_with(file, extensions);
         if language.is_empty() {
             continue;
         }
-        let reason = if let Some((_, why)) = excluded.iter().find(|(x, _)| x == file) {
-            why.clone()
+        let gap = if let Some((_, why)) = excluded.iter().find(|(x, _)| x == file) {
+            Gap::Missed(why.clone())
         } else {
             let catalog: Vec<String> = engines_for_languages(std::slice::from_ref(&language)).iter().map(|e| e.id.clone()).collect();
             let candidates: Vec<&Resolved> = engines.iter().filter(|e| e.languages.contains(&language)).collect();
             if catalog.is_empty() {
-                format!("no formatter or linter engine exists for {language}")
+                Gap::Missed(format!("no formatter or linter engine exists for {language}"))
+            } else if candidates.is_empty() && engines_filtered {
+                Gap::Excluded(format!("the engines filter leaves out every {language} engine ({})", catalog.join(", ")))
             } else if candidates.is_empty() {
-                format!("no engine for {language} was selected; its engines are {}", catalog.join(", "))
+                Gap::Missed(format!("no engine for {language} was selected; its engines are {}", catalog.join(", ")))
             } else {
-                let gaps: Vec<Option<String>> =
+                let gaps: Vec<Option<Gap>> =
                     candidates.iter().map(|e| engine_gap(e, file, row_of(&e.id), results.is_none(), given[e.id.as_str()], cwd)).collect();
                 if gaps.iter().any(Option::is_none) {
                     continue;
                 }
-                gaps.into_iter().flatten().collect::<Vec<_>>().join("; ")
+                let gaps: Vec<Gap> = gaps.into_iter().flatten().collect();
+                // One engine the project configured to leave the file out is the project's choice.
+                match gaps.iter().find_map(|g| if let Gap::Excluded(why) = g { Some(why.clone()) } else { None }) {
+                    Some(why) => Gap::Excluded(why),
+                    None => Gap::Missed(gaps.into_iter().map(|g| if let Gap::Missed(why) = g { why } else { String::new() }).collect::<Vec<_>>().join("; ")),
+                }
             }
         };
-        match groups.iter_mut().find(|(l, r, _)| *l == language && *r == reason) {
-            Some((_, _, list)) => list.push(file.clone()),
-            None => groups.push((language, reason, vec![file.clone()])),
+        match gap {
+            Gap::Excluded(reason) => match skipped.iter_mut().find(|(r, _)| *r == reason) {
+                Some((_, count)) => *count += 1,
+                None => skipped.push((reason, 1)),
+            },
+            Gap::Missed(reason) => match groups.iter_mut().find(|(l, r, _)| *l == language && *r == reason) {
+                Some((_, _, list)) => list.push(file.clone()),
+                None => groups.push((language, reason, vec![file.clone()])),
+            },
         }
     }
     groups.sort_by(|a, b| mixdog_js::locale_compare(&a.0, &b.0));
-    // Whole groups: the report pages `files` like the other file lists, and `results` pages the rest.
-    groups.into_iter().map(|(language, reason, list)| json!({"language": language, "reason": reason, "count": list.len(), "files": list})).collect()
+    Coverage {
+        // Whole groups: the report pages `files` like the other file lists, and `results` pages the rest.
+        unprocessed: groups
+            .into_iter()
+            .map(|(language, reason, list)| json!({"language": language, "reason": reason, "count": list.len(), "files": list}))
+            .collect(),
+        skipped: skipped.into_iter().map(|(reason, count)| json!({"reason": reason, "count": count})).collect(),
+    }
+}
+
+/// Whether the project-relative `file` is `prefix` or lies under it, compared as the disk would
+/// (on Windows, in any letter case).
+fn under(file: &str, prefix: &str) -> bool {
+    let fold = |path: &str| if cfg!(windows) { path.to_lowercase() } else { path.to_owned() };
+    let (file, prefix) = (fold(file), fold(prefix.trim_end_matches('/')));
+    prefix.is_empty() || prefix == "." || file == prefix || file.starts_with(&format!("{prefix}/"))
 }
 
 /// Rows `apply` would act on, per file: engine diagnostics, files an engine would rewrite (a
@@ -769,17 +821,18 @@ for f in [x for x in sys.argv[1:] if x not in ("-l", "-w")]:
         open(f, "w", newline="").write("\n".join(l for l in lines if not (l != "" and l.strip() == "")))
 "#;
 
-    /// biome stand-in: `ignored.ts`-style names (containing `ignored`) are outside its config.
+    /// biome stand-in: `ignored.ts`-style names (containing `ignored`) are outside its config;
+    /// `--verbose` lists the files it processes.
     const FAKE_BIOME: &str = r#"
 import json, sys
 files = [x for x in sys.argv[1:] if x.endswith(".ts")]
-n = len([f for f in files if "ignored" not in f])
+kept = [f for f in files if "ignored" not in f]
+if "--verbose" in sys.argv:
+    print("  i Files processed:\n  \n" + "".join("  - %s\n" % f for f in kept))
+    sys.exit(0)
 omitted = 1 if any("truncated" in f for f in files) else 0
-print(json.dumps({"summary": {"changed": 0, "unchanged": n, "diagnosticsNotPrinted": omitted}, "diagnostics": []}))
-if n == 0:
-    # Real biome names the paths only when it processed nothing.
-    sys.stderr.write("  x No files were processed in the specified paths.\n  \n  i These paths were provided but ignored:\n  \n" + "".join("  - %s\n" % f for f in files))
-sys.exit(0 if n else 1)
+print(json.dumps({"summary": {"changed": 0, "unchanged": len(kept), "diagnosticsNotPrinted": omitted}, "diagnostics": []}))
+sys.exit(0 if kept else 1)
 "#;
 
     struct Fixture {
@@ -850,19 +903,29 @@ sys.exit(0 if n else 1)
         assert_eq!(again["results"][0]["diagnosticsCount"], 0, "{again}");
     }
 
-    /// The check header lists the engines that ran, and a language nothing processed is named.
+    /// The check header lists the engines that ran, a language with no engine is unprocessed,
+    /// and a language left out by the engines filter is counted under skipped.
     #[tokio::test]
     async fn the_header_lists_engines_that_ran_and_unprocessed_languages_are_named() {
         let probe = tool(Path::new("."));
-        let Some(f) = fixture(&probe, &[("a.sh", "echo a\n"), ("A.java", "class A {}\n")]).await else { return eprintln!("skipped: python or git is missing") };
+        let Some(f) = fixture(&probe, &[("a.sh", "echo a\n"), ("A.java", "class A {}\n"), ("a.rb", "puts 1\n")]).await else {
+            return eprintln!("skipped: python or git is missing");
+        };
         let report = body(
             &graph_tool(&f)
-                .execute(&json!({"action": "check", "structural": false, "paths": ["a.sh", "A.java"], "engines": ["shfmt", "biome"]}), f.cwd.path(), None, None)
+                .execute(
+                    &json!({"action": "check", "structural": false, "paths": ["a.sh", "A.java", "a.rb"], "engines": ["shfmt", "biome"]}),
+                    f.cwd.path(),
+                    None,
+                    None,
+                )
                 .await,
         );
         assert_eq!(report["engines"], json!([{"id": "shfmt"}]), "biome had no file in scope: {report}");
-        let java = report["unprocessed"].as_array().unwrap().iter().find(|u| u["language"] == "java").cloned().unwrap_or_default();
-        assert_eq!(java["files"], json!(["A.java"]), "{report}");
+        let ruby = report["unprocessed"].as_array().unwrap().iter().find(|u| u["language"] == "ruby").cloned().unwrap_or_default();
+        assert_eq!(ruby["files"], json!(["a.rb"]), "{report}");
+        let java = report["skipped"].as_array().unwrap().iter().find(|s| s["reason"].as_str().is_some_and(|r| r.contains("java"))).cloned().unwrap_or_default();
+        assert_eq!(java["count"], json!(1), "{report}");
     }
 
     /// An apply runs only the engines it names, with or without the structural pass.
@@ -1107,6 +1170,40 @@ sys.exit(0 if n else 1)
         assert_eq!(std::fs::read_to_string(f.cwd.path().join("shfmt-checks.log")).unwrap().lines().collect::<Vec<_>>(), ["check"]);
     }
 
+    /// With the structural pass the apply writes what the preflight check found: the engine
+    /// checks once.
+    #[tokio::test]
+    async fn an_apply_after_the_structural_pass_does_not_check_again() {
+        let probe = tool(Path::new("."));
+        let Some(f) = fixture(&probe, &[("a.sh", "echo a\n  \necho b\n")]).await else { return eprintln!("skipped: python or git is missing") };
+        let script = format!("{FAKE_SHFMT}\nif '-l' in sys.argv:\n    with open('shfmt-checks.log', 'a') as log: log.write('check\\n')\n");
+        std::fs::write(f._scripts.path().join("shfmt.py"), script).unwrap();
+        let report =
+            body(&graph_tool(&f).execute(&json!({"action": "fix", "apply": true, "paths": ["a.sh"], "engines": ["shfmt"]}), f.cwd.path(), None, None).await);
+        assert_eq!((report["ok"].clone(), report["results"][0]["filesChanged"].clone()), (json!(true), json!(["a.sh"])), "{report}");
+        assert_eq!(std::fs::read_to_string(f.cwd.path().join("a.sh")).unwrap(), "echo a\necho b\n");
+        assert_eq!(std::fs::read_to_string(f.cwd.path().join("shfmt-checks.log")).unwrap().lines().collect::<Vec<_>>(), ["check"]);
+    }
+
+    /// `.mixdog/tidy.json` keeps paths from the structural rules; how many is a count, not a list.
+    #[tokio::test]
+    async fn a_project_config_keeps_paths_from_the_structural_rules() {
+        let probe = tool(Path::new("."));
+        let Some(f) = fixture(&probe, &[("a.sh", "# gone\n"), ("vendor/b.sh", "# gone\n")]).await else {
+            return eprintln!("skipped: python or git is missing");
+        };
+        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(f.cwd.path().join(".mixdog/tidy.json")).unwrap()).unwrap();
+        config["structural"] = json!({"exclude": ["vendor"]});
+        std::fs::write(f.cwd.path().join(".mixdog/tidy.json"), config.to_string()).unwrap();
+        let report = body(&graph_tool(&f).execute(&json!({"action": "check", "paths": ["."], "engines": ["shfmt"]}), f.cwd.path(), None, None).await);
+        let matches = report["structural"]["matches"].as_array().unwrap();
+        assert!(matches.len() == 1 && matches[0]["loc"].as_str().unwrap().starts_with("a.sh"), "{report}");
+        let skipped = report["skipped"].as_array().into_iter().flatten().find(|s| s["reason"].as_str().is_some_and(|r| r.contains("structural.exclude")));
+        assert_eq!(skipped.map(|s| s["count"].clone()), Some(json!(1)), "{report}");
+    }
+
+    /// A file an engine's configuration leaves out is the project's choice: a count under
+    /// `skipped`, not an unchecked file under `unprocessed`.
     #[tokio::test]
     async fn structural_rules_skip_files_the_engine_configuration_ignores() {
         let probe = tool(Path::new("."));
@@ -1117,10 +1214,12 @@ sys.exit(0 if n else 1)
         let report = body(&t.execute(&json!({"action": "check", "paths": ["src"], "engines": ["biome"]}), f.cwd.path(), None, None).await);
         let biome = &report["results"][0];
         assert_eq!(
-            (biome["filesChecked"].clone(), biome["ignored"].clone(), biome["diagnosticsCount"].clone()),
-            (json!(1), json!(["src/ignored.ts"]), json!(0)),
+            (biome["filesChecked"].clone(), biome["ignoredCount"].clone(), biome["diagnosticsCount"].clone()),
+            (json!(1), json!(1), json!(0)),
             "{report}"
         );
+        assert_eq!(report["skipped"], json!([{"reason": "biome's configuration excludes them", "count": 1}]), "{report}");
+        assert!(report.get("unprocessed").is_none(), "{report}");
         let matches = report["structural"]["matches"].as_array().unwrap();
         assert_eq!(matches.len(), 1, "{report}");
         assert!(matches[0]["loc"].as_str().unwrap().starts_with("src/b.ts"));
@@ -1195,6 +1294,7 @@ sys.exit(0 if n else 1)
                 "rejected": [{"file": "src/a.ts"}, {"file": "src/b.ts"}],
             }),
             unprocessed: vec![json!({"language": "ruby", "reason": "no formatter or linter engine exists for ruby", "count": 3, "files": ["src/a.rb", "src/b.rb", "lib/c.rb"]})],
+            skipped: vec![],
         });
         // The unprocessed files page like the other file lists, all of them reachable.
         let ruby = body(&t.execute(&json!({"action": "results", "paths": ["src"], "offset": 1, "limit": 1}), cwd.path(), Some("s"), None).await);
@@ -1205,18 +1305,16 @@ sys.exit(0 if n else 1)
         assert_eq!(first["pathFilter"], json!(["."]));
         assert_eq!((first["ok"].clone(), first["status"].clone()), (json!(false), json!("partial")));
         assert_eq!(
-            (
-                first["results"][0]["filesChanged"].clone(),
-                first["results"][0]["filesChangedNextOffset"].clone(),
-                first["results"][0]["ignoredNextOffset"].clone()
-            ),
-            (json!(["src/a.ts"]), json!(1), json!(1))
+            (first["results"][0]["filesChanged"].clone(), first["results"][0]["filesChangedNextOffset"].clone(), first["results"][0]["ignoredCount"].clone()),
+            (json!(["src/a.ts"]), json!(1), json!(2))
+        );
+        let page = body(&t.execute(&json!({"action": "results", "paths": ["src/b.ts"], "offset": 0, "limit": 1}), cwd.path(), Some("s"), None).await);
+        assert_eq!(
+            (page["results"][0]["filesChanged"].clone(), page["results"][0]["filesChangedCount"].clone(), page["results"][0].get("ignoredCount")),
+            (json!(["src/b.ts"]), json!(1), None)
         );
         let page = body(&t.execute(&json!({"action": "results", "paths": ["src"], "offset": 1, "limit": 1}), cwd.path(), Some("s"), None).await);
-        assert_eq!(
-            (page["results"][0]["filesChanged"].clone(), page["results"][0]["filesChangedCount"].clone(), page["results"][0]["ignored"].clone()),
-            (json!(["src/b.ts"]), json!(2), json!(["src/y.ts"]))
-        );
+        assert_eq!((page["results"][0]["filesChanged"].clone(), page["results"][0]["filesChangedCount"].clone()), (json!(["src/b.ts"]), json!(2)));
         assert!(page["results"][0].get("filesChangedNextOffset").is_none());
         let unfiltered = body(&t.execute(&json!({"action": "results"}), cwd.path(), Some("s"), None).await);
         assert_eq!(unfiltered["scope"], json!(["src"]));
@@ -1243,12 +1341,15 @@ sys.exit(0 if n else 1)
             results: Some(vec![json!({"id": "biome", "filesChecked": 3, "diagnostics": [diag("src/a.ts", "r1"), diag("src/b.ts", "r2"), diag("lib/c.ts", "r1")], "filesChanged": ["src/a.ts"]})]),
             structural: Value::Null,
             unprocessed: vec![],
+            skipped: vec![],
         });
         let all = body(&t.execute(&json!({"action": "results", "limit": 2}), cwd.path(), Some("s"), None).await);
         assert_eq!((all["results"][0]["diagnosticsCount"].clone(), all["results"][0]["more"].clone()), (json!(3), json!(1)));
         assert!(all.get("engines").is_none(), "a results page omits the header");
         let filtered = body(&t.execute(&json!({"action": "results", "rules": ["r1"], "paths": ["src"]}), cwd.path(), Some("s"), None).await);
         assert_eq!(filtered["results"][0]["diagnosticsCount"], 1);
+        // A rules filter applies to every list: a list of files to format holds no row of r1.
+        assert!(filtered["results"][0].get("filesChanged").is_none(), "{filtered}");
         assert!(filtered["notes"][1].as_str().unwrap().contains("describe filtered rows"));
         assert!(t.recall(cwd.path(), Some("other")).is_none());
         t.reset_result_cache();
@@ -1488,10 +1589,14 @@ impl TidyTool {
         apply: bool,
         ignored: &std::collections::HashSet<String>,
         covered: &std::collections::HashSet<String>,
+        disabled: &[String],
     ) -> Result<Value, ToolError> {
-        let (_, groups) = load_rule_packs();
+        let (packs, _) = load_rule_packs();
+        let groups = enabled_groups(&packs, disabled);
         if groups.is_empty() {
-            return Ok(json!({"adapter": "none", "matches": [], "applied": [], "packs": [], "note": "no structural rule packs are installed"}));
+            let note =
+                if packs.is_empty() { "no structural rule packs are installed" } else { ".mixdog/tidy.json structural.disable turns off every rule pack" };
+            return Ok(json!({"adapter": "none", "matches": [], "applied": [], "packs": [], "note": note}));
         }
         // No fallback engine: an old or missing mixdog-graph fails the call with the rebuild remedy.
         let adapter =
@@ -1569,7 +1674,8 @@ impl TidyTool {
         // named here so it cannot look like a clean project.
         notes.extend(Self::outdated_graph_note(&d).await);
         notes.extend(unavailable_notes(&resolution.engines));
-        let unprocessed = unprocessed_files(&d.detected.files, d.detected.extensions.as_ref(), &resolution.engines, None, &[], run.cwd);
+        let Coverage { unprocessed, skipped } =
+            coverage(&d.detected.files, d.detected.extensions.as_ref(), &resolution.engines, None, &[], !run.engine_filter.is_empty(), run.cwd);
         let shadows = self.engine_shadows(&resolution.engines, run.cwd, &mut notes).await;
         Ok(build_tidy_report(ReportInput {
             action: "scan".into(),
@@ -1580,6 +1686,7 @@ impl TidyTool {
             scope: if run.scope.is_empty() { Value::Null } else { json!(run.scope) },
             engines: resolution.engines,
             unprocessed,
+            skipped,
             empty_paths: Self::empty_paths(&d.detected),
             notes,
             elapsed_ms: run.started.elapsed().as_millis() as u64,
@@ -1635,24 +1742,34 @@ impl TidyTool {
         options.extensions = d.detected.extensions.clone();
         options.host = Some(self.host.write_host());
         let structural_enabled = args.get("structural") != Some(&Value::Bool(false));
-        // Only the structural pass needs an extra preflight. The apply suite checks its own candidates.
+        // Only the structural pass needs a preflight; the apply pass then writes what it found.
         options.apply = apply && !structural_enabled;
         let mut suite = run_suite(&runnable, &options).await;
+        let config = &resolution.config.structural;
+        let kept_out: Vec<&String> = d.detected.files.iter().filter(|f| config.exclude.iter().any(|x| under(f, x))).collect();
         let structural = if structural_enabled {
             let engines_failed = suite.failed.iter().any(|f| *f);
-            let ignored = ignored_files(&suite.results, run.cwd);
+            let mut ignored = ignored_files(&suite.results, run.cwd);
+            ignored.extend(kept_out.iter().map(|f| match_file_key(f, run.cwd)));
             let covered = covered_languages(&suite, &runnable);
-            self.run_structural(run, &d, apply && !engines_failed, &ignored, &covered).await?
+            self.run_structural(run, &d, apply && !engines_failed, &ignored, &covered, &config.disable).await?
         } else {
             Value::Null
         };
         if apply && structural_enabled {
-            options.apply = true;
-            suite = apply_after_preflight(suite, &runnable, &options).await;
+            let touched = structural["applied"].as_array().into_iter().flatten().filter_map(|a| a["file"].as_str()).map(str::to_owned).collect();
+            suite = apply_after_preflight(suite, &runnable, options, touched).await;
         }
         append_not_run(&mut suite, &runnable);
         let ran = engines_that_ran(&suite, &runnable, &engine_files, d.detected.extensions.as_ref());
-        let unprocessed = unprocessed_files(&d.detected.files, d.detected.extensions.as_ref(), &resolution.engines, Some(&suite), &excluded, run.cwd);
+        let Coverage { unprocessed, mut skipped } =
+            coverage(&d.detected.files, d.detected.extensions.as_ref(), &resolution.engines, Some(&suite), &excluded, !run.engine_filter.is_empty(), run.cwd);
+        if d.detected.filtered_out > 0 {
+            skipped.push(json!({"reason": "the languages filter leaves them out", "count": d.detected.filtered_out}));
+        }
+        if structural_enabled && !kept_out.is_empty() {
+            skipped.push(json!({"reason": "structural rules: .mixdog/tidy.json structural.exclude", "count": kept_out.len()}));
+        }
         let results = suite.results;
         let languages: Vec<Value> = d.detected.languages.iter().map(|(l, n)| json!({"id": l, "files": n})).collect();
         let mut cached = CachedRun {
@@ -1664,6 +1781,7 @@ impl TidyTool {
             results: Some(results.clone()),
             structural: structural.clone(),
             unprocessed: unprocessed.clone(),
+            skipped: skipped.clone(),
         };
         let mut notes: Vec<String> = Vec::new();
         if action == "fix" && !apply {
@@ -1676,16 +1794,15 @@ impl TidyTool {
             summarize_function_lengths(self.host.outline_source().as_ref(), run.cwd, &d.detected.files, &run.cancel.cloned().unwrap_or_default()).await;
         let working_tree = self.split_run_findings(run, &results, &structural).await;
         notes.extend(unavailable_notes(&resolution.engines));
-        let shadows = self.engine_shadows(&resolution.engines, run.cwd, &mut notes).await;
         let mut report = build_tidy_report(ReportInput {
             ran,
             unprocessed,
+            skipped,
             empty_paths: Self::empty_paths(&d.detected),
             action: action.into(),
             languages,
             language_source: d.detected.source.into(),
             policy: policy_json(&resolution.policy),
-            shadows,
             working_tree,
             results: Some(results),
             structural,
@@ -1720,28 +1837,23 @@ impl TidyTool {
         let rules = list(args, "rules");
         // The stored rows are filtered as the disk would match them (on Windows, in any letter
         // case), whether or not their files are still there.
-        let fold = |path: &str| if cfg!(windows) { path.to_lowercase() } else { path.to_owned() };
-        let prefixes: Vec<String> = run.scope.iter().map(|p| fold(p.trim_end_matches('/'))).collect();
         let cwd = run.cwd;
-        let matches_path = |file: &str| {
-            let path = fold(&match_file_key(file, cwd));
-            prefixes.is_empty() || prefixes.iter().any(|p| p.is_empty() || p == "." || path == *p || path.starts_with(&format!("{p}/")))
-        };
+        let matches_path = |file: &str| run.scope.is_empty() || run.scope.iter().any(|p| under(&match_file_key(file, cwd), p));
         let matches_row = |row: &Value| {
             let rule = row.get("ruleId").filter(|v| !v.is_null()).or_else(|| row.get("code")).and_then(Value::as_str).unwrap_or("");
             (rules.is_empty() || rules.iter().any(|r| r == rule)) && matches_path(row["file"].as_str().unwrap_or(""))
         };
+        // A file list holds no rule's rows: a rules filter leaves it out.
+        let matches_listed = |file: &str| rules.is_empty() && matches_path(file);
         let mut structural = if args.get("structural") == Some(&Value::Bool(false)) { Value::Null } else { cached.structural.clone() };
-        let filtered = !rules.is_empty() || !prefixes.is_empty();
+        let filtered = !rules.is_empty() || !run.scope.is_empty();
         if filtered {
-            results = results.map(|rs| rs.into_iter().map(|r| filter_engine_row(r, &matches_row, &matches_path)).collect());
+            results = results.map(|rs| rs.into_iter().map(|r| filter_engine_row(r, &matches_row, &matches_listed)).collect());
             if !structural.is_null() {
                 structural["matches"] = json!(structural["matches"].as_array().into_iter().flatten().filter(|m| matches_row(m)).cloned().collect::<Vec<_>>());
-                if !prefixes.is_empty() {
-                    for field in ["applied", "rejected"] {
-                        if let Some(rows) = structural.get_mut(field).and_then(Value::as_array_mut) {
-                            rows.retain(|row| row["file"].as_str().is_some_and(matches_path));
-                        }
+                for field in ["applied", "rejected"] {
+                    if let Some(rows) = structural.get_mut(field).and_then(Value::as_array_mut) {
+                        rows.retain(|row| row["file"].as_str().is_some_and(matches_listed));
                     }
                 }
             }
@@ -1754,7 +1866,7 @@ impl TidyTool {
             .unprocessed
             .iter()
             .filter_map(|group| {
-                let files: Vec<Value> = group["files"].as_array().into_iter().flatten().filter(|f| matches_path(f.as_str().unwrap_or(""))).cloned().collect();
+                let files: Vec<Value> = group["files"].as_array().into_iter().flatten().filter(|f| matches_listed(f.as_str().unwrap_or(""))).cloned().collect();
                 let mut group = group.clone();
                 group["count"] = json!(files.len());
                 group["files"] = json!(files);
@@ -1767,6 +1879,8 @@ impl TidyTool {
             results,
             structural,
             unprocessed,
+            // Counts of files no list names cannot be filtered.
+            skipped: if filtered { Vec::new() } else { cached.skipped.clone() },
             scope: json!(cached.scope),
             languages: cached.languages.clone(),
             language_source: cached.language_source.clone(),

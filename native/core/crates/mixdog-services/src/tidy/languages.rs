@@ -164,6 +164,8 @@ pub struct Detected {
     pub empty_paths: Vec<(String, String)>,
     pub source: &'static str,
     pub extensions: Option<HashMap<String, String>>,
+    /// Listed files of a known language the caller's language filter left out.
+    pub filtered_out: usize,
 }
 
 /// Files of the requested languages, in scope order, classified with the same table detection used.
@@ -562,8 +564,10 @@ pub async fn detect_languages(
     let extensions = graph_langs.map(|g| &g.extensions);
     let language_of = |rel: &str| language_with(rel, extensions);
     let files = listing.files.clone();
+    let known = files.iter().filter(|f| !language_of(f).is_empty()).count();
     let filtered: Vec<String> =
         if language_filter.is_empty() { files } else { files.into_iter().filter(|f| language_filter.contains(&language_of(f))).collect() };
+    let filtered_out = known - filtered.iter().filter(|f| !language_of(f).is_empty()).count();
     let counts = language_counts(&filtered, &language_of);
     let links = listing.links.clone();
     let empty_paths = empty_path_reasons(processes, cwd, paths, &filtered, language_filter, listing, &language_of).await?;
@@ -574,5 +578,6 @@ pub async fn detect_languages(
         empty_paths,
         source: if extensions.is_some() { "graph-binary" } else { "git" },
         extensions: extensions.cloned(),
+        filtered_out,
     })
 }

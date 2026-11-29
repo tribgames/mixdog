@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { Download, Upload, X } from 'lucide-react';
 import type { DesktopApi, DesktopLocalPathEntry } from '../shared/contract';
 import { confirmText } from './confirm-text';
-import { showDesktopToast } from './desktop-toasts';
+import { showDesktopToast, showErrorToast } from './desktop-toasts';
 import { errorMessageText } from './ErrorNotice';
 import { openConfirmedFile } from './file-launch-confirmation';
 import { confirmAction } from './app-confirm';
@@ -184,7 +184,9 @@ export async function downloadAndOpenServerFile(
     await openConfirmedFile((confirmedPath) => (confirmedPath ? open(path, confirmedPath) : open(path)));
   } catch (error) {
     if (error instanceof ServerTransferCancelledError) return;
-    showDesktopToast(t('Unable to download the file: {{error}}', { error: errorMessageText(error) }), 'error');
+    showErrorToast(t('Unable to download the file'), error, {
+      action: { label: t('Try again'), run: () => void downloadAndOpenServerFile(projectPath, relPath, accessToken) },
+    });
   } finally {
     transfer.done();
   }

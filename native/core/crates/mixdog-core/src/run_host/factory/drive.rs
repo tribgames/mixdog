@@ -1394,6 +1394,7 @@ async fn drive(
                 }
                 progress_pub.error();
                 let data = if failure.carried_report.is_empty() { Value::Null } else { json!({ "carriedReport": failure.carried_report }) };
+                let data = mixdog_core_session::session::failure_record::with_skipped_fallbacks(data, failure.skipped_fallbacks);
                 // A provider's refusal keeps what `turnFailureRecord` reads off it: kind, status, code, retry advice and
                 // reset (`provider_turn_error`), named for the provider the run ended on; any other failure is its message.
                 if let AgentError::Provider(error) = &failure.error {
@@ -1402,6 +1403,14 @@ async fn drive(
                 // The guard's refusal reads as `Session state changed unexpectedly.` (`err-text.mjs:274`, by its code).
                 if matches!(failure.error, AgentError::PrefixMutation(_)) {
                     return failed("Session state changed unexpectedly.".to_owned(), data);
+                }
+                if matches!(failure.error, AgentError::CompactFailed(_)) {
+                    let mut fields = match data {
+                        Value::Object(fields) => fields,
+                        _ => serde_json::Map::new(),
+                    };
+                    fields.insert("failureReason".into(), Value::String(mixdog_agent::agent_tool::flow::worker_turns::COMPACT_FAILED_FAILURE.into()));
+                    return failed(failure.error.to_string(), Value::Object(fields));
                 }
                 return failed(failure.error.to_string(), data);
             }

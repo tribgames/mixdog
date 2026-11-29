@@ -607,6 +607,11 @@ pub enum ProxyAnswer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "codegen", ts(optional))]
         complete: Option<bool>,
+        /// Why `models` are not the PC's whole answer, as its latest listing stated it; `shouldRetry` is `false` when the PC
+        /// tells it (the user can act on it). Absent when they are, or when no cause is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        reason: Option<ProxyFailure>,
     },
     #[serde(rename_all = "camelCase")]
     Usable { usable: bool },

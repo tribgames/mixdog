@@ -195,12 +195,8 @@ async fn a_capacity_refusal_moves_to_the_next_candidate() {
         content: "  answer \n".into(),
         model: Some("served-model".into()),
         usage: Some(json!({ "input_tokens": 11, "output_tokens": 5 })),
-        citations: vec![
-            json!({ "uri": " https://a.example/x ", "name": "A" }),
-            json!({ "url": "https://a.example/x", "title": "dup" }),
-            json!({ "title": "no url" }),
-        ],
-        web_search_calls: vec![json!({ "action": { "query": "q1", "url": "https://b.example/", "urls": ["https://c.example/"] } })],
+        citations: vec![json!({ "uri": " https://a.com/x ", "name": "A" }), json!({ "url": "https://a.com/x", "title": "dup" }), json!({ "title": "no url" })],
+        web_search_calls: vec![json!({ "action": { "query": "q1", "url": "https://b.com/", "urls": ["https://sub.b.com/"] } })],
     };
     let (search, sender) = search_with(
         vec![candidate("openai-oauth", SearchFamily::Openai), candidate("anthropic", SearchFamily::Anthropic)],
@@ -212,8 +208,8 @@ async fn a_capacity_refusal_moves_to_the_next_candidate() {
     assert_eq!(result.model.as_deref(), Some("served-model"));
     assert_eq!(result.usage, Some(json!({ "input_tokens": 11, "output_tokens": 5 })));
     let urls: Vec<_> = result.citations.iter().map(|c| (c.url.as_str(), c.title.as_str())).collect();
-    assert_eq!(urls, [("https://a.example/x", "A"), ("https://b.example/", "q1"), ("https://c.example/", "q1")]);
-    assert_eq!(result.calls[0].urls, ["https://b.example/", "https://c.example/"]);
+    assert_eq!(urls, [("https://a.com/x", "A"), ("https://b.com/", "q1"), ("https://sub.b.com/", "q1")]);
+    assert_eq!(result.calls[0].urls, ["https://b.com/", "https://sub.b.com/"]);
     let calls = sender.calls.lock().unwrap();
     assert_eq!(calls[0].tool, json!({ "type": "web_search", "search_context_size": "high", "filters": { "allowed_domains": ["a.com", "b.com"] } }));
     assert_eq!(calls[0].include, ["web_search_call.action.sources"]);
@@ -221,6 +217,47 @@ async fn a_capacity_refusal_moves_to_the_next_candidate() {
     assert_eq!(calls[1].tool, json!({ "type": "web_search_20250305", "name": "web_search", "max_uses": 7, "allowed_domains": ["a.com", "b.com"] }));
     assert!(calls[1].include.is_empty());
     assert_eq!(calls[1].user, "the prompt");
+}
+
+#[tokio::test]
+async fn anthropic_max_uses_clamps_max_results() {
+    let (search, sender) = search_with(
+        vec![candidate("anthropic", SearchFamily::Anthropic)],
+        vec![Ok(HostedSearchReply::default()), Ok(HostedSearchReply::default()), Ok(HostedSearchReply::default())],
+    );
+    let mut high = request(None);
+    high.max_results = 20;
+    let mut low = request(None);
+    low.max_results = 2;
+    let mut zero = request(None);
+    zero.max_results = 0;
+    search.search(high, CancellationToken::new()).await.unwrap();
+    search.search(low, CancellationToken::new()).await.unwrap();
+    search.search(zero, CancellationToken::new()).await.unwrap();
+    let calls = sender.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].tool["max_uses"], json!(10));
+    assert_eq!(calls[1].tool["max_uses"], json!(2));
+    assert_eq!(calls[2].tool["max_uses"], json!(5));
+}
+
+#[tokio::test]
+async fn gemini_site_filter_removes_off_domain_citations() {
+    let reply = HostedSearchReply {
+        content: "Docs answer".into(),
+        citations: vec![
+            json!({ "url": "https://docs.rs/reqwest", "title": "reqwest" }),
+            json!({ "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", "title": "docs.rs" }),
+            json!({ "url": "https://other.example/noise", "title": "Other" }),
+        ],
+        web_search_calls: vec![json!({ "action": { "query": "reqwest", "urls": ["https://docs.rs/tokio", "https://spam.example/x"] } })],
+        ..HostedSearchReply::default()
+    };
+    let (search, _) = search_with(vec![candidate("gemini", SearchFamily::Gemini)], vec![Ok(reply)]);
+    let result = search.search(request(Some("docs.rs")), CancellationToken::new()).await.unwrap();
+    let urls: Vec<&str> = result.citations.iter().map(|c| c.url.as_str()).collect();
+    assert_eq!(urls, ["https://docs.rs/reqwest", "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", "https://docs.rs/tokio",]);
+    assert_eq!(result.calls[0].urls, ["https://docs.rs/tokio"]);
 }
 
 #[tokio::test]

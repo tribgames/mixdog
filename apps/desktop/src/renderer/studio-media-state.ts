@@ -14,7 +14,7 @@ import {
   type MediaKind,
   type StudioApi,
 } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
+import { rawNotice, type ScreenNotice } from './ErrorNotice';
 
 const ASSET_PAGE_SIZE = 60;
 /** Pages an external-change sync reads looking for the loaded set. */
@@ -459,7 +459,7 @@ export function useStudioMediaJobs({
   assets: MediaAsset[];
   referenceStore?: StudioReferenceStore;
   refreshAssetKind: (kind: MediaKind) => Promise<MediaAsset[]>;
-  setError: Dispatch<SetStateAction<string>>;
+  setError: Dispatch<SetStateAction<ScreenNotice>>;
 }) {
   const [jobs, setJobs] = useState<StudioMediaJob[]>([]);
   const jobsRef = useRef<StudioMediaJob[]>([]);
@@ -509,11 +509,12 @@ export function useStudioMediaJobs({
                 ...entry,
                 status: 'failed' as const,
                 error: t('Lost track of this run — the runtime restarted.'),
+                errorWorded: true,
               };
             })
           );
         } catch (reason) {
-          if (!stopped) setError(errorMessage(reason));
+          if (!stopped) setError(rawNotice(reason));
         }
       })();
     };
@@ -531,7 +532,7 @@ export function useStudioMediaJobs({
           else recordFirstNullRead(id, 'absent');
         },
         (reason: unknown) => {
-          if (!stopped) setError(errorMessage(reason));
+          if (!stopped) setError(rawNotice(reason));
         }
       );
     };
@@ -569,10 +570,10 @@ export function useStudioMediaJobs({
     for (const id of ids) if (firstNullReads.has(id)) armSecondRead(id);
     const unsubscribe = sections.subscribe('mediaJobs', follow);
     const unsubscribeFeedErrors = sections.onFeedError((feedId, message) => {
-      if (!stopped && ids.some((id) => `media:${id}` === feedId)) setError(message);
+      if (!stopped && ids.some((id) => `media:${id}` === feedId)) setError(rawNotice(message));
     });
     void sections.ready().then(follow, (reason: unknown) => {
-      if (!stopped) setError(errorMessage(reason));
+      if (!stopped) setError(rawNotice(reason));
     });
     return () => {
       stopped = true;

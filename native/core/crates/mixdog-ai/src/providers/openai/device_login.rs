@@ -74,13 +74,13 @@ fn classify_poll(status: u16, body: &[u8]) -> Poll<JsonValue> {
     if (200..300).contains(&status) {
         return match serde_json::from_slice(body) {
             Ok(granted) => Poll::Granted(granted),
-            Err(_) => Poll::Fatal(failed("device_auth", format!("[openai-oauth] device auth failed with status {status}"))),
+            Err(_) => Poll::Fatal(failed("device_auth", format!("OpenAI OAuth device sign-in failed with status {status}"))),
         };
     }
     if status == 403 || status == 404 {
         return Poll::Pending;
     }
-    Poll::Fatal(failed("device_auth", format!("[openai-oauth] device auth failed with status {status}")))
+    Poll::Fatal(failed("device_auth", format!("OpenAI OAuth device sign-in failed with status {status}")))
 }
 
 #[async_trait]
@@ -108,13 +108,13 @@ impl LoginFlow for OpenAiDeviceLogin {
             return self.browser.start().await;
         }
         if !started.ok() {
-            return Err(LoginError::Failed(failed("device_auth", format!("[openai-oauth] device code request failed with status {}", started.status))));
+            return Err(LoginError::Failed(failed("device_auth", format!("OpenAI OAuth device code request failed with status {}", started.status))));
         }
         let body = started.json().unwrap_or(JsonValue::Null);
         let user_code = [field_text(body.get("user_code")), field_text(body.get("usercode"))].into_iter().find(|code| !code.is_empty()).unwrap_or_default();
         let device_auth_id = field_text(body.get("device_auth_id"));
         if user_code.is_empty() || device_auth_id.is_empty() {
-            return Err(LoginError::Failed(failed("device_auth", "[openai-oauth] device code response missing user_code or device_auth_id")));
+            return Err(LoginError::Failed(failed("device_auth", "OpenAI OAuth device code response is missing user_code or device_auth_id")));
         }
         let interval = field_text(body.get("interval")).parse::<f64>().ok().filter(|seconds| seconds.is_finite() && *seconds > 0.0);
         // A wait never outlasts the login window, so a larger interval is the window (and cannot overflow a Duration).
@@ -223,13 +223,13 @@ mod tests {
         assert!(matches!(
             refused,
             Err(LoginError::Failed(LoginFailure::Failed { message, .. }))
-                if message == "[openai-oauth] device code request failed with status 500"
+                if message == "OpenAI OAuth device code request failed with status 500"
         ));
         let missing = flow(Scripted::new(&[(200, r#"{"user_code":"X"}"#)]), &dir).start().await;
         assert!(matches!(
             missing,
             Err(LoginError::Failed(LoginFailure::Failed { message, .. }))
-                if message == "[openai-oauth] device code response missing user_code or device_auth_id"
+                if message == "OpenAI OAuth device code response is missing user_code or device_auth_id"
         ));
     }
 
@@ -240,7 +240,7 @@ mod tests {
         let states = finish(session.as_ref()).await;
         assert!(matches!(
             states.last(),
-            Some(LoginState::Failed(LoginFailure::Failed { message, .. })) if message == "[openai-oauth] device auth failed with status 500"
+            Some(LoginState::Failed(LoginFailure::Failed { message, .. })) if message == "OpenAI OAuth device sign-in failed with status 500"
         ));
     }
 }

@@ -122,6 +122,10 @@ impl JobStarter {
         Self { board, sessions, turns, admission, starts, status_changed }
     }
 
+    pub fn board(&self) -> JobBoard {
+        self.board.clone()
+    }
+
     /// `startJob`: registers the job and runs `run` as its work once the agent lane admits it.
     /// What `run` returns completes the job; its failure fails it; a job cancelled before its
     /// work starts runs nothing.

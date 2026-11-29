@@ -47,7 +47,7 @@ pub struct WorkerRow {
     pub hung_diagnostic: Option<String>,
     /// Working, or waiting on the user.
     pub active: bool,
-    /// Sort stamp (ISO-8601) for the inactive tail.
+    /// Sort stamp (epoch ms or ISO-8601) for the inactive tail.
     pub stamp: String,
 }
 
@@ -202,12 +202,60 @@ fn compact_iso(value: &str) -> String {
     JsRegex::new_static(r"\.\d+Z$", "").replace_all_with(&replaced, |_| "Z".to_owned())
 }
 
+const ACTIVE_RUNTIME_STAGES: [&str; 15] = [
+    "connecting",
+    "requesting",
+    "streaming",
+    "tool_running",
+    "resource_wait",
+    "running",
+    "cancelling",
+    "waiting-for-turn",
+    "admitted",
+    "opening",
+    "counting-before-open",
+    "counting-after-open",
+    "starting",
+    "started",
+    "spawning",
+];
+
+fn is_active_stage(stage: &str) -> bool {
+    ACTIVE_RUNTIME_STAGES.iter().any(|s| s.eq_ignore_ascii_case(stage))
+}
+
+fn normalize_stage_phrase(text: &str) -> String {
+    text.js_trim().replace('_', " ").to_lowercase()
+}
+
+fn stamp_ms(raw: &str) -> Option<i64> {
+    let text = raw.js_trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(ms) = text.parse::<i64>() {
+        return (ms > 0).then_some(ms);
+    }
+    let parsed = mixdog_js::time::date_parse(text);
+    (parsed.is_finite() && parsed > 0.0).then_some(parsed as i64)
+}
+
 fn worker_line(w: &WorkerRow) -> String {
     let status = w.status.as_deref().filter(|s| !s.is_empty()).unwrap_or("idle");
-    let stage = w.stage.as_deref().filter(|s| !s.is_empty() && *s != status).map(|s| format!("/{s}")).unwrap_or_default();
+    let raw_stage = w.stage.as_deref().filter(|s| !s.is_empty());
+    let stage = raw_stage.filter(|s| *s != status).map(|s| format!("/{s}")).unwrap_or_default();
     let progress = one_line(w.last_progress.as_deref().unwrap_or_default());
-    let summary = if progress.js_len() > 60 { format!("{}…", mixdog_js::slice_utf16(&progress, 59)) } else { progress };
-    let summary = if summary.is_empty() { String::new() } else { format!("  {summary}") };
+    let redundant = progress.is_empty()
+        || progress.eq_ignore_ascii_case("unknown")
+        || progress.eq_ignore_ascii_case(status)
+        || raw_stage.is_some_and(|s| progress.eq_ignore_ascii_case(s));
+    let summary = if redundant {
+        String::new()
+    } else if progress.js_len() > 60 {
+        format!("  {}…", mixdog_js::slice_utf16(&progress, 59))
+    } else {
+        format!("  {progress}")
+    };
     let silence = one_line(w.tool_silent_for.as_deref().unwrap_or_default());
     let silence = if silence.is_empty() { String::new() } else { format!("  tool_silent_for: {silence}") };
     let hung = one_line(w.hung_diagnostic.as_deref().unwrap_or_default());
@@ -233,7 +281,7 @@ fn inactive_section<T>(label: &str, rows: &[&T], render: fn(&T) -> String, tag_o
         Some(m) => m.iter().map(|r| **r).collect(),
         None => rows.to_vec(),
     };
-    pool.sort_by(|a, b| stamp_of(b).cmp(stamp_of(a)));
+    pool.sort_by(|a, b| stamp_ms(stamp_of(b)).cmp(&stamp_ms(stamp_of(a))).then_with(|| stamp_of(b).cmp(stamp_of(a))));
     let take = if matched.is_some() { ROSTER_MATCH_CAP } else { ROSTER_TAIL };
     let shown: Vec<&T> = pool.into_iter().take(take).collect();
     let shown_filter = mixdog_js::js_words(filter).collect::<Vec<_>>().join(" ");
@@ -285,15 +333,35 @@ fn task_diagnostic_lines(v: &TaskView) -> Vec<String> {
     if let Some(fast) = v.fast {
         lines.push(format!("fast: {}", if fast { "on" } else { "off" }));
     }
-    if v.stage.as_deref().is_some_and(|s| !s.is_empty()) || v.worker_status.as_deref().is_some_and(|s| !s.is_empty()) {
-        lines.push(format!(
-            "worker: {}/{}",
-            v.worker_status.as_deref().filter(|s| !s.is_empty()).unwrap_or("unknown"),
-            v.stage.as_deref().filter(|s| !s.is_empty()).unwrap_or("unknown")
-        ));
+    let raw_stage = v.stage.as_deref().filter(|s| !s.is_empty());
+    let raw_status = v.worker_status.as_deref().filter(|s| !s.is_empty());
+    let raw_worker_stage = v.worker_stage.as_deref().filter(|s| !s.is_empty());
+    let effective_stage = match (raw_stage, raw_worker_stage) {
+        (Some(s), Some(ws)) if (!is_active_stage(s) && is_active_stage(ws)) || s.eq_ignore_ascii_case("unknown") => Some(ws),
+        (Some(s), _) => Some(s),
+        (None, ws) => ws,
+    };
+    let shown_status = match (raw_status, effective_stage) {
+        (None | Some("idle" | "unknown"), Some(stage)) if is_active_stage(stage) => Some("running"),
+        (status, _) => status,
+    };
+    if effective_stage.is_some() || shown_status.is_some() {
+        lines.push(format!("worker: {}/{}", shown_status.unwrap_or("unknown"), effective_stage.unwrap_or("unknown")));
     }
-    put(&mut lines, "worker_stage", &v.worker_stage);
-    put(&mut lines, "last_progress", &v.last_progress);
+    let stage_norm = effective_stage.map(normalize_stage_phrase);
+    if let Some(ws) = raw_worker_stage
+        && effective_stage.is_none_or(|s| !s.eq_ignore_ascii_case(ws))
+    {
+        lines.push(format!("worker_stage: {ws}"));
+    }
+    let mut shown_progress: Option<String> = None;
+    if let Some(lp) = v.last_progress.as_deref().filter(|s| !s.is_empty()) {
+        let lp_norm = normalize_stage_phrase(lp);
+        if lp_norm != "unknown" && stage_norm.as_deref() != Some(lp_norm.as_str()) {
+            lines.push(format!("last_progress: {lp}"));
+            shown_progress = Some(lp_norm);
+        }
+    }
     if let Some(s) = v.silent_for_secs {
         lines.push(format!("silent_for: {s}s"));
     }
@@ -302,7 +370,12 @@ fn task_diagnostic_lines(v: &TaskView) -> Vec<String> {
     if let Some(n) = v.queued_followups {
         lines.push(format!("queued_followups: {n}"));
     }
-    put(&mut lines, "diagnostic", &v.diagnostic);
+    if let Some(diag) = v.diagnostic.as_deref().filter(|s| !s.is_empty()) {
+        let diag_norm = normalize_stage_phrase(diag);
+        if diag_norm != "unknown" && stage_norm.as_deref() != Some(diag_norm.as_str()) && shown_progress.as_deref() != Some(diag_norm.as_str()) {
+            lines.push(format!("diagnostic: {diag}"));
+        }
+    }
     if let Some(s) = v.started_at.as_deref().map(compact_iso).filter(|s| !s.is_empty()) {
         lines.push(format!("started: {s}"));
     }
@@ -365,6 +438,7 @@ pub fn render_queued(v: &QueuedView) -> String {
     let mut lines = vec!["agent message queued".to_owned()];
     if v.reused {
         lines.push("reused: true".to_owned());
+        lines.push("note: reused open session — brief queued behind running work, prior context kept; close first for a fresh session".to_owned());
     }
     if v.resumed {
         lines.push("resumed: true".to_owned());
@@ -429,6 +503,12 @@ pub fn render(reply: &AgentReply, list_filter: &str) -> String {
     }
 }
 
+/// Whether an `agent` call may change something: every type but the views `list`, `status` and `read`, which show the
+/// jobs as they stand; a type it does not know counts as a change.
+pub fn agent_call_mutates(args: &JsonValue) -> bool {
+    !matches!(args.get("type").and_then(Value::as_str), Some("list" | "status" | "read"))
+}
+
 pub struct AgentTool {
     spec: ToolSpec,
     port: Arc<dyn AgentPort>,
@@ -457,12 +537,17 @@ impl Tool for AgentTool {
         if matches!(kind, "spawn" | "send") && self.facts.is_heartbeat(&ctx.thread_id).await {
             return Err(refused("heartbeat", format!("agent: {HEARTBEAT_NO_HANDOFF}")));
         }
-        // `attachmentParts` and `skillSelection` are never the model's to set: only the resolved
-        // `attachments` reach the agent's turn, and its skills are selected from its prompt.
+        // `attachmentParts`, `skillSelection`, and cross-session scope overrides are never the
+        // model's to set: only resolved `attachments` reach the turn, skills come from its prompt,
+        // and model calls stay scoped to their own session.
         let mut rest = args.clone();
         let attachments = rest.as_object_mut().and_then(|o| {
             o.shift_remove("attachmentParts");
             o.shift_remove("skillSelection");
+            o.shift_remove("scope");
+            o.shift_remove("terminal");
+            o.shift_remove("term");
+            o.shift_remove("allTerminals");
             o.shift_remove("attachments")
         });
         let attachment_parts = match &attachments {
@@ -663,5 +748,91 @@ mod tests {
         let content =
             ContentView { tag: Some("w".into()), provider: Some("p".into()), model: Some("m".into()), content: "hi".into(), ..ContentView::default() };
         assert_eq!(render(&AgentReply::Content(content), ""), "agent result tag=w p/m\nhi");
+    }
+
+    #[test]
+    fn reused_queued_spawn_prints_follow_up_note() {
+        let queued = QueuedView { reused: true, tag: Some("w".into()), session_id: Some("s".into()), queue_depth: Some(2), ..QueuedView::default() };
+        let out = render_queued(&queued);
+        assert!(out.contains("reused: true"), "{out}");
+        assert!(out.contains("reused open session"), "{out}");
+        assert!(out.contains("close first for a fresh session"), "{out}");
+    }
+
+    #[test]
+    fn roster_omits_unknown_and_redundant_stage_progress() {
+        let mut w_unknown = worker("a", "idle", false, "1000");
+        w_unknown.last_progress = Some("unknown".into());
+        let mut w_echo = worker("b", "running", true, "2000");
+        w_echo.stage = Some("tool_running".into());
+        w_echo.last_progress = Some("tool_running".into());
+        let out = render_roster(&[w_unknown, w_echo], &[], "");
+        assert!(!out.contains("unknown"), "{out}");
+        assert!(out.contains("- b  running/tool_running\n"), "{out}");
+        assert!(out.contains("- a  idle"), "{out}");
+    }
+
+    #[test]
+    fn roster_sorts_mixed_epoch_ms_and_iso_stamps_chronologically() {
+        let workers = vec![
+            worker("older-iso", "idle", false, "2026-11-01T00:00:00.000Z"),
+            worker("newer-ms", "idle", false, "1794000000000"),
+            worker("newest-iso", "idle", false, "2026-11-10T00:00:00.000Z"),
+        ];
+        let out = render_roster(&workers, &[], "");
+        let pos = |name: &str| out.find(name).unwrap_or_else(|| panic!("missing {name} in {out}"));
+        assert!(pos("newest-iso") < pos("newer-ms") && pos("newer-ms") < pos("older-iso"), "{out}");
+    }
+
+    #[test]
+    fn status_card_reconciles_active_stage_and_omits_redundant_or_unknown_lines() {
+        let view = TaskView {
+            task_id: "t1".into(),
+            status: Some("running".into()),
+            kind: Some("send".into()),
+            tag: Some("w".into()),
+            session_id: Some("s1".into()),
+            worker_status: Some("idle".into()),
+            stage: Some("idle".into()),
+            worker_stage: Some("tool_running".into()),
+            last_progress: Some("tool running".into()),
+            diagnostic: Some("tool running".into()),
+            ..TaskView::default()
+        };
+        let out = render_task(&view, true);
+        assert!(out.contains("worker: running/tool_running"), "{out}");
+        assert!(!out.contains("worker: idle/"), "{out}");
+        assert!(!out.contains("worker_stage:"), "{out}");
+        assert!(!out.contains("last_progress:"), "{out}");
+        assert!(!out.contains("diagnostic:"), "{out}");
+
+        let unknown_view = TaskView {
+            task_id: "t2".into(),
+            status: Some("running".into()),
+            worker_status: Some("idle".into()),
+            stage: Some("unknown".into()),
+            worker_stage: Some("opening".into()),
+            last_progress: Some("unknown".into()),
+            diagnostic: Some("unknown".into()),
+            ..TaskView::default()
+        };
+        let out = render_task(&unknown_view, true);
+        assert!(out.contains("worker: running/opening"), "{out}");
+        assert!(!out.contains("unknown"), "{out}");
+    }
+
+    #[test]
+    fn agent_schema_documents_cancel_closes_and_exposes_model_args() {
+        let def: Value = serde_json::from_str(include_str!("defs/agent.json")).expect("valid agent.json");
+        let props = def["inputSchema"]["properties"].as_object().unwrap();
+        let types = props["type"]["enum"].as_array().expect("type enum");
+        assert!(types.iter().any(|v| v == "spawn") && types.iter().any(|v| v == "cancel"));
+        for key in ["sessionId", "force", "recover"] {
+            assert!(props.contains_key(key), "missing {key} in agent.json");
+        }
+        for forbidden in ["scope", "terminal", "term", "allTerminals"] {
+            assert!(!props.contains_key(forbidden), "cross-session {forbidden} should not be in agent.json");
+        }
+        assert_eq!(def["inputSchema"]["additionalProperties"], Value::Bool(false));
     }
 }

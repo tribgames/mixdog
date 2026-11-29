@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use mixdog_tools::orch::agent::AgentReply;
 use serde_json::Value;
 
+use super::flow::worker_turns::COMPACT_FAILED_FAILURE;
 use super::host::DispatchOptions;
 use super::host::Environment;
 use super::host::Prepared;
@@ -155,6 +156,9 @@ impl TagResume {
     /// Errors when only its working directory is gone and the caller named no existing one.
     /// Call inside [`Self::serialized`] for this tag.
     pub async fn resume_tag(&self, tag: &str, session_id: &str, request: ResumeRequest<'_>) -> Result<Option<AgentReply>, String> {
+        if self.registry.worker_row(session_id).is_some_and(|row| row.failure_reason == COMPACT_FAILED_FAILURE) {
+            return Ok(None);
+        }
         let Some(found) = self.registry.resumable_tag_session(tag, session_id, &request.caller.scope).await? else {
             return Ok(None);
         };

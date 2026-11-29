@@ -170,7 +170,7 @@ impl Engine {
         let Some(records) = self.grid.get(&lower) else {
             return Err(Failure::unsupported(format!("sheet \"{sheet}\" is not in this workbook")));
         };
-        let Some(record) = records.get(reference) else { return Ok(Cell::Text(String::new())) };
+        let Some(record) = records.get(reference) else { return Ok(Cell::Null) };
         let Some(formula) = &record.formula else {
             self.computed.borrow_mut().insert(key, record.value.clone());
             return Ok(record.value.clone());
@@ -434,4 +434,43 @@ pub fn recalculate_portable_workbook<P: WriteProof>(
         answer.extend(fields);
     }
     Ok(Value::Object(answer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_cell_is_null_so_counta_and_isblank_distinguish_empty_text() {
+        let mut package = Package::new();
+        package.set(
+            "xl/workbook.xml",
+            r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+        );
+        package.set(
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+        );
+        package.set(
+            "xl/worksheets/sheet1.xml",
+            concat!(
+                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+                r#"<row r="1"><c r="B1"><f>""</f><v></v></c><c r="C1"><f>COUNTA(B1)</f><v></v></c></row>"#,
+                r#"<row r="2"><c r="C2"><f>COUNTA(A1)</f><v></v></c></row>"#,
+                r#"<row r="3"><c r="C3"><f>COUNTBLANK(B1)</f><v></v></c></row>"#,
+                r#"<row r="4"><c r="C4"><f>ISBLANK(A1)</f><v></v></c></row>"#,
+                r#"<row r="5"><c r="C5"><f>ISBLANK(B1)</f><v></v></c></row>"#,
+                r#"</sheetData></worksheet>"#,
+            ),
+        );
+        let report = recalculate_engine_package(&mut package).expect("recalculate");
+        assert_eq!(report["status"], "success", "{report}");
+        let records = cell_records(&package.text("xl/worksheets/sheet1.xml"), &[], None);
+        let value_of = |cell: &str| records.iter().find(|r| r.reference == cell).expect(cell).value.clone();
+        assert_eq!(value_of("C1"), CellValue::Number(1.0));
+        assert_eq!(value_of("C2"), CellValue::Number(0.0));
+        assert_eq!(value_of("C3"), CellValue::Number(1.0));
+        assert_eq!(value_of("C4"), CellValue::Bool(true));
+        assert_eq!(value_of("C5"), CellValue::Bool(false));
+    }
 }

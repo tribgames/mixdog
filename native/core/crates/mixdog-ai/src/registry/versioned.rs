@@ -46,11 +46,7 @@ impl ModelListing for WarmedListing {
         self.versions.warm(self.dialect).await;
         match self.inner.models() {
             Some(listing) => listing.list_roster().await,
-            None => Ok(mixdog_core_api::domain::provider::ListedRoster {
-                rows: Vec::new(),
-                provenance: mixdog_core_api::domain::provider::Provenance::Fetched,
-                identity: Default::default(),
-            }),
+            None => Ok(mixdog_core_api::domain::provider::ListedRoster::fetched(Vec::new(), Default::default())),
         }
     }
 

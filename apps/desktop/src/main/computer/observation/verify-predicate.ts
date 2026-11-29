@@ -2,7 +2,7 @@
 export type VerifyStatus = 'satisfied' | 'unsatisfied' | 'unknown';
 
 /** A verify that stopped before its deadline because more polling could not help. */
-export type VerifyGiveUp = 'tree_unusable' | 'repeated_timeouts';
+export type VerifyGiveUp = 'tree_unusable' | 'repeated_timeouts' | 'repeated_incomplete';
 
 /** Prefix the PowerShell host puts on its integrity refusal. */
 export const INTEGRITY_BLOCK_CODE = 'accessibility_blocked_by_integrity';
@@ -12,6 +12,7 @@ export interface VerifyObservation {
   exists: boolean;
   title: string;
   haystack: string;
+  matchedTexts?: string[];
   textComplete?: boolean;
 }
 
@@ -19,6 +20,7 @@ export function verifyUnknownReason(observation: {
   needsElementText: boolean;
   providerError?: string;
   textComplete?: boolean;
+  incompleteReasons?: string[];
   observedElements: number;
   /** Why the wait stopped before its deadline, when it did. */
   gaveUp?: VerifyGiveUp;
@@ -54,14 +56,20 @@ export function verifyUnknownReason(observation: {
     };
   }
   if (!observation.needsElementText || observation.textComplete === true) return null;
+  const reasons = (observation.incompleteReasons || []).filter(Boolean);
+  const detail = reasons.length > 0 ? ` (failed completeness checks: ${reasons.join(', ')})` : '';
+  const stopped =
+    observation.gaveUp === 'repeated_incomplete'
+      ? '; verify stopped early because repeated reads failed the same completeness check'
+      : '';
   return observation.observedElements > 0
     ? {
         reason: 'element_text_incomplete',
-        hint: 'the provider did not complete its element-text read; capture the window for visible evidence, or verify title_contains/window_exists instead',
+        hint: `the provider did not complete its element-text read${detail}${stopped}; capture the window for visible evidence, or verify title_contains/window_exists instead`,
       }
     : {
         reason: 'element_text_empty',
-        hint: 'the window published no element text, which never proves a string is absent; capture the window to see what it exposes',
+        hint: `the window published no element text${detail}${stopped}, which never proves a string is absent; capture the window to see what it exposes`,
       };
 }
 
@@ -74,12 +82,19 @@ export function evaluateVerifyPredicate(
     return observation.exists === predicate.window_exists ? 'satisfied' : 'unsatisfied';
   }
   if (!observation.exists) return 'unknown';
+  const contains = (needle: string) => {
+    const lower = needle.toLowerCase();
+    return (
+      observation.haystack.includes(lower) ||
+      Boolean(observation.matchedTexts?.some((matched) => matched.toLowerCase() === lower))
+    );
+  };
   if (typeof predicate.present === 'string') {
-    if (observation.haystack.includes(predicate.present.toLowerCase())) return 'satisfied';
+    if (contains(predicate.present)) return 'satisfied';
     return observation.textComplete === true ? 'unsatisfied' : 'unknown';
   }
   if (typeof predicate.absent === 'string') {
-    if (observation.haystack.includes(predicate.absent.toLowerCase())) return 'unsatisfied';
+    if (contains(predicate.absent)) return 'unsatisfied';
     return observation.textComplete === true ? 'satisfied' : 'unknown';
   }
   if (typeof predicate.title_contains === 'string') {

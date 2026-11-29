@@ -51,7 +51,11 @@ fn trace_mode_and_retention_env_follow_node() {
 async fn closing_the_store_takes_the_rows_waiting_on_the_feed_timer() {
     use crate::memory::pg::db::{Db, Schema};
     mixdog_rt::testing::tokens();
-    let store = TraceStore::for_test(std::sync::Arc::new(Db::unconnected(1, Schema::Memory, crate::memory::lifecycle::Scope::new())));
+    let store = TraceStore::for_test(std::sync::Arc::new(Db::unconnected(
+        &crate::memory::pg::db::Served::at(1, std::path::Path::new("pgdata")),
+        Schema::Memory,
+        crate::memory::lifecycle::Scope::new(),
+    )));
     mixdog_trace::RowSink::row(&store, &serde_json::Map::new(), 1);
     assert_eq!(store.feed_rows(), 1, "the row waits on the feed timer");
     store.close(2).await;

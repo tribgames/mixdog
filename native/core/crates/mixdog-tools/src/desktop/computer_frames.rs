@@ -37,6 +37,14 @@ pub(super) struct InputIdle {
     pub(super) reason: Option<String>,
 }
 
+/// The idle observation kept by an accessibility-only capture (`ax`): accepted for foreground ref/key steps, never for pixels.
+#[derive(Clone, Debug, PartialEq)]
+struct IdleScope {
+    window_id: String,
+    related_window_ids: Vec<String>,
+    idle: InputIdle,
+}
+
 /// One capture's geometry (`CaptureFrame`): its pixels map onto the physical size at the origin.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Frame {
@@ -164,6 +172,7 @@ struct Marks {
 #[derive(Default)]
 pub(super) struct FrameStore {
     latest: Mutex<Option<(Frame, Instant)>>,
+    idle_scope: Mutex<Option<(IdleScope, Instant)>>,
     marks: Mutex<Option<Marks>>,
     /// The last image delivered per window (`createCaptureImageDedupStore`), oldest first: the digest and the exact length.
     delivered: Mutex<Vec<(String, u64, usize)>>,
@@ -216,13 +225,45 @@ impl FrameStore {
     fn remember_at(&self, frame: Frame, at: Instant) {
         *locked(&self.marks) = None;
         *locked(&self.display) = None;
+        *locked(&self.idle_scope) = None;
         *locked(&self.latest) = Some((frame, at));
+    }
+
+    /// Keeps the idle observation of a pixel-free capture (`ax`): foreground ref/key steps accept it, pixel coordinates do not.
+    pub(super) fn remember_idle(&self, window_id: String, related_window_ids: Vec<String>, idle: InputIdle) {
+        self.remember_idle_at(window_id, related_window_ids, idle, Instant::now());
+    }
+
+    fn remember_idle_at(&self, window_id: String, related_window_ids: Vec<String>, idle: InputIdle, at: Instant) {
+        *locked(&self.marks) = None;
+        *locked(&self.display) = None;
+        *locked(&self.latest) = None;
+        *locked(&self.idle_scope) = Some((IdleScope { window_id, related_window_ids, idle }, at));
+    }
+
+    /// The idle observation of a pixel-free capture while still fresh and matching `window_id`.
+    fn lookup_idle(&self, window_id: Option<&str>, now: Instant) -> Option<InputIdle> {
+        let mut slot = locked(&self.idle_scope);
+        let (scope, at) = slot.as_ref()?;
+        if now.saturating_duration_since(*at) > MAX_OBSERVED_SCOPE_AGE {
+            *slot = None;
+            return None;
+        }
+        if let Some(target) = window_id.filter(|id| !id.is_empty())
+            && !scope.window_id.is_empty()
+            && scope.window_id != target
+            && !scope.related_window_ids.iter().any(|id| id == target)
+        {
+            return None;
+        }
+        Some(scope.idle.clone())
     }
 
     /// Forgets the frame a mutation invalidated (`invalidateActionTargets`), and its marks.
     pub(super) fn clear(&self) {
         *locked(&self.marks) = None;
         *locked(&self.display) = None;
+        *locked(&self.idle_scope) = None;
         *locked(&self.latest) = None;
     }
 
@@ -422,7 +463,7 @@ fn map_step_at(frames: &FrameStore, step: &mut Map<String, Value>, now: Instant)
     let pointed = ["x", "y", "to_x", "to_y"].iter().any(|key| has(step, key)) || waypoints.is_some();
     let bound = pointed && (waypoints.is_some() || !has(step, "ref"));
     if bound && frame_id.is_none() {
-        return Err(refused("frame_id is required for pixel coordinates".into()));
+        return Err(refused("stale_frame: frame_id is required for pixel coordinates; capture with pixels (state, som, or vision) first".into()));
     }
     let frame = frames.lookup(frame_id.as_deref(), now)?;
     if bound && let Some(frame) = &frame {
@@ -432,8 +473,9 @@ fn map_step_at(frames: &FrameStore, step: &mut Map<String, Value>, now: Instant)
         // Foreground input is bound to the idle proof of a fresh capture, or refused (`input-dispatch.ts`): without one the helper
         // would only begin a scope of its own, which knows nothing of input since the person last looked.
         let no_observation = || refused("input_observation_unavailable: capture a fresh foreground-ready observation before input".into());
-        let Some(frame) = &frame else { return Err(no_observation()) };
-        let Some(idle) = &frame.idle else { return Err(no_observation()) };
+        let step_window = step.get("window_id").and_then(Value::as_str);
+        let idle = frame.as_ref().and_then(|f| f.idle.clone()).or_else(|| frames.lookup_idle(step_window, now));
+        let Some(idle) = idle else { return Err(no_observation()) };
         if !idle.ready {
             let user = idle.reason.as_deref() == Some(USER_INPUT_DURING_CAPTURE);
             return Err(refused(format!(
@@ -442,7 +484,7 @@ fn map_step_at(frames: &FrameStore, step: &mut Map<String, Value>, now: Instant)
                 if user { "user input means wait for the user" } else { "an unready observer means diagnose" }
             )));
         }
-        step.insert("observed_input_monitor_id".into(), idle.monitor.clone());
+        step.insert("observed_input_monitor_id".into(), idle.monitor);
         step.insert("observed_input_user_sequence".into(), json!(idle.sequence));
     }
     Ok(())

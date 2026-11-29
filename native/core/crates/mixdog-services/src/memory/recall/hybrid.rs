@@ -143,8 +143,6 @@ fn lex_scan_bound_over(rows: i64, alias: &str) -> String {
 struct Filters {
     clause: String,
     root: &'static str,
-    exact_clause: String,
-    exact_root: &'static str,
 }
 
 fn dense_cte(has_vector: bool, f: &Filters) -> String {
@@ -517,7 +515,7 @@ trgm AS (
         lex_scan_bound("")
     )
 }
-fn exact_cte(exact_param: usize, f: &Filters) -> String {
+fn exact_cte(exact_param: usize) -> String {
     if exact_param == 0 {
         return "
 exact_matches AS (
@@ -539,7 +537,8 @@ exact_matches AS (
          ee.ts,
          q.term,
          COUNT(*) OVER (PARTITION BY q.term)::float8 AS term_df
-  FROM entries ee
+  FROM candidate_ids ci
+  JOIN entries ee ON ee.id = ci.id
   CROSS JOIN LATERAL (
     SELECT lower(ee.content) AS content, lower(ee.element) AS element, lower(ee.summary) AS summary
     OFFSET 0
@@ -549,10 +548,6 @@ exact_matches AS (
        OR strpos(lc.element, q.term) > 0
        OR strpos(lc.summary, q.term) > 0
   )
-  WHERE true
-    {}
-    {}
-    {}
 ),
 exact AS (
   SELECT id,
@@ -575,10 +570,7 @@ exact AS (
   HAVING COUNT(*) >= {MIN_EXACT_HITS}
   ORDER BY exact_rarity DESC, exact_hits DESC, MAX(ts) DESC
   LIMIT $4
-),",
-        f.exact_clause,
-        f.exact_root,
-        lex_scan_bound("ee")
+),"
     )
 }
 /// Param layout: $1 vector literal, $2 tsquery text, $3 clean text, $4 window,
@@ -590,13 +582,7 @@ fn build_hybrid_query(plan: &Plan) -> (String, Vec<P>) {
     let fts = prefix.clone().or_else(|| Some(build_fts_query(&plan.clean)).filter(|q| long_enough && !q.is_empty()));
     let exact_terms = build_exact_terms(&plan.clean);
     let (clause, filter_params) = plan.filter(5, false, "");
-    let (exact_clause, _) = plan.filter(5, false, "ee");
-    let filters = Filters {
-        clause,
-        root: if plan.root_only { "AND is_root = 1" } else { "" },
-        exact_clause,
-        exact_root: if plan.root_only { "AND ee.is_root = 1" } else { "" },
-    };
+    let filters = Filters { clause, root: if plan.root_only { "AND is_root = 1" } else { "" } };
     let exact_param = if exact_terms.is_empty() { 0 } else { 5 + filter_params.len() };
     let sql = format!(
         "
@@ -604,12 +590,14 @@ WITH
 {}
 {}
 {}
-{}
-combined AS (
+candidate_ids AS (
   SELECT id FROM dense  WHERE id IS NOT NULL UNION
   SELECT id FROM sparse WHERE id IS NOT NULL UNION
-  SELECT id FROM trgm   WHERE id IS NOT NULL UNION
-  SELECT id FROM exact  WHERE id IS NOT NULL
+  SELECT id FROM trgm   WHERE id IS NOT NULL
+),
+{}
+combined AS (
+  SELECT id FROM candidate_ids
 )
 SELECT
   e.id, e.element, e.summary, e.category, e.status, e.score,
@@ -635,7 +623,7 @@ LEFT JOIN exact  x ON x.id = c.id",
         dense_cte(vector_sql.is_some(), &filters),
         sparse_cte(fts.as_deref(), prefix.is_some(), &filters),
         trgm_cte(&filters),
-        exact_cte(exact_param, &filters),
+        exact_cte(exact_param),
     );
     let mut params = vec![vector_sql.map_or(P::Null, P::Lit), fts.map_or(P::T(String::new()), P::T), P::T(plan.clean.clone()), P::I(plan.candidate_window)];
     params.extend(filter_params);
@@ -860,4 +848,18 @@ pub async fn search_relevant_hybrid(db: &Db, query: &str, options: &SearchOption
         attach_members(db, &mut page, &resolution.matched_members).await?;
     }
     Ok(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_lane_joins_candidate_ids_instead_of_scanning_entries() {
+        let plan = Plan::new("staging cluster rollout", &SearchOptions::default());
+        let (sql, _) = build_hybrid_query(&plan);
+        assert!(sql.contains("candidate_ids AS ("), "{sql}");
+        assert!(sql.contains("FROM candidate_ids ci\n  JOIN entries ee ON ee.id = ci.id"), "{sql}");
+        assert!(!sql.contains("FROM entries ee\n"), "exact_matches must not scan entries directly: {sql}");
+    }
 }

@@ -259,7 +259,7 @@ function AgentAccountCard({
           )
         }
       />
-      <ErrorNotice errors={[faultLine(agent)]} />
+      <ErrorNotice summary={faultLine(agent)} />
     </div>
   );
 }
@@ -726,7 +726,9 @@ export function AcpProviders({
             <ListEmpty text={t('No agents were reported. Check again, or update Mixdog if none appear.')} />
           </div>
         ))}
-      {enabled && <ErrorNotice errors={[said ? '' : install.error]} />}
+      {enabled && !said && install.error && (
+        <ErrorNotice summary={t('Install failed: {{message}}', { message: install.error })} />
+      )}
     </section>
   );
 }

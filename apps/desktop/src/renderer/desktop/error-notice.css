@@ -23,17 +23,45 @@
   margin-top: 2px;
   color: var(--mx-danger);
 }
-.error-notice[role="status"] .error-notice-summary > svg {
+/* The mark says who acts next: muted where trying again is the remedy (and
+   for any polite status), red only where the user must do something first. */
+.error-notice[role="status"] .error-notice-summary > svg,
+.error-notice[data-severity="transient"] .error-notice-summary > svg {
   color: var(--mx-text-muted);
 }
-/* A failed turn in the transcript is announced politely (role=status) but is
-   still a failure: it keeps the red mark, and its copy sits one step under
-   full ink so it never reads as transcript body text. */
+.error-notice[data-severity="action"] .error-notice-summary > svg {
+  color: var(--mx-danger);
+}
+/* A failed turn's copy sits one step under full ink so it never reads as
+   transcript body text. */
 .error-notice.transcript-error-notice {
   color: var(--mx-text-soft);
 }
-.error-notice.transcript-error-notice .error-notice-summary > svg {
-  color: var(--mx-danger);
+/* An older failure, or a stop another surface explains: one quiet line, its
+   notice behind "View details". */
+.error-marker .error-notice-summary {
+  align-items: center;
+  gap: 6px;
+}
+.error-marker .error-notice-summary > svg {
+  flex-basis: 14px;
+  width: 14px;
+  height: 14px;
+  margin-top: 0;
+}
+.error-marker-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.error-marker[data-severity="action"] .error-marker-label {
+  color: var(--mx-text-soft);
+}
+.error-notice.error-marker {
+  --error-notice-indent: 20px;
 }
 .error-notice-copy {
   display: grid;
@@ -58,6 +86,11 @@
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   overflow-wrap: anywhere;
+}
+.error-notice .error-notice-footnote {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .error-notice-actions {
   display: flex;

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import type { DesktopApi, DesktopComputerReadiness } from '../../shared/contract';
 import type { DesktopComputerInputAccess, DesktopPcAccessApproval } from '../../shared/contract-computer';
-import { ErrorNotice } from '../ErrorNotice';
+import { ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from '../ErrorNotice';
 import { t } from '../i18n';
 import {
   computerReadinessPending,
@@ -129,7 +129,7 @@ export function ComputerReadinessSection({
   api: ReadinessApi;
   refresh(): Promise<void>;
 }) {
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ScreenNotice>('');
   const [howTo, setHowTo] = useState<{ id: string; package: string } | null>(null);
   /** The row whose action is still running (its button is disabled meanwhile). */
   const [busy, setBusy] = useState<string | null>(null);
@@ -157,7 +157,7 @@ export function ComputerReadinessSection({
         await refresh();
       }
     } catch (failure) {
-      setError(String((failure as Error)?.message || failure));
+      setError(rawNotice(failure));
     } finally {
       setBusy(null);
     }
@@ -202,7 +202,7 @@ export function ComputerReadinessSection({
           {t('PC access is waiting for the administrator prompt. Approve it on this PC to continue.')}
         </ExtensionNote>
       ) : null}
-      <ErrorNotice errors={[error]} />
+      {error && <ErrorNotice {...screenNoticeProps(error)} />}
     </ExtensionSection>
   );
 }

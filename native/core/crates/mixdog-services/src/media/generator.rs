@@ -82,7 +82,7 @@ impl StudioGenerator {
         if provider.is_empty() {
             return Ok(base);
         }
-        base.with(&self.parts.data_dir, provider, account).map_err(|message| MediaFailure { message, code: None, usage: None, refusal: None })
+        base.with(&self.parts.data_dir, provider, account).map_err(|message| MediaFailure { message, code: None, usage: None, resets_at: None, refusal: None })
     }
 
     fn lanes_in(&self, scope: AccountScope) -> MediaLanes {
@@ -108,11 +108,11 @@ fn lane_failure(error: LaneError) -> MediaFailure {
 }
 
 fn fetch_failure(error: FetchError) -> MediaFailure {
-    MediaFailure { message: error.message, code: error.code, usage: None, refusal: None }
+    MediaFailure { message: error.message, code: error.code, usage: None, resets_at: None, refusal: None }
 }
 
 fn adapter_failure(error: AdapterError) -> MediaFailure {
-    MediaFailure { message: error.message, code: error.code, usage: error.usage, refusal: error.refusal }
+    MediaFailure { message: error.message, code: error.code, usage: error.usage, resets_at: error.resets_at, refusal: error.refusal }
 }
 
 /// `Number(a ?? b ?? 0) || fallback`: how many reference images the model takes.

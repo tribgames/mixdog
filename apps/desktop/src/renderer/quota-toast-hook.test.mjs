@@ -34,16 +34,14 @@ async function watch(t, run) {
   return toasts;
 }
 
-test('the first stop of a new, empty session toasts once', async (t) => {
+// The stop shows once: the composer card and the transcript's marker, no toast beside them.
+test('a new stop in a session never toasts', async (t) => {
   const toasts = await watch(t, async (render) => {
     await render({ sessionId: 'new-1', items: [] });
     await render({ sessionId: 'new-1', items: stop });
     await render({ sessionId: 'new-1', items: stop });
   });
-  assert.deepEqual(
-    toasts.map((toast) => toast.tone),
-    ['warn']
-  );
+  assert.deepEqual(toasts, []);
 });
 
 test('a stop already in a loaded session, or in one still loading, never toasts', async (t) => {

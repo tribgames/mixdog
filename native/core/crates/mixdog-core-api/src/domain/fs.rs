@@ -291,6 +291,39 @@ impl FsError {
     }
 }
 
+impl std::fmt::Display for FsErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("file or directory not found"),
+            Self::PermissionDenied => f.write_str("permission denied"),
+            Self::AlreadyExists => f.write_str("file or directory already exists"),
+            Self::NotADirectory => f.write_str("not a directory"),
+            Self::IsADirectory => f.write_str("path is a directory"),
+            Self::Special => f.write_str("not a regular file"),
+            Self::PreconditionFailed { .. } => f.write_str("file changed before the write"),
+            Self::OutcomeUnknown => f.write_str("file operation outcome is unknown"),
+            Self::Cancelled { .. } => f.write_str("file operation cancelled"),
+            Self::Io { os_code: Some(code) } => write!(f, "{}", std::io::Error::from_raw_os_error(*code)),
+            Self::Io { os_code: None } => f.write_str("file I/O error"),
+            Self::InvalidPattern { message } => f.write_str(message),
+            Self::TimedOut => f.write_str("search timed out"),
+            Self::Saturated => f.write_str("search queue is busy; try again shortly"),
+            Self::CancelStalled { search, .. } => write!(f, "{search} search did not stop in time"),
+        }
+    }
+}
+
+impl std::fmt::Display for FsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.path {
+            Some(path) => write!(f, "{}: {}", self.kind, path.as_path().display()),
+            None => self.kind.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for FsError {}
+
 /// The lane token is the routing proof: the implementation submits the job
 /// to that lane (`LaneToken::submit`) and awaits its handle.
 #[async_trait]

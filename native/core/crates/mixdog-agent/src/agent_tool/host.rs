@@ -556,6 +556,10 @@ pub trait Tasks: Send + Sync {
     fn list(&self, scope: &Scope) -> Vec<TaskFacts>;
     fn get(&self, task_id: &str, scope: &Scope) -> Option<TaskFacts>;
     fn cancel(&self, task_id: &str, reason: &str);
+    /// Owner's own close: reports cancellation only if the run produced partial output.
+    fn cancel_owner_close(&self, task_id: &str, reason: &str) {
+        self.cancel(task_id, reason);
+    }
     /// `cancelBackgroundTasks({ surface: 'agent', callerSessionId, reason })`: every running job
     /// this session started (a job with no owner is never claimed).
     fn cancel_owned(&self, session_id: &str, reason: &str);

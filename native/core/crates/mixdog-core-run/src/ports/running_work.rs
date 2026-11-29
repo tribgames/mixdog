@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_agent::agent_tool::board::JobBoard;
+use mixdog_agent::agent_tool::flow::seams::RunningTask;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_tools::exec::ExecRuntime;
 
@@ -17,11 +18,16 @@ use crate::run_host::guards::RunningWork;
 /// The shell jobs as the guards ask about them.
 trait ShellWork: Send + Sync {
     fn has_active(&self, owner: &ThreadId, awaited_only: bool) -> bool;
+    /// The jobs `has_active` counts, as (task id, label).
+    fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String)>;
 }
 
 impl ShellWork for ExecRuntime {
     fn has_active(&self, owner: &ThreadId, awaited_only: bool) -> bool {
         ExecRuntime::has_active(self, owner, awaited_only)
+    }
+    fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String)> {
+        ExecRuntime::active(self, owner, awaited_only)
     }
 }
 
@@ -49,6 +55,16 @@ impl RunningWork for ProcessWork {
             _ => false,
         }
     }
+
+    fn running(&self, session_id: &str, surface: &str, awaited_only: bool) -> Vec<RunningTask> {
+        let rows = match surface {
+            "agent" => self.board.running_of(session_id),
+            "tool" => self.calls.running_of(session_id),
+            "shell" => self.shell.active(&ThreadId::from(session_id), awaited_only),
+            _ => Vec::new(),
+        };
+        rows.into_iter().map(|(task_id, label)| RunningTask { task_id, surface: surface.to_owned(), label }).collect()
+    }
 }
 
 #[cfg(test)]
@@ -58,6 +74,7 @@ mod tests {
 
     use super::*;
     use crate::run_host::guards::awaiting_background_work;
+    use crate::run_host::guards::background_tasks;
 
     struct Fixed;
     impl Clock for Fixed {
@@ -84,6 +101,9 @@ mod tests {
             fn has_active(&self, _: &ThreadId, _: bool) -> bool {
                 false
             }
+            fn active(&self, _: &ThreadId, _: bool) -> Vec<(String, String)> {
+                Vec::new()
+            }
         }
         let board = JobBoard::new(Arc::new(Fixed), None, None);
         let work = ProcessWork { board: board.clone(), calls: JobBoard::of_tool_calls(Arc::new(Fixed), None), shell: Arc::new(NoShell) };
@@ -93,10 +113,13 @@ mod tests {
         board.register(job(None, None)).expect("register");
         assert!(work.has_active("s1", "agent", false).await);
         assert!(awaiting_background_work(&work, "s1").await);
+        let named: Vec<(String, String)> = background_tasks(&work, "s1").into_iter().map(|task| (task.task_id, task.surface)).collect();
+        assert_eq!(named, [(started.clone(), "agent".to_owned())], "the session's running job, by the id its owner reads it with");
         assert!(work.has_active("s2", "agent", false).await, "a job with no caller belongs to its owner");
         assert!(!work.has_active("s3", "agent", false).await, "nor to anyone else");
         assert!(!work.has_active("s1", "other", false).await);
         assert!(board.complete(&started, Completion::new("completed")));
         assert!(!awaiting_background_work(&work, "s1").await, "a finished job is not work");
+        assert!(background_tasks(&work, "s1").is_empty(), "nor named as running");
     }
 }

@@ -470,9 +470,11 @@ pub fn prepared_spawn_meta(tag: &str, session_id: &str, agent: &str, preset: &Va
         model: some(clean(preset.get("model"))),
         effort: some(clean(preset.get("effort"))),
         fast: Some(preset.get("fast") == Some(&Value::Bool(true))),
+        reused: false,
         respawned,
         resumed: false,
         effort_auto: mixdog_ai::effort::EffortAuto::read_explicit_value(preset),
+        continues_task_id: None,
     }
 }
 
@@ -499,9 +501,11 @@ pub fn pending_spawn_meta(args: &Value, resolved: Option<&Value>, respawned: boo
         model: first(arg("model"), "model"),
         effort: first(arg("effort"), "effort"),
         fast: (args.get("fast") == Some(&Value::Bool(true)) || resolved.and_then(|r| r.get("fast")) == Some(&Value::Bool(true))).then_some(true),
+        reused: false,
         respawned,
         resumed: false,
         effort_auto: resolved.and_then(mixdog_ai::effort::EffortAuto::read_explicit_value),
+        continues_task_id: None,
     }
 }
 
@@ -510,9 +514,11 @@ pub fn pending_spawn_meta(args: &Value, resolved: Option<&Value>, respawned: boo
 /// those come from the update; the flags (`respawned`, `resumed`, explicit `effortAuto`) are kept.
 pub fn merge_prepared_meta(job: &JobMeta, prepared: &JobMeta) -> JobMeta {
     JobMeta {
+        reused: prepared.reused || job.reused,
         respawned: prepared.respawned || job.respawned,
         resumed: prepared.resumed || job.resumed,
         effort_auto: prepared.effort_auto.or(job.effort_auto),
+        continues_task_id: prepared.continues_task_id.clone().or_else(|| job.continues_task_id.clone()),
         ..prepared.clone()
     }
 }

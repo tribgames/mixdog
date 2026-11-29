@@ -386,9 +386,10 @@ impl ReqwestLink {
 }
 
 /// A request the proxy policy could not route: nothing was sent, and it never
-/// goes direct instead.
+/// goes direct instead. It stays so until the proxy settings change.
 fn proxy_error(error: ClientError) -> ProviderError {
     let mut failure = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
+    failure.lasting = true;
     failure.message = error.to_string();
     if matches!(error, ClientError::Route(RouteError::Config(_))) {
         failure.code = Some(ProxyConfigError::CODE.to_owned());
@@ -464,14 +465,17 @@ pub(crate) fn restricted_port(url: &str, surface: Surface) -> Option<ProviderErr
     let port = reqwest::Url::parse(url).ok()?.port()?;
     RESTRICTED_PORTS.contains(&port).then(|| {
         let mut error = ProviderError::transport(TransportFault::Io { os_code: None }, DeliveryState::NotSent);
+        // The configured URL names the port: it is refused until that changes.
+        error.lasting = true;
         error.message = surface.text(|| "bad port".to_owned());
         error
     })
 }
 
-/// `fetch` rejects a redirect under `redirect: 'error'` as a network error.
+/// `fetch` rejects a redirect under `redirect: 'error'` as a network error; the URL redirects until it is changed.
 fn redirect_refused(status: reqwest::StatusCode, surface: Surface) -> ProviderError {
     let mut error = ProviderError::transport(TransportFault::Io { os_code: None }, DeliveryState::Ambiguous);
+    error.lasting = true;
     error.message = surface.text(|| format!("unexpected redirect (HTTP {})", status.as_u16()));
     error
 }
@@ -549,6 +553,7 @@ impl ReqwestLink {
             }
         }
         let mut error = ProviderError::transport(TransportFault::Io { os_code: None }, DeliveryState::Ambiguous);
+        error.lasting = true;
         error.message = surface.text(|| format!("more than {MAX_REDIRECTS} redirects"));
         Err(error)
     }

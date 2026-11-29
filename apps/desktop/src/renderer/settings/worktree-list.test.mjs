@@ -130,10 +130,11 @@ test('an external Git change refreshes the list and a failed read keeps the last
     await act(async () => read.resolve());
     assert.equal(deleteButton()?.disabled, true, 'a failed read cannot make the list current');
     assert.match(document.querySelector('.worktree-session-link')?.textContent ?? '', /Login fix/);
-    assert.match(
-      document.querySelector('.worktree-list [role="status"]')?.textContent ?? '',
-      /could not read worktrees/
-    );
+    // An untyped read failure heads the notice; its own error is behind Show details.
+    const status = document.querySelector('.worktree-list [role="status"]');
+    assert.match(status.textContent, /Could not refresh the worktree list\./);
+    await act(async () => status.querySelector('[aria-expanded]').click());
+    assert.match(status.querySelector('.error-notice-details').textContent, /could not read worktrees/);
   } finally {
     listRead = undefined;
     listFailure = undefined;

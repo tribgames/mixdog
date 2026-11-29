@@ -14,7 +14,6 @@ use mixdog_core_api::domain::process::ProcessManager;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
-use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::agents::lock;
@@ -24,6 +23,7 @@ use crate::connection::Incoming;
 use crate::connection::Launch;
 use crate::connection::RpcError;
 use crate::connection::Temp;
+use crate::connection::Written;
 use crate::files::TextFiles;
 use crate::files::read_text_file_with;
 use mixdog_tools::policy::GrantKey;
@@ -198,7 +198,7 @@ struct Routing {
     owed: Vec<(u64, ContextUse)>,
     /// The session ends once the running turn is over: its route left the preset while the turn ran.
     end_after_turn: bool,
-    /// `detach_with_budget` is finishing unread refusals; keeps `end_after_turn` deferred until refusals finish.
+    /// `detach` is finishing unread refusals; keeps `end_after_turn` deferred until refusals finish.
     detaching: bool,
 }
 
@@ -315,13 +315,16 @@ pub struct AgentSession {
     attached: Mutex<HashSet<AbsPath>>,
     /// Told when the agent closed a cancelled prompt.
     closed_prompt: tokio::sync::Notify,
-    /// The cancels told the agent in a task of their own that are not written yet: a prompt is written after them.
-    cancels: watch::Sender<usize>,
     wake: Wake,
 }
 
 fn at<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
     path.iter().try_fold(value, |value, key| value.get(key))
+}
+
+/// The answer to a permission request that refuses it: the protocol's `cancelled` outcome.
+fn refusal() -> Value {
+    json!({ "outcome": { "outcome": "cancelled" } })
 }
 
 fn nested(path: &[String], leaf: Value) -> Value {
@@ -372,6 +375,16 @@ pub async fn initialize_with(connection: &Connection, read_text_file: bool) -> R
 /// `initialize`: used by sign-in and probes, where `fs.readTextFile` stays off.
 pub async fn initialize(connection: &Connection) -> Result<Value, Fault> {
     initialize_with(connection, false).await
+}
+
+/// The agent's answer to an open's `method`, which reopens the session `reopens` (`None`: it opens a new one): on the
+/// shared server, asked as its open `shared`, so that an open that leaves gives the request up and what the agent opens
+/// all the same is closed.
+async fn ask_open(connection: &Connection, shared: Option<&Lease>, method: &str, params: Value, reopens: Option<&str>) -> Result<Value, Fault> {
+    match shared {
+        Some(open) => open.request(method, params, reopens).await,
+        None => connection.request(method, params).await,
+    }
 }
 
 /// Asks the agent to close its session `session_id`: resolves when the agent answers or the connection exits, and a
@@ -523,104 +536,8 @@ struct On<'a> {
     servers: Vec<Value>,
     /// What the process sends the session's own way: a load's replay is dropped from it.
     replayed: Option<&'a mut mpsc::UnboundedReceiver<Incoming>>,
-}
-
-/// Error returned when opening a session on a shared server.
-pub(crate) enum OpenSharedError {
-    /// Opening or reopening the session exceeded the configured shared-open deadline.
-    TimedOut,
-    Fault(Fault),
-}
-
-/// Bounds cumulative time spent awaiting permission-refusal writes across a whole turn (active refusal + `detach`
-/// teardown) so a stalled stdin pipe cannot multiply waits or spawn lingering detached tasks, while unrelated wall
-/// time (such as closing tool cards) never consumes refusal budget.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RefuseBudget {
-    remaining: std::time::Duration,
-    stalled: bool,
-}
-
-impl RefuseBudget {
-    pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_millis(200);
-
-    pub(crate) fn new() -> Self {
-        Self { remaining: Self::LIMIT, stalled: false }
-    }
-
-    pub(crate) fn stalled(&self) -> bool {
-        self.stalled
-    }
-
-    pub(crate) fn remaining(&self) -> std::time::Duration {
-        self.remaining
-    }
-
-    pub(crate) fn consume(&mut self, elapsed: std::time::Duration) {
-        self.remaining = self.remaining.saturating_sub(elapsed);
-    }
-
-    pub(crate) fn mark_stalled(&mut self, session: &AgentSession, why: &str) {
-        self.remaining = std::time::Duration::ZERO;
-        if !self.stalled {
-            self.stalled = true;
-            session.break_connection(why);
-        }
-    }
-
-    pub(crate) async fn refuse(&mut self, session: &AgentSession, id: Value) {
-        if self.stalled || session.connection.exited().is_cancelled() {
-            return;
-        }
-        if self.remaining.is_zero() {
-            self.stalled = true;
-            session.break_connection("permission refusal budget exhausted on stalled stdin");
-            return;
-        }
-        let started = tokio::time::Instant::now();
-        let timed = mixdog_rt::time::timeout(self.remaining, session.connection.respond(id, Ok(json!({ "outcome": { "outcome": "cancelled" } })))).await;
-        self.remaining = self.remaining.saturating_sub(started.elapsed());
-        if timed.is_err() {
-            self.stalled = true;
-            session.break_connection("permission refusal write timed out on stalled stdin");
-        }
-    }
-
-    pub(crate) async fn notify(&mut self, session: &AgentSession, method: &str, params: Value) {
-        if self.stalled || session.connection.exited().is_cancelled() {
-            return;
-        }
-        if self.remaining.is_zero() {
-            self.stalled = true;
-            session.break_connection("cancel write budget exhausted on stalled stdin");
-            return;
-        }
-        let started = tokio::time::Instant::now();
-        let timed = mixdog_rt::time::timeout(self.remaining, session.connection.notify(method, params)).await;
-        self.remaining = self.remaining.saturating_sub(started.elapsed());
-        if timed.is_err() {
-            self.stalled = true;
-            session.break_connection("cancel write timed out on stalled stdin");
-        }
-    }
-
-    pub(crate) async fn wait_write(&mut self, session: &AgentSession, done: tokio::sync::oneshot::Receiver<()>, why: &str) {
-        if self.stalled || session.connection.exited().is_cancelled() {
-            return;
-        }
-        if self.remaining.is_zero() {
-            self.stalled = true;
-            session.break_connection(why);
-            return;
-        }
-        let started = tokio::time::Instant::now();
-        let timed = mixdog_rt::time::timeout(self.remaining, done).await;
-        self.remaining = self.remaining.saturating_sub(started.elapsed());
-        if timed.is_err() {
-            self.stalled = true;
-            session.break_connection(why);
-        }
-    }
+    /// The open on the shared server this is, which asks the agent for the session: `None` in a process of the session's own.
+    shared: Option<&'a Lease>,
 }
 
 /// What a session's reopen in another process takes over from it: the calls of Mixdog tools that went on past the
@@ -665,59 +582,6 @@ impl Drop for OwnedSession {
     }
 }
 
-/// RAII guard for a freshly minted remote session on a [`SharedServer`] between the moment `session/new`
-/// yields a `sessionId` and the moment [`SharedServer::register`] hands ownership to [`OwnedSession`].
-struct OwnedRemoteSession {
-    shared: Arc<SharedServer>,
-    session_id: Option<String>,
-    closes: bool,
-}
-
-impl OwnedRemoteSession {
-    fn new(shared: Arc<SharedServer>, session_id: String, closes: bool) -> Self {
-        Self { shared, session_id: Some(session_id), closes }
-    }
-
-    fn disarm(&mut self) {
-        self.session_id = None;
-    }
-}
-
-impl Drop for OwnedRemoteSession {
-    fn drop(&mut self) {
-        if let Some(session_id) = self.session_id.take() {
-            self.shared.close_unregistered(session_id, self.closes);
-        }
-    }
-}
-
-/// Sends `session/new` on a shared server inside a non-cancellable task that transfers an
-/// [`OwnedRemoteSession`] across a oneshot channel: if the caller times out or cancels before
-/// receiving the reply, any late `session/new` response still closes its remote session instead
-/// of leaking it on a still-alive shared server.
-async fn request_session_new_on_shared(shared: Arc<SharedServer>, params: Value, closes: bool) -> Result<(String, Value, OwnedRemoteSession), Fault> {
-    let connection = shared.connection.clone();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    drop(mixdog_rt::spawn("acp.shared.new", mixdog_rt::TaskClass::Work, async move {
-        if tx.is_closed() {
-            return;
-        }
-        let outcome = match connection.request("session/new", params).await {
-            Ok(answer) => match answer.get("sessionId").and_then(Value::as_str) {
-                Some(id) => {
-                    let id = id.to_owned();
-                    let guard = OwnedRemoteSession::new(shared, id.clone(), closes);
-                    Ok((id, answer, guard))
-                }
-                None => Err(Fault::Start("the agent opened a session without an id".into())),
-            },
-            Err(fault) => Err(fault),
-        };
-        let _ = tx.send(outcome);
-    }));
-    rx.await.unwrap_or_else(|_| Err(Fault::Closed("the shared session open task ended".into())))
-}
-
 impl AgentSession {
     /// Starts the agent in `open.cwd`, a process of the session's own, and opens its session: the stored one where there
     /// is one, else a new one.
@@ -756,12 +620,9 @@ impl AgentSession {
             server: server.as_ref().map(|(server, _)| server),
             servers,
             replayed: Some(&mut incoming),
+            shared: None,
         };
-        let (session, _, _) = match Self::open_session(open, on, wake, None).await {
-            Ok(opened) => opened,
-            Err(OpenSharedError::Fault(fault)) => return Err(fault),
-            Err(OpenSharedError::TimedOut) => unreachable!("unbounded per-session open cannot time out"),
-        };
+        let (session, _) = Self::open_session(open, on, wake).await?;
         drop(mixdog_rt::spawn("acp.route", mixdog_rt::TaskClass::Work, route(session.clone(), incoming, server, files, on_exit)));
         Ok(session)
     }
@@ -770,13 +631,7 @@ impl AgentSession {
     /// one where there is one, else a new one. The session's tool server is its own, and so are its folder and settings.
     /// Returns an RAII [`OwnedSession`] so dropping the returned value before registration/adoption ends the session
     /// and shuts down its router automatically.
-    pub(crate) async fn open_on_shared_owned(
-        lease: Lease,
-        open: Open<'_>,
-        wake: Wake,
-        on_exit: Box<dyn FnOnce() + Send>,
-        open_timeout: Option<std::time::Duration>,
-    ) -> Result<OwnedSession, OpenSharedError> {
+    pub(crate) async fn open_on_shared_owned(lease: Lease, open: Open<'_>, wake: Wake, on_exit: Box<dyn FnOnce() + Send>) -> Result<OwnedSession, Fault> {
         let shared = lease.server().clone();
         let started = start_tools(open.handed.as_ref()).await;
         let (servers, tools) = handed_entry(&shared.capabilities, open.handed.as_ref(), started);
@@ -788,14 +643,13 @@ impl AgentSession {
             server: tools.as_ref().map(|(server, _)| server),
             servers,
             replayed: None,
+            shared: Some(&lease),
         };
-        let (session, answer, mut remote_guard) = Self::open_session(open, on, wake, open_timeout).await?;
+        // From the agent's answer on, nothing awaits before the session is registered: a session it opened is the open's.
+        let (session, answer) = Self::open_session(open, on, wake).await?;
         let first = shared.register(&session);
         let use_guard = shared.enter_use();
         let owned = OwnedSession::with_use(session.clone(), use_guard);
-        if let Some(guard) = remote_guard.as_mut() {
-            guard.disarm();
-        }
         drop(lease);
         drop(mixdog_rt::spawn("acp.route.shared", mixdog_rt::TaskClass::Work, route_on_shared(session.clone(), tools, on_exit)));
         if first {
@@ -805,15 +659,8 @@ impl AgentSession {
     }
 
     /// Opens the agent's session in the process `on` names, with Mixdog's prompt and the preset's settings.
-    /// Applies `rpc_timeout` only to the remote open RPC (`session/resume`, `session/load`, `session/new`),
-    /// never to local post-open steps such as tool-definition digest lookup.
-    async fn open_session(
-        open: Open<'_>,
-        on: On<'_>,
-        wake: Wake,
-        rpc_timeout: Option<std::time::Duration>,
-    ) -> Result<(Arc<Self>, Value, Option<OwnedRemoteSession>), OpenSharedError> {
-        let On { connection, capabilities, host, gone, server, servers, replayed } = on;
+    async fn open_session(open: Open<'_>, on: On<'_>, wake: Wake) -> Result<(Arc<Self>, Value), Fault> {
+        let On { connection, capabilities, host, gone, server, servers, replayed, shared } = on;
         let cwd = open.cwd.as_path().to_string_lossy().into_owned();
         let quirks = &open.preset.quirks;
         let handed = open.handed.filter(|_| server.is_some());
@@ -872,7 +719,7 @@ impl AgentSession {
                         Reopen::Load => "session/load",
                     };
                     let params = with_prompt(json!({ "sessionId": stored, "cwd": cwd, "mcpServers": servers }));
-                    match connection.request(method, params).await {
+                    match ask_open(&connection, shared, method, params, Some(stored.as_str())).await {
                         Ok(answer) => {
                             // A load replays the conversation, which the Mixdog session already holds.
                             if quirks.reopen == Reopen::Load
@@ -895,51 +742,22 @@ impl AgentSession {
                 }
             }
             let opened_fresh = opened.is_none();
-            let (session_id, answer, remote_guard) = match opened {
-                Some((id, answer)) => (id, answer, None),
-                None => match shared_host.as_ref() {
-                    Some(shared) => {
-                        let (id, answer, guard) =
-                            request_session_new_on_shared(shared.clone(), with_prompt(json!({ "cwd": cwd, "mcpServers": servers })), closes).await?;
-                        (id, answer, Some(guard))
-                    }
-                    None => {
-                        let answer = connection.request("session/new", with_prompt(json!({ "cwd": cwd, "mcpServers": servers }))).await?;
-                        let id = answer
-                            .get("sessionId")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| Fault::Start("the agent opened a session without an id".into()))?
-                            .to_owned();
-                        (id, answer, None)
-                    }
-                },
+            let (session_id, answer) = match opened {
+                Some(opened) => opened,
+                None => {
+                    let answer = ask_open(&connection, shared, "session/new", with_prompt(json!({ "cwd": cwd, "mcpServers": servers })), None).await?;
+                    let id = answer
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| Fault::Start("the agent opened a session without an id".into()))?
+                        .to_owned();
+                    (id, answer)
+                }
             };
-            Ok((session_id, answer, remote_guard, restarted, opened_fresh))
+            Ok((session_id, answer, restarted, opened_fresh))
         };
         let opening = tokio::time::Instant::now();
-        let (session_id, answer, remote_guard, restarted, opened_fresh) = match rpc_timeout {
-            Some(limit) if limit.is_zero() => return Err(OpenSharedError::TimedOut),
-            // The limit is on a server that says nothing: one that serves its other sessions meanwhile is slow, and
-            // retiring it would end their turns.
-            Some(limit) => {
-                tokio::pin!(remote_open);
-                let mut heard = shared_host.as_ref().map(|shared| shared.heard());
-                loop {
-                    match mixdog_rt::time::timeout(limit, &mut remote_open).await {
-                        Ok(Ok(opened)) => break opened,
-                        Ok(Err(fault)) => return Err(OpenSharedError::Fault(fault)),
-                        Err(_) => {
-                            let now = shared_host.as_ref().map(|shared| shared.heard());
-                            if now == heard {
-                                return Err(OpenSharedError::TimedOut);
-                            }
-                            heard = now;
-                        }
-                    }
-                }
-            }
-            None => remote_open.await.map_err(OpenSharedError::Fault)?,
-        };
+        let (session_id, answer, restarted, opened_fresh) = remote_open.await?;
         mixdog_rt::turn_trace!(
             "[acp] agent session {session_id} opened: the tools' digest took {}ms, the agent's answer {}ms",
             digested.as_millis(),
@@ -982,10 +800,9 @@ impl AgentSession {
             kept: Mutex::default(),
             attached: Mutex::default(),
             closed_prompt: tokio::sync::Notify::new(),
-            cancels: watch::Sender::new(0),
             wake,
         });
-        Ok((session, answer, remote_guard))
+        Ok((session, answer))
     }
 
     /// Fires once nothing more of the session arrives: its process ended, or it left the shared server.
@@ -1012,13 +829,27 @@ impl AgentSession {
         }
     }
 
-    /// Breaks the underlying connection and retires any wedged shared server so neither an admitted permission grant
-    /// nor an orphaned unanswered RPC request can survive on a live connection past a stalled stdin pipe.
-    pub(crate) fn break_connection(&self, why: &str) {
-        self.connection.break_off(why);
-        if let Host::Shared(shared) = &self.host {
-            shared.retire_wedged();
-        }
+    /// Answers the agent's request `id` behind what was written to it before, without waiting, as
+    /// [`Connection::answer_now`] writes. `false` where its input takes nothing any more (closed as its server is stopped):
+    /// that end is the session's.
+    pub(crate) fn answer(&self, id: Value, result: Result<Value, RpcError>) -> bool {
+        self.connection.exited().is_cancelled() || self.connection.answer_now(id, result) != Written::Closed
+    }
+
+    /// Answers the agent's permission request `id` with `answer`, as [`Self::answer`] does; an answer still waiting behind
+    /// what was written before it when `stop` fires goes in cancelled instead: no approval reaches the agent after a stop.
+    pub(crate) fn answer_permission(&self, id: Value, answer: Value, stop: &CancellationToken) -> bool {
+        self.connection.exited().is_cancelled() || self.connection.answer_now_unless(id, Ok(answer), stop, Ok(refusal())) != Written::Closed
+    }
+
+    /// Answers the agent's request `id` cancelled ([`Self::answer`]).
+    pub(crate) fn refuse(&self, id: Value) {
+        self.answer(id, Ok(refusal()));
+    }
+
+    /// Tells the agent `method` behind what was written to it before, without waiting, as [`Connection::tell_now`] writes.
+    pub(crate) fn tell(&self, method: &str, params: Value) {
+        self.connection.tell_now(method, params);
     }
 
     /// Holds the shared server the session runs on open, as an open of a session on it does, while the lease is kept: a
@@ -1045,13 +876,10 @@ impl AgentSession {
         }
     }
 
-    /// Whether this session has no turn running, no pending cancel, no unanswered cancelled prompt, nothing that wakes
-    /// a turn, and no background tool call still running. What waits without waking a turn (a report, the last update
-    /// of a background call that ended) is shown by the next turn, and keeps no process alive until then.
+    /// Whether this session has no turn running, no unanswered cancelled prompt, nothing that wakes a turn, and no
+    /// background tool call still running. What waits without waking a turn (a report, the last update of a background
+    /// call that ended) is shown by the next turn, and keeps no process alive until then.
     pub(crate) fn is_idle(&self) -> bool {
-        if self.has_pending_cancel() {
-            return false;
-        }
         let routing = lock(&self.routing);
         routing.turn.is_none()
             && !routing.detaching
@@ -1085,8 +913,6 @@ impl AgentSession {
     /// Sends the turn's prompt `blocks`: the agent's answer to it arrives as [`Incoming::Response`] under the returned id,
     /// on a shared server to this session alone.
     pub async fn prompt(&self, blocks: Vec<Value>) -> Result<u64, Fault> {
-        // A cancel told before this prompt reaches the agent ahead of it: the agent never reads it as this prompt's.
-        let _ = self.cancels.subscribe().wait_for(|pending| *pending == 0).await;
         let id = self.connection.reserve();
         if let Host::Shared(shared) = &self.host {
             shared.owns_prompt(id, &self.session_id);
@@ -1160,17 +986,16 @@ impl AgentSession {
     /// Answers what the agent queued for a turn that will not run with `why`: a permission request is cancelled, a call
     /// of a Mixdog tool refused, and what the agent said for that turn is dropped with them. The agent, answered, may go
     /// on with the reply it began: what it still sends of it is that reply's, until the next prompt, and starts no turn.
-    pub async fn abandon_waiting(&self, why: &str) {
+    pub fn abandon_waiting(&self, why: &str) {
         let dropped = {
             let mut routing = lock(&self.routing);
             routing.woken = false;
             routing.quiet = true;
             std::mem::take(&mut routing.waiting)
         };
-        let mut budget = RefuseBudget::new();
         for incoming in dropped {
             match incoming {
-                Incoming::Request { id, .. } => budget.refuse(self, id).await,
+                Incoming::Request { id, .. } => self.refuse(id),
                 Incoming::Tool(ask) => ask.refuse(why),
                 _ => {}
             }
@@ -1205,11 +1030,6 @@ impl AgentSession {
         lock(&self.routing).unanswered.is_some()
     }
 
-    /// A `session/cancel` task for this session has not finished writing yet.
-    pub(crate) fn has_pending_cancel(&self) -> bool {
-        *self.cancels.borrow() > 0
-    }
-
     /// The stream of a turn that starts now: what waited for it, then what the agent sends while it runs, which ends
     /// with the process: at once for a process that has already ended. A turn that sends a `prompt` ends the quiet a
     /// cancelled reply left.
@@ -1238,31 +1058,19 @@ impl AgentSession {
     /// the agent sent the turn after its last read is sorted here as if no turn had run, in the order it was sent
     /// and before anything newer.
     pub async fn detach(&self, stream: mpsc::UnboundedReceiver<Incoming>, background: impl IntoIterator<Item = (String, Background)>) {
-        let mut budget = RefuseBudget::new();
-        self.detach_with_budget(stream, background, &mut budget).await;
+        self.detach_inner(stream, background, false).await;
     }
 
-    /// [`Self::detach`], sharing the turn's single [`RefuseBudget`] with any refusal already attempted in `turn::run`.
-    pub(crate) async fn detach_with_budget(
-        &self,
-        stream: mpsc::UnboundedReceiver<Incoming>,
-        background: impl IntoIterator<Item = (String, Background)>,
-        refuse_budget: &mut RefuseBudget,
-    ) {
-        self.detach_inner(stream, background, refuse_budget, false).await;
-    }
-
-    /// As [`Self::detach_with_budget`], marking the session quiet so every remaining unread request is refused
-    /// before clearing `detaching` and running any deferred [`Self::end`]. Returns `true` if deferred `end()` ran.
-    pub(crate) async fn detach_quiet_with_budget(&self, stream: mpsc::UnboundedReceiver<Incoming>, refuse_budget: &mut RefuseBudget) -> bool {
-        self.detach_inner(stream, [], refuse_budget, true).await
+    /// As [`Self::detach`], marking the session quiet so every remaining unread request is refused before clearing
+    /// `detaching` and running any deferred [`Self::end`]. Returns `true` if deferred `end()` ran.
+    pub(crate) async fn detach_quiet(&self, stream: mpsc::UnboundedReceiver<Incoming>) -> bool {
+        self.detach_inner(stream, [], true).await
     }
 
     async fn detach_inner(
         &self,
         mut stream: mpsc::UnboundedReceiver<Incoming>,
         background: impl IntoIterator<Item = (String, Background)>,
-        refuse_budget: &mut RefuseBudget,
         quiet: bool,
     ) -> bool {
         struct DetachingReset<'a>(&'a AgentSession, bool);
@@ -1296,10 +1104,7 @@ impl AgentSession {
         };
         let mut reset = DetachingReset(self, true);
         for routed in unread {
-            match routed {
-                Routed::Refuse(id) => refuse_budget.refuse(self, id).await,
-                other => self.act(other).await,
-            }
+            self.act(routed).await;
         }
         reset.1 = false;
         // Ids carry their turn, so none of this turn's is issued again by a later one; a call left running keeps its
@@ -1333,9 +1138,9 @@ impl AgentSession {
 
     /// `session/cancel`. A `prompt` that is open is the agent's to close, and what it sends until then is that
     /// prompt's; with none open (a reply the agent began on its own) what it sends until the next prompt is the
-    /// cancelled reply's. Neither starts a turn. The agent is told in a task of its own: a turn's end never waits
-    /// on an agent that stopped reading.
-    pub fn cancel(self: &Arc<Self>, prompt: Option<u64>) {
+    /// cancelled reply's. Neither starts a turn. The agent is told behind what was written to it before: a turn's end
+    /// never waits for that ([`Self::tell`]).
+    pub fn cancel(&self, prompt: Option<u64>) {
         let dropped = {
             let mut routing = lock(&self.routing);
             routing.unanswered = prompt;
@@ -1343,33 +1148,16 @@ impl AgentSession {
             routing.woken = false;
             std::mem::take(&mut routing.waiting)
         };
-        self.cancels.send_modify(|pending| *pending += 1);
-        let session = self.clone();
-        drop(mixdog_rt::spawn("acp.cancel", mixdog_rt::TaskClass::Work, async move {
-            // A permission request among what waited for a turn is answered: the agent waits on it.
-            let mut budget = RefuseBudget::new();
-            for incoming in dropped {
-                match incoming {
-                    Incoming::Request { id, .. } => budget.refuse(&session, id).await,
-                    Incoming::Tool(ask) => session.act(Routed::RefuseTool(ask)).await,
-                    _ => {}
-                }
+        // A permission request among what waited for a turn is answered: the agent waits on it.
+        for incoming in dropped {
+            match incoming {
+                Incoming::Request { id, .. } => self.refuse(id),
+                Incoming::Tool(ask) => ask.refuse(NO_TURN),
+                _ => {}
             }
-            if !budget.stalled() {
-                let _ = session.connection.notify("session/cancel", json!({ "sessionId": session.session_id })).await;
-            }
-            let remaining = {
-                let mut left = 0;
-                session.cancels.send_modify(|pending| {
-                    *pending -= 1;
-                    left = *pending;
-                });
-                left
-            };
-            if remaining == 0 {
-                session.settle_shared();
-            }
-        }));
+        }
+        self.tell("session/cancel", json!({ "sessionId": self.session_id }));
+        self.settle_shared();
     }
 
     /// Waits until the agent closes the prompt a turn cancelled, or the session is gone: the events after which the
@@ -1432,10 +1220,7 @@ impl AgentSession {
         match routed {
             Routed::Done => {}
             Routed::Wake => (self.wake)(),
-            Routed::Refuse(id) => {
-                let mut budget = RefuseBudget::new();
-                budget.refuse(self, id).await;
-            }
+            Routed::Refuse(id) => self.refuse(id),
             Routed::RefuseTool(ask) => ask.refuse(NO_TURN),
         }
     }
@@ -1494,6 +1279,11 @@ impl AgentSession {
         let mut preset = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity").expect("antigravity preset");
         preset.quirks.replies_without_prompt = true;
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
+        // As an open finds it: what the server it runs on said of itself.
+        let closes = match &host {
+            Host::Shared(shared) => offered(shared.capabilities.pointer("/agentCapabilities/sessionCapabilities/close")),
+            Host::Own => false,
+        };
         Arc::new(Self {
             preset,
             connection,
@@ -1509,7 +1299,7 @@ impl AgentSession {
             rules: None,
             images: false,
             embedded: false,
-            closes: false,
+            closes,
             context: Mutex::default(),
             reports: std::sync::atomic::AtomicU64::new(0),
             reported_reports: std::sync::atomic::AtomicU64::new(0),
@@ -1524,7 +1314,6 @@ impl AgentSession {
             routing: Mutex::default(),
             kept: Mutex::default(),
             attached: Mutex::default(),
-            cancels: tokio::sync::watch::channel(0).0,
             closed_prompt: tokio::sync::Notify::new(),
             wake: Arc::new(|| {}),
         })
@@ -1717,7 +1506,7 @@ async fn route_on_shared(session: Arc<AgentSession>, tools: Option<Tools>, on_ex
         }
     }
     session.routing_ended();
-    session.abandon_waiting(LEFT).await;
+    session.abandon_waiting(LEFT);
     on_exit();
 }
 
@@ -1898,8 +1687,10 @@ mod tests {
         }
     }
 
+    /// A detach on an input that takes nothing ends at once: its first refusal waits on the input, the refusals after it
+    /// wait their turn behind it rather than being tried, and nothing gives the session up.
     #[tokio::test]
-    async fn detach_bounds_permission_refusals_by_single_turn_deadline_on_stalled_stdin() {
+    async fn a_detach_on_an_input_that_takes_nothing_ends_at_once_with_its_refusals_waiting_in_order() {
         let _ = mixdog_rt::testing::tokens();
         let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let processes: Arc<dyn ProcessManager> = Arc::new(StalledProcesses { writes: writes.clone() });
@@ -1939,7 +1730,6 @@ mod tests {
             routing: Mutex::default(),
             kept: Mutex::default(),
             attached: Mutex::default(),
-            cancels: tokio::sync::watch::channel(0).0,
             closed_prompt: tokio::sync::Notify::new(),
             wake: Arc::new(|| {}),
         };
@@ -1947,11 +1737,9 @@ mod tests {
         for i in 0..50 {
             let _ = tx.send(Incoming::Request { id: json!(i), method: "session/request_permission".into(), params: json!({}) });
         }
-        let started = tokio::time::Instant::now();
         session.detach(rx, []).await;
-        let elapsed = started.elapsed();
-        assert!(elapsed < std::time::Duration::from_secs(1), "permission teardown must be bounded per turn, not per request: {elapsed:?}");
-        assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1, "stalled stdin must stop refusing after the single deadline expires");
+        assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1, "the refusals behind the one the input has not taken wait their turn");
+        assert!(matches!(session.closed(), Fault::Rpc(_)), "nothing gave the session up: {:?}", session.closed());
     }
 
     #[tokio::test]

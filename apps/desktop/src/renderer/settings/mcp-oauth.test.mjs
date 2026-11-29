@@ -255,7 +255,10 @@ test('a failed login shows its error in the wait dialog', async () => {
     const dialog = document.querySelector('.settings-oauth-dialog');
     assert.ok(dialog, 'the dialog stays open on failure');
     assert.match(dialog.querySelector('.settings-oauth-wait').textContent, /Failed/);
-    assert.match(dialog.textContent, /access_denied/);
+    // The flow's raw error sits behind the notice's Show details.
+    const notice = dialog.querySelector('.error-notice');
+    await act(async () => notice.querySelector('[aria-expanded]').click());
+    assert.match(notice.querySelector('.error-notice-details').textContent, /access_denied/);
   } finally {
     await view.cleanup();
   }

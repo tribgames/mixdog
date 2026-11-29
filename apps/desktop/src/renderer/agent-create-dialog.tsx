@@ -22,7 +22,7 @@ import { greetNewAgent } from './agent-greeting';
 import { MIXY_AGENT_ID, MIXY_AVATAR, MIXY_DEFAULT_NAME, createMixy } from './mixy-first';
 import { mixyGreetingFacts } from './setup-facts';
 import { AgentInstructionEditors } from './agent-instruction-editors';
-import { ErrorNotice, errorMessageText } from './ErrorNotice';
+import { ErrorNotice, errorMessageText, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import { ModelRouteEditor } from './ModelRouteEditor';
 import { customProviderDisplayNames, filterConfiguredModels } from './model-catalog';
@@ -101,7 +101,7 @@ export function AgentCreateForm({
   /** 대표 에이전트 mode: creates Mixy, starting from its name and face. */
   representative?: boolean;
   busy: boolean;
-  error?: string;
+  error?: ScreenNotice;
   onCancel(): void;
   onSave(payload: RecordValue): void;
 }) {
@@ -239,7 +239,7 @@ export function AgentCreateForm({
             </section>
           </div>
           <footer>
-            {error && <ErrorNotice error={error} />}
+            {error && <ErrorNotice {...screenNoticeProps(error)} />}
             <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
               {t('Cancel')}
             </button>
