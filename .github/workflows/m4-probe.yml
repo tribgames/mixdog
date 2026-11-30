@@ -5,7 +5,19 @@ on:
 permissions:
   contents: read
 jobs:
+  ios:
+    uses: ./.github/workflows/mobile-ios.yml
+    with:
+      version: "0.1.25"
+      ref: ${{ github.sha }}
+    secrets:
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      IOS_DIST_P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
+      IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
   probe:
+    if: false
     runs-on: mixdog-m4-build2
     timeout-minutes: 10
     steps:
