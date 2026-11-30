@@ -110,6 +110,7 @@ test('a clamp or move within two pixels of the end is never a leave; the reader 
   assert.equal(judge({ upward: true, distance: 2 }), 'none');
   assert.equal(judge({ upward: true, distance: 24 }), 'restore', 'a nudge shorter than a line of text is put back');
   assert.equal(judge({ upward: true, distance: 25 }), 'unpin');
+  assert.equal(judge({ upward: true, inFlight: true, distance: 3 }), 'unpin', 'a finger or a held thumb moves the view itself');
   assert.equal(
     judge({ upward: true, distance: 3, leftBy: 25 }),
     'unpin',

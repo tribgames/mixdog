@@ -140,16 +140,18 @@ export function useTranscriptFollow({
   const { lastTop, lastNativeTop, lastExtent, keptTop, reseedBaselines } = useScrollBaselines();
   const { markProgrammaticScroll: markWrite, attributeScroll, settleWrites, lastWriteAt, forgetWrites } =
     useProgrammaticWrites();
-  // A write while following is where follow holds the view from now on, whatever the reader moves before its event.
+  // A write while following is where follow holds the view from now on: what the reader moves before the write's
+  // own scroll event is judged from there, its direction too.
   const markProgrammaticScroll = useCallback(
     (top: number, intended?: number) => {
       markWrite(top, intended);
-      if (followingRef.current) {
-        const element = viewport.current;
-        keptTop.current = top + (element ? transcriptScrollDeviation(element) : 0);
-      }
+      if (!followingRef.current) return;
+      const element = viewport.current;
+      lastNativeTop.current = top;
+      lastTop.current = top + (element ? transcriptScrollDeviation(element) : 0);
+      keptTop.current = lastTop.current;
     },
-    [keptTop, markWrite, viewport]
+    [keptTop, lastNativeTop, lastTop, markWrite, viewport]
   );
   const { signals, reset: resetSignals } = useFollowSignals(viewport);
   const sessionKeyRef = useRef(sessionKey);

@@ -1134,8 +1134,8 @@ test('small upward moves of the reader keep a followed view, and scrolling on pa
     state.content = 2500;
     await harness.act(async () => state.hook.markProgrammaticScroll(2100, 2100));
     harness.wheel({ deltaY: -100 });
-    await harness.scroll(1999);
-    assert.equal(state.hook.followingRef.current, false, 'a notch that undid a pin is still a notch');
+    await harness.scroll(2060);
+    assert.equal(state.hook.followingRef.current, false, 'a notch that undid part of a pin is still a notch');
   } finally {
     await harness.dispose();
   }

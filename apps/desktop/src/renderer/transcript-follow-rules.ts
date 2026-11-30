@@ -16,7 +16,8 @@ export const TRANSCRIPT_OVERFLOW_ANCHOR = 'none';
 export const END_TOLERANCE_PX = 2;
 // The reader has left the end once their own scrolling carried the view further than this from where follow held it:
 // about a line of text, which a wheel notch, a scroll key or a dragged finger passes at once and a hand resting on
-// the wheel or the trackpad does not.
+// the wheel or the trackpad does not. A finger on the glass and a held scrollbar thumb are the reader's hand on the
+// view itself: those leave past the end tolerance.
 export const FOLLOW_LEAVE_PX = 24;
 // A wheel notch toward older rows vouches for the scrolls that follow it.
 const WHEEL_UP_WINDOW_MS = 200;
@@ -177,7 +178,8 @@ type ScrollVerdict = 'pin' | 'unpin' | 'restore' | 'none';
  *
  * Only the reader leaves the end: a pinned viewport that moved up past the end tolerance is a leave when an upward
  * input of theirs (a wheel notch, a key, a travelled finger or its fling, a dragged thumb, a selection dragged above
- * the view) has carried it more than `FOLLOW_LEAVE_PX` from where follow last held it. A shorter move of theirs, and
+ * the view) has carried it more than `FOLLOW_LEAVE_PX` from where follow last held it, or past the end tolerance
+ * while their finger or the scrollbar thumb holds the view. A shorter move of theirs, and
  * an upward move nothing of theirs explains (a clamp to a shrunken extent, a zoom's rounding), is put back. A move down onto the end tolerance that the timeline did not
  * write, with no input of theirs in flight, is the reader coming back.
  */
@@ -212,7 +214,8 @@ export function judgeScrollEvent(input: {
     return 'pin';
   }
   if (!input.pinned || !(input.top < input.previousTop) || input.distance <= END_TOLERANCE_PX) return 'none';
-  return input.upward && (input.leftBy ?? input.distance) > FOLLOW_LEAVE_PX ? 'unpin' : 'restore';
+  const leave = input.inFlight ? END_TOLERANCE_PX : FOLLOW_LEAVE_PX;
+  return input.upward && (input.leftBy ?? input.distance) > leave ? 'unpin' : 'restore';
 }
 
 /** Does a finger lift need its own judgement of the scroll it ended? Only a
