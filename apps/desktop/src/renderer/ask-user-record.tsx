@@ -1,4 +1,5 @@
 import { isValidElement, type ReactNode } from 'react';
+import { askUserResultText } from '../../../../packages/protocol-client/src/session-state.ts';
 import { loginSiteLabel } from '../shared/login-site';
 import type { TranscriptItem } from './desktop-types';
 import { carriedLast } from './list-carry';
@@ -49,17 +50,6 @@ export function askUserCardKey(items: readonly TranscriptItem[], callId: string)
   return waiting && askUserKey(waiting);
 }
 
-/** Whether `items` still holds a waiting `ask_user` call for `callId` (or any waiting call when `callId` is empty). */
-export function hasWaitingAskUser(items: readonly TranscriptItem[], callId: string): boolean {
-  for (const item of items) {
-    for (const member of toolCallsOf(item)) {
-      if (!isWaitingAskUser(member)) continue;
-      if (!callId || askUserKey(member) === callId) return true;
-    }
-  }
-  return false;
-}
-
 /** The call id a `questionCard` targets: an optimistic answered record names its own call even after `toolApproval` clears. */
 export function questionCardCallId(questionCard: ReactNode, fallbackCallId: string): string {
   if (isValidElement<{ item?: TranscriptItem }>(questionCard) && questionCard.type === AskUserRecord) {
@@ -68,38 +58,8 @@ export function questionCardCallId(questionCard: ReactNode, fallbackCallId: stri
   return fallbackCallId;
 }
 
-/** Formats this device's accepted `ask_user` decision as the runtime's result text so the card stays in place as its record until the tool result lands. */
-export function formatLocalAskUserResult(
-  questions: readonly { question: string }[],
-  decision: {
-    approved?: boolean;
-    answers?: readonly ({ selected?: readonly string[]; text?: string } | null | undefined)[];
-    reply?: string;
-  }
-): string {
-  if (!decision.approved) return 'User dismissed the question without answering.';
-  const answers = decision.answers ?? [];
-  const hasAnswers = questions.some((_, index) => {
-    const entry = answers[index];
-    return (entry?.selected?.length ?? 0) > 0 || Boolean(entry?.text?.trim());
-  });
-  const reply = typeof decision.reply === 'string' ? decision.reply.trim() : '';
-  const parts = questions.map((question, index) => {
-    const entry = answers[index];
-    const picked = entry?.selected?.length ? JSON.stringify(entry.selected.join(', ')) : '';
-    const typedText = typeof entry?.text === 'string' ? entry.text.trim() : '';
-    const typed = typedText ? `${JSON.stringify(typedText)} (typed)` : '';
-    const joined = [picked, typed].filter(Boolean).join(' + ');
-    return `${JSON.stringify(question.question)}=${joined || '(no answer)'}`;
-  });
-  if (!reply) {
-    return hasAnswers
-      ? `User has answered your questions: ${parts.join('; ')}.`
-      : 'User dismissed the question without answering.';
-  }
-  const lead = `User replied in chat: ${JSON.stringify(reply)}. `;
-  return hasAnswers ? `${lead}User has answered your questions: ${parts.join('; ')}.` : lead;
-}
+/** This device's accepted `ask_user` decision as the result the call returns (the session projection's own text). */
+export const formatLocalAskUserResult: (questions: readonly unknown[], decision: unknown) => string = askUserResultText;
 
 /** Where a transcript's newest waiting question is, carried on from the list a frame made it from. */
 const lastWaitingAskUser = carriedLast<TranscriptItem>((item) => holdsWaitingAskUser(item));
@@ -186,24 +146,12 @@ function LoginRecord({ url, done }: { url: string; done: boolean }) {
   );
 }
 
-/** An answered ask_user call, kept in the transcript as the card it was, picks marked. */
-export function AskUserRecord({
-  item,
-  pendingNote,
-  pendingMeta,
-  pendingAnswer,
-  pendingTone,
-}: {
-  item: TranscriptItem;
-  /** Optimistic footer note while the tool result is still in flight; empty string suppresses the note to match an answered record's height. */
-  pendingNote?: string;
-  /** Inline header metadata while the tool result is still in flight (e.g. answered on another device), preserving band count. */
-  pendingMeta?: string;
-  /** Placeholder in each question row while an answer is known to exist (e.g. answered elsewhere) but has not landed yet. */
-  pendingAnswer?: string;
-  pendingTone?: 'done';
-}) {
+/** An answered ask_user call, kept in the transcript as the card it was, picks marked. A question that ended before its record
+ *  landed is drawn the same from the result the session projection gives its call; one answered without the projection
+ *  knowing what was said (`answerUnknown`) keeps one line per question. */
+export function AskUserRecord({ item }: { item: TranscriptItem }) {
   const result = String(toolActivityResultValue(item) ?? '');
+  const answerUnknown = item.answerUnknown === true;
   const args = askUserArgs(item);
   const handoff = asRecord(args?.handoff);
   if (handoff?.purpose === 'login') return <LoginRecord url={String(handoff.url ?? '')} done={result === 'done'} />;
@@ -211,7 +159,7 @@ export function AskUserRecord({
     .map((entry) => asRecord(entry))
     .filter((entry): entry is Record<string, unknown> => Boolean(entry));
   const { reply } = askUserChatReply(result);
-  const note = pendingNote !== undefined ? pendingNote : closedNote(result);
+  const note = answerUnknown ? '' : closedNote(result);
   const parsed = askUserAnswers(result);
   const rows = questions.map((question) => {
     const text = String(question.question ?? '');
@@ -223,12 +171,12 @@ export function AskUserRecord({
     return { text, answers };
   });
   const single = rows.length === 1;
-  const doneTone = pendingTone !== undefined ? pendingTone === 'done' : !note;
+  const doneTone = !note;
   let title = doneTone ? t('{{count}} questions answered', { count: rows.length }) : t('Agent question');
   if (single) title = rows[0].text;
-  // A chat reply stands for the unpicked questions; pending holds keep one line per question to match the final record's height.
+  // A chat reply stands for the unpicked questions.
   const shown = reply ? rows.filter((row) => row.answers.length > 0) : rows;
-  const emptyAnswer = pendingAnswer ?? t('No answer');
+  const emptyAnswer = answerUnknown ? '…' : t('No answer');
   return (
     <section className="ask-user-record" aria-label={t('Agent question')}>
       <div className="question-head">
@@ -237,7 +185,6 @@ export function AskUserRecord({
         </span>
         <span className="question-title">
           <strong className="ask-user-record-title">{title}</strong>
-          {pendingMeta && <span className="question-meta">{pendingMeta}</span>}
         </span>
       </div>
       {shown.map((row, index) => (

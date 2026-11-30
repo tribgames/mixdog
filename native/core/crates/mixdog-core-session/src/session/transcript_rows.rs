@@ -410,6 +410,7 @@ fn call_args(call: &Value) -> Option<Value> {
     }
 }
 
+use mixdog_protocol::tool_visibility::call_display_identity;
 use mixdog_protocol::tool_visibility::is_task_wait;
 
 /// The rows of a message's tool calls `calls` (a run of `message_calls`, in order).
@@ -430,7 +431,8 @@ fn restored_calls(calls: &[Value], meta: &Row, provisional: Option<&Map<String, 
             trimmed => trimmed.to_owned(),
         };
         let args = call_args(call).filter(|a| a != &json!(""));
-        if is_task_wait(&name, args.as_ref()) {
+        let (target_name, target_args) = call_display_identity(&name, args.as_ref());
+        if is_task_wait(&target_name, target_args.as_ref()) {
             continue;
         }
         let canonical_id = ids.next();
@@ -1422,5 +1424,23 @@ mod tests {
         assert_eq!(run.started_at, Some(40_000));
         assert_eq!(meta.at, Some(40_000));
         assert!(*bytes > 4_096, "row bytes ({bytes}) must include full substituted tool arguments");
+    }
+
+    #[test]
+    fn bridged_call_tool_task_wait_is_skipped_and_skill_preserves_wire_call() {
+        let message = json!({
+            "role": "assistant",
+            "content": "",
+            "toolCalls": [
+                { "id": "bw1", "name": "call_tool", "arguments": { "name": "task", "arguments": { "action": "wait" } } },
+                { "id": "bs1", "name": "call_tool", "arguments": { "name": "Skill", "arguments": { "name": "pdf" } } }
+            ]
+        });
+        let mut out = Vec::new();
+        assistant_rows(&message, true, true, &mut Ids::new("itm_b"), &mut out);
+        assert_eq!(out.len(), 1, "bridged task wait skipped, bridged skill kept for result-based visibility");
+        let Restored::Row { row, .. } = &out[0] else { panic!("expected tool row") };
+        assert_eq!(row["name"], "call_tool");
+        assert_eq!(row["args"], json!({ "name": "Skill", "arguments": { "name": "pdf" } }));
     }
 }

@@ -159,6 +159,7 @@ const CONVERSATION_FIELDS = [
   'turnId',
   'toolApproval',
   'toolApprovalResult',
+  'shownApprovalResult',
   'toolApprovalsWaiting',
   'handoffQuestions',
   'quotaResume',

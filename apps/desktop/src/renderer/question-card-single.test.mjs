@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
@@ -58,7 +59,7 @@ const askUser = (id, result) => ({
 
 /** Mounts the conversation rows for a changing snapshot; `answerQuestion` reads the latest hook result. */
 async function mountRows(first) {
-  const routeSessionIdRef = { current: 's' };
+  const routeSessionIdRef = { current: String(first.sessionId) };
   const state = { approvals: null, snapshot: first };
   function Harness({ snapshot }) {
     const { items } = snapshot;
@@ -306,79 +307,12 @@ const twoQuestions = [
     ],
   },
 ];
-const askUserMulti = (id, result) => ({
-  kind: 'tool',
-  id: `item-${id}`,
-  callId: id,
-  name: 'ask_user',
-  args: { questions: twoQuestions },
-  result,
-});
-function recordShape(doc) {
-  const card = doc.querySelector('.ask-user-record');
-  assert.ok(card, 'AskUserRecord must be mounted');
-  return {
-    bands: card.children.length,
-    heads: card.querySelectorAll('.question-head').length,
-    questions: card.querySelectorAll('.ask-user-record-question').length,
-    notes: card.querySelectorAll('.ask-user-record-note').length,
-  };
-}
-
 const clickPrimary = (ui) =>
   act(async () =>
     ui.doc
       .querySelector('button[data-primary]')
       .dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
   );
-const recordChips = (doc) => [...doc.querySelectorAll('.ask-user-record .ask-user-record-chip')].map((el) => el.textContent);
-
-test('answered ask_user transitions directly into AskUserRecord with identical line count to the real record', async () => {
-  decisions.length = 0;
-  const approval = { id: 'ap-keep', kind: 'question', toolCallId: 'c-keep', args: { questions: twoQuestions } };
-  const base = { sessionId: 's', busy: true };
-  const ui = await mountRows({ ...base, items: [askUserMulti('c-keep', null)], toolApproval: approval });
-  const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
-  try {
-    assert.equal(ui.doc.querySelectorAll('.question-card').length, 1);
-    assert.equal(surfaceCount(), 1);
-    await clickFirstOption(ui);
-    await clickPrimary(ui); // Step 1 -> 2 (next)
-    await clickPrimary(ui); // Step 2 -> send
-    // Still holding toolApproval before server clears it: AskUserRecord immediately takes the slot, no tool row flash.
-    assert.equal(ui.doc.querySelectorAll('.question-card').length, 0);
-    assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0);
-    assert.equal(surfaceCount(), 1);
-    const heldBeforeClear = recordShape(ui.doc);
-    assert.deepEqual(heldBeforeClear, { bands: 3, heads: 1, questions: 2, notes: 0 });
-    assert.deepEqual(recordChips(ui.doc), ['A']);
-
-    // Server clears toolApproval before the ask_user tool result lands: AskUserRecord keeps the same line count.
-    await ui.show({ ...base, items: [askUserMulti('c-keep', null)], toolApproval: null });
-    assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0);
-    assert.equal(surfaceCount(), 1);
-    const heldAfterClear = recordShape(ui.doc);
-
-    // Tool result finally lands: real record has identical line count.
-    await ui.show({
-      ...base,
-      items: [
-        askUserMulti(
-          'c-keep',
-          'User has answered your questions: "Which?"="A"; "Where?"=(no answer). You can now continue with these answers in mind.'
-        ),
-      ],
-      toolApproval: null,
-    });
-    const real = recordShape(ui.doc);
-    assert.deepEqual(heldBeforeClear, real);
-    assert.deepEqual(heldAfterClear, real);
-    assert.deepEqual(recordChips(ui.doc), ['A']);
-    assert.equal(surfaceCount(), 1);
-  } finally {
-    await ui.done();
-  }
-});
 
 const threeQuestions = [
   ...twoQuestions,
@@ -392,367 +326,464 @@ const threeQuestions = [
     ],
   },
 ];
-const askUserThree = (id, result) => ({
-  kind: 'tool',
-  id: `item-${id}`,
-  callId: id,
+// ── A question that ended, drawn from the session projection a core feeds ──
+
+const { connect } = await import('../../../../packages/protocol-client/src/client.ts');
+const { MockNetwork } = await import('../../../../packages/protocol-client/src/mock.ts');
+const { sessionReducer, sessionStateOf } = await import('../../../../packages/protocol-client/src/session-state.ts');
+const clientOptions = JSON.parse(
+  readFileSync(new URL('../../../../packages/protocol-client/conformance/options.json', import.meta.url), 'utf8')
+);
+
+const T = 'turn-1';
+/** An ask_user call as the core folds it: running, or, with `output`, ended with that result. */
+const askCall = (callId, asked, output, status = 'completed') => ({
+  type: 'toolCall',
+  id: `itm-${callId}`,
   name: 'ask_user',
-  args: { questions: threeQuestions },
-  result,
+  input: { questions: asked },
+  ...(output === undefined ? {} : { output }),
+  run: {
+    callId,
+    startedAt: 2,
+    count: 1,
+    live: true,
+    ...(output === undefined ? { completedCount: 0 } : { result: output, completedAt: 3, completedCount: 1 }),
+  },
+  meta: { turnId: T, at: 2, ...(output === undefined ? {} : { status }) },
 });
-function recordRows(doc) {
-  const card = doc.querySelector('.ask-user-record');
-  assert.ok(card, 'AskUserRecord must be mounted');
-  return {
-    bands: card.children.length,
-    heads: card.querySelectorAll('.question-head').length,
-    notes: card.querySelectorAll('.ask-user-record-note').length,
-    rows: [...card.querySelectorAll('.ask-user-record-question')].map((row) => ({
-      isReply: row.hasAttribute('data-reply'),
-      q: row.querySelector('.ask-user-record-q')?.textContent ?? '',
-      chips: [...row.querySelectorAll('.ask-user-record-chip')].map((el) => el.textContent),
-      typed: row.querySelector('.ask-user-record-typed')?.textContent ?? '',
-      none: row.querySelector('.ask-user-record-none')?.textContent ?? '',
-    })),
+/** The core's request for the question of call `callId`, asked by `thread` and shown on `surface`. */
+const questionRequest = (callId, asked, { thread = 'lead', surface } = {}) => ({
+  threadId: thread,
+  ...(surface ? { surfaceThreadId: surface, chain: [surface] } : {}),
+  turnId: T,
+  itemId: callId,
+  requestedAt: 10,
+  order: 1,
+  card: { id: `itm_${callId}`, kind: 'question', toolCallId: callId, sessionId: thread, args: { questions: asked } },
+});
+const decided = (decision, device) => ({ kind: 'decided', decision, device, connectionKind: 'phone', at: 20 });
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** A core behind the desktop's own session projection (protocol-client), which follows `threads`. */
+async function coreSession(threads) {
+  const net = new MockNetwork();
+  const connecting = connect({
+    target: { id: 'local' },
+    connector: net,
+    clientInfo: clientOptions.clientInfo,
+    capabilities: clientOptions.capabilities,
+    threadReducer: sessionReducer,
+    clock: { sleep: () => Promise.resolve() },
+    random: () => 0,
+  });
+  const conn = await net.accept();
+  const init = JSON.parse(await conn.nextSent());
+  conn.serverSend({ id: init.id, result: { ...clientOptions.initializeResult, serverInstanceId: 's1' } });
+  await conn.nextSent(); // initialized
+  const client = await connecting;
+  const feeds = new Map();
+  for (const id of threads) {
+    const resumed = client.resumeThread(id, { lastItems: 50 });
+    const resume = JSON.parse(await conn.nextSent());
+    conn.serverSend({
+      id: resume.id,
+      result: { thread: { id }, subscription: { id: `sub-${id}`, mode: 'snapshot', epoch: `e-${id}`, startSeq: 1 } },
+    });
+    await resumed;
+    feeds.set(id, { epoch: `e-${id}`, seq: 0 });
+  }
+  const changed = (threadId) =>
+    new Promise((done) => {
+      const off = client.store.subscribe((change) => {
+        if (change.type !== 'thread' || change.threadId !== threadId) return;
+        off();
+        done();
+      });
+    });
+  const heard = (type) =>
+    new Promise((done) => {
+      const off = client.on((event) => {
+        if (event.type !== type) return;
+        off();
+        done();
+      });
+    });
+  const send = (threadId, method, params) => {
+    const at = feeds.get(threadId);
+    conn.serverSend({ method, params: { threadId, ...params }, feed: { id: threadId, epoch: at.epoch, seq: at.seq++ } });
+  };
+  const core = {
+    client,
+    state: (threadId) => sessionStateOf(client, threadId),
+    async feed(threadId, method, params) {
+      const folded = changed(threadId);
+      send(threadId, method, params);
+      await folded;
+    },
+    snapshot: (threadId) => core.feed(threadId, 'thread/snapshot', { thread: { id: threadId }, items: [], state: {} }),
+    /** A snapshot of another epoch (a resync) whose fold waits on the blob it carries: the blob's read, unanswered. */
+    async resnapshot(threadId, params) {
+      const at = feeds.get(threadId);
+      at.epoch = `${at.epoch}+`;
+      at.seq = 0;
+      send(threadId, 'thread/snapshot', { thread: { id: threadId }, ...params });
+      const read = JSON.parse(await conn.nextSent());
+      assert.equal(read.method, 'blob/read', 'the fold waits on this read');
+      return {
+        async answer(text) {
+          const folded = changed(threadId);
+          conn.serverSend({ id: read.id, result: { bytesB64: Buffer.from(text).toString('base64') } });
+          await folded;
+        },
+      };
+    },
+    async offer(id, params) {
+      const offered = heard('serverRequest');
+      conn.serverSend({ id, method: 'item/tool/requestUserInput', params });
+      await offered;
+    },
+    async resolve(requestId, threadId, resolution) {
+      const resolved = heard('serverRequestResolved');
+      conn.serverSend({ method: 'serverRequest/resolved', params: { threadId, requestId, resolution } });
+      await resolved;
+    },
+    /** This device's next answer, as it reaches the core; `reply` is the core's acceptance. */
+    async nextAnswer() {
+      const sent = JSON.parse(await conn.nextSent());
+      assert.equal(sent.method, 'thread/approval/answer');
+      return {
+        params: sent.params,
+        reply: (accepted) => act(async () => {
+          conn.serverSend({ id: sent.id, result: { accepted } });
+          await tick();
+        }),
+      };
+    },
+    close: () => client.close(),
+  };
+  return core;
+}
+
+/** This device's answers reach `core` as the desktop sends them (capability-route `resolveToolApproval`): to the request whose
+ *  card the pane shows, through `thread/approval/answer`. Returns the restore. */
+function answerThrough(core) {
+  const original = dom.window.mixdogDesktop.resolveToolApprovalForSession;
+  dom.window.mixdogDesktop.resolveToolApprovalForSession = async (_sessionId, id, decision) => {
+    decisions.push(decision);
+    const asked = core.client.pendingServerRequests().find((request) => request.params.card?.id === id);
+    if (!asked) return false;
+    const answered = await core.client.call('thread/approval/answer', {
+      threadId: asked.params.threadId,
+      approvalId: String(asked.id),
+      result: decision,
+    });
+    return answered?.accepted === true;
+  };
+  return () => {
+    dom.window.mixdogDesktop.resolveToolApprovalForSession = original;
   };
 }
 
-test('ask_user answered on another device equals the real record row for row for reply-only, picks plus reply, and picks only', async () => {
-  decisions.length = 0;
-  const cases = [
-    {
-      label: 'reply-only from phone',
-      id: 'ap-remote-reply',
-      callId: 'c-remote-reply',
-      result: {
-        id: 'ap-remote-reply',
-        approved: true,
-        device: 'Pixel 9',
-        at: 10,
-        answers: [null, null, null],
-        reply: 'keep it short',
-      },
-      realResult: 'User replied in chat: "keep it short". You can now continue with these answers in mind.',
-      expectedBands: 2,
-      expectedRowCount: 1,
+/** Every question card the conversation shows, as its reader sees it: live or answered, its header line, its rows (the
+ *  question, then each answer shown) and its note. */
+const shownCards = (doc) =>
+  [...doc.querySelectorAll('.question-card, .ask-user-record')].map((card) => ({
+    live: card.classList.contains('question-card'),
+    head: card.querySelector('.question-head')?.textContent ?? '',
+    meta: card.querySelectorAll('.question-head .question-meta').length,
+    rows: [...card.querySelectorAll('.ask-user-record-question')].map((row) => [
+      row.querySelector('.ask-user-record-q')?.textContent ?? '',
+      ...[...row.querySelectorAll('.ask-user-record-chip, .ask-user-record-typed, .ask-user-record-none')].map(
+        (answer) => answer.textContent
+      ),
+    ]),
+    note: card.querySelector('.ask-user-record-note')?.textContent ?? '',
+  }));
+const answeredCard = (head, rows, note = '') => ({ live: false, head, meta: 0, rows, note });
+const clickSend = (ui) =>
+  act(async () =>
+    ui.doc
+      .querySelector('button[data-action="send"]')
+      .dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  );
+
+/** The conversation of `threadId` as `core` projects it, rendered again at each `view`. */
+async function conversationOf(core, threadId) {
+  const ui = await mountRows(core.state(threadId));
+  return {
+    ui,
+    async view() {
+      await ui.show(core.state(threadId));
+      assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, 'no question shows as a tool row');
+      return shownCards(ui.doc);
     },
-    {
-      label: 'picks plus reply from phone',
-      id: 'ap-remote-both',
-      callId: 'c-remote-both',
-      result: {
-        id: 'ap-remote-both',
-        approved: true,
-        device: 'Pixel 9',
-        at: 11,
-        answers: [{ selected: ['A'] }, null, null],
-        reply: 'keep it short',
-      },
-      realResult:
-        'User replied in chat: "keep it short". User has answered your questions: "Which?"="A"; "Where?"=(no answer); "When?"=(no answer). You can now continue with these answers in mind.',
-      expectedBands: 3,
-      expectedRowCount: 2,
-    },
-    {
-      label: 'picks only from phone',
-      id: 'ap-remote-picks',
-      callId: 'c-remote-picks',
-      result: {
-        id: 'ap-remote-picks',
-        approved: true,
-        device: 'Pixel 9',
-        at: 12,
-        answers: [{ selected: ['A'] }, { selected: ['There'], text: 'soon' }, null],
-      },
-      realResult:
-        'User has answered your questions: "Which?"="A"; "Where?"="There" + "soon" (typed); "When?"=(no answer). You can now continue with these answers in mind.',
-      expectedBands: 4,
-      expectedRowCount: 3,
-    },
-  ];
-
-  for (const tc of cases) {
-    const approval = { id: tc.id, kind: 'question', toolCallId: tc.callId, args: { questions: threeQuestions } };
-    const base = { sessionId: `s-${tc.id}`, busy: true };
-    const ui = await mountRows({ ...base, items: [askUserThree(tc.callId, null)], toolApproval: approval });
-    const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
-    try {
-      assert.equal(ui.doc.querySelectorAll('.question-card').length, 1, tc.label);
-      await ui.show({
-        ...base,
-        items: [askUserThree(tc.callId, null)],
-        toolApproval: null,
-        toolApprovalResult: tc.result,
-      });
-      assert.equal(ui.doc.querySelectorAll('.question-card').length, 0, tc.label);
-      assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, tc.label);
-      assert.equal(surfaceCount(), 1, tc.label);
-      const held = recordRows(ui.doc);
-      assert.equal(held.bands, tc.expectedBands, `${tc.label} bands`);
-      assert.equal(held.rows.length, tc.expectedRowCount, `${tc.label} row count`);
-      assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/, tc.label);
-
-      await ui.show({
-        ...base,
-        items: [askUserThree(tc.callId, tc.realResult)],
-        toolApproval: null,
-        toolApprovalResult: tc.result,
-      });
-      const real = recordRows(ui.doc);
-      assert.deepEqual(held, real, `${tc.label}: held card must equal real record row for row`);
-      assert.equal(surfaceCount(), 1, tc.label);
-    } finally {
-      await ui.done();
-    }
-  }
-});
-
-test('ask_user answered on another device without answers/reply (older core) falls back to placeholder per question', async () => {
-  decisions.length = 0;
-  const approval = { id: 'ap-remote-old', kind: 'question', toolCallId: 'c-remote-old', args: { questions: twoQuestions } };
-  const base = { sessionId: 's-remote-old', busy: true };
-  const ui = await mountRows({ ...base, items: [askUserMulti('c-remote-old', null)], toolApproval: approval });
-  const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
-  try {
-    await ui.show({
-      ...base,
-      items: [askUserMulti('c-remote-old', null)],
-      toolApproval: null,
-      toolApprovalResult: { id: 'ap-remote-old', approved: true, device: 'Pixel 9' },
-    });
-    assert.equal(ui.doc.querySelectorAll('.question-card').length, 0);
-    assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, 'no raw tool row flash');
-    const held = recordShape(ui.doc);
-    assert.deepEqual(held, { bands: 3, heads: 1, questions: 2, notes: 0 });
-    assert.equal(ui.doc.querySelectorAll('.ask-user-record .ask-user-record-none').length, 2, 'placeholder per question');
-    assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/);
-    assert.equal(surfaceCount(), 1);
-
-    await ui.show({
-      ...base,
-      items: [
-        askUserMulti(
-          'c-remote-old',
-          'User has answered your questions: "Which?"="B"; "Where?"="There". You can now continue with these answers in mind.'
-        ),
-      ],
-      toolApproval: null,
-      toolApprovalResult: { id: 'ap-remote-old', approved: true, device: 'Pixel 9' },
-    });
-    const real = recordShape(ui.doc);
-    assert.deepEqual(held, real);
-    assert.deepEqual(recordChips(ui.doc), ['B', 'There']);
-    assert.equal(surfaceCount(), 1);
-  } finally {
-    await ui.done();
-  }
-});
-
-test('ask_user timed out holds the exact line count of the real timed-out record', async () => {
-  decisions.length = 0;
-  const approval = { id: 'ap-timeout', kind: 'question', toolCallId: 'c-timeout', args: { questions: twoQuestions } };
-  const base = { sessionId: 's-timeout', busy: true };
-  const ui = await mountRows({ ...base, items: [askUserMulti('c-timeout', null)], toolApproval: approval });
-  try {
-    await ui.show({
-      ...base,
-      items: [askUserMulti('c-timeout', null)],
-      toolApproval: null,
-      toolApprovalResult: { id: 'ap-timeout', approved: false, device: '', expired: true },
-    });
-    const held = recordShape(ui.doc);
-    assert.deepEqual(held, { bands: 4, heads: 1, questions: 2, notes: 1 });
-    assert.match(ui.doc.querySelector('.ask-user-record-note').textContent, /Question timed out/);
-
-    await ui.show({
-      ...base,
-      items: [askUserMulti('c-timeout', 'User did not answer in time. Proceed with your best judgment.')],
-      toolApproval: null,
-      toolApprovalResult: { id: 'ap-timeout', approved: false, device: '', expired: true },
-    });
-    const real = recordShape(ui.doc);
-    assert.deepEqual(held, real);
-    assert.match(ui.doc.querySelector('.ask-user-record-note').textContent, /Question timed out/);
-  } finally {
-    await ui.done();
-  }
-});
-
-test('ask_user ended by Stop keeps one height and one note across busy true, busy false, and the real record', async () => {
-  decisions.length = 0;
-  for (const [label, approvalResult, expectedNote] of [
-    ['interrupted approval result', { id: 'ap-stop-int', approved: false, device: '', interrupted: true }, /Cancelled/],
-    ['no approval result yet', null, /Question closed/],
-  ]) {
-    const id = approvalResult?.id ?? 'ap-stop-null';
-    const callId = `c-${id}`;
-    const approval = { id, kind: 'question', toolCallId: callId, args: { questions: twoQuestions } };
-    const ui = await mountRows({ sessionId: `s-${id}`, busy: true, items: [askUserMulti(callId, null)], toolApproval: approval });
-    const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
-    try {
-      assert.equal(ui.doc.querySelectorAll('.question-card').length, 1, label);
-
-      // Stop while busy is still true: held card already has one line per question + note.
-      await ui.show({
-        sessionId: `s-${id}`,
-        busy: true,
-        items: [askUserMulti(callId, null)],
-        toolApproval: null,
-        toolApprovalResult: approvalResult,
-      });
-      const heldWhileBusy = recordShape(ui.doc);
-      const noteWhileBusy = ui.doc.querySelector('.ask-user-record-note')?.textContent ?? '';
-      assert.deepEqual(heldWhileBusy, { bands: 4, heads: 1, questions: 2, notes: 1 }, `${label} while busy`);
-      assert.match(noteWhileBusy, expectedNote, `${label} note while busy`);
-      assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, `${label} no raw tool row flash`);
-      assert.equal(surfaceCount(), 1, label);
-
-      // Busy clears: neither height nor note changes.
-      await ui.show({
-        sessionId: `s-${id}`,
-        busy: false,
-        items: [askUserMulti(callId, null)],
-        toolApproval: null,
-        toolApprovalResult: approvalResult,
-      });
-      const heldAfterBusy = recordShape(ui.doc);
-      const noteAfterBusy = ui.doc.querySelector('.ask-user-record-note')?.textContent ?? '';
-      assert.deepEqual(heldAfterBusy, heldWhileBusy, `${label} unchanged when busy clears`);
-      assert.equal(noteAfterBusy, noteWhileBusy, `${label} note must not depend on busy`);
-
-      // Interruption tool result lands: exact same line count.
-      await ui.show({
-        sessionId: `s-${id}`,
-        busy: false,
-        items: [askUserMulti(callId, 'Error: Request aborted')],
-        toolApproval: null,
-        toolApprovalResult: approvalResult,
-      });
-      const real = recordShape(ui.doc);
-      assert.deepEqual(heldWhileBusy, real, `${label} matches real record while busy`);
-      assert.deepEqual(heldAfterBusy, real, `${label} matches real record after busy`);
-      assert.equal(surfaceCount(), 1, label);
-    } finally {
-      await ui.done();
-    }
-  }
-});
-
-test('when snapshot drops toolApproval before local resolveToolApprovalForSession returns, own answer is never labelled another device', async () => {
-  decisions.length = 0;
-  const origResolve = dom.window.mixdogDesktop.resolveToolApprovalForSession;
-  const origViewer = dom.window.mixdogDesktop.viewerDevice;
-  let finishResolve;
-  dom.window.mixdogDesktop.viewerDevice = async () => 'DESKTOP-7';
-  dom.window.mixdogDesktop.resolveToolApprovalForSession = (_session, _id, decision) => {
-    decisions.push(decision);
-    return new Promise((resolve) => {
-      finishResolve = resolve;
-    });
   };
-  const approval = { id: 'ap-race', kind: 'question', toolCallId: 'c-race', args: { questions: twoQuestions } };
-  const base = { sessionId: 's-race', busy: true };
-  const ui = await mountRows({ ...base, items: [askUserMulti('c-race', null)], toolApproval: approval });
+}
+
+const PICKED_A = 'User has answered your questions: "Which?"="A"; "Where?"=(no answer). You can now continue with these answers in mind.';
+
+test("two questions in sequence: the first answer keeps its rows while the next is asked and answered, until each record lands", async () => {
+  decisions.length = 0;
+  const core = await coreSession(['lead']);
+  const restore = answerThrough(core);
+  await core.snapshot('lead');
+  await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions) });
+  await core.offer('q1', questionRequest('c1', twoQuestions));
+  const { ui, view } = await conversationOf(core, 'lead');
+  try {
+    assert.deepEqual((await view()).map((card) => card.live), [true]);
+    await core.resolve('q1', 'lead', decided({ approved: true, answers: [{ selected: ['A'] }, null] }, 'Pixel 9'));
+    const first = answeredCard('✓2 questions answered', [
+      ['Which?', 'A'],
+      ['Where?', 'No answer'],
+    ]);
+    assert.deepEqual(await view(), [first]);
+
+    // The next question is asked before the first one's record lands, and answered here.
+    await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c2', questions) });
+    await core.offer('q2', questionRequest('c2', questions));
+    assert.deepEqual(
+      (await view()).map((card) => (card.live ? 'live' : card)),
+      [first, 'live']
+    );
+    await clickFirstOption(ui);
+    await clickSend(ui);
+    const answer = await core.nextAnswer();
+    assert.deepEqual(answer.params.result, { approved: true, answers: [{ selected: ['A'] }] });
+    await answer.reply(true);
+    const second = answeredCard('✓Which?', [['', 'A']]);
+    assert.deepEqual(await view(), [first, second]);
+
+    // The records land, the first one last.
+    const pickedOne = 'User has answered your questions: "Which?"="A". You can now continue with these answers in mind.';
+    await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c2', questions, pickedOne) });
+    assert.deepEqual(await view(), [first, second]);
+    await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions, PICKED_A) });
+    assert.deepEqual(await view(), [first, second]);
+  } finally {
+    restore();
+    await ui.done();
+    await core.close();
+  }
+});
+
+test("a sub-agent's question holds its answer in the sub-agent's own transcript, the only one with its call", async () => {
+  // The core shows the card on the top-level chat (directory.rs `lineage_of`), whose transcript keeps its own `agent` call and
+  // task result, never the sub-agent's rows.
+  const core = await coreSession(['lead', 'child']);
+  await core.snapshot('lead');
+  await core.snapshot('child');
+  const own = { id: 'itm_own', approved: true, device: '', at: 1 };
+  await core.feed('lead', 'thread/approvals/updated', { value: { toolApprovalResult: own } });
+  await core.feed('child', 'item/completed', { turnId: T, item: askCall('cd', twoQuestions) });
+  await core.offer('qd', questionRequest('cd', twoQuestions, { thread: 'child', surface: 'lead' }));
+  assert.equal(core.state('lead').toolApproval?.id, 'itm_cd', 'the top-level chat shows the card');
+  const { ui, view } = await conversationOf(core, 'child');
+  try {
+    const answers = [{ selected: ['B'] }, { selected: ['There'], text: 'soon' }];
+    await core.resolve('qd', 'child', decided({ approved: true, answers }, 'Pixel 9'));
+    const held = answeredCard('✓2 questions answered', [
+      ['Which?', 'B'],
+      ['Where?', 'There', 'soon'],
+    ]);
+    assert.deepEqual(await view(), [held]);
+    assert.equal(core.state('lead').toolApproval, null);
+    assert.deepEqual(core.state('lead').toolApprovalResult, own, "the parent's last result is still its own");
+    assert.equal(core.state('lead').shownApprovalResult?.id, 'itm_cd', 'the parent is told how the card it showed ended');
+    assert.equal(core.client.store.thread('lead')?.state.heldQuestions, undefined, 'the parent holds nothing of the call');
+    assert.equal(core.state('child').toolApprovalResult?.id, 'itm_cd');
+
+    // The record lands in the sub-agent's transcript: it shows the same card, and nothing of the question is held anymore.
+    const output =
+      'User has answered your questions: "Which?"="B"; "Where?"="There" + "soon" (typed). You can now continue with these answers in mind.';
+    await core.feed('child', 'item/completed', { turnId: T, item: askCall('cd', twoQuestions, output) });
+    assert.deepEqual(await view(), [held]);
+    assert.equal(core.client.store.thread('child')?.state.heldQuestions, undefined);
+    await core.feed('child', 'thread/approvals/updated', {
+      value: { toolApprovalResult: { id: 'itm_cd', approved: true, device: 'Pixel 9', at: 20 } },
+    });
+    assert.deepEqual(core.state('lead').toolApprovalResult, own);
+  } finally {
+    await ui.done();
+    await core.close();
+  }
+});
+
+test('a snapshot still folding when the question ends keeps the answer it was taken before', async () => {
+  const core = await coreSession(['lead']);
+  await core.snapshot('lead');
+  await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions) });
+  await core.offer('q1', questionRequest('c1', twoQuestions));
+  const { ui, view } = await conversationOf(core, 'lead');
+  try {
+    assert.deepEqual((await view()).map((card) => card.live), [true]);
+    const title = { blob: { digest: 'title', bytes: 2, mediaType: 'text/plain' } };
+    const folding = await core.resnapshot('lead', { items: [askCall('c1', twoQuestions)], state: { title } });
+    await core.resolve('q1', 'lead', decided({ approved: true, answers: [{ selected: ['A'] }, { selected: ['Here'] }] }, 'Pixel 9'));
+    const held = answeredCard('✓2 questions answered', [
+      ['Which?', 'A'],
+      ['Where?', 'Here'],
+    ]);
+    assert.deepEqual(await view(), [held]);
+    await folding.answer('ok');
+    assert.equal(core.state('lead').desktopSessionTitle, 'ok', 'the snapshot replaced the fold');
+    assert.deepEqual(await view(), [held]);
+    const output = 'User has answered your questions: "Which?"="A"; "Where?"="Here". You can now continue with these answers in mind.';
+    await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions, output) });
+    assert.deepEqual(await view(), [held]);
+  } finally {
+    await ui.done();
+    await core.close();
+  }
+});
+
+test("with a core whose result carries no answer, a reply-only answer shows its one row in either notification order", async () => {
+  const held = answeredCard('✓3 questions answered', [['Sent message', 'keep it short']]);
+  const replied = 'User replied in chat: "keep it short". You can now continue with these answers in mind.';
+  for (const order of ['resolution first', 'result first']) {
+    const core = await coreSession(['lead']);
+    await core.snapshot('lead');
+    await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c3', threeQuestions) });
+    await core.offer('q3', questionRequest('c3', threeQuestions));
+    const { ui, view } = await conversationOf(core, 'lead');
+    const olderResult = () =>
+      core.feed('lead', 'thread/approvals/updated', {
+        value: { toolApprovalResult: { id: 'itm_c3', approved: true, device: 'Pixel 9', at: 20 } },
+      });
+    try {
+      if (order === 'result first') {
+        await olderResult();
+        assert.deepEqual((await view()).map((card) => card.live), [true], `${order}: the card waits for its resolution`);
+      }
+      await core.resolve('q3', 'lead', decided({ approved: true, answers: [null, null, null], reply: 'keep it short' }, 'Pixel 9'));
+      assert.deepEqual(await view(), [held], order);
+      if (order === 'resolution first') {
+        await olderResult();
+        assert.deepEqual(await view(), [held], order);
+      }
+      await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c3', threeQuestions, replied) });
+      assert.deepEqual(await view(), [held], order);
+    } finally {
+      await ui.done();
+      await core.close();
+    }
+  }
+});
+
+test('on a narrow layout, an answer from a device with a long name has the header and rows of its record', async () => {
+  const root = dom.window.document.documentElement;
+  root.setAttribute('data-mixdog-mobile-tabs', '');
+  const core = await coreSession(['lead']);
+  await core.snapshot('lead');
+  await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions) });
+  await core.offer('q1', questionRequest('c1', twoQuestions));
+  const { ui, view } = await conversationOf(core, 'lead');
+  try {
+    const device = 'Pixel 9 Pro XL of the family living room, the one by the window';
+    await core.resolve('q1', 'lead', decided({ approved: true, answers: [{ selected: ['A'] }, null] }, device));
+    const held = await view();
+    assert.deepEqual(held, [
+      answeredCard('✓2 questions answered', [
+        ['Which?', 'A'],
+        ['Where?', 'No answer'],
+      ]),
+    ]);
+    await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions, PICKED_A) });
+    assert.deepEqual(await view(), held);
+  } finally {
+    root.removeAttribute('data-mixdog-mobile-tabs');
+    await ui.done();
+    await core.close();
+  }
+});
+
+test('a question the core ends without an answer (timed out, stopped) shows the note and rows of its record', async () => {
+  const closed = answeredCard(
+    '?Agent question',
+    [
+      ['Which?', 'No answer'],
+      ['Where?', 'No answer'],
+    ],
+    'Question closed · the agent decided'
+  );
+  for (const [label, resolution, output, status] of [
+    [
+      'timed out',
+      { kind: 'timedOut', at: 20 },
+      'User closed the questions without answering. Proceed with your best judgment; ask again only if something new depends on it.',
+      'completed',
+    ],
+    ['stopped', { kind: 'interrupted', at: 20 }, 'Cancelled', 'interrupted'],
+  ]) {
+    const core = await coreSession(['lead']);
+    await core.snapshot('lead');
+    await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions) });
+    await core.offer('q1', questionRequest('c1', twoQuestions));
+    const { ui, view } = await conversationOf(core, 'lead');
+    try {
+      await core.resolve('q1', 'lead', resolution);
+      assert.deepEqual(await view(), [closed], label);
+      await core.feed('lead', 'thread/runtime/updated', { value: { busy: false } });
+      assert.deepEqual(await view(), [closed], `${label}, idle`);
+      await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions, output, status) });
+      assert.deepEqual(await view(), [closed], `${label}, recorded`);
+    } finally {
+      await ui.done();
+      await core.close();
+    }
+  }
+});
+
+test("this device's answer holds as its own whichever of its reply and the core's resolution comes first; a lost race shows the winner's", async () => {
+  decisions.length = 0;
+  const core = await coreSession(['lead']);
+  const restore = answerThrough(core);
+  await core.snapshot('lead');
+  await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions) });
+  await core.offer('q1', questionRequest('c1', twoQuestions));
+  const { ui, view } = await conversationOf(core, 'lead');
   try {
     await clickFirstOption(ui);
     await clickPrimary(ui);
     await clickPrimary(ui);
-    assert.equal(decisions.length, 1);
+    const answer = await core.nextAnswer();
+    assert.deepEqual(answer.params.result, { approved: true, answers: [{ selected: ['A'] }, null] });
+    // The core resolves the request before its reply to this device arrives.
+    await core.resolve('q1', 'lead', decided(answer.params.result, 'DESKTOP-7'));
+    const mine = answeredCard('✓2 questions answered', [
+      ['Which?', 'A'],
+      ['Where?', 'No answer'],
+    ]);
+    assert.deepEqual(await view(), [mine]);
+    await answer.reply(true);
+    assert.deepEqual(await view(), [mine]);
+    await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions, PICKED_A) });
+    assert.deepEqual(await view(), [mine]);
 
-    // Core pushes serverRequest/resolved + thread/approvals/updated BEFORE the RPC reply settles.
-    await ui.show({
-      ...base,
-      items: [askUserMulti('c-race', null)],
-      toolApproval: null,
-      toolApprovalResult: { id: 'ap-race', approved: true, device: 'DESKTOP-7' },
-    });
-    const heldInFlight = recordShape(ui.doc);
-    assert.deepEqual(heldInFlight, { bands: 3, heads: 1, questions: 2, notes: 0 });
-    assert.doesNotMatch(
-      ui.doc.querySelector('.ask-user-record').textContent,
-      /Resolved on another device/,
-      'own in-flight answer must never be labelled another device'
+    // A phone's reply-only answer wins while this device's answer is out.
+    await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c2', threeQuestions) });
+    await core.offer('q2', questionRequest('c2', threeQuestions));
+    assert.deepEqual(
+      (await view()).map((card) => (card.live ? 'live' : card)),
+      [mine, 'live']
     );
-    assert.deepEqual(recordChips(ui.doc), ['A']);
-
-    // RPC reply now returns true.
-    await act(async () => {
-      finishResolve(true);
-    });
-    const heldAfterAck = recordShape(ui.doc);
-    assert.deepEqual(heldAfterAck, heldInFlight);
-    assert.doesNotMatch(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device/);
-
-    // Real tool result arrives.
-    await ui.show({
-      ...base,
-      items: [
-        askUserMulti(
-          'c-race',
-          'User has answered your questions: "Which?"="A"; "Where?"=(no answer). You can now continue with these answers in mind.'
-        ),
-      ],
-      toolApproval: null,
-      toolApprovalResult: { id: 'ap-race', approved: true, device: 'DESKTOP-7' },
-    });
-    const real = recordShape(ui.doc);
-    assert.deepEqual(heldInFlight, real);
-    assert.deepEqual(heldAfterAck, real);
-
-    // Lost race: another device wins with a reply-only answer while this device's resolve is in flight.
-    decisions.length = 0;
-    const approval2 = { id: 'ap-race-lost', kind: 'question', toolCallId: 'c-race-lost', args: { questions: threeQuestions } };
-    await ui.show({ ...base, items: [askUserThree('c-race-lost', null)], toolApproval: approval2 });
     await clickFirstOption(ui);
     await clickPrimary(ui);
     await clickPrimary(ui);
     await clickPrimary(ui);
-    await ui.show({
-      ...base,
-      items: [askUserThree('c-race-lost', null)],
-      toolApproval: null,
-      toolApprovalResult: {
-        id: 'ap-race-lost',
-        approved: true,
-        device: 'Pixel 9',
-        at: 50,
-        answers: [null, null, null],
-        reply: 'phone won',
-      },
-    });
-    const heldLost = recordRows(ui.doc);
-    assert.equal(heldLost.bands, 2);
-    assert.equal(heldLost.rows.length, 1);
-    assert.equal(heldLost.rows[0].isReply, true);
-    assert.equal(heldLost.rows[0].typed, 'phone won');
-    assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/);
-    await act(async () => {
-      finishResolve(false);
-    });
-    assert.deepEqual(recordRows(ui.doc), heldLost);
-    await ui.show({
-      ...base,
-      items: [
-        askUserThree(
-          'c-race-lost',
-          'User replied in chat: "phone won". You can now continue with these answers in mind.'
-        ),
-      ],
-      toolApproval: null,
-      toolApprovalResult: {
-        id: 'ap-race-lost',
-        approved: true,
-        device: 'Pixel 9',
-        at: 50,
-        answers: [null, null, null],
-        reply: 'phone won',
-      },
-    });
-    assert.deepEqual(heldLost, recordRows(ui.doc), 'lost-race held card matches winning reply-only real record row for row');
+    const lost = await core.nextAnswer();
+    await core.resolve('q2', 'lead', decided({ approved: true, answers: [null, null, null], reply: 'phone won' }, 'Pixel 9'));
+    const winner = answeredCard('✓3 questions answered', [['Sent message', 'phone won']]);
+    assert.deepEqual(await view(), [mine, winner]);
+    await lost.reply(false);
+    assert.deepEqual(await view(), [mine, winner]);
+    const replied = 'User replied in chat: "phone won". You can now continue with these answers in mind.';
+    await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c2', threeQuestions, replied) });
+    assert.deepEqual(await view(), [mine, winner]);
   } finally {
-    dom.window.mixdogDesktop.resolveToolApprovalForSession = origResolve;
-    if (origViewer === undefined) delete dom.window.mixdogDesktop.viewerDevice;
-    else dom.window.mixdogDesktop.viewerDevice = origViewer;
+    restore();
     await ui.done();
+    await core.close();
   }
 });

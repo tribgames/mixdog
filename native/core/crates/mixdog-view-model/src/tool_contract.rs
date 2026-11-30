@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::tool_primitives::field;
 use crate::tool_primitives::text_of;
+use crate::tool_primitives::tool_call_display_identity;
 use crate::tool_primitives::truthy;
 
 /// Every runtime control row written as a user turn when a turn is cut short (including the bare `[Request interrupted]` a
@@ -54,18 +55,20 @@ pub fn is_transcript_skill_tool_name(name: &str) -> bool {
     matches!(normalize_transcript_tool_name(name).as_str(), "skill" | "skill_view" | "use_skill" | "skill_execute")
 }
 
-/// `isTranscriptHiddenToolItem`: a tool item (name and result) the transcript must not show. Control tools hide by name;
-/// skill calls stay hidden until a non-empty, non-built-in result is known (a user skill or failure), so pending and
-/// unanswered calls never flash before a built-in load (`Loaded built-in skill: …`) settles.
+/// `isTranscriptHiddenToolItem`: a tool item (name, args, and result) the transcript must not show. A `call_tool` bridge
+/// request is judged by the tool it runs. Control tools hide by name; skill calls stay hidden until a non-empty,
+/// non-built-in result is known (a user skill or failure), so pending and unanswered calls never flash before a built-in
+/// load (`Loaded built-in skill: …`) settles.
 pub fn is_transcript_hidden_tool_item(item: &Value) -> bool {
     if !truthy(Some(item)) {
         return false;
     }
-    let name = text_of(field(item, "name"));
-    if is_transcript_hidden_control_tool_name(&name) {
+    let raw_name = text_of(field(item, "name"));
+    let target = tool_call_display_identity(&raw_name, field(item, "args").unwrap_or(&Value::Null));
+    if is_transcript_hidden_control_tool_name(&target.name) {
         return true;
     }
-    if !is_transcript_skill_tool_name(&name) {
+    if !is_transcript_skill_tool_name(&target.name) {
         return false;
     }
     let result = text_of(field(item, "result"));
@@ -109,6 +112,24 @@ mod tests {
         assert!(!is_transcript_hidden_tool_item(&json!(null)));
         assert!(!is_transcript_hidden_tool_item(&json!({ "name": "read" })));
         assert!(!is_transcript_hidden_tool_item(&json!({ "name": "read", "result": "Loaded built-in skill: x" })));
+        assert!(is_transcript_hidden_tool_item(&json!({
+            "name": "call_tool",
+            "args": { "name": "Skill", "arguments": { "name": "pdf" } },
+            "result": "Loaded built-in skill: pdf"
+        })));
+        assert!(is_transcript_hidden_tool_item(&json!({
+            "name": "call_tool",
+            "args": { "name": "Skill", "arguments": { "name": "pdf" } }
+        })));
+        assert!(!is_transcript_hidden_tool_item(&json!({
+            "name": "call_tool",
+            "args": { "name": "Skill", "arguments": { "name": "mine" } },
+            "result": "Loaded skill: mine"
+        })));
+        assert!(is_transcript_hidden_tool_item(&json!({
+            "name": "call_tool",
+            "args": { "name": "todo", "arguments": { "op": "view" } }
+        })));
     }
 
     #[test]

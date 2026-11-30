@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use mixdog_js::js_trim;
 use mixdog_js::value_to_string;
+use mixdog_protocol::tool_visibility::call_display_identity;
 use mixdog_protocol::tool_visibility::is_hidden_control_tool_name;
 use mixdog_protocol::tool_visibility::is_skill_tool_name;
 use mixdog_protocol::tool_visibility::is_task_wait;
@@ -157,14 +158,16 @@ fn call_args(call: &Value) -> Option<&Value> {
 
 /// `transcriptToolCallDisplayMode(..) !== 'visible'` of a call whose skill source is `builtin` (`turn-tool-cards.mjs:25-35`).
 fn hidden_mode(name: &str, args: Option<&Value>, builtin: Option<&HashSet<String>>) -> bool {
-    if is_task_wait(name, args) || is_hidden_control_tool_name(name) {
+    let (target_name, target_args) = call_display_identity(name, args);
+    let target_args = target_args.as_ref();
+    if is_task_wait(&target_name, target_args) || is_hidden_control_tool_name(&target_name) {
         return true;
     }
     let Some(builtin) = builtin.filter(|names| !names.is_empty()) else { return false };
-    if !is_skill_tool_name(name) {
+    if !is_skill_tool_name(&target_name) {
         return false;
     }
-    let field = |key: &str| args.and_then(|args| args.get(key)).filter(|value| truthy(value));
+    let field = |key: &str| target_args.and_then(|args| args.get(key)).filter(|value| truthy(value));
     let skill = field("name").or_else(|| field("skill")).or_else(|| field("skill_name")).map(value_to_string).unwrap_or_default();
     let skill = js_trim(&skill).to_lowercase();
     !skill.is_empty() && builtin.contains(&skill)
@@ -274,7 +277,8 @@ impl LiveCounts {
         if calls.is_empty() {
             return;
         }
-        let builtin = calls.iter().any(|call| is_skill_tool_name(&call_name(call))).then(|| skills.names()).flatten();
+        let builtin =
+            calls.iter().any(|call| is_skill_tool_name(&call_display_identity(&call_name(call), call_args(call)).0)).then(|| skills.names()).flatten();
         let shown = calls
             .iter()
             .filter(|call| {
@@ -455,6 +459,23 @@ mod tests {
         assert_eq!(counts.tool_cards, 4, "a call with no id keeps its card");
         counts.tool_batch(&[json!({ "id": "c6", "name": "skill", "arguments": { "name": "browser use" } })], &Names(None), 0);
         assert_eq!(counts.tool_cards, 5, "an unreadable skill source hides nothing");
+    }
+
+    #[test]
+    fn bridged_call_tool_hidden_calls_count_as_their_target() {
+        let builtin = Names(Some(["browser use".to_owned()].into()));
+        let mut counts = LiveCounts::default();
+        counts.tool_batch(
+            &[
+                json!({ "id": "b1", "name": "call_tool", "arguments": { "name": "Skill", "arguments": { "name": "Browser Use" } } }),
+                json!({ "id": "b2", "name": "call_tool", "arguments": { "name": "todo", "arguments": { "op": "view" } } }),
+                json!({ "id": "b3", "name": "call_tool", "arguments": { "name": "task", "arguments": { "action": "wait" } } }),
+                json!({ "id": "b4", "name": "call_tool", "arguments": { "name": "Skill", "arguments": { "name": "mine" } } }),
+            ],
+            &builtin,
+            0,
+        );
+        assert_eq!(counts.tool_cards, 1, "only the bridged user skill call counts as a visible card");
     }
 
     /// The reply's identity time (`claimAssistantIdentity`): its first publication, the unfinished line's (`partialNow`, the

@@ -212,12 +212,15 @@ function progressLineOf(record: Record<string, unknown>): string {
   return typeof line === 'string' ? line.trim() : '';
 }
 
-/** The terminal task report rows of one session: the latest status, whether
- *  one names no send (an older report), and the sends the others name. */
+type SessionEnd = { status: TerminalTaskStatus; place: number };
+
+/** The terminal task report rows of one session: the nearest end after the
+ *  walk's cursor, whether one names no send (an older report), and the sends
+ *  the others name. */
 type SessionEnds = {
-  uncorrelated?: TerminalTaskStatus;
-  latest?: TerminalTaskStatus;
-  sendStatuses: Map<string, TerminalTaskStatus>;
+  uncorrelated?: SessionEnd;
+  latest?: SessionEnd;
+  sendStatuses: Map<string, SessionEnd>;
 };
 
 /** The sends a terminal task report answers: one turn can answer several
@@ -238,73 +241,59 @@ function reportEnds(
 function noteEnds(
   ends: Map<string, SessionEnds>,
   sessionId: string,
-  status: TerminalTaskStatus,
-  sendIds: readonly string[]
+  end: SessionEnd,
+  sendIds: readonly string[],
+  overwrite: boolean
 ): void {
-  const session = ends.get(sessionId) ?? { sendStatuses: new Map<string, TerminalTaskStatus>() };
-  session.latest ??= status;
-  if (!sendIds.length) session.uncorrelated ??= status;
+  const session = ends.get(sessionId) ?? { sendStatuses: new Map<string, SessionEnd>() };
+  if (overwrite || !session.latest) session.latest = end;
+  if (!sendIds.length && (overwrite || !session.uncorrelated)) session.uncorrelated = end;
   for (const id of sendIds) {
-    if (!session.sendStatuses.has(id)) session.sendStatuses.set(id, status);
+    if (overwrite || !session.sendStatuses.has(id)) session.sendStatuses.set(id, end);
   }
   ends.set(sessionId, session);
 }
 
-function handoffEndedStatus(
+function resolvedEnd(
   answered: Map<string, SessionEnds>,
   after: Map<string, SessionEnds>,
-  handoff: Handoff
-): TerminalTaskStatus | undefined {
-  if (handoff.sendId) {
-    const matched = answered.get(handoff.sessionId)?.sendStatuses.get(handoff.sendId);
+  sessionId: string,
+  sendId: string
+): SessionEnd | undefined {
+  if (sendId) {
+    const matched = answered.get(sessionId)?.sendStatuses.get(sendId);
     if (matched) return matched;
   }
-  const later = after.get(handoff.sessionId);
+  const later = after.get(sessionId);
   if (!later) return undefined;
   if (later.uncorrelated) return later.uncorrelated;
-  return !handoff.sendId ? later.latest : undefined;
+  return !sendId ? later.latest : undefined;
+}
+
+function episodeKey(sessionId: string, end: SessionEnd | undefined): string {
+  return end ? `${sessionId}:${end.place}` : sessionId;
 }
 
 type HandoffIndex = {
   /** Row index → the hand-off lines that row paints, in call order. */
   lines: Map<number, Handoff[]>;
-  /** Task report rows that paint nothing: a start or progress, a wait for the
-   *  user that a hand-off line or another wait of the same session already
-   *  carries, or a wait already closed before it was ever shown. */
+  /** Task report rows that paint nothing: a start or progress, or an older
+   *  wait report superseded by a later wait in the same episode. */
   hiddenReports: Set<number>;
   /** Visible wait rows whose session later ended: their terminal status so the
    *  line updates in place instead of vanishing. */
   waitEnded: Map<number, TerminalTaskStatus>;
   /** Visible wait rows that carry their session's pending question card. */
   waitPrompts: Set<number>;
-  /** Row keys of visible wait rows, so session lifecycle can latch them across snapshot reloads. */
-  visibleWaitKeys: readonly string[];
 };
 
 const NO_HANDOFFS: Handoff[] = [];
-const NO_WAIT_KEYS: readonly string[] = [];
 const NO_HANDOFF_INDEX: HandoffIndex = {
   lines: new Map(),
   hiddenReports: new Set(),
   waitEnded: new Map(),
   waitPrompts: new Set(),
-  visibleWaitKeys: NO_WAIT_KEYS,
 };
-
-/** Wait items already painted on screen: once shown, a later wait, terminal report, or older page load never hides them. */
-const shownWaitItems = new WeakSet<TranscriptItem>();
-/** Per-row-list set of already-shown wait row keys (from session lifecycle), for snapshot reloads that clone items. */
-const shownWaitKeysByRows = new WeakMap<readonly TranscriptRowModel[], ReadonlySet<string>>();
-
-/** Associates a session's latched visible wait row keys with `rows` so older-page snapshot reloads never hide them. */
-export function noteShownWaitKeys(rows: readonly TranscriptRowModel[], keys: ReadonlySet<string>): void {
-  if (keys.size > 0) shownWaitKeysByRows.set(rows, keys);
-}
-
-/** Row keys of currently visible task-wait rows in `rows`. */
-export function visibleWaitKeysOf(rows: readonly TranscriptRowModel[]): readonly string[] {
-  return handoffIndexOf(rows).visibleWaitKeys;
-}
 
 /** A row a hand-off index is made of: a tool round that handed work off, a task report. */
 function handsOffOrReports(row: TranscriptRowModel): boolean {
@@ -313,49 +302,33 @@ function handsOffOrReports(row: TranscriptRowModel): boolean {
 }
 
 /** What the hand-off rounds and task reports of a row list leave open. */
-type HandoffWalk = Pick<HandoffIndex, 'hiddenReports' | 'waitEnded' | 'waitPrompts' | 'visibleWaitKeys'> & {
+type HandoffWalk = Pick<HandoffIndex, 'hiddenReports' | 'waitEnded' | 'waitPrompts'> & {
   /** Per turn, its rounds with hand-offs, oldest first: the row and its hand-offs. */
   rounds: Map<string, [number, Handoff[]][]>;
 };
 
 /** `places` and `placeRows`: the rows that hand work off or report on a task, oldest first. No other row is read. */
-function walkHandoffs(
-  places: readonly number[],
-  placeRows: readonly TranscriptRowModel[],
-  shownWaitKeys?: ReadonlySet<string>
-): HandoffWalk {
+function walkHandoffs(places: readonly number[], placeRows: readonly TranscriptRowModel[]): HandoffWalk {
   const taskReport = (row: TranscriptRowModel) => (row._tag === 'AssistantPart' ? asRecord(row.item.routine) : null);
+  // Forward pre-pass: correlated terminal answers keyed by sendId.
   const answered = new Map<string, SessionEnds>();
-  const handoffSessions = new Set<string>();
-  const latchedWaitSessions = new Set<string>();
-  const isLatchedWait = (row: TranscriptRowModel) =>
-    row._tag === 'AssistantPart' && (shownWaitItems.has(row.item) || Boolean(shownWaitKeys?.has(row.key)));
   for (let place = 0; place < places.length; place += 1) {
     const row = placeRows[place];
-    if (row._tag === 'ToolActivity') {
-      for (const handoff of handoffsOf(row.items)) handoffSessions.add(handoff.sessionId);
-      continue;
-    }
-    const record = taskReport(row);
-    if (record?.kind !== 'task') continue;
-    const sessionId = typeof record.sessionId === 'string' ? record.sessionId : '';
-    if (record.status === 'blocked' && sessionId && isLatchedWait(row)) latchedWaitSessions.add(sessionId);
-    const ends = reportEnds(record);
-    if (ends?.sendIds.length) noteEnds(answered, ends.sessionId, ends.status, ends.sendIds);
+    if (row._tag !== 'AssistantPart') continue;
+    const ends = reportEnds(taskReport(row));
+    if (ends?.sendIds.length) noteEnds(answered, ends.sessionId, { status: ends.status, place }, ends.sendIds, false);
   }
-  // Walking back: the terminal reports after each row, and each turn's
-  // hand-off rounds, newest first. Lines and already-shown waits keep their
-  // place and update in place when their report or an older page arrives.
+  // Single backward pass: each episode's single line sits on its latest row
+  // (its latest blocked wait when one exists, else its hand-off), so loading
+  // older rows never moves a visible wait line or remounts its question card.
   const after = new Map<string, SessionEnds>();
-  const rounds = new Map<string, [number, Handoff[]][]>();
-  const lineSessions = new Set<string>();
-  const chosenWaitSessions = new Set<string>();
+  const progress = new Map<string, string>();
+  const episodeWaitSeen = new Set<string>();
   const hiddenReports = new Set<number>();
   const waitEnded = new Map<number, TerminalTaskStatus>();
   const waitPrompts = new Set<number>();
-  const visibleWaitKeys: string[] = [];
-  // Per session, the latest progress update after the row the walk is at.
-  const progress = new Map<string, string>();
+  const lineSessions = new Set<string>();
+  const rounds = new Map<string, [number, Handoff[]][]>();
   for (let place = places.length - 1; place >= 0; place -= 1) {
     const at = places[place];
     const row = placeRows[place];
@@ -367,44 +340,43 @@ function walkHandoffs(
       const line = status === 'working' ? progressLineOf(record) : '';
       if (line && sessionId && !progress.has(sessionId)) progress.set(sessionId, line);
       if (status === 'blocked') {
-        const keepLatched = Boolean(sessionId && isLatchedWait(row));
-        const showFresh =
-          !keepLatched &&
-          Boolean(sessionId) &&
-          !latchedWaitSessions.has(sessionId) &&
-          !handoffSessions.has(sessionId) &&
-          !chosenWaitSessions.has(sessionId) &&
-          !after.has(sessionId);
-        if (keepLatched || showFresh) {
-          if (showFresh) chosenWaitSessions.add(sessionId);
-          shownWaitItems.add(row.item);
-          visibleWaitKeys.push(row.key);
-          const ended = after.get(sessionId)?.latest;
-          if (ended) waitEnded.set(at, ended);
-          if (!lineSessions.has(sessionId)) {
-            lineSessions.add(sessionId);
-            waitPrompts.add(at);
-          }
-        } else {
+        if (!sessionId) {
           hiddenReports.add(at);
+        } else {
+          const sendId = typeof record.sendId === 'string' ? record.sendId : '';
+          const ended = resolvedEnd(answered, after, sessionId, sendId);
+          const key = episodeKey(sessionId, ended);
+          if (episodeWaitSeen.has(key)) {
+            hiddenReports.add(at);
+          } else {
+            episodeWaitSeen.add(key);
+            if (ended) waitEnded.set(at, ended.status);
+            if (!lineSessions.has(sessionId)) {
+              lineSessions.add(sessionId);
+              waitPrompts.add(at);
+            }
+          }
         }
       } else if (!TASK_REPORT_ENDED.has(status)) {
         hiddenReports.add(at);
       }
       const ends = reportEnds(record);
-      if (ends) noteEnds(after, ends.sessionId, ends.status, ends.sendIds);
+      if (ends) noteEnds(after, ends.sessionId, { status: ends.status, place }, ends.sendIds, true);
       continue;
     }
     if (row._tag !== 'ToolActivity') continue;
-    const items = handoffsOf(row.items).map((handoff) => {
-      const ended = handoffEndedStatus(answered, after, handoff);
-      if (ended) return { ...handoff, ended };
-      const line = progress.get(handoff.sessionId);
-      return line ? { ...handoff, progress: line } : handoff;
-    });
+    const items: Handoff[] = [];
+    for (const handoff of handoffsOf(row.items)) {
+      const ended = resolvedEnd(answered, after, handoff.sessionId, handoff.sendId);
+      if (episodeWaitSeen.has(episodeKey(handoff.sessionId, ended))) continue;
+      if (ended) {
+        items.push({ ...handoff, ended: ended.status });
+      } else {
+        const line = progress.get(handoff.sessionId);
+        items.push(line ? { ...handoff, progress: line } : handoff);
+      }
+    }
     if (!items.length) continue;
-    // The newest hand-off (or visible wait below it) carries that session's
-    // question card; walking back, that is the first one met.
     for (let i = items.length - 1; i >= 0; i -= 1) {
       if (lineSessions.has(items[i].sessionId)) continue;
       lineSessions.add(items[i].sessionId);
@@ -415,7 +387,7 @@ function walkHandoffs(
     rounds.set(row.turnKey, turn);
   }
   for (const turn of rounds.values()) turn.reverse();
-  return { rounds, hiddenReports, waitEnded, waitPrompts, visibleWaitKeys };
+  return { rounds, hiddenReports, waitEnded, waitPrompts };
 }
 
 /** The row a turn's hand-off lines sit at: its live reply, else its live band, else its last finished reply that paints;
@@ -453,7 +425,6 @@ interface HandoffCarry {
   placeRows: TranscriptRowModel[];
   /** Count of rows in `rows` that can anchor a turn's hand-off lines (Thinking or assistant reply). */
   anchorCandidateCount: number;
-  shownWaitKeys: ReadonlySet<string> | undefined;
   changed: boolean;
   walk: HandoffWalk | null;
   /** The turns a row of which came, went or changed since the lines were placed. */
@@ -498,7 +469,6 @@ const handoffIndexOf = carriedFold<TranscriptRowModel, HandoffCarry, HandoffInde
     places: [],
     placeRows: [],
     anchorCandidateCount: 0,
-    shownWaitKeys: undefined,
     changed: false,
     walk: null,
     touched: new Set(),
@@ -532,19 +502,16 @@ const handoffIndexOf = carriedFold<TranscriptRowModel, HandoffCarry, HandoffInde
   result(state, rows, held) {
     const touched = [...state.touched];
     state.touched.clear();
-    const waitKeys = shownWaitKeysByRows.get(rows);
     if (state.places.length === 0) {
       state.walk = null;
-      state.shownWaitKeys = undefined;
       state.anchors.clear();
       state.placed.clear();
       return NO_HANDOFF_INDEX;
     }
-    if (state.changed || !state.walk || !held || state.shownWaitKeys !== waitKeys) {
+    if (state.changed || !state.walk || !held) {
       // The rounds were walked again: every open turn's lines are placed, at the anchor known for it unless one of its
       // rows changed.
-      state.walk = walkHandoffs(state.places, state.placeRows, waitKeys);
-      state.shownWaitKeys = waitKeys;
+      state.walk = walkHandoffs(state.places, state.placeRows);
       state.changed = false;
       for (const turnKey of touched) state.anchors.delete(turnKey);
       const anchors = state.anchors;
@@ -565,7 +532,6 @@ const handoffIndexOf = carriedFold<TranscriptRowModel, HandoffCarry, HandoffInde
         hiddenReports: state.walk.hiddenReports,
         waitEnded: state.walk.waitEnded,
         waitPrompts: state.walk.waitPrompts,
-        visibleWaitKeys: state.walk.visibleWaitKeys,
       };
     }
     // The same rounds: only a turn one of whose rows changed can have moved its anchor.
@@ -585,7 +551,6 @@ const handoffIndexOf = carriedFold<TranscriptRowModel, HandoffCarry, HandoffInde
           hiddenReports: held.hiddenReports,
           waitEnded: held.waitEnded,
           waitPrompts: held.waitPrompts,
-          visibleWaitKeys: held.visibleWaitKeys,
         }
       : held;
   },
@@ -632,8 +597,9 @@ export function collapseHandoffs(handoffs: readonly Handoff[]): HandoffGroup[] {
 }
 
 /** Whether the task report at `rows[index]` paints nothing: a start or
- *  progress, or a wait an earlier hand-off line already shows. A wait that
- *  painted stays visible and updates in place when the session resumes or ends. */
+ *  progress, or an older wait report superseded by a later wait in the same
+ *  episode. The episode's latest wait stays visible and updates in place when
+ *  the session resumes or ends. */
 export function taskReportHidden(
   rows: readonly TranscriptRowModel[],
   index: number,

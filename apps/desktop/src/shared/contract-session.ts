@@ -342,6 +342,9 @@ export interface DesktopSessionState extends Readonly<Record<string, unknown>> {
   remoteEnabled?: boolean;
   /** How the last tool approval ended and from which device. */
   toolApprovalResult?: ToolApprovalResult | null;
+  /** How the last card this chat showed for another session's request ended (a sub-agent's, a room member's): that
+   *  session's `toolApprovalResult` for it. */
+  shownApprovalResult?: ToolApprovalResult | null;
   /** Approvals waiting behind the shown `toolApproval` (the dock's "1/N"). */
   toolApprovalsWaiting?: number;
   /** The pending ask_user questions of sessions this chat handed work to,

@@ -3,15 +3,26 @@ import type {
   Json,
   JsonRpcNotification,
   ProtocolClient,
+  RequestBook,
+  RequestId,
   ServerRequest,
-  ServerRequestResolvedParams,
   StreamPosition,
   ThreadReducer,
 } from './api.ts';
 import { streamPositionReached } from './api.ts';
 import { asObj, isObj } from './obj.ts';
 import type { Obj } from './obj.ts';
-import { heldInPlace, itemRows, mergeToolRows, mergeToolRowsFrom, mergeToolRowsSteps, rowOf, rowsOf } from './rows.ts';
+import {
+  heldInPlace,
+  historyPositionOf,
+  itemRows,
+  mergeToolRows,
+  mergeToolRowsFrom,
+  mergeToolRowsSteps,
+  rowOf,
+  rowsOf,
+  setHistoryPositions,
+} from './rows.ts';
 import {
   adoptHeldText,
   cutAfter,
@@ -102,9 +113,15 @@ export interface SessionFold {
   /** Of a positioned fold: the rows made for the stretches shown apart from the tail, carried from fold to fold of the
    *  thread (one holder, by reference). An entry lives as long as its stretch is shown (`positionedFields`). */
   readonly views?: Map<HeldUnit, ViewRows>;
-  /** Outcome carried by `serverRequest/resolved` before the matching `thread/approvals/updated` arrives on the thread feed,
-   *  so `toolApprovalResult` is populated in the exact same update that clears `toolApproval`. */
+  /** `toolApprovalResult` as `serverRequest/resolved` told it for a request this thread asked, laid in by the request book
+   *  until the thread's own result catches up (`caughtUp`), so it shows in the update that clears `toolApproval`. */
   readonly resolvedApproval?: Obj;
+  /** How the last card this thread showed for another thread's request ended (a sub-agent's, a room member's): that thread's
+   *  `toolApprovalResult` as `serverRequest/resolved` told it, laid in by the request book. */
+  readonly shownApprovalResult?: Obj;
+  /** The questions this thread asked that ended and whose record has not landed, laid in by the request book: the projection
+   *  shows each call answered as its record will be (`withHeldQuestions`). */
+  readonly heldQuestions?: readonly HeldQuestion[];
 }
 
 /** The core item each row was folded from (a row's id is not always its item's: a prompt's row is named by its submission). */
@@ -838,19 +855,7 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
   apply(s: SessionFold, n: JsonRpcNotification): SessionFold {
     const p = asObj(n.params);
     const section = SECTIONS[n.method];
-    if (section) {
-      const fields = withSection(s.fields, section, p.value);
-      if (n.method === 'thread/approvals/updated' && s.resolvedApproval) {
-        const incoming = asObj(fields.toolApprovalResult);
-        const caughtUp =
-          incoming.id === s.resolvedApproval.id ||
-          (typeof incoming.at === 'number' &&
-            typeof s.resolvedApproval.at === 'number' &&
-            incoming.at > s.resolvedApproval.at);
-        return caughtUp ? { ...s, fields, resolvedApproval: undefined } : { ...s, fields };
-      }
-      return { ...s, fields };
-    }
+    if (section) return { ...s, fields: withSection(s.fields, section, p.value) };
     if (s.held) {
       const positioned = applyPositioned(s, s.held, n);
       if (positioned) return positioned;
@@ -990,22 +995,21 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
     }
   },
 
-  resolveRequest(s: SessionFold, request: ServerRequest, params: ServerRequestResolvedParams): SessionFold {
-    const result = approvalResultFromResolution(request, params);
-    if (!result) return s;
-    if (asObj(s.fields.toolApprovalResult).id === result.id) return s;
-    return { ...s, resolvedApproval: result };
-  },
+  requestBook: () => new QuestionBook(),
 };
 
-/** Derives `toolApprovalResult` from `serverRequest/resolved` so the client knows how a request ended in the same update
- *  that clears `toolApproval`, without waiting for the separate `thread/approvals/updated` feed notification. */
-function approvalResultFromResolution(request: ServerRequest, params: ServerRequestResolvedParams): Obj | undefined {
-  const resolution = asObj(params.resolution);
+// ───────────────────────────── how requests ended ─────────────────────────────
+
+/** The id the card of `request` shows, the one its `toolApprovalResult` names. */
+function cardIdOf(request: ServerRequest): string {
+  const card = approvalCard(request);
+  return (typeof card.id === 'string' && card.id) || String(request.id);
+}
+
+/** `toolApprovalResult` for `resolution` (state.rs `approval_result`): how the request whose card shows `id` ended. */
+function approvalResultOf(id: string, resolution: Obj): Obj | undefined {
   const kind = typeof resolution.kind === 'string' ? resolution.kind : '';
   if (!kind) return undefined;
-  const card = approvalCard(request);
-  const id = (typeof card.id === 'string' && card.id) || String(request.id);
   const at = typeof resolution.at === 'number' && Number.isFinite(resolution.at) ? resolution.at : 0;
   if (kind === 'decided') {
     const decision = asObj(resolution.decision);
@@ -1026,7 +1030,342 @@ function approvalResultFromResolution(request: ServerRequest, params: ServerRequ
   return undefined;
 }
 
+/** A result that carries the answer (`answers`, `reply`) tells more than one of a core that sends neither. */
+const toldAnswer = (result: Obj): boolean => result.answers !== undefined || result.reply !== undefined;
+
+/** Whether a thread's own `toolApprovalResult` (`own`) has caught up with the one a resolution told (`resolved`): it is a later
+ *  request's, or the same request's telling at least as much. */
+function caughtUp(own: unknown, resolved: Obj): boolean {
+  const result = asObj(own);
+  if (typeof result.at === 'number' && typeof resolved.at === 'number' && result.at > resolved.at) return true;
+  return result.id === resolved.id && (toldAnswer(result) || !toldAnswer(resolved));
+}
+
+// The texts an `ask_user` call returns (mixdog-tools state/ask_user.rs).
+const ASK_USER_DISMISSED =
+  'User closed the questions without answering. Proceed with your best judgment; ask again only if something new depends on it.';
+const ASK_USER_NO_USER =
+  'No user is available to answer in this session. Proceed with your best judgment and state the choices you made.';
+const ASK_USER_CONTINUE = 'You can now continue with these answers in mind.';
+const ASK_USER_MAX_TEXT = 4000;
+/** The result of a call its turn's Stop closed (mixdog-agent interrupt.rs `INTERRUPTED_TOOL_RESULT`). */
+const STOPPED_RESULT = 'Cancelled';
+
+type AskUserAnswer = { readonly selected: readonly string[]; readonly text: string } | null;
+
+/** One answer as `ask_user` takes it (`normalize_answers`): picks among the question's labels (one for a single choice, each
+ *  once for a multiple one) and the trimmed typed text; none when it names another label, is too long, or says nothing. */
+function askUserAnswer(question: Obj, given: unknown): AskUserAnswer {
+  if (!isObj(given)) return null;
+  const labels = (Array.isArray(question.options) ? question.options : []).map((option) => asObj(option).label);
+  const picked = Array.isArray(given.selected) ? given.selected : [];
+  if (!picked.every((label) => typeof label === 'string' && labels.includes(label))) return null;
+  if (typeof given.text === 'string' && given.text.length > ASK_USER_MAX_TEXT) return null;
+  const selected = (question.multi_select === true ? [...new Set(picked)] : picked.slice(0, 1)) as string[];
+  const text = typeof given.text === 'string' ? given.text.trim() : '';
+  return selected.length || text ? { selected, text } : null;
+}
+
+function askUserAnswersText(questions: readonly Obj[], answers: readonly AskUserAnswer[]): string {
+  const parts = questions.map((question, at) => {
+    const asked = JSON.stringify(String(question.question ?? ''));
+    const answer = answers[at];
+    if (!answer) return `${asked}=(no answer)`;
+    const picked = answer.selected.length ? JSON.stringify(answer.selected.join(', ')) : '';
+    const typed = answer.text ? `${JSON.stringify(answer.text)} (typed)` : '';
+    return `${asked}=${[picked, typed].filter(Boolean).join(' + ')}`;
+  });
+  return `User has answered your questions: ${parts.join('; ')}. ${ASK_USER_CONTINUE}`;
+}
+
+/** The result an `ask_user` call returns for a decision on its questions (ask_user.rs `result_text`). */
+export function askUserResultText(questions: readonly unknown[], decision: unknown): string {
+  const asked = questions.map(asObj);
+  const decided = asObj(decision);
+  if (decided.approved !== true) return ASK_USER_DISMISSED;
+  const given = Array.isArray(decided.answers) ? decided.answers : [];
+  const answers = asked.map((question, at) => askUserAnswer(question, given[at]));
+  const reply =
+    typeof decided.reply === 'string' && decided.reply.length <= ASK_USER_MAX_TEXT ? decided.reply.trim() : '';
+  const answered = answers.some(Boolean);
+  if (!reply) return answered ? askUserAnswersText(asked, answers) : ASK_USER_DISMISSED;
+  const lead = `User replied in chat: ${JSON.stringify(reply)}. `;
+  return lead + (answered ? askUserAnswersText(asked, answers) : ASK_USER_CONTINUE);
+}
+
+/** What an `ask_user` call returns for how its request ended; undefined for an end this client does not know. */
+function askUserEndText(questions: readonly Obj[], resolution: Obj): string | undefined {
+  switch (resolution.kind) {
+    case 'decided':
+      return askUserResultText(questions, resolution.decision);
+    case 'timedOut':
+    case 'withdrawn':
+      return ASK_USER_DISMISSED;
+    case 'interrupted':
+    case 'cancelled':
+      return STOPPED_RESULT;
+    case 'unavailable':
+      return ASK_USER_NO_USER;
+    default:
+      return undefined;
+  }
+}
+
+/** A question a thread shows that ended, until its call's record lands: the result the record will carry, or, `unknown`, an
+ *  answer this client was told of without what it said (a core's `toolApprovalResult` without `answers` and `reply`). */
+export interface HeldQuestion {
+  readonly callId: string;
+  readonly result: string;
+  readonly unknown?: true;
+}
+
+/** An `ask_user` question from its offer until its call's record lands. */
+interface Asked {
+  readonly request: string;
+  /** The thread that asks: its feed carries the call's record and its `toolApprovalResult`, and its transcript is the only
+   *  one with the call (a room's log keeps chat rows, a sub-agent's top-level chat its own `agent` call and task result). */
+  readonly thread: string;
+  /** The thread that shows the card (`approvalSurface`). */
+  readonly surface: string;
+  readonly callId: string;
+  /** The card's id, the one `toolApprovalResult` names. */
+  readonly card: string;
+  readonly questions: readonly Obj[];
+  /** In `pendingServerRequests`: what ends it is the core's resolution, not a result its thread shows meanwhile. */
+  held: boolean;
+  end?: HeldQuestion;
+}
+
+/** How the asking thread's `toolApprovalResult` says the question ended. */
+function askUserResultEnd(asked: Asked, result: Obj): HeldQuestion {
+  const { callId } = asked;
+  if (result.interrupted === true) return { callId, result: STOPPED_RESULT };
+  if (result.approved !== true) return { callId, result: ASK_USER_DISMISSED };
+  if (!toldAnswer(result)) return { callId, result: '', unknown: true };
+  const decision = { approved: true, answers: result.answers, reply: result.reply };
+  return { callId, result: askUserResultText(asked.questions, decision) };
+}
+
+/** Whether `items` hold the record of call `callId`: its row with its result. */
+function recordsCall(items: readonly Obj[], callId: string): boolean {
+  return items.some((row) => row.kind === 'tool' && row.callId === callId && 'result' in row);
+}
+
+const requestKey = (id: RequestId): string => JSON.stringify(id);
+const NO_HELD: readonly HeldQuestion[] = [];
+
+/** The session projection's `RequestBook`. Each `ask_user` question is kept by the thread that asks it and its call, with one
+ *  end, shown in that thread's transcript, the one that has the call, until a fold of that thread holds the call's record, or
+ *  until the thread is forgotten (the client follows it no longer, or did not when the request ended). The end is the richest
+ *  told: the core's resolution or this client's accepted answer (both the call's result itself); for a request the client no
+ *  longer holds (a closed socket's), the asking thread's `toolApprovalResult`; a poorer one never replaces it. Every fold of a
+ *  thread, a snapshot's and a resync's alike, shows the ends it shows when it is committed, whatever the fold before it held.
+ *  Beside it, the `toolApprovalResult` a resolution told is shown on the thread that asked until its own catches up, and a
+ *  thread that showed the card of another thread's request is told how that card ended until the next one it showed ends. */
+class QuestionBook implements RequestBook<SessionFold> {
+  /** By the asking thread and the call. */
+  private readonly asked = new Map<string, Asked>();
+  /** The key in `asked` of each request (`requestKey`). */
+  private readonly requests = new Map<string, string>();
+  /** By the thread that asked. */
+  private readonly resolved = new Map<string, Obj>();
+  /** By the thread that showed the card, when another thread asked. */
+  private readonly cardEnds = new Map<string, Obj>();
+  /** The ends each thread was last shown, so an unchanged list keeps its identity. */
+  private readonly shownOn = new Map<string, readonly HeldQuestion[]>();
+  private readonly dirty = new Set<string>();
+
+  offered(request: ServerRequest): void {
+    const asked = this.ask(request);
+    if (asked) asked.held = true;
+  }
+
+  ended(requestId: RequestId, request: ServerRequest | undefined, resolution: Json, own: boolean): void {
+    const told = asObj(resolution);
+    const key = this.requests.get(requestKey(requestId));
+    const asked = (key === undefined ? undefined : this.asked.get(key)) ?? (request && this.ask(request));
+    // The core's word on how it ended, which a client's own accepted answer is not.
+    const thread = request ? asObj(request.params).threadId : asked?.thread;
+    const surface = request ? approvalSurface(request) : asked?.surface;
+    const result = own ? undefined : approvalResultOf(request ? cardIdOf(request) : (asked?.card ?? ''), told);
+    if (result && typeof thread === 'string') {
+      this.resolved.set(thread, result);
+      this.dirty.add(thread);
+      if (surface !== undefined && surface !== thread) {
+        this.cardEnds.set(surface, result);
+        this.dirty.add(surface);
+      }
+    }
+    if (!asked) return;
+    asked.held = false;
+    const text = askUserEndText(asked.questions, told);
+    if (text !== undefined) this.end(asked, { callId: asked.callId, result: text });
+  }
+
+  dropped(requests: readonly ServerRequest[]): void {
+    for (const request of requests) {
+      const key = this.requests.get(requestKey(request.id));
+      const asked = key === undefined ? undefined : this.asked.get(key);
+      if (asked) asked.held = false;
+    }
+  }
+
+  folded(threadId: string, state: SessionFold): SessionFold {
+    const result = asObj(state.fields.toolApprovalResult);
+    for (const asked of this.asked.values())
+      if (asked.thread === threadId && !asked.held && result.id === asked.card) this.end(asked, askUserResultEnd(asked, result));
+    return this.shown(threadId, state);
+  }
+
+  shown(threadId: string, state: SessionFold): SessionFold {
+    for (const [key, asked] of this.asked)
+      if (asked.thread === threadId && recordsCall(state.items, asked.callId)) this.remove(key, asked);
+    let resolved = this.resolved.get(threadId);
+    if (resolved && caughtUp(state.fields.toolApprovalResult, resolved)) {
+      this.resolved.delete(threadId);
+      resolved = undefined;
+    }
+    const cardEnd = this.cardEnds.get(threadId);
+    const held = this.heldOn(threadId);
+    if (
+      state.resolvedApproval === resolved &&
+      state.shownApprovalResult === cardEnd &&
+      (state.heldQuestions ?? NO_HELD) === held
+    )
+      return state;
+    const { resolvedApproval: _resolved, shownApprovalResult: _cardEnd, heldQuestions: _held, ...rest } = state;
+    return {
+      ...rest,
+      ...(resolved ? { resolvedApproval: resolved } : {}),
+      ...(cardEnd ? { shownApprovalResult: cardEnd } : {}),
+      ...(held.length ? { heldQuestions: held } : {}),
+    };
+  }
+
+  changed(): string[] {
+    const threads = [...this.dirty];
+    this.dirty.clear();
+    return threads;
+  }
+
+  forget(threadId: string): void {
+    for (const [key, asked] of this.asked) if (asked.thread === threadId) this.remove(key, asked);
+    this.resolved.delete(threadId);
+    this.cardEnds.delete(threadId);
+    this.shownOn.delete(threadId);
+    this.dirty.delete(threadId);
+  }
+
+  /** The question `request` asks, kept from now on; another request on the same call replaces the one before. */
+  private ask(request: ServerRequest): Asked | undefined {
+    if (request.method !== 'item/tool/requestUserInput') return undefined;
+    const p = asObj(request.params);
+    const card = approvalCard(request);
+    const callId = String(card.toolCallId ?? p.itemId ?? '');
+    if (typeof p.threadId !== 'string' || !callId) return undefined;
+    const key = `${p.threadId}\n${callId}`;
+    const id = requestKey(request.id);
+    const known = this.asked.get(key);
+    if (known?.request === id) return known;
+    if (known) this.drop(key, known);
+    const questions = asObj(card.args).questions;
+    const asked: Asked = {
+      request: id,
+      thread: p.threadId,
+      surface: approvalSurface(request),
+      callId,
+      card: cardIdOf(request),
+      questions: Array.isArray(questions) ? questions.map(asObj) : [],
+      held: false,
+    };
+    this.asked.set(key, asked);
+    this.requests.set(id, key);
+    return asked;
+  }
+
+  private end(asked: Asked, end: HeldQuestion): void {
+    if (asked.end && !(asked.end.unknown && !end.unknown)) return;
+    asked.end = end;
+    this.dirty.add(asked.thread);
+  }
+
+  /** Replaced by another request on the same call: its thread's next showing leaves the end out. */
+  private drop(key: string, asked: Asked): void {
+    this.remove(key, asked);
+    if (asked.end) this.dirty.add(asked.thread);
+  }
+
+  private remove(key: string, asked: Asked): void {
+    this.asked.delete(key);
+    this.requests.delete(asked.request);
+  }
+
+  private heldOn(threadId: string): readonly HeldQuestion[] {
+    const held: HeldQuestion[] = [];
+    for (const asked of this.asked.values()) if (asked.thread === threadId && asked.end) held.push(asked.end);
+    const last = this.shownOn.get(threadId) ?? NO_HELD;
+    if (held.length === last.length && held.every((end, at) => end === last[at])) return last;
+    const next = held.length ? held : NO_HELD;
+    this.shownOn.set(threadId, next);
+    return next;
+  }
+}
+
 // ───────────────────────────── projection ─────────────────────────────
+
+/** The transcript with each question of `held` answered as its record will show it: the call's row, or its member of a
+ *  roll-up, carrying the result the record will carry. The same array for the same transcript and questions. */
+const heldTranscripts = new WeakMap<readonly Obj[], { held: readonly HeldQuestion[]; rows: Obj[] }>();
+function withHeldQuestions(rows: Obj[], held: readonly HeldQuestion[] | undefined): Obj[] {
+  if (!held?.length) return rows;
+  const made = heldTranscripts.get(rows);
+  if (made?.held === held) return made.rows;
+  let shown = rows;
+  for (const [at, row] of rows.entries()) {
+    const answered = answeredRow(row, held);
+    if (answered === row) continue;
+    if (shown === rows) shown = rows.slice();
+    shown[at] = answered;
+  }
+  heldTranscripts.set(rows, { held, rows: shown });
+  return shown;
+}
+
+const waitingCall = (row: Obj): boolean => typeof (row.result ?? row.rawResult) !== 'string';
+const heldFor = (held: readonly HeldQuestion[], callId: unknown): HeldQuestion | undefined =>
+  held.find((end) => end.callId === callId);
+const unknownMark = (end: HeldQuestion): Obj => (end.unknown ? { answerUnknown: true } : {});
+/** A copy of a card standing where the card does. */
+const standing = (card: Obj, copy: Obj): Obj =>
+  setHistoryPositions(copy, historyPositionOf(card, 'before'), historyPositionOf(card, 'after'));
+
+function answeredRow(row: Obj, held: readonly HeldQuestion[]): Obj {
+  if (row.kind !== 'tool') return row;
+  if (row.aggregate !== true) {
+    const end = waitingCall(row) ? heldFor(held, row.callId) : undefined;
+    return end
+      ? standing(row, { ...row, result: end.result, completedCount: row.count ?? 1, ...unknownMark(end) })
+      : row;
+  }
+  if (!Array.isArray(row.toolMembers)) return row;
+  let answered = 0;
+  const members = row.toolMembers.map((member) => {
+    const call = asObj(member);
+    const end = waitingCall(call) ? heldFor(held, call.callId ?? call.id) : undefined;
+    if (!end) return member;
+    answered += 1;
+    return {
+      ...call,
+      result: end.result,
+      rawResult: end.result,
+      completedCount: 1,
+      headerFinalized: true,
+      ...unknownMark(end),
+    };
+  });
+  if (!answered) return row;
+  return standing(row, { ...row, toolMembers: members, completedCount: Number(row.completedCount ?? 0) + answered });
+}
 
 /** The live row as `streamingTail` (what the terminal shows, gated to completed lines) and `streamingPartial` (the unfinished
  * line beyond it), as the engine publishes them today (turn-stream.mjs `partialNow`). */
@@ -1102,7 +1441,7 @@ export function desktopSessionState(
     agentScope: null,
     ...fold.fields,
     sessionId: fold.sessionId,
-    items: transcriptOf(fold.items),
+    items: withHeldQuestions(transcriptOf(fold.items), fold.heldQuestions),
     structureRevision: fold.structureRevision,
     streamingTail: null,
     ...(fold.partialShown ? { streamingPartial: null } : {}),
@@ -1145,6 +1484,7 @@ export function desktopSessionState(
     out.toolApprovalsWaiting = approval.waiting;
   }
   if (fold.resolvedApproval) out.toolApprovalResult = fold.resolvedApproval;
+  if (fold.shownApprovalResult) out.shownApprovalResult = fold.shownApprovalResult;
   return withRoomView(out);
 }
 
@@ -1158,7 +1498,7 @@ function positionedFields(fold: SessionFold, held: HeldWindow): Obj {
   const view = views.at(-1);
   const history = tail ? (tail.older === null ? 'held' : 'older') : (fold.history ?? 'held');
   const byFirst = fold.views;
-  const shown = views.map((run) => viewRowsOf(held, run, loose, byFirst));
+  const shown = views.map((run) => withHeldQuestions(viewRowsOf(held, run, loose, byFirst), fold.heldQuestions));
   // The rows of a stretch are kept while it is shown: one that joined the tail, or that its reader left, is let go
   // here with the records it was made from.
   if (byFirst) {

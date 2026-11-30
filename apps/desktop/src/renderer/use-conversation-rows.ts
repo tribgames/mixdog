@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } f
 import { itemPlacesById, type PendingPromptItem } from './conversation-prompt-items';
 import { noteTurnRowsReveal } from './conversation-turn-index';
 import type { TranscriptItem } from './desktop-types';
-import { isRoomTypingItem, noteShownWaitKeys, visibleWaitKeysOf } from './agent-chat-place';
+import { isRoomTypingItem } from './agent-chat-place';
 import { carriedLast, keptFrom, noteCarried, sharedPrefix } from './list-carry';
 import { transcriptTurnKeys, turnKeysTakenOver } from './renderer-logic.mjs';
 import { isTakenOverTurnEnd } from './transcript-primitives';
@@ -101,7 +101,6 @@ interface SessionTranscriptLifecycle {
   readonly hydrated: boolean;
   readonly idleEnd: unknown;
   readonly shownCheckpoints: ReadonlySet<string>;
-  readonly shownWaitKeys: ReadonlySet<string>;
   readonly knownEnds: ReadonlySet<unknown>;
   readonly activeEnds: ReadonlySet<unknown>;
 }
@@ -111,7 +110,6 @@ const EMPTY_LIFECYCLE: SessionTranscriptLifecycle = {
   hydrated: false,
   idleEnd: null,
   shownCheckpoints: EMPTY_SET,
-  shownWaitKeys: EMPTY_SET,
   knownEnds: EMPTY_SET,
   activeEnds: EMPTY_SET,
 };
@@ -718,7 +716,6 @@ export function useTranscriptRows({
       prior: shownRows.current,
     });
     noteTurnRowsReveal(rows, { trailingTurnRunning, trailingCheckpointShown });
-    noteShownWaitKeys(rows, preLifecycle.shownWaitKeys);
     shownRows.current = rows;
     return rows;
   }, [
@@ -732,25 +729,17 @@ export function useTranscriptRows({
     liveItem,
     trailingTurnRunning,
     trailingCheckpointShown,
-    preLifecycle.shownWaitKeys,
   ]);
-  const visibleWaitKeys = visibleWaitKeysOf(transcriptRows);
-  let nextShownWaitKeys = preLifecycle.shownWaitKeys;
-  for (const key of visibleWaitKeys) {
-    if (!nextShownWaitKeys.has(key)) nextShownWaitKeys = withSetItem(nextShownWaitKeys, key);
-  }
   const nextLifecycle: SessionTranscriptLifecycle =
     preLifecycle.idleEnd === nextIdleEnd &&
     preLifecycle.activeEnds === postActiveEnds &&
-    preLifecycle.shownCheckpoints === nextShownCheckpoints &&
-    preLifecycle.shownWaitKeys === nextShownWaitKeys
+    preLifecycle.shownCheckpoints === nextShownCheckpoints
       ? preLifecycle
       : {
           ...preLifecycle,
           idleEnd: nextIdleEnd,
           activeEnds: postActiveEnds,
           shownCheckpoints: nextShownCheckpoints,
-          shownWaitKeys: nextShownWaitKeys,
         };
   useLayoutEffect(() => {
     commitTranscriptLifecycle(identity, nextLifecycle, sessionKey);

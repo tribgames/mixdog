@@ -225,23 +225,30 @@ test('the row carrying a turn’s hand-off lines has their variant: the live ban
   }
 });
 
-test('a wait report its hand-off line carries is hidden: estimated at 0px under its own variant', async () => {
+test('an older wait report superseded in its episode is hidden: estimated at 0px under its own variant', async () => {
   const round = handoffRound(6);
-  const wait = {
+  const olderWait = {
     ...endReport(6),
-    key: 'est:wait:6',
-    item: { ...endReport(6).item, id: 'est-wait-6', routine: { ...endReport(6).item.routine, status: 'blocked' } },
+    key: 'est:wait:6a',
+    item: { ...endReport(6).item, id: 'est-wait-6a', routine: { ...endReport(6).item.routine, status: 'blocked' } },
   };
-  const rows = [round, wait];
+  const latestWait = {
+    ...endReport(6),
+    key: 'est:wait:6b',
+    item: { ...endReport(6).item, id: 'est-wait-6b', routine: { ...endReport(6).item.routine, status: 'blocked' } },
+  };
+  const rows = [round, olderWait, latestWait];
   assert.equal(transcriptRowVariant(rows, 1, NONE), 'hidden');
+  assert.equal(transcriptRowVariant(rows, 2, NONE), '');
   const chat = await mountEstimates(rows, 'agent');
   assert.equal(chat.estimates.estimateRow(1), 0);
+  assert.notEqual(chat.estimates.estimateRow(2), 0, 'latest wait in episode stays visible');
   await chat.unmount();
-  // With no earlier hand-off line for its session, a wait report stays visible
-  // even when the session stops waiting (updating in place instead of vanishing).
-  assert.equal(transcriptRowVariant([wait], 0, new Set([wait.item.routine.sessionId])), '');
-  assert.equal(transcriptRowVariant([wait], 0, NONE), '');
-  const alone = await mountEstimates([wait], 'agent');
+  // A standalone wait report stays visible even when the session stops waiting
+  // (updating in place instead of vanishing).
+  assert.equal(transcriptRowVariant([latestWait], 0, new Set([latestWait.item.routine.sessionId])), '');
+  assert.equal(transcriptRowVariant([latestWait], 0, NONE), '');
+  const alone = await mountEstimates([latestWait], 'agent');
   assert.notEqual(alone.estimates.estimateRow(0), 0, 'standalone wait stays visible');
   await alone.unmount();
 });

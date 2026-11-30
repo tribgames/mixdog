@@ -34,6 +34,7 @@ use mixdog_view_model::results::status::with_cancelled_result_marker;
 use mixdog_view_model::results::summary::summarize_tool_result;
 use mixdog_view_model::tool_contract::is_transcript_hidden_control_tool_name;
 use mixdog_view_model::tool_contract::is_transcript_hidden_tool_item;
+use mixdog_view_model::tool_primitives::tool_call_display_identity;
 use mixdog_view_model::tool_status::tool_result_terminal_status;
 use mixdog_view_model::tool_surface::AggregateEntry;
 use mixdog_view_model::tool_surface::aggregate_done_categories_steps;
@@ -549,7 +550,8 @@ fn put_tool_meta(row: &mut Map<String, Value>, meta: Opt) {
 /// One tool call's row: restore.mjs `restoredToolCallItems` for the call, `attachRestoredToolResult` once it has finished.
 fn tool_row(item: &Value, meta: Opt, name: &str, args: Option<Value>, output: Option<String>, failed: bool) -> Option<Row> {
     let item_ref = Some(item);
-    if is_transcript_hidden_control_tool_name(name) || is_task_wait_tool_call(name, args.as_ref().unwrap_or(&Value::Null)) {
+    let target = tool_call_display_identity(name, args.as_ref().unwrap_or(&Value::Null));
+    if is_transcript_hidden_control_tool_name(&target.name) || is_task_wait_tool_call(&target.name, &target.args) {
         return None;
     }
     let ext = fld(meta, "ext");
@@ -660,6 +662,22 @@ pub fn merge_tool_rows(rows: &[RowRef<'_>]) -> Vec<Value> {
     merge_tool_rows_steps(rows, || {})
 }
 
+/// `isTranscriptHiddenToolRow`: decides tool-row visibility from the normalized call identity, matching
+/// `packages/protocol-client/src/rows.ts`.
+fn is_transcript_hidden_tool_row(value: &Value) -> bool {
+    if fld(Some(value), "provisional") == Some(&Value::Bool(true)) {
+        return true;
+    }
+    let target = tool_call_display_identity(text(fld(Some(value), "name")), fld(Some(value), "args").unwrap_or(&Value::Null));
+    if is_transcript_hidden_control_tool_name(&target.name) || is_task_wait_tool_call(&target.name, &target.args) {
+        return true;
+    }
+    if fld(Some(value), "imported") == Some(&Value::Bool(true)) {
+        return false;
+    }
+    is_transcript_hidden_tool_item(value)
+}
+
 /// `merge_tool_rows` in steps: `yield_point` is called every `ROWS_PER_STEP` rows so a long transcript merges in budgeted turns.
 pub fn merge_tool_rows_steps(rows: &[RowRef<'_>], mut yield_point: impl FnMut()) -> Vec<Value> {
     let mut merged: Vec<Value> = Vec::new();
@@ -673,10 +691,7 @@ pub fn merge_tool_rows_steps(rows: &[RowRef<'_>], mut yield_point: impl FnMut())
             yield_point();
         }
         let value = item.value;
-        if text(fld(Some(value), "kind")) == "tool"
-            && (fld(Some(value), "provisional") == Some(&Value::Bool(true))
-                || (fld(Some(value), "imported") != Some(&Value::Bool(true)) && is_transcript_hidden_tool_item(value)))
-        {
+        if text(fld(Some(value), "kind")) == "tool" && is_transcript_hidden_tool_row(value) {
             continue;
         }
         let live = item.live;
@@ -1871,5 +1886,36 @@ mod tests {
             "run": { "live": true, "callId": "p-read" },
         });
         assert!(merged(&[provisional_read]).is_empty());
+    }
+
+    #[test]
+    fn bridged_call_tool_skill_and_control_visibility_matches_unbridged_in_rows_and_merge() {
+        let bridged = |id: &str, target: &str, arguments: Value, status: &str, output: Option<&str>| {
+            let mut item = json!({
+                "type": "toolCall",
+                "id": id,
+                "name": "call_tool",
+                "input": { "name": target, "arguments": arguments },
+                "meta": { "status": status, "at": 1 },
+                "run": { "live": true, "callId": id },
+            });
+            if let Some(out) = output {
+                item["output"] = json!(out);
+            }
+            item
+        };
+        assert!(merged(&[bridged("b-pend", "Skill", json!({ "name": "pdf" }), "inProgress", None)]).is_empty());
+        assert!(merged(&[bridged("b-bi", "Skill", json!({ "name": "pdf" }), "completed", Some("Loaded built-in skill: pdf"))]).is_empty());
+        assert!(
+            merged(&[bridged("b-str", "Skill", json!("{\"name\":\"pdf\"}"), "completed", Some("Loaded built-in skill: pdf"))]).is_empty(),
+            "stringified call_tool arguments unwrap the same"
+        );
+        let user_skill = merged(&[bridged("b-user", "Skill", json!({ "name": "mine" }), "completed", Some("Loaded skill: mine"))]);
+        assert_eq!(user_skill.len(), 1);
+        let failed_skill = merged(&[bridged("b-fail", "Skill", json!({ "name": "bad" }), "failed", Some("Error: unknown skill"))]);
+        assert_eq!(failed_skill.len(), 1);
+        assert!(row_of(&bridged("b-todo", "todo", json!({ "op": "view" }), "completed", Some("ok"))).is_none());
+        assert!(row_of(&bridged("b-wait", "task", json!({ "action": "wait" }), "completed", Some("ok"))).is_none());
+        assert!(row_of(&bridged("b-wait-str", "task", json!("{\"action\":\"wait\"}"), "completed", Some("ok"))).is_none());
     }
 }

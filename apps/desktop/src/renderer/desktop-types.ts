@@ -182,6 +182,7 @@ export type Snapshot = RecordValue & {
   queued?: unknown[];
   toolApproval?: Approval | null;
   toolApprovalResult?: ToolApprovalResult | null;
+  shownApprovalResult?: ToolApprovalResult | null;
   /** Approvals waiting behind `toolApproval`: its own, and copies of sessions
    *  this chat delegated or handed work to (the dock's "1/N"). */
   toolApprovalsWaiting?: number;

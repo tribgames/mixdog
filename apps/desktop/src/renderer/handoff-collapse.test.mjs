@@ -21,10 +21,11 @@ window.HTMLElement.prototype.scrollIntoView = () => {};
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { handoffLinesAt, taskReportHidden, taskWaitPromptAt } = await import('./agent-chat-place.ts');
+const { handoffLinesAt, taskReportHidden, taskWaitEndedAt, taskWaitPromptAt } = await import('./agent-chat-place.ts');
 const { AgentHandoffBlock, AgentTaskLine, HandoffQuestionsContext, TaskWaitStateContext } = await import(
   './agent-task-line.tsx'
 );
+const { publishCatalogApprovalSessions } = await import('./session-catalog-approvals.ts');
 const { useTranscriptRows } = await import('./use-conversation-rows.ts');
 
 const DAY = new Date(2026, 9, 27, 10, 10).getTime();
@@ -165,12 +166,12 @@ test('without a hand-off line, only one wait and one HandoffQuestion show per se
     sessionId: S,
   };
 
-  // Cold load with two blocked reports: only one wait line and one HandoffQuestion render.
+  // Cold load with two blocked reports: only the latest wait line and one HandoffQuestion render.
   const cold = [reply, blockedReport('w-cold-1', S), blockedReport('w-cold-2', S)];
   assert.equal(taskReportHidden(cold, 1), true, 'older blocked report hidden when loaded together');
   assert.equal(taskReportHidden(cold, 2), false, 'latest blocked report shown');
 
-  // Sequential live arrival: first wait stays visible, second stays hidden, always 1 HandoffQuestion.
+  // Sequential live arrival: always one wait line and one HandoffQuestion, on the episode's latest wait.
   const S2 = 'sess_wait_seq';
   const pending2 = { ...pending, id: 'q-wait-2', sessionId: S2 };
   const w1 = blockedReport('w-seq-1', S2);
@@ -193,23 +194,21 @@ test('without a hand-off line, only one wait and one HandoffQuestion show per se
     );
   try {
     await act(async () => root.render(renderSeq([reply, w1])));
-    const firstLine = host.querySelector('.mx-handoff-line');
     assert.equal(host.querySelectorAll('.mx-handoff-line').length, 1);
     assert.equal(host.querySelectorAll('.question-card').length, 1);
 
     await act(async () => root.render(renderSeq([reply, w1, w2])));
     assert.equal(host.querySelectorAll('.mx-handoff-line').length, 1, 'second wait does not add a second line');
-    assert.equal(host.querySelector('.mx-handoff-line'), firstLine, 'first wait line stays mounted');
     assert.equal(host.querySelectorAll('.question-card').length, 1, 'still only one HandoffQuestion');
-    assert.equal(taskReportHidden([reply, w1, w2], 1), false);
-    assert.equal(taskReportHidden([reply, w1, w2], 2), true);
+    assert.equal(taskReportHidden([reply, w1, w2], 1), true);
+    assert.equal(taskReportHidden([reply, w1, w2], 2), false);
   } finally {
     await act(async () => root.unmount());
     host.remove();
   }
 });
 
-test('loading an older page with the hand-off line never hides an already-visible wait row or duplicates HandoffQuestion', async () => {
+test('paging back to the hand-off that created a visible wait keeps the visible row line and card mounted with one waiting line', async () => {
   const S = 'sess_wait_paged';
   const pending = {
     id: 'q-paged-1',
@@ -264,7 +263,7 @@ test('loading an older page with the hand-off line never hides an already-visibl
           routine && !waitHidden
             ? React.createElement(
                 TaskWaitStateContext.Provider,
-                { value: { prompt: taskWaitPromptAt(transcriptRows, index) } },
+                { value: { ended: taskWaitEndedAt(transcriptRows, index), prompt: taskWaitPromptAt(transcriptRows, index) } },
                 React.createElement(AgentTaskLine, { routine })
               )
             : null,
@@ -278,13 +277,25 @@ test('loading an older page with the hand-off line never hides an already-visibl
   document.body.append(host);
   const root = createRoot(host);
   try {
-    // 1. Initial tail page: hand-off line is not loaded yet, so w-paged-2 shows.
+    await act(async () => publishCatalogApprovalSessions([{ id: S, awaitingApproval: true }]));
+    // 1. Initial tail page: hand-off line is not loaded yet, so w-paged-2 shows the single waiting line and card.
     await act(async () => root.render(React.createElement(Harness, { items: [tailReply(), waitItem()] })));
     const waitIndexBefore = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'w-paged-2');
     assert.equal(taskReportHidden(latestRows, waitIndexBefore), false, 'wait shows on tail page');
+    assert.equal(host.querySelectorAll('.mx-handoff-line').length, 1, 'one waiting line on tail page');
+    const lineBefore = host.querySelector('.mx-handoff-line');
+    const cardBefore = host.querySelector('.question-card');
+    const inputBefore = host.querySelector('.question-other input');
+    assert.equal(lineBefore.dataset.state, 'approval');
     assert.equal(host.querySelectorAll('.question-card').length, 1);
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    await act(async () => {
+      setValue.call(inputBefore, 'draft reply');
+      inputBefore.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    assert.equal(inputBefore.value, 'draft reply');
 
-    // 2. Older page loads as a fresh snapshot (cloned items) prepending hand-off + earlier blocked wait.
+    // 2. Older page loads as a fresh snapshot prepending the hand-off that created the wait.
     await act(async () =>
       root.render(
         React.createElement(Harness, {
@@ -294,14 +305,137 @@ test('loading an older page with the hand-off line never hides an already-visibl
     );
     const waitIndexAfter = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'w-paged-2');
     const olderWaitIndex = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'w-paged-1');
-    assert.equal(taskReportHidden(latestRows, waitIndexAfter), false, 'already-visible wait does not hide on page load');
-    assert.equal(taskReportHidden(latestRows, olderWaitIndex), true, 'older unloaded wait stays hidden');
-    assert.equal(
-      host.querySelectorAll('.question-card').length,
-      1,
-      'older hand-off line does not render a duplicate HandoffQuestion'
-    );
+    const olderReplyIndex = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'a-old');
+    assert.equal(taskReportHidden(latestRows, waitIndexAfter), false, 'visible wait keeps its row across page load');
+    assert.equal(taskReportHidden(latestRows, olderWaitIndex), true, 'older blocked report stays hidden');
+    assert.deepEqual(handoffLinesAt(latestRows, olderReplyIndex), [], 'loaded hand-off does not draw a second line');
+    assert.equal(host.querySelectorAll('.mx-handoff-line').length, 1, 'paging back never duplicates the waiting line');
+    assert.equal(host.querySelector('.mx-handoff-line'), lineBefore, 'waiting line stays mounted on the visible row');
+    assert.equal(host.querySelector('.mx-handoff-line').dataset.state, 'approval');
+    assert.equal(host.querySelectorAll('.question-card').length, 1, 'still one HandoffQuestion');
+    assert.equal(host.querySelector('.question-card'), cardBefore, 'question card does not move or remount');
+    assert.equal(host.querySelector('.question-other input'), inputBefore, 'draft input node is preserved');
+    assert.equal(inputBefore.value, 'draft reply', 'typed draft survives older page load');
   } finally {
+    await act(async () => publishCatalogApprovalSessions([]));
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('after a standalone wait ends, a fresh blocked report for the same session renders a new active waiting line', async () => {
+  const S = 'sess_wait_fresh_episode';
+  const pending1 = {
+    id: 'q-ep-1',
+    name: 'ask_user',
+    kind: 'question',
+    args: { questions: [{ question: 'First?', options: [{ label: 'Yes' }] }] },
+    sessionId: S,
+  };
+  const pending2 = {
+    id: 'q-ep-2',
+    name: 'ask_user',
+    kind: 'question',
+    args: { questions: [{ question: 'Second?', options: [{ label: 'Yes' }] }] },
+    sessionId: S,
+  };
+  const intro = { kind: 'assistant', id: 'a-ep', text: 'Tracking', at: DAY + 5 };
+  const wait1 = {
+    kind: 'notice',
+    id: 'w-ep-1',
+    routine: { kind: 'task', sessionId: S, name: 'Repeat task', status: 'blocked', summary: '' },
+    at: DAY + 10,
+  };
+  const done1 = {
+    kind: 'notice',
+    id: 'd-ep-1',
+    routine: { kind: 'task', sessionId: S, name: 'Repeat task', status: 'completed', summary: 'Finished' },
+    at: DAY + 20,
+  };
+  const wait2 = {
+    kind: 'notice',
+    id: 'w-ep-2',
+    routine: { kind: 'task', sessionId: S, name: 'Repeat task', status: 'blocked', summary: '' },
+    at: DAY + 30,
+  };
+
+  let latestRows = [];
+  function Harness({ items, questions }) {
+    const { transcriptRows } = useTranscriptRows({
+      identity: 'sess_fresh_wait_test',
+      sessionKey: 'sess_fresh_wait_test',
+      settledItems: items,
+      settledRowItems: items,
+      failedTurnKeys: [],
+      precomputedTurnKeys: null,
+      pendingItems: [],
+      liveItem: null,
+      busy: false,
+      commandBusy: false,
+      commandActivityVisible: false,
+      optimisticActivityStartedAt: 0,
+    });
+    latestRows = transcriptRows;
+    return React.createElement(
+      HandoffQuestionsContext.Provider,
+      { value: { chatSessionId: 'sess_fresh_wait_test', questions, agentMode: true } },
+      transcriptRows.map((row, index) => {
+        const block = handoffLinesAt(transcriptRows, index);
+        const waitHidden = taskReportHidden(transcriptRows, index);
+        const routine = row._tag === 'AssistantPart' ? row.item.routine : null;
+        return React.createElement(
+          React.Fragment,
+          { key: row.key },
+          routine && !waitHidden
+            ? React.createElement(
+                TaskWaitStateContext.Provider,
+                { value: { ended: taskWaitEndedAt(transcriptRows, index), prompt: taskWaitPromptAt(transcriptRows, index) } },
+                React.createElement(AgentTaskLine, { routine })
+              )
+            : null,
+          block.length ? React.createElement(AgentHandoffBlock, { handoffs: block }) : null
+        );
+      })
+    );
+  }
+
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    // 1. First wait is active.
+    await act(async () => publishCatalogApprovalSessions([{ id: S, awaitingApproval: true }]));
+    await act(async () => root.render(React.createElement(Harness, { items: [intro, wait1], questions: [pending1] })));
+    assert.equal(host.querySelectorAll('.mx-handoff-line').length, 1);
+    assert.equal(host.querySelector('.mx-handoff-line').dataset.state, 'approval');
+    assert.equal(host.querySelectorAll('.question-card').length, 1);
+
+    // 2. First wait ends: old line updates in place to Completed.
+    await act(async () => publishCatalogApprovalSessions([]));
+    await act(async () => root.render(React.createElement(Harness, { items: [intro, wait1, done1], questions: [] })));
+    assert.equal(host.querySelectorAll('.mx-handoff-line').length, 1);
+    assert.equal(host.querySelector('.mx-handoff-line').dataset.state, 'completed');
+    assert.match(host.querySelector('.mx-handoff-line').textContent, /Completed/);
+
+    // 3. A fresh blocked report arrives for the same session: old line stays Completed and the new wait renders its own active line + card.
+    await act(async () => publishCatalogApprovalSessions([{ id: S, awaitingApproval: true }]));
+    await act(async () =>
+      root.render(React.createElement(Harness, { items: [intro, wait1, done1, wait2], questions: [pending2] }))
+    );
+    const wait1Index = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'w-ep-1');
+    const wait2Index = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'w-ep-2');
+    assert.equal(taskReportHidden(latestRows, wait1Index), false);
+    assert.equal(taskReportHidden(latestRows, wait2Index), false, 'fresh blocked report is not suppressed by the ended wait');
+    const lines = [...host.querySelectorAll('.mx-handoff-line')];
+    assert.deepEqual(
+      lines.map((line) => line.dataset.state),
+      ['completed', 'approval'],
+      'earlier wait stays Completed and fresh wait renders the active waiting line'
+    );
+    assert.equal(host.querySelectorAll('.question-card').length, 1, 'question card moves to the fresh wait');
+    assert.match(host.querySelector('.question-card').textContent, /Second\?/);
+  } finally {
+    await act(async () => publishCatalogApprovalSessions([]));
     await act(async () => root.unmount());
     host.remove();
   }

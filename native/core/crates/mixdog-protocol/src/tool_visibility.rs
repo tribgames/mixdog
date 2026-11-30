@@ -70,7 +70,8 @@ fn parsed_args(args: Option<&Value>) -> Option<Value> {
 
 /// `toolCallDisplayIdentity`: the tool a `call_tool` bridge request runs, with its arguments.
 fn bridged_call(name: &str, args: Option<&Value>) -> Option<(String, Option<Value>)> {
-    if name.strip_prefix("functions.").unwrap_or(name) != "call_tool" {
+    let trimmed = js_trim(name);
+    if trimmed.strip_prefix("functions.").unwrap_or(trimmed) != "call_tool" {
         return None;
     }
     let parsed = parsed_args(args)?;
@@ -81,6 +82,15 @@ fn bridged_call(name: &str, args: Option<&Value>) -> Option<(String, Option<Valu
         _ => None,
     };
     Some((target.to_owned(), inner))
+}
+
+/// Normalized call identity: unwraps a `call_tool` bridge request to its target tool name and
+/// parsed object arguments; any other call keeps its own name and args.
+pub fn call_display_identity(name: &str, args: Option<&Value>) -> (String, Option<Value>) {
+    if let Some(bridged) = bridged_call(name, args) {
+        return bridged;
+    }
+    (name.to_owned(), args.cloned())
 }
 
 /// `isTaskWaitToolCall`: a wait on a background task is no card of its own, bridged through
@@ -144,5 +154,18 @@ mod tests {
         assert!(is_task_wait("call_tool", Some(&json!("{\"name\":\"task\",\"arguments\":\"{\\\"action\\\":\\\"wait\\\"}\"}"))));
         assert!(!is_task_wait("call_tool", Some(&json!({ "name": "task", "arguments": { "action": "list" } }))));
         assert!(!is_task_wait("call_tool", Some(&json!({ "name": "shell", "arguments": { "action": "wait" } }))));
+    }
+
+    #[test]
+    fn call_display_identity_unwraps_call_tool_and_keeps_other_calls() {
+        assert_eq!(
+            call_display_identity("call_tool", Some(&json!({ "name": "Skill", "arguments": { "name": "pdf" } }))),
+            ("Skill".to_owned(), Some(json!({ "name": "pdf" })))
+        );
+        assert_eq!(
+            call_display_identity(" functions.call_tool ", Some(&json!("{\"name\":\"Skill\",\"arguments\":\"{\\\"name\\\":\\\"pdf\\\"}\"}"))),
+            ("Skill".to_owned(), Some(json!({ "name": "pdf" })))
+        );
+        assert_eq!(call_display_identity("read", Some(&json!({ "file_path": "a.rs" }))), ("read".to_owned(), Some(json!({ "file_path": "a.rs" }))));
     }
 }

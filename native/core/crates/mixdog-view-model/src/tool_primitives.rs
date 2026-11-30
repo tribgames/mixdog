@@ -351,6 +351,7 @@ pub fn tool_call_display_identity(name: &str, args: &Value) -> ToolCallDisplayId
         return unchanged();
     }
     let target_args = match field(&parsed, "arguments") {
+        Some(inner @ Value::String(_)) => parse_tool_args(inner),
         Some(inner @ (Value::Object(_) | Value::Array(_))) => inner.clone(),
         _ => Value::Object(Map::new()),
     };

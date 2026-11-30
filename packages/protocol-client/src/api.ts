@@ -198,11 +198,35 @@ export interface ThreadReducer<S = Json> {
    */
   initialSteps?(snapshot: Json): Generator<void, S, void>;
   apply(state: S, notification: JsonRpcNotification): S;
-  /**
-   * Optional fold hook invoked when a held server request resolves (`serverRequest/resolved`) on this thread's surface,
-   * before store listeners are notified, so the thread state carries the outcome in the same update that clears `toolApproval`.
-   */
-  resolveRequest?(state: S, request: ServerRequest, params: ServerRequestResolvedParams): S;
+  /** The client's `RequestBook`, made once per client. Without one a fold shows nothing of how a request ended. */
+  requestBook?(): RequestBook<S>;
+}
+
+/**
+ * What a client knows of how its held server requests ended, kept apart from the folds: a snapshot replaces a thread's fold
+ * whole and a closed socket drops the held requests, while what the book holds stays until a fold supersedes it. The client
+ * tells it every change; the book lays what it holds into the folds it shows in (`folded`, `shown`) and names, in `changed`,
+ * the threads whose folds it changed since it was last asked.
+ */
+export interface RequestBook<S> {
+  /** `request` is held (`serverRequest`). */
+  offered(request: ServerRequest): void;
+  /** A request ended: the core resolved it (`serverRequest/resolved`), or, `own`, the core accepted this client's answer, whose
+   *  decision `resolution` carries. `request` is undefined when the client no longer holds it. */
+  ended(requestId: RequestId, request: ServerRequest | undefined, resolution: Json, own: boolean): void;
+  /** The connection closed: the client no longer holds `requests` (the core offers the open ones again). */
+  dropped(requests: readonly ServerRequest[]): void;
+  /** `state`, the fold of `threadId` about to be committed, with what the book holds for it laid in; the book first takes in
+   *  what `state` says (a request's outcome, a call's record). */
+  folded(threadId: string, state: S): S;
+  /** The fold of `threadId` with what the book holds for it now, after what the records in `state` supersede (the same
+   *  object when that did not change). */
+  shown(threadId: string, state: S): S;
+  /** The threads whose folds show a change since the last call. */
+  changed(): string[];
+  /** `threadId` is not followed: unsubscribed, or not followed when a request it asked or showed stopped being held. What only
+   *  its fold showed goes. */
+  forget(threadId: string): void;
 }
 
 /** One entry of the section store (desktop-services.md §2.1, §2.3). A stubbed section keeps `value = null`. */
@@ -274,7 +298,8 @@ export type ConnectionStatus =
 export type ClientEvent =
   | { readonly type: 'status'; readonly status: ConnectionStatus }
   /** Delivered in order. One offered to every eligible connection (an approval, P §8.3) is held in `pendingServerRequests` until
-   * `serverRequest/resolved` arrives or the socket closes (the core re-delivers). One addressed to a capability this client declared
+   * `serverRequest/resolved` arrives or the socket closes (the core re-delivers); a question (`item/tool/requestUserInput`) also
+   * until the core accepts this client's answer to it (`thread/approval/answer`). One addressed to a capability this client declared
    * (`host/*`, `model/proxy/execute`) is not held: the answer of its handler ends it. Nor is a method the method table does not
    * list (a newer core's): see `isOfferedRequest`. */
   | { readonly type: 'serverRequest'; readonly request: ServerRequest }

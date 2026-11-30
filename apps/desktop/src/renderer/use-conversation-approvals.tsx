@@ -11,7 +11,6 @@ import {
 } from './ApprovalCard';
 import { BrowserApprovalCard, useBrowserApprovals } from './BrowserApprovalHost';
 import { QuestionCard } from './QuestionCard';
-import { AskUserRecord, askUserCardKey, formatLocalAskUserResult, hasWaitingAskUser } from './ask-user-record';
 import { useAgentChatSession } from './agent-chat-mode';
 import { approvalQuestions, buildAnswers, type QuestionDraft } from './question-card-logic';
 import type { ComposerIslandFlash } from './ComposerIsland';
@@ -91,7 +90,11 @@ export function useConversationApprovals(
   if (decidedLocally.current.sessionId !== decidedSessionId) {
     decidedLocally.current = { sessionId: decidedSessionId, ids: new Set() };
   } else if (decidedLocally.current.ids.size > 0) {
-    const relevant = new Set([String(snapshot.toolApproval?.id ?? ''), String(snapshot.toolApprovalResult?.id ?? '')]);
+    const relevant = new Set([
+      String(snapshot.toolApproval?.id ?? ''),
+      String(snapshot.toolApprovalResult?.id ?? ''),
+      String(snapshot.shownApprovalResult?.id ?? ''),
+    ]);
     for (const id of decidedLocally.current.ids) if (!relevant.has(id)) decidedLocally.current.ids.delete(id);
   }
   const otherDeviceApproval = useRetiredApproval(snapshot, decidedLocally.current.ids);
@@ -127,11 +130,11 @@ export function useConversationApprovals(
     if (isAgentHomeSessionId(decidedSessionId)) publishHeldSettlements(decidedSessionId, snapshot.items ?? NO_ITEMS);
   }, [decidedSessionId, snapshot.items]);
   const resolvedApprovalId = String(snapshot.toolApprovalResult?.id ?? '');
+  const shownResultId = String(snapshot.shownApprovalResult?.id ?? '');
   useEffect(() => {
-    if (resolvedApprovalId && resolvedApprovalId !== pendingApprovalId) {
-      releaseApprovalCardState(resolvedApprovalId);
-    }
-  }, [resolvedApprovalId, pendingApprovalId]);
+    for (const id of [resolvedApprovalId, shownResultId])
+      if (id && id !== pendingApprovalId) releaseApprovalCardState(id);
+  }, [resolvedApprovalId, shownResultId, pendingApprovalId]);
 
   const browserPrompts = useBrowserApprovals(docked ? decidedSessionId : '');
   let approvalDock: ReactNode = null;
@@ -141,55 +144,9 @@ export function useConversationApprovals(
   let answerQuestion: ((reply: string) => Promise<unknown>) | null = null;
   // The pending question card's current drafts, kept by the card.
   const questionDrafts = useRef<QuestionDraft[]>([]);
+  // A question that ended is no card of this hook's: the session projection shows its call answered (protocol-client
+  // `QuestionBook`) from its end until its record lands.
   const pendingApproval = snapshot.toolApproval;
-  const items = snapshot.items ?? NO_ITEMS;
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
-  type LocalQuestionRecord = {
-    sessionId: string;
-    approvalId: string;
-    callId: string;
-    args: unknown;
-    result: string;
-  };
-  // This device's accepted question answer, kept as an AskUserRecord in the call's slot until the tool result lands.
-  const [localAnsweredQuestion, setLocalAnsweredQuestion] = useState<LocalQuestionRecord | null>(null);
-  // Synchronous record of this device's in-flight question answer: the core can publish toolApprovalResult and drop
-  // toolApproval before resolveToolApprovalForSession's RPC reply resolves on the client.
-  const inFlightLocalQuestion = useRef<LocalQuestionRecord | null>(null);
-  const [, setInFlightRev] = useState(0);
-  // The last live pending question in this session, and a synchronous hold for any non-local end (answered on another
-  // device/phone, timed out, or ended by Stop) so the slot never collapses for a frame while waiting on the tool result.
-  const lastLiveQuestion = useRef<{
-    sessionId: string;
-    approvalId: string;
-    callId: string;
-    args: unknown;
-  } | null>(null);
-  const heldEndedQuestion = useRef<{
-    sessionId: string;
-    approvalId: string;
-    callId: string;
-    args: unknown;
-  } | null>(null);
-  if (inFlightLocalQuestion.current && inFlightLocalQuestion.current.sessionId !== decidedSessionId) {
-    inFlightLocalQuestion.current = null;
-  }
-  if (lastLiveQuestion.current && lastLiveQuestion.current.sessionId !== decidedSessionId) {
-    lastLiveQuestion.current = null;
-  }
-  if (heldEndedQuestion.current && heldEndedQuestion.current.sessionId !== decidedSessionId) {
-    heldEndedQuestion.current = null;
-  }
-  useEffect(() => {
-    if (!localAnsweredQuestion) return;
-    if (
-      localAnsweredQuestion.sessionId !== decidedSessionId ||
-      !hasWaitingAskUser(items, localAnsweredQuestion.callId)
-    ) {
-      setLocalAnsweredQuestion(null);
-    }
-  }, [localAnsweredQuestion, decidedSessionId, items]);
   // The drafts belong to one approval: a new one starts empty.
   const draftsApprovalId = useRef('');
   if (draftsApprovalId.current !== String(pendingApproval?.id ?? '')) {
@@ -207,39 +164,14 @@ export function useConversationApprovals(
       const sessionId = routeSessionIdRef.current;
       const approvalId = String(pendingApproval.id ?? '');
       if (!sessionId) return false;
-      const answeredQuestions = pendingApproval.kind === 'question' ? approvalQuestions(pendingApproval.args) : null;
-      const pendingLocalQuestion: LocalQuestionRecord | null = answeredQuestions
-        ? {
-            sessionId: decidedSessionId,
-            approvalId,
-            callId: askUserCardKey(itemsRef.current, String(pendingApproval.toolCallId ?? '')) ?? '',
-            args: pendingApproval.args,
-            result: formatLocalAskUserResult(answeredQuestions, decision),
-          }
-        : null;
-      if (pendingLocalQuestion) inFlightLocalQuestion.current = pendingLocalQuestion;
-      let accepted: unknown;
-      try {
-        accepted = await host.resolveToolApprovalForSession(sessionId, approvalId, decision);
-      } catch (error) {
-        if (pendingLocalQuestion && inFlightLocalQuestion.current === pendingLocalQuestion) {
-          inFlightLocalQuestion.current = null;
-          setInFlightRev((n) => n + 1);
-        }
-        throw error;
-      }
-      if (pendingLocalQuestion && inFlightLocalQuestion.current === pendingLocalQuestion) {
-        inFlightLocalQuestion.current = null;
-      }
+      const accepted = await host.resolveToolApprovalForSession(sessionId, approvalId, decision);
       // Only while this pane still shows the session it was answered in.
       const sameSession = decidedLocally.current.sessionId === decidedSessionId;
       if (accepted === true && sameSession) decidedLocally.current.ids.add(approvalId);
       if (accepted === true) {
         releaseApprovalCardState(approvalId);
         answeredHere.current = approvalId;
-        if (sameSession && pendingLocalQuestion) {
-          setLocalAnsweredQuestion(pendingLocalQuestion);
-        } else if (sameSession && pendingApproval.kind !== 'question') {
+        if (sameSession && pendingApproval.kind !== 'question') {
           setLocalDecided({
             sessionId: decidedSessionId,
             approval: pendingApproval,
@@ -247,8 +179,6 @@ export function useConversationApprovals(
             outcome: { approved: decision.approved === true, device: '' },
           });
         }
-      } else if (pendingLocalQuestion && sameSession) {
-        setInFlightRev((n) => n + 1);
       }
       if (accepted === false) {
         // "Another device" is claimed only when the core published this request as decided. A refusal without that (this
@@ -281,13 +211,6 @@ export function useConversationApprovals(
       // second answer, and the picks are spent.
       questionDrafts.current = [];
     } else if (questions) {
-      lastLiveQuestion.current = {
-        sessionId: decidedSessionId,
-        approvalId: String(pendingApproval.id ?? ''),
-        callId: askUserCardKey(items, String(pendingApproval.toolCallId ?? '')) ?? '',
-        args: pendingApproval.args,
-      };
-      heldEndedQuestion.current = null;
       questionCard = (
         <QuestionCard
           key={approvalInstanceKey(pendingApproval.id)}
@@ -323,127 +246,6 @@ export function useConversationApprovals(
           hostSessionId={decidedSessionId}
         />
       );
-    }
-  }
-  if (
-    !questionCard &&
-    localAnsweredQuestion &&
-    localAnsweredQuestion.sessionId === decidedSessionId &&
-    hasWaitingAskUser(items, localAnsweredQuestion.callId)
-  ) {
-    lastLiveQuestion.current = null;
-    heldEndedQuestion.current = null;
-    questionCard = (
-      <AskUserRecord
-        item={{
-          kind: 'tool',
-          id: localAnsweredQuestion.approvalId,
-          callId: localAnsweredQuestion.callId || undefined,
-          name: 'ask_user',
-          args: localAnsweredQuestion.args,
-          result: localAnsweredQuestion.result,
-          status: 'done',
-        }}
-      />
-    );
-  }
-  if (!questionCard) {
-    const candidate = heldEndedQuestion.current ?? lastLiveQuestion.current;
-    if (candidate && candidate.sessionId === decidedSessionId && hasWaitingAskUser(items, candidate.callId)) {
-      heldEndedQuestion.current = candidate;
-      lastLiveQuestion.current = null;
-      const resolved =
-        snapshot.toolApprovalResult && String(snapshot.toolApprovalResult.id ?? '') === candidate.approvalId
-          ? snapshot.toolApprovalResult
-          : null;
-      const inFlight =
-        inFlightLocalQuestion.current &&
-        inFlightLocalQuestion.current.sessionId === decidedSessionId &&
-        inFlightLocalQuestion.current.approvalId === candidate.approvalId
-          ? inFlightLocalQuestion.current
-          : null;
-      const candidateQuestions = approvalQuestions(candidate.args);
-      const resolvedAnswerText =
-        resolved?.approved === true &&
-        candidateQuestions &&
-        (resolved.answers !== undefined || resolved.reply !== undefined)
-          ? formatLocalAskUserResult(candidateQuestions, {
-              approved: true,
-              answers: resolved.answers,
-              reply: resolved.reply,
-            })
-          : null;
-      const endedByNonLocal =
-        resolved?.expired === true ||
-        resolved?.interrupted === true ||
-        resolved?.withdrawn === true ||
-        (Boolean(viewerDevice) && isOtherDevice(resolved?.device, viewerDevice)) ||
-        (inFlight !== null && resolvedAnswerText !== null && resolvedAnswerText !== inFlight.result);
-      if (inFlight && !endedByNonLocal) {
-        questionCard = (
-          <AskUserRecord
-            item={{
-              kind: 'tool',
-              id: inFlight.approvalId,
-              callId: inFlight.callId || undefined,
-              name: 'ask_user',
-              args: inFlight.args,
-              result: inFlight.result,
-              status: 'done',
-            }}
-          />
-        );
-      } else {
-        const elsewhere = answeredElsewhere?.id === candidate.approvalId ? answeredElsewhere : null;
-        const item: TranscriptItem = {
-          kind: 'tool',
-          id: candidate.approvalId,
-          callId: candidate.callId || undefined,
-          name: 'ask_user',
-          args: candidate.args,
-          result: resolved?.expired === true ? 'User did not answer in time.' : '',
-          status: 'done',
-        };
-        if (resolved?.approved === true || elsewhere) {
-          const device = resolved?.device || elsewhere?.device || '';
-          const sameDevice = !elsewhere && Boolean(device) && Boolean(viewerDevice) && device === viewerDevice;
-          const pendingMeta = sameDevice
-            ? undefined
-            : device && isOtherDevice(device, viewerDevice)
-              ? `${t('Resolved on another device')} · ${t('from {{device}}', { device })}`
-              : t('Resolved on another device');
-          if (resolvedAnswerText !== null) {
-            questionCard = (
-              <AskUserRecord item={{ ...item, result: resolvedAnswerText }} pendingMeta={pendingMeta} />
-            );
-          } else {
-            // Older core without answers/reply on toolApprovalResult: hold with a placeholder per question.
-            questionCard = (
-              <AskUserRecord
-                item={item}
-                pendingNote=""
-                pendingMeta={pendingMeta}
-                pendingAnswer="…"
-                pendingTone="done"
-              />
-            );
-          }
-        } else if (resolved?.expired === true) {
-          questionCard = <AskUserRecord item={item} />;
-        } else if (resolved?.interrupted === true) {
-          questionCard = <AskUserRecord item={item} pendingNote={t('Cancelled')} />;
-        } else {
-          const device = resolved?.device || '';
-          const pendingMeta =
-            device && isOtherDevice(device, viewerDevice)
-              ? `${t('Resolved on another device')} · ${t('from {{device}}', { device })}`
-              : undefined;
-          questionCard = <AskUserRecord item={item} pendingMeta={pendingMeta} />;
-        }
-      }
-    } else {
-      heldEndedQuestion.current = null;
-      lastLiveQuestion.current = null;
     }
   }
   const { answerHint, relay, wrapSubmit } = useRelayedQuestion(snapshot, Boolean(pendingApproval), routeSessionIdRef, {

@@ -21,6 +21,7 @@ import type {
   LadderConfig,
   MethodInfo,
   ProtocolClient,
+  RequestBook,
   RequestClass,
   RequestId,
   ResumeOptions,
@@ -274,6 +275,11 @@ const INTERNAL: MethodInfo = { class: 'C0', mutation: false, opScope: () => unde
 const READ_C1: MethodInfo = { class: 'C1', mutation: false, opScope: () => undefined };
 const classes = (): Record<RequestClass, number> => ({ C0: 0, C1: 0, C2: 0, C3: 0 });
 const jsonKey = (id: RequestId): string => JSON.stringify(id);
+/** The thread whose approval card a server request is: the top-level chat that shows a sub-agent's, else the asking thread. */
+const surfaceOf = (r: ServerRequest): string => {
+  const p = r.params as { threadId: string; surfaceThreadId?: string };
+  return p.surfaceThreadId ?? p.threadId;
+};
 /** The order of feed epochs as this realm first received them, across every client it makes (`StreamPosition.order`). */
 let feedEpochOrder = 0;
 /** Whether a resume in `held` shows everything one in `asked` would. */
@@ -474,6 +480,7 @@ class Engine implements ProtocolClient<Json> {
   private downAt = 0;
   private terminal: ClientErrorDetail | undefined;
   private readonly reducer: ThreadReducer<Json> | undefined;
+  private readonly book: RequestBook<Json> | undefined;
   private readonly o: ConnectOptions<Json>;
   private readonly budgetMs: number;
   private readonly now: () => number;
@@ -506,6 +513,7 @@ class Engine implements ProtocolClient<Json> {
       this.o.health
     );
     this.reducer = options.threadReducer;
+    this.book = options.threadReducer?.requestBook?.();
     this.budgetMs = options.turn?.budgetMs ?? 8;
     this.now = options.turn?.now ?? (() => performance.now());
     this.yieldTurn = options.turn?.yieldTurn ?? (() => new Promise<void>((r) => nextMacrotask(r)));
@@ -695,6 +703,8 @@ class Engine implements ProtocolClient<Json> {
     this.feedChains.clear();
     const dropped = [...this.serverRequests.values()];
     this.serverRequests.clear();
+    this.book?.dropped(dropped);
+    this.forgetUnfollowed(dropped);
     for (const r of dropped) this.touchSurface(r);
     const lost = drain(this.pending);
     // A thread attached without a `thread/resume` (`thread/start`) is in the store but not in `subs`: the ladder cannot restore it.
@@ -869,6 +879,7 @@ class Engine implements ProtocolClient<Json> {
     this.repeated.delete(threadId);
     this.replayThrough.delete(threadId);
     this.store.threads.delete(threadId);
+    this.book?.forget(threadId);
     this.foldedWindow.delete(threadId);
     this.foldedSubId.delete(threadId);
     // A fold of the lost subscription may wait on a read that is never answered: the next open does not queue behind it.
@@ -1218,6 +1229,7 @@ class Engine implements ProtocolClient<Json> {
     // handler's to end, and a method the table does not list is not held (`isOfferedRequest`).
     if (isOfferedRequest(r.method)) {
       this.serverRequests.set(jsonKey(r.id), r);
+      this.book?.offered(r);
       this.touchSurface(r);
     }
     this.emit({ type: 'serverRequest', request: r });
@@ -1324,22 +1336,35 @@ class Engine implements ProtocolClient<Json> {
 
   /** The approval card of a thread derives from pending server requests, so their changes notify that thread's store listeners. */
   private touchSurface(r: ServerRequest): void {
-    const p = r.params as { threadId: string; surfaceThreadId?: string };
-    const threadId = p.surfaceThreadId ?? p.threadId;
+    const threadId = surfaceOf(r);
     if (this.store.threads.has(threadId)) this.store.emit({ type: 'thread', threadId });
   }
 
-  /** Applies `serverRequest/resolved`'s outcome to the surface thread's fold in the same update that clears its pending request. */
-  private resolveSurface(r: ServerRequest, resolved: ServerRequestResolvedParams): void {
-    const p = r.params as { threadId: string; surfaceThreadId?: string };
-    const threadId = p.surfaceThreadId ?? p.threadId;
-    const entry = this.store.threads.get(threadId);
-    if (!entry) return;
-    if (this.reducer?.resolveRequest) {
-      const next = this.reducer.resolveRequest(entry.state, r, resolved);
-      if (next !== entry.state) this.store.threads.set(threadId, { ...entry, state: next });
+  /** Lays what the request book changed into the folds that show it, then tells each of those threads once, with every thread of
+   *  `touched` (one whose pending requests changed): a request's end shows in the update that takes its card away. `except`: the
+   *  thread whose fold is being committed, which took the book in already and is told by its commit. */
+  private showBook(touched: readonly string[], except?: string): void {
+    const threads = new Set([...touched, ...(this.book?.changed() ?? [])]);
+    if (except !== undefined) threads.delete(except);
+    for (const threadId of threads) {
+      const entry = this.store.threads.get(threadId);
+      if (!entry) continue;
+      const state = this.book ? this.book.shown(threadId, entry.state) : entry.state;
+      if (state !== entry.state) this.store.threads.set(threadId, { ...entry, state });
+      this.store.emit({ type: 'thread', threadId });
     }
-    this.store.emit({ type: 'thread', threadId });
+  }
+
+  /** Whether this client follows `threadId` (subscribed, or folded), so a request's end has a fold to show in. */
+  private follows(threadId: string): boolean {
+    return this.subs.has(threadId) || this.store.threads.has(threadId);
+  }
+
+  /** `requests` are no longer held: the book keeps nothing of them for a thread no fold of this client shows. */
+  private forgetUnfollowed(requests: readonly ServerRequest[]): void {
+    for (const r of requests)
+      for (const threadId of new Set([(r.params as { threadId: string }).threadId, surfaceOf(r)]))
+        if (!this.follows(threadId)) this.book?.forget(threadId);
   }
 
   private deliverConnectionScoped(n: JsonRpcNotification, gen: number): void {
@@ -1348,9 +1373,30 @@ class Engine implements ProtocolClient<Json> {
       const p = n.params as ServerRequestResolvedParams;
       const gone = this.serverRequests.get(jsonKey(p.requestId));
       this.serverRequests.delete(jsonKey(p.requestId));
-      if (gone) this.resolveSurface(gone, p);
+      this.book?.ended(p.requestId, gone, p.resolution as unknown as Json, false);
+      if (gone) {
+        this.showBook([surfaceOf(gone)]);
+        this.forgetUnfollowed([gone]);
+      } else this.showBook([]);
       this.emit({ type: 'serverRequestResolved', params: p });
     } else this.emit({ type: 'notification', notification: n });
+  }
+
+  /** The core accepted this client's answer to a question (`thread/approval/answer`): the question is no longer open, and the
+   *  book holds the decision it carried, in the same update that takes its card away. The core's `serverRequest/resolved`
+   *  follows. Another request's card stays until that resolution. */
+  private answerAccepted(params: Json, reply: Json): void {
+    if ((reply as { accepted?: unknown } | null)?.accepted !== true) return;
+    const { threadId, approvalId, result } = params as { threadId?: unknown; approvalId?: unknown; result?: Json };
+    for (const [key, r] of this.serverRequests) {
+      if (String(r.id) !== approvalId || (r.params as { threadId?: unknown }).threadId !== threadId) continue;
+      if (r.method !== 'item/tool/requestUserInput') return;
+      this.serverRequests.delete(key);
+      this.book?.ended(r.id, r, { kind: 'decided', decision: result ?? null }, true);
+      this.showBook([surfaceOf(r)]);
+      this.forgetUnfollowed([r]);
+      return;
+    }
   }
 
   /** The connection and the subscription a fold began under are still the current ones. */
@@ -1399,7 +1445,14 @@ class Engine implements ProtocolClient<Json> {
     // The awaits above leave microtask gaps in which an unsubscribe or a resubscribe can run: the identity is checked again here,
     // in the same synchronous block as the swap, so an abandoned fold can never commit.
     if (!this.current(f.id, gen, tok)) return;
+    // Every fold the thread commits, a snapshot's included, shows what the request book holds for it.
+    try {
+      if (this.book) state = this.book.folded(f.id, state);
+    } catch (e) {
+      return this.violation(1002, `reducer failed on ${f.id}: ${String(e)}`, 'reducer failed');
+    }
     this.store.threads.set(f.id, { feed: f, order, state });
+    this.showBook([], f.id);
     if (snapshot) {
       const built = tok === undefined ? undefined : this.tokenWindow.get(tok);
       if (built) this.foldedWindow.set(f.id, built);
@@ -2004,6 +2057,7 @@ class Engine implements ProtocolClient<Json> {
     this.resuming.delete(threadId);
     this.subId.delete(threadId);
     this.store.threads.delete(threadId);
+    this.book?.forget(threadId);
     this.foldedWindow.delete(threadId);
     this.foldedSubId.delete(threadId);
     this.feedChains.delete(threadId);
@@ -2030,6 +2084,7 @@ class Engine implements ProtocolClient<Json> {
 
   private callSyncHook(method: string, params: Json): ((v: Json) => void) | undefined {
     if (startsControlThread(method, params)) return (v) => void this.holdStarted(v, true);
+    if (method === 'thread/approval/answer') return (v) => this.answerAccepted(params, v);
     const feedId = (params as { feedId?: string } | null)?.feedId;
     if (!feedId) return undefined;
     if (method === 'feed/subscribe') return (v) => this.attached(feedId, v);

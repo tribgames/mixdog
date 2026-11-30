@@ -2433,12 +2433,14 @@ test('work handed to a session: a question in its open lane reads as an answer w
   }
 });
 
-test('work handed to a session: its wait reports draw nothing while the line carries the state', async (t) => {
+test('work handed to a session: one episode with wait reports draws one line on its latest wait', async (t) => {
   const { show, main, waiting } = await mountHandoff(t);
   await waiting([DEV]);
   await show([...handedRows(), handedEnded('b1', 'blocked', 'atask_1'), handedEnded('b2', 'blocked', 'atask_1')]);
   assert.equal(main().querySelectorAll('.mx-chat-routine-failed').length, 1, 'one line for the session');
-  assert.equal(main().children[3].childElementCount + main().children[4].childElementCount, 0);
+  assert.equal(main().children[2].querySelector('.mx-handoff-line'), null, 'hand-off yields to episode latest wait');
+  assert.equal(main().children[3].childElementCount, 0, 'earlier wait report draws nothing');
+  assert.ok(main().children[4].querySelector('.mx-handoff-line'), 'latest wait carries the single line');
 });
 
 test('work handed to a session: a wait with no hand-off line stays in place and updates its state when the session resumes or ends', async (t) => {
@@ -2452,10 +2454,10 @@ test('work handed to a session: a wait with no hand-off line stays in place and 
   assert.equal(transcriptRowVariant(older, 2, new Set()), '');
   await waiting([TASK]);
   assert.deepEqual(lines(), ['Fence fix · Approval needed·Open']);
-  // A later wait report does not drop the earlier visible wait and does not open a second wait row.
+  // A later wait report in the same episode keeps one line total on the episode's latest wait.
   const withSecond = [...older, handedTaskWait('w2')];
   await show(withSecond);
-  assert.equal(lines().length, 1, 'one wait per session: earlier wait row stays mounted, second stays hidden');
+  assert.equal(lines().length, 1, 'one wait per session: earlier wait hidden, latest wait shown');
   // A terminal report updates the visible wait row in place instead of dropping it.
   await show([...withSecond, handedTaskEnded('done', 'completed')]);
   assert.deepEqual(lines(), ['Fence fix · Completed·Open']);
@@ -2569,12 +2571,13 @@ test('work handed to a session: a coding transcript shows the block under the tu
   assert.deepEqual(lines(), [SENT_LINE]);
 });
 
-test('work handed to a session: a coding transcript shows the wait on the line and the end as the same card', async (t) => {
+test('work handed to a session: a coding transcript shows the wait on one line and the end as the same card', async (t) => {
   const { show, main, lines, waiting } = await mountHandoff(t);
   await waiting([DEV]);
   await show([user('u1', DAY1), handedSent, handedReplied, handedEnded('b1', 'blocked', 'atask_1')], false);
-  assert.deepEqual(lines(), ['Sent to Dev session · Approval needed·Open']);
-  assert.equal(main().children[3].childElementCount, 0, 'its wait report draws nothing');
+  assert.deepEqual(lines(), ['Dev session · Approval needed·Open']);
+  assert.equal(main().children[2].querySelector('.mx-handoff-line'), null, 'hand-off yields to episode wait');
+  assert.ok(main().children[3].querySelector('.mx-handoff-line'), 'wait report carries the single line');
   await waiting([]);
   await show([user('u1', DAY1), handedSent, handedReplied, handedEnded('e', 'completed', 'atask_1')], false);
   assert.deepEqual(lines(), ['Sent to Dev session · Completed·Open']);

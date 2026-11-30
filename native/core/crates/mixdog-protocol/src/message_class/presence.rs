@@ -66,19 +66,22 @@ fn call_args(call: &Value) -> Option<Value> {
 
 /// A call the transcript draws a card for (`restoredToolCallItems` and
 /// `isTranscriptHiddenToolItem`): control tools, task waits, built-in skill loads, and
-/// skill calls without a result (pending or interrupted without a tool record) show no card.
+/// skill calls without a result (pending or interrupted without a tool record) show no card,
+/// judged from the normalized call identity (`call_tool` unwrapped).
 fn call_shown(call: &Value, results: &HashMap<String, String>) -> bool {
     let name = call_name(call);
-    if crate::tool_visibility::is_hidden_control_tool_name(&name) {
+    let args = call_args(call);
+    let (target_name, target_args) = crate::tool_visibility::call_display_identity(&name, args.as_ref());
+    if crate::tool_visibility::is_hidden_control_tool_name(&target_name) {
         return false;
     }
-    if is_task_wait(&name, call_args(call).as_ref()) {
+    if is_task_wait(&target_name, target_args.as_ref()) {
         return false;
     }
     let Some(result) = call.get("id").and_then(Value::as_str).and_then(|id| results.get(id)) else {
-        return !crate::tool_visibility::is_skill_tool_name(&name);
+        return !crate::tool_visibility::is_skill_tool_name(&target_name);
     };
-    !is_hidden_tool_item(&name, result)
+    !is_hidden_tool_item(&target_name, result)
 }
 
 /// The message's reply text row, its tool cards, or the failed ends and switches it records.
@@ -153,10 +156,10 @@ pub fn messages_shown(messages: &[Value], text: &mut UserText<'_>) -> Vec<bool> 
 mod tests {
     use serde_json::json;
 
-    use super::messages_shown;
     use super::super::user_text::Blobs;
     use super::super::user_text::ReadError;
     use super::super::user_text::UserText;
+    use super::messages_shown;
 
     struct NoBlobs;
 
@@ -184,21 +187,39 @@ mod tests {
         // Pending or interrupted without a tool result: hidden.
         assert_eq!(messages_shown(&[assistant_call("s1", "Skill")], &mut text), vec![false]);
         // Built-in skill load: hidden.
-        assert_eq!(
-            messages_shown(&[assistant_call("s2", "Skill"), tool_result("s2", "Loaded built-in skill: docx")], &mut text),
-            vec![false, false]
-        );
+        assert_eq!(messages_shown(&[assistant_call("s2", "Skill"), tool_result("s2", "Loaded built-in skill: docx")], &mut text), vec![false, false]);
         // User skill load: shown.
-        assert_eq!(
-            messages_shown(&[assistant_call("s3", "Skill"), tool_result("s3", "Loaded skill: notes")], &mut text),
-            vec![true, false]
-        );
+        assert_eq!(messages_shown(&[assistant_call("s3", "Skill"), tool_result("s3", "Loaded skill: notes")], &mut text), vec![true, false]);
         // Failed skill load: shown.
-        assert_eq!(
-            messages_shown(&[assistant_call("s4", "skill_view"), tool_result("s4", "Error: skill not found")], &mut text),
-            vec![true, false]
-        );
+        assert_eq!(messages_shown(&[assistant_call("s4", "skill_view"), tool_result("s4", "Error: skill not found")], &mut text), vec![true, false]);
         // Non-skill pending call stays shown.
         assert_eq!(messages_shown(&[assistant_call("r1", "read")], &mut text), vec![true]);
+    }
+
+    #[test]
+    fn bridged_call_tool_skill_and_control_presence_uses_target_identity() {
+        let mut text = UserText::new(&NoBlobs);
+        let bridged = |id: &str, target: &str, arguments: serde_json::Value| {
+            json!({
+                "role": "assistant",
+                "content": "",
+                "toolCalls": [{ "id": id, "name": "call_tool", "arguments": { "name": target, "arguments": arguments } }],
+            })
+        };
+        assert_eq!(messages_shown(&[bridged("bs1", "Skill", json!({ "name": "pdf" }))], &mut text), vec![false]);
+        assert_eq!(
+            messages_shown(&[bridged("bs2", "Skill", json!({ "name": "pdf" })), tool_result("bs2", "Loaded built-in skill: pdf")], &mut text),
+            vec![false, false]
+        );
+        assert_eq!(
+            messages_shown(&[bridged("bs3", "Skill", json!({ "name": "mine" })), tool_result("bs3", "Loaded skill: mine")], &mut text),
+            vec![true, false]
+        );
+        assert_eq!(
+            messages_shown(&[bridged("bs4", "Skill", json!({ "name": "bad" })), tool_result("bs4", "Error: unknown skill")], &mut text),
+            vec![true, false]
+        );
+        assert_eq!(messages_shown(&[bridged("bt1", "todo", json!({ "op": "view" }))], &mut text), vec![false]);
+        assert_eq!(messages_shown(&[bridged("bw1", "task", json!({ "action": "wait" }))], &mut text), vec![false]);
     }
 }

@@ -16,14 +16,14 @@ export interface RetiredApproval {
  *  transcript's user rows say nothing about who answered an approval. */
 export function retiredApprovalFor(
   previous: Approval,
-  snapshot: Pick<Snapshot, 'toolApproval' | 'toolApprovalResult' | 'items'>,
+  snapshot: Pick<Snapshot, 'toolApproval' | 'toolApprovalResult' | 'shownApprovalResult' | 'items'>,
   decidedLocally: ReadonlySet<string>
 ): RetiredApproval | null {
   // A question's end (answered elsewhere, timed out) leaves no card or line.
   if (previous.kind === 'question') return null;
-  const result = snapshot.toolApprovalResult;
   const id = String(previous.id ?? '');
-  if (snapshot.toolApproval || !result || String(result.id) !== id) return null;
+  const result = [snapshot.toolApprovalResult, snapshot.shownApprovalResult].find((told) => told && String(told.id) === id);
+  if (snapshot.toolApproval || !result) return null;
   // A real timeout names nobody; withdrawn / interrupted ends show nothing.
   if (!result.device)
     return result.expired === true
