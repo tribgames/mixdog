@@ -362,11 +362,23 @@ export function useConversationApprovals(
         inFlightLocalQuestion.current.approvalId === candidate.approvalId
           ? inFlightLocalQuestion.current
           : null;
+      const candidateQuestions = approvalQuestions(candidate.args);
+      const resolvedAnswerText =
+        resolved?.approved === true &&
+        candidateQuestions &&
+        (resolved.answers !== undefined || resolved.reply !== undefined)
+          ? formatLocalAskUserResult(candidateQuestions, {
+              approved: true,
+              answers: resolved.answers,
+              reply: resolved.reply,
+            })
+          : null;
       const endedByNonLocal =
         resolved?.expired === true ||
         resolved?.interrupted === true ||
         resolved?.withdrawn === true ||
-        (Boolean(viewerDevice) && isOtherDevice(resolved?.device, viewerDevice));
+        (Boolean(viewerDevice) && isOtherDevice(resolved?.device, viewerDevice)) ||
+        (inFlight !== null && resolvedAnswerText !== null && resolvedAnswerText !== inFlight.result);
       if (inFlight && !endedByNonLocal) {
         questionCard = (
           <AskUserRecord
@@ -400,15 +412,22 @@ export function useConversationApprovals(
             : device && isOtherDevice(device, viewerDevice)
               ? `${t('Resolved on another device')} · ${t('from {{device}}', { device })}`
               : t('Resolved on another device');
-          questionCard = (
-            <AskUserRecord
-              item={item}
-              pendingNote=""
-              pendingMeta={pendingMeta}
-              pendingAnswer="…"
-              pendingTone="done"
-            />
-          );
+          if (resolvedAnswerText !== null) {
+            questionCard = (
+              <AskUserRecord item={{ ...item, result: resolvedAnswerText }} pendingMeta={pendingMeta} />
+            );
+          } else {
+            // Older core without answers/reply on toolApprovalResult: hold with a placeholder per question.
+            questionCard = (
+              <AskUserRecord
+                item={item}
+                pendingNote=""
+                pendingMeta={pendingMeta}
+                pendingAnswer="…"
+                pendingTone="done"
+              />
+            );
+          }
         } else if (resolved?.expired === true) {
           questionCard = <AskUserRecord item={item} />;
         } else if (resolved?.interrupted === true) {

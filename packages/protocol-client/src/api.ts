@@ -198,6 +198,11 @@ export interface ThreadReducer<S = Json> {
    */
   initialSteps?(snapshot: Json): Generator<void, S, void>;
   apply(state: S, notification: JsonRpcNotification): S;
+  /**
+   * Optional fold hook invoked when a held server request resolves (`serverRequest/resolved`) on this thread's surface,
+   * before store listeners are notified, so the thread state carries the outcome in the same update that clears `toolApproval`.
+   */
+  resolveRequest?(state: S, request: ServerRequest, params: ServerRequestResolvedParams): S;
 }
 
 /** One entry of the section store (desktop-services.md §2.1, §2.3). A stubbed section keeps `value = null`. */

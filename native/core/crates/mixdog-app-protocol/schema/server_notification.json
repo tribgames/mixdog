@@ -6227,6 +6227,23 @@
     "ToolApprovalResult": {
       "description": "How the last approval of a thread ended (today's `toolApprovalResult`).",
       "properties": {
+        "answers": {
+          "description": "`ask_user` answers aligned with the questions; `null` = unanswered.",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/QuestionAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "approved": {
           "type": "boolean"
         },
@@ -6249,6 +6266,13 @@
         "interrupted": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "reply": {
+          "description": "`ask_user`: the composer message that answered the question.",
+          "type": [
+            "string",
             "null"
           ]
         },

@@ -12,6 +12,10 @@ export interface ToolApprovalResult {
   expired?: boolean;
   withdrawn?: boolean;
   interrupted?: boolean;
+  /** ask_user answers, aligned by index with the questions; null = unanswered. */
+  answers?: Array<{ selected: string[]; text?: string } | null>;
+  /** ask_user: the composer message that answered the question. */
+  reply?: string;
 }
 
 export type DesktopUpdaterState =

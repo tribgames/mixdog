@@ -7328,7 +7328,15 @@ order: number, };
 /**
  * How the last approval of a thread ended (today's `toolApprovalResult`).
  */
-export type ToolApprovalResult = { id: string, approved: boolean, device: string, at: number, expired?: boolean, withdrawn?: boolean, interrupted?: boolean, };
+export type ToolApprovalResult = { id: string, approved: boolean, device: string, at: number, expired?: boolean, withdrawn?: boolean, interrupted?: boolean,
+/**
+ * `ask_user` answers aligned with the questions; `null` = unanswered.
+ */
+answers?: Array<QuestionAnswer | null>,
+/**
+ * `ask_user`: the composer message that answered the question.
+ */
+reply?: string, };
 
 export type ToolBatchPhase = "started" | "completed";
 

@@ -266,12 +266,16 @@ pub(crate) fn approval_result(aid: &str, resolution: &ApprovalResolution) -> Too
         expired: None,
         withdrawn: None,
         interrupted: None,
+        answers: None,
+        reply: None,
     };
     match resolution {
         ApprovalResolution::Decided { decision, device, at, .. } => {
             result.approved = decision.approved;
             result.device = device.clone();
             result.at = *at;
+            result.answers = decision.answers.clone();
+            result.reply = decision.reply.clone();
         }
         ApprovalResolution::TimedOut { at } => {
             result.at = *at;
@@ -299,6 +303,68 @@ mod tests {
 
     fn header(fields: Value) -> Header {
         fields.as_object().cloned().expect("object")
+    }
+
+    #[test]
+    fn approval_result_carries_question_answers_and_reply() {
+        use mixdog_protocol::ConnectionKind;
+        use mixdog_protocol::QuestionAnswer;
+        use mixdog_protocol::ToolApprovalDecision;
+
+        let base_decision = ToolApprovalDecision {
+            approved: true,
+            reason: None,
+            answers: None,
+            reply: None,
+            response: None,
+            edited_args: None,
+            remember: None,
+            scope: None,
+        };
+        let decided = |decision: ToolApprovalDecision| ApprovalResolution::Decided {
+            decision,
+            device: "Pixel 9".to_owned(),
+            connection_kind: ConnectionKind::Phone,
+            at: 42,
+        };
+
+        // Reply-only answer.
+        let reply_only = approval_result("7", &decided(ToolApprovalDecision {
+            answers: Some(vec![None, None, None]),
+            reply: Some("ship it".to_owned()),
+            ..base_decision.clone()
+        }));
+        assert_eq!(reply_only.id, crate::session::room_approval::card_id("7"));
+        assert!(reply_only.approved);
+        assert_eq!(reply_only.device, "Pixel 9");
+        assert_eq!(reply_only.at, 42);
+        assert_eq!(reply_only.answers, Some(vec![None, None, None]));
+        assert_eq!(reply_only.reply.as_deref(), Some("ship it"));
+
+        // Picks + reply answer.
+        let pick = QuestionAnswer { selected: vec!["A".to_owned()], text: Some("custom".to_owned()) };
+        let both = approval_result("8", &decided(ToolApprovalDecision {
+            answers: Some(vec![Some(pick.clone()), None]),
+            reply: Some("note".to_owned()),
+            ..base_decision.clone()
+        }));
+        assert_eq!(both.answers, Some(vec![Some(pick.clone()), None]));
+        assert_eq!(both.reply.as_deref(), Some("note"));
+
+        // Picks-only answer omits reply on the wire.
+        let picks_only = approval_result("9", &decided(ToolApprovalDecision {
+            answers: Some(vec![Some(pick)]),
+            ..base_decision.clone()
+        }));
+        let serialized = serde_json::to_value(&picks_only).unwrap();
+        assert!(serialized.get("answers").is_some());
+        assert!(serialized.get("reply").is_none());
+
+        // Non-question approval omits both fields on the wire.
+        let plain = approval_result("10", &decided(base_decision));
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert!(plain_json.get("answers").is_none());
+        assert!(plain_json.get("reply").is_none());
     }
 
     /// Node's session state carries no title: the fallback and the model's titles stay in the header, and only

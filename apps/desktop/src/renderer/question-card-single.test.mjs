@@ -380,22 +380,145 @@ test('answered ask_user transitions directly into AskUserRecord with identical l
   }
 });
 
-test('ask_user answered on another device or phone holds the exact line count of the real answered record', async () => {
+const threeQuestions = [
+  ...twoQuestions,
+  {
+    question: 'When?',
+    header: 'T',
+    multi_select: true,
+    options: [
+      { label: 'Now', description: '' },
+      { label: 'Later', description: '' },
+    ],
+  },
+];
+const askUserThree = (id, result) => ({
+  kind: 'tool',
+  id: `item-${id}`,
+  callId: id,
+  name: 'ask_user',
+  args: { questions: threeQuestions },
+  result,
+});
+function recordRows(doc) {
+  const card = doc.querySelector('.ask-user-record');
+  assert.ok(card, 'AskUserRecord must be mounted');
+  return {
+    bands: card.children.length,
+    heads: card.querySelectorAll('.question-head').length,
+    notes: card.querySelectorAll('.ask-user-record-note').length,
+    rows: [...card.querySelectorAll('.ask-user-record-question')].map((row) => ({
+      isReply: row.hasAttribute('data-reply'),
+      q: row.querySelector('.ask-user-record-q')?.textContent ?? '',
+      chips: [...row.querySelectorAll('.ask-user-record-chip')].map((el) => el.textContent),
+      typed: row.querySelector('.ask-user-record-typed')?.textContent ?? '',
+      none: row.querySelector('.ask-user-record-none')?.textContent ?? '',
+    })),
+  };
+}
+
+test('ask_user answered on another device equals the real record row for row for reply-only, picks plus reply, and picks only', async () => {
   decisions.length = 0;
-  const approval = { id: 'ap-remote', kind: 'question', toolCallId: 'c-remote', args: { questions: twoQuestions } };
-  const base = { sessionId: 's-remote', busy: true };
-  const ui = await mountRows({ ...base, items: [askUserMulti('c-remote', null)], toolApproval: approval });
+  const cases = [
+    {
+      label: 'reply-only from phone',
+      id: 'ap-remote-reply',
+      callId: 'c-remote-reply',
+      result: {
+        id: 'ap-remote-reply',
+        approved: true,
+        device: 'Pixel 9',
+        at: 10,
+        answers: [null, null, null],
+        reply: 'keep it short',
+      },
+      realResult: 'User replied in chat: "keep it short". You can now continue with these answers in mind.',
+      expectedBands: 2,
+      expectedRowCount: 1,
+    },
+    {
+      label: 'picks plus reply from phone',
+      id: 'ap-remote-both',
+      callId: 'c-remote-both',
+      result: {
+        id: 'ap-remote-both',
+        approved: true,
+        device: 'Pixel 9',
+        at: 11,
+        answers: [{ selected: ['A'] }, null, null],
+        reply: 'keep it short',
+      },
+      realResult:
+        'User replied in chat: "keep it short". User has answered your questions: "Which?"="A"; "Where?"=(no answer); "When?"=(no answer). You can now continue with these answers in mind.',
+      expectedBands: 3,
+      expectedRowCount: 2,
+    },
+    {
+      label: 'picks only from phone',
+      id: 'ap-remote-picks',
+      callId: 'c-remote-picks',
+      result: {
+        id: 'ap-remote-picks',
+        approved: true,
+        device: 'Pixel 9',
+        at: 12,
+        answers: [{ selected: ['A'] }, { selected: ['There'], text: 'soon' }, null],
+      },
+      realResult:
+        'User has answered your questions: "Which?"="A"; "Where?"="There" + "soon" (typed); "When?"=(no answer). You can now continue with these answers in mind.',
+      expectedBands: 4,
+      expectedRowCount: 3,
+    },
+  ];
+
+  for (const tc of cases) {
+    const approval = { id: tc.id, kind: 'question', toolCallId: tc.callId, args: { questions: threeQuestions } };
+    const base = { sessionId: `s-${tc.id}`, busy: true };
+    const ui = await mountRows({ ...base, items: [askUserThree(tc.callId, null)], toolApproval: approval });
+    const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
+    try {
+      assert.equal(ui.doc.querySelectorAll('.question-card').length, 1, tc.label);
+      await ui.show({
+        ...base,
+        items: [askUserThree(tc.callId, null)],
+        toolApproval: null,
+        toolApprovalResult: tc.result,
+      });
+      assert.equal(ui.doc.querySelectorAll('.question-card').length, 0, tc.label);
+      assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, tc.label);
+      assert.equal(surfaceCount(), 1, tc.label);
+      const held = recordRows(ui.doc);
+      assert.equal(held.bands, tc.expectedBands, `${tc.label} bands`);
+      assert.equal(held.rows.length, tc.expectedRowCount, `${tc.label} row count`);
+      assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/, tc.label);
+
+      await ui.show({
+        ...base,
+        items: [askUserThree(tc.callId, tc.realResult)],
+        toolApproval: null,
+        toolApprovalResult: tc.result,
+      });
+      const real = recordRows(ui.doc);
+      assert.deepEqual(held, real, `${tc.label}: held card must equal real record row for row`);
+      assert.equal(surfaceCount(), 1, tc.label);
+    } finally {
+      await ui.done();
+    }
+  }
+});
+
+test('ask_user answered on another device without answers/reply (older core) falls back to placeholder per question', async () => {
+  decisions.length = 0;
+  const approval = { id: 'ap-remote-old', kind: 'question', toolCallId: 'c-remote-old', args: { questions: twoQuestions } };
+  const base = { sessionId: 's-remote-old', busy: true };
+  const ui = await mountRows({ ...base, items: [askUserMulti('c-remote-old', null)], toolApproval: approval });
   const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
   try {
-    assert.equal(ui.doc.querySelectorAll('.question-card').length, 1);
-    assert.equal(surfaceCount(), 1);
-
-    // Phone answers: toolApproval clears with toolApprovalResult before ask_user tool result arrives.
     await ui.show({
       ...base,
-      items: [askUserMulti('c-remote', null)],
+      items: [askUserMulti('c-remote-old', null)],
       toolApproval: null,
-      toolApprovalResult: { id: 'ap-remote', approved: true, device: 'Pixel 9' },
+      toolApprovalResult: { id: 'ap-remote-old', approved: true, device: 'Pixel 9' },
     });
     assert.equal(ui.doc.querySelectorAll('.question-card').length, 0);
     assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, 'no raw tool row flash');
@@ -405,17 +528,16 @@ test('ask_user answered on another device or phone holds the exact line count of
     assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/);
     assert.equal(surfaceCount(), 1);
 
-    // Tool result finally lands with the phone's actual answers: line count matches held card identically.
     await ui.show({
       ...base,
       items: [
         askUserMulti(
-          'c-remote',
+          'c-remote-old',
           'User has answered your questions: "Which?"="B"; "Where?"="There". You can now continue with these answers in mind.'
         ),
       ],
       toolApproval: null,
-      toolApprovalResult: { id: 'ap-remote', approved: true, device: 'Pixel 9' },
+      toolApprovalResult: { id: 'ap-remote-old', approved: true, device: 'Pixel 9' },
     });
     const real = recordShape(ui.doc);
     assert.deepEqual(held, real);
@@ -577,27 +699,56 @@ test('when snapshot drops toolApproval before local resolveToolApprovalForSessio
     assert.deepEqual(heldInFlight, real);
     assert.deepEqual(heldAfterAck, real);
 
-    // Lost race: another device wins while this device's resolve is in flight.
+    // Lost race: another device wins with a reply-only answer while this device's resolve is in flight.
     decisions.length = 0;
-    const approval2 = { id: 'ap-race-lost', kind: 'question', toolCallId: 'c-race-lost', args: { questions: twoQuestions } };
-    await ui.show({ ...base, items: [askUserMulti('c-race-lost', null)], toolApproval: approval2 });
+    const approval2 = { id: 'ap-race-lost', kind: 'question', toolCallId: 'c-race-lost', args: { questions: threeQuestions } };
+    await ui.show({ ...base, items: [askUserThree('c-race-lost', null)], toolApproval: approval2 });
     await clickFirstOption(ui);
+    await clickPrimary(ui);
     await clickPrimary(ui);
     await clickPrimary(ui);
     await ui.show({
       ...base,
-      items: [askUserMulti('c-race-lost', null)],
+      items: [askUserThree('c-race-lost', null)],
       toolApproval: null,
-      toolApprovalResult: { id: 'ap-race-lost', approved: true, device: 'Pixel 9' },
+      toolApprovalResult: {
+        id: 'ap-race-lost',
+        approved: true,
+        device: 'Pixel 9',
+        at: 50,
+        answers: [null, null, null],
+        reply: 'phone won',
+      },
     });
-    const heldLost = recordShape(ui.doc);
-    assert.deepEqual(heldLost, { bands: 3, heads: 1, questions: 2, notes: 0 });
+    const heldLost = recordRows(ui.doc);
+    assert.equal(heldLost.bands, 2);
+    assert.equal(heldLost.rows.length, 1);
+    assert.equal(heldLost.rows[0].isReply, true);
+    assert.equal(heldLost.rows[0].typed, 'phone won');
     assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/);
     await act(async () => {
       finishResolve(false);
     });
-    assert.deepEqual(recordShape(ui.doc), heldLost);
-    assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/);
+    assert.deepEqual(recordRows(ui.doc), heldLost);
+    await ui.show({
+      ...base,
+      items: [
+        askUserThree(
+          'c-race-lost',
+          'User replied in chat: "phone won". You can now continue with these answers in mind.'
+        ),
+      ],
+      toolApproval: null,
+      toolApprovalResult: {
+        id: 'ap-race-lost',
+        approved: true,
+        device: 'Pixel 9',
+        at: 50,
+        answers: [null, null, null],
+        reply: 'phone won',
+      },
+    });
+    assert.deepEqual(heldLost, recordRows(ui.doc), 'lost-race held card matches winning reply-only real record row for row');
   } finally {
     dom.window.mixdogDesktop.resolveToolApprovalForSession = origResolve;
     if (origViewer === undefined) delete dom.window.mixdogDesktop.viewerDevice;

@@ -1329,13 +1329,26 @@ class Engine implements ProtocolClient<Json> {
     if (this.store.threads.has(threadId)) this.store.emit({ type: 'thread', threadId });
   }
 
+  /** Applies `serverRequest/resolved`'s outcome to the surface thread's fold in the same update that clears its pending request. */
+  private resolveSurface(r: ServerRequest, resolved: ServerRequestResolvedParams): void {
+    const p = r.params as { threadId: string; surfaceThreadId?: string };
+    const threadId = p.surfaceThreadId ?? p.threadId;
+    const entry = this.store.threads.get(threadId);
+    if (!entry) return;
+    if (this.reducer?.resolveRequest) {
+      const next = this.reducer.resolveRequest(entry.state, r, resolved);
+      if (next !== entry.state) this.store.threads.set(threadId, { ...entry, state: next });
+    }
+    this.store.emit({ type: 'thread', threadId });
+  }
+
   private deliverConnectionScoped(n: JsonRpcNotification, gen: number): void {
     if (gen !== this.generation) return;
     if (n.method === WIRE.serverRequestResolved) {
       const p = n.params as ServerRequestResolvedParams;
       const gone = this.serverRequests.get(jsonKey(p.requestId));
       this.serverRequests.delete(jsonKey(p.requestId));
-      if (gone) this.touchSurface(gone);
+      if (gone) this.resolveSurface(gone, p);
       this.emit({ type: 'serverRequestResolved', params: p });
     } else this.emit({ type: 'notification', notification: n });
   }

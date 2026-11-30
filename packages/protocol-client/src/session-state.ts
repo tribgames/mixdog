@@ -1,5 +1,13 @@
 // Folds `thread/snapshot` and thread feed notifications into `DesktopSessionState` (apps/desktop/src/shared/contract-session.ts, protocol.md §2.5, §5.1, §8.5).
-import type { Json, JsonRpcNotification, ProtocolClient, ServerRequest, StreamPosition, ThreadReducer } from './api.ts';
+import type {
+  Json,
+  JsonRpcNotification,
+  ProtocolClient,
+  ServerRequest,
+  ServerRequestResolvedParams,
+  StreamPosition,
+  ThreadReducer,
+} from './api.ts';
 import { streamPositionReached } from './api.ts';
 import { asObj, isObj } from './obj.ts';
 import type { Obj } from './obj.ts';
@@ -94,6 +102,9 @@ export interface SessionFold {
   /** Of a positioned fold: the rows made for the stretches shown apart from the tail, carried from fold to fold of the
    *  thread (one holder, by reference). An entry lives as long as its stretch is shown (`positionedFields`). */
   readonly views?: Map<HeldUnit, ViewRows>;
+  /** Outcome carried by `serverRequest/resolved` before the matching `thread/approvals/updated` arrives on the thread feed,
+   *  so `toolApprovalResult` is populated in the exact same update that clears `toolApproval`. */
+  readonly resolvedApproval?: Obj;
 }
 
 /** The core item each row was folded from (a row's id is not always its item's: a prompt's row is named by its submission). */
@@ -827,7 +838,19 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
   apply(s: SessionFold, n: JsonRpcNotification): SessionFold {
     const p = asObj(n.params);
     const section = SECTIONS[n.method];
-    if (section) return { ...s, fields: withSection(s.fields, section, p.value) };
+    if (section) {
+      const fields = withSection(s.fields, section, p.value);
+      if (n.method === 'thread/approvals/updated' && s.resolvedApproval) {
+        const incoming = asObj(fields.toolApprovalResult);
+        const caughtUp =
+          incoming.id === s.resolvedApproval.id ||
+          (typeof incoming.at === 'number' &&
+            typeof s.resolvedApproval.at === 'number' &&
+            incoming.at > s.resolvedApproval.at);
+        return caughtUp ? { ...s, fields, resolvedApproval: undefined } : { ...s, fields };
+      }
+      return { ...s, fields };
+    }
     if (s.held) {
       const positioned = applyPositioned(s, s.held, n);
       if (positioned) return positioned;
@@ -966,7 +989,42 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
         return s;
     }
   },
+
+  resolveRequest(s: SessionFold, request: ServerRequest, params: ServerRequestResolvedParams): SessionFold {
+    const result = approvalResultFromResolution(request, params);
+    if (!result) return s;
+    if (asObj(s.fields.toolApprovalResult).id === result.id) return s;
+    return { ...s, resolvedApproval: result };
+  },
 };
+
+/** Derives `toolApprovalResult` from `serverRequest/resolved` so the client knows how a request ended in the same update
+ *  that clears `toolApproval`, without waiting for the separate `thread/approvals/updated` feed notification. */
+function approvalResultFromResolution(request: ServerRequest, params: ServerRequestResolvedParams): Obj | undefined {
+  const resolution = asObj(params.resolution);
+  const kind = typeof resolution.kind === 'string' ? resolution.kind : '';
+  if (!kind) return undefined;
+  const card = approvalCard(request);
+  const id = (typeof card.id === 'string' && card.id) || String(request.id);
+  const at = typeof resolution.at === 'number' && Number.isFinite(resolution.at) ? resolution.at : 0;
+  if (kind === 'decided') {
+    const decision = asObj(resolution.decision);
+    const out: Obj = {
+      id,
+      approved: decision.approved === true,
+      device: typeof resolution.device === 'string' ? resolution.device : '',
+      at,
+    };
+    if (Array.isArray(decision.answers)) out.answers = decision.answers as Json;
+    if (typeof decision.reply === 'string') out.reply = decision.reply;
+    return out;
+  }
+  if (kind === 'timedOut') return { id, approved: false, device: '', at, expired: true };
+  if (kind === 'interrupted' || kind === 'cancelled') return { id, approved: false, device: '', at, interrupted: true };
+  if (kind === 'withdrawn') return { id, approved: false, device: '', at, withdrawn: true };
+  if (kind === 'unavailable') return { id, approved: false, device: '', at };
+  return undefined;
+}
 
 // ───────────────────────────── projection ─────────────────────────────
 
@@ -1086,6 +1144,7 @@ export function desktopSessionState(
     out.toolApproval = approval.card;
     out.toolApprovalsWaiting = approval.waiting;
   }
+  if (fold.resolvedApproval) out.toolApprovalResult = fold.resolvedApproval;
   return withRoomView(out);
 }
 

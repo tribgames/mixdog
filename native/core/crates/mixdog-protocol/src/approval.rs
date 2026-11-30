@@ -85,6 +85,12 @@ pub struct ToolApprovalResult {
     pub withdrawn: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<bool>,
+    /// `ask_user` answers aligned with the questions; `null` = unanswered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<Option<QuestionAnswer>>>,
+    /// `ask_user`: the composer message that answered the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

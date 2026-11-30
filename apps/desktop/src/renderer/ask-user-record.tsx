@@ -79,7 +79,10 @@ export function formatLocalAskUserResult(
 ): string {
   if (!decision.approved) return 'User dismissed the question without answering.';
   const answers = decision.answers ?? [];
-  const hasAnswers = answers.some((entry) => (entry?.selected?.length ?? 0) > 0 || Boolean(entry?.text?.trim()));
+  const hasAnswers = questions.some((_, index) => {
+    const entry = answers[index];
+    return (entry?.selected?.length ?? 0) > 0 || Boolean(entry?.text?.trim());
+  });
   const reply = typeof decision.reply === 'string' ? decision.reply.trim() : '';
   const parts = questions.map((question, index) => {
     const entry = answers[index];

@@ -133,5 +133,159 @@ test('session state joins thread updates, host shell jobs and pending approvals 
   assert.equal(session().toolApprovalsWaiting, 0);
   await resolve('second', thread.id);
   assert.equal(session().toolApproval, null);
+  assert.deepEqual(session().toolApprovalResult, {
+    id: 'second',
+    approved: false,
+    device: '',
+    at: 3,
+    interrupted: true,
+  });
   assert.deepEqual(session().hostShellJobs, hostShellJobs);
+});
+
+test('serverRequest/resolved populates toolApprovalResult (answers and reply included) in the same update that clears toolApproval, before thread/approvals/updated', {
+  timeout: 5000,
+}, async (t) => {
+  const net = new MockNetwork();
+  const connecting = connect<SessionFold>({
+    target: { id: 'local' },
+    connector: net,
+    clientInfo: options.clientInfo,
+    capabilities: options.capabilities,
+    threadReducer: sessionReducer,
+    clock: { sleep: () => Promise.resolve() },
+    random: () => 0,
+  });
+  const conn = await net.accept();
+  const init = JSON.parse(await conn.nextSent());
+  conn.serverSend({ id: init.id, result: { ...options.initializeResult, serverInstanceId: 's1' } });
+  await conn.nextSent(); // initialized
+  const client = await connecting;
+  t.after(() => client.close());
+
+  const answer = async (result: Json): Promise<void> =>
+    conn.serverSend({ id: JSON.parse(await conn.nextSent()).id, result });
+  const thread = { id: 'thr_q' };
+  const resumed = client.resumeThread(thread.id, { lastItems: 50 });
+  await answer({ thread, subscription: { id: 'sub', mode: 'snapshot', epoch: 'ep-q', startSeq: 1 } });
+  await resumed;
+
+  const nextThreadChange = () =>
+    new Promise<void>((done) => {
+      const off = client.store.subscribe((change) => {
+        if (change.type === 'thread' && change.threadId === thread.id) {
+          off();
+          done();
+        }
+      });
+    });
+  let seq = 0;
+  const feed = (method: string, params: Record<string, Json>) => {
+    const folded = nextThreadChange();
+    conn.serverSend({
+      method,
+      params: { threadId: thread.id, ...params },
+      feed: { id: thread.id, epoch: 'ep-q', seq: seq++ },
+    });
+    return folded;
+  };
+  const session = () => {
+    const state = sessionStateOf(client, thread.id);
+    assert.ok(state);
+    return state;
+  };
+
+  await feed('thread/snapshot', { thread, items: [], state: {} });
+
+  // Core offers an ask_user card whose card.id differs from requestId (room_approval::card_id).
+  const offered = new Promise<void>((done) => {
+    const off = client.on((event) => {
+      if (event.type === 'serverRequest') {
+        off();
+        done();
+      }
+    });
+  });
+  conn.serverSend({
+    id: '42',
+    method: 'item/tool/requestUserInput',
+    params: {
+      threadId: thread.id,
+      requestedAt: 10,
+      order: 1,
+      card: { id: 'itm_card42', kind: 'question', toolCallId: 'call-q1', args: { questions: [] } },
+    },
+  });
+  await offered;
+  assert.equal((session().toolApproval as { id?: string } | null)?.id, 'itm_card42');
+
+  // serverRequest/resolved arrives BEFORE thread/approvals/updated (which is delayed on the thread feed).
+  const snapshotsOnClear: Array<{ approval: unknown; result: unknown }> = [];
+  const offCapture = client.store.subscribe((change) => {
+    if (change.type === 'thread' && change.threadId === thread.id) {
+      const s = session();
+      snapshotsOnClear.push({ approval: s.toolApproval, result: s.toolApprovalResult });
+    }
+  });
+  const cleared = nextThreadChange();
+  conn.serverSend({
+    method: 'serverRequest/resolved',
+    params: {
+      threadId: thread.id,
+      requestId: '42',
+      resolution: {
+        kind: 'decided',
+        device: 'Pixel 9',
+        connectionKind: 'phone',
+        at: 200,
+        decision: {
+          approved: true,
+          answers: [{ selected: ['A'] }, null, null],
+          reply: 'keep it short',
+        },
+      },
+    },
+  });
+  await cleared;
+  offCapture();
+
+  // The very first store update that drops toolApproval already carries the exact toolApprovalResult.
+  assert.equal(snapshotsOnClear.length, 1);
+  assert.equal(snapshotsOnClear[0]!.approval, null);
+  assert.deepEqual(snapshotsOnClear[0]!.result, {
+    id: 'itm_card42',
+    approved: true,
+    device: 'Pixel 9',
+    at: 200,
+    answers: [{ selected: ['A'] }, null, null],
+    reply: 'keep it short',
+  });
+
+  // A stale/older thread/approvals/updated queued on the feed before resolution must not clobber it.
+  await feed('thread/approvals/updated', {
+    value: { toolApprovalResult: { id: 'itm_old', approved: false, device: '', at: 100 } },
+  });
+  assert.equal((session().toolApprovalResult as { id?: string } | null)?.id, 'itm_card42');
+
+  // The matching thread/approvals/updated catches up and hands over cleanly.
+  await feed('thread/approvals/updated', {
+    value: {
+      toolApprovalResult: {
+        id: 'itm_card42',
+        approved: true,
+        device: 'Pixel 9',
+        at: 200,
+        answers: [{ selected: ['A'] }, null, null],
+        reply: 'keep it short',
+      },
+    },
+  });
+  assert.deepEqual(session().toolApprovalResult, {
+    id: 'itm_card42',
+    approved: true,
+    device: 'Pixel 9',
+    at: 200,
+    answers: [{ selected: ['A'] }, null, null],
+    reply: 'keep it short',
+  });
 });
