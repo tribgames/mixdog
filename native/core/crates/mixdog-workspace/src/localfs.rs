@@ -4577,9 +4577,13 @@ mod tests {
         assert_eq!(MAX_STUCK_TOTAL, 3 * MAX_STUCK_PER_VOLUME);
         assert_eq!(producers.counts(), ProducerCounts { stalled: MAX_STUCK_TOTAL - 1, ..Default::default() });
         let refused = async |volume: &'static str| {
+            let before = producers.counts();
             let mut stream = make(volume, None);
             let first = within("the search's answer", stream.next()).await;
             stream.close().await;
+            // With no grace, a close that finds the answering thread not yet ended gives it up, and it is counted
+            // against the bounds until it ends a moment later.
+            settled(&producers, "the answering thread ends", before).await;
             match first {
                 None => false,
                 Some(Err(FsError { kind: FsErrorKind::CancelStalled { .. }, path: None, .. })) => true,
