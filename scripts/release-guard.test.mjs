@@ -114,11 +114,11 @@ test('workflow contracts: strict gate, Latest guard triggers, post-release job, 
   const read = (name) => readFile(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
   // Source-text on purpose: workflow YAML runs only on GitHub runners.
   const { jobs } = parse(await read('deploy.yml'));
-  assert.equal(jobs['coverage-gate'].uses, './.github/workflows/release-gate.yml');
-  for (const name of ['runtime', 'voice', 'graph']) {
-    assert.ok(jobs[name].needs.includes('coverage-gate'), `${name} needs the full native gate`);
-    assert.equal(jobs[name].with.sha, jobs['coverage-gate'].with.ref);
-  }
+  // A release has one full gate, the app commit's (release.yml): the deploy runs none of its own.
+  assert.deepEqual(
+    Object.entries(jobs).filter(([, job]) => job.uses === './.github/workflows/release-gate.yml'),
+    []
+  );
   const releaseJobs = parse(await read('release.yml')).jobs;
   assert.equal(releaseJobs['coverage-gate'].uses, './.github/workflows/release-gate.yml');
   assert.equal(releaseJobs['coverage-gate'].with.ref, '${{ inputs.ref }}');
