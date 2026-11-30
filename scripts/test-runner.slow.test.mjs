@@ -100,6 +100,20 @@ test('--changed selects the tests whose static imports reach a changed file', as
   assert.match(USAGE, /--changed/);
 });
 
+test('--changed takes no edge from a statement that is type-only as a whole', async (t) => {
+  const cwd = await fixture(t, {
+    'src/shape.ts': 'export interface Shape {}\nexport const sides = 4;\n',
+    'src/erased.ts': "import type { Shape } from './shape';\nimport type Whole from './shape';\nexport type { Shape } from './shape';\nexport type * from './shape';\n",
+    'src/loaded.ts': "import { type Shape, sides } from './shape';\nexport const count = sides;\n",
+    'src/named-type.ts': "import type from './shape';\n",
+    'src/erased.test.mjs': "import './erased.ts';\n",
+    'src/loaded.test.mjs': "import './loaded.ts';\n",
+    'src/named-type.test.mjs': "import './named-type.ts';\n",
+  });
+  const tests = ['src/erased.test.mjs', 'src/loaded.test.mjs', 'src/named-type.test.mjs'];
+  assert.deepEqual(selectChangedTests(tests, ['src/shape.ts'], cwd).selected, ['src/loaded.test.mjs', 'src/named-type.test.mjs']);
+});
+
 test('the changed set is what differs from HEAD, untracked files included', async (t) => {
   const cwd = await fixture(t, { 'src/a.mjs': 'export const a = 1;\n' });
   const git = (...args) =>

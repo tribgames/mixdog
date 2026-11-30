@@ -5,8 +5,10 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
+// A statement that is type-only as a whole (`import type … from`, `export type … from`) is erased before the test
+// runs and is no edge; `import { type A, b }` loads its module and stays one.
 const RELATIVE_IMPORT =
-  /(?:\bimport\s*(?:[^'"()]*?\bfrom\s*)?|\bexport\s+[^'"()]*?\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
+  /(?:\bimport\b(?!\s+type\s+(?:[{*]|(?!from\s*['"])[\w$]))\s*(?:[^'"()]*?\bfrom\s*)?|\bexport\b(?!\s+type\s+[{*])\s+[^'"()]*?\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
 const FILE_URL = /\bnew\s+URL\s*\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*,\s*import\.meta\.url\s*,?\s*\)/g;
 const TEST_INPUT = /^[ \t]*\/\/[ \t]+@test-input[ \t]+(\.{1,2}\/[^\r\n]+)$/gm;
 const SUFFIXES = ['', '.mjs', '.js', '.ts', '.tsx', '.mts', '.cjs', '/index.mjs', '/index.js', '/index.ts'];

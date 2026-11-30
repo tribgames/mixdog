@@ -31,6 +31,8 @@ async function isolatedPage(t) {
 const islandFrame = (markup) =>
   `<div class="composer-island" data-expanded="goal"><div class="composer-island-pill">${markup}</div></div>`;
 
+// @test-input ./desktop/15-composer.css
+// @test-input ./desktop/22-markdown.css
 // The DOM suite owns actions and confirmation. This browser check owns
 // geometry: in the open Goal tab all three controls remain visible in one
 // row under the task list, regardless of drawer overflow or a narrow pane.
