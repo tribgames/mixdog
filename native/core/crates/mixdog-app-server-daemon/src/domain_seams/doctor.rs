@@ -458,15 +458,51 @@ mod tests {
         std::fs::remove_file(&program).unwrap();
         assert_eq!(probe_version(&runtime, &live), None);
     }
+    #[cfg(windows)]
+    fn wait_until_unlocked(held: &Path) {
+        use std::os::windows::fs::OpenOptionsExt;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(held) {
+                Ok(_) => return,
+                Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(error) => panic!("the script's handle on {} never closed: {error}", held.display()),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_for_pid_file(pid_file: &Path) {
+        use crate::verdict::OsProcessTable;
+        use crate::verdict::ProcessTable;
+        let pid: u64 = std::fs::read_to_string(pid_file).expect("pid file").trim().parse().expect("pid");
+        if let Some(info) = OsProcessTable.query(pid).expect("process table") {
+            crate::verdict::wait_for_exit(info.identity).expect("wait for process exit");
+        }
+    }
+
     /// A hung interpreter is killed when the check ends: the probe returns at the cancel, and the child never gets to its marker.
     #[test]
     fn a_hung_interpreter_is_killed_when_the_check_ends() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("survived");
-        let (name, body) = if cfg!(windows) {
-            ("node.cmd", format!("@ping -n 5 127.0.0.1 >nul\r\n@echo x> \"{}\"\r\n", marker.display()))
-        } else {
-            ("node", format!("#!/bin/sh\nsleep 4\ntouch '{}'\n", marker.display()))
+        let ready = dir.path().join("ready");
+        #[cfg(windows)]
+        let held = dir.path().join("held");
+        #[cfg(windows)]
+        let (name, body) = (
+            "node.cmd",
+            format!(
+                "@echo off\r\n(\r\necho started> \"{}\"\r\nping -n 3 127.0.0.1 >nul\r\necho x> \"{}\"\r\n) 9>\"{}\"\r\n",
+                ready.display(),
+                marker.display(),
+                held.display()
+            ),
+        );
+        #[cfg(unix)]
+        let (name, body) = {
+            let tmp = dir.path().join("ready.tmp");
+            ("node", format!("#!/bin/sh\necho $$ > '{}'\nmv '{}' '{}'\nsleep 2\ntouch '{}'\n", tmp.display(), tmp.display(), ready.display(), marker.display()))
         };
         let program = dir.path().join(name);
         std::fs::write(&program, body).unwrap();
@@ -475,15 +511,50 @@ mod tests {
         let runtime = ScriptRuntime { program, electron: false };
         let cancel = CancellationToken::new();
         let ending = cancel.clone();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_check = done.clone();
+        let ready_check = ready.clone();
         let canceller = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done_check.load(std::sync::atomic::Ordering::Acquire) && !ready_check.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            #[cfg(unix)]
+            let identity = if ready_check.exists() {
+                use crate::verdict::OsProcessTable;
+                use crate::verdict::ProcessTable;
+                std::fs::read_to_string(&ready_check)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .and_then(|pid| OsProcessTable.query(pid).ok().flatten())
+                    .map(|info| info.identity)
+            } else {
+                None
+            };
             ending.cancel();
+            #[cfg(unix)]
+            {
+                identity
+            }
         });
         let started = std::time::Instant::now();
         assert_eq!(probe_version(&runtime, &cancel), None);
+        done.store(true, std::sync::atomic::Ordering::Release);
         assert!(started.elapsed() < std::time::Duration::from_secs(3), "the probe outlived its check");
-        canceller.join().unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(6));
+        #[cfg(windows)]
+        {
+            canceller.join().unwrap();
+            assert!(ready.exists(), "the interpreter never started before cancel");
+            wait_until_unlocked(&held);
+        }
+        #[cfg(unix)]
+        {
+            let identity = canceller.join().unwrap();
+            assert!(ready.exists(), "the interpreter never started before cancel");
+            if let Some(identity) = identity {
+                crate::verdict::wait_for_exit(identity).expect("wait for process exit");
+            }
+        }
         assert!(!marker.exists(), "the interpreter kept running after the check ended");
     }
     /// An interpreter that starts a descendant holding its stdout and exits: the probe still returns the version at once (it never
@@ -492,16 +563,46 @@ mod tests {
     fn a_descendant_holding_stdout_is_ended_and_does_not_hold_the_probe() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("survived");
-        let (name, body) = if cfg!(windows) {
+        #[cfg(windows)]
+        let held = dir.path().join("held");
+        #[cfg(unix)]
+        let pid_file = dir.path().join("pid");
+        #[cfg(windows)]
+        let (name, body) = {
+            let ready = dir.path().join("ready");
+            let descendant = dir.path().join("descendant.cmd");
+            std::fs::write(
+                &descendant,
+                format!(
+                    "@echo off\r\n(\r\necho started> \"{}\"\r\nping -n 3 127.0.0.1 >nul\r\necho x> \"{}\"\r\n) 9>\"{}\"\r\n",
+                    ready.display(),
+                    marker.display(),
+                    held.display()
+                ),
+            )
+            .unwrap();
             (
                 "node.cmd",
                 format!(
-                    "@start \"\" /b powershell -NoProfile -Command \"Start-Sleep 4; Set-Content -Path '{}' -Value x\"\r\n@echo 18.0.1\r\n",
-                    marker.display()
+                    "@echo off\r\nstart \"\" /b cmd /c \"\"{}\"\"\r\nset /a n=0\r\n:wait\r\nif exist \"{}\" goto ready\r\nset /a n+=1\r\nif %n% geq 150 exit /b 1\r\nping -n 1 127.0.0.1 >nul\r\ngoto wait\r\n:ready\r\necho 18.0.1\r\n",
+                    descendant.display(),
+                    ready.display()
                 ),
             )
-        } else {
-            ("node", format!("#!/bin/sh\n(sleep 4; touch '{}') &\necho 18.0.1\n", marker.display()))
+        };
+        #[cfg(unix)]
+        let (name, body) = {
+            let tmp = dir.path().join("pid.tmp");
+            (
+                "node",
+                format!(
+                    "#!/bin/sh\n(sleep 2; touch '{}') &\npid=$!\necho \"$pid\" > '{}'\nmv '{}' '{}'\necho 18.0.1\n",
+                    marker.display(),
+                    tmp.display(),
+                    tmp.display(),
+                    pid_file.display()
+                ),
+            )
         };
         let program = dir.path().join(name);
         std::fs::write(&program, body).unwrap();
@@ -511,7 +612,10 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(probe_version(&runtime, &CancellationToken::new()).as_deref(), Some("18.0.1"));
         assert!(started.elapsed() < std::time::Duration::from_secs(3), "the probe waited for the descendant");
-        std::thread::sleep(std::time::Duration::from_secs(7));
+        #[cfg(windows)]
+        wait_until_unlocked(&held);
+        #[cfg(unix)]
+        wait_for_pid_file(&pid_file);
         assert!(!marker.exists(), "the descendant outlived the probe");
     }
     #[tokio::test(flavor = "multi_thread")]

@@ -101,7 +101,7 @@ fn the_stall_monitor_reports_a_lane_wedged_by_a_held_job() {
     );
     let reporter = StallReporter::new(probe, root.path().join("stall.jsonl")).watching_lanes(executors.clone());
     let _monitor = StallMonitor::spawn(
-        StallConfig { interval: Duration::from_millis(5), report_after: Duration::from_secs(3600) },
+        StallConfig { interval: Duration::from_millis(5), report_after: Duration::from_secs(3600), ..StallConfig::default() },
         tokio_post(executors.handle(TaskClass::Work)),
         lifecycle,
         reporter,

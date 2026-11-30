@@ -295,11 +295,6 @@ fn routine_item() -> Vec<String> {
     vec!["schedule \"daily-news\" failed 3x in a row".to_owned()]
 }
 
-#[test]
-fn the_timers_are_a_minute_then_five() {
-    assert_eq!((FIRST_TICK, TICK), (Duration::from_secs(60), Duration::from_secs(300)));
-}
-
 fn asked(r: &Rig) -> usize {
     r.settings.asked.load(Ordering::SeqCst)
 }

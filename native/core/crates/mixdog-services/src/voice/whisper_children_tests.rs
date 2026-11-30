@@ -104,7 +104,12 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     assert_eq!((recorded["pid"].as_u64(), recorded["host"].as_str()), (Some(u64::from(WHISPER_PID)), Some("127.0.0.1")));
     let handle = ProcessHandle(manager.servers.lock().unwrap().keys().next().unwrap().clone());
     manager.kill(&handle).unwrap();
-    mixdog_rt::time::sleep(std::time::Duration::from_millis(100)).await;
+    for _ in 0..400 {
+        if !pid_path.exists() {
+            break;
+        }
+        mixdog_rt::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     assert!(!pid_path.exists(), "the exit watcher clears the pid file");
     server.stop().await;
 }

@@ -570,6 +570,13 @@ impl OwnedDiscovery {
         held.document = None;
         withdraw(&self.root, instance_id)
     }
+
+    #[cfg(test)]
+    pub(crate) fn await_recheck(&self) -> Result<(), &'static str> {
+        let (done, completion) = std::sync::mpsc::channel();
+        self.events.send(WatchSignal::Rechecked(done)).map_err(|_| "discovery watch thread stopped")?;
+        completion.recv_timeout(std::time::Duration::from_secs(10)).map_err(|_| "watcher recheck timed out")
+    }
 }
 fn republish_if_changed(root: &Path, held: &mut Held) {
     let Some(document) = held.document.as_ref() else { return };

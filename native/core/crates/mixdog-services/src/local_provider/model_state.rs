@@ -156,18 +156,21 @@ mod tests {
         assert_eq!(state.get("m"), json!({}));
     }
 
-    #[test]
-    fn inference_reports_running_then_a_finished_summary() {
+    #[tokio::test(start_paused = true)]
+    async fn inference_reports_running_then_a_finished_summary() {
         let state = Arc::new(ModelState::default());
-        let run = state.begin_inference("m", Instant::now());
+        let queued = Instant::now();
+        tokio::time::advance(std::time::Duration::from_millis(5)).await;
+        let run = state.begin_inference("m", queued);
         assert_eq!(state.get("m")["inference"]["state"], "running");
         run.progress("transport");
+        tokio::time::advance(std::time::Duration::from_millis(10)).await;
         run.progress("delta");
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        tokio::time::advance(std::time::Duration::from_millis(50)).await;
         run.finish(Some(10), Some(5), None);
         let done = &state.get("m")["inference"];
         assert_eq!((done["state"].clone(), done["outputTokens"].clone()), (json!("complete"), json!(5)));
-        assert!(done["tokensPerSecond"].is_number() && done["firstResponseMs"].is_number());
+        assert_eq!((done["queueWaitMs"].clone(), done["firstResponseMs"].clone(), done["tokensPerSecond"].clone()), (json!(5), json!(10), json!(80)));
         let failing = state.begin_inference("m", Instant::now());
         failing.finish(None, None, Some("boom"));
         let failed = &state.get("m")["inference"];

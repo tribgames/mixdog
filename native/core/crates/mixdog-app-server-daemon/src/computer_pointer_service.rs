@@ -100,7 +100,7 @@ mod tests {
     async fn quiet(receive: &mut mpsc::UnboundedReceiver<String>) -> bool {
         mixdog_rt::time::timeout(Duration::from_millis(150), receive.recv()).await.is_err()
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_notification_ends_a_held_sessions_pointer_and_only_that_one() {
         let (service, hold, mut released) = service();
         hold.command_ended("t1");
@@ -112,7 +112,7 @@ mod tests {
         notify(&service, json!({"sessionThreadId": "t1"}));
         assert!(quiet(&mut released).await, "t1 is no longer held");
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_malformed_notification_or_no_helper_is_taken_and_ignored() {
         let (service, hold, mut released) = service();
         hold.command_ended("t1");

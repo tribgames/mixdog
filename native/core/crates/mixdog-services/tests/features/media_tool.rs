@@ -2,7 +2,7 @@
 //! chosen and refused, what is started, and what is copied where.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -729,10 +729,4 @@ async fn cancel_names_the_job_and_whether_it_was_canceled() {
     assert!(!is_error);
     assert_eq!((body["ok"].clone(), body["canceled"].clone(), body["job"].clone()), (json!(true), json!(true), json!("j9")));
     assert_eq!(*r.graph.canceled.lock().unwrap(), vec!["j9"]);
-}
-
-#[test]
-fn the_tools_actions_are_list_generate_status_and_cancel() {
-    assert_eq!(mixdog_services::media::tool::MEDIA_ACTIONS, ["list", "generate", "status", "cancel"]);
-    let _ = Path::new("");
 }

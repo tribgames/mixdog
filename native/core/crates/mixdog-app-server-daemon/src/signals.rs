@@ -96,6 +96,8 @@ pub async fn stop_on_signal(lifecycle: &Arc<Lifecycle>) -> io::Result<StopSignal
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -107,13 +109,15 @@ mod tests {
     use crate::lifecycle::LifecycleConfig;
     use crate::lifecycle::Ports;
     use crate::lifecycle::Running;
+    use crate::lifecycle::StateName;
     use crate::lifecycle::testing::Recorder;
 
     /// A core whose final barrier is a durable write that stays in flight until the test lets it
     /// finish.
     struct SlowWrite {
         inner: Arc<Recorder>,
-        started: mpsc::Sender<()>,
+        work_held: Arc<AtomicBool>,
+        started: mpsc::Sender<bool>,
         finish: Mutex<mpsc::Receiver<()>>,
     }
 
@@ -134,7 +138,7 @@ mod tests {
             self.inner.release_decision(pid);
         }
         fn final_barriers(&self) {
-            let _ = self.started.send(());
+            let _ = self.started.send(self.work_held.load(Ordering::Acquire));
             let _ = self.finish.lock().unwrap().recv();
             self.inner.final_barriers();
         }
@@ -152,13 +156,14 @@ mod tests {
     #[test]
     fn a_term_signal_waits_for_work_and_a_slow_durable_write_before_the_process_exits() {
         let recorder = Arc::new(Recorder::default());
+        let work_held = Arc::new(AtomicBool::new(true));
         let (started, write_started) = mpsc::channel();
         let (finish_write, finish) = mpsc::channel();
         let root = tempfile::tempdir().unwrap();
         let lifecycle = Lifecycle::new(
             LifecycleConfig { instance_id: "instance-1".into(), version: "1.4.6".into(), runtime_root: root.path().to_owned() },
             Ports {
-                core: Arc::new(SlowWrite { inner: recorder.clone(), started, finish: Mutex::new(finish) }),
+                core: Arc::new(SlowWrite { inner: recorder.clone(), work_held: work_held.clone(), started, finish: Mutex::new(finish) }),
                 discovery: recorder.clone(),
                 exiter: recorder.clone(),
             },
@@ -168,12 +173,17 @@ mod tests {
             lifecycle.begin_activity(ActivityInfo { kind: ActivityKind::Turn, thread_id: Some("t".into()), turn_id: Some("u".into()), title: "turn".into() });
 
         stop_for(&lifecycle, StopSignal::Terminate);
-        // The idle wait: a turn runs, so the process neither exits nor starts its barriers, however long it takes.
-        assert!(write_started.recv_timeout(Duration::from_millis(300)).is_err());
+        // The idle wait: a turn runs, so the drain stays before release and starts no barrier.
+        let status = lifecycle.status();
+        assert_eq!(status.state, StateName::Draining);
+        assert!(status.drain.as_ref().is_some_and(|drain| !drain.releasing), "release began while work was still running");
+        assert!(write_started.try_recv().is_err());
         assert!(!recorder.has_exited());
 
+        work_held.store(false, Ordering::Release);
         drop(work);
-        write_started.recv().expect("the final barrier never started");
+        let started_while_held = write_started.recv_timeout(Duration::from_secs(5)).expect("the final barrier never started");
+        assert!(!started_while_held, "the final barrier started before the running work finished");
         // The durable write is in flight: the process is still there.
         assert!(!recorder.has_exited());
 

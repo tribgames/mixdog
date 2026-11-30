@@ -933,15 +933,15 @@ fn a_copy_without_a_link_gets_the_reference_set_its_transcript_names() {
 /// Every journal transition and publication step of every kind: a kill before or after
 /// it, then a resume, ends in the tree an uninterrupted run leaves (journal excluded).
 /// The points are spread over `CRASH_PARTS` tests (point `n` in part `n % CRASH_PARTS`), so
-/// each test runs a fixed share of the matrix: two runs, and a crash and resume per point of its
-/// share, one after the other.
+/// each test runs a fixed share of the matrix: one uninterrupted run, and a crash and resume per
+/// point of its share, one after the other.
 fn every_crash_point_resumes_to_the_same_tree(part: usize) {
     // The trees compared are read back from the running OS; a flush to the device changes none of them.
     mixdog_store::fsio::elide_syncs();
     let dir = tempfile::tempdir().unwrap();
     // The manifest names the dir a run was in: every run of the part is in `base`.
     let base = dir.path().join("run");
-    // One uninterrupted run names every fault point, in the order a run meets them.
+    // One uninterrupted run names every fault point in order and leaves the expected tree.
     let roots = fixture(&base);
     let met = Arc::new(Mutex::new(Vec::<String>::new()));
     let record = met.clone();
@@ -950,6 +950,7 @@ fn every_crash_point_resumes_to_the_same_tree(part: usize) {
         Ok(())
     });
     migrator(&roots, Some(recorder)).run().unwrap();
+    let want = tree_digest(&roots);
     std::fs::remove_dir_all(&base).unwrap();
     let points = met.lock().unwrap().clone();
     assert!(points.len() > 40, "{} fault points", points.len());
@@ -959,7 +960,7 @@ fn every_crash_point_resumes_to_the_same_tree(part: usize) {
     let publications = points.iter().filter(|p| p.starts_with(&connector)).count();
     assert!(publications >= 5, "{publications} connector publication points");
 
-    resume_after_each_crash(&base, &points, part);
+    resume_after_each_crash(&base, &points, &want, part);
 }
 
 const CRASH_PARTS: usize = 12;
@@ -1014,13 +1015,9 @@ fn every_crash_point_resumes_to_the_same_tree_part_11() {
 }
 
 /// Kills the migration at `points[part]`, `points[part + CRASH_PARTS]`, ... in `base`, resumes it
-/// and compares the tree with an uninterrupted run's in the same dir (the manifest names the dir's
-/// roots, so the tree differs from dir to dir).
-fn resume_after_each_crash(base: &Path, points: &[String], part: usize) {
-    let roots = fixture(base);
-    migrator(&roots, None).run().unwrap();
-    let want = tree_digest(&roots);
-    std::fs::remove_dir_all(base).unwrap();
+/// and compares the tree with `want`, the uninterrupted run's tree in the same dir (the manifest
+/// names the dir's roots, so the tree differs from dir to dir).
+fn resume_after_each_crash(base: &Path, points: &[String], want: &BTreeMap<String, String>, part: usize) {
     for (stop_at, expected) in points.iter().enumerate().skip(part).step_by(CRASH_PARTS) {
         let roots = fixture(base);
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1042,7 +1039,7 @@ fn resume_after_each_crash(base: &Path, points: &[String], part: usize) {
         assert_eq!(&point, expected, "point {stop_at}");
         migrator(&roots, None).run().unwrap_or_else(|e| panic!("resume after {point}: {e}"));
         let got = tree_digest(&roots);
-        let diff = tree_diff(&want, &got);
+        let diff = tree_diff(want, &got);
         assert!(diff.is_empty(), "after a crash at {point}: {diff:?}");
         std::fs::remove_dir_all(base).unwrap();
     }

@@ -222,6 +222,8 @@ enum Job {
         withdraw: bool,
         done: mpsc::Sender<()>,
     },
+    #[cfg(test)]
+    Recheck(mpsc::Sender<Result<(), &'static str>>),
 }
 
 type WriteDocument = Box<dyn Fn(&Path, &Discovery) -> std::io::Result<()> + Send>;
@@ -346,6 +348,14 @@ impl DiscoveryPublication {
                             }
                             let _ = done.send(());
                         }
+                        #[cfg(test)]
+                        Job::Recheck(done) => {
+                            let result = match &owned {
+                                Some(owned) => owned.await_recheck(),
+                                None => Ok(()),
+                            };
+                            let _ = done.send(result);
+                        }
                     }
                 }
             })
@@ -384,6 +394,15 @@ impl DiscoveryPublication {
     /// Blocks until every state published so far is on disk. Never call it from a runtime worker.
     pub fn flush(&self) {
         self.barrier(false);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn await_recheck(&self) {
+        let (done, wait) = mpsc::channel();
+        locked(&self.jobs).send(Job::Recheck(done)).expect("discovery thread is running");
+        wait.recv_timeout(std::time::Duration::from_secs(15))
+            .expect("discovery thread ended before recheck completed")
+            .expect("discovery watcher recheck failed");
     }
 
     fn barrier(&self, withdraw: bool) {

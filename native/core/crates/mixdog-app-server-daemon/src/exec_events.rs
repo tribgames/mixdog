@@ -383,7 +383,7 @@ mod tests {
     }
 
     /// A strip whose publish failed is published again on the next pass, though the strip itself did not change.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_failed_thread_strip_publish_is_retried() {
         let (strips, changes) = watch::channel(HashMap::from([("t1".to_owned(), ShellJobsState::default())]));
         let (published, mut seen) = tokio::sync::mpsc::unbounded_channel();
@@ -399,7 +399,7 @@ mod tests {
         consumer.await.unwrap();
     }
     /// A thread that no longer exists is not retried, and its snapshot is dropped from the strips.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_missing_thread_ends_its_retry_and_its_snapshot() {
         let (strips, changes) = watch::channel(HashMap::from([("gone".to_owned(), ShellJobsState::default())]));
         let strips = Arc::new(strips);
@@ -425,11 +425,12 @@ mod tests {
         consumer.await.unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_drained_empty_strip_is_published_once_and_pruned() {
         let (strips, changes) = watch::channel(HashMap::<String, ShellJobsState>::new());
         let strips = Arc::new(strips);
         let (published, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let (pruned_tx, mut pruned_rx) = tokio::sync::mpsc::unbounded_channel();
         let threads = Arc::new(FlakyThreads { fail: Mutex::new(None), published });
         let forget: crate::exec::ForgetThread = {
             let strips = strips.clone();
@@ -446,6 +447,7 @@ mod tests {
                     }
                     false
                 });
+                let _ = pruned_tx.send(thread.to_owned());
             })
         };
         let stop = CancellationToken::new();
@@ -461,12 +463,7 @@ mod tests {
             all.insert("t1".to_owned(), ShellJobsState::default());
         });
         mixdog_rt::time::timeout(Duration::from_secs(5), seen.recv()).await.expect("final empty strip published").unwrap();
-        for _ in 0..50 {
-            if strips.borrow().is_empty() {
-                break;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-        }
+        assert_eq!(mixdog_rt::time::timeout(Duration::from_secs(5), pruned_rx.recv()).await.expect("empty strip pruned").as_deref(), Some("t1"));
         assert!(strips.borrow().is_empty(), "empty strip entry is pruned once published");
 
         strips.send_modify(|all| {

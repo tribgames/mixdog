@@ -12,13 +12,14 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mixdog_core_api::domain::ext::ExtError;
 use mixdog_exthost::{ExtImageCodec, RenditionVariant};
 use mixdog_protocol::ThreadId;
 use mixdog_rt::{DurabilityIo, TaskClass};
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::tidy::process::{Processes, RunOptions};
 
@@ -510,7 +511,7 @@ pub(super) mod tests {
         remove_renditions(cache, "never-existed");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn callers_asking_for_the_same_rendition_share_one_generation() {
         let (_dir, host, renditions, source) = rig_with(webp("AQID"), Duration::from_millis(80), FAILED_RENDITION_COOLDOWN);
         let thread = ThreadId::from("t");
@@ -524,7 +525,7 @@ pub(super) mod tests {
         assert_eq!(host.calls.lock().unwrap().len(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_rendition_that_could_not_be_made_is_not_retried_until_the_cooldown_ends() {
         assert_eq!(FAILED_RENDITION_COOLDOWN, Duration::from_secs(30));
         let (_dir, host, renditions, source) = rig_with(Ok(json!({"ok": null})), Duration::ZERO, Duration::from_millis(300));

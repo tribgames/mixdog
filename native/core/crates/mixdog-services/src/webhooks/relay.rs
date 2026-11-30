@@ -68,6 +68,17 @@ impl RelayTunnelStarter {
             DeviceIdentity::mint()
         })
     }
+    async fn start_with_leg(&self, local_port: LocalPort) -> Result<Option<(Box<dyn HookTunnel>, tokio::task::JoinHandle<()>)>, String> {
+        let Some(relay_url) = resolve_relay_url(self.relay_url_env.as_deref())? else { return Ok(None) };
+        let identity = self.identity().await;
+        let public_base = hook_public_base(&relay_url, &identity.device_id)?;
+        let cancel = CancellationToken::new();
+        let (events_tx, events) = mpsc::channel(64);
+        let (outgoing_tx, outgoing) = mpsc::channel(64);
+        let leg = tokio::spawn(run_leg(LegConfig::hook(relay_url, identity, MAX_HOOK_FRAME_BYTES), events_tx, outgoing, cancel.clone()));
+        tokio::spawn(pump(events, outgoing_tx, local_port, public_base.clone()));
+        Ok(Some((Box::new(RelayTunnel { public_base, cancel }), leg)))
+    }
 }
 
 struct RelayTunnel {
@@ -88,15 +99,7 @@ impl HookTunnel for RelayTunnel {
 #[async_trait]
 impl TunnelStarter for RelayTunnelStarter {
     async fn start(&self, local_port: LocalPort) -> Result<Option<Box<dyn HookTunnel>>, String> {
-        let Some(relay_url) = resolve_relay_url(self.relay_url_env.as_deref())? else { return Ok(None) };
-        let identity = self.identity().await;
-        let public_base = hook_public_base(&relay_url, &identity.device_id)?;
-        let cancel = CancellationToken::new();
-        let (events_tx, events) = mpsc::channel(64);
-        let (outgoing_tx, outgoing) = mpsc::channel(64);
-        tokio::spawn(run_leg(LegConfig::hook(relay_url, identity, MAX_HOOK_FRAME_BYTES), events_tx, outgoing, cancel.clone()));
-        tokio::spawn(pump(events, outgoing_tx, local_port, public_base.clone()));
-        Ok(Some(Box::new(RelayTunnel { public_base, cancel })))
+        Ok(self.start_with_leg(local_port).await?.map(|(tunnel, _)| tunnel))
     }
 }
 
@@ -137,6 +140,7 @@ async fn pump(mut events: mpsc::Receiver<LegEvent>, outgoing: mpsc::Sender<Outgo
 #[allow(clippy::disallowed_methods, reason = "test fixtures inspect and prepare the identity file synchronously")]
 mod tests {
     use std::net::Ipv4Addr;
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
     use base64::Engine;
@@ -160,39 +164,75 @@ mod tests {
 
     /// The relay: accepts legs and hands each to the test.
     struct Relay {
+        addr: std::net::SocketAddr,
         url: String,
         legs: mpsc::UnboundedReceiver<Leg>,
+        accepts: Arc<AtomicUsize>,
+        sentinel: Arc<std::sync::OnceLock<std::net::SocketAddr>>,
+        server: Option<tokio::task::JoinHandle<()>>,
+    }
+
+    impl Drop for Relay {
+        fn drop(&mut self) {
+            if let Some(server) = self.server.take() {
+                server.abort();
+            }
+        }
     }
 
     impl Relay {
         async fn start() -> Self {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-            let url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
+            let addr = listener.local_addr().unwrap();
+            let url = format!("ws://127.0.0.1:{}", addr.port());
             let (tx, legs) = mpsc::unbounded_channel();
-            tokio::spawn(async move {
+            let accepts = Arc::new(AtomicUsize::new(0));
+            let sentinel = Arc::new(std::sync::OnceLock::new());
+            let (accepts_task, sentinel_task) = (Arc::clone(&accepts), Arc::clone(&sentinel));
+            let server = tokio::spawn(async move {
+                let mut handshakes = tokio::task::JoinSet::new();
                 loop {
-                    let (stream, _) = listener.accept().await.unwrap();
+                    let (stream, peer) = listener.accept().await.unwrap();
+                    if sentinel_task.get() == Some(&peer) {
+                        break;
+                    }
+                    accepts_task.fetch_add(1, Ordering::SeqCst);
                     let tx = tx.clone();
-                    tokio::spawn(async move {
+                    handshakes.spawn(async move {
                         let seen = Arc::new(std::sync::Mutex::new((String::new(), String::new())));
                         let capture = Arc::clone(&seen);
-                        let socket = tokio_tungstenite::accept_hdr_async(stream, move |request: &Request, response: Response| {
+                        let Ok(socket) = tokio_tungstenite::accept_hdr_async(stream, move |request: &Request, response: Response| {
                             let authorization = request.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
                             *capture.lock().unwrap() = (authorization, request.uri().path().to_owned());
                             Ok(response)
                         })
                         .await
-                        .unwrap();
+                        else {
+                            return;
+                        };
                         let (authorization, path) = seen.lock().unwrap().clone();
                         let _ = tx.send(Leg { socket, authorization, path });
                     });
                 }
+                while handshakes.join_next().await.is_some() {}
             });
-            Self { url, legs }
+            Self { addr, url, legs, accepts, sentinel, server: Some(server) }
         }
 
         async fn next_leg(&mut self) -> Leg {
             self.legs.recv().await.unwrap()
+        }
+
+        /// Stops accepting new legs after draining every connection already accepted and its handshake.
+        async fn stop(&mut self) -> usize {
+            if let Some(server) = self.server.take() {
+                let socket = tokio::net::TcpSocket::new_v4().unwrap();
+                socket.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+                let _ = self.sentinel.set(socket.local_addr().unwrap());
+                let _conn = socket.connect(self.addr).await;
+                server.await.unwrap();
+            }
+            self.accepts.load(Ordering::SeqCst)
         }
     }
 
@@ -332,7 +372,7 @@ mod tests {
     async fn close_ends_the_leg_and_stops_redialing() {
         let dir = tempfile::tempdir().unwrap();
         let mut relay = Relay::start().await;
-        let mut tunnel = starter(dir.path(), &relay.url).start(LocalPort::with(0)).await.unwrap().unwrap();
+        let (mut tunnel, leg_task) = starter(dir.path(), &relay.url).start_with_leg(LocalPort::with(0)).await.unwrap().unwrap();
         let mut leg = relay.next_leg().await;
         tunnel.close();
         let ended = mixdog_rt::time::timeout(Duration::from_secs(10), async {
@@ -344,7 +384,9 @@ mod tests {
         })
         .await;
         assert!(ended.is_ok(), "the leg is closed");
-        mixdog_rt::time::sleep(Duration::from_millis(1_500)).await;
-        assert!(relay.legs.try_recv().is_err(), "no reconnect after close");
+        mixdog_rt::time::timeout(Duration::from_secs(10), leg_task).await.expect("the leg task ends on close").expect("leg task");
+        let accepted = mixdog_rt::time::timeout(Duration::from_secs(10), relay.stop()).await.expect("relay drains");
+        assert_eq!(accepted, 1, "no reconnect after close");
+        assert!(relay.legs.recv().await.is_none(), "no reconnect after close");
     }
 }

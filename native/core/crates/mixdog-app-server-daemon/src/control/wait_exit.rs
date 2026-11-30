@@ -14,35 +14,66 @@ pub fn wait_exit(pid: u32, start_time: u64) -> std::io::Result<()> {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test fixture spawns a real process")]
 mod tests {
+    use std::io::Read;
+    use std::process::Child;
     use std::process::Command;
     use std::process::Stdio;
+    use std::sync::mpsc;
 
     use super::*;
     use crate::verdict::OsProcessTable;
     use crate::verdict::ProcessTable;
 
-    fn sleeper() -> Command {
-        #[cfg(windows)]
-        let mut command = Command::new("powershell.exe");
-        #[cfg(windows)]
-        command.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 2"]);
-        #[cfg(unix)]
-        let mut command = Command::new("sleep");
-        #[cfg(unix)]
-        command.arg("2");
-        command.stdout(Stdio::null()).stderr(Stdio::null());
+    struct ChildGuard(Option<Child>);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "private helper for returns_when_the_process_exits_and_at_once_for_a_reused_pid"]
+    fn wait_exit_helper() {
+        let mut buf = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut buf);
+    }
+
+    fn held_child() -> Child {
+        let mut command = Command::new(std::env::current_exe().expect("test exe"));
         command
+            .args(["--exact", "control::wait_exit::tests::wait_exit_helper", "--ignored", "--nocapture", "--test-threads=1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        command.spawn().unwrap()
     }
 
     #[test]
     fn returns_when_the_process_exits_and_at_once_for_a_reused_pid() {
-        let mut child = sleeper().spawn().unwrap();
+        let mut guard = ChildGuard(Some(held_child()));
+        let child = guard.0.as_mut().unwrap();
+        let stdin = child.stdin.take().unwrap();
         let identity = OsProcessTable.query(u64::from(child.id())).unwrap().unwrap().identity;
         // A start time that is not this process's: the pid names someone else.
         wait_exit(identity.pid, identity.start_ms + 1).unwrap();
         assert!(child.try_wait().unwrap().is_none(), "a different identity is not waited on");
-        let waiter = std::thread::spawn(move || wait_exit(identity.pid, identity.start_ms));
-        child.wait().unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            wait_exit(identity.pid, identity.start_ms)
+        });
+        started_rx.recv().unwrap();
+        drop(stdin);
+        guard.0.take().unwrap().wait().unwrap();
         waiter.join().unwrap().unwrap();
         wait_exit(identity.pid, identity.start_ms).unwrap();
     }

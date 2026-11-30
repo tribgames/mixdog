@@ -80,13 +80,13 @@ async fn pause() {
 
 /// Lets the spawned request tasks and the lane run to their end.
 async fn quiesce(coordinator: &BootCoordinator) {
-    for _ in 0..200 {
+    for _ in 0..20 {
         pause().await;
     }
     coordinator.settled().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_servers_handshake_and_app_subscribe_start_the_lane_once() {
     use mixdog_core_api::ids::ConnectionId;
     use mixdog_core_api::mock::MockConnection;
@@ -148,7 +148,7 @@ async fn the_servers_handshake_and_app_subscribe_start_the_lane_once() {
 }
 
 /// A non-desktop client's handshake alone opens the lane (Node's `onClientRegistered`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_non_desktop_clients_handshake_starts_the_lane() {
     use mixdog_core_api::ids::ConnectionId;
     use mixdog_core_api::mock::MockConnection;

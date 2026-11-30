@@ -87,14 +87,20 @@ async fn open(directory: &SessionDirectory, id: &str, cwd: &Path) -> Arc<crate::
 }
 
 async fn branch_of(handle: &crate::session::SessionHandle, expected: &str) -> bool {
-    for _ in 0..160 {
-        let state = serde_json::to_value(&handle.cell.view.load_full().state).unwrap();
-        if state["workspace"]["branch"] == json!(expected) {
-            return true;
+    mixdog_rt::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let notified = handle.cell.stepped.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let state = serde_json::to_value(&handle.cell.view.load_full().state).unwrap();
+            if state["workspace"]["branch"] == json!(expected) {
+                return;
+            }
+            notified.await;
         }
-        mixdog_rt::time::sleep(Duration::from_millis(50)).await;
-    }
-    false
+    })
+    .await
+    .is_ok()
 }
 
 #[tokio::test]

@@ -176,11 +176,13 @@ pub struct StallConfig {
     pub interval: Duration,
     /// A probe waiting this long counts as a stall worth reporting.
     pub report_after: Duration,
+    /// A look this much later than the interval says the machine slept (or the thread was not scheduled): the count of a stall starts again.
+    pub sleep_gap: Duration,
 }
 
 impl Default for StallConfig {
     fn default() -> Self {
-        Self { interval: Duration::from_secs(1), report_after: Duration::from_secs(2) }
+        Self { interval: Duration::from_secs(1), report_after: Duration::from_secs(2), sleep_gap: SLEEP_GAP }
     }
 }
 
@@ -326,7 +328,7 @@ fn watch(config: StallConfig, post: Post, lifecycle: &Lifecycle, reporter: &Stal
         let gap = looked.elapsed();
         looked = Instant::now();
         let now = u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if gap > config.interval + SLEEP_GAP {
+        if gap > config.interval + config.sleep_gap {
             // The machine slept, or this thread was not scheduled: what looks like a long wait is not the runtime's. Only a
             // probe still waiting restarts its count (it clears the mark when it runs); with none waiting nothing is marked, or
             // the mark would be a wait that no probe ever answers.
@@ -400,13 +402,16 @@ mod tests {
     fn a_stall_below_the_limit_is_reported_and_not_acted_on() {
         let fx = fixture();
         let _monitor = StallMonitor::spawn(
-            StallConfig { interval: Duration::from_millis(20), report_after: Duration::from_millis(40) },
+            StallConfig { interval: Duration::from_millis(10), report_after: Duration::from_millis(20), ..StallConfig::default() },
             Arc::new(|_job| {}),
             Arc::clone(&fx.lifecycle),
             StallReporter::new(fx.recorder.clone(), fx.runtime_root.path().join("stall.jsonl")),
         );
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(fx.lifecycle.stalled_ms() >= 40, "the stall is reported");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fx.lifecycle.stalled_ms() < 20 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(fx.lifecycle.stalled_ms() >= 20, "the stall is reported");
         assert!(!fx.recorder.has_exited(), "the default limit is two minutes");
     }
 
@@ -416,18 +421,32 @@ mod tests {
     fn a_gap_while_the_runtime_answers_is_no_stall() {
         let fx = fixture();
         let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let sleep_gap = Duration::from_millis(60);
+        let interval = Duration::from_millis(15);
+        let end_after = Duration::from_millis(100);
+        let (posted_tx, posted_rx) = mpsc::channel::<()>();
+        let (gap_done_tx, gap_done_rx) = mpsc::channel::<Instant>();
         let _monitor = StallMonitor::spawn(
-            StallConfig { interval: Duration::from_millis(20), report_after: Duration::from_millis(40) },
+            StallConfig { interval, report_after: Duration::from_millis(30), sleep_gap },
             Arc::new(move |job: Box<dyn FnOnce() + Send>| {
                 job();
+                let _ = posted_tx.send(());
                 if first.swap(false, Ordering::AcqRel) {
-                    std::thread::sleep(SLEEP_GAP + Duration::from_millis(100));
+                    std::thread::sleep(sleep_gap + interval + Duration::from_millis(40));
+                    let _ = gap_done_tx.send(Instant::now());
                 }
             }),
             Arc::clone(&fx.lifecycle),
-            StallReporter::new(fx.recorder.clone(), fx.runtime_root.path().join("stall.jsonl")).ending_after(Some(Duration::from_millis(200))),
+            StallReporter::new(fx.recorder.clone(), fx.runtime_root.path().join("stall.jsonl")).ending_after(Some(end_after)),
         );
-        std::thread::sleep(SLEEP_GAP + Duration::from_millis(700));
+        posted_rx.recv_timeout(Duration::from_secs(10)).expect("the first probe posted");
+        let gap_done = gap_done_rx.recv_timeout(Duration::from_secs(10)).expect("the sleep gap completed");
+        let mut after_gap = 0usize;
+        while after_gap < 2 || gap_done.elapsed() < end_after + Duration::from_millis(50) {
+            assert!(!fx.recorder.has_exited(), "an answering runtime is not ended");
+            posted_rx.recv_timeout(Duration::from_secs(10)).expect("probes keep posting after a sleep gap");
+            after_gap += 1;
+        }
         assert_eq!(fx.lifecycle.stalled_ms(), 0, "the runtime answered every probe");
         assert!(!fx.recorder.has_exited(), "an answering runtime is not ended");
     }
@@ -476,7 +495,7 @@ mod tests {
         let fx = fixture();
         let (reporter, path, _) = reporter_with(&fx, WorkCounts::default());
         let _monitor = StallMonitor::spawn(
-            StallConfig { interval: Duration::from_millis(20), report_after: Duration::from_millis(40) },
+            StallConfig { interval: Duration::from_millis(20), report_after: Duration::from_millis(40), ..StallConfig::default() },
             Arc::new(|_job| {}),
             Arc::clone(&fx.lifecycle),
             reporter.ending_after(Some(Duration::from_millis(200))),

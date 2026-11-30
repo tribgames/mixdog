@@ -740,10 +740,11 @@ async fn a_carried_marks_thread_is_opened_again_until_its_owed_rewrite_released_
 }
 
 /// A search copy whose delete never answers (a lock it waits on).
-struct Hanging;
+struct Hanging(Arc<tokio::sync::Notify>);
 
 impl super::store::SearchCopy for Hanging {
     fn invalidate(&self, _: &str) -> futures::future::BoxFuture<'static, Result<bool, String>> {
+        self.0.notify_one();
         Box::pin(std::future::pending())
     }
 
@@ -760,9 +761,10 @@ async fn a_quit_ends_the_discharge_without_waiting_on_the_copy_and_keeps_the_deb
     let marks = Arc::new(SensitiveStore::default());
     let threads = store_over(data.path(), index, tokens, &marks).await;
     threads.owe_marks(tokens.durability_io, None).await.expect("the marks are owed").run(&CancellationToken::new()).await.expect("settled");
+    let entered = Arc::new(tokio::sync::Notify::new());
     let stop = CancellationToken::new();
-    let discharge = tokio::spawn(threads.clone().discharge_search_debt(Arc::new(Hanging), stop.clone()));
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let discharge = tokio::spawn(threads.clone().discharge_search_debt(Arc::new(Hanging(entered.clone())), stop.clone()));
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("invalidate started");
     stop.cancel();
     tokio::time::timeout(std::time::Duration::from_secs(5), discharge).await.expect("the quit is not held").expect("ended");
     assert!(data.path().join("sensitive/search-owed/t").is_file(), "the debt stays for the next start");

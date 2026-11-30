@@ -12,7 +12,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::Instant;
+use tokio::time::Instant;
 
 /// One key's held answer, loaded by one caller at a time: `gate` serializes the loads (held across the load's awaits) and the answer\n/// itself is read and written in short sections only.
 struct Held<V> {
@@ -111,7 +111,7 @@ mod tests {
         .await
         .unwrap()
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn overlapping_asks_for_one_key_share_one_load() {
         let (aged, loads) = (Arc::new(Aged::new(Duration::from_secs(60))), Arc::new(AtomicUsize::new(0)));
         let asks: Vec<_> = (0..8)
@@ -127,7 +127,7 @@ mod tests {
         counted(&aged, &loads, "other").await;
         assert_eq!(loads.load(Ordering::SeqCst), 2, "another key has its own answer");
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_answer_is_served_until_it_is_older_than_the_bound_or_forgotten() {
         let (aged, loads) = (Aged::new(Duration::from_millis(200)), AtomicUsize::new(0));
         counted(&aged, &loads, "repo").await;

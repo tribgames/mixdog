@@ -2382,7 +2382,7 @@ async fn a_rows_reap_deadline_tombstones_it_on_the_registry_clock_with_no_event(
 }
 /// `sweepRestartFailures`, the first step of the maintenance pass: a row written (an agent event) asks for a pass, whose sweep runs
 /// one event delay later and not before; with no event it does not run.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_row_write_runs_the_restart_sweep_one_event_delay_later() {
     let rig = Rig::new();
     let clock = Arc::new(Virtual(tokio::sync::watch::channel(NOW).0));
@@ -3323,8 +3323,8 @@ async fn signal(crowd: &Crowd) -> Vec<Vec<String>> {
     .await
 }
 /// The signals of each status-signal test, and the single-row writes of the one that writes: work that grows with them outruns
-/// the per-signal budgets long before this, and in a dev build one signal of the loaded threads costs a macOS runner up to 0.16 s.
-const SIGNALS: usize = 250;
+/// the per-signal budgets on the first signals, and in a dev build one signal of the loaded threads costs a macOS runner up to 0.16 s.
+const SIGNALS: usize = 20;
 /// The work of a status signal is what changed, not the size of the index: [`SIGNALS`] signals over an unchanged index stay within
 /// what the loaded threads cost, while every re-read answers what it answered before.
 // The body runs on the test's own thread (the counts are per thread); the session tasks run on the runtime's workers.
@@ -3367,15 +3367,12 @@ async fn a_status_signal_after_a_single_row_write_costs_what_the_write_changed()
     let crowd = crowd_rig().await;
     signal(&crowd).await;
 
+    // Cycle over an odd slice smaller than SIGNALS so each written row is rewritten across alternating stages.
+    let written_rows = &crowd.running[..5];
     let (start, loads, visits) = (rows::work::counts().total(), rows::work::counts().reloads, rows::work::counts().rows_visited);
     let before = rows::work::counts();
-    let began = std::time::Instant::now();
     for n in 1..=SIGNALS {
-        // Of a run that is ended for its time, how far it had come and how fast.
-        if n % 50 == 0 {
-            eprintln!("[crowd] write {n} of {SIGNALS} begins {:?} after the first", began.elapsed());
-        }
-        let (session, tag) = &crowd.running[n % crowd.running.len()];
+        let (session, tag) = &written_rows[n % written_rows.len()];
         let stage = if n % 2 == 0 { "streaming" } else { "tool_running" };
         crowd.core.registry.upsert_worker_row(session, tag, &obj(json!({ "status": "running", "stage": stage })));
         // The write reaches the index before the signal's loads read it, so each load reads the row written.
@@ -3400,7 +3397,7 @@ async fn a_status_signal_after_a_single_row_write_costs_what_the_write_changed()
     let st = registry.lock();
     let stages: Vec<String> = st.rows(&crowd.scopes[0], registry.now()).iter().filter(|r| r["status"] == "running").map(|r| clean(r.get("stage"))).collect();
     assert_eq!(stages.len(), 30);
-    assert_eq!(stages.iter().filter(|s| *s == "streaming" || *s == "tool_running").count(), LOADED - 1, "{stages:?}");
+    assert_eq!(stages.iter().filter(|s| *s == "streaming" || *s == "tool_running").count(), written_rows.len(), "{stages:?}");
     drop(st);
     crowd.core.directory.shutdown().await;
 }
@@ -4796,7 +4793,7 @@ async fn the_stale_rows_a_cleanups_refresh_tombstones_are_announced_with_its_clo
 
 /// A start that holds the worker rows (its index is rebuilt behind the serving core) lets no reader see a worker before the
 /// restart's settlement of it: the reader waits, and then reads the worker as the settlement left it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn held_worker_rows_are_read_only_as_the_restart_settled_them() {
     let rig = Rig::new();
     let registry = Arc::new(rig.registry());

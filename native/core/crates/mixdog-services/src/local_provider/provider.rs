@@ -318,6 +318,19 @@ pub(crate) mod tests {
         assert!(p.discard_installation("bogus", None).await.is_err());
     }
 
+    async fn wait_installs_idle(p: &LocalProvider) {
+        let mut watch = p.subscribe();
+        mixdog_rt::time::timeout(Duration::from_secs(2), async {
+            while p.installs.status().iter().any(|j| j["state"] == "running") {
+                if watch.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("install job finishes");
+    }
+
     #[tokio::test]
     async fn verify_reports_integrity_through_the_job_and_model_state() {
         let dir = tempfile::tempdir().unwrap();
@@ -326,22 +339,12 @@ pub(crate) mod tests {
         let id = entry["id"].as_str().unwrap().to_owned();
         let job = p.start_maintenance(&id, "verify").unwrap();
         assert_eq!(job["phase"], "verify");
-        for _ in 0..200 {
-            if p.installs.status().iter().all(|j| j["state"] != "running") {
-                break;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_installs_idle(&p).await;
         assert_eq!(p.installs.status()[0]["state"], "complete");
         assert_eq!(p.catalog.state.get(&id)["verification"]["valid"], true);
         std::fs::write(&path, b"corrupt").unwrap();
         p.start_maintenance(&id, "verify").unwrap();
-        for _ in 0..200 {
-            if p.installs.status().iter().all(|j| j["state"] != "running") {
-                break;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_installs_idle(&p).await;
         let status = p.installs.status();
         assert_eq!(status[0]["state"], "failed");
         assert!(status[0]["error"].as_str().unwrap().contains("integrity check failed"));
@@ -368,12 +371,7 @@ pub(crate) mod tests {
         assert!(ticked(&mut rx));
         // Installations and model state: a verify job runs to completion.
         p.start_maintenance(&id, "verify").unwrap();
-        for _ in 0..200 {
-            if p.installs.status().iter().all(|j| j["state"] != "running") {
-                break;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_installs_idle(&p).await;
         assert!(ticked(&mut rx));
         // Installations: a discard removes the finished row.
         p.discard_installation("verify", Some(&id)).await.unwrap();

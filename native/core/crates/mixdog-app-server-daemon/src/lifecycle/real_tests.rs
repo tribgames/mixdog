@@ -412,11 +412,18 @@ fn work_that_registers_after_an_abort_began_is_cancelled_at_once() {
 }
 #[test]
 fn publishing_never_writes_on_the_calling_thread_and_the_last_state_wins() {
+    let caller = std::thread::current().id();
     let written = Arc::new(Mutex::new(Vec::<(std::thread::ThreadId, String)>::new()));
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(Some(release_rx));
     let write: WriteDocument = {
         let written = Arc::clone(&written);
         Box::new(move |_root, document| {
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            if std::thread::current().id() != caller
+                && let Some(gate) = release_rx.lock().unwrap().take()
+            {
+                let _ = gate.recv_timeout(std::time::Duration::from_secs(2));
+            }
             let phase = serde_json::to_value(document.core.state).unwrap().as_str().unwrap().to_owned();
             written.lock().unwrap().push((std::thread::current().id(), phase));
             Ok(())
@@ -429,6 +436,7 @@ fn publishing_never_writes_on_the_calling_thread_and_the_last_state_wins() {
         publication.publish(&state(phase));
     }
     assert!(written.lock().unwrap().len() < 4, "publish returned before the slow writes finished");
+    drop(release_tx);
     publication.flush();
     let written = written.lock().unwrap();
     assert!(written.iter().all(|(thread, _)| *thread != std::thread::current().id()));
@@ -449,6 +457,6 @@ fn a_deleted_discovery_file_comes_back_until_the_core_withdraws_it() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     publication.withdraw();
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    publication.await_recheck();
     assert!(!file.exists());
 }

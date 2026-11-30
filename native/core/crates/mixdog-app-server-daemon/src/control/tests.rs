@@ -208,7 +208,7 @@ fn a_tokio_stalled_core_answers_status_and_honours_terminate() {
 
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().unwrap();
     let _monitor = StallMonitor::spawn(
-        StallConfig { interval: Duration::from_millis(40), report_after: Duration::from_millis(120) },
+        StallConfig { interval: Duration::from_millis(40), report_after: Duration::from_millis(120), ..StallConfig::default() },
         tokio_post(runtime.handle().clone()),
         Arc::clone(&fx.lifecycle),
         StallReporter::new(fx.recorder.clone(), fx.runtime_root.path().join("stall.jsonl")),
