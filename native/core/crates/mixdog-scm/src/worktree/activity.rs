@@ -557,16 +557,16 @@ impl Drop for Activity {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
 
     fn repo(dir: &Path) -> PathBuf {
+        let template = crate::golden_tests::cached_template("activity-repo", "repo/.git/HEAD", |root| {
+            let repo = root.join("repo");
+            crate::golden_tests::copy_tree(&crate::golden_tests::empty_repo_template().join("repo"), &repo);
+            crate::golden_tests::git(&repo, &["commit", "-q", "--allow-empty", "-m", "i"]);
+        });
         let root = dir.join("repo");
-        std::fs::create_dir_all(&root).unwrap();
-        let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&root).output().unwrap().status.success());
-        git(&["init", "-q"]);
-        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]);
+        crate::golden_tests::copy_tree(&template.join("repo"), &root);
         root
     }
 

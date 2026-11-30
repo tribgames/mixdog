@@ -212,12 +212,24 @@ async fn a_repository_review_has_the_fields_of_nodes_git_review_and_no_key() {
 
 /// A repository with `base` committed and the worktree left to the test.
 fn review_repo(files: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
+    use crate::golden_tests::cached_template;
+    use crate::golden_tests::copy_tree;
+    use crate::golden_tests::empty_repo_template;
     use crate::golden_tests::git;
     let dir = tempfile::tempdir().unwrap();
     let repo = std::fs::canonicalize(dir.path()).unwrap().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["config", "core.autocrlf", "false"]);
+    if files == [("mod.txt", "one\ntwo\n")] {
+        let template = cached_template("review-mod-repo", "repo/.git/HEAD", |root| {
+            let repo = root.join("repo");
+            copy_tree(&empty_repo_template().join("repo"), &repo);
+            std::fs::write(repo.join("mod.txt"), "one\ntwo\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", "base"]);
+        });
+        copy_tree(&template.join("repo"), &repo);
+        return (dir, repo);
+    }
+    copy_tree(&empty_repo_template().join("repo"), &repo);
     for (name, text) in files {
         let path = repo.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -312,8 +324,7 @@ async fn a_nested_repository_is_one_untracked_folder_row() {
     let (_dir, repo) = review_repo(&[("mod.txt", "one\ntwo\n")]);
     let (inner, bare) = (repo.join("inner"), repo.join("zz-bare"));
     for folder in [&inner, &bare] {
-        std::fs::create_dir_all(folder).unwrap();
-        git(folder, &["init", "-q", "-b", "main"]);
+        crate::golden_tests::copy_tree(&crate::golden_tests::empty_repo_template().join("repo"), folder);
     }
     std::fs::write(inner.join("a.txt"), "a\n").unwrap();
     git(&inner, &["add", "-A"]);

@@ -179,7 +179,7 @@ mod tests {
     async fn the_list_and_the_ignored_count_equal_git_ls_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
-        git(&root, &["init", "-q", "-b", "main"]);
+        crate::golden_tests::copy_tree(&crate::golden_tests::empty_repo_template().join("repo"), &root);
         std::fs::create_dir_all(root.join("src/deep")).unwrap();
         std::fs::create_dir_all(root.join("build/out")).unwrap();
         std::fs::create_dir_all(root.join("nested/.git")).unwrap();

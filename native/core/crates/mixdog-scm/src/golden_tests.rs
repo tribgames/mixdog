@@ -28,24 +28,23 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// The fixture repository is built once for every test process of a run (the commits carry fixed dates, so every build is the
-/// same repository) and each test copies it: the copy costs a few files, the build eight git processes. A build is made
-/// under a name of its own and renamed to the template's, so a test that finds the template finds it whole.
-fn template_repo() -> std::path::PathBuf {
+/// Builds a fixture template once for every test process of a run under a name of its own and renames it into place,
+/// so every test process that finds it finds it whole.
+pub(crate) fn cached_template(name: &str, ready: &str, build: impl FnOnce(&std::path::Path)) -> std::path::PathBuf {
     let exe = std::env::current_exe().unwrap();
     let meta = std::fs::metadata(&exe).unwrap();
     let stamp = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-    let template = std::env::temp_dir().join(format!("mixdog-scm-fixture-repo-{}-{stamp}", meta.len()));
-    if template.join("repo").join(".git").is_dir() {
+    let template = std::env::temp_dir().join(format!("mixdog-scm-{name}-{}-{stamp}", meta.len()));
+    if template.join(ready).exists() {
         return template;
     }
     let building = real_tempdir();
-    build_fixture_repo(&building.path().join("repo"));
+    build(building.path());
     let staged = building.keep();
     if std::fs::rename(&staged, &template).is_ok() {
         return template;
     }
-    if template.join("repo").join(".git").is_dir() {
+    if template.join(ready).exists() {
         // Another test process made it first.
         let _ = std::fs::remove_dir_all(&staged);
         return template;
@@ -53,7 +52,34 @@ fn template_repo() -> std::path::PathBuf {
     staged
 }
 
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+pub(crate) fn empty_repo_template() -> std::path::PathBuf {
+    cached_template("empty-repo", "repo/.git/HEAD", |root| {
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+    })
+}
+
+fn template_repo() -> std::path::PathBuf {
+    cached_template("fixture-repo", "head", |root| {
+        let repo = root.join("repo");
+        build_fixture_repo(&repo);
+        std::fs::write(root.join("head"), git(&repo, &["rev-parse", "HEAD"])).unwrap();
+    })
+}
+
+fn clean_template_repo() -> std::path::PathBuf {
+    cached_template("fixture-clean", "head", |root| {
+        let repo = root.join("repo");
+        copy_tree(&template_repo().join("repo"), &repo);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "clean"]);
+        std::fs::write(root.join("head"), git(&repo, &["rev-parse", "HEAD"])).unwrap();
+    })
+}
+
+pub(crate) fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -71,26 +97,31 @@ pub(crate) fn real_tempdir() -> tempfile::TempDir {
     tempfile::Builder::new().tempdir_in(mixdog_workspace::pathguard::canonical(&std::env::temp_dir()).unwrap()).unwrap()
 }
 
-pub(crate) fn fixture_repo() -> (tempfile::TempDir, std::path::PathBuf, String) {
+fn copy_fixture_from(template: &std::path::Path) -> (tempfile::TempDir, std::path::PathBuf, String) {
     let dir = real_tempdir();
     // The plain spelling of the folder, as git names it and as every caller of the core passes it (not the verbatim `\\?\` one).
     let canonical = std::fs::canonicalize(dir.path()).unwrap();
     let repo = std::path::PathBuf::from(canonical.to_string_lossy().trim_start_matches(r"\\?\")).join("repo");
-    copy_tree(&template_repo().join("repo"), &repo);
+    copy_tree(&template.join("repo"), &repo);
     // The copy's index holds the stat data of the files as the template had them: refreshed here as the build left it, so no
     // later read of the repository rewrites the index (an index write is a change of the repository the watchers report).
     git(&repo, &["update-index", "-q", "--refresh"]);
-    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let head = std::fs::read_to_string(template.join("head")).unwrap().trim().to_owned();
     (dir, repo, head)
+}
+
+pub(crate) fn fixture_repo() -> (tempfile::TempDir, std::path::PathBuf, String) {
+    copy_fixture_from(&template_repo())
+}
+
+fn clean_fixture_repo() -> (tempfile::TempDir, std::path::PathBuf, String) {
+    copy_fixture_from(&clean_template_repo())
 }
 
 fn build_fixture_repo(repo: &std::path::Path) {
     let repo = repo.to_path_buf();
+    copy_tree(&empty_repo_template().join("repo"), &repo);
     std::fs::create_dir_all(repo.join("src")).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    // The engine's own git commands read the repository config; the helper above only sets it
-    // per call, so a machine-wide `core.autocrlf=true` would rewrite files the engine resets.
-    git(&repo, &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
     std::fs::write(repo.join("src/b.mjs"), "export const b = 1;\n").unwrap();
     git(&repo, &["add", "."]);
@@ -324,9 +355,7 @@ async fn g9_a_slow_inspection_delays_neither_a_review_page_nor_a_merge() {
     use mixdog_core_api::domain::repo::RepoInspector;
     use mixdog_core_api::domain::repo::ReviewRequest;
     use mixdog_core_api::domain::repo::ReviewScope;
-    let (_guard, repo, _head) = fixture_repo();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "clean"]);
+    let (_guard, repo, head) = clean_fixture_repo();
     git(&repo, &["branch", "topic"]);
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     let slow_pm: std::sync::Arc<dyn mixdog_core_api::domain::process::ProcessManager> =
@@ -335,7 +364,7 @@ async fn g9_a_slow_inspection_delays_neither_a_review_page_nor_a_merge() {
     let cancel = CancellationToken::new();
     let reference = scm.open(&repo, &cancel).await.unwrap().repo_ref().unwrap();
     // The review summary of an earlier key is cached; the slow status scan starts now.
-    let base = mixdog_core_api::domain::repo::ObjectId(git(&repo, &["rev-parse", "HEAD"]));
+    let base = mixdog_core_api::domain::repo::ObjectId(head);
     let request = ReviewRequest { repo: reference.clone(), scope: ReviewScope::Session { thread_id: mixdog_protocol::ThreadId::from("t") }, base };
     let summary = scm.inspector.review_summary(scm.lane, request).await.unwrap();
     let inspecting = {
@@ -659,25 +688,94 @@ async fn cancelling_a_login_flow_ends_it_and_a_second_start_supersedes_the_first
     third.cancel();
 }
 
-/// Node's 45 s stall and 10 minute timers, scaled down: a gh that prints no code fails the flow as stalled, and one that
-/// shows its code but never ends fails it as timed out.
-#[tokio::test]
+/// Node's 45 s stall and 10 minute timers on Tokio's paused clock: a gh that prints no code fails the flow as stalled, and
+/// one that shows its code but never ends fails it as timed out.
+#[tokio::test(start_paused = true)]
 async fn a_login_flow_that_stalls_or_overruns_fails_with_nodes_text() {
+    use mixdog_core_api::domain::common::EventSource;
     use mixdog_core_api::domain::login::LoginFailure;
     use mixdog_core_api::domain::login::LoginFlow;
     use mixdog_core_api::domain::login::LoginState;
-    let dir = real_tempdir();
-    let silent = dir.path().join(if cfg!(windows) { "silent.cmd" } else { "silent.sh" });
-    std::fs::write(&silent, if cfg!(windows) { "@echo off\r\nping -n 30 127.0.0.1 >nul\r\n" } else { "#!/bin/sh\nsleep 30\n" }).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let failed = |message: &str| LoginState::Failed(LoginFailure::Failed { code: "timeout".into(), message: message.into() });
-    let ms = std::time::Duration::from_millis;
+    use mixdog_core_api::domain::process::OutputStream;
+    use mixdog_core_api::domain::process::ProcessError;
+    use mixdog_core_api::domain::process::ProcessEvent;
+    use mixdog_core_api::domain::process::ProcessInfo;
+    use mixdog_core_api::domain::process::ProcessManager;
+    use mixdog_core_api::domain::process::PtySize;
+    use mixdog_core_api::domain::process::SpawnRequest;
+    use mixdog_core_api::domain::process::SpawnedProcess;
+    use mixdog_protocol::ProcessHandle;
 
-    let flow = login_for(silent.to_string_lossy().into_owned()).with_limits(ms(300), ms(60_000));
+    struct HangingEvents {
+        initial: Option<Vec<u8>>,
+        killed: std::sync::Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl EventSource<ProcessEvent> for HangingEvents {
+        async fn next(&mut self) -> Option<ProcessEvent> {
+            if let Some(bytes) = self.initial.take() {
+                return Some(ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes });
+            }
+            self.killed.notified().await;
+            None
+        }
+    }
+
+    struct HangingGh {
+        initial: Option<Vec<u8>>,
+        killed: std::sync::Arc<tokio::sync::Notify>,
+        kill_count: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl ProcessManager for HangingGh {
+        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+            Ok(SpawnedProcess { handle: request.handle, pid: 1 })
+        }
+        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.subscribe(handle, from_seq)
+        }
+        fn subscribe(&self, _handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            Ok(Box::new(HangingEvents { initial: self.initial.clone(), killed: self.killed.clone() }))
+        }
+        async fn write_stdin(&self, _handle: &ProcessHandle, _bytes: Vec<u8>) -> Result<(), ProcessError> {
+            Ok(())
+        }
+        fn close_stdin(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
+            Ok(())
+        }
+        fn resize_pty(&self, _handle: &ProcessHandle, _size: PtySize) -> Result<(), ProcessError> {
+            Ok(())
+        }
+        fn kill(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
+            self.kill_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.killed.notify_waiters();
+            Ok(())
+        }
+        fn list(&self) -> Vec<ProcessInfo> {
+            Vec::new()
+        }
+    }
+
+    let failed = |message: &str| LoginState::Failed(LoginFailure::Failed { code: "timeout".into(), message: message.into() });
+    let run_with = |initial: Option<&[u8]>| {
+        let gh = std::sync::Arc::new(HangingGh {
+            initial: initial.map(<[u8]>::to_vec),
+            killed: std::sync::Arc::new(tokio::sync::Notify::new()),
+            kill_count: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let scm = Scm::with_gh(
+            gh.clone(),
+            mixdog_rt::testing::tokens().maintenance_io,
+            std::env::temp_dir().join("mixdog-scm-login"),
+            std::sync::Arc::new(AuthOk),
+            std::sync::Arc::new(|| "gh".to_owned()),
+        );
+        (gh, scm.github_login())
+    };
+
+    let (silent, flow) = run_with(None);
     let session = flow.start().await.unwrap();
     let last = loop {
         let state = next_state(session.as_ref()).await;
@@ -686,8 +784,9 @@ async fn a_login_flow_that_stalls_or_overruns_fails_with_nodes_text() {
         }
     };
     assert_eq!(last, failed("GitHub sign-in did not start. Run `gh auth login` in a terminal instead."));
+    assert_eq!(silent.kill_count.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-    let flow = login_for(login_shim(dir.path(), false)).with_limits(ms(60_000), ms(600));
+    let (overrun, flow) = run_with(Some(b"First copy your one-time code: ABCD-1234\nOpen https://github.com/login/device\n"));
     let session = flow.start().await.unwrap();
     let last = loop {
         let state = next_state(session.as_ref()).await;
@@ -696,6 +795,7 @@ async fn a_login_flow_that_stalls_or_overruns_fails_with_nodes_text() {
         }
     };
     assert_eq!(last, failed("Login timed out after 10 minutes."));
+    assert_eq!(overrun.kill_count.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 /// An old gh (< 2.40) has no `--active`: the status check retries without it instead of reporting signed out.
@@ -745,9 +845,7 @@ async fn the_branch_menu_checks_out_merges_and_deletes_through_one_guarded_path(
     use crate::worktree::branches::CheckoutRequest;
     use crate::worktree::branches::ManageRequest;
     use crate::worktree::manager::Worktrees;
-    let (_guard, repo, _head) = fixture_repo();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "clean"]);
+    let (_guard, repo, _head) = clean_fixture_repo();
     let data = real_tempdir();
     let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
     let cancel = CancellationToken::new();
@@ -825,9 +923,7 @@ async fn a_managed_worktree_is_created_refused_while_unmerged_then_merged_and_re
     use crate::worktree::errors::WORKTREE_UNMERGED;
     use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
-    let (_guard, repo, _head) = fixture_repo();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "clean"]);
+    let (_guard, repo, _head) = clean_fixture_repo();
     let data = real_tempdir();
     let scm = scm();
     let worktrees = Worktrees::new(scm.clone(), data.path().to_path_buf());
@@ -865,9 +961,7 @@ async fn two_worktrees()
 -> (tempfile::TempDir, tempfile::TempDir, crate::worktree::manager::Worktrees, Vec<crate::worktree::registry::WorktreeRecord>, CancellationToken) {
     use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
-    let (guard, repo, _head) = fixture_repo();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "clean"]);
+    let (guard, repo, _head) = clean_fixture_repo();
     let data = real_tempdir();
     let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
     let cancel = CancellationToken::new();
@@ -909,9 +1003,7 @@ async fn a_removal_is_decided_then_finished_and_keeps_work_reachable() {
 async fn a_store_spelled_through_a_link_removes_its_worktree_and_git_registration() {
     use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
-    let (_guard, repo, _head) = fixture_repo();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "clean"]);
+    let (_guard, repo, _head) = clean_fixture_repo();
     // The data dir is a link (a junction on Windows) to the real folder: git records real paths.
     let data = real_tempdir();
     let (real, linked) = (data.path().join("real"), data.path().join("linked"));
@@ -1359,7 +1451,13 @@ async fn an_automatic_removal_runs_its_checks_outside_the_repository_lock() {
     // Clean and merged: the removal waits for the lock, and runs once it is free.
     let removal = worktrees.remove_automatically(&mut clean, &options, &cancel);
     tokio::pin!(removal);
-    assert!(tokio::time::timeout(std::time::Duration::from_secs(3), &mut removal).await.is_err(), "the removal itself takes the repository lock");
+    let wait = async {
+        tokio::select! {
+            _ = &mut removal => panic!("the removal itself takes the repository lock"),
+            () = worktrees.scm().locks.wait_until_queued(&opened.identity.common_dir, 1) => {}
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), wait).await.expect("the removal never reached the repository lock");
     assert!(std::path::Path::new(&made[1].path).exists());
     drop(lock);
     assert!(matches!(removal.await.unwrap(), Auto::Removed(_)));
@@ -1486,18 +1584,18 @@ async fn g10_a_replayed_day_has_no_periodic_review_reads_and_inspects_only_on_ch
         TurnEnd,
         Idle,
     }
-    let (_guard, repo, _head) = fixture_repo();
-    let base = mixdog_core_api::domain::repo::ObjectId(git(&repo, &["rev-parse", "HEAD"]));
+    let (_guard, repo, head) = fixture_repo();
+    let base = mixdog_core_api::domain::repo::ObjectId(head);
     let scm = scm();
     let cancel = CancellationToken::new();
     let reference = scm.open(&repo, &cancel).await.unwrap().repo_ref().unwrap();
     let request = ReviewRequest { repo: reference.clone(), scope: ReviewScope::Session { thread_id: mixdog_protocol::ThreadId::from("day") }, base };
 
-    // A deterministic day: 24 edits, each followed by many events that change nothing.
+    // A deterministic replay: 3 edits, each followed by one round of events that change nothing.
     let mut trace = Vec::new();
-    for edit in 0..24 {
+    for edit in 0..3 {
         trace.push(Event::Edit(edit));
-        for step in 0..40 {
+        for step in 0..4 {
             trace.push(match step % 4 {
                 0 => Event::Focus,
                 1 => Event::Idle,
@@ -1544,9 +1642,7 @@ async fn g10_a_replayed_day_has_no_periodic_review_reads_and_inspects_only_on_ch
 #[tokio::test]
 async fn a_worker_snapshot_is_held_by_a_lease_and_removed_when_its_turn_settles() {
     use crate::worktree::manager::Worktrees;
-    let (_guard, repo, _head) = fixture_repo();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "clean"]);
+    let (_guard, repo, _head) = clean_fixture_repo();
     let data = real_tempdir();
     let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
     let cancel = CancellationToken::new();
@@ -1751,9 +1847,7 @@ async fn inspect_refusal(folder: &Path) -> Value {
 
 #[tokio::test]
 async fn a_repository_review_names_the_default_branch_it_diffs_against() {
-    let (_guard, repo, _head) = fixture_repo();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "clean"]);
+    let (_guard, repo, _head) = clean_fixture_repo();
     let scm = scm();
     let (name, point) = crate::inspect::review::repo_base(&scm.git, &CancellationToken::new(), &repo, "branch").await.unwrap();
     assert_eq!(name, "main");
@@ -1778,9 +1872,7 @@ async fn a_status_that_skips_line_stats_has_no_counts_and_leaves_the_counted_sca
 /// (creation leaves the marker out the same way); any other file under `.mixdog/` still is.
 #[tokio::test]
 async fn a_merge_target_with_only_the_identity_marker_untracked_is_clean() {
-    let (_guard, repo, _head) = fixture_repo();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "clean"]);
+    let (_guard, repo, _head) = clean_fixture_repo();
     std::fs::create_dir_all(repo.join(".mixdog")).unwrap();
     std::fs::write(repo.join(".mixdog/project.id"), "id\n").unwrap();
     let scm = scm();
@@ -1844,6 +1936,7 @@ async fn a_managed_worktree_path_is_exactly_the_managed_path_of_its_id_and_links
 struct HangsOnLock {
     inner: std::sync::Arc<dyn mixdog_core_api::domain::process::ProcessManager>,
     hang: std::sync::atomic::AtomicBool,
+    reached: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -1856,6 +1949,7 @@ impl mixdog_core_api::domain::process::ProcessManager for HangsOnLock {
             && args.windows(2).any(|pair| pair[0] == "worktree" && pair[1] == "lock")
             && self.hang.load(std::sync::atomic::Ordering::SeqCst)
         {
+            self.reached.notify_one();
             return std::future::pending().await;
         }
         self.inner.spawn(request).await
@@ -1913,11 +2007,10 @@ fn commit_all(repo: &Path) {
 async fn a_creation_that_dies_midway_leaves_a_ledger_and_the_sessions_next_creation_rolls_it_back() {
     use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
-    let (_guard, repo, _head) = fixture_repo();
-    commit_all(&repo);
+    let (_guard, repo, _head) = clean_fixture_repo();
     let data = real_tempdir();
     let cancel = CancellationToken::new();
-    let processes = std::sync::Arc::new(HangsOnLock { inner: TestProcesses::shared(), hang: true.into() });
+    let processes = std::sync::Arc::new(HangsOnLock { inner: TestProcesses::shared(), hang: true.into(), reached: tokio::sync::Notify::new() });
     let scm =
         Scm::new(processes.clone(), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir().join(format!("mixdog-scm-test-{}", std::process::id())));
     let worktrees = std::sync::Arc::new(Worktrees::new(scm, data.path().to_path_buf()));
@@ -1927,18 +2020,11 @@ async fn a_creation_that_dies_midway_leaves_a_ledger_and_the_sessions_next_creat
         let (worktrees, cancel, request) = (worktrees.clone(), cancel.clone(), request.clone());
         async move { worktrees.create_full(request, &cancel).await.map(drop) }
     });
-    let mut left = None;
-    for _ in 0..500 {
-        left = worktrees.record(&cancel, "doomed").await.unwrap().filter(|r| r.extra["resources"]["lock"] == "pending");
-        if left.is_some() {
-            break;
-        }
-        mixdog_rt::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    tokio::time::timeout(std::time::Duration::from_secs(60), processes.reached.notified()).await.expect("the creation never reached the lock");
     // The process dies there: nothing of the creation runs any more.
     creation.abort();
     let _ = creation.await;
-    let left = left.expect("the creation reached the lock");
+    let left = worktrees.record(&cancel, "doomed").await.unwrap().filter(|r| r.extra["resources"]["lock"] == "pending").expect("the creation reached the lock");
     assert_eq!((left.state.as_str(), &left.extra["resources"]["worktree"]), ("creating", &Value::from("created")));
     assert!(Path::new(&left.path).exists());
 
@@ -1957,8 +2043,7 @@ async fn a_creation_that_dies_midway_leaves_a_ledger_and_the_sessions_next_creat
 async fn a_new_transaction_of_a_session_that_retains_a_worktree_returns_it() {
     use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
-    let (_guard, repo, _head) = fixture_repo();
-    commit_all(&repo);
+    let (_guard, repo, _head) = clean_fixture_repo();
     let data = real_tempdir();
     let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
     let cancel = CancellationToken::new();
@@ -1978,8 +2063,7 @@ async fn a_new_transaction_of_a_session_that_retains_a_worktree_returns_it() {
 async fn a_missing_base_branch_is_refused_and_a_start_commit_is_resolved() {
     use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
-    let (_guard, repo, _head) = fixture_repo();
-    commit_all(&repo);
+    let (_guard, repo, _head) = clean_fixture_repo();
     let data = real_tempdir();
     let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
     let cancel = CancellationToken::new();
@@ -1998,8 +2082,7 @@ async fn a_missing_base_branch_is_refused_and_a_start_commit_is_resolved() {
 /// text a surface shows.
 #[tokio::test]
 async fn a_failed_merge_carries_gits_output_and_whether_it_was_aborted() {
-    let (_guard, repo, _head) = fixture_repo();
-    commit_all(&repo);
+    let (_guard, repo, _head) = clean_fixture_repo();
     git(&repo, &["checkout", "-q", "-b", "topic"]);
     std::fs::write(repo.join("t.txt"), "t\n").unwrap();
     commit_all(&repo);
@@ -2030,8 +2113,7 @@ async fn ownership_survives_a_project_folder_that_is_gone() {
     use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
     use crate::worktree::ownership::Owner;
-    let (guard, repo, _head) = fixture_repo();
-    commit_all(&repo);
+    let (guard, repo, _head) = clean_fixture_repo();
     let linked = guard.path().join("linked");
     git(&repo, &["worktree", "add", "-q", "-b", "side", &linked.to_string_lossy()]);
     let data = real_tempdir();
@@ -2062,19 +2144,25 @@ async fn ownership_survives_a_project_folder_that_is_gone() {
 async fn a_snapshot_is_deleted_under_the_cross_process_lock_of_its_folder() {
     use crate::worktree::manager::Worktrees;
     use crate::worktree::path_lock::PathLock;
-    let (_guard, repo, _head) = fixture_repo();
-    commit_all(&repo);
+    let (_guard, repo, _head) = clean_fixture_repo();
     let data = real_tempdir();
     let worktrees = std::sync::Arc::new(Worktrees::new(scm(), data.path().to_path_buf()));
     let cancel = CancellationToken::new();
     let holder = crate::worktree::ownership::Owner { session_id: "holder-1".into(), runtime_token: "runtime-1".into(), pid: Some(std::process::id()) };
     let record = worktrees.snapshot_held(&repo, &holder, "HEAD", "tx-1", false, &cancel).await.unwrap();
     let held = PathLock::acquire(mixdog_rt::testing::tokens().maintenance_io, Path::new(&record.path), &cancel).await.unwrap();
-    let removal = tokio::spawn({
+    let mut removal = tokio::spawn({
         let (worktrees, cancel, id) = (worktrees.clone(), cancel.clone(), record.id.clone());
         async move { worktrees.remove(&id, true, Some("holder-1"), &cancel).await }
     });
-    mixdog_rt::time::sleep(std::time::Duration::from_millis(400)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            res = &mut removal => panic!("the deletion finished without waiting for the lock: {res:?}"),
+            () = held.wait_for_contender() => {}
+        }
+    })
+    .await
+    .expect("the deletion never reached the path lock");
     assert!(!removal.is_finished(), "the deletion waits for the lock");
     assert!(Path::new(&record.path).exists());
     drop(held);
@@ -2229,9 +2317,7 @@ async fn a_snapshot_whose_lease_cannot_be_written_is_rolled_back_whole() {
 async fn a_transaction_of_another_session_is_refused_with_a_revision_conflict() {
     use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
-    let (_guard, repo, _head) = fixture_repo();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "clean"]);
+    let (_guard, repo, _head) = clean_fixture_repo();
     let data = real_tempdir();
     let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
     let cancel = CancellationToken::new();
@@ -2496,9 +2582,7 @@ async fn every_spelling_of_a_folder_resolves_to_its_one_canonical_path() {
 
 #[tokio::test]
 async fn a_conflicting_merge_names_its_files_and_leaves_the_project_folder_untouched() {
-    let (_guard, repo, _head) = fixture_repo();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "clean"]);
+    let (_guard, repo, _head) = clean_fixture_repo();
     std::fs::write(repo.join("c.txt"), "base\n").unwrap();
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "base"]);

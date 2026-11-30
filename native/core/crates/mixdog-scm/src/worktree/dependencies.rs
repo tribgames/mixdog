@@ -581,7 +581,7 @@ mod tests {
         let git = |args: &[&str]| {
             assert!(std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success());
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::golden_tests::copy_tree(&crate::golden_tests::empty_repo_template().join("repo"), &repo);
         git(&["add", "-f", "package.json", "yarn.lock"]);
         let scm = Scm::new(crate::testing::TestProcesses::shared(), mixdog_rt::testing::tokens().maintenance_io, dir.path().join("scratch"));
         let cancel = CancellationToken::new();
@@ -604,7 +604,7 @@ mod tests {
             let out = std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap();
             assert!(out.status.success(), "{args:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::golden_tests::copy_tree(&crate::golden_tests::empty_repo_template().join("repo"), &repo);
         for (path, text) in [
             ("package.json", "{\"workspaces\":[\"packages/*\"]}"),
             ("package-lock.json", "{}"),

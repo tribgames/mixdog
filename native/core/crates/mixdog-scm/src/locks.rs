@@ -72,11 +72,27 @@ impl RepoState {
 #[derive(Default)]
 pub struct RepoLocks {
     repos: Mutex<HashMap<String, RepoState>>,
+    #[cfg(test)]
+    queued: tokio::sync::Notify,
 }
 
 impl RepoLocks {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn wait_until_queued(&self, common_dir: &Path, count: usize) {
+        let repo = path_key(common_dir);
+        loop {
+            let notified = self.queued.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.repos.lock().expect("repo locks").get(&repo).is_some_and(|state| state.queue.len() >= count) {
+                return;
+            }
+            notified.await;
+        }
     }
 
     fn with<R>(&self, repo: &str, f: impl FnOnce(&mut RepoState) -> R) -> R {
@@ -94,13 +110,19 @@ impl RepoLocks {
         let repo = path_key(common_dir);
         let scopes: Scopes = work_trees.filter(|trees| !trees.is_empty()).map(|trees| trees.iter().map(|tree| path_key(tree)).collect());
         let (grant, granted) = oneshot::channel();
-        let id = self.with(&repo, |state| {
+        let (id, waiting) = self.with(&repo, |state| {
             let id = state.next_id;
             state.next_id += 1;
             state.queue.push(Entry { id, scopes, grant: Some(grant) });
             state.drain();
-            id
+            (id, !state.queue.is_empty())
         });
+        #[cfg(test)]
+        if waiting {
+            self.queued.notify_waiters();
+        }
+        #[cfg(not(test))]
+        let _ = waiting;
         // The guard exists before the wait: dropping it (on cancel or on a dropped future)
         // takes the entry out of the queue or releases it if it was already granted.
         let guard = RepoGuard { locks: self.clone(), repo, id };
@@ -147,10 +169,12 @@ mod tests {
             let cancel = cancel.clone();
             tokio::spawn(async move { locks.acquire(Path::new("/r/.git"), None, &cancel).await })
         };
-        mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+        mixdog_rt::time::timeout(Duration::from_secs(1), locks.wait_until_queued(repo, 1))
+            .await
+            .expect("a whole-repository write waits for both");
         assert!(!whole.is_finished(), "a whole-repository write waits for both");
         drop(a);
-        mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+        tokio::task::yield_now().await;
         assert!(!whole.is_finished());
         drop(b);
         assert!(whole.await.unwrap().is_ok());
@@ -167,14 +191,18 @@ mod tests {
             let cancel = cancel.clone();
             tokio::spawn(async move { locks.acquire(Path::new("/r/.git"), None, &cancel).await })
         };
-        mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+        mixdog_rt::time::timeout(Duration::from_secs(1), locks.wait_until_queued(repo, 1))
+            .await
+            .expect("the whole-repository write queues behind the first");
         // Conflicts with nothing running, but the whole-repo write ahead of it does conflict.
         let later = {
             let locks = locks.clone();
             let cancel = cancel.clone();
             tokio::spawn(async move { locks.acquire(Path::new("/r/.git"), Some(&[Path::new("/r/b")]), &cancel).await })
         };
-        mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+        mixdog_rt::time::timeout(Duration::from_secs(1), locks.wait_until_queued(repo, 2))
+            .await
+            .expect("the later write queues behind the whole-repository write");
         assert!(!later.is_finished());
         drop(first);
         let whole = whole.await.unwrap().unwrap();
@@ -204,7 +232,9 @@ mod tests {
             let token = waiter_cancel.clone();
             tokio::spawn(async move { locks.acquire(Path::new("/r/.git"), None, &token).await })
         };
-        mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+        mixdog_rt::time::timeout(Duration::from_secs(1), locks.wait_until_queued(repo, 1))
+            .await
+            .expect("the waiter queues behind the held lock");
         waiter_cancel.cancel();
         assert_eq!(waiter.await.unwrap().err(), Some(ScmFailure::Cancelled));
         drop(held);

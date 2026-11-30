@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(waiter.await.unwrap().unwrap().bytes, 1, "the first walk's own result");
         assert_eq!(again.await.unwrap().unwrap().bytes, 2);
     }
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn sizes_are_measured_once_refreshed_in_the_background_when_stale_and_forgotten_on_removal() {
         use std::sync::atomic::AtomicUsize;
         let lane = mixdog_rt::testing::tokens().maintenance_io;
@@ -394,11 +394,12 @@ mod tests {
         assert_eq!(walks.load(Ordering::SeqCst), 1);
         // Stale: the cached value at once, one walk in the background.
         assert_eq!(get(Duration::ZERO).await.unwrap().bytes, 100);
-        for _ in 0..200 {
-            if walks.load(Ordering::SeqCst) == 2 && get(FOLDER_SIZE_TTL).await.unwrap().bytes == 200 {
-                break;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+        let refresh = cache.slots.lock().unwrap().get(&path_key(path)).and_then(|slot| slot.flight.as_ref()).map(|flight| flight.subscribe());
+        if let Some(mut rx) = refresh {
+            mixdog_rt::time::timeout(Duration::from_secs(5), rx.wait_for(Option::is_some))
+                .await
+                .expect("the background refresh never published")
+                .expect("the refresh channel closed without a result");
         }
         assert_eq!(get(FOLDER_SIZE_TTL).await.unwrap().bytes, 200, "the refreshed size");
         assert_eq!(walks.load(Ordering::SeqCst), 2);

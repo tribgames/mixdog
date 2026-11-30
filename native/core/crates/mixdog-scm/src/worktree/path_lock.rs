@@ -151,7 +151,57 @@ async fn try_create(lane: MaintenanceIo, dir: &Path, target: &Path, token: &str,
     .await?
     .map_err(|error| ScmFailure::git(format!("Error: advisory lock: {error}")))
 }
+#[cfg(test)]
+mod test_signal {
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::OnceLock;
+
+    use tokio::sync::Notify;
+
+    struct State {
+        counts: Mutex<HashMap<PathBuf, usize>>,
+        notify: Notify,
+    }
+
+    fn state() -> &'static State {
+        static STATE: OnceLock<State> = OnceLock::new();
+        STATE.get_or_init(|| State { counts: Mutex::new(HashMap::new()), notify: Notify::new() })
+    }
+
+    pub(super) fn note_held(file: &Path) {
+        *state().counts.lock().expect("path lock signal").entry(file.to_path_buf()).or_insert(0) += 1;
+        state().notify.notify_waiters();
+    }
+
+    pub(super) async fn wait_held(file: &Path) {
+        let state = state();
+        loop {
+            let notified = state.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut counts = state.counts.lock().expect("path lock signal");
+                if let Some(count) = counts.get_mut(file)
+                    && *count > 0
+                {
+                    *count -= 1;
+                    return;
+                }
+            }
+            notified.await;
+        }
+    }
+}
+
 impl PathLock {
+    #[cfg(test)]
+    pub(crate) async fn wait_for_contender(&self) {
+        test_signal::wait_held(&self.file).await;
+    }
+
     /// `withAdvisoryLocks([target])`: waits for a live holder (up to Node's 5 s), reclaims a dead one's.
     pub(crate) async fn acquire(lane: MaintenanceIo, target: &Path, cancel: &CancellationToken) -> Result<Self, ScmFailure> {
         Self::acquire_in(lane, &lock_directory(), target, TIMEOUT, cancel).await
@@ -168,7 +218,11 @@ impl PathLock {
             let attempt = try_create(lane, dir, target, &token, cancel).await?;
             let (file, held) = match attempt {
                 Attempt::Taken(file) => return Ok(Self { file, token }),
-                Attempt::Held(file, held) => (file, held),
+                Attempt::Held(file, held) => {
+                    #[cfg(test)]
+                    test_signal::note_held(&file);
+                    (file, held)
+                }
             };
             let pid = holder_pid(&held);
             if holder_dead(pid) {
@@ -229,7 +283,7 @@ mod tests {
         let held = PathLock::acquire_in(lane(), &locks, &target, Duration::from_millis(100), &cancel).await.unwrap();
         let file = lock_file_for(&locks, &target);
         assert!(file.exists());
-        let refused = PathLock::acquire_in(lane(), &locks, &target, Duration::from_millis(100), &cancel).await.err().expect("a held path is not shared");
+        let refused = PathLock::acquire_in(lane(), &locks, &target, Duration::from_millis(30), &cancel).await.err().expect("a held path is not shared");
         assert!(refused.to_string().contains("advisory lock timeout"), "{refused}");
         drop(held);
         assert!(!file.exists(), "released with the guard");

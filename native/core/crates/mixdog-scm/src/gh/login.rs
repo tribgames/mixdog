@@ -228,14 +228,6 @@ pub struct GithubLogin {
     limit: std::time::Duration,
 }
 impl GithubLogin {
-    /// Shorter timers, for tests.
-    #[cfg(test)]
-    pub(crate) fn with_limits(mut self, stall: std::time::Duration, limit: std::time::Duration) -> Self {
-        self.stall = stall;
-        self.limit = limit;
-        self
-    }
-
     pub fn new(processes: Arc<dyn ProcessManager>, client: Arc<GhClient>, program: Arc<dyn Fn() -> String + Send + Sync>) -> Self {
         Self {
             processes,
