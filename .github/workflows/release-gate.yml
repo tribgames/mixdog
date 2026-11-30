@@ -3463,6 +3463,23 @@ jobs:
             sleep $((attempt * 10))
           done
           exit 1
+      # The prebake suite below runs through PowerShell and skips without one (run 46463257833): a hosted runner has it, the
+      # project's own Mac is given it once, in its user's folder.
+      - name: Have PowerShell on the search path (the project's own Mac)
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
+        run: |
+          if ! command -v pwsh > /dev/null; then
+            dir="$HOME/.mixdog-ci-tools/powershell-7.7.0"
+            if [[ ! -x "$dir/pwsh" ]]; then
+              rm -rf "$dir"
+              mkdir -p "$dir"
+              curl -fsSL -o "$RUNNER_TEMP/powershell.tar.gz" https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/powershell-7.7.0-osx-arm64.tar.gz
+              echo "76449f078f30193fce9cdf6610b77fda14f4224cafcbdf230245ec0dab9ef10d  $RUNNER_TEMP/powershell.tar.gz" | shasum -a 256 -c -
+              tar -xzf "$RUNNER_TEMP/powershell.tar.gz" -C "$dir"
+              chmod +x "$dir/pwsh"
+            fi
+            echo "$dir" >> "$GITHUB_PATH"
+          fi
       - *own-home
       - name: Build the process-tree helper
         run: cargo build --release --locked --manifest-path scripts/rust-core/tree-helper/Cargo.toml
