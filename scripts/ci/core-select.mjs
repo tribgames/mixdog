@@ -62,12 +62,11 @@ export const SYSTEMS = [
     maxLegs: 3,
   },
   // The Windows archive is built on the hosted windows-2022 runner (leaving the PC's Windows side free for mixdogd-build
-  // on mixdog-pc2) through a junction at C:\a\mixdog\mixdog so the archive runs on mixdog-pc without touching drive D
-  // (release-gate.yml, "Give the checkout the path the Windows archive was built at"); its tests run in one leg on mixdog-pc.
+  // on mixdog-pc2) and its tests run in hosted legs: the PC took 20.8 minutes to download the 1.5 GB archive before
+  // 10.4 minutes of tests (run 46517243897), against six hosted legs of 4-9 minutes.
   {
     os: 'windows',
     runner: 'windows-2022',
-    testRunner: 'mixdog-pc',
     nextest: 'windows-tar',
     exe: '.exe',
     maxLegs: 6,

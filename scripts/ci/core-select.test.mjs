@@ -328,16 +328,13 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     'mixdog-m4-build2',
     'macos-15',
   ]);
-  // an online test runner takes its system's tests in one leg even when the archive is built on a hosted runner (Windows)
+  // an online test runner takes its system's tests in one leg; Windows has none, so its legs stay hosted with the PC on
   const onOwn = select([], { all: true, ownMachines: ['mixdog-pc', 'mixdog-m4-build'] });
-  for (const [os, own] of [
-    ['macos', 'mixdog-m4-build'],
-    ['windows', 'mixdog-pc'],
-  ])
-    assert.deepEqual(
-      JSON.parse(onOwn[`test_matrix_${os}`]).include.map((leg) => [leg.runner, leg.part, leg.of]),
-      [[own, 1, 1]]
-    );
+  assert.deepEqual(
+    JSON.parse(onOwn.test_matrix_macos).include.map((leg) => [leg.runner, leg.part, leg.of]),
+    [['mixdog-m4-build', 1, 1]]
+  );
+  assert.deepEqual([...new Set(JSON.parse(onOwn.test_matrix_windows).include.map((leg) => leg.runner))], ['windows-2022']);
   assert.deepEqual(JSON.parse(onOwn.build_matrix_windows).include, [{ os: 'windows', runner: 'windows-2022' }]);
   assert.deepEqual([...new Set(JSON.parse(onOwn.test_matrix_linux).include.map((leg) => leg.runner))], ['ubuntu-22.04']);
   assert.deepEqual(
@@ -463,7 +460,7 @@ test('the Windows boot asks for the Windows dev daemon alone, beside the archive
   assert.deepEqual(JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc', 'mixdog-pc2'] }).mixdogd_matrix_windows).include, [
     { os: 'windows', runner: 'windows-2022', exe: '.exe' },
   ]);
-  // Windows builds stay on hosted windows-2022 so mixdog-pc2 builds release mixdogd alone on Windows; tests run on mixdog-pc
+  // Windows builds stay on hosted windows-2022 so mixdog-pc2 builds release mixdogd alone on Windows
   const fullOnOwn = select([], { all: true, mixdogdWindows: true, ownMachines: ['mixdog-pc', 'mixdog-pc2'] });
   assert.deepEqual(JSON.parse(fullOnOwn.build_matrix_windows).include, [{ os: 'windows', runner: 'windows-2022' }]);
   assert.deepEqual(JSON.parse(fullOnOwn.mixdogd_matrix_windows).include, [
