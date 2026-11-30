@@ -62,7 +62,7 @@ concurrency:
 jobs:
   archive:
     if: ${{ !inputs.rehearsal }}
-    runs-on: macos-15
+    runs-on: mixdog-m4-gate
     timeout-minutes: 120
     defaults:
       run:
@@ -76,12 +76,39 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      - name: Prepare runner PATH and keychain search list
+        run: |
+          set -euo pipefail
+          if [ -d /opt/homebrew/bin ]; then
+            echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          fi
+          keep=()
+          while IFS= read -r line; do
+            kc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+            if [ -n "$kc" ] && [ -e "$kc" ]; then keep+=("$kc"); fi
+          done < <(security list-keychains -d user)
+          if [ "${#keep[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "${keep[@]}"
+          fi
+
       - name: Select Xcode 26 (App Store Connect requires the iOS 26 SDK)
         run: |
           set -euo pipefail
-          xcode="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
-          sudo xcode-select -s "$xcode/Contents/Developer"
-          xcodebuild -version
+          shopt -s nullglob
+          xcode=""
+          for candidate in /Applications/Xcode.app /Applications/Xcode_26*.app; do
+            [ -d "$candidate/Contents/Developer" ] || continue
+            ver="$(DEVELOPER_DIR="$candidate/Contents/Developer" xcodebuild -version | awk 'NR==1 { print $2 }')"
+            case "$ver" in
+              26.*) xcode="$candidate" ;;
+            esac
+          done
+          if [ -z "$xcode" ]; then
+            echo "::error title=Xcode 26 not found::No Xcode 26.x installation found under /Applications."
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
 
       - name: Resolve version
         id: version
@@ -113,6 +140,9 @@ jobs:
           npm run verify:native
 
       - name: Sync Capacitor and install pods
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
         run: npm run sync:ios
 
       - name: App Store Connect API key
@@ -141,21 +171,43 @@ jobs:
             if [ -z "${!name}" ]; then echo "Missing secret $name" >&2; exit 1; fi
           done
           (umask 077; printf '%s' "$IOS_DIST_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.p12")
-          # No --upgrade: the runner's Homebrew cryptography already satisfies
-          # the floor, and pip cannot uninstall a package Homebrew installed.
-          python3 -m pip install --quiet --break-system-packages pyjwt "cryptography>=42"
+          venv="$RUNNER_TEMP/ios-signing-venv"
+          rm -rf "$venv"
+          python3 -m venv --system-site-packages "$venv"
+          if ! "$venv/bin/python" -c 'import jwt, cryptography, sys; sys.exit(0 if int(cryptography.__version__.split(".")[0]) >= 42 else 1)' 2>/dev/null; then
+            rm -rf "$venv"
+            python3 -m venv "$venv"
+            "$venv/bin/pip" install --quiet pyjwt "cryptography>=42"
+          fi
+          echo "IOS_SIGNING_PYTHON=$venv/bin/python" >> "$GITHUB_ENV"
 
       - name: Check distribution certificate expiry
         env:
           IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
-        run: python3 scripts/ios-ci-signing.py check
+        run: '"$IOS_SIGNING_PYTHON" scripts/ios-ci-signing.py check'
 
       - name: App Store profiles for the distribution certificate
         env:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
-        run: python3 scripts/ios-ci-signing.py setup
+        run: |
+          set -euo pipefail
+          for dir in \
+            "$HOME/Library/MobileDevice/Provisioning Profiles" \
+            "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            [ -d "$dir" ] || continue
+            for profile in "$dir"/*.mobileprovision; do
+              [ -f "$profile" ] || continue
+              name="$(security cms -D -i "$profile" 2>/dev/null | plutil -extract Name raw - 2>/dev/null || true)"
+              case "$name" in
+                "Mixdog CI App Store"|"Mixdog CI NotificationService App Store")
+                  rm -f "$profile"
+                  ;;
+              esac
+            done
+          done
+          "$IOS_SIGNING_PYTHON" scripts/ios-ci-signing.py setup
 
       - name: Signing keychain
         env:
@@ -163,14 +215,36 @@ jobs:
         run: |
           set -euo pipefail
           keychain="$RUNNER_TEMP/signing.keychain-db"
+          security delete-keychain "$keychain" 2>/dev/null || true
+          rm -f "$keychain"
           keychain_password="$(uuidgen)"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$RUNNER_TEMP/dist.p12" -P "$IOS_DIST_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security import "$RUNNER_TEMP/dist.p12" -P "$IOS_DIST_P12_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$keychain"
+          rm -f "$RUNNER_TEMP/dist.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          security find-identity -v -p codesigning "$keychain"
+          kc_real="$(cd "$(dirname "$keychain")" && pwd -P)/$(basename "$keychain")"
+          keep=("$kc_real")
+          while IFS= read -r line; do
+            kc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+            [ -n "$kc" ] || continue
+            [ "$kc" = "$keychain" ] && continue
+            [ "$kc" = "$kc_real" ] && continue
+            [ -e "$kc" ] || continue
+            keep+=("$kc")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "${keep[@]}"
+          security find-identity -v -p codesigning "$kc_real"
+          identity="$(security find-identity -v -p codesigning "$kc_real" | awk '/"Apple Distribution:/ { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            echo "::error title=Missing Apple Distribution identity::No valid Apple Distribution signing identity found in $kc_real"
+            exit 1
+          fi
+          {
+            echo "SIGNING_KEYCHAIN=$kc_real"
+            echo "SIGNING_IDENTITY=$identity"
+          } >> "$GITHUB_ENV"
 
       - name: Archive (Release = production APNs)
         run: |
@@ -181,9 +255,12 @@ jobs:
             -scheme App \
             -configuration Release \
             -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -archivePath "$RUNNER_TEMP/Mixdog.xcarchive" \
             MARKETING_VERSION="${{ steps.version.outputs.version }}" \
-            CURRENT_PROJECT_VERSION="${{ steps.version.outputs.build }}"
+            CURRENT_PROJECT_VERSION="${{ steps.version.outputs.build }}" \
+            CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $SIGNING_KEYCHAIN"
 
       - name: Pack archive for TestFlight upload
         run: |
@@ -217,8 +294,33 @@ jobs:
       - name: Remove signing keychain and .p12
         if: always()
         run: |
-          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
-          rm -f "$RUNNER_TEMP/dist.p12"
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          security delete-keychain "$keychain" 2>/dev/null || true
+          rm -f "$keychain" "$RUNNER_TEMP/dist.p12"
+          rm -rf "$RUNNER_TEMP/ios-signing-venv" "$RUNNER_TEMP/DerivedData"
+          keep=()
+          while IFS= read -r line; do
+            kc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+            if [ -n "$kc" ] && [ "$kc" != "$keychain" ] && [ -e "$kc" ]; then keep+=("$kc"); fi
+          done < <(security list-keychains -d user)
+          if [ "${#keep[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "${keep[@]}"
+          fi
+          for dir in \
+            "$HOME/Library/MobileDevice/Provisioning Profiles" \
+            "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            [ -d "$dir" ] || continue
+            for profile in "$dir"/*.mobileprovision; do
+              [ -f "$profile" ] || continue
+              name="$(security cms -D -i "$profile" 2>/dev/null | plutil -extract Name raw - 2>/dev/null || true)"
+              case "$name" in
+                "Mixdog CI App Store"|"Mixdog CI NotificationService App Store")
+                  rm -f "$profile"
+                  ;;
+              esac
+            done
+          done
 
       - name: Remove API key
         if: always()

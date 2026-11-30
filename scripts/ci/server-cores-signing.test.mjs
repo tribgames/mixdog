@@ -105,7 +105,7 @@ test('a release uploads the signed set’s bundles to its draft after checking t
   }
 });
 
-test('the Developer ID reaches only a GitHub-hosted macOS runner', () => {
+test('the Developer ID reaches only our macOS signing runner', () => {
   const holders = Object.entries(build.jobs).filter(([, job]) =>
     SECRETS.some((name) => JSON.stringify(job).includes(`secrets.${name}`))
   );
@@ -113,7 +113,7 @@ test('the Developer ID reaches only a GitHub-hosted macOS runner', () => {
     holders.map(([name]) => name),
     ['sign-darwin']
   );
-  for (const [name, job] of holders) assert.match(String(job['runs-on']), /^macos-(\d+|latest)(-[a-z]+)?$/, name);
+  for (const [name, job] of holders) assert.equal(job['runs-on'], 'mixdog-m4-gate', name);
 });
 
 // mixdogd may come from the project's own build machines: a program of the bundles must never run beside the
@@ -126,10 +126,14 @@ test('no step that runs a program of the bundles sees the Developer ID certifica
   assert.equal(importers.length, 1, 'one step imports the certificate');
   // It touches no bundle and hands the secrets to no later step.
   assert.doesNotMatch(importers[0].run, /server-cores|apps\/|GITHUB_ENV/);
-  const deletes = job.steps.find((step) => /security delete-keychain/.test(step.run ?? ''));
+  const deletes = job.steps.filter(
+    (step) => step.if === 'always()' && /security delete-keychain/.test(step.run ?? '')
+  );
   const starts = job.steps.filter((step) => /sign-server-cores\.mjs --start/.test(step.run ?? ''));
   assert.equal(starts.length, 1, 'one step runs the signed core');
   const at = (step) => job.steps.indexOf(step);
-  assert.ok(at(importers[0]) < at(deletes) && at(deletes) < at(starts[0]), 'the core starts once the keychain is gone');
-  assert.equal(deletes.if, 'always()', 'the keychain is deleted whatever the earlier steps did, so whenever the core starts it is gone');
+  assert.ok(
+    deletes.some((step) => at(importers[0]) < at(step) && at(step) < at(starts[0])),
+    'the core starts once an always() step has deleted the keychain'
+  );
 });

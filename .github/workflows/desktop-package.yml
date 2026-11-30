@@ -95,9 +95,38 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      - name: Prepare macOS PATH and keychain search list
+        if: inputs.platform == 'darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Added before setup-node so setup-node's architecture-matched Node stays ahead of Homebrew's arm64 node.
+          if [ -d /opt/homebrew/bin ]; then
+            echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          fi
+          root_certs=""
+          if [ -d "$ELECTRON_BUILDER_CACHE" ]; then
+            root_certs="$(cd "$ELECTRON_BUILDER_CACHE" && pwd -P)/electron-builder-root-certs.keychain"
+            if [ -e "$root_certs" ]; then
+              security delete-keychain "$root_certs" 2>/dev/null || true
+              rm -f "$root_certs"
+            fi
+          fi
+          keep=()
+          while IFS= read -r line; do
+            kc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+            [ -n "$kc" ] || continue
+            [ -n "$root_certs" ] && [ "$kc" = "$root_certs" ] && continue
+            [ -e "$kc" ] || continue
+            keep+=("$kc")
+          done < <(security list-keychains -d user)
+          if [ "${#keep[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "${keep[@]}"
+          fi
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
+          architecture: ${{ inputs.arch }}
       - name: Resolve package and runtime cache keys
         id: runtime-dependencies
         shell: bash
@@ -157,8 +186,8 @@ jobs:
           path: |
             ${{ env.ELECTRON_CACHE }}
             ${{ env.ELECTRON_BUILDER_CACHE }}
-          key: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
-          restore-keys: desktop-electron-${{ runner.os }}-${{ runner.arch }}-
+          key: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
+          restore-keys: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-
       # Skipped on darwin-x64: there the restore (~33s) and post-job save (~41s)
       # cost more than the install it would speed up.
       - name: Restore stable desktop npm downloads
@@ -166,7 +195,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.runtime-dependencies.outputs.npm_cache }}
-          key: desktop-npm-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
+          key: desktop-npm-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
       # The Windows runtime bundles the Chrome password importer, which
       # prepare-runtime builds from the pinned upstream Rust source: a sparse
       # clone plus two release cargo builds, ~230s of the ~280s Windows
@@ -585,6 +614,11 @@ jobs:
               if [ -n "${!name}" ]; then present=$((present + 1)); fi
             done
             if [ "$present" -eq 5 ]; then
+              app_builder_tmp="$RUNNER_TEMP/app-builder-tmp"
+              rm -rf "$app_builder_tmp"
+              mkdir -p "$app_builder_tmp"
+              export APP_BUILDER_TMP_DIR="$app_builder_tmp"
+              export TMPDIR="$app_builder_tmp"
               key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
               printf '%s\n' "$APPLE_API_KEY_P8" > "$key_path"
               chmod 600 "$key_path"
@@ -606,6 +640,48 @@ jobs:
           unset MAC_CERTIFICATE_P12_BASE64 MAC_CERTIFICATE_PASSWORD APPLE_API_KEY_P8
           echo "signed=$signed" >> "$GITHUB_OUTPUT"
           npx --no-install electron-builder --${{ inputs.target }} --${{ inputs.arch }} --publish never
+      - name: Clean up macOS signing material and keychain search list
+        if: always() && inputs.platform == 'darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dir="$RUNNER_TEMP/app-builder-tmp"
+          tmp_real=""
+          if [ -d "$tmp_dir" ]; then
+            tmp_real="$(cd "$tmp_dir" && pwd -P)"
+            while IFS= read -r -d '' kc; do
+              security delete-keychain "$kc" 2>/dev/null || true
+            done < <(find "$tmp_dir" -type f \( -name '*.keychain' -o -name '*.keychain-db' \) -print0)
+            rm -rf "$tmp_dir"
+          fi
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+          root_certs=""
+          if [ -d "$ELECTRON_BUILDER_CACHE" ]; then
+            root_certs="$(cd "$ELECTRON_BUILDER_CACHE" && pwd -P)/electron-builder-root-certs.keychain"
+            if [ -e "$root_certs" ]; then
+              security delete-keychain "$root_certs" 2>/dev/null || true
+              rm -f "$root_certs"
+            fi
+          fi
+          keep=()
+          while IFS= read -r line; do
+            kc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+            [ -n "$kc" ] || continue
+            [ -n "$root_certs" ] && [ "$kc" = "$root_certs" ] && continue
+            case "$kc" in
+              "$tmp_dir"/*) continue ;;
+            esac
+            if [ -n "$tmp_real" ]; then
+              case "$kc" in
+                "$tmp_real"/*) continue ;;
+              esac
+            fi
+            [ -e "$kc" ] || continue
+            keep+=("$kc")
+          done < <(security list-keychains -d user)
+          if [ "${#keep[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "${keep[@]}"
+          fi
       # The package the release ships, for linux-desktop-verify to launch, update
       # and run in distro containers (packages_prebuilt) instead of building a
       # second, different package from the same commit.

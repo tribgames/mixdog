@@ -7,8 +7,9 @@
 # verification calls this workflow with read access only. The inputs are the same in every job: the mixdogd artifacts of
 # mixdogd-build.yml, package-lock.json, node-pin.json and src/. The artifact name is unique per run, so
 # call this once per run.
-# With sign_darwin (the release), every Mach-O file of the two macOS bundles is signed once, on a hosted macOS
-# runner, before any package or the release takes them: the programs run on the Macs they are uploaded to.
+# With sign_darwin (the release), every Mach-O file of the two macOS bundles is signed once, on our macOS
+# signing runner (`mixdog-m4-gate`), before any package or the release takes them: the programs run on the Macs
+# they are uploaded to.
 name: server-cores-build
 
 on:
@@ -87,15 +88,16 @@ jobs:
           # github.event is the dispatch of a calling Deploy: a release rehearsal's artifacts (unmerged code) live one day.
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
-  # The Developer ID stays on a GitHub-hosted runner. Each package takes a signed macOS core for its own build of
-  # it only when the two are the same program apart from the signature (stage-core.mjs adoptServerCores).
-  # mixdogd may be built on the project's own machines: the certificate secrets are in the import step alone, no
-  # step that has the keychain runs a program of the bundles, and the signed core starts only once it is deleted.
+  # The Developer ID signs on our own macOS signing runner (`mixdog-m4-gate`, the single runner shared by signing
+  # jobs so they never run side by side). Each package takes a signed macOS core for its own build of it only when
+  # the two are the same program apart from the signature (stage-core.mjs adoptServerCores).
+  # The certificate secrets are in the import step alone, no step that has the keychain runs a program of the
+  # bundles, and the signed core starts only once the temporary keychain is deleted.
   sign-darwin:
     name: sign-darwin-server-cores
     needs: [server-cores]
     if: inputs.sign_darwin
-    runs-on: macos-15
+    runs-on: mixdog-m4-gate
     timeout-minutes: 30
     permissions:
       contents: read
@@ -107,6 +109,17 @@ jobs:
       - uses: ./.github/actions/assert-sha
         with:
           expected: ${{ inputs.ref || github.sha }}
+      - name: Sweep stale keychain search-list entries
+        run: |
+          set -euo pipefail
+          keep=()
+          while IFS= read -r line; do
+            kc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+            if [ -n "$kc" ] && [ -e "$kc" ]; then keep+=("$kc"); fi
+          done < <(security list-keychains -d user)
+          if [ "${#keep[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "${keep[@]}"
+          fi
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
@@ -115,10 +128,16 @@ jobs:
           name: server-cores-unsigned
           path: server-cores-in
       # GNU tar unpacks and packs the bundles, as on the Linux producer: macOS tar would also archive the files'
-      # extended attributes. `brew --prefix` names the directory whether or not the formula is installed.
+      # extended attributes. Homebrew on Apple Silicon lives under /opt/homebrew/bin and needs no sudo.
       - name: Take GNU tar for the bundles
         run: |
-          gnubin="$(brew --prefix gnu-tar)/libexec/gnubin"
+          set -euo pipefail
+          export PATH="/opt/homebrew/bin:$PATH"
+          gnubin="$(brew --prefix gnu-tar 2>/dev/null || true)/libexec/gnubin"
+          if [[ "$(PATH="$gnubin:$PATH" tar --version 2>&1)" != "tar (GNU tar) "* ]]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install gnu-tar
+            gnubin="$(brew --prefix gnu-tar)/libexec/gnubin"
+          fi
           if [[ "$(PATH="$gnubin:$PATH" tar --version 2>&1)" != "tar (GNU tar) "* ]]; then
             echo "::error title=No GNU tar::$gnubin holds no GNU tar; the bundles are packed with GNU tar only."
             exit 1
@@ -143,23 +162,54 @@ jobs:
             echo "::error title=Incomplete macOS signing secrets::Configure both MAC_CERTIFICATE_* secrets or neither."
             exit 1
           fi
-          # The .p12 goes into a keychain of this job the way electron-builder imports it for the app (decoded as it
-          # decodes CSC_LINK); the runner image holds the Developer ID intermediate certificate.
+          # The .p12 goes into a temporary keychain of this job (never the login keychain).
           keychain="$RUNNER_TEMP/developer-id.keychain-db"
+          security delete-keychain "$keychain" 2>/dev/null || true
+          rm -f "$keychain"
           keychain_password="$(openssl rand -base64 32)"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
-          node -e 'process.stdout.write(Buffer.from(process.env.MAC_CERTIFICATE_P12_BASE64, "base64"))' \
-            > "$RUNNER_TEMP/developer-id.p12"
+          (umask 077; node -e 'process.stdout.write(Buffer.from(process.env.MAC_CERTIFICATE_P12_BASE64, "base64"))' \
+            > "$RUNNER_TEMP/developer-id.p12")
           security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$MAC_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           rm -f "$RUNNER_TEMP/developer-id.p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / { print $2; exit }')"
+          kc_real="$(cd "$(dirname "$keychain")" && pwd -P)/$(basename "$keychain")"
+          keep=("$kc_real")
+          while IFS= read -r line; do
+            kc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+            [ -n "$kc" ] || continue
+            [ "$kc" = "$keychain" ] && continue
+            [ "$kc" = "$kc_real" ] && continue
+            [ -e "$kc" ] || continue
+            keep+=("$kc")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "${keep[@]}"
+          identity="$(security find-identity -v -p codesigning "$kc_real" | awk '/"Developer ID Application: / { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            # Supply Apple's Developer ID G2 intermediate in the temporary keychain when the runner lacks it.
+            ca_cert="$RUNNER_TEMP/DeveloperIDG2CA.cer"
+            curl -fsSL "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" -o "$ca_cert"
+            expected_sha256="f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a"
+            actual_sha256="$(shasum -a 256 "$ca_cert" | awk '{ print $1 }')"
+            if [ "$actual_sha256" != "$expected_sha256" ]; then
+              rm -f "$ca_cert"
+              echo "::error title=Developer ID intermediate digest mismatch::Expected $expected_sha256, got $actual_sha256"
+              exit 1
+            fi
+            security import "$ca_cert" -k "$kc_real" -t cert -f x509
+            rm -f "$ca_cert"
+            identity="$(security find-identity -v -p codesigning "$kc_real" | awk '/"Developer ID Application: / { print $2; exit }')"
+          fi
+          if [ -z "$identity" ]; then
+            security find-identity -p codesigning "$kc_real" || true
+            echo "::error title=No valid Developer ID identity::No valid Developer ID Application identity found in $kc_real (missing Developer ID Certification Authority intermediate or expired certificate)."
+            exit 1
+          fi
           {
             echo "signed=true"
-            echo "keychain=$keychain"
+            echo "keychain=$kc_real"
             echo "identity=$identity"
           } >> "$GITHUB_OUTPUT"
       # codesign and tar only: nothing of the bundles runs while the keychain is there.
@@ -176,11 +226,28 @@ jobs:
       - name: Delete the signing keychain
         if: always()
         run: |
-          if [ -e "$RUNNER_TEMP/developer-id.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/developer-id.keychain-db"; fi
-          rm -f "$RUNNER_TEMP/developer-id.p12"
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/developer-id.keychain-db"
+          security delete-keychain "$keychain" 2>/dev/null || true
+          rm -f "$keychain" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          keep=()
+          while IFS= read -r line; do
+            kc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+            if [ -n "$kc" ] && [ "$kc" != "$keychain" ] && [ -e "$kc" ]; then keep+=("$kc"); fi
+          done < <(security list-keychains -d user)
+          if [ "${#keep[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "${keep[@]}"
+          fi
       - name: Start the signed core of this runner's platform
         if: steps.certificate.outputs.signed == 'true'
-        run: node apps/desktop/scripts/sign-server-cores.mjs --start --server-cores=server-cores-signed
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/signed-core-home"
+          rm -rf "$home"
+          mkdir -p "$home"
+          trap 'rm -rf "$home"' EXIT
+          HOME="$home" MIXDOG_HOME="$home/.mixdog" \
+            node apps/desktop/scripts/sign-server-cores.mjs --start --server-cores=server-cores-signed
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: server-cores
