@@ -15,6 +15,8 @@ Esta versão compartilha a ordem da barra lateral de Sessões entre o desktop e 
 - Corrigido o problema em que a visualização de tela de uma aba do navegador no celular desconectava o desktop, fazendo com que a visualização nunca aparecesse (#445).
 - Corrigido o problema em que o login em conectores como o Capacities era recusado com `invalid_scope` (#444).
 - Corrigido o problema em que a lista Agentes em Workflows aparecia vazia quando as instruções dos agentes eram longas (#446).
+- Corrigido o problema em que remover um chip de anexo recolhia espaços repetidos na mensagem que estava sendo digitada (#447, obrigado a @22nsuk).
+- Corrigido o problema em que uma resposta da OpenAI era cortada quando começava logo antes do limite de 60 minutos da conexão (#449).
 - Corrigido o problema em que um Mac travava por dezenas de segundos quando vários documentos do Office eram convertidos ou pré-visualizados ao mesmo tempo.
 - Corrigido o problema em que o status da ferramenta em execução perdia o que uma ferramenta havia informado quando a próxima chamada de ferramenta começava.
 - Corrigido o problema em que o app iOS não foi atualizado com a 1.5.1; o build do TestFlight agora corresponde ao app Android.

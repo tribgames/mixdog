@@ -92,6 +92,9 @@ const ERROR_BODY_LIMIT: usize = 1024 * 1024;
 const ZSTD_MIN_BYTES: usize = 8 * 1024;
 /// zstd's default level, which `zlib.zstdCompress` uses.
 const ZSTD_LEVEL: i32 = 3;
+/// OpenAI ends a Responses WebSocket 60 minutes after it opened, and a response still streaming then is cut with
+/// `websocket_connection_limit_reached`. A socket of this age starts no new response: one started on it had five minutes left.
+const WS_REUSE_AGE: Duration = Duration::from_secs(55 * 60);
 /// `_openaiReqZstdLatch`: set once a request the backend refused (400/415) as compressed was accepted plain, after which
 /// no body of this process is compressed (Node's latch is module-wide, so it outlives the provider that set it).
 static ZSTD_LATCHED: AtomicBool = AtomicBool::new(false);
@@ -459,7 +462,7 @@ impl OpenAiAdapter {
             id,
             codec,
             policy: super::policy::retry_policy(),
-            keepalive: KeepaliveSchedule { ws: ws_ping, ..KeepaliveSchedule::SPEC },
+            keepalive: KeepaliveSchedule { ws: ws_ping, ..KeepaliveSchedule::SPEC }.with_ws_max_age(WS_REUSE_AGE),
             http: links.http,
             dial: links.dial,
             credentials: links.credentials,

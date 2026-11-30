@@ -16,6 +16,8 @@ Esta versión comparte el orden de la barra lateral de Sesiones entre el escrito
 - Se corrigió que la vista de pantalla de una pestaña del navegador en el teléfono desconectara el escritorio, impidiendo que la vista apareciera (#445).
 - Se corrigió que el inicio de sesión en conectores como Capacities fuera rechazado con `invalid_scope` (#444).
 - Se corrigió que la lista Agentes en Workflows apareciera vacía cuando las instrucciones de los agentes eran largas (#446).
+- Se corrigió que al eliminar un chip de archivo adjunto se contrajeran los espacios repetidos en el mensaje que se estaba escribiendo (#447, gracias a @22nsuk).
+- Se corrigió que una respuesta de OpenAI se cortara cuando comenzaba justo antes del límite de 60 minutos de la conexión (#449).
 - Se corrigió que un Mac se congelara durante decenas de segundos al convertir o previsualizar varios documentos de Office a la vez.
 - Se corrigió que el estado de la herramienta en ejecución perdiera lo que una herramienta había informado al iniciarse la siguiente llamada a una herramienta.
 - Se corrigió que la app de iOS no se actualizara con 1.5.1; la compilación de TestFlight ahora coincide con la app de Android.
