@@ -41,33 +41,33 @@ export const SYSTEMS = [
     os: 'linux',
     runner: 'ubuntu-22.04',
     buildRunner: 'mixdog-pc-linux',
-    testsOnBuildRunner: true,
+    testRunner: 'mixdog-pc-linux',
     nextest: 'linux',
     exe: '',
     maxLegs: 6,
     testsPerLeg: 3000,
   },
   // The macOS archive is built on the project's own M4 (ten cores; the hosted runner's three took 36-40 minutes, run
-  // 46049828800) and its tests run there too, in one leg after the build (`testsOnBuildRunner`): an account runs five hosted
+  // 46049828800) and its tests run there too, in one leg after the build (`testRunner`): an account runs five hosted
   // macOS jobs at once, and the three hosted legs waited 10-16 minutes for a slot behind the gate's other macOS jobs (run
   // 46419042163). With the M4 off, the hosted legs, which answer at the path the M4 checks out at (release-gate.yml, "Give
   // the checkout the path the macOS archive was built at").
   {
     os: 'macos',
     runner: 'macos-15',
-    buildRunner: 'mixdog-m4-gate',
-    testsOnBuildRunner: true,
+    buildRunner: 'mixdog-m4-build',
+    testRunner: 'mixdog-m4-build',
     nextest: 'mac',
     exe: '',
     maxLegs: 3,
   },
-  // The Windows archive is built on the project's own PC (twenty cores; the hosted runner's four took 24-29 minutes), at
-  // D:\a\mixdog\mixdog, the hosted runner's own checkout path.
+  // The Windows archive is built on the hosted windows-2022 runner (leaving the PC's Windows side free for mixdogd-build
+  // on mixdog-pc2) through a junction at C:\a\mixdog\mixdog so the archive runs on mixdog-pc without touching drive D
+  // (release-gate.yml, "Give the checkout the path the Windows archive was built at"); its tests run in one leg on mixdog-pc.
   {
     os: 'windows',
     runner: 'windows-2022',
-    buildRunner: 'mixdog-pc',
-    testsOnBuildRunner: true,
+    testRunner: 'mixdog-pc',
     nextest: 'windows-tar',
     exe: '.exe',
     maxLegs: 6,
@@ -318,14 +318,16 @@ const DOCTEST_DIRS = JSON.parse(
 
 // Where the macOS jobs outside the core's matrices run while the project's own Mac is on (GitHub's macOS runners are few: a
 // job waiting for one was cancelled unacquired, run 46456221656, and a release failed for it): the runner that built the
-// archive, for the job that reads it in place (core-pg-macos), and the Mac's two other runners.
-const OWN_MACS = { macos_gate: 'mixdog-m4-gate', macos_side: 'mixdog-m4-build', macos_side2: 'mixdog-m4-build2' };
+// archive, for the job that reads it in place (core-pg-macos), and the Mac's second build runner for the remaining gate jobs.
+// `mixdog-m4-gate` is reserved for signing and packaging, except `core-real (macos)` below.
+const OWN_MACS = { macos_gate: 'mixdog-m4-build', macos_side: 'mixdog-m4-build2' };
 
 // core-real's systems, with the target of the shipped mixdogd the release's call boots (release.yml `mixdogd`).
 const REAL = {
   linux: { runner: 'ubuntu-22.04', unix: true, target: 'x86_64-unknown-linux-gnu' },
-  // On the Mac's runner that builds no arm64 mixdogd (mixdogd-build.yml `own`): the job waits for a release's.
-  macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-build', unix: true, target: 'aarch64-apple-darwin' },
+  // On mixdog-m4-gate (the one gate job allowed there): on mixdog-m4-build2 it could take the runner before release.yml's
+  // aarch64 mixdogd leg and deadlock waiting for its artifact; holding mixdog-m4-gate only delays the iOS archive.
+  macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-gate', unix: true, target: 'aarch64-apple-darwin' },
   windows: { runner: 'windows-2022', unix: false, target: 'x86_64-pc-windows-msvc' },
 };
 function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems, ownMachines }) {
@@ -335,23 +337,23 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
   const wantsDaemon = (system) =>
     ((mixdogdDev || entry) && system.os === 'linux') || (mixdogdWindows && system.os === 'windows');
   const mixdogd = SYSTEMS.filter(wantsDaemon).map(
-    ({ maxLegs, testsPerLeg, buildRunner, testsOnBuildRunner, ...system }) => system
+    ({ maxLegs, testsPerLeg, buildRunner, testRunner, ...system }) => system
   );
   // One test job per system, each needing only its own system's archive.
   const test = {};
   const build = {};
-  for (const { maxLegs, testsPerLeg = TESTS_PER_LEG, buildRunner, testsOnBuildRunner = false, ...system } of SYSTEMS) {
+  for (const { maxLegs, testsPerLeg = TESTS_PER_LEG, buildRunner, testRunner, ...system } of SYSTEMS) {
     const on = scope !== 'none' && systems.includes(system.os);
-    const own = ownMachines.includes(buildRunner);
+    const buildOwn = Boolean(buildRunner) && ownMachines.includes(buildRunner);
     // One build of the selection per system, on one runner.
-    const runner = own ? buildRunner : system.runner;
+    const runner = buildOwn ? buildRunner : system.runner;
     build[system.os] = on ? [{ os: system.os, runner }] : [];
-    // The machine that built the archive runs every test of it in one leg: it is one runner, so more legs would only queue.
-    const there = own && testsOnBuildRunner;
-    const legs = !on ? 0 : there ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
+    // An own test runner runs every test of its system in one leg: it is one runner, so more legs would only queue.
+    const testOwn = Boolean(testRunner) && ownMachines.includes(testRunner);
+    const legs = !on ? 0 : testOwn ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
     test[system.os] = Array.from({ length: legs }, (_, index) => ({
       ...system,
-      runner: there ? buildRunner : system.runner,
+      runner: testOwn ? testRunner : system.runner,
       part: index + 1,
       of: legs,
     }));
@@ -361,11 +363,11 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
   const daemonMatrixFor = (os, wanted) => {
     if (!wanted) return [];
     const system = SYSTEMS.find((entry) => entry.os === os);
-    const archiveOnOwn = build[os].some((entry) => entry.runner === system.buildRunner);
+    const archiveOnOwn = Boolean(system.buildRunner) && build[os].some((entry) => entry.runner === system.buildRunner);
     return [
       {
         os: system.os,
-        runner: !archiveOnOwn && ownMachines.includes(system.buildRunner) ? system.buildRunner : system.runner,
+        runner: !archiveOnOwn && system.buildRunner && ownMachines.includes(system.buildRunner) ? system.buildRunner : system.runner,
         exe: system.exe,
       },
     ];
@@ -556,7 +558,9 @@ export function selectCore({
     .flatMap((crate) => crate.requiredFeatures.map((feature) => `${crate.name}/${feature}`))
     .join(',');
   const pgProfiles = pgProfilesOf(selected);
-  const [linuxSystem] = SYSTEMS.filter((system) => system.os === 'linux').map(({ maxLegs, buildRunner, ...system }) => system);
+  const [linuxSystem] = SYSTEMS.filter((system) => system.os === 'linux').map(
+    ({ maxLegs, buildRunner, testRunner, ...system }) => system
+  );
   const pgMatrix = pgProfiles.map((profile) => ({ ...linuxSystem, profile }));
   // The full gate tests on the three systems; a push and a pull request on Linux.
   const systems = all ? SYSTEMS.map((system) => system.os) : ['linux'];
@@ -579,13 +583,11 @@ export function selectCore({
   const lint =
     scope === 'none'
       ? []
-      : // The Mac that runs the macOS tests checks macOS too, one job after another: a hosted macOS runner is not always to be
-        // had, and beside the tests, on the Mac's other runner, the check took the processors a test of live connections
-        // needed (run 46463257833). Linux and Windows are checked on hosted runners: on the PC the check took the runner
-        // the archive build was waiting for (run 46478208640).
-        SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner, buildRunner }) => ({
+      : // macOS lint runs on the M4's second build runner (`mixdog-m4-build2`), never on the archive build's runner
+        // (`mixdog-m4-build`), so it never delays core-build-macos. Linux and Windows are checked on hosted runners.
+        SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner }) => ({
           os,
-          runner: os === 'macos' && ownMachines.includes(buildRunner) ? buildRunner : runner,
+          runner: os === 'macos' && ownMachines.includes(OWN_MACS.macos_side) ? OWN_MACS.macos_side : runner,
         }));
   // The doctest packages (coverage/plan.json rust.doctests) the selection holds.
   const doctests = selected.filter((crate) => DOCTEST_DIRS.includes(crate.dir)).map((crate) => crate.name);

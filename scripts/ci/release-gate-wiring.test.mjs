@@ -1875,3 +1875,109 @@ test('release-gate.yml: `changes` resolves a partial selection against the whole
   // no job builds part of an archive or merges one
   for (const name of Object.keys(gate.jobs)) assert.doesNotMatch(name, /merge|half/, name);
 });
+
+test('kept build folders survive lockfile changes, libvpx builds in parallel, macOS uploads its archive, core-lint keeps target outside checkout, and PC avoids drive D', () => {
+  const mixdogdBuild = parse(read('.github/workflows/mixdogd-build.yml'));
+  const linuxBuildScript = read('apps/desktop/scripts/linux-build-core-old-glibc.sh');
+
+  // Kept build folder stamps must depend on compiler/image only (not Cargo.lock / cargo-cache-key.mjs)
+  for (const [label, step] of [
+    [
+      'mixdogd-build.yml#build',
+      stepsOf(mixdogdBuild.jobs.build).find((s) => /\.build-stamp/.test(s.run ?? '')),
+    ],
+    [
+      'release-gate.yml#core-build-linux',
+      stepsOf(gate.jobs['core-build-linux']).find((s) => /\.build-stamp/.test(s.run ?? '')),
+    ],
+    [
+      'release-gate.yml#mixdogd-linux',
+      stepsOf(gate.jobs['mixdogd-linux']).find((s) => /\.build-stamp/.test(s.run ?? '')),
+    ],
+    [
+      'release-gate.yml#mixdogd-windows',
+      stepsOf(gate.jobs['mixdogd-windows']).find((s) => /\.build-stamp/.test(s.run ?? '')),
+    ],
+    [
+      'release-gate.yml#core-lint',
+      stepsOf(gate.jobs['core-lint']).find((s) => /\.build-stamp/.test(s.run ?? '')),
+    ],
+  ]) {
+    assert.ok(step, `${label} has a .build-stamp step`);
+    assert.doesNotMatch(step.run, /cargo-cache-key|cargo-lock\.outputs\.key|Cargo\.lock/, `${label} stamp ignores Cargo.lock`);
+    assert.match(step.run, /rustc\b.*--version/, `${label} stamp tracks compiler version`);
+  }
+  const lintTargetStep = stepsOf(gate.jobs['core-lint']).find((s) => /CARGO_TARGET_DIR=/.test(s.run ?? ''));
+  assert.ok(lintTargetStep, 'core-lint keeps its target folder outside the checkout on self-hosted runners');
+  assert.equal(lintTargetStep.if, "runner.environment == 'self-hosted'");
+  assert.match(lintTargetStep.run, /\$HOME\/mixdog-lint-build\/target-/);
+  const linuxContainerStep = stepsOf(mixdogdBuild.jobs.build).find((s) =>
+    /linux-build-core-old-glibc\.sh/.test(s.run ?? '')
+  );
+  assert.doesNotMatch(
+    linuxContainerStep.run,
+    /cargo-lock\.outputs\.key|cargo-cache-key/,
+    'Linux container build stamp ignores Cargo.lock'
+  );
+  assert.match(linuxContainerStep.run, /MIXDOG_BUILD_STAMP=\$IMAGE/);
+  assert.match(linuxBuildScript, /stamp="\$MIXDOG_BUILD_STAMP \$\(rustc --version\)"/);
+
+  // x86_64 macOS libvpx source build runs make across all cores
+  const nativeBuildStep = stepsOf(mixdogdBuild.jobs.build).find((s) => s.name === 'Build the programs');
+  assert.match(nativeBuildStep.run, /export CHOST=x86_64-apple-darwin19\s+export MAKEFLAGS="-j\$\(sysctl -n hw\.ncpu\)"/);
+
+  // macOS archive build still uploads core-tests.tar.zst so overlapping full gates can recover via download
+  const archiveUpload = stepsOf(gate.jobs['core-build-macos']).find((s) => s.name === 'Upload the test archive');
+  assert.equal(archiveUpload.if, undefined);
+
+  // Self-hosted PC never touches drive D; hosted Windows builds/tests/lists use the C:\a\mixdog\mixdog junction
+  for (const jobName of ['core-build-windows', 'mixdogd-windows', 'core-lint']) {
+    const driveDStep = stepsOf(gate.jobs[jobName]).find((s) => s.name === 'Put the Rust homes on drive D (Windows)');
+    assert.ok(driveDStep, `${jobName} has drive D step`);
+    assert.match(driveDStep.if, /runner\.environment == 'github-hosted'/, `${jobName} never sets drive D on self-hosted PC`);
+  }
+  for (const jobName of ['core-build-windows', 'core-tests-windows', 'core-list-windows']) {
+    const pathStep = stepsOf(gate.jobs[jobName]).find(
+      (s) => s.name === 'Give the checkout the path the Windows archive was built at'
+    );
+    assert.ok(pathStep, `${jobName} maps hosted checkout to C:\\a\\mixdog\\mixdog`);
+    assert.equal(pathStep.if, "runner.os == 'Windows' && runner.environment == 'github-hosted'");
+    assert.match(pathStep.run, /C:\\a\\mixdog\\mixdog/);
+  }
+
+  // Only core-real (macos) can route to mixdog-m4-gate (via core_real_matrix); no static gate job targets it
+  for (const [name, job] of Object.entries(gate.jobs))
+    assert.doesNotMatch(String(job['runs-on'] ?? ''), /mixdog-m4-gate/, `${name} must not target mixdog-m4-gate`);
+
+  // Behavioral check: the kept build folder stamp survives a Cargo.lock change and empties on a compiler change
+  const stampStep = stepsOf(gate.jobs['core-build-linux']).find((s) => /\.build-stamp/.test(s.run ?? ''));
+  const dir = mkdtempSync(join(tmpdir(), 'build-stamp-'));
+  const slash = (p) => p.replaceAll('\\', '/');
+  try {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(dir, 'native/core/target'), { recursive: true });
+    writeFileSync(join(bin, 'rustc'), '#!/bin/sh\necho "$FAKE_RUSTC_VERSION"\n', { mode: 0o755 });
+    const scriptPath = join(dir, 'stamp.sh');
+    writeFileSync(scriptPath, stampStep.run);
+    const runStamp = (version) =>
+      execFileSync(bashPath(), [slash(scriptPath)], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${bin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
+          FAKE_RUSTC_VERSION: version,
+        },
+      });
+    runStamp('rustc 1.99.1 (abc)');
+    writeFileSync(join(dir, 'native/core/target/kept.rlib'), 'compiled');
+    writeFileSync(join(dir, 'native/core/Cargo.lock'), 'changed-lockfile-with-memchr');
+    runStamp('rustc 1.99.1 (abc)');
+    assert.equal(existsSync(join(dir, 'native/core/target/kept.rlib')), true, 'lockfile change keeps compiled target');
+    runStamp('rustc 1.99.2 (def)');
+    assert.equal(existsSync(join(dir, 'native/core/target/kept.rlib')), false, 'compiler change empties target');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

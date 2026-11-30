@@ -432,7 +432,7 @@ function parentLinkProblems({ path, leg, slot, env, actual, parent, fail }) {
 
 /**
  * The plan legs a receipt's leg discharges: the leg itself, or, for the one leg of a system whose machine ran every partition of
- * its tests (core-select.mjs `testsOnBuildRunner`: `<os>/<job>/1of1` where the plan declares `<os>/<job>/NofM`), each of them:
+ * its tests (core-select.mjs `testRunner`: `<os>/<job>/1of1` where the plan declares `<os>/<job>/NofM`), each of them:
  * it ran, and reports, what all of them would have.
  */
 function legsOf(planLegs, id) {

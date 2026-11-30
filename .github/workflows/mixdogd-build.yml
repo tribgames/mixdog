@@ -135,12 +135,11 @@ jobs:
           # cargo and node on Windows read the C:/... form, not Git Bash's /c/... one.
           if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
           echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
-      # The kept build folder holds what one compiler built of one set of third-party packages: a build with another reads none
-      # of it, so the folder is emptied then, and the machine holds one build folder's worth.
-      - name: Empty the kept build folder when the compiler or the third-party packages changed (the project's own machine)
+      # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
+      - name: Empty the kept build folder when the compiler changed (the project's own machine)
         if: ${{ !matrix.image && runner.environment == 'self-hosted' }}
         run: |
-          stamp="$(rustc +1.99.1 --version) ${{ steps.cargo-lock.outputs.key }}"
+          stamp="$(rustc +1.99.1 --version)"
           if [[ -d "$CARGO_TARGET_DIR" && "$(cat "$CARGO_TARGET_DIR/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$CARGO_TARGET_DIR"; fi
           mkdir -p "$CARGO_TARGET_DIR"
           printf '%s' "$stamp" > "$CARGO_TARGET_DIR/.build-stamp"
@@ -199,6 +198,7 @@ jobs:
             # libvpx's configure takes its architecture from `uname -m` for every Darwin from 20 on and x86_64 for those
             # before (build/make/configure.sh, process_common_toolchain): named Darwin 19, it builds for the target.
             export CHOST=x86_64-apple-darwin19
+            export MAKEFLAGS="-j$(sysctl -n hw.ncpu)"
           fi
           cargo build --locked --release --manifest-path native/core/Cargo.toml -p mixdog-cli --bin mixdogd -p mixdog-askpass --bin mixdog-askpass --target ${{ matrix.target }}
           cargo build --locked --release --manifest-path native/core/Cargo.toml -p mixdog-entry --bin mixdog --target ${{ matrix.target }}
@@ -242,11 +242,10 @@ jobs:
           keep="$RUNNER_TEMP"
           target=()
           if [ "$OWN_MACHINE" = true ]; then
-            # The build folder stays for the next run; the script empties it when what it was built of changes.
+            # The build folder stays for the next run; the script empties it only when the container image or rustc changes.
             keep="$HOME/mixdog-release-build"
             mkdir -p "$keep/target-${{ matrix.target }}"
-            stamp="$IMAGE ${{ steps.cargo-lock.outputs.key }} $(sha256sum apps/desktop/scripts/linux-build-core-old-glibc.sh | cut -d' ' -f1)"
-            target=(-v "$keep/target-${{ matrix.target }}:/tmp/target" -e "MIXDOG_BUILD_STAMP=$stamp")
+            target=(-v "$keep/target-${{ matrix.target }}:/tmp/target" -e "MIXDOG_BUILD_STAMP=$IMAGE")
           fi
           mkdir -p out "$keep/cargo-registry" "$keep/cargo-git"
           docker run --rm -e MIXDOG_GOOGLE_OAUTH_CLIENT_ID -e MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET \

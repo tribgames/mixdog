@@ -29,12 +29,12 @@ if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
 fi
 export RUSTFLAGS="-C link-arg=-Wl,--build-id=sha1"
 export CARGO_TARGET_DIR=/tmp/target
-# The project's own machine mounts a build folder it keeps at /tmp/target and names what that folder was built of (the
-# image, the third-party packages, this script): with another name nothing in it is read again, so it is emptied here,
-# where its files are this user's.
+# The project's own machine mounts a build folder it keeps at /tmp/target and names the container image; empty it only when
+# the image or rustc changes (cargo already rebuilds what Cargo.lock changed).
 if [ -n "${MIXDOG_BUILD_STAMP:-}" ]; then
-	if [ "$(cat /tmp/target/.build-stamp 2>/dev/null)" != "$MIXDOG_BUILD_STAMP" ]; then find /tmp/target -mindepth 1 -delete; fi
-	printf '%s' "$MIXDOG_BUILD_STAMP" >/tmp/target/.build-stamp
+	stamp="$MIXDOG_BUILD_STAMP $(rustc --version)"
+	if [ "$(cat /tmp/target/.build-stamp 2>/dev/null)" != "$stamp" ]; then find /tmp/target -mindepth 1 -delete; fi
+	printf '%s' "$stamp" >/tmp/target/.build-stamp
 fi
 # The prebuilt static libvpx is published per Ubuntu release, which this container is not: the oldest one is named.
 # A symbol it needed past glibc 2.28 would fail the link here.

@@ -149,7 +149,6 @@ jobs:
       # (core-select.mjs OWN_MACS).
       macos_gate: ${{ steps.core.outputs.macos_gate || 'macos-15' }}
       macos_side: ${{ steps.core.outputs.macos_side || 'macos-15' }}
-      macos_side2: ${{ steps.core.outputs.macos_side2 || 'macos-15' }}
       store_key_mixdogd_dev: ${{ steps.core.outputs.store_key_mixdogd_dev }}
       store_key_mixdogd: ${{ steps.core.outputs.store_key_mixdogd }}
       store_key_relay: ${{ steps.core.outputs.store_key_relay }}
@@ -770,7 +769,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-22.04, macos-15, windows-2022]
-    runs-on: ${{ matrix.runner == 'macos-15' && needs.changes.outputs.macos_side2 || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-15' && needs.changes.outputs.macos_side || matrix.runner }}
     env:
       MIXDOG_LEG: ${{ format('{0}/computer/1of1', startsWith(matrix.runner, 'ubuntu') && 'linux' || startsWith(matrix.runner, 'macos') && 'macos' || 'windows') }}
       MIXDOG_LEG_OS: ${{ startsWith(matrix.runner, 'ubuntu') && 'linux' || startsWith(matrix.runner, 'macos') && 'macos' || 'windows' }}
@@ -1656,7 +1655,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-22.04, macos-15, windows-2022]
-    runs-on: ${{ matrix.runner == 'macos-15' && needs.changes.outputs.macos_side2 || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-15' && needs.changes.outputs.macos_side || matrix.runner }}
     env:
       MIXDOG_LEG: ${{ format('{0}/spawn/1of1', startsWith(matrix.runner, 'ubuntu') && 'linux' || startsWith(matrix.runner, 'macos') && 'macos' || 'windows') }}
       MIXDOG_LEG_OS: ${{ startsWith(matrix.runner, 'ubuntu') && 'linux' || startsWith(matrix.runner, 'macos') && 'macos' || 'windows' }}
@@ -2177,12 +2176,11 @@ jobs:
       # for it.
       - name: Check that the build is a clean checkout
         run: node scripts/ci/check-clean-checkout.mjs --build
-      # Windows: the checkout, and with it the target folder, is on D:, the runner's local disk; the Rust homes (the registry the
-      # build reads, the toolchain) move there from C:, the slower system disk. A ReFS Dev Drive needs Windows build 22621
-      # (`Format-Volume -DevDrive`), which windows-2022 is not; uv measured a plain ReFS volume no faster than D:.
+      # Hosted Windows: the checkout, and with it the target folder, is on D:, the runner's local disk; the Rust homes (the
+      # registry the build reads, the toolchain) move there from C:, the slower system disk. Never used on the self-hosted PC.
       - &rust-homes-on-d
         name: Put the Rust homes on drive D (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: bash
         run: |
           printf 'CARGO_HOME=D:\\.cargo\nRUSTUP_HOME=D:\\.rustup\n' >> "$GITHUB_ENV"
@@ -2210,13 +2208,11 @@ jobs:
             core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
             core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       - uses: ./.github/actions/install-nextest
-      # The kept build folder holds what one compiler built of one set of third-party packages (the lock without the workspace's
-      # own version, which a release rewrites): a build with another compiler or set reads none of it, so the folder is emptied
-      # then, and a machine holds one build folder's worth, not one for every toolchain and lock it has seen.
-      - name: Empty the kept build folder when the compiler or the third-party packages changed (the project's own machine)
+      # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
+      - name: Empty the kept build folder when the compiler changed (the project's own machine)
         if: runner.environment == 'self-hosted'
         run: |
-          stamp="$(rustc --version) $(node scripts/cargo-cache-key.mjs native/core/Cargo.lock)"
+          stamp="$(rustc --version)"
           if [[ -d native/core/target && "$(cat native/core/target/.build-stamp 2>/dev/null)" != "$stamp" ]]; then rm -rf native/core/target; fi
           mkdir -p native/core/target
           printf '%s' "$stamp" > native/core/target/.build-stamp
@@ -2233,6 +2229,18 @@ jobs:
       # ships, nor core-real's or the dev daemon's mixdogd, is built through it, and core-lint compiles the same selection on
       # plain stable on each system the archive is for.
       - uses: ./.github/actions/rustc-threads
+      # The PC checks out at C:\a\mixdog\mixdog (no drive D), while hosted Windows checks out at D:\a\mixdog\mixdog.
+      # Archiving through a junction at C:\a\mixdog\mixdog bakes the PC's path into env!("CARGO_MANIFEST_DIR") while keeping
+      # build I/O on D:; hosted core-tests and core-list create the same junction so both machines run the same archive.
+      - &windows-build-path
+        name: Give the checkout the path the Windows archive was built at
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          mkdir -p /c/a/mixdog
+          if [[ ! -e /c/a/mixdog/mixdog ]]; then
+            cmd.exe //c mklink //J 'C:\a\mixdog\mixdog' "$(cygpath -w "$GITHUB_WORKSPACE")"
+          fi
       - name: Build the test binaries once (nextest archive)
         env:
           # The selection `changes` resolved against the whole build (core_build_args, core_build_features), which core-lint also
@@ -2242,9 +2250,14 @@ jobs:
         run: |
           features=()
           if [[ -n "$FEATURES" ]]; then features=(--features "$FEATURES"); fi
+          run=()
+          if [[ "$RUNNER_OS" == Windows && "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            # Git Bash `cd` dereferences Windows junctions; Node's spawnSync cwd preserves C:\a\mixdog\mixdog in CARGO_MANIFEST_DIR.
+            run=(node -e 'process.exit(require("child_process").spawnSync(process.argv[1], process.argv.slice(2), { cwd: "C:\\a\\mixdog\\mixdog\\native\\core", stdio: "inherit" }).status ?? 1)' --)
+          fi
           # shellcheck disable=SC2086
           cd native/core
-          cargo nextest archive --manifest-path Cargo.toml --locked --timings $ARCHIVE_ARGS "${features[@]}" --archive-file ../../core-tests.tar.zst
+          "${run[@]}" cargo nextest archive --manifest-path Cargo.toml --locked --timings $ARCHIVE_ARGS "${features[@]}" --archive-file ../../core-tests.tar.zst
           # Which run's archive the kept checkout holds: the test leg that runs here reads it in place (core-tests).
           printf '%s' "$GITHUB_RUN_ID" > ../../core-tests.run
       # When each unit compiled and how many ran at once (cargo --timings): the split of this build between the libraries, the
@@ -2322,12 +2335,12 @@ jobs:
   # core-build rather than after the archive in the same job: that order held every consumer of the archive and of the daemon
   # behind both builds (run 44930949033: 7.8 min Linux, 12.3 min Windows after the archive).
   #
-  # `mixdogd-linux` and `mixdogd-windows` each build on the project's own runner (`mixdog-pc-linux` / `mixdog-pc`,
-  # core-select.mjs `mixdogd_matrix_<os>`) on pushes and non-fork runs while that runner is online and not already used by
-  # `core-build-<os>` (keeping its build folder across runs as `core-build-<os>` does); on GitHub-hosted runners each
-  # restores its own `mixdogd-deps-<os>-*` cache first (falling back to `core-deps-<os>-*`) and saves pruned third-party
-  # dependencies on `main` under `mixdogd-deps-<os>-*` so no `core-build` or `core-doctests` job can ever take a partial
-  # entry as a hit.
+  # `mixdogd-linux` builds on the project's own runner (`mixdog-pc-linux`, core-select.mjs `mixdogd_matrix_linux`) on pushes
+  # and non-fork runs while that runner is online and not already used by `core-build-linux` (keeping its build folder across
+  # runs as `core-build-linux` does); `mixdogd-windows` stays on `windows-2022` so the PC's Windows side is free for
+  # `mixdogd-build.yml` on `mixdog-pc2`. On GitHub-hosted runners each restores its own `mixdogd-deps-<os>-*` cache first
+  # (falling back to `core-deps-<os>-*`) and saves pruned third-party dependencies on `main` under `mixdogd-deps-<os>-*` so no
+  # `core-build` or `core-doctests` job can ever take a partial entry as a hit.
   #
   # The three programs of one set of inputs are the same programs: they are kept in a store keyed by those inputs
   # (core-select.mjs store_key_mixdogd_dev: every tracked core input but the crates this build does not compile) and built only
@@ -2395,11 +2408,11 @@ jobs:
             core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
             core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       # Same stamp as core-build-steps, so core-build-linux and mixdogd-linux share the kept build folder on mixdog-pc-linux
-      # and empty it only when the compiler or third-party packages change.
-      - name: Empty the kept build folder when the compiler or the third-party packages changed (the project's own machine)
+      # and empty it only when the compiler changes.
+      - name: Empty the kept build folder when the compiler changed (the project's own machine)
         if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
         run: |
-          stamp="$(rustc --version) $(node scripts/cargo-cache-key.mjs native/core/Cargo.lock)"
+          stamp="$(rustc --version)"
           if [[ -d native/core/target && "$(cat native/core/target/.build-stamp 2>/dev/null)" != "$stamp" ]]; then rm -rf native/core/target; fi
           mkdir -p native/core/target
           printf '%s' "$stamp" > native/core/target/.build-stamp
@@ -2484,9 +2497,9 @@ jobs:
       - name: Check that the build is a clean checkout
         if: steps.store.outputs.cache-hit != 'true'
         run: node scripts/ci/check-clean-checkout.mjs --build
-      # The entries core-build and mixdogd-windows save hold the Windows registry from D: (the cache's paths are part of its key).
+      # The entries core-build and mixdogd-windows save hold the hosted Windows registry from D: (never used on the PC).
       - name: Put the Rust homes on drive D (Windows)
-        if: runner.os == 'Windows' && steps.store.outputs.cache-hit != 'true'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true'
         shell: bash
         run: |
           printf 'CARGO_HOME=D:\\.cargo\nRUSTUP_HOME=D:\\.rustup\n' >> "$GITHUB_ENV"
@@ -2517,12 +2530,11 @@ jobs:
             mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
             core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
             core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
-      # Same stamp as core-build-steps, so core-build-windows and mixdogd-windows share the kept build folder on mixdog-pc
-      # and empty it only when the compiler or third-party packages change.
-      - name: Empty the kept build folder when the compiler or the third-party packages changed (the project's own machine)
+      # Same stamp as core-build-steps, emptying a kept build folder only when the compiler changes.
+      - name: Empty the kept build folder when the compiler changed (the project's own machine)
         if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
         run: |
-          stamp="$(rustc --version) $(node scripts/cargo-cache-key.mjs native/core/Cargo.lock)"
+          stamp="$(rustc --version)"
           if [[ -d native/core/target && "$(cat native/core/target/.build-stamp 2>/dev/null)" != "$stamp" ]]; then rm -rf native/core/target; fi
           mkdir -p native/core/target
           printf '%s' "$stamp" > native/core/target/.build-stamp
@@ -2680,6 +2692,7 @@ jobs:
         run: |
           mkdir -p /Users/Shared/mixdog-ci/mixdog
           ln -s "$GITHUB_WORKSPACE" /Users/Shared/mixdog-ci/mixdog/mixdog
+      - *windows-build-path
       # The machine that built this run's archive has it in its checkout: fetching it back took 13 minutes there (run
       # 46437014727), longer than its tests.
       - &built-here
@@ -2815,6 +2828,7 @@ jobs:
           node-version: "22"
       - uses: ./.github/actions/install-nextest
       - *macos-build-path
+      - *windows-build-path
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: core-tests-${{ env.GATE_KEY }}-${{ matrix.os }}
@@ -3258,8 +3272,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref || github.sha }}
-          # The machine that built the archive checks in the same checkout, whose build folder it keeps (core-build's first step).
-          clean: ${{ runner.environment == 'github-hosted' }}
       - name: Check that the build is a clean checkout
         run: node scripts/ci/check-clean-checkout.mjs --build
       - *rust-homes-on-d
@@ -3271,6 +3283,33 @@ jobs:
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
           components: clippy
+      # Keep the check target folder outside the checkout on the project's own machine: other jobs on mixdog-m4-build2
+      # run a clean checkout that would delete native/core/target.
+      - name: Keep the check build folder outside the checkout (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        run: |
+          kept="$HOME/mixdog-lint-build/target-${{ matrix.os }}"
+          if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
+          echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
+      # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
+      - name: Empty the kept build folder when the compiler changed (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        run: |
+          stamp="$(rustc --version)"
+          if [[ -d "$CARGO_TARGET_DIR" && "$(cat "$CARGO_TARGET_DIR/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$CARGO_TARGET_DIR"; fi
+          mkdir -p "$CARGO_TARGET_DIR"
+          printf '%s' "$stamp" > "$CARGO_TARGET_DIR/.build-stamp"
+      # A crate cargo finds fresh is not handed to the wrapper again, so a warning it had would not be reported: the kept
+      # folder holds the third-party dependencies only, as the hosted runner's entry does.
+      - name: Keep only the third-party dependencies in the kept build folder (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        working-directory: native/core
+        run: |
+          set -euo pipefail
+          packages=$(cargo metadata --locked --no-deps --format-version 1 \
+            | node -e 'let text = ""; process.stdin.on("data", (part) => (text += part)).on("end", () => console.log(JSON.parse(text).packages.map((pkg) => `-p ${pkg.name}`).join(" ")))')
+          # shellcheck disable=SC2086
+          cargo clean --locked $packages
       # A hosted runner's entry only: the project's own machine keeps its build folder.
       - name: Restore the checked dependencies
         id: deps
