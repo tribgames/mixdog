@@ -201,6 +201,55 @@ export function retainedChoiceOrder(stored: readonly string[], choice: RetainCho
   return choice === DEFAULT_RETAIN_CHOICE ? rest : [...rest, `${RETAIN_PREFIX}${choice}`];
 }
 
+/** The Sessions sidebar's two orders (its sections, its project folders) ride
+ *  in the same stored list as `sidebar-section:<id>` and `sidebar-project:<key>`
+ *  entries, so the desktop and every paired phone show one order. */
+export const SIDEBAR_SECTION_PREFIX = 'sidebar-section:';
+export const SIDEBAR_PROJECT_PREFIX = 'sidebar-project:';
+/** The host refuses an entry longer than this (setBotOrder). */
+const ENTRY_MAX = 128;
+
+/** A key as an entry of the stored list: itself, or a digest of it when the
+ *  host would refuse its length (a project deep in the folder tree). */
+function entryOf(prefix: string, key: string): string {
+  if (prefix.length + key.length <= ENTRY_MAX) return `${prefix}${key}`;
+  let [high, low] = [0x811c9dc5, 0x01000193];
+  for (let index = 0; index < key.length; index += 1) {
+    high = Math.imul(high ^ key.charCodeAt(index), 0x01000193);
+    low = Math.imul(low ^ key.charCodeAt(key.length - 1 - index), 0x811c9dc5);
+  }
+  return `${prefix}#${(high >>> 0).toString(16)}${(low >>> 0).toString(16)}`;
+}
+
+/** `ids` in the order the stored list gives its `prefix` entries: the ones it
+ *  names first, in its order; null when it names none of them (no shared
+ *  order yet). */
+export function sharedSidebarOrder(
+  prefix: string,
+  ids: readonly string[],
+  order: readonly string[] = current
+): string[] | null {
+  const rank = new Map(order.filter((entry) => entry.startsWith(prefix)).map((entry, index) => [entry, index]));
+  const known = ids.filter((id) => rank.has(entryOf(prefix, id)));
+  if (!known.length) return null;
+  return known.sort((left, right) => (rank.get(entryOf(prefix, left)) ?? 0) - (rank.get(entryOf(prefix, right)) ?? 0));
+}
+
+/** Store `ids` as the shared order of `prefix`, replacing the one stored. */
+export function setSharedSidebarOrder(prefix: string, ids: readonly string[]): void {
+  commit([...current.filter((entry) => !entry.startsWith(prefix)), ...ids.map((id) => entryOf(prefix, id))]);
+}
+
+/** Shares `ids` as the order of `prefix` when the host, once read, holds none:
+ *  how the order a desktop kept for itself before orders were shared reaches
+ *  its phones. */
+export async function shareSidebarOrderIfNone(prefix: string, ids: readonly string[]): Promise<void> {
+  const api = hostApi();
+  if (!api || !ids.length) return;
+  await loadBotOrder(api);
+  if (loaded && !current.some((entry) => entry.startsWith(prefix))) setSharedSidebarOrder(prefix, ids);
+}
+
 /** Store `next` as the shared order: every list updates now; the host keeps it
  *  and tells the other devices (a refusal re-reads what the host holds). */
 function commit(next: string[]): void {
