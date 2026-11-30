@@ -507,7 +507,7 @@ function storeKey(options) {
  * @param {string[]} [options.stage] the tracked files (`git ls-files -s`), for the store keys
  * @param {string[]} [options.ownMachines] the project's own runners that are online now (SYSTEMS `buildRunner`): a system
  *   whose machine is among them builds its archive (and its dev daemon when core-build-<os> is not using that machine)
- *   there, any other on its hosted runner. None for the nightly run and for a pull request from a fork.
+ *   there, any other on its hosted runner. None for a pull request from a fork.
  */
 export function selectCore({
   root,

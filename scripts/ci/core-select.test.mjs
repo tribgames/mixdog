@@ -278,7 +278,7 @@ test("a stored program's key moves with the inputs its build compiles, and with 
   }
 });
 
-test('the full gate (a call, the nightly run, a manual full run) selects every crate on the three systems whatever changed', () => {
+test('the full gate (a call, a manual full run) selects every crate on the three systems whatever changed', () => {
   const result = select([], { all: true });
   assert.equal(result.core_scope, 'all');
   assert.equal(result.core_tests, 3 + 2 + 1 + 1 + 1 + 0);

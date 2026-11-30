@@ -198,12 +198,12 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
       `\${{ fromJSON(needs.changes.outputs.mixdogd_matrix_${os}) }}`
     );
   }
-  // fork pull requests and nightly runs never route to the project's own machines
+  // fork pull requests never route to the project's own machines
   const coreStep = stepsOf(gate.jobs.changes).find((step) => step.id === 'core');
   assert.equal(coreStep.env.PR_HEAD_REPO, '${{ github.event.pull_request.head.repo.full_name }}');
   assert.match(
     coreStep.run,
-    /\$GITHUB_EVENT_NAME" != schedule && \( "\$GITHUB_EVENT_NAME" != pull_request \|\| "\$PR_HEAD_REPO" == "\$GITHUB_REPOSITORY" \) && -n "\$RUNNER_STATUS_TOKEN"/
+    /\[\[ \( "\$GITHUB_EVENT_NAME" != pull_request \|\| "\$PR_HEAD_REPO" == "\$GITHUB_REPOSITORY" \) && -n "\$RUNNER_STATUS_TOKEN"/
   );
   assert.deepEqual(needsOf(gate.jobs['core-entry']), ['changes', 'core-build-linux', 'mixdogd-linux']);
   assert.deepEqual(needsOf(gate.jobs['runtime-slow']), ['changes', 'mixdogd-linux']);
@@ -1404,12 +1404,12 @@ test('the core inputs cover every path outside native/core that a tracked core s
 });
 
 test('release-gate.yml: the core runs on Linux for a push and a pull request, on three systems in the full gate, which every call is', () => {
-  assert.equal(gate.on.schedule.length, 1);
+  assert.equal(gate.on.schedule, undefined, 'a release is gated once: no nightly run repeats it');
   assert.equal(gate.on.workflow_dispatch.inputs.full_gate.type, 'boolean');
   const paths = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths');
   assert.equal(
     paths.env.FULL_GATE,
-    "${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}"
+    "${{ github.event_name == 'workflow_dispatch' && inputs.full_gate }}"
   );
   assert.equal(gate.jobs.changes.outputs.full, "${{ inputs.ref != '' && 'true' || steps.paths.outputs.full }}");
   const core = stepsOf(gate.jobs.changes).find((step) => step.id === 'core');

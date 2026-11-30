@@ -4,10 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
-  # The full gate on main every night: the Rust core on the three systems, every lane, the reconciliation. A push and a pull request
-  # run the core on Linux only (docs/testing.md, "Which run proves what").
-  schedule:
-    - cron: "17 3 * * *"
+  # A push and a pull request run the core on Linux only; the three systems are a release's gate (the call below) and this
+  # manual full run. No nightly run: it tested the commit a deploy had tested or was about to, and took that deploy's macOS
+  # runners (docs/testing.md, "Which run proves what").
   workflow_dispatch:
     inputs:
       full_gate:
@@ -71,8 +70,8 @@ env:
 #
 # A push and a pull request build and test on Linux only the crates the change can affect and the
 # crates that depend on them (scripts/ci/core-select.mjs), a push against the last commit the core's
-# jobs passed on (scripts/ci/core-base.mjs); the full gate (every gate call, the
-# nightly run, a manual full_gate run) runs every crate on the three systems. The Rust jobs restore
+# jobs passed on (scripts/ci/core-base.mjs); the full gate (every gate call, a
+# manual full_gate run) runs every crate on the three systems. The Rust jobs restore
 # the compiled third-party dependencies from a cache that a build of every crate on main refreshes
 # (and mixdogd-linux / mixdogd-windows keep their own daemon-only caches on hosted main runs). The dev mixdogd is built on a
 # runner of its own beside the archive, not after it: its feature set recompiles most of the
@@ -160,7 +159,7 @@ jobs:
         id: paths
         env:
           EVENT_NAME: ${{ github.event_name }}
-          FULL_GATE: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}
+          FULL_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_gate }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BASE: ${{ github.event.before }}
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
@@ -335,10 +334,10 @@ jobs:
           if [[ "$FULL" == true ]]; then args+=(--all); fi
           # The project's own machines build an archive (and the dev daemon when core-build-<os> is not using it)
           # only while they are on (core-select.mjs SYSTEMS `buildRunner`): the runners online now, read with a token that may
-          # list them (the workflow's own may not). Without the token, for a pull request from a fork, on a failed read and in
-          # the nightly run, none: every build runs on a hosted runner.
+          # list them (the workflow's own may not). Without the token, for a pull request from a fork and on a failed read,
+          # none: every build runs on a hosted runner.
           online=""
-          if [[ "$GITHUB_EVENT_NAME" != schedule && ( "$GITHUB_EVENT_NAME" != pull_request || "$PR_HEAD_REPO" == "$GITHUB_REPOSITORY" ) && -n "$RUNNER_STATUS_TOKEN" ]]; then
+          if [[ ( "$GITHUB_EVENT_NAME" != pull_request || "$PR_HEAD_REPO" == "$GITHUB_REPOSITORY" ) && -n "$RUNNER_STATUS_TOKEN" ]]; then
             online=$(curl -fsS --max-time 20 -H "Authorization: Bearer $RUNNER_STATUS_TOKEN" -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
               | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>console.log(JSON.parse(s).runners.filter((r)=>r.status==="online").map((r)=>r.name).join(",")))') || online=""
@@ -2114,7 +2113,7 @@ jobs:
   # Compiled third-party dependencies (the part that costs: 941 packages built with optimisation)
   # come from actions/cache, keyed by system, toolchain and exactly the files that decide them
   # (Cargo.lock, the manifests with their features, the cargo config, the toolchain file). Only a
-  # build of every crate on main (a push that reaches all, the nightly run) saves core-deps-*, and only after the workspace's own crates, the test binaries and the
+  # build of every crate on main (a push that reaches all) saves core-deps-*, and only after the workspace's own crates, the test binaries and the
   # build state are removed from it (scripts/ci/prune-core-target.mjs): an entry is the size of the
   # dependencies, one per system, and a pull request reads the main entry without writing one.
   #
@@ -3332,7 +3331,7 @@ jobs:
     env:
       MIXDOG_LEG: ${{ matrix.os }}/core-real/1of1
       MIXDOG_LEG_OS: ${{ matrix.os }}
-      # A full run (a call of the gate: a release, a deploy's native assets, the mirror; the nightly run; a manual full run) boots
+      # A full run (a call of the gate: a release, a deploy's native assets, the mirror; a manual full run) boots
       # mixdogd in the shipping profile; a push and a manual ordinary run build no release mixdogd here (the dev daemon smoke
       # runs in `core-real-dev`, which waits on `mixdogd-linux` via `needs:` instead of holding this job back).
       SHIPPING: ${{ inputs.ref != '' || needs.changes.outputs.full == 'true' }}

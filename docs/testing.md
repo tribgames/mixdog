@@ -410,11 +410,11 @@ build made it; the forced rebuild is what keeps it current.
 
 What each part of `release-gate.yml` runs, and when, and which run proves what:
 
-| Run                                                                                                                                            | Rust core                                                                                                           | Other lanes                                       | Reconciliation |
-| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------------- |
-| Pull request                                                                                                                                   | the crates the change can affect, built, linted and tested on Linux                                                 | by changed path                                   | no             |
-| Push to main                                                                                                                                   | the crates the change can affect, as for a pull request (every crate for a core input outside the crates), on Linux | every lane but `rustfmt`, which follows its files | no             |
-| Full gate: every `workflow_call` (the release, the mirror, the runtime refresh), the nightly `schedule` on main, a manual run with `full_gate` | every crate on Linux, macOS and Windows                                                                             | every lane                                        | yes            |
+| Run                                                                                                            | Rust core                                                                                                           | Other lanes                                       | Reconciliation |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------------- |
+| Pull request                                                                                                   | the crates the change can affect, built, linted and tested on Linux                                                 | by changed path                                   | no             |
+| Push to main                                                                                                   | the crates the change can affect, as for a pull request (every crate for a core input outside the crates), on Linux | every lane but `rustfmt`, which follows its files | no             |
+| Full gate: every `workflow_call` (the release, the mirror, the runtime refresh), a manual run with `full_gate` | every crate on Linux, macOS and Windows                                                                             | every lane                                        | yes            |
 
 A pull request and a push prove that the crates the change can affect build and their tests pass on Linux. Only the full gate
 compiles the macOS and Windows code and proves the core's tests there, and only the full gate is a release: a call is a
@@ -518,7 +518,7 @@ consumes it (the test runs the selection over a table of paths).
   `RUSTC_BOOTSTRAP` or `-Z` flags, failing after the pass if any `clippy-driver` unit emitted a warning. The `rustfmt` step in `changes` checks the whole workspace (`cargo fmt --all -- --check` for `native/core` and for each
   standalone tool under `native/` that has a `Cargo.lock`, configured by `native/rustfmt.toml`; `native/core/vendor` and the
   generated tables marked `#[rustfmt::skip]` are left alone) before downstream jobs start. `core-real` starts directly from `changes` (never waiting on `mixdogd-linux`), builds the process-tree helper and
-  runs its suites and the harness suites, and on Linux and macOS in a full gate (nightly, manual `full_gate`, or a gate call)
+  runs its suites and the harness suites, and on Linux and macOS in a full gate (manual `full_gate` or a gate call)
   also builds (or on a `release` call downloads from `release.yml` `mixdogd`) and boots the shipping `mixdogd` — the same binary
   `release.yml` `core-smoke` boots and the npm packages ship. Separately, `core-real-dev`
   waits on `mixdogd-linux` and `core-real` via `needs:` (taking the Linux `tree-helper` artifact via `MIXDOG_TREE_HELPER`, with
