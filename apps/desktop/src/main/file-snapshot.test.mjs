@@ -185,8 +185,8 @@ test('clear detaches tail retention and prevents pre-clear queued captures from 
 
   const [first, second] = await Promise.all([firstPending, secondPending]);
   assert.equal(peak, 1, 'captures stay serialized across clear');
-  assert.equal(first.dataUrl, 'data:image/png;base64,R1');
-  assert.equal(second.dataUrl, 'data:image/png;base64,R2');
+  // Which of the two renders first is whichever file's stat answered first.
+  assert.deepEqual([first.dataUrl, second.dataUrl].sort(), ['data:image/png;base64,R1', 'data:image/png;base64,R2']);
 
   // Neither pre-clear capture may have refilled the cleared cache.
   const afterFirst = await snapshots.capture(root, 'design/index.html');
