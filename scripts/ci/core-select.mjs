@@ -579,11 +579,13 @@ export function selectCore({
   const lint =
     scope === 'none'
       ? []
-      : // The machine that runs a system's tests checks it too, one job after another: beside the tests, on the Mac's other
-        // runner, the check took the processors a test of live connections needed (run 46463257833).
-        SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner, buildRunner, testsOnBuildRunner }) => ({
+      : // The Mac that runs the macOS tests checks macOS too, one job after another: a hosted macOS runner is not always to be
+        // had, and beside the tests, on the Mac's other runner, the check took the processors a test of live connections
+        // needed (run 46463257833). Linux and Windows are checked on hosted runners: on the PC the check took the runner
+        // the archive build was waiting for (run 46478208640).
+        SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner, buildRunner }) => ({
           os,
-          runner: testsOnBuildRunner && ownMachines.includes(buildRunner) ? buildRunner : runner,
+          runner: os === 'macos' && ownMachines.includes(buildRunner) ? buildRunner : runner,
         }));
   // The doctest packages (coverage/plan.json rust.doctests) the selection holds.
   const doctests = selected.filter((crate) => DOCTEST_DIRS.includes(crate.dir)).map((crate) => crate.name);

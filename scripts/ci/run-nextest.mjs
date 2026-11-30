@@ -69,6 +69,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(2);
   }
   const env = { ...process.env };
+  // The tests' physical flushes are skipped, as in the local merge check (mixdog-fsio elide.rs): no test observes a power
+  // loss, and a test of the flush itself keeps its own.
+  env.MIXDOG_TEST_ELIDE_SYNCS ??= '1';
   const receipt = receiptPath(env);
   delete env.MIXDOG_RECEIPT;
   delete env.MIXDOG_CHILD_RECEIPTS;

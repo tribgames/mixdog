@@ -4,7 +4,8 @@ description: >-
   its cache from a post step on every miss, so each pull request ref kept a copy of the same 250-470 MB entry
   (the repository's cache budget is 10 GB). Here the entry is saved by pushes (main, manual runs) only; a pull
   request restores the one a push saved, under the key setup-node itself writes
-  (node-cache-<OS>-<arch>-npm-<hash of the lock files>).
+  (node-cache-<OS>-<arch>-npm-<hash of the lock files>). One of the project's own machines keeps its npm cache on
+  its disk and restores none: the entry's download took longer than the install it serves.
 inputs:
   cache-dependency-path:
     description: Lock files (one per line) that key the npm cache, as setup-node's cache-dependency-path.
@@ -15,7 +16,7 @@ runs:
     - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
         node-version: "22"
-        cache: ${{ github.event_name != 'pull_request' && 'npm' || '' }}
+        cache: ${{ github.event_name != 'pull_request' && runner.environment == 'github-hosted' && 'npm' || '' }}
         cache-dependency-path: ${{ inputs.cache-dependency-path }}
     - name: Locate the npm cache of this runner
       id: npm
