@@ -4,6 +4,23 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+Diese Version teilt die Reihenfolge der Seitenleiste „Sitzungen“ zwischen Desktop und Smartphone und behebt Probleme mit der Bildschirmansicht auf dem Smartphone, einer Konnektor-Anmeldung und einer leeren Agentenliste.
+
+### Änderungen
+
+- Die Reihenfolge von Abschnitten und Projektordnern in der Seitenleiste „Sitzungen“ wird nun zwischen Desktop und Smartphone geteilt, und Abschnitte lassen sich jetzt über oder unter die Projekte verschieben (#426).
+
+### Fehlerbehebungen
+
+- Behoben, dass die Bildschirmansicht eines Browser-Tabs auf dem Smartphone die Verbindung zum Desktop trennte, sodass die Ansicht nie erschien (#445).
+- Behoben, dass die Anmeldung bei Konnektoren wie Capacities mit `invalid_scope` abgelehnt wurde (#444).
+- Behoben, dass die Liste „Agenten“ unter „Workflows“ leer war, wenn die Anweisungen der Agenten lang waren (#446).
+- Behoben, dass ein Mac für Dutzende Sekunden einfror, wenn mehrere Office-Dokumente gleichzeitig konvertiert oder in der Vorschau angezeigt wurden.
+- Behoben, dass die Statusanzeige laufender Werkzeuge die bisherigen Meldungen eines Werkzeugs verlor, sobald der nächste Werkzeugaufruf startete.
+- Behoben, dass die iOS-App mit 1.5.1 nicht aktualisiert wurde; der TestFlight-Build entspricht nun der Android-App.
+
+## v1.5.1 - 2026-11-30
+
 ### Änderungen
 
 - Fehler zeigen nun eine kurze Überschrift und den nächsten Schritt an, während der Originaltext unter „Details anzeigen“ liegt; vorübergehende Zustände werden nicht mehr als Fehler angezeigt.

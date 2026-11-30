@@ -4,6 +4,23 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+Esta versão compartilha a ordem da barra lateral de Sessões entre o desktop e o celular e corrige a visualização de tela no celular, o login em um conector e uma lista de agentes vazia.
+
+### Alterações
+
+- Alterada a ordem das seções e pastas de projeto na barra lateral de Sessões para ser compartilhada entre o desktop e o celular, e agora as seções podem ser movidas para cima ou para baixo dos projetos (#426).
+
+### Correções de bugs
+
+- Corrigido o problema em que a visualização de tela de uma aba do navegador no celular desconectava o desktop, fazendo com que a visualização nunca aparecesse (#445).
+- Corrigido o problema em que o login em conectores como o Capacities era recusado com `invalid_scope` (#444).
+- Corrigido o problema em que a lista Agentes em Workflows aparecia vazia quando as instruções dos agentes eram longas (#446).
+- Corrigido o problema em que um Mac travava por dezenas de segundos quando vários documentos do Office eram convertidos ou pré-visualizados ao mesmo tempo.
+- Corrigido o problema em que o status da ferramenta em execução perdia o que uma ferramenta havia informado quando a próxima chamada de ferramenta começava.
+- Corrigido o problema em que o app iOS não foi atualizado com a 1.5.1; o build do TestFlight agora corresponde ao app Android.
+
+## v1.5.1 - 2026-11-30
+
 ### Alterações
 
 - Erros agora exibem um título curto e o próximo passo, com o texto original em "Mostrar detalhes"; estados transitórios não são mais exibidos como erros.

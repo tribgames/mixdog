@@ -161,7 +161,9 @@ impl ExitWatch {
         // SAFETY: plain syscall.
         match owned(unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0) } as libc::c_int) {
             Ok(fd) => Ok(Some(fd)),
-            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+            // EINVAL: the number now names a thread that is not its process's first, which the identified process, a
+            // process's first thread, was; it has exited and the number was given out again.
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EINVAL)) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -214,5 +216,27 @@ pub(super) fn wait(event: &Event, dir: Option<&DirWatch>, exit: Option<&ExitWatc
             event.drain();
         }
         return Ok(wake);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::ExitWatch;
+
+    /// A process's number, once it has exited, is given to whatever starts next, a thread too. For a thread that is not its
+    /// process's first the system refuses the watch as an invalid argument: that is no process to watch, not a failure.
+    #[test]
+    fn a_number_that_now_names_a_thread_is_no_process_to_watch() {
+        let (told, tid) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            // SAFETY: plain syscall.
+            told.send(unsafe { libc::syscall(libc::SYS_gettid) } as u32).unwrap();
+            let _ = held.recv();
+        });
+        let watch = ExitWatch::register(tid.recv().unwrap());
+        drop(release);
+        thread.join().unwrap();
+        assert!(matches!(watch, Ok(None)), "{:?}", watch.map(|fd| fd.is_some()));
     }
 }

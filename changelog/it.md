@@ -4,6 +4,23 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+Questa versione condivide l'ordine della barra laterale Sessioni tra desktop e telefono e risolve i problemi della vista schermo sul telefono, dell'accesso a un connettore e di un elenco agenti vuoto.
+
+### Modifiche
+
+- Modificato l'ordine delle sezioni e delle cartelle di progetto nella barra laterale Sessioni affinché sia condiviso tra desktop e telefono; le sezioni possono ora essere spostate sopra o sotto i progetti (#426).
+
+### Correzioni di bug
+
+- Risolto il problema per cui la vista schermo di una scheda del browser sul telefono disconnetteva il desktop, impedendo alla vista di apparire (#445).
+- Risolto il problema per cui l'accesso a connettori come Capacities veniva rifiutato con `invalid_scope` (#444).
+- Risolto il problema per cui l'elenco Agenti in Workflow risultava vuoto quando le istruzioni degli agenti erano lunghe (#446).
+- Risolto il problema per cui un Mac si bloccava per decine di secondi quando più documenti Office venivano convertiti o visualizzati in anteprima contemporaneamente.
+- Risolto il problema per cui lo stato dello strumento in esecuzione perdeva quanto segnalato da uno strumento all'avvio della chiamata di strumento successiva.
+- Risolto il problema per cui l'app iOS non è stata aggiornata con 1.5.1; la build TestFlight ora corrisponde all'app Android.
+
+## v1.5.1 - 2026-11-30
+
 ### Modifiche
 
 - Gli errori ora mostrano un titolo breve e il passo successivo, con il testo originale in «Mostra dettagli»; gli stati transitori non vengono più mostrati come errori.
