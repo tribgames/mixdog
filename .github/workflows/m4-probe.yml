@@ -31,17 +31,18 @@ jobs:
           csrutil status || true
           ls -d /Applications/LibreOffice.app 2>/dev/null; command -v soffice || true
           ls -la "$HOME/.mixdog" 2>/dev/null | head -20 || true
-          echo "--- the kept lock folder"; ls -la "${TMPDIR}mixdog-fs-lock/ws" 2>/dev/null; cat "${TMPDIR}mixdog-fs-lock/ws/README.md" 2>/dev/null || true
-          echo "--- a copy of /bin/sleep"; cp /bin/sleep "${TMPDIR}probe-sleep"; "${TMPDIR}probe-sleep" 1; echo "exit=$?"
-          (nice -n 10 "${TMPDIR}probe-sleep" 3 & sleep 1; ps -o pid,nice,pri,command -p $!; wait) || true
+          echo "--- a copy of /bin/sleep"; cp /bin/sleep "${TMPDIR}probe-sleep"; "${TMPDIR}probe-sleep" 1 && echo "exit=0" || echo "exit=$?"
+          ( perl -e 'setpriority(0,0,10); exec @ARGV' "${TMPDIR}probe-sleep" 3 & sleep 1; ps -o pid,nice,pri,stat,command -p $! || echo "gone"; wait ) || true
+          ( perl -e 'setpriority(0,0,10); exec @ARGV' /bin/sleep 3 & sleep 1; ps -o pid,nice,pri,stat,command -p $! || echo "gone"; wait ) || true
           rm -f "${TMPDIR}probe-sleep"
           echo "--- soffice processes"; pgrep -lf soffice || true
-          ls -la core-tests.tar.zst core-tests.run; cat core-tests.run; echo
+          ls -la core-tests.tar.zst core-tests.run || true
       - name: The four tests, one at a time
         if: always()
         run: |
           cd /Users/Shared/mixdog-ci/mixdog/mixdog
-          export PATH="$HOME/.cargo/bin:$PATH"
+          export PATH="$HOME/.cargo/bin:$PATH" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
+          export HOME="$RUNNER_TEMP/probe-home"; mkdir -p "$HOME"
           cargo nextest run --archive-file core-tests.tar.zst --workspace-remap native/core \
             --config-file native/core/.config/nextest.toml --profile ci -j 1 --no-fail-fast --no-capture \
             -E 'test(pg_ctl_start_is_spawned_below_normal_priority) | test(writes_to_one_path_wait_for_its_path_lock) | test(a_connection_lost_under_the_selected_pair_fails_the_path_at_once) | test(a_primary_unavailable_at_preflight_runs_the_turn_on_the_fallback_and_the_next_turn_returns) | test(a_small_csv_snapshot_fits_the_smallest_budget)' 2>&1 | tail -150
@@ -49,10 +50,11 @@ jobs:
         if: always()
         run: |
           cd /Users/Shared/mixdog-ci/mixdog/mixdog
-          export PATH="$HOME/.cargo/bin:$PATH"
+          export PATH="$HOME/.cargo/bin:$PATH" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
+          export HOME="$RUNNER_TEMP/probe-home"; mkdir -p "$HOME"
           ( while sleep 10; do echo "[watch] $(date +%T) soffice=$(pgrep -f soffice | wc -l | tr -d ' ') workers=$(pgrep -f mixdog-exthost-worker | wc -l | tr -d ' ') load=$(sysctl -n vm.loadavg)"; done ) &
           watch=$!
           cargo nextest run --archive-file core-tests.tar.zst --workspace-remap native/core \
             --config-file native/core/.config/nextest.toml --profile ci --no-fail-fast \
-            -E 'binary(office_run) | test(/office_run::/)' 2>&1 | tail -80
+            -E 'test(/^office_run::/)' 2>&1 | tail -80
           kill $watch
