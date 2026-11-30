@@ -300,6 +300,21 @@ test('the full gate (a call, a manual full run) selects every crate on the three
   assert.deepEqual(buildRunners(['mixdog-pc', 'mixdog-m4-gate', 'another']), ['ubuntu-22.04', 'mixdog-m4-gate', 'mixdog-pc']);
   assert.deepEqual(buildRunners(['mixdog-pc-linux']), ['mixdog-pc-linux', 'macos-15', 'windows-2022']);
   assert.deepEqual([...new Set(JSON.parse(result.test_matrix_macos).include.map((leg) => leg.runner))], ['macos-15']);
+  // every other macOS job takes one of the Mac's runners while it is on, and a hosted one otherwise
+  const macRunners = (ownMachines) => {
+    const run = select([], { all: true, ownMachines });
+    const of = (matrix) => JSON.parse(run[matrix]).include.find((entry) => entry.os === 'macos').runner;
+    return [run.macos_gate, run.macos_side, run.macos_side2, of('lint_matrix'), of('core_real_matrix')];
+  };
+  assert.deepEqual(macRunners([]), ['macos-15', 'macos-15', 'macos-15', 'macos-15', 'macos-15']);
+  assert.deepEqual(macRunners(['mixdog-m4-gate', 'mixdog-m4-build', 'mixdog-m4-build2', 'mixdog-pc']), [
+    'mixdog-m4-gate',
+    'mixdog-m4-build',
+    'mixdog-m4-build2',
+    'mixdog-m4-build2',
+    'mixdog-m4-build',
+  ]);
+  assert.deepEqual(macRunners(['mixdog-m4-build']), ['macos-15', 'mixdog-m4-build', 'macos-15', 'macos-15', 'mixdog-m4-build']);
   // the Mac that built the archive runs all of its tests, in one leg; the other systems' legs stay hosted
   const onOwn = select([], { all: true, ownMachines: ['mixdog-pc', 'mixdog-pc-linux', 'mixdog-m4-gate'] });
   assert.deepEqual(

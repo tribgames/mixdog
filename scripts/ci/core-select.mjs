@@ -56,6 +56,8 @@ export const SYSTEMS = [
     runner: 'macos-15',
     buildRunner: 'mixdog-m4-gate',
     testsOnBuildRunner: true,
+    // Its other runner checks (core-lint) beside the archive build, from a checkout of its own.
+    lintRunner: 'mixdog-m4-build2',
     nextest: 'mac',
     exe: '',
     maxLegs: 3,
@@ -314,10 +316,16 @@ const DOCTEST_DIRS = JSON.parse(
   readFileSync(new URL('./coverage/plan.json', import.meta.url), 'utf8')
 ).rust.doctests.map((entry) => entry.manifestDir);
 
+// Where the macOS jobs outside the core's matrices run while the project's own Mac is on (GitHub's macOS runners are few: a
+// job waiting for one was cancelled unacquired, run 46456221656, and a release failed for it): the runner that built the
+// archive, for the job that reads it in place (core-pg-macos), and the Mac's two other runners.
+const OWN_MACS = { macos_gate: 'mixdog-m4-gate', macos_side: 'mixdog-m4-build', macos_side2: 'mixdog-m4-build2' };
+
 // core-real's systems, with the target of the shipped mixdogd the release's call boots (release.yml `mixdogd`).
 const REAL = {
   linux: { runner: 'ubuntu-22.04', unix: true, target: 'x86_64-unknown-linux-gnu' },
-  macos: { runner: 'macos-15', unix: true, target: 'aarch64-apple-darwin' },
+  // On the Mac's runner that builds no arm64 mixdogd (mixdogd-build.yml `own`): the job waits for a release's.
+  macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-build', unix: true, target: 'aarch64-apple-darwin' },
   windows: { runner: 'windows-2022', unix: false, target: 'x86_64-pc-windows-msvc' },
 };
 function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems, ownMachines }) {
@@ -563,12 +571,18 @@ export function selectCore({
     systems,
     ownMachines,
   });
-  const real = systems.map((os) => ({ os, ...REAL[os] }));
+  const real = systems.map((os) => {
+    const { ownRunner, ...system } = REAL[os];
+    return { os, ...system, runner: ownMachines.includes(ownRunner) ? ownRunner : system.runner };
+  });
   // Clippy and the plain stable compile on the systems the archive is built for (the full gate's three, Linux otherwise).
   const lint =
     scope === 'none'
       ? []
-      : SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner }) => ({ os, runner }));
+      : SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner, lintRunner }) => ({
+          os,
+          runner: ownMachines.includes(lintRunner) ? lintRunner : runner,
+        }));
   // The doctest packages (coverage/plan.json rust.doctests) the selection holds.
   const doctests = selected.filter((crate) => DOCTEST_DIRS.includes(crate.dir)).map((crate) => crate.name);
   return {
@@ -603,6 +617,9 @@ export function selectCore({
     test_matrix_linux: JSON.stringify({ include: test.linux }),
     test_matrix_macos: JSON.stringify({ include: test.macos }),
     test_matrix_windows: JSON.stringify({ include: test.windows }),
+    ...Object.fromEntries(
+      Object.entries(OWN_MACS).map(([output, runner]) => [output, ownMachines.includes(runner) ? runner : 'macos-15'])
+    ),
     ...(stage
       ? {
           store_key_mixdogd_dev: storeKey({ root, crates, stage, packages: STORES.mixdogd_dev }),
