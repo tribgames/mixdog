@@ -298,7 +298,7 @@ export function useComposerAttachments({
       removeAttachments(new Set([attachment.id]));
       if (attachment.token) {
         setDraft((current) => {
-          const next = current.replace(attachment.token, '').replace(/ {2,}/g, ' ');
+          const next = current.replace(attachment.token, '');
           draftRef.current = next;
           return next;
         });
