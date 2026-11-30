@@ -383,19 +383,25 @@ impl Soffice {
     /// The program that answered, found once and shared by everything waiting on it. A program that answered stays found for the
     /// life of the driver; a negative answer is not remembered, because the user may install LibreOffice and retry without
     /// restarting the app.
-    pub fn program(&self) -> Option<String> {
+    ///
+    /// The search starts LibreOffice too (`--version`), so it takes the machine's turn as a conversion does: two started
+    /// together on a Mac answer neither until one is killed, and the machine stands still meanwhile (two processes that
+    /// each asked for the version: 20 s a candidate, and every other process waited with them). Without the turn's file
+    /// the search goes on alone: the conversion after it says what is wrong with the file.
+    pub fn program<P: WriteProof>(&self, proof: &P) -> Option<String> {
         let mut known = lock(&self.program);
-        if known.is_empty()
-            && let Ok(found) = block_on(self.find_program())
-        {
-            *known = found;
+        if known.is_empty() {
+            let _machine = self.machine_turn(proof, None);
+            if let Ok(found) = block_on(self.find_program()) {
+                *known = found;
+            }
         }
         Some(known.clone()).filter(|program| !program.is_empty())
     }
 
     /// `libreOfficeAvailable()`: whether a LibreOffice front-end answers on this machine; portable rendering and recalculation need it.
-    pub fn available(&self) -> bool {
-        self.program().is_some()
+    pub fn available<P: WriteProof>(&self, proof: &P) -> bool {
+        self.program(proof).is_some()
     }
 
     /// Headless LibreOffice on macOS finds fonts through its bundled fontconfig, which names none of the Mac's font folders.
@@ -555,7 +561,7 @@ impl Soffice {
         if let Some(reason) = recalculation_blocker(path, &zip) {
             return Ok(unavailable(false, reason.to_owned()));
         }
-        let Some(program) = self.program() else {
+        let Some(program) = self.program(proof) else {
             return Ok(unavailable(false, "LibreOffice is unavailable for portable XLSX recalculation.".to_owned()));
         };
         let handed = if stale || force { without_formula_cache(source)? } else { source };
@@ -595,7 +601,7 @@ impl Soffice {
 
     /// `validateLibreOfficeReopen(path, { signal })`: whether LibreOffice opens the file (it is converted to a PDF in a scratch folder).
     pub fn validate_reopen<P: WriteProof>(&self, proof: &P, path: &Path, cancel: Option<&AtomicBool>) -> Result<Value, String> {
-        let Some(program) = self.program() else {
+        let Some(program) = self.program(proof) else {
             return Ok(json!({ "available": false, "opened": false, "backend": "libreoffice" }));
         };
         let output_dir =
@@ -633,7 +639,7 @@ impl Soffice {
         cancel: Option<&AtomicBool>,
         hooks: &ScratchHooks<'_>,
     ) -> Result<PathBuf, ConvertError> {
-        let Some(program) = self.program() else {
+        let Some(program) = self.program(proof) else {
             return Err(ConvertError::Failed(format!(
                 "{} is a legacy binary file, not an Office package, and converting it needs LibreOffice. Install the Office feature in Mixdog settings (it installs LibreOffice), or open it in Microsoft Office and save it as {}.",
                 path.display(),
@@ -697,7 +703,7 @@ impl Soffice {
 
     /// `renderPortableOoxml(path, output, { signal })`: renders the document to a PDF (or its first page to a PNG) at `output`.
     pub fn render<P: WriteProof>(&self, proof: &P, path: &Path, output: &Path, format: RenderFormat, cancel: Option<&AtomicBool>) -> Result<PathBuf, String> {
-        let Some(program) = self.program() else {
+        let Some(program) = self.program(proof) else {
             return Err("Portable Office rendering requires LibreOffice; install LibreOffice or open the document in background mode to render through Microsoft Office".to_owned());
         };
         let output_dir = output.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));

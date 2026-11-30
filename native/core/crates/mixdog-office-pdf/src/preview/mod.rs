@@ -224,7 +224,7 @@ impl PreviewEngines for SystemEngines {
     fn libre_office_available(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move {
             let soffice = self.soffice;
-            job(self.lanes.maintenance_io, move |_: &InLane<MaintenanceIo>| soffice.available()).await.unwrap_or(false)
+            job(self.lanes.maintenance_io, move |lane: &InLane<MaintenanceIo>| soffice.available(lane)).await.unwrap_or(false)
         })
     }
 
