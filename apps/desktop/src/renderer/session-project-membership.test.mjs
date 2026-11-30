@@ -215,6 +215,31 @@ test("the sidebar shows the order the host holds, whatever this device kept (a p
   assert.ok(follows(window, group(document, 'Alpha'), group(document, 'Beta')), 'Beta stands above Alpha');
 });
 
+test("a drop made before the host's list is read keeps the bot order that list holds", async (t) => {
+  const writes = [];
+  let answer;
+  const { document, window } = await mount(t, [row('free'), row('inA', { cwd: 'C:\\Work\\Alpha' })], {}, (win) => {
+    win.mixdogDesktop = {
+      invokeCapability({ capability, args }) {
+        if (capability === 'setBotOrder') return Promise.resolve(void writes.push(args[0]));
+        return new Promise((resolve) => (answer = () => resolve({ value: { order: ['bot-a', 'bot-b'] } })));
+      },
+    };
+  });
+  const { resetBotOrder } = await import('./bot-order-store.ts');
+  t.after(resetBotOrder);
+  const alpha = group(document, 'Alpha');
+  await act(async () => void fire(window, recentSection(document).querySelector('.sidebar-category-header'), 'dragstart'));
+  alpha.querySelector('.project-folder').getBoundingClientRect = () => ({ top: 0, height: 20, bottom: 20 });
+  await act(async () => void fire(window, alpha, 'dragover', { clientY: 30 }));
+  await act(async () => void fire(window, alpha, 'drop'));
+  assert.deepEqual(writes, [], 'nothing is written over a list not yet read');
+  await act(async () => answer());
+
+  assert.deepEqual(writes.at(-1).slice(0, 2), ['bot-a', 'bot-b']);
+  assert.ok(follows(window, recentSection(document), group(document, 'Alpha')), 'Recent moved below the projects');
+});
+
 test('the order a desktop kept for itself reaches the host that holds none, so its phones follow it', async (t) => {
   let writes;
   const { document, window } = await mount(t, [row('free'), row('inA', { cwd: 'C:\\Work\\Alpha' })], {}, (win) => {

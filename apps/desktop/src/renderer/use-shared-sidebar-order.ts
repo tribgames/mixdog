@@ -1,6 +1,5 @@
 import { useEffect, useMemo } from 'react';
 import { setSharedSidebarOrder, shareSidebarOrderIfNone, sharedSidebarOrder, useBotOrder } from './bot-order-store';
-import { isRemoteHostRenderer } from './remote-ui-projection';
 import { mergeNewAtDefault, usePersistedListOrder } from './use-persisted-list-order';
 
 /** A Sessions sidebar order (`prefix`: its sections or its project folders)
@@ -26,10 +25,10 @@ export function useSharedSidebarOrder(
     const named = new Set(shared);
     return [...shared, ...own.orderedIds.filter((id) => !named.has(id))];
   }, [prefix, own.orderedIds, stored, placeNewAtDefault]);
-  // The host's own window brings the order it kept before orders were shared;
-  // a phone or a second PC follows the host and brings none.
+  // A device brings the order it kept before orders were shared to a host that
+  // holds none; once the host holds one, every device follows it.
   useEffect(() => {
-    if (isRemoteHostRenderer() || window.localStorage.getItem(storageKey) === null) return;
+    if (window.localStorage.getItem(storageKey) === null) return;
     void shareSidebarOrderIfNone(prefix, own.orderedIds);
   }, [prefix, storageKey, own.orderedIds]);
   return usePersistedListOrder(storageKey, shown, {

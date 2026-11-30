@@ -235,14 +235,20 @@ export function sharedSidebarOrder(
   return known.sort((left, right) => (rank.get(entryOf(prefix, left)) ?? 0) - (rank.get(entryOf(prefix, right)) ?? 0));
 }
 
-/** Store `ids` as the shared order of `prefix`, replacing the one stored. */
+/** Store `ids` as the shared order of `prefix`, replacing the one stored. The
+ *  list goes to the host whole, so it is written over what the host holds, once
+ *  that is read; a host that cannot be read is not written, and the lists here
+ *  show the order all the same. */
 export function setSharedSidebarOrder(prefix: string, ids: readonly string[]): void {
-  commit([...current.filter((entry) => !entry.startsWith(prefix)), ...ids.map((id) => entryOf(prefix, id))]);
+  const next = () => [...current.filter((entry) => !entry.startsWith(prefix)), ...ids.map((id) => entryOf(prefix, id))];
+  const api = hostApi();
+  if (!api || loaded) return commit(next());
+  void loadBotOrder(api).then(() => (loaded ? commit(next()) : publish(next())));
 }
 
 /** Shares `ids` as the order of `prefix` when the host, once read, holds none:
- *  how the order a desktop kept for itself before orders were shared reaches
- *  its phones. */
+ *  how the order a device kept for itself before orders were shared reaches
+ *  the others. */
 export async function shareSidebarOrderIfNone(prefix: string, ids: readonly string[]): Promise<void> {
   const api = hostApi();
   if (!api || !ids.length) return;
