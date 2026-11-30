@@ -18,6 +18,7 @@ Diese Version teilt die Reihenfolge der Seitenleiste „Sitzungen“ zwischen De
 - Behoben, dass das Entfernen eines Anhangs-Chips aufeinanderfolgende Leerzeichen in der gerade getippten Nachricht zusammenzog (#447, danke an @22nsuk).
 - Behoben, dass eine OpenAI-Antwort abgeschnitten wurde, wenn sie kurz vor dem 60-Minuten-Limit der Verbindung begann (#449).
 - Behoben, dass die Mikrofon-Schaltfläche auf dem Desktop und dem Smartphone nach einem Update aus dem Nachrichtenfeld verschwand, wenn die Sprachtranskription zuvor installiert worden war.
+- Behoben, dass die Änderungen eines Durchlaufs für eine außerhalb des Projektordners bearbeitete Datei einen Fehler statt des Diffs anzeigten.
 - Behoben, dass ein Mac für Dutzende Sekunden einfror, wenn mehrere Office-Dokumente gleichzeitig konvertiert oder in der Vorschau angezeigt wurden.
 - Behoben, dass die Statusanzeige laufender Werkzeuge die bisherigen Meldungen eines Werkzeugs verlor, sobald der nächste Werkzeugaufruf startete.
 - Behoben, dass die iOS-App mit 1.5.1 nicht aktualisiert wurde; der TestFlight-Build entspricht nun der Android-App.

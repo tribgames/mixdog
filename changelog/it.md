@@ -18,6 +18,7 @@ Questa versione condivide l'ordine della barra laterale Sessioni tra desktop e t
 - Risolto il problema per cui la rimozione di un chip di allegato comprimeva gli spazi ripetuti nel messaggio in fase di scrittura (#447, grazie a @22nsuk).
 - Risolto il problema per cui una risposta di OpenAI veniva interrotta quando iniziava poco prima del limite di 60 minuti della connessione (#449).
 - Risolto il problema per cui il pulsante del microfono scompariva dalla casella del messaggio, su desktop e telefono, dopo un aggiornamento per chi aveva installato la trascrizione vocale in precedenza.
+- Risolto il problema per cui le modifiche di un turno mostravano un errore invece del diff per un file modificato fuori dalla cartella del progetto.
 - Risolto il problema per cui un Mac si bloccava per decine di secondi quando più documenti Office venivano convertiti o visualizzati in anteprima contemporaneamente.
 - Risolto il problema per cui lo stato dello strumento in esecuzione perdeva quanto segnalato da uno strumento all'avvio della chiamata di strumento successiva.
 - Risolto il problema per cui l'app iOS non è stata aggiornata con 1.5.1; la build TestFlight ora corrisponde all'app Android.
