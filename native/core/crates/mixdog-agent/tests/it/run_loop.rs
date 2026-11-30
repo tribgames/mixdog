@@ -30,6 +30,7 @@ use mixdog_core_api::domain::approval::ApprovalKind;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
 use mixdog_core_api::domain::mock::MockApprovalGate;
 use mixdog_core_api::domain::mock::MockCodec;
+use mixdog_core_api::domain::mock::MockExecutions;
 use mixdog_core_api::domain::mock::MockFileService;
 use mixdog_core_api::domain::mock::MockProcessManager;
 use mixdog_core_api::domain::mock::MockProgress;
@@ -49,6 +50,7 @@ use mixdog_core_api::domain::provider::TransportFault;
 use mixdog_core_api::domain::provider::WireCodec;
 use mixdog_core_api::domain::retry::RetryPolicy;
 use mixdog_core_api::domain::tool::FollowUpMessage;
+use mixdog_core_api::domain::tool::ProgressSink;
 use mixdog_core_api::domain::tool::SurfaceKind;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolAnnotations;
@@ -59,6 +61,7 @@ use mixdog_core_api::domain::tool::ToolIo;
 use mixdog_core_api::domain::tool::ToolOutcome;
 use mixdog_core_api::domain::tool::ToolOutput;
 use mixdog_core_api::domain::tool::ToolPart;
+use mixdog_core_api::domain::tool::ToolProgress;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_protocol::ApprovalResolution;
 use mixdog_protocol::JsonValue;
@@ -1779,6 +1782,8 @@ struct Harness {
     failures: Option<Arc<dyn mixdog_agent::env::ToolFailureLog>>,
     artifacts: Option<Arc<dyn mixdog_agent::offload::ArtifactStore>>,
     hooks: Option<Arc<dyn ToolHooks>>,
+    /// What the tools' progress reaches.
+    progress: Arc<dyn ProgressSink>,
     cancel: CancellationToken,
     clock: Arc<FixedClock>,
     /// A working directory and the file service holding it, where a test runs a real file tool over files.
@@ -3120,6 +3125,142 @@ async fn a_detached_eager_run_ends_with_the_turns_cancellation() {
     while !released.load(Ordering::SeqCst) {
         mixdog_rt::time::sleep(Duration::from_millis(1)).await;
     }
+}
+
+/// Reports `text` as its stage, then holds until the test lets every probe go or the turn's token ends it.
+struct Probe {
+    spec: ToolSpec,
+    reported: tokio::sync::watch::Sender<Vec<String>>,
+    release: tokio::sync::watch::Receiver<bool>,
+}
+#[async_trait]
+impl Tool for Probe {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+    async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
+        let text = args["text"].as_str().unwrap_or_default().to_owned();
+        ctx.progress.progress(ToolProgress::Stage(text.clone()));
+        self.reported.send_modify(|reported| reported.push(text.clone()));
+        let mut release = self.release.clone();
+        tokio::select! {
+            _ = release.wait_for(|go| *go) => {}
+            () = ctx.cancel.cancelled() => {}
+        }
+        Ok(ToolOutput { parts: vec![ToolPart::Text(format!("probed:{text}"))], ..ToolOutput::default() })
+    }
+}
+
+/// A streamed call the response's final list leaves out (the provider returned another call in its place) is no call of
+/// the turn's from that list on: its run goes on, and what it reported is not the turn's progress while the listed call
+/// runs, rather than until the batch ends.
+#[tokio::test]
+async fn a_streamed_call_the_final_list_leaves_out_no_longer_reports_as_the_turns_progress() {
+    let mut h = Harness::new(vec![
+        turn(vec![
+            call("orph", "probe", json!({"text": "orphan"})),
+            Step::Event(StreamEvent::ReturnedCalls(vec![ToolCall {
+                id: "c2".into(),
+                name: "probe".into(),
+                arguments: json!({"text": "listed"}),
+                native_type: None,
+            }])),
+            done(StopReason::ToolUse),
+        ]),
+        turn(vec![text("done"), done(StopReason::EndTurn)]),
+    ]);
+    let sink = Arc::new(MockExecutions::default());
+    h.progress = sink.clone();
+    let (reported, mut seen) = tokio::sync::watch::channel(Vec::<String>::new());
+    let (release, released) = tokio::sync::watch::channel(false);
+    let Echo(mut spec) = Echo(Echo::tool().spec().clone());
+    spec.name = "probe".into();
+    let probe: Arc<dyn Tool> = Arc::new(Probe { spec, reported, release: released });
+    let run = tokio::spawn(h.run(config(), vec![probe], vec![AgentMessage::user("go")]).run());
+
+    let both = seen.wait_for(|texts| ["orphan", "listed"].iter().all(|text| texts.iter().any(|seen| seen == text)));
+    drop(tokio::time::timeout(std::time::Duration::from_secs(5), both).await.expect("both probes report").expect("the probe is kept"));
+    // The orphan's run began before the list left it out; whether its report came before that or was no longer taken is
+    // the stream's timing.
+    let listed = sink.reporter(&ToolProgress::Stage("listed".into())).expect("the listed call reported as an execution");
+    assert_eq!(sink.under_way(), [listed], "only the listed call's run is the turn's progress while it runs");
+    assert_ne!(sink.reporter(&ToolProgress::Stage("orphan".into())), Some(listed));
+
+    release.send_replace(true);
+    let output = run.await.expect("the run's task").unwrap_or_else(|failure| panic!("run failed: {}", failure.error));
+    assert_eq!(output.response.content, "done");
+}
+
+/// A run dropped under a call its stream started (a stop or a lost session ending the turn there) leaves the call's tool
+/// to end on its own: what that tool reported is not the turn's progress from the drop on.
+#[tokio::test]
+async fn a_run_dropped_under_a_streamed_call_leaves_no_progress_under_way() {
+    let mut h = Harness::new(vec![turn(vec![call("c1", "held", json!({})), done(StopReason::ToolUse)])]);
+    let sink = Arc::new(MockExecutions::default());
+    h.progress = sink.clone();
+    let (reported, mut seen) = tokio::sync::watch::channel(false);
+    let (release, released) = tokio::sync::watch::channel(false);
+    let mut spec = Echo::tool().spec().clone();
+    spec.name = "held".into();
+    let held: Arc<dyn Tool> = Arc::new(HeldPastCancel { spec, reported, release: released });
+    let run = tokio::spawn(h.run(config(), vec![held], vec![AgentMessage::user("go")]).run());
+
+    let limit = std::time::Duration::from_secs(5);
+    drop(tokio::time::timeout(limit, seen.wait_for(|reported| *reported)).await.expect("the tool reports").expect("the tool is kept"));
+    assert_eq!(sink.under_way().len(), 1, "the streamed call reports as the turn's progress");
+
+    run.abort();
+    assert!(run.await.expect_err("the run was dropped").is_cancelled());
+    assert!(sink.under_way().is_empty(), "the tool still runs, and is no call's of the turn's");
+    release.send_replace(true);
+}
+
+/// Reports its stage, then holds until the test lets it go, whatever the turn's token says.
+struct HeldPastCancel {
+    spec: ToolSpec,
+    reported: tokio::sync::watch::Sender<bool>,
+    release: tokio::sync::watch::Receiver<bool>,
+}
+#[async_trait]
+impl Tool for HeldPastCancel {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+    async fn call(&self, ctx: &ToolContext, _: JsonValue) -> ToolOutcome {
+        ctx.progress.progress(ToolProgress::Stage("held".into()));
+        self.reported.send_replace(true);
+        let _ = self.release.clone().wait_for(|go| *go).await;
+        Ok(ToolOutput { parts: vec![ToolPart::Text("held".into())], ..ToolOutput::default() })
+    }
+}
+
+/// A turn cancelled under a call its batch runs leaves the call's tool to end on its own: what that tool reported is not
+/// the turn's progress from the cancel on.
+#[tokio::test]
+async fn a_call_the_cancelled_batch_leaves_running_no_longer_reports_as_the_turns_progress() {
+    let mut h = Harness::new(vec![turn(vec![call("c1", "held", json!({})), done(StopReason::ToolUse)])]);
+    let sink = Arc::new(MockExecutions::default());
+    h.progress = sink.clone();
+    let cancel = h.cancel.clone();
+    let (reported, mut seen) = tokio::sync::watch::channel(false);
+    let (release, released) = tokio::sync::watch::channel(false);
+    let mut spec = Echo::tool().spec().clone();
+    spec.name = "held".into();
+    let held: Arc<dyn Tool> = Arc::new(HeldPastCancel { spec, reported, release: released });
+    let mut cfg = config();
+    // A capped turn starts no call ahead of its batch: the batch runs this one itself.
+    cfg.limits = Some(TurnLimits { max_tool_calls: Some(10), ..TurnLimits::default() });
+    let run = tokio::spawn(h.run(cfg, vec![held], vec![AgentMessage::user("go")]).run());
+
+    let limit = std::time::Duration::from_secs(5);
+    drop(tokio::time::timeout(limit, seen.wait_for(|reported| *reported)).await.expect("the tool reports").expect("the tool is kept"));
+    assert_eq!(sink.under_way().len(), 1, "the call the batch runs reports as the turn's progress");
+
+    cancel.cancel();
+    let ended = tokio::time::timeout(limit, run).await.expect("the cancelled run ends").expect("the run's task");
+    assert!(ended.is_err(), "the cancel ends the run");
+    assert!(sink.under_way().is_empty(), "the tool still runs, and is no call's of the turn's");
+    release.send_replace(true);
 }
 
 /// A commit the store refuses fails the run with its typed error; nothing is added to the context.
@@ -5705,6 +5846,7 @@ impl Harness {
             failures: None,
             artifacts: None,
             hooks: None,
+            progress: Arc::new(MockProgress::default()),
             cancel: CancellationToken::new(),
             clock: Arc::new(FixedClock(AtomicI64::new(1_000))),
             sandbox: None,
@@ -5771,7 +5913,7 @@ impl Harness {
             approvals: self.approvals.clone(),
             files: self.sandbox.as_ref().map_or_else(|| Arc::new(MockFileService::default()), |(_, files)| files.clone()),
             processes: Arc::new(MockProcessManager::default()),
-            progress: Arc::new(MockProgress::default()),
+            progress: self.progress.clone(),
             deadline_of: None,
             notify: None,
             review: None,

@@ -214,7 +214,7 @@ async fn run_one(call: ToolCall, env: Arc<CallEnv>, cwd: AbsPath, group: Option<
         let remaining = g.total.saturating_sub(g.done);
         (remaining >= 1 && g.skip > 0).then_some(mixdog_core_api::domain::tool::EditOccurrence { expected: remaining, skip: g.skip })
     });
-    let executed = crate::tools::execute_call_at(call.clone(), Arc::clone(&env), cwd, initial, dispatch_started_at).await;
+    let executed = crate::tools::execute_call_at(call.clone(), Arc::clone(&env), cwd, initial, dispatch_started_at, None).await;
     if initial.is_some() {
         if !executed.failed
             && let Some(group) = group
@@ -440,6 +440,7 @@ impl Run {
         s.turn = None;
         s.standing = Standing::Superseded;
         s.held = None;
+        self.step.end_call(id);
         self.env.observer.early_result_replaced(self.env.observer.send_generation(), id, Some(answer.clone()));
     }
 
@@ -458,6 +459,8 @@ impl Run {
     }
 
     pub(crate) fn call_env(&self) -> Arc<CallEnv> {
+        let mut tool_env = self.tool_env.clone();
+        tool_env.progress = self.step.sink();
         Arc::new(CallEnv {
             reuse: self.env.reuse.clone(),
             tools: self.tools.clone(),
@@ -465,7 +468,7 @@ impl Run {
             hooks: self.env.hooks.clone(),
             observer: Arc::clone(&self.env.observer),
             guards: Arc::clone(&self.env.guards),
-            tool_env: self.tool_env.clone(),
+            tool_env,
             live_cwd: self.config.live_cwd.clone(),
             cancel: self.cancel.clone(),
             signal: self.config.signal.clone().unwrap_or_else(|| crate::cancel::Cancel::from_token(&self.cancel)),
@@ -621,6 +624,8 @@ impl Run {
         let (finished, done) = tokio::sync::watch::channel(false);
         let key = crate::barriers::is_edit(&name).then(|| crate::barriers::edit_path_key(&exec.arguments, &cwd)).flatten();
         let locks = self.barriers.locks.clone();
+        // Begun here, not where its tool starts, so the batch can end it for a run it does not take.
+        let execution = crate::execution::Execution::start(&env.tool_env.progress, &id);
         let slot: SettleSlot = Arc::new(Mutex::new(Settle {
             key: key.clone(),
             locks: locks.clone(),
@@ -652,7 +657,7 @@ impl Run {
                         turn.ready().await;
                     }
                     let cwd = if waits { env.cwd_now() } else { start_cwd };
-                    crate::tools::execute_call_at(exec, env, cwd, None, Some(queued_at)).await
+                    crate::tools::execute_call_at(exec, env, cwd, None, Some(queued_at), Some(execution)).await
                 }
             };
             if executed.conflict {
@@ -697,6 +702,7 @@ impl Run {
                 handle.abort();
             }
         }
+        self.next_step();
         self.eager_settles.clear();
         self.eager_started.clear();
         self.barriers.clear();
@@ -709,10 +715,24 @@ impl Run {
     fn release_eager(&mut self) {
         self.settle_gate.send_replace(true);
         self.eager.clear();
+        self.next_step();
         self.eager_settles.clear();
         self.eager_started.clear();
         self.barriers.clear();
         self.streamed_ids.clear();
+    }
+
+    /// The step is over: what its calls' runs still going report is no call's, and the next step's calls report anew.
+    fn next_step(&mut self) {
+        self.step = crate::execution::Step::over(&self.tool_env.progress, &self.cancel);
+    }
+
+    /// The response's final call list is `listed`: a streamed call it leaves out is no call of the turn's (no listed call
+    /// consumes its run, which goes on), so what that run reports is no call's from now.
+    pub(crate) fn give_up_unlisted(&self, listed: &[ToolCall]) {
+        for id in self.eager_settles.keys().filter(|id| !listed.iter().any(|call| call.id == **id)) {
+            self.step.end_call(id);
+        }
     }
 
     /// Whether the stream of the request in flight handed this complete call over, admitted for an eager run or not.
@@ -995,6 +1015,9 @@ impl Run {
                     let standing = if kept { Standing::Kept } else { Standing::Superseded };
                     if first.standing != standing {
                         first.standing = standing;
+                        if !kept {
+                            self.step.end_call(&call.id);
+                        }
                         let (generation, held) = (self.env.observer.send_generation(), first.held.take());
                         // Taken: what the run told meanwhile is the call's result after all. Run again: the run that
                         // starts is the call's last, and nothing the first one told is its result.

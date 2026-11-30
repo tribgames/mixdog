@@ -1143,6 +1143,7 @@ impl Run {
             }
             if is_returned_calls {
                 let final_calls = builder.so_far().tool_calls.clone();
+                self.give_up_unlisted(&final_calls);
                 for observed in reconcile_returned_calls(&mut in_flight_starts, &mut observed_cards, &mut observed_done_ids, &final_calls) {
                     if !observed.call.id.is_empty() {
                         self.streamed_ids.insert(observed.call.id.clone());

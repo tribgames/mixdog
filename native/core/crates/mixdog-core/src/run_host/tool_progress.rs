@@ -26,7 +26,22 @@ impl RunToolProgress {
 
 impl ProgressSink for RunToolProgress {
     fn progress(&self, progress: ToolProgress) {
-        self.progress.send_if_modified(|run| run.tool_progress(progress));
+        self.progress.send_if_modified(|run| run.tool_progress(None, progress));
+    }
+
+    fn execution_started(&self, execution: u64, _: &str) {
+        self.progress.send_if_modified(|run| {
+            run.execution_started(execution);
+            false
+        });
+    }
+
+    fn execution_progress(&self, execution: u64, progress: ToolProgress) {
+        self.progress.send_if_modified(|run| run.tool_progress(Some(execution), progress));
+    }
+
+    fn execution_ended(&self, execution: u64) {
+        self.progress.send_if_modified(|run| run.execution_ended(execution));
     }
 }
 
@@ -123,6 +138,41 @@ mod tests {
 
         publisher.tool_call(Some("read"));
         assert_eq!(hint(&tx), None, "a new tool call invalidates the previous call's output");
+    }
+
+    /// A call started while its response streams reports before the loop marks the response's calls: a tool that reports
+    /// its stage once is shown it once the turn runs its tools.
+    #[test]
+    fn what_a_call_reported_before_its_response_was_accepted_is_shown_while_it_runs() {
+        let (tx, publisher, sink) = run();
+        publisher.ask_start();
+        publisher.stage("streaming");
+        sink.execution_started(1, "c1");
+        sink.execution_progress(1, ToolProgress::Stage("compiling".into()));
+        assert_eq!(hint(&tx), None, "no tool runs yet");
+
+        publisher.tool_call(Some("build"));
+        publisher.tool_call(Some("read"));
+        assert_eq!(hint(&tx), Some(json!({ "text": "compiling" })));
+    }
+
+    /// A call that finished no longer runs: what it reported is not shown beside a sibling that runs on silent, and a
+    /// late write of it is not taken.
+    #[test]
+    fn a_finished_calls_report_is_gone_and_its_late_writes_are_ignored() {
+        let (tx, publisher, sink) = run();
+        publisher.ask_start();
+        sink.execution_started(1, "c1");
+        sink.execution_progress(1, ToolProgress::ProcessStarted(ProcessHandle::from("p1")));
+        sink.execution_started(2, "c2");
+        publisher.tool_call(Some("shell"));
+        publisher.tool_call(Some("read"));
+        assert_eq!(hint(&tx), Some(json!({ "processHandle": "p1" })));
+
+        sink.execution_ended(1);
+        assert_eq!(hint(&tx), None, "the shell finished and the read reported nothing");
+        sink.execution_progress(1, ToolProgress::Output(b"late".to_vec()));
+        assert_eq!(hint(&tx), None, "the finished call's late write is not taken");
     }
 
     #[test]

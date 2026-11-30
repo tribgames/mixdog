@@ -1603,23 +1603,26 @@ async fn execute_call(call: ToolCall, env: Arc<CallEnv>) -> Executed {
 /// Node passes it, never through them.
 pub(crate) async fn execute_call_occupying(call: ToolCall, env: Arc<CallEnv>, edit_occurrence: Option<EditOccurrence>) -> Executed {
     let cwd = env.cwd_now();
-    execute_call_at(call, env, cwd, edit_occurrence, None).await
+    execute_call_at(call, env, cwd, edit_occurrence, None, None).await
 }
 /// `prepareToolCall`'s one read of the session's folder, made by the caller and carried: the gate, the approval, the tool, the hooks
-/// and the call's report all use `cwd`, and nothing after this reads the session's folder again for the call.
+/// and the call's report all use `cwd`, and nothing after this reads the session's folder again for the call. The tool
+/// reports as `execution`, begun by a caller that may end it first, or as one begun where the tool starts; either is over
+/// when the tool returns or this is left.
 pub(crate) async fn execute_call_at(
     call: ToolCall,
     env: Arc<CallEnv>,
     cwd: AbsPath,
     edit_occurrence: Option<EditOccurrence>,
     dispatch_started_at: Option<i64>,
+    execution: Option<crate::execution::Execution>,
 ) -> Executed {
     let dispatch_started_at = dispatch_started_at.unwrap_or_else(|| env.clock.now_ms());
     // A `call_tool` whose arguments did not parse is a projection failure (`tool-call-resolution.mjs:43`): refused before dispatch, so
     // it is no completed call and has no timing.
     let refused_before_dispatch = call.name == "call_tool" && is_invalid_args_marker(&call.arguments);
     let (call_id, is_agent) = (call.id.clone(), env.tools.canonical(&call.name) == "agent");
-    let mut executed = execute_call_inner(call, Arc::clone(&env), cwd, edit_occurrence, dispatch_started_at).await;
+    let mut executed = execute_call_inner(call, Arc::clone(&env), cwd, edit_occurrence, dispatch_started_at, execution).await;
     if refused_before_dispatch {
         return executed;
     }
@@ -1630,7 +1633,14 @@ pub(crate) async fn execute_call_at(
     }
     stamp_timing(executed, dispatch_started_at, env.clock.as_ref())
 }
-async fn execute_call_inner(call: ToolCall, env: Arc<CallEnv>, cwd: AbsPath, edit_occurrence: Option<EditOccurrence>, dispatch_started_at: i64) -> Executed {
+async fn execute_call_inner(
+    call: ToolCall,
+    env: Arc<CallEnv>,
+    cwd: AbsPath,
+    edit_occurrence: Option<EditOccurrence>,
+    dispatch_started_at: i64,
+    execution: Option<crate::execution::Execution>,
+) -> Executed {
     // `executeBatchCall`'s invalid-args guard (`session/tool-batch/execute-call.mjs`): a call whose arguments the provider
     // could not parse is answered with the retry notice and never dispatched, whatever its name (a `call_tool` included).
     if is_invalid_args_marker(&call.arguments) {
@@ -1644,7 +1654,7 @@ async fn execute_call_inner(call: ToolCall, env: Arc<CallEnv>, cwd: AbsPath, edi
         );
     }
     let started = env.clock.now_ms();
-    let mut executed = execute_gated(&call, &env, &cwd, edit_occurrence, dispatch_started_at).await;
+    let mut executed = execute_gated(&call, &env, &cwd, edit_occurrence, dispatch_started_at, execution).await;
     if executed.cache_hit.is_none() {
         executed.tool_ms = (env.clock.now_ms() - started).max(0);
     }
@@ -1911,7 +1921,14 @@ fn tool_context(
     }
 }
 
-async fn execute_gated(call: &ToolCall, env: &Arc<CallEnv>, cwd: &AbsPath, edit_occurrence: Option<EditOccurrence>, dispatch_started_at: i64) -> Executed {
+async fn execute_gated(
+    call: &ToolCall,
+    env: &Arc<CallEnv>,
+    cwd: &AbsPath,
+    edit_occurrence: Option<EditOccurrence>,
+    dispatch_started_at: i64,
+    execution: Option<crate::execution::Execution>,
+) -> Executed {
     // `cwd` is the folder `prepareToolCall` read before anything of the call awaited (the catalog refresh below included): the
     // approval, the tool and the hooks all use it, whatever a Project switch does meanwhile.
     let cwd = cwd.clone();
@@ -1966,7 +1983,9 @@ async fn execute_gated(call: &ToolCall, env: &Arc<CallEnv>, cwd: &AbsPath, edit_
     };
     let spec = env.tools.spec_of(&tool);
     let timeout = env.tool_env.deadline_of.as_ref().and_then(|f| f(spec));
-    let ctx = tool_context(env, &call.id, spec, cwd, timeout, &target, edit_occurrence);
+    let execution = execution.unwrap_or_else(|| crate::execution::Execution::start(&env.tool_env.progress, &call.id));
+    let mut ctx = tool_context(env, &call.id, spec, cwd, timeout, &target, edit_occurrence);
+    ctx.progress = execution.reports();
     let unchanged = name == target.name && call.arguments == target.args && target.schema_name.is_none() && target.connector_account.is_none();
     let mut args = target.args;
     crate::coerce::coerce_args_to_schema(&mut args, &spec.input_schema);
@@ -2001,6 +2020,8 @@ async fn execute_gated(call: &ToolCall, env: &Arc<CallEnv>, cwd: &AbsPath, edit_
     let label = mixdog_rt::tool_label(&execution_name);
     let turn = env.cancel.clone();
     let mut handle = mixdog_rt::spawn("agent.tool", TaskClass::Work, async move {
+        // Over as the tool returns, before anything waits to learn of it, or as this task is dropped.
+        let _execution = execution;
         crate::compact::blob_reads::within_turn(turn, mixdog_rt::in_tool_call(label, tool.call(&ctx, args))).await
     });
     let _abort = AbortOnDrop(handle.abort_handle());

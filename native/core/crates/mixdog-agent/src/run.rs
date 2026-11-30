@@ -464,6 +464,8 @@ pub struct Run {
     pub(crate) provider: Arc<dyn ProviderAdapter>,
     pub(crate) tools: ToolSet,
     pub(crate) tool_env: ToolEnv,
+    /// What the calls of the step under way report through, over `tool_env`'s sink.
+    pub(crate) step: crate::execution::Step,
     pub(crate) config: RunConfig,
     pub(crate) model: String,
     pub(crate) messages: Vec<AgentMessage>,
@@ -663,6 +665,7 @@ impl Run {
             open_run: std::sync::Mutex::new(None),
             provider_state,
             provider_state_changed: false,
+            step: crate::execution::Step::over(&tool_env.progress, &cancel),
             env,
             cancel,
             provider,

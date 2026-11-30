@@ -296,15 +296,23 @@ struct Lane {
     run: Run,
     kept: Arc<Kept>,
     answer_by: crate::tools::AnswerBy,
+    /// What the lane's calls report through, each while the turn has not let it go ([`HandedCalls::let_go`]).
+    progress: Arc<crate::execution::ReportScope>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// What the turn holds of a call it runs: when it must have the answer, and what its lane's calls report through.
+struct Active {
+    answer_by: crate::tools::AnswerBy,
+    progress: Arc<crate::execution::ReportScope>,
+}
+
 /// Removes active call ids from [`HandedCalls::active`] when their run finishes or is dropped.
 struct ActiveGuard<'a> {
-    active: &'a Mutex<HashMap<String, crate::tools::AnswerBy>>,
+    active: &'a Mutex<HashMap<String, Active>>,
     ids: Vec<String>,
 }
 
@@ -333,8 +341,8 @@ pub struct HandedCalls {
     fresh: Mutex<LaneFactory>,
     /// The tools each new lane runs its calls on.
     tools: Arc<Mutex<ToolSet>>,
-    /// Active calls' `answer_by` cells, keyed by call id, so [`Self::let_go`] clears only the released call's deadline.
-    active: Mutex<HashMap<String, crate::tools::AnswerBy>>,
+    /// Active calls' `answer_by` cells and progress, keyed by call id, so [`Self::let_go`] releases only the released call.
+    active: Mutex<HashMap<String, Active>>,
     env: Arc<crate::tools::CallEnv>,
     asks: Arc<JudgedAsks>,
     /// Shared repeat guards mutated under one lock across concurrent lanes so updates never clobber each other.
@@ -388,10 +396,12 @@ impl HandedCalls {
             let mut env = env.clone();
             env.sink = kept.clone();
             let tools = lock(&lane_tools).clone();
-            let mut run = Run::new(env, cancel.clone(), provider.clone(), tools, tool_env.clone(), config.clone(), Vec::new(), RunCarry::default())
+            let progress = crate::execution::ReportScope::over(tool_env.progress.clone());
+            let lane_env = ToolEnv { progress: progress.clone(), ..tool_env.clone() };
+            let mut run = Run::new(env, cancel.clone(), provider.clone(), tools, lane_env, config.clone(), Vec::new(), RunCarry::default())
                 .with_shared_repeat(shared_repeat);
             run.outside = true;
-            Lane { answer_by: run.answer_by.clone(), run, kept }
+            Lane { answer_by: run.answer_by.clone(), run, kept, progress }
         };
         let lane = fresh(Arc::clone(&repeat));
         let env = lane.run.call_env();
@@ -473,7 +483,7 @@ impl HandedCalls {
         {
             let mut active = lock(&self.active);
             for id in &ids {
-                active.insert(id.clone(), lane.answer_by.clone());
+                active.insert(id.clone(), Active { answer_by: lane.answer_by.clone(), progress: lane.progress.clone() });
             }
         }
         let _guard = ActiveGuard { active: &self.active, ids };
@@ -556,11 +566,13 @@ impl HandedCalls {
     /// The turn answered its call `call_id`, which runs now, before the call ended: the call goes on in the background past
     /// the turn on its own lane. Its tool, not started yet where it waits on the person, has no answer due any more
     /// ([`mixdog_core_api::domain::tool::CallOptions::answer_by`]); its approvals, open now or asked later, stay open for
-    /// the person after the turn ends; and the turn's end does not wait for it. Its result is no longer the turn's.
+    /// the person after the turn ends; and the turn's end does not wait for it. Its result is no longer the turn's, and
+    /// what it reports is not the turn's progress.
     pub async fn let_go(&self, call_id: &str) {
-        let answer_by = lock(&self.active).remove(call_id);
-        if let Some(answer_by) = answer_by {
-            *lock(&answer_by) = None;
+        let active = lock(&self.active).remove(call_id);
+        if let Some(active) = active {
+            *lock(&active.answer_by) = None;
+            active.progress.let_go(call_id);
         }
         self.asks.let_go(call_id).await;
     }
@@ -638,6 +650,7 @@ mod tests {
 
     use mixdog_core_api::domain::common::AbsPath;
     use mixdog_core_api::domain::mock::MockApprovalGate;
+    use mixdog_core_api::domain::mock::MockExecutions;
     use mixdog_core_api::domain::mock::MockFileService;
     use mixdog_core_api::domain::mock::MockProcessManager;
     use mixdog_core_api::domain::mock::MockProgress;
@@ -649,6 +662,7 @@ mod tests {
     use mixdog_core_api::domain::tool::ToolOutcome;
     use mixdog_core_api::domain::tool::ToolOutput;
     use mixdog_core_api::domain::tool::ToolPart;
+    use mixdog_core_api::domain::tool::ToolProgress;
     use mixdog_core_api::domain::tool::ToolSpec;
     use mixdog_core_api::ids::ThreadId;
     use mixdog_core_api::ids::TurnId;
@@ -1163,6 +1177,140 @@ mod tests {
         let recorded = seen.lock().unwrap().clone();
         assert!(recorded.iter().any(|s| s == "second:true"), "{recorded:?}");
         assert!(recorded.iter().any(|s| s == "first:true"), "{recorded:?}");
+    }
+
+    /// Reports the process its arguments name as started, then holds until the test lets it go, whatever its turn does.
+    struct Starts {
+        spec: ToolSpec,
+        started: tokio::sync::watch::Sender<usize>,
+        release: tokio::sync::watch::Receiver<bool>,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for Starts {
+        fn spec(&self) -> &ToolSpec {
+            &self.spec
+        }
+        async fn call(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
+            ctx.progress.progress(process(args["process"].as_str().unwrap_or_default()));
+            self.started.send_modify(|started| *started += 1);
+            let _ = self.release.clone().wait_for(|go| *go).await;
+            Ok(ToolOutput { parts: vec![ToolPart::Text("done".into())], ..ToolOutput::default() })
+        }
+    }
+
+    fn process(handle: &str) -> ToolProgress {
+        ToolProgress::ProcessStarted(mixdog_protocol::ProcessHandle::from(handle))
+    }
+
+    fn work(id: &str, handle: &str) -> ToolCall {
+        ToolCall { id: id.into(), name: "work".into(), arguments: json!({ "process": handle }), native_type: None }
+    }
+
+    /// A turn's calls over the one tool `work` ([`Starts`], as `spec`), whose reports reach `sink`; with how many of its
+    /// runs started, and what lets them all go.
+    fn reporting(sink: Arc<MockExecutions>, spec: ToolSpec) -> (HandedCalls, tokio::sync::watch::Receiver<usize>, tokio::sync::watch::Sender<bool>) {
+        let (started, starts) = tokio::sync::watch::channel(0);
+        let (release, released) = tokio::sync::watch::channel(false);
+        let tokens = mixdog_rt::testing::tokens();
+        let calls = HandedCalls::new(HandedParts {
+            tools: ToolSet::new(vec![Arc::new(Starts { spec, started, release: released })]),
+            tool_env: ToolEnv {
+                thread_id: ThreadId::from("t"),
+                turn_id: TurnId::from("r"),
+                cwd: AbsPath::new(std::env::temp_dir()).unwrap(),
+                surface: SurfaceKind::Lead,
+                io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+                approvals: Arc::new(MockApprovalGate::default()),
+                files: Arc::new(MockFileService::default()),
+                processes: Arc::new(MockProcessManager::default()),
+                progress: sink,
+                deadline_of: None,
+                notify: None,
+                review: None,
+            },
+            gate: Arc::new(crate::env::AllowAll),
+            hooks: None,
+            guards: Arc::new(crate::env::NoGuards),
+            reuse: None,
+            clock: Arc::new(Fixed),
+            observer: Arc::new(crate::env::NullObserver),
+            mcp: None,
+            live_cwd: None,
+            artifacts: None,
+            images: None,
+            failures: None,
+            repeat: RepeatGuards::default(),
+            cancel: CancellationToken::new(),
+            slot: None,
+            asks: None,
+            limits: None,
+            hidden_agent: false,
+            vision: None,
+            reactions: None,
+        });
+        (calls, starts, release)
+    }
+
+    /// Drives `running` until `count` runs of [`Starts`] are held.
+    async fn until_started<T>(running: &mut (impl Future<Output = T> + Unpin), starts: &mut tokio::sync::watch::Receiver<usize>, count: usize) {
+        tokio::select! {
+            _ = running => panic!("the calls ended while their tools were held"),
+            held = tokio::time::timeout(Duration::from_secs(5), starts.wait_for(|started| *started == count)) => {
+                drop(held.expect("the tools start").expect("the tool is kept"));
+            }
+        }
+    }
+
+    /// A call the turn lets go of runs on in the background, no longer the turn's: what it reported, a process it started,
+    /// is not the turn's progress from the hand-off on, while its tool still runs.
+    #[tokio::test]
+    async fn a_call_let_go_no_longer_reports_as_the_turns_progress() {
+        let sink = Arc::new(MockExecutions::default());
+        let (calls, mut starts, release) = reporting(sink.clone(), spec("work"));
+        let mut running = Box::pin(calls.call(work("c1", "p1")));
+        until_started(&mut running, &mut starts, 1).await;
+        let shell = sink.reporter(&process("p1")).expect("the call reported its process");
+        assert_eq!(sink.under_way(), [shell], "the turn's call reports as its progress");
+
+        calls.let_go("c1").await;
+        assert!(sink.under_way().is_empty(), "the call let go of is no longer the turn's progress");
+        release.send_replace(true);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), running).await.expect("the call ends").message.text(), "done");
+    }
+
+    /// A call whose turn is stopped, or loses its session, is dropped where it runs and its tool is left to end on its
+    /// own: what it reported is not the turn's progress from the drop on.
+    #[tokio::test]
+    async fn a_call_dropped_where_it_runs_no_longer_reports_as_the_turns_progress() {
+        let sink = Arc::new(MockExecutions::default());
+        let (calls, mut starts, release) = reporting(sink.clone(), spec("work"));
+        let mut running = Box::pin(calls.call(work("c1", "p1")));
+        until_started(&mut running, &mut starts, 1).await;
+        assert_eq!(sink.under_way().len(), 1, "the turn's call reports as its progress");
+
+        drop(running);
+        assert!(sink.under_way().is_empty(), "the tool still runs, and is no call's of the turn's");
+        release.send_replace(true);
+    }
+
+    /// Of two calls made together, the one the turn lets go of stops reporting as its progress, and the other, still the
+    /// turn's, goes on reporting.
+    #[tokio::test]
+    async fn letting_a_call_go_leaves_the_progress_of_a_call_made_with_it() {
+        let sink = Arc::new(MockExecutions::default());
+        let mut together = spec("work");
+        together.annotations.read_only_hint = Some(true);
+        let (calls, mut starts, release) = reporting(sink.clone(), together);
+        let made = [work("c1", "p1"), work("c2", "p2")];
+        let mut running = Box::pin(calls.calls(&made));
+        until_started(&mut running, &mut starts, 2).await;
+        let kept = sink.reporter(&process("p2")).expect("the second call reported its process");
+
+        calls.let_go("c1").await;
+        assert_eq!(sink.under_way(), [kept], "only the call let go of left the turn's progress");
+        release.send_replace(true);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), running).await.expect("the calls end").len(), 2);
     }
 
     /// Concurrent failing calls share one locked `RepeatGuards`, so a slow call finishing after a fast sibling has

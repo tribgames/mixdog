@@ -592,6 +592,56 @@ impl ProgressSink for MockProgress {
     }
 }
 
+/// What a sink that keeps reports by execution is told.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ExecutionSeen {
+    Started(u64),
+    Reported(u64, ToolProgress),
+    Ended(u64),
+}
+
+/// Records what it is told of executions, in order.
+#[derive(Default)]
+pub struct MockExecutions(pub Mutex<Vec<ExecutionSeen>>);
+
+impl MockExecutions {
+    /// The execution that reported `report`, if one did.
+    pub fn reporter(&self, report: &ToolProgress) -> Option<u64> {
+        lock(&self.0).iter().find_map(|seen| match seen {
+            ExecutionSeen::Reported(execution, reported) if reported == report => Some(*execution),
+            _ => None,
+        })
+    }
+
+    /// The executions started and not ended.
+    pub fn under_way(&self) -> Vec<u64> {
+        let seen = lock(&self.0);
+        seen.iter()
+            .filter_map(|seen| match seen {
+                ExecutionSeen::Started(execution) => Some(*execution),
+                _ => None,
+            })
+            .filter(|execution| !seen.contains(&ExecutionSeen::Ended(*execution)))
+            .collect()
+    }
+}
+
+impl ProgressSink for MockExecutions {
+    fn progress(&self, _: ToolProgress) {}
+
+    fn execution_started(&self, execution: u64, _: &str) {
+        lock(&self.0).push(ExecutionSeen::Started(execution));
+    }
+
+    fn execution_progress(&self, execution: u64, progress: ToolProgress) {
+        lock(&self.0).push(ExecutionSeen::Reported(execution, progress));
+    }
+
+    fn execution_ended(&self, execution: u64) {
+        lock(&self.0).push(ExecutionSeen::Ended(execution));
+    }
+}
+
 /// Answers asks with scripted resolutions; `Interrupted{at: 0}` when the
 /// script is empty.
 #[derive(Default)]

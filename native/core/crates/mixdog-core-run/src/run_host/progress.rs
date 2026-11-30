@@ -28,8 +28,7 @@ use tokio::sync::watch;
 const TOOL_TAIL_CHARS: usize = 4000;
 
 /// What the running tool reports about itself while it runs: the current output tail
-/// (`toolOutputTail`), the last progress text (`onProgress`) and the process it started. A new
-/// tool call invalidates all of it.
+/// (`toolOutputTail`), the last progress text (`onProgress`) and the process it started.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct ToolHint {
     text: Option<String>,
@@ -37,7 +36,30 @@ pub struct ToolHint {
     tail: String,
 }
 
+/// A hint and whose it is: an execution of a call ([`ProgressSink::execution_started`]), which keeps it while it is under
+/// way, or (`None`) no execution, whose hint the next tool call ends.
+///
+/// [`ProgressSink::execution_started`]: mixdog_core_api::domain::tool::ProgressSink::execution_started
+#[derive(Clone, PartialEq, Debug)]
+struct Reported {
+    execution: Option<u64>,
+    hint: ToolHint,
+}
+
 impl ToolHint {
+    /// `Output` replaces the tail, as the tool's own timer hands over its current one.
+    fn apply(&mut self, progress: ToolProgress) {
+        match progress {
+            ToolProgress::Stage(text) => self.text = Some(text),
+            ToolProgress::ProcessStarted(handle) => self.process = Some(handle),
+            ToolProgress::Output(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                let skip = text.chars().count().saturating_sub(TOOL_TAIL_CHARS);
+                self.tail = text.chars().skip(skip).collect();
+            }
+        }
+    }
+
     /// The `progressHint` clients are shown, `None` while the tool has reported nothing.
     pub fn to_value(&self) -> Option<Value> {
         let mut hint = serde_json::Map::new();
@@ -125,7 +147,9 @@ struct Entry {
     /// When the running tool's activity heartbeat began; it ticks every `ACTIVITY_HEARTBEAT_MS`
     /// from there until the stage leaves `tool_running` or a model event arrives.
     heartbeat_from: Option<i64>,
-    tool_hint: ToolHint,
+    /// The executions under way, each with what it reported, and a hint of no execution until the next tool call; the
+    /// latest to report is last.
+    tool_hints: Vec<Reported>,
     /// The turn's model loop is running (Node's `_api_call_with_interrupt` window around
     /// `agentLoop`): an abort now ends the ask "during call", before it "before call".
     in_call: bool,
@@ -146,6 +170,11 @@ impl Entry {
         self.request_transport_at = 0;
         self.request_first_semantic_at = 0;
         self.model_response_accepted = false;
+    }
+
+    /// The hint of the latest to report that is still kept.
+    fn reported_hint(&self) -> Option<&ToolHint> {
+        self.tool_hints.iter().rev().map(|r| &r.hint).find(|hint| **hint != ToolHint::default())
     }
 }
 
@@ -360,32 +389,48 @@ impl RunProgress {
         e.last_tool_protocol_at = now;
         e.last_progress_at = now;
         e.heartbeat_from = Some(now);
-        // A new tool call invalidates the previous call's live output.
-        e.tool_hint = ToolHint::default();
+        // A new tool call invalidates the live output no execution owns; an execution's lasts while it runs.
+        e.tool_hints.retain(|r| r.execution.is_some());
     }
 
-    /// What the running tool reported (`onOutputTail`, `onProgress`); `Output` replaces the
-    /// tail, as the tool's own timer hands over its current one. A settled or unknown turn
-    /// ignores late writes and never gets an entry. Whether the hint changed.
-    pub fn tool_progress(&mut self, progress: ToolProgress) -> bool {
-        let Some(e) = self.entry.as_mut().filter(|e| e.live()) else { return false };
-        let before = e.tool_hint.clone();
-        match progress {
-            ToolProgress::Stage(text) => e.tool_hint.text = Some(text),
-            ToolProgress::ProcessStarted(handle) => e.tool_hint.process = Some(handle),
-            ToolProgress::Output(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let skip = text.chars().count().saturating_sub(TOOL_TAIL_CHARS);
-                e.tool_hint.tail = text.chars().skip(skip).collect();
-            }
+    /// Execution `execution` of a call began: what it reports is kept while it is under way.
+    pub fn execution_started(&mut self, execution: u64) {
+        let Some(e) = self.entry.as_mut().filter(|e| e.live()) else { return };
+        if !e.tool_hints.iter().any(|r| r.execution == Some(execution)) {
+            e.tool_hints.push(Reported { execution: Some(execution), hint: ToolHint::default() });
         }
-        e.tool_hint != before
     }
 
-    /// The running tool's hint. Only a turn in `tool_running` shows one: that is the only stage
-    /// Node's readers take the tail in.
+    /// Execution `execution` is over: what it reported is gone, and what it reports later is not taken. Whether the hint
+    /// changed.
+    pub fn execution_ended(&mut self, execution: u64) -> bool {
+        let Some(e) = self.entry.as_mut() else { return false };
+        let before = e.reported_hint().cloned();
+        e.tool_hints.retain(|r| r.execution != Some(execution));
+        e.reported_hint() != before.as_ref()
+    }
+
+    /// What a running tool reported (`onOutputTail`, `onProgress`), by its execution (`None`: no execution). An execution
+    /// not under way, and a settled or unknown turn, ignore it; the turn never gets an entry from it. Whether the hint changed.
+    pub fn tool_progress(&mut self, execution: Option<u64>, progress: ToolProgress) -> bool {
+        let Some(e) = self.entry.as_mut().filter(|e| e.live()) else { return false };
+        let before = e.reported_hint().cloned();
+        let mut reported = match e.tool_hints.iter().position(|r| r.execution == execution) {
+            Some(at) => e.tool_hints.remove(at),
+            None if execution.is_none() => Reported { execution, hint: ToolHint::default() },
+            None => return false,
+        };
+        reported.hint.apply(progress);
+        e.tool_hints.push(reported);
+        e.reported_hint() != before.as_ref()
+    }
+
+    /// The running tool's hint. When several executions run at once, it is the hint of the one that reported last among
+    /// those still kept, whole and never merged with another's; the published hint names no call, so it reads as the
+    /// turn's latest tool report. Only a turn in `tool_running` shows one: that is the only stage Node's readers take the
+    /// tail in.
     pub fn tool_hint(&self) -> ToolHint {
-        self.entry.as_ref().filter(|e| e.stage == "tool_running").map(|e| e.tool_hint.clone()).unwrap_or_default()
+        self.entry.as_ref().filter(|e| e.stage == "tool_running").and_then(Entry::reported_hint).cloned().unwrap_or_default()
     }
 
     /// `beginSessionApprovalWait` / its release: a counted wait on the user; each edge is

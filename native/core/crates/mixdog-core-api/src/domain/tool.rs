@@ -250,6 +250,19 @@ pub enum ToolProgress {
 pub trait ProgressSink: Send + Sync {
     /// Never blocks; a full sink drops progress (results carry the truth).
     fn progress(&self, progress: ToolProgress);
+
+    /// One execution of the call `call` began (`execution` is unique over the process): what it reports through
+    /// [`Self::execution_progress`] is its own until [`Self::execution_ended`].
+    fn execution_started(&self, _execution: u64, _call: &str) {}
+
+    /// What execution `execution` reported. A sink that keeps reports by execution takes none of an execution that is not
+    /// under way; by default the report is one of no execution.
+    fn execution_progress(&self, _execution: u64, progress: ToolProgress) {
+        self.progress(progress);
+    }
+
+    /// Execution `execution` is over: its tool returned, or its call no longer waits on it.
+    fn execution_ended(&self, _execution: u64) {}
 }
 
 /// Lane tokens for tool I/O; the tool runtime owns all three lanes' tool work.
