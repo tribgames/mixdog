@@ -286,51 +286,105 @@ test('a question left without a result does not get a second card that wipes the
   }
 });
 
-test('answered ask_user transitions directly into AskUserRecord without collapsing between acceptance and tool result', async () => {
+const twoQuestions = [
+  {
+    question: 'Which?',
+    header: 'W',
+    multi_select: true,
+    options: [
+      { label: 'A', description: '' },
+      { label: 'B', description: '' },
+    ],
+  },
+  {
+    question: 'Where?',
+    header: 'P',
+    multi_select: true,
+    options: [
+      { label: 'Here', description: '' },
+      { label: 'There', description: '' },
+    ],
+  },
+];
+const askUserMulti = (id, result) => ({
+  kind: 'tool',
+  id: `item-${id}`,
+  callId: id,
+  name: 'ask_user',
+  args: { questions: twoQuestions },
+  result,
+});
+function recordShape(doc) {
+  const card = doc.querySelector('.ask-user-record');
+  assert.ok(card, 'AskUserRecord must be mounted');
+  return {
+    bands: card.children.length,
+    heads: card.querySelectorAll('.question-head').length,
+    questions: card.querySelectorAll('.ask-user-record-question').length,
+    notes: card.querySelectorAll('.ask-user-record-note').length,
+  };
+}
+
+const clickPrimary = (ui) =>
+  act(async () =>
+    ui.doc
+      .querySelector('button[data-primary]')
+      .dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  );
+const recordChips = (doc) => [...doc.querySelectorAll('.ask-user-record .ask-user-record-chip')].map((el) => el.textContent);
+
+test('answered ask_user transitions directly into AskUserRecord with identical line count to the real record', async () => {
   decisions.length = 0;
-  const approval = { id: 'ap-keep', kind: 'question', toolCallId: 'c-keep', args: { questions } };
+  const approval = { id: 'ap-keep', kind: 'question', toolCallId: 'c-keep', args: { questions: twoQuestions } };
   const base = { sessionId: 's', busy: true };
-  const ui = await mountRows({ ...base, items: [askUser('c-keep', null)], toolApproval: approval });
+  const ui = await mountRows({ ...base, items: [askUserMulti('c-keep', null)], toolApproval: approval });
   const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
   try {
     assert.equal(ui.doc.querySelectorAll('.question-card').length, 1);
     assert.equal(surfaceCount(), 1);
     await clickFirstOption(ui);
-    await act(async () =>
-      ui.doc
-        .querySelector('button[data-action="send"]')
-        .dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
-    );
+    await clickPrimary(ui); // Step 1 -> 2 (next)
+    await clickPrimary(ui); // Step 2 -> send
     // Still holding toolApproval before server clears it: AskUserRecord immediately takes the slot, no tool row flash.
     assert.equal(ui.doc.querySelectorAll('.question-card').length, 0);
-    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1);
     assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0);
     assert.equal(surfaceCount(), 1);
+    const heldBeforeClear = recordShape(ui.doc);
+    assert.deepEqual(heldBeforeClear, { bands: 3, heads: 1, questions: 2, notes: 0 });
+    assert.deepEqual(recordChips(ui.doc), ['A']);
 
-    // Server clears toolApproval before the ask_user tool result lands: AskUserRecord still holds the slot.
-    await ui.show({ ...base, items: [askUser('c-keep', null)], toolApproval: null });
-    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1);
+    // Server clears toolApproval before the ask_user tool result lands: AskUserRecord keeps the same line count.
+    await ui.show({ ...base, items: [askUserMulti('c-keep', null)], toolApproval: null });
     assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0);
     assert.equal(surfaceCount(), 1);
+    const heldAfterClear = recordShape(ui.doc);
 
-    // Tool result finally lands: AskUserRecord remains mounted without any dip.
+    // Tool result finally lands: real record has identical line count.
     await ui.show({
       ...base,
-      items: [askUser('c-keep', 'User has answered your questions: "Which?"="A". You can now continue with these answers in mind.')],
+      items: [
+        askUserMulti(
+          'c-keep',
+          'User has answered your questions: "Which?"="A"; "Where?"=(no answer). You can now continue with these answers in mind.'
+        ),
+      ],
       toolApproval: null,
     });
-    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1);
+    const real = recordShape(ui.doc);
+    assert.deepEqual(heldBeforeClear, real);
+    assert.deepEqual(heldAfterClear, real);
+    assert.deepEqual(recordChips(ui.doc), ['A']);
     assert.equal(surfaceCount(), 1);
   } finally {
     await ui.done();
   }
 });
 
-test('ask_user answered on another device or phone holds its slot until the tool result lands', async () => {
+test('ask_user answered on another device or phone holds the exact line count of the real answered record', async () => {
   decisions.length = 0;
-  const approval = { id: 'ap-remote', kind: 'question', toolCallId: 'c-remote', args: { questions } };
+  const approval = { id: 'ap-remote', kind: 'question', toolCallId: 'c-remote', args: { questions: twoQuestions } };
   const base = { sessionId: 's-remote', busy: true };
-  const ui = await mountRows({ ...base, items: [askUser('c-remote', null)], toolApproval: approval });
+  const ui = await mountRows({ ...base, items: [askUserMulti('c-remote', null)], toolApproval: approval });
   const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
   try {
     assert.equal(ui.doc.querySelectorAll('.question-card').length, 1);
@@ -339,66 +393,215 @@ test('ask_user answered on another device or phone holds its slot until the tool
     // Phone answers: toolApproval clears with toolApprovalResult before ask_user tool result arrives.
     await ui.show({
       ...base,
-      items: [askUser('c-remote', null)],
+      items: [askUserMulti('c-remote', null)],
       toolApproval: null,
       toolApprovalResult: { id: 'ap-remote', approved: true, device: 'Pixel 9' },
     });
     assert.equal(ui.doc.querySelectorAll('.question-card').length, 0);
-    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1, 'slot held as AskUserRecord immediately');
     assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, 'no raw tool row flash');
+    const held = recordShape(ui.doc);
+    assert.deepEqual(held, { bands: 3, heads: 1, questions: 2, notes: 0 });
+    assert.equal(ui.doc.querySelectorAll('.ask-user-record .ask-user-record-none').length, 2, 'placeholder per question');
     assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/);
     assert.equal(surfaceCount(), 1);
 
-    // Tool result finally lands with the phone's actual answer.
+    // Tool result finally lands with the phone's actual answers: line count matches held card identically.
     await ui.show({
       ...base,
-      items: [askUser('c-remote', 'User has answered your questions: "Which?"="B". You can now continue with these answers in mind.')],
+      items: [
+        askUserMulti(
+          'c-remote',
+          'User has answered your questions: "Which?"="B"; "Where?"="There". You can now continue with these answers in mind.'
+        ),
+      ],
       toolApproval: null,
       toolApprovalResult: { id: 'ap-remote', approved: true, device: 'Pixel 9' },
     });
-    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1);
-    assert.match(ui.doc.querySelector('.ask-user-record').textContent, /\bB\b/);
+    const real = recordShape(ui.doc);
+    assert.deepEqual(held, real);
+    assert.deepEqual(recordChips(ui.doc), ['B', 'There']);
     assert.equal(surfaceCount(), 1);
   } finally {
     await ui.done();
   }
 });
 
-test('ask_user ended by Stop holds its slot instead of collapsing before or without a tool result', async () => {
+test('ask_user timed out holds the exact line count of the real timed-out record', async () => {
   decisions.length = 0;
-  const approval = { id: 'ap-stop', kind: 'question', toolCallId: 'c-stop', args: { questions } };
-  const base = { sessionId: 's-stop', busy: true };
-  const ui = await mountRows({ ...base, items: [askUser('c-stop', null)], toolApproval: approval });
-  const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
+  const approval = { id: 'ap-timeout', kind: 'question', toolCallId: 'c-timeout', args: { questions: twoQuestions } };
+  const base = { sessionId: 's-timeout', busy: true };
+  const ui = await mountRows({ ...base, items: [askUserMulti('c-timeout', null)], toolApproval: approval });
   try {
-    assert.equal(ui.doc.querySelectorAll('.question-card').length, 1);
-    assert.equal(surfaceCount(), 1);
-
-    // User clicks Stop: approval clears and busy drops before any tool result is written.
     await ui.show({
-      sessionId: 's-stop',
-      busy: false,
-      items: [askUser('c-stop', null)],
+      ...base,
+      items: [askUserMulti('c-timeout', null)],
       toolApproval: null,
-      toolApprovalResult: null,
+      toolApprovalResult: { id: 'ap-timeout', approved: false, device: '', expired: true },
     });
-    assert.equal(ui.doc.querySelectorAll('.question-card').length, 0);
-    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1, 'slot held on Stop without collapse');
-    assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, 'no raw tool row flash on Stop');
-    assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Cancelled/);
-    assert.equal(surfaceCount(), 1);
+    const held = recordShape(ui.doc);
+    assert.deepEqual(held, { bands: 4, heads: 1, questions: 2, notes: 1 });
+    assert.match(ui.doc.querySelector('.ask-user-record-note').textContent, /Question timed out/);
 
-    // Interruption tool result later arrives: record stays mounted with no dip.
     await ui.show({
-      sessionId: 's-stop',
-      busy: false,
-      items: [askUser('c-stop', 'User dismissed the question without answering.')],
+      ...base,
+      items: [askUserMulti('c-timeout', 'User did not answer in time. Proceed with your best judgment.')],
       toolApproval: null,
-      toolApprovalResult: null,
+      toolApprovalResult: { id: 'ap-timeout', approved: false, device: '', expired: true },
     });
-    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1);
-    assert.equal(surfaceCount(), 1);
+    const real = recordShape(ui.doc);
+    assert.deepEqual(held, real);
+    assert.match(ui.doc.querySelector('.ask-user-record-note').textContent, /Question timed out/);
   } finally {
+    await ui.done();
+  }
+});
+
+test('ask_user ended by Stop keeps one height and one note across busy true, busy false, and the real record', async () => {
+  decisions.length = 0;
+  for (const [label, approvalResult, expectedNote] of [
+    ['interrupted approval result', { id: 'ap-stop-int', approved: false, device: '', interrupted: true }, /Cancelled/],
+    ['no approval result yet', null, /Question closed/],
+  ]) {
+    const id = approvalResult?.id ?? 'ap-stop-null';
+    const callId = `c-${id}`;
+    const approval = { id, kind: 'question', toolCallId: callId, args: { questions: twoQuestions } };
+    const ui = await mountRows({ sessionId: `s-${id}`, busy: true, items: [askUserMulti(callId, null)], toolApproval: approval });
+    const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
+    try {
+      assert.equal(ui.doc.querySelectorAll('.question-card').length, 1, label);
+
+      // Stop while busy is still true: held card already has one line per question + note.
+      await ui.show({
+        sessionId: `s-${id}`,
+        busy: true,
+        items: [askUserMulti(callId, null)],
+        toolApproval: null,
+        toolApprovalResult: approvalResult,
+      });
+      const heldWhileBusy = recordShape(ui.doc);
+      const noteWhileBusy = ui.doc.querySelector('.ask-user-record-note')?.textContent ?? '';
+      assert.deepEqual(heldWhileBusy, { bands: 4, heads: 1, questions: 2, notes: 1 }, `${label} while busy`);
+      assert.match(noteWhileBusy, expectedNote, `${label} note while busy`);
+      assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, `${label} no raw tool row flash`);
+      assert.equal(surfaceCount(), 1, label);
+
+      // Busy clears: neither height nor note changes.
+      await ui.show({
+        sessionId: `s-${id}`,
+        busy: false,
+        items: [askUserMulti(callId, null)],
+        toolApproval: null,
+        toolApprovalResult: approvalResult,
+      });
+      const heldAfterBusy = recordShape(ui.doc);
+      const noteAfterBusy = ui.doc.querySelector('.ask-user-record-note')?.textContent ?? '';
+      assert.deepEqual(heldAfterBusy, heldWhileBusy, `${label} unchanged when busy clears`);
+      assert.equal(noteAfterBusy, noteWhileBusy, `${label} note must not depend on busy`);
+
+      // Interruption tool result lands: exact same line count.
+      await ui.show({
+        sessionId: `s-${id}`,
+        busy: false,
+        items: [askUserMulti(callId, 'Error: Request aborted')],
+        toolApproval: null,
+        toolApprovalResult: approvalResult,
+      });
+      const real = recordShape(ui.doc);
+      assert.deepEqual(heldWhileBusy, real, `${label} matches real record while busy`);
+      assert.deepEqual(heldAfterBusy, real, `${label} matches real record after busy`);
+      assert.equal(surfaceCount(), 1, label);
+    } finally {
+      await ui.done();
+    }
+  }
+});
+
+test('when snapshot drops toolApproval before local resolveToolApprovalForSession returns, own answer is never labelled another device', async () => {
+  decisions.length = 0;
+  const origResolve = dom.window.mixdogDesktop.resolveToolApprovalForSession;
+  const origViewer = dom.window.mixdogDesktop.viewerDevice;
+  let finishResolve;
+  dom.window.mixdogDesktop.viewerDevice = async () => 'DESKTOP-7';
+  dom.window.mixdogDesktop.resolveToolApprovalForSession = (_session, _id, decision) => {
+    decisions.push(decision);
+    return new Promise((resolve) => {
+      finishResolve = resolve;
+    });
+  };
+  const approval = { id: 'ap-race', kind: 'question', toolCallId: 'c-race', args: { questions: twoQuestions } };
+  const base = { sessionId: 's-race', busy: true };
+  const ui = await mountRows({ ...base, items: [askUserMulti('c-race', null)], toolApproval: approval });
+  try {
+    await clickFirstOption(ui);
+    await clickPrimary(ui);
+    await clickPrimary(ui);
+    assert.equal(decisions.length, 1);
+
+    // Core pushes serverRequest/resolved + thread/approvals/updated BEFORE the RPC reply settles.
+    await ui.show({
+      ...base,
+      items: [askUserMulti('c-race', null)],
+      toolApproval: null,
+      toolApprovalResult: { id: 'ap-race', approved: true, device: 'DESKTOP-7' },
+    });
+    const heldInFlight = recordShape(ui.doc);
+    assert.deepEqual(heldInFlight, { bands: 3, heads: 1, questions: 2, notes: 0 });
+    assert.doesNotMatch(
+      ui.doc.querySelector('.ask-user-record').textContent,
+      /Resolved on another device/,
+      'own in-flight answer must never be labelled another device'
+    );
+    assert.deepEqual(recordChips(ui.doc), ['A']);
+
+    // RPC reply now returns true.
+    await act(async () => {
+      finishResolve(true);
+    });
+    const heldAfterAck = recordShape(ui.doc);
+    assert.deepEqual(heldAfterAck, heldInFlight);
+    assert.doesNotMatch(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device/);
+
+    // Real tool result arrives.
+    await ui.show({
+      ...base,
+      items: [
+        askUserMulti(
+          'c-race',
+          'User has answered your questions: "Which?"="A"; "Where?"=(no answer). You can now continue with these answers in mind.'
+        ),
+      ],
+      toolApproval: null,
+      toolApprovalResult: { id: 'ap-race', approved: true, device: 'DESKTOP-7' },
+    });
+    const real = recordShape(ui.doc);
+    assert.deepEqual(heldInFlight, real);
+    assert.deepEqual(heldAfterAck, real);
+
+    // Lost race: another device wins while this device's resolve is in flight.
+    decisions.length = 0;
+    const approval2 = { id: 'ap-race-lost', kind: 'question', toolCallId: 'c-race-lost', args: { questions: twoQuestions } };
+    await ui.show({ ...base, items: [askUserMulti('c-race-lost', null)], toolApproval: approval2 });
+    await clickFirstOption(ui);
+    await clickPrimary(ui);
+    await clickPrimary(ui);
+    await ui.show({
+      ...base,
+      items: [askUserMulti('c-race-lost', null)],
+      toolApproval: null,
+      toolApprovalResult: { id: 'ap-race-lost', approved: true, device: 'Pixel 9' },
+    });
+    const heldLost = recordShape(ui.doc);
+    assert.deepEqual(heldLost, { bands: 3, heads: 1, questions: 2, notes: 0 });
+    assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/);
+    await act(async () => {
+      finishResolve(false);
+    });
+    assert.deepEqual(recordShape(ui.doc), heldLost);
+    assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/);
+  } finally {
+    dom.window.mixdogDesktop.resolveToolApprovalForSession = origResolve;
+    if (origViewer === undefined) delete dom.window.mixdogDesktop.viewerDevice;
+    else dom.window.mixdogDesktop.viewerDevice = origViewer;
     await ui.done();
   }
 });

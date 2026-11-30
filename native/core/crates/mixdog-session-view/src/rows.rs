@@ -1851,13 +1851,15 @@ mod tests {
             "type": "agentMessage",
             "id": "imp-skill",
             "text": marker,
-            "importedToolRuns": [{ "start": 0, "end": marker.len(), "tools": [{ "name": "Skill", "count": 1 }] }],
+            "importedToolRuns": [{ "start": 0, "end": utf16_len(marker), "tools": [{ "name": "Skill", "count": 1 }] }],
             "meta": { "at": 1 },
         });
         let imported_rows = rows_of(&imported);
         let imported_refs: Vec<RowRef<'_>> = imported_rows.iter().map(Row::as_ref).collect();
         let imported_merged = merge_tool_rows(&imported_refs);
         assert_eq!(imported_merged.len(), 1);
+        assert_eq!(imported_merged[0]["kind"], "tool");
+        assert_eq!(imported_merged[0]["imported"], true);
         assert_eq!(imported_merged[0]["name"], "Skill");
 
         let provisional_read = json!({

@@ -187,11 +187,17 @@ function LoginRecord({ url, done }: { url: string; done: boolean }) {
 export function AskUserRecord({
   item,
   pendingNote,
+  pendingMeta,
+  pendingAnswer,
   pendingTone,
 }: {
   item: TranscriptItem;
-  /** Optimistic settlement note while the tool result is still in flight (e.g. answered on another device or cancelled). */
+  /** Optimistic footer note while the tool result is still in flight; empty string suppresses the note to match an answered record's height. */
   pendingNote?: string;
+  /** Inline header metadata while the tool result is still in flight (e.g. answered on another device), preserving band count. */
+  pendingMeta?: string;
+  /** Placeholder in each question row while an answer is known to exist (e.g. answered elsewhere) but has not landed yet. */
+  pendingAnswer?: string;
   pendingTone?: 'done';
 }) {
   const result = String(toolActivityResultValue(item) ?? '');
@@ -202,7 +208,7 @@ export function AskUserRecord({
     .map((entry) => asRecord(entry))
     .filter((entry): entry is Record<string, unknown> => Boolean(entry));
   const { reply } = askUserChatReply(result);
-  const note = pendingNote ?? closedNote(result);
+  const note = pendingNote !== undefined ? pendingNote : closedNote(result);
   const parsed = askUserAnswers(result);
   const rows = questions.map((question) => {
     const text = String(question.question ?? '');
@@ -214,11 +220,12 @@ export function AskUserRecord({
     return { text, answers };
   });
   const single = rows.length === 1;
-  let title = note ? t('Agent question') : t('{{count}} questions answered', { count: rows.length });
+  const doneTone = pendingTone !== undefined ? pendingTone === 'done' : !note;
+  let title = doneTone ? t('{{count}} questions answered', { count: rows.length }) : t('Agent question');
   if (single) title = rows[0].text;
-  // A chat reply stands for the unpicked questions; a pending remote/cancelled hold waits for the tool result's answers.
-  const shown = pendingNote ? [] : reply ? rows.filter((row) => row.answers.length > 0) : rows;
-  const doneTone = pendingNote ? pendingTone === 'done' : !note;
+  // A chat reply stands for the unpicked questions; pending holds keep one line per question to match the final record's height.
+  const shown = reply ? rows.filter((row) => row.answers.length > 0) : rows;
+  const emptyAnswer = pendingAnswer ?? t('No answer');
   return (
     <section className="ask-user-record" aria-label={t('Agent question')}>
       <div className="question-head">
@@ -227,6 +234,7 @@ export function AskUserRecord({
         </span>
         <span className="question-title">
           <strong className="ask-user-record-title">{title}</strong>
+          {pendingMeta && <span className="question-meta">{pendingMeta}</span>}
         </span>
       </div>
       {shown.map((row, index) => (
@@ -242,7 +250,7 @@ export function AskUserRecord({
                 </span>
               ))
             ) : (
-              <span className="ask-user-record-none">{t('No answer')}</span>
+              <span className="ask-user-record-none">{emptyAnswer}</span>
             )}
           </span>
         </div>
