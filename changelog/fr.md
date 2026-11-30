@@ -10,6 +10,7 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 - Les erreurs affichent désormais un titre court et la prochaine étape, avec le texte d'origine sous « Afficher les détails » ; les états transitoires ne sont plus affichés comme des erreurs.
 - Amélioration globale de l'efficacité et du taux d'erreur des outils intégrés.
 - Recherche de fichiers et consultation de la structure du code plus rapides dans les dossiers volumineux.
+- Ajout de l'option « Afficher le pourcentage dans la barre » dans le menu Utilisation ; lorsqu'elle est activée, le pourcentage d'utilisation de la période la plus longue s'affiche en chiffres sous la jauge de chaque fournisseur dans la barre (#441).
 
 ### Corrections de bugs
 

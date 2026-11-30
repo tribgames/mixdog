@@ -9,6 +9,7 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 - Fehler zeigen nun eine kurze Überschrift und den nächsten Schritt an, während der Originaltext unter „Details anzeigen“ liegt; vorübergehende Zustände werden nicht mehr als Fehler angezeigt.
 - Effizienz und Fehlerrate der integrierten Werkzeuge insgesamt verbessert.
 - Schnellere Dateisuche und Codestruktur-Abfragen in großen Ordnern.
+- Option „Prozentwert in der Leiste anzeigen“ im Menü „Nutzung“ hinzugefügt; wenn aktiviert, wird die Nutzung für den längsten Zeitraum als Prozentzahl unter dem jeweiligen Anbieter-Balken in der Leiste angezeigt (#441).
 
 ### Fehlerbehebungen
 

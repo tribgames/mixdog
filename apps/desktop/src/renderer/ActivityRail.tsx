@@ -100,13 +100,12 @@ function UsagePinMeter({ entry }: { entry: UsagePinRow }) {
   );
 }
 
-/** The slot's figure: the longest drawn window (the lower bar), in its bar's tone. */
+/** The slot's figure: the longest period's usage, in that period's tone. */
 function UsagePinFigure({ entry }: { entry: UsagePinRow }) {
-  const long = entry.bars[entry.bars.length - 1];
-  const percent = long ? displayUsagePercent(long.percent) : null;
-  if (entry.pending || percent === null) return null;
+  const percent = entry.pending || entry.long === undefined ? null : displayUsagePercent(entry.long);
+  if (percent === null || entry.long === undefined) return null;
   return (
-    <span className={`rail-usage-pin-figure${usageToneClass(long.percent)}`} aria-hidden="true">
+    <span className={`rail-usage-pin-figure${usageToneClass(entry.long)}`} aria-hidden="true">
       {percent}%
     </span>
   );

@@ -10,6 +10,7 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 - Los errores ahora muestran un titular breve y el siguiente paso, con el texto original en «Mostrar detalles»; los estados transitorios ya no se muestran como errores.
 - Se mejoraron la eficiencia y la tasa de errores de las herramientas integradas en general.
 - Búsqueda de archivos y consultas de estructura de código más rápidas en carpetas grandes.
+- Se añadió la opción «Mostrar porcentaje en la barra» al menú Uso; al activarla, el porcentaje de uso del periodo más largo se muestra como número debajo de cada barra de proveedor (#441).
 
 ### Correcciones de errores
 

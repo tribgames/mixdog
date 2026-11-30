@@ -10,6 +10,7 @@ the Unreleased section is empty, and stamps it with the released version.
 - Errors now show a short headline and the next step, with the original text under "Show details"; passing states are no longer shown as errors.
 - Improved the efficiency and error rate of the built-in tools overall.
 - Faster file search and code structure lookups in large folders.
+- Added a "Show percentage on rail" option to the Usage menu; when enabled, the usage percentage for the longest period is shown as a number below each provider bar on the rail (#441).
 
 ### Bug fixes
 

@@ -9,6 +9,7 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 - Erros agora exibem um título curto e o próximo passo, com o texto original em "Mostrar detalhes"; estados transitórios não são mais exibidos como erros.
 - Melhoria geral na eficiência e na taxa de erros das ferramentas integradas.
 - Busca de arquivos e consultas à estrutura do código mais rápidas em pastas grandes.
+- Adicionada a opção "Mostrar porcentagem na barra" no menu Uso; quando ativada, a porcentagem de uso do período mais longo aparece como número abaixo do indicador de cada provedor na barra (#441).
 
 ### Correções de bugs
 

@@ -9,6 +9,7 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 - Lỗi giờ đây hiển thị tiêu đề ngắn gọn cùng bước tiếp theo, còn nội dung gốc nằm trong "Hiện chi tiết"; các trạng thái tạm thời không còn hiển thị như lỗi nữa.
 - Cải thiện tổng thể hiệu quả và giảm tỷ lệ lỗi của các công cụ tích hợp sẵn.
 - Tìm kiếm tệp và tra cứu cấu trúc mã nguồn nhanh hơn trong các thư mục lớn.
+- Thêm tùy chọn "Hiện phần trăm trên thanh" trong menu Mức dùng; khi bật, phần trăm mức dùng của khoảng thời gian dài nhất được hiển thị bằng số bên dưới vạch của từng nhà cung cấp trên thanh (#441).
 
 ### Sửa lỗi
 

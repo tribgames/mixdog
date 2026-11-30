@@ -9,6 +9,7 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 - Gli errori ora mostrano un titolo breve e il passo successivo, con il testo originale in «Mostra dettagli»; gli stati transitori non vengono più mostrati come errori.
 - Migliorate nel complesso l'efficienza e la frequenza di errore degli strumenti integrati.
 - Ricerca di file e consultazione della struttura del codice più rapide nelle cartelle grandi.
+- Aggiunta l'opzione «Mostra percentuale nella barra» nel menu Utilizzo; quando è attiva, la percentuale di utilizzo del periodo più lungo viene mostrata come numero sotto l'indicatore di ciascun provider nella barra (#441).
 
 ### Correzioni di bug
 

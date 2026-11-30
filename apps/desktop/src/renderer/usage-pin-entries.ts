@@ -78,6 +78,8 @@ interface UsagePinEntry {
   /** The slot's usage, which picks its tone: the long window's usage in
    *  long-only mode, the highest of all the quota windows in short + long mode. */
   percent: number;
+  /** The longest period's usage, whatever is drawn: the figure under the slot. Absent while pending. */
+  long?: number;
   /** Drawn rings, short window first (the outer ring). */
   bars: UsagePinWindow[];
   /** Every window the tooltip names (short window first when there is one). */
@@ -246,6 +248,7 @@ export function usagePinEntries(dashboard: unknown, mode: UsageRailBars = 'long'
         label: subscription.label,
         provider: subscription.provider,
         percent: pinPercent(picked, mode),
+        long: picked.long.percent,
         bars: mode === 'short-long' ? windows : [picked.long],
         windows,
         tooltip: usagePinTooltip(subscription.label, listed),
@@ -285,6 +288,7 @@ export function usagePinAccountEntries(
         label: entry.label,
         provider: entry.provider,
         percent: picked ? pinPercent(picked, mode) : 0,
+        long: picked?.long.percent,
         bars,
         windows,
         tooltip: picked ? usagePinTooltip(title, listed) : title,
