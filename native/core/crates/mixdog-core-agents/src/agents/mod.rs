@@ -11,7 +11,7 @@
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test fixtures move, link and read agent folders")]
 mod api_tests;
 mod avatar;
-mod catalog_json;
+pub(crate) mod catalog_json;
 #[cfg(test)]
 mod catalog_tests;
 pub mod connector_api;

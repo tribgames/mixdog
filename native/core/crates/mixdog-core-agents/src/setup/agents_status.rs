@@ -16,6 +16,7 @@ use serde_json::json;
 use super::DomainCalls;
 use super::StatusReader;
 use crate::agents::AgentDefinitions;
+use crate::agents::catalog_json::listing;
 
 /// `ORCHESTRATION_MODES`.
 const ORCHESTRATION_MODES: [&str; 4] = ["none", "focused", "balanced", "swarm"];
@@ -55,16 +56,7 @@ impl StatusReader for AgentsStatus {
         if domain != "agents" {
             return Err(PortError::Unavailable { capability: format!("setup.status.{domain}"), message: format!("{domain} is not the agents status domain") });
         }
-        let mut agents = self.agents.catalog().await.map_err(|error| PortError::Failed { capability: "setup".into(), message: error.to_string() })?;
-        if let Some(rows) = agents.as_array_mut() {
-            for row in rows {
-                if let Some(def) = row.get_mut("definition").and_then(Value::as_object_mut) {
-                    def.shift_remove("body");
-                    def.shift_remove("frontmatter");
-                    def.shift_remove("persona");
-                }
-            }
-        }
+        let agents = self.agents.catalog().await.map(listing).map_err(|error| PortError::Failed { capability: "setup".into(), message: error.to_string() })?;
         let mode = self.get("config/getOrchestrationMode", json!({ "threadId": thread.as_str() })).await?;
         let order = self.get("config/getBotOrder", json!({})).await?;
         let sessions = self.positions.others(thread).await?;

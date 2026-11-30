@@ -1,4 +1,4 @@
-//! The `agents` app section (SPEC R14): the value of `listAgents()` ([`AgentDefinitions::catalog`]),
+//! The `agents` app section (SPEC R14): the list of `listAgents()` ([`AgentDefinitions::catalog`], [`listing`]),
 //! pushed at start and after every change of the config (an agent's route lives there) or of a
 //! definition (an `agents_changed` announcement), only when it differs from the last value pushed.
 //! A listing that fails (a definition folder that cannot be read) is not pushed: the section
@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use super::AgentDefinitions;
 use super::AgentEffects;
 use super::OwnedRoutines;
+use super::catalog_json::listing;
 
 /// [`AgentEffects`] that also wakes the `agents` section after a definition changed.
 pub struct AnnouncingEffects {
@@ -55,14 +56,16 @@ impl AgentEffects for AnnouncingEffects {
 /// section's task started; a build before that tells nobody (the bind wakes the task for one more).
 pub type ListedHook = Arc<dyn Fn(Value) + Send + Sync>;
 
-/// One build of the catalog: pushed when it differs from the last one pushed, and handed to the
-/// hook every time. A listing that fails (a definition folder that cannot be read) pushes and
+/// One build of the catalog: its list is pushed when it differs from the last one pushed (the list, not the catalog:
+/// a section value holding every agent's instructions outgrows what a section carries, and the clients then show no
+/// agent at all), and the catalog is handed to the hook every time. A listing that fails (a definition folder that cannot be read) pushes and
 /// tells nothing: the section keeps the last good value.
 async fn pass(agents: &AgentDefinitions, last: &mut Option<Value>, publisher: &dyn StatePublisher, listed: &OnceLock<ListedHook>) {
     let Ok(current) = agents.catalog().await else { return };
-    if last.as_ref() != Some(&current) {
-        publisher.publish(SectionName::Agents, None, change_of(&current));
-        *last = Some(current.clone());
+    let list = listing(current.clone());
+    if last.as_ref() != Some(&list) {
+        publisher.publish(SectionName::Agents, None, change_of(&list));
+        *last = Some(list);
     }
     if let Some(hook) = listed.get() {
         hook(current);
@@ -128,6 +131,27 @@ mod tests {
         assert_eq!(publisher.published().len(), 1, "an unchanged catalog pushes nothing");
         let catalog = agents.catalog().await.unwrap();
         assert_eq!(*seen.lock().unwrap(), vec![catalog.clone(), catalog], "each build reaches the hook, whole");
+    }
+
+    /// #446: agents whose instructions together outgrow a section's inline size are still listed, each by name; the
+    /// instructions stay with the definition read per agent.
+    #[tokio::test]
+    async fn agents_with_long_instructions_are_all_listed() {
+        use mixdog_core_api::state::SectionChange;
+        let (_dir, agents) = crate::agents::tests::writable(json!({})).await;
+        let body = "Work carefully. ".repeat(mixdog_protocol::INLINE_MAX / 2 / 16 + 1);
+        for name in ["Ada", "Bea"] {
+            agents.save(json!({ "name": name, "body": body }).as_object().unwrap()).await.unwrap();
+        }
+        let publisher = MockStatePublisher::default();
+        pass(&agents, &mut None, &publisher, &OnceLock::new()).await;
+        let SectionChange::Set(value) = &publisher.published()[0].2 else { panic!("the list is not carried: {:?}", publisher.published()[0].2) };
+        let rows: Vec<Value> = serde_json::from_slice(value).unwrap();
+        for id in ["ada", "bea"] {
+            let row = rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("{id} is not listed"));
+            assert_eq!(row["definition"]["name"].as_str().map(str::to_lowercase).as_deref(), Some(id));
+        }
+        assert_eq!(agents.load("ada").await.unwrap().unwrap().body, body.trim_end(), "the instructions are read per agent");
     }
 
     #[tokio::test]
