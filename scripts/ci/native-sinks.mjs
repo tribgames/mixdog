@@ -1,5 +1,5 @@
 // Whether a native release worker of Deploy will build or publish, answered by the worker's own planning script, read-only, as its
-// workflow runs it: deploy.yml calls a worker, and runs the full gate it needs (coverage-gate), only when the answer is yes. Only an
+// workflow runs it: deploy.yml calls a worker only when the answer is yes. Only an
 // explicit "nothing to do" leaves a worker out; a failed plan fails the deploy.
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';

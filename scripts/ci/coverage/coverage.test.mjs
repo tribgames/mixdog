@@ -1144,33 +1144,12 @@ test('release refs: no force, candidates only before the gate, and every sink ch
       /build-runtime\.yml build: a checkout of "the default ref"/,
     ],
     [
-      'the runtime is given another commit than the gate verified',
-      (w) => {
-        w['deploy.yml'].jobs.runtime.with.sha = '${{ needs.plan.outputs.sha }}';
-      },
-      /sink deploy\.yml runtime publishes "\$\{\{ needs\.plan\.outputs\.sha \}\}", but coverage-gate verified/,
-    ],
-    [
-      'the voice runtime is given no commit',
-      (w) => {
-        delete w['deploy.yml'].jobs.voice.with;
-      },
-      /sink deploy\.yml voice publishes undefined/,
-    ],
-    [
-      'a native worker runs when the gate it needs was skipped',
+      'a native worker runs whatever the jobs before it came to',
       (w) => {
         w['deploy.yml'].jobs.runtime.if =
           "${{ always() && !inputs.rehearsal && needs.plan.outputs.runtime_needed == 'true' }}";
       },
       /sink deploy\.yml runtime: its `if` is/,
-    ],
-    [
-      'a native worker no longer waits for the gate',
-      (w) => {
-        w['deploy.yml'].jobs.graph.needs = ['plan', 'native-commit'];
-      },
-      /sink deploy\.yml graph \(public-release\) does not need its gate coverage-gate/,
     ],
     [
       'a deploy job checks out the default branch',
@@ -1249,7 +1228,7 @@ test('release refs: no force, candidates only before the gate, and every sink ch
     [
       'a gate call that joins in a workflow with no join job',
       (w) => {
-        w['deploy.yml'].jobs['coverage-gate'].with.joins = true;
+        w['tidy-engines-mirror.yml'].jobs['coverage-gate'].with.joins = true;
       },
       /calls the gate with joins but has no join verdict job/,
     ],
@@ -1302,14 +1281,14 @@ test('release refs: no force, candidates only before the gate, and every sink ch
     [
       'two gate calls share one name, so their artifacts would collide',
       (w) => {
-        w['release.yml'].jobs['coverage-gate'].with.gate = w['deploy.yml'].jobs['coverage-gate'].with.gate;
+        w['release.yml'].jobs['coverage-gate'].with.gate = w['tidy-engines-mirror.yml'].jobs['coverage-gate'].with.gate;
       },
-      /under the same name native-assets/,
+      /call the gate under the same name /,
     ],
     [
       'a gate call names no invocation',
       (w) => {
-        delete w['deploy.yml'].jobs['coverage-gate'].with.gate;
+        delete w['tidy-engines-mirror.yml'].jobs['coverage-gate'].with.gate;
       },
       /must pass a literal gate name/,
     ],
@@ -1439,19 +1418,11 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
       /release\.yml#deploy-relay is a release sink a rehearsal may run/,
     ],
     [
-      'a native release worker and the gate it needs run in a rehearsal',
+      'a native release worker runs in a rehearsal',
       (w) => {
         w['deploy.yml'].jobs.runtime.if = "${{ needs.plan.outputs.runtime_needed == 'true' }}";
-        w['deploy.yml'].jobs['coverage-gate'].if = "${{ needs.plan.outputs.native_sinks == 'true' }}";
       },
       /deploy\.yml#runtime may call build-runtime\.yml in a rehearsal, which creates the runtime tag/,
-    ],
-    [
-      'the gate of the native workers runs in a rehearsal, which runs none of them',
-      (w) => {
-        w['deploy.yml'].jobs['coverage-gate'].if = "${{ needs.plan.outputs.native_sinks == 'true' }}";
-      },
-      /deploy\.yml#coverage-gate runs the full gate for the native release workers, none of which a rehearsal runs: it must run in no rehearsal/,
     ],
     [
       'the Android APK is attached to its release in a rehearsal',

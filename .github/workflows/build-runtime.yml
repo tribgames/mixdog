@@ -1,6 +1,6 @@
 # Build PG 16.4 + pgvector 0.8.2 runtime tarballs per supported OS.
-# Call-only worker: Deploy and Refresh Runtime Manifest each run the full gate
-# before calling it (scripts/ci/coverage/wiring.mjs).
+# Call-only worker: Deploy calls it at its native commit, Refresh Runtime Manifest after its own
+# full gate (scripts/ci/coverage/wiring.mjs).
 # Linux job runs in ubuntu:20.04 container so produced binaries link against
 # glibc 2.31 — works on every distro from Ubuntu 20.04 / Debian 11 forward.
 # The full matrix smokes the exact tarballs before the aggregate job may publish them.

@@ -137,10 +137,12 @@ of 690 s and are given 720 s by an override in the config.
 ## Release coverage
 
 Publication is impossible unless every tracked test file and Rust test target ran at least one case on each leg that must run it,
-and every skip a runner reported is an exact reviewed exception, at the exact release commit. `coverage-gate` is a literal hard `needs` of every job that publishes (`release.yml` `publish`, the
-`deploy.yml` publishing jobs, `release.yml` `publish-mobile-android`, `publish-mobile-ios` and `submit-mobile-ios-review`, the sink workflow `build-runtime.yml` and the signing workflows `mobile-android.yml` and `mobile-ios.yml`, which are reachable only through
+and every skip a runner reported is an exact reviewed exception, at the exact release commit. `coverage-gate` is a literal hard `needs` of every job that publishes the app (`release.yml` `publish`, `publish-mobile-android`, `publish-mobile-ios` and `submit-mobile-ios-review`, the sink workflow `build-runtime.yml` and the signing workflows `mobile-android.yml` and `mobile-ios.yml`, which are reachable only through
 `workflow_call`). It has no `if`, and nothing reads run history to authorise a release: the gate runs for the resolved SHA on
-every path. **Refresh Runtime Manifest** dispatches from the default branch and runs the full gate. By default it re-smokes
+every path. A release has this one full gate, at the app commit. The native assets a deploy publishes first (the PostgreSQL
+runtime bundles, the voice runtime, the graph binaries) are certified by their own workers' builds, smokes and byte checks at the
+native commit, not by a run of the whole tree there: that run could not test anything against assets that did not exist yet, and
+the app commit that pins them is gated in full before any app ref, tag or package is written. **Refresh Runtime Manifest** dispatches from the default branch and runs the full gate. By default it re-smokes
 and verifies the five public runtime pairs without editing them; `force_rebuild` instead takes the gated build and publication
 path. The handoff downloads the worker's manifest by artifact ID and stages the same bytes at
 `src/runtime/memory/data/runtime-manifest.json` in the handoff artifact, without updating a branch.
@@ -151,7 +153,7 @@ path. The handoff downloads the worker's manifest by artifact ID and stages the 
   them after failure for retries; after a rehearsal it deletes them however it ended). Candidate commits and changelog dates derive from the dispatch commit, not the current clock or branch tip. Those refs are pushed before their
   SHA is gated only because the gate needs a remote ref to check out: they are transport, not release refs. The jobs that
   write any ref (the three candidate writers and the leased push) are not recognised by their commands: the plan pins each whole by
-  content digest (`plan.json` `wiring.pinnedJobs`), so what they push is a reviewed change. The native workers (`runtime`, `voice`, `graph`) need the native gate and receive the gated
+  content digest (`plan.json` `wiring.pinnedJobs`), so what they push is a reviewed change. The native workers (`runtime`, `voice`, `graph`) receive the native commit's
   SHA as `sha`: each checks out that SHA, asserts HEAD (`.github/actions/assert-sha`), and creates or verifies its tag and draft
   at it (`target_commitish` is the SHA, never the default branch). `release.yml` `push-release-refs` is the first write of the
   release: after its gate, one atomic push moves the default branch from the deploy's commit (a lease) to the gated commit and
@@ -408,11 +410,11 @@ build made it; the forced rebuild is what keeps it current.
 
 What each part of `release-gate.yml` runs, and when, and which run proves what:
 
-| Run                                                                                                                                                                      | Rust core                                                                                                           | Other lanes                                       | Reconciliation |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------------- |
-| Pull request                                                                                                                                                             | the crates the change can affect, built, linted and tested on Linux                                                 | by changed path                                   | no             |
-| Push to main                                                                                                                                                             | the crates the change can affect, as for a pull request (every crate for a core input outside the crates), on Linux | every lane but `rustfmt`, which follows its files | no             |
-| Full gate: every `workflow_call` (the release, a deploy's native assets, the mirror, the runtime refresh), the nightly `schedule` on main, a manual run with `full_gate` | every crate on Linux, macOS and Windows                                                                             | every lane                                        | yes            |
+| Run                                                                                                                                            | Rust core                                                                                                           | Other lanes                                       | Reconciliation |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------------- |
+| Pull request                                                                                                                                   | the crates the change can affect, built, linted and tested on Linux                                                 | by changed path                                   | no             |
+| Push to main                                                                                                                                   | the crates the change can affect, as for a pull request (every crate for a core input outside the crates), on Linux | every lane but `rustfmt`, which follows its files | no             |
+| Full gate: every `workflow_call` (the release, the mirror, the runtime refresh), the nightly `schedule` on main, a manual run with `full_gate` | every crate on Linux, macOS and Windows                                                                             | every lane                                        | yes            |
 
 A pull request and a push prove that the crates the change can affect build and their tests pass on Linux. Only the full gate
 compiles the macOS and Windows code and proves the core's tests there, and only the full gate is a release: a call is a

@@ -62,7 +62,6 @@ jobs:
       native_changed: ${{ steps.plan.outputs.native_changed }}
       runtime_needed: ${{ steps.plan.outputs.runtime_needed }}
       voice_runtime_needed: ${{ steps.plan.outputs.voice_runtime_needed }}
-      native_sinks: ${{ steps.plan.outputs.native_sinks }}
       mobile_release: ${{ steps.mobile.outputs.mobile_release }}
       mobile_version: ${{ steps.mobile.outputs.mobile_version }}
     steps:
@@ -278,7 +277,6 @@ jobs:
             native_changed: String(nativeChanged),
             runtime_needed: String(runtimeNeeded),
             voice_runtime_needed: String(voiceRuntimeNeeded),
-            native_sinks: String(runtimeNeeded || voiceRuntimeNeeded || (mode !== 'skip' && graph.build)),
           };
           for (const [key, value] of Object.entries(values)) appendFileSync(output, `${key}=${value}\n`);
           console.log(JSON.stringify({ mode, resume, preBumped, ...values }, null, 2));
@@ -295,7 +293,7 @@ jobs:
 
   # The commit the native release workers publish from: the deploy's commit with the native version bump, made here and written to no
   # branch and no tag. When it differs from the deploy's commit it is pushed to refs/mixdog-candidates/<run>/native only, a ref no
-  # workflow, release or update feed reads, so the gate and the workers can check it out by SHA. The commit is deterministic (the bot
+  # workflow, release or update feed reads, so the workers can check it out by SHA. The commit is deterministic (the bot
   # identity and the deploy commit's date), so a deploy re-run from the same commit makes the same SHA and finds its own graph tag.
   native-commit:
     name: prepare-native-commit
@@ -374,27 +372,6 @@ jobs:
           if [[ "$SHA" != "$BASE" ]]; then git push origin "${SHA}:refs/mixdog-candidates/${GITHUB_RUN_ID}/native"; fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
-  # The full-release gate for the commit the incremental asset workers publish from (native-commit): every lane of release-gate.yml and
-  # the reconciliation of what that commit's source defines with what the lanes executed. Only when a native worker runs, which is
-  # when its own plan will build or publish (plan, scripts/ci/native-sinks.mjs), and never in a rehearsal, which runs none of them
-  # (plan.json rehearsal.skipped): runtime, voice and graph list it in `needs` with the default success semantics, so a skipped or red
-  # gate leaves every one of them, their tags and their releases unwritten. The app's own commit is gated again inside release.yml,
-  # before any branch or tag push.
-  coverage-gate:
-    name: native-assets-coverage
-    needs: [plan, native-commit]
-    if: ${{ !inputs.rehearsal && needs.plan.outputs.native_sinks == 'true' }}
-    uses: ./.github/workflows/release-gate.yml
-    permissions:
-      contents: read
-      actions: read
-    with:
-      ref: ${{ needs.native-commit.outputs.sha }}
-      gate: native-assets
-    secrets:
-      # The gate builds its archives on the project's own machines while they are on, as release.yml's gate does.
-      RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
-
   # The native version bump above changes the native sources the old-glibc
   # Linux tools are cached by, so release.yml's linux-native-tools missed its
   # cache on every native-change deploy and built for ~4 minutes on the
@@ -415,12 +392,14 @@ jobs:
       ref: ${{ needs.native-commit.outputs.sha }}
       upload_artifact: false
 
-  # The native workers publish from the gated commit: each checks it out by SHA, creates or verifies its tag at it (never moving one),
-  # and leaves the manifest the app bundles as an artifact of this run; none of them writes a branch. prepare-app commits the manifests.
+  # The native workers publish from the native commit: each checks it out by SHA, creates or verifies its tag at it (never moving
+  # one), and leaves the manifest the app bundles as an artifact of this run; none of them writes a branch. prepare-app commits the
+  # manifests. Each proves the assets it publishes itself (its own builds, smokes and byte checks); the release has one full gate,
+  # release.yml's, at the app commit that pins these assets, before any app ref, tag or package is written.
   # A rehearsal runs none of them: each makes a tag and a public release, and the app half goes on with the manifests already pinned.
   runtime:
     name: incremental-runtime
-    needs: [plan, native-commit, coverage-gate]
+    needs: [plan, native-commit]
     if: ${{ !inputs.rehearsal && needs.plan.outputs.runtime_needed == 'true' }}
     uses: ./.github/workflows/build-runtime.yml
     permissions:
@@ -433,7 +412,7 @@ jobs:
 
   voice:
     name: incremental-voice-runtime
-    needs: [plan, native-commit, coverage-gate]
+    needs: [plan, native-commit]
     if: ${{ !inputs.rehearsal && needs.plan.outputs.voice_runtime_needed == 'true' }}
     uses: ./.github/workflows/build-voice-runtime.yml
     permissions:
@@ -443,28 +422,27 @@ jobs:
 
   graph:
     name: incremental-graph
-    needs: [plan, native-commit, coverage-gate]
+    needs: [plan, native-commit]
     if: ${{ !inputs.rehearsal && needs.plan.outputs.graph_build == 'true' }}
     uses: ./.github/workflows/graph-release.yml
     permissions:
-      contents: write # callee creates the graph tag at the gated commit and its release
+      contents: write # callee creates the graph tag at the native commit and its release
     with:
       tag: ${{ needs.plan.outputs.graph_tag }}
       sha: ${{ needs.native-commit.outputs.sha }}
 
   # The app's release commit: the native commit with the manifests the workers left, the synchronized app version and the stamped
   # changelogs. Like native-commit it writes no branch and no tag: it is pushed to refs/mixdog-candidates/<run>/app only, and
-  # release.yml gates exactly this SHA before it moves the default branch and creates the app tag (push-release-refs). A worker, and
-  # the gate before them, is accepted as skipped only when the plan did not ask for it, or in a rehearsal, which runs none.
+  # release.yml gates exactly this SHA before it moves the default branch and creates the app tag (push-release-refs). A worker is
+  # accepted as skipped only when the plan did not ask for it, or in a rehearsal, which runs none.
   prepare-app:
     name: prepare-app-commit
-    needs: [plan, native-commit, coverage-gate, runtime, voice, graph]
+    needs: [plan, native-commit, runtime, voice, graph]
     if: >-
       ${{
         always()
         && needs.plan.result == 'success'
         && needs.native-commit.result == 'success'
-        && (needs.coverage-gate.result == 'success' || ((inputs.rehearsal || needs.plan.outputs.native_sinks != 'true') && needs.coverage-gate.result == 'skipped'))
         && (needs.runtime.result == 'success' || ((inputs.rehearsal || needs.plan.outputs.runtime_needed != 'true') && needs.runtime.result == 'skipped'))
         && (needs.voice.result == 'success' || ((inputs.rehearsal || needs.plan.outputs.voice_runtime_needed != 'true') && needs.voice.result == 'skipped'))
         && (needs.graph.result == 'success' || ((inputs.rehearsal || needs.plan.outputs.graph_build != 'true') && needs.graph.result == 'skipped'))

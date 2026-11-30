@@ -1651,7 +1651,7 @@
     "core-lint",
     "core-real"
   ],
-  "gateCallIfAllowed": ["deploy.yml#coverage-gate"],
+  "gateCallIfAllowed": [],
   "sinks": [
     {
       "workflow": "release.yml",
@@ -1768,9 +1768,9 @@
       "workflow": "deploy.yml",
       "job": "runtime",
       "kind": "public-release",
-      "gate": "coverage-gate",
+      "gate": null,
+      "reason": "publishes the PostgreSQL runtime bundles from the native commit on its own builds, smokes and byte checks; the release's one full gate is release.yml's, at the app commit that pins these assets, before any app ref, tag or package is written",
       "owner": "release-engineering",
-      "refInput": "sha",
       "if": "${{ !inputs.rehearsal && needs.plan.outputs.runtime_needed == 'true' }}"
     },
     {
@@ -1786,25 +1786,26 @@
       "workflow": "deploy.yml",
       "job": "voice",
       "kind": "public-release",
-      "gate": "coverage-gate",
+      "gate": null,
+      "reason": "publishes the voice runtime from the native commit on its own builds, smokes and byte checks; the release's one full gate is release.yml's, at the app commit that pins these assets, before any app ref, tag or package is written",
       "owner": "release-engineering",
-      "refInput": "sha",
       "if": "${{ !inputs.rehearsal && needs.plan.outputs.voice_runtime_needed == 'true' }}"
     },
     {
       "workflow": "deploy.yml",
       "job": "graph",
       "kind": "public-release",
-      "gate": "coverage-gate",
+      "gate": null,
+      "reason": "publishes the graph binaries from the native commit on its own builds, smokes and byte checks; the release's one full gate is release.yml's, at the app commit that pins these assets, before any app ref, tag or package is written",
       "owner": "release-engineering",
-      "refInput": "sha",
       "if": "${{ !inputs.rehearsal && needs.plan.outputs.graph_build == 'true' }}"
     },
     {
       "workflow": "deploy.yml",
       "job": "release",
       "kind": "public-release",
-      "gate": "coverage-gate",
+      "gate": null,
+      "reason": "calls release.yml, whose own sinks each need its full gate of the app commit",
       "owner": "release-engineering",
       "if": "${{ always() && needs.plan.result == 'success' && needs.prepare-app.result == 'success' }}"
     },
@@ -1859,7 +1860,7 @@
     },
     "pinnedJobs": {
       "deploy.yml#native-commit": "e543833393737460666d7178864c12ae951974660d5427920bf4a554ac63342e",
-      "deploy.yml#prepare-app": "6801e9fd949e746fbeab8b058a6f7c99103c762bb54df304d483e41c1c6c68e3",
+      "deploy.yml#prepare-app": "49793b896aa5e83dd7b41823365f214e9f22523938c5ba9b7a4e09b321ee15f6",
       "deploy.yml#candidate-cleanup": "202b50ceaf4963243e682c4642f6d5c64ead9e5dcb609cc649ff8629daff4b78",
       "release.yml#push-release-refs": "316706dbaaed570a4c6fb9b8258af45c06f77d6274c9ee539b53ff8264dc6035",
       "refresh-runtime-manifest.yml#authorize": "96db9520b2513bbd5c55b2bbc8765896a728ea0a8cebcecbf7f88f8e9533ca94",
@@ -1914,9 +1915,7 @@
       "release.yml#desktop-linux-x64": "packages the app and uploads it to the rehearsal's own draft",
       "release.yml#desktop-linux-arm64": "packages the app and uploads it to the rehearsal's own draft"
     },
-    "skipped": {
-      "deploy.yml#coverage-gate": "runs the full gate for the native release workers, none of which a rehearsal runs"
-    },
+    "skipped": {},
     "cleanup": {
       "deploy.yml#candidate-cleanup": "deletes the run's candidate refs",
       "release.yml#remove-rehearsal-draft": "deletes the rehearsal's draft with its assets"

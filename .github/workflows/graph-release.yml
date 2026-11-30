@@ -51,8 +51,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The tag is made here, after the full gate verified this commit (Deploy's coverage-gate), and never moved: an existing tag
-      # must already name the gated commit (a re-run of the same deploy), or nothing is built or published under it.
+      # The tag is made here and never moved: an existing tag
+      # must already name this commit (a re-run of the same deploy), or nothing is built or published under it.
       - name: Create the tag at the gated commit, or require it to name it
         env:
           GH_TOKEN: ${{ github.token }}
