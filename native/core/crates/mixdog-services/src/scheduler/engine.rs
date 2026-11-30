@@ -114,8 +114,11 @@ fn zone_of(schedule: &Schedule, local: Tz) -> Result<ScheduleZone, String> {
     }
 }
 
-/// node-cron `getDelay`: a heartbeat waits at most a day.
-const MAX_BEAT_WAIT_MS: i64 = 86_400_000;
+/// The longest one wait of a heartbeat, after which the wall clock is read again: a minute, cron's own unit. The wait is
+/// monotonic time and a slot is a wall-clock instant, so every correction of the system clock during a wait moves the
+/// wake away from the slot; a wait of a day (node-cron's `getDelay`) lets one daily time sync carry a beat past the
+/// tolerance, and a core that lives for days is never re-armed as the Node worker was.
+const MAX_BEAT_WAIT_MS: i64 = 60_000;
 /// node-cron `DEFAULT_MISSED_EXECUTION_TOLERANCE`: how late a slot may still run.
 const MISSED_TOLERANCE_MS: i64 = 1000;
 
@@ -446,7 +449,7 @@ impl Inner {
                     }
                 });
             }
-            // node-cron's heartbeat: wait for the expected slot (at most a day at a time),
+            // node-cron's heartbeat: wait for the expected slot (at most a minute at a time),
             // then plan from the present. Slots a suspend or clock jump skipped are only
             // logged; the next wait is computed from now, never replayed.
             while let Some(slot) = expected {
@@ -454,8 +457,25 @@ impl Inner {
                 mixdog_rt::time::sleep(std_delay(wait.min(MAX_BEAT_WAIT_MS))).await;
                 let plan = plan_beat(slot, whole_seconds(inner.clock.now()), MISSED_TOLERANCE_MS, |d| expr.next_after(d, tz));
                 expected = plan.next;
-                for missed in plan.missed {
-                    tracing::warn!(schedule = %name, "missed execution at {}!", iso(missed));
+                if !plan.missed.is_empty() {
+                    for missed in &plan.missed {
+                        mixdog_rt::node_stderr!("mixdog scheduler: {name}: missed execution at {}", iso(*missed));
+                    }
+                    inner.update(&name, |s| s.next_fire_at = plan.next);
+                }
+                // A beat that only missed fires nothing, so nothing else moves the stored next fire off the passed slot.
+                // The write is queued here, ahead of any later claim, and its acknowledgement is not waited for: the
+                // wait for the next slot starts now.
+                if !plan.missed.is_empty() && plan.run.is_none() {
+                    let (store, n, next) = (Arc::clone(&inner.store), name.clone(), plan.next);
+                    let mut write = Box::pin(async move {
+                        if let Err(err) = store.set_next_fire(&n, next).await {
+                            mixdog_rt::node_stderr!("mixdog scheduler: {n} setNextFire failed: {err}");
+                        }
+                    });
+                    if futures::poll!(write.as_mut()).is_pending() {
+                        tokio::spawn(write);
+                    }
                 }
                 if let Some(run) = plan.run {
                     let fire = Arc::clone(&inner);

@@ -377,11 +377,49 @@ async fn slots_missed_by_a_clock_jump_are_not_replayed() {
     }
     // Three slots (Jan 1, 2, 3 at 09:00) elapsed unseen: none of them runs.
     assert_eq!(f.runner.runs.load(Ordering::SeqCst), 0);
+    assert_eq!(f.sched.status()[0].next_fire.as_deref(), Some("2025-01-04T09:00:00.000Z"), "the shown next fire left the missed slots");
     // The next slot is computed from now and fires once, on time.
     mixdog_rt::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
     f.runner.started.notified().await;
     assert_eq!(f.runner.runs.load(Ordering::SeqCst), 1);
     f.sched.stop();
+}
+/// A daily time sync moves the system clock a few seconds during the day's wait: the slot still fires, at its wall-clock
+/// time, and the shown next fire is never left on a slot that has passed.
+#[tokio::test(start_paused = true)]
+async fn a_clock_corrected_during_the_wait_for_a_slot_still_fires_it_on_time() {
+    let clock = Arc::new(JumpClock { base: at("2025-01-01T09:00:30Z"), start: tokio::time::Instant::now(), jump: Mutex::new(Duration::zero()) });
+    let f = fixture_clock(vec![cron_row("daily")], Script::default(), clock.clone());
+    f.sched.start();
+    mixdog_rt::time::sleep(std::time::Duration::from_secs(12 * 3600)).await;
+    *clock.jump.lock().unwrap() = Duration::milliseconds(2_400);
+    // The slot of Jan 2 comes 2.4 s sooner than the wait that was begun for it ends.
+    let before_slot = at("2025-01-02T09:00:00Z") - clock.now();
+    mixdog_rt::time::sleep(before_slot.to_std().unwrap() + std::time::Duration::from_millis(500)).await;
+    f.runner.started.notified().await;
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(f.sched.status()[0].next_fire.as_deref(), Some("2025-01-03T09:00:00.000Z"));
+    f.sched.stop();
+}
+/// The stored next fire of a missed slot is written without the heartbeat waiting for the write: a store slow to
+/// acknowledge it does not carry the beat past the slot that follows.
+#[tokio::test(start_paused = true)]
+async fn a_slow_write_after_a_missed_slot_does_not_cost_the_next_slot() {
+    let row = cron_row("daily");
+    let store = Arc::new(OneShotStore { inner: MemoryScheduleStore::with([row.clone()]), next_fire_ack: Some(StampGate::default()), fail_success: false });
+    let runner = Arc::new(Script::default());
+    let clock = Arc::new(JumpClock { base: at("2025-01-01T08:59:00Z"), start: tokio::time::Instant::now(), jump: Mutex::new(Duration::zero()) });
+    let sched = Scheduler::new(store.clone(), runner.clone(), clock.clone(), RunningWork::new(), Tz::UTC, vec![row]);
+    sched.start();
+    tokio::task::yield_now().await;
+    // The PC was away for a day: the beat wakes 45 s before the slot of Jan 2, with that of Jan 1 missed.
+    *clock.jump.lock().unwrap() = Duration::days(1) - Duration::seconds(45);
+    tokio::time::timeout(std::time::Duration::from_secs(120), runner.started.notified())
+        .await
+        .expect("the slot of Jan 2 runs while the write is unacknowledged");
+    assert_eq!(runner.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(store.inner.get("daily").await.unwrap().unwrap().last_scheduled_at, Some(at("2025-01-02T09:00:00Z")));
+    sched.stop();
 }
 #[tokio::test(start_paused = true)]
 async fn armed_one_shot_fires_and_completes() {
