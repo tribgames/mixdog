@@ -192,6 +192,7 @@ test('a section heading drops after the projects, which have no heading of their
 
   assert.ok(follows(window, recentSection(document), group(document, 'Alpha')), 'Recent moved below the projects');
   const sections = writes.at(-1).filter((entry) => entry.startsWith('sidebar-section:'));
+  assert.ok(sections.includes('sidebar-section:projects'), `${sections}`);
   assert.ok(sections.indexOf('sidebar-section:projects') < sections.indexOf('sidebar-section:recent'), `${sections}`);
 });
 

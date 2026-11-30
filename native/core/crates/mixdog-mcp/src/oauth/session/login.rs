@@ -585,8 +585,7 @@ impl Run<'_> {
             .as_deref()
             .filter(|scope| static_client.is_none() && discovery.offers_scope("offline_access") && !scope.split(' ').any(|s| s == "offline_access"));
         let wanted = renewable.map(|scope| format!("{scope} offline_access")).or_else(|| scope.clone());
-        // The stored client as it is: a code and a refresh token belong to the client that got them.
-        let (info, unstamped) = self.client_info(cache, &discovery, &issuer, wanted.as_deref(), code.is_some(), false).await?;
+        let (info, unstamped) = self.client_info(cache, &discovery, &issuer, wanted.as_deref(), code.is_some()).await?;
         let credentials = ClientCredentials::from_info(&info).ok_or(OAuthError::LoginFailed)?;
 
         if let Some(code) = code {
@@ -607,13 +606,8 @@ impl Run<'_> {
         }
 
         self.abort.check()?;
-        // The browser is the way on: a registration this sign-in's scope was never asked of is made again for it, unless a
-        // refresh token is still held, which belongs to the client that got it (its renewal may only have failed for now).
-        let tokenless = self.creds.tokens.as_ref().is_none_or(|tokens| tokens.get("refresh_token").is_none_or(Value::is_null));
-        let (info, _) = self.client_info(cache, &discovery, &issuer, wanted.as_deref(), false, tokenless).await?;
-        let credentials = ClientCredentials::from_info(&info).ok_or(OAuthError::LoginFailed)?;
-        // The registration was asked for all of it. What a server answers it registered is no measure of what it grants: one
-        // leaves `offline_access` out of the scopes it names and grants it by the client's grant types.
+        // What a server answers it registered is no measure of what it grants: one leaves `offline_access` out of the scopes
+        // it names and grants it by the client's grant types.
         let (scope, renewable) = (wanted, renewable.is_some());
         let authorization_endpoint = discovery.authorization_endpoint().ok_or(OAuthError::LoginFailed)?;
         if !discovery.supports_s256() {
@@ -676,13 +670,8 @@ impl Run<'_> {
         issuer: &str,
         scope: Option<&str>,
         exchanging_code: bool,
-        signing_in: bool,
     ) -> Result<(Value, Option<Value>), AuthError> {
-        let registers = self.oauth.binding.client.is_none();
-        let info = discard_if_other_issuer(self.client_information().await?, issuer).filter(|info| {
-            !(registers && signing_in)
-                || scope.is_none_or(|scope| registration_covers(info, scope) || info.get(ASKED_SCOPE).and_then(Value::as_str) == Some(scope))
-        });
+        let info = discard_if_other_issuer(self.client_information().await?, issuer);
         let unstamped = info.clone().filter(|i| i.get("issuer").is_none_or(Value::is_null));
         if let Some(info) = info {
             return Ok((info, unstamped));
@@ -694,9 +683,6 @@ impl Run<'_> {
         let redirect = self.redirect_url.clone();
         let mut registered = self.abort.guard(oauth.protocol.register(discovery, &redirect, scope)).await?.map_err(|_| OAuthError::LoginFailed)?;
         registered["issuer"] = Value::String(issuer.to_owned());
-        if let Some(scope) = scope {
-            registered[ASKED_SCOPE] = Value::String(scope.to_owned());
-        }
         let stored = registered.clone();
         self.save(cache, false, |c| c.client_information = Some(stored)).await?;
         Ok((registered, unstamped))
@@ -796,17 +782,6 @@ impl Run<'_> {
 
 fn same_issuer(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
-}
-
-/// In a stored registration: the scope it was asked for, which a server may have answered with less. Such a registration is
-/// not made again for the same scope.
-const ASKED_SCOPE: &str = "mixdog_asked_scope";
-
-/// Whether a client registration lets the client ask for every scope of `scope`: one that names its scopes holds the client to
-/// them, one that names none holds it to nothing.
-fn registration_covers(registration: &Value, scope: &str) -> bool {
-    let Some(registered) = registration.get("scope").and_then(Value::as_str) else { return true };
-    scope.split(' ').all(|wanted| registered.split(' ').any(|held| held == wanted))
 }
 
 /// The SDK's `discardIfIssuerMismatch`: a value stamped for another authorization server reads back as nothing.
