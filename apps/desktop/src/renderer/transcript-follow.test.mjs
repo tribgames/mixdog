@@ -1625,11 +1625,13 @@ test('a move off the offset the timeline wrote is put back; its landing at the e
     harness.wheel({ deltaY: -100 });
     await harness.scroll(1600);
     assert.equal(state.hook.followingRef.current, false, "the reader's notch leaves");
-    // Released and parked 400px up. The timeline lands exactly on the end.
+    // Released and parked 400px up. The timeline lands exactly on the end while the reader's notch is still in flight:
+    // once it is not, a view standing at the end takes follow back on its next frame, whoever brought it there.
     state.hook.markProgrammaticScroll(2000);
-    state.now += 5_000;
+    state.now += 100;
     await harness.scroll(2000);
     assert.equal(state.hook.followingRef.current, false, 'its own landing at the end is not the reader arriving');
+    state.now += 5_000;
     await harness.scroll(1900);
     await harness.scroll(2000);
     assert.equal(state.hook.followingRef.current, true, 'the reader scrolling down onto the end is');
