@@ -1,0 +1,58 @@
+name: M4 probe
+
+# Temporary: what the M4 answers to the tests that failed there (run 46437014727). Removed before the branch is merged.
+on:
+  push:
+    branches: [ci/m4-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: mixdog-m4-gate
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GIT_AUTHOR_NAME: mixdog-test
+      GIT_AUTHOR_EMAIL: mixdog-test@example.invalid
+      GIT_COMMITTER_NAME: mixdog-test
+      GIT_COMMITTER_EMAIL: mixdog-test@example.invalid
+      MIXDOG_SKIP_USER_DATA_BACKUP: "1"
+    steps:
+      - name: The machine
+        run: |
+          cd /Users/Shared/mixdog-ci/mixdog/mixdog
+          sw_vers; sysctl -n hw.ncpu hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu hw.memsize
+          id -un; echo "TMPDIR=$TMPDIR"; echo "HOME=$HOME"
+          ps -o pid,ppid,nice,pri,stat,command -p $$ -p $PPID || true
+          csrutil status || true
+          ls -d /Applications/LibreOffice.app 2>/dev/null; command -v soffice || true
+          ls -la "$HOME/.mixdog" 2>/dev/null | head -20 || true
+          echo "--- the kept lock folder"; ls -la "${TMPDIR}mixdog-fs-lock/ws" 2>/dev/null; cat "${TMPDIR}mixdog-fs-lock/ws/README.md" 2>/dev/null || true
+          echo "--- a copy of /bin/sleep"; cp /bin/sleep "${TMPDIR}probe-sleep"; "${TMPDIR}probe-sleep" 1; echo "exit=$?"
+          (nice -n 10 "${TMPDIR}probe-sleep" 3 & sleep 1; ps -o pid,nice,pri,command -p $!; wait) || true
+          rm -f "${TMPDIR}probe-sleep"
+          echo "--- soffice processes"; pgrep -lf soffice || true
+          ls -la core-tests.tar.zst core-tests.run; cat core-tests.run; echo
+      - name: The four tests, one at a time
+        if: always()
+        run: |
+          cd /Users/Shared/mixdog-ci/mixdog/mixdog
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo nextest run --archive-file core-tests.tar.zst --workspace-remap native/core \
+            --config-file native/core/.config/nextest.toml --profile ci -j 1 --no-fail-fast --no-capture \
+            -E 'test(pg_ctl_start_is_spawned_below_normal_priority) | test(writes_to_one_path_wait_for_its_path_lock) | test(a_connection_lost_under_the_selected_pair_fails_the_path_at_once) | test(a_primary_unavailable_at_preflight_runs_the_turn_on_the_fallback_and_the_next_turn_returns) | test(a_small_csv_snapshot_fits_the_smallest_budget)' 2>&1 | tail -150
+      - name: The Office run tests together
+        if: always()
+        run: |
+          cd /Users/Shared/mixdog-ci/mixdog/mixdog
+          export PATH="$HOME/.cargo/bin:$PATH"
+          ( while sleep 10; do echo "[watch] $(date +%T) soffice=$(pgrep -f soffice | wc -l | tr -d ' ') workers=$(pgrep -f mixdog-exthost-worker | wc -l | tr -d ' ') load=$(sysctl -n vm.loadavg)"; done ) &
+          watch=$!
+          cargo nextest run --archive-file core-tests.tar.zst --workspace-remap native/core \
+            --config-file native/core/.config/nextest.toml --profile ci --no-fail-fast \
+            -E 'binary(office_run) | test(/office_run::/)' 2>&1 | tail -80
+          kill $watch
