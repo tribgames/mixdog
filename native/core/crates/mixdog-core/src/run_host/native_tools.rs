@@ -2175,6 +2175,15 @@ struct ReportingBackend {
 #[async_trait]
 impl ComputerBackend for ReportingBackend {
     async fn run(&self, request: ComputerRequest, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+        self.run_in_space(request, mixdog_core_api::domain::computer::CoordinateSpace::FramePixels, cancel).await
+    }
+
+    async fn run_in_space(
+        &self,
+        request: ComputerRequest,
+        space: mixdog_core_api::domain::computer::CoordinateSpace,
+        cancel: CancellationToken,
+    ) -> Result<Vec<ToolPart>, ComputerError> {
         // The first look, so that a refused command opens no execution and makes no presence. The backends look again where the command
         // is handed to the helper or the host, which is the check that binds.
         self.authority.check()?;
@@ -2184,7 +2193,7 @@ impl ComputerBackend for ReportingBackend {
         {
             session.began(observe_only());
         }
-        self.inner.run(request, cancel).await
+        self.inner.run_in_space(request, space, cancel).await
     }
 
     fn inject(&self, input: ScreenInput) -> Result<InputOutcome, ComputerError> {

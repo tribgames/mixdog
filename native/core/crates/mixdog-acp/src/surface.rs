@@ -55,8 +55,9 @@ pub struct TurnUsage {
     pub model: String,
     pub tool_calls: u64,
     pub started_at_ms: i64,
-    /// The time the agent's model worked in the turn: the turn's time less the time its calls ran and waited on the
-    /// user, which a provider's request time leaves out too.
+    /// The time the agent had the turn, as a provider's request time is on the loop's route: from the turn's start, and
+    /// from each tool answer handed back, to the agent's next tool call, an approval wait, or the turn's end. The time
+    /// its calls run and it waits on the user is not in it; its wait for its own output is.
     pub request_ms: u64,
     /// The turn's whole run, from its start to its end, tool calls and waits included: the span the usage ledger records
     /// the turn over, which the quota table spreads the turn's meter rises across.

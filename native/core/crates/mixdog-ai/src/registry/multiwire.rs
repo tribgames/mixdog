@@ -199,6 +199,10 @@ impl ProviderAdapter for MultiWireAdapter {
         false
     }
 
+    fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
+        self.route(model).map_or(mixdog_core_api::domain::computer::CoordinateSpace::FramePixels, |wire| self.engine(wire).computer_coordinate_space(model))
+    }
+
     fn begin_loop(&self) {
         for (_, engine) in &self.engines {
             engine.begin_loop();

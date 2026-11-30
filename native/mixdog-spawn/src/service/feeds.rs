@@ -800,7 +800,7 @@ mod tests {
                     output: OutputMode::Merged,
                     owner: ProcessOwner::Internal,
                     time_limit: None,
-                    no_child_processes: false,
+                    active_process_limit: None,
                 },
                 crate::manager::SpawnOptions { replays_after_exit: true, ..Default::default() },
             )
@@ -857,7 +857,7 @@ mod tests {
                     output: OutputMode::Merged,
                     owner: ProcessOwner::Internal,
                     time_limit: None,
-                    no_child_processes: false,
+                    active_process_limit: None,
                 },
                 crate::manager::SpawnOptions { replays_after_exit: true, ..Default::default() },
             )
@@ -1023,7 +1023,7 @@ mod tests {
                     output: OutputMode::Merged,
                     owner: ProcessOwner::Internal,
                     time_limit: None,
-                    no_child_processes: false,
+                    active_process_limit: None,
                 },
                 crate::manager::SpawnOptions { replays_after_exit: true, ..Default::default() },
             )
@@ -1098,7 +1098,7 @@ mod tests {
                     output: OutputMode::Merged,
                     owner: ProcessOwner::Internal,
                     time_limit: None,
-                    no_child_processes: false,
+                    active_process_limit: None,
                 },
                 crate::manager::SpawnOptions { replays_after_exit: true, ..Default::default() },
             )

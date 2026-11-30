@@ -570,6 +570,10 @@ impl ProviderAdapter for CompatAdapter {
         false
     }
 
+    fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
+        mixdog_core_api::domain::computer::CoordinateSpace::for_model(model)
+    }
+
     /// `compatFirstResponseBudget(this.name, chatProfile)`: a profile with a first-byte window of its own (Mimo's 285 s) declares it:
     /// one attempt's head wait and the same window again for its first payload, never Node's sum over the retry ladder (the
     /// watchdog's clock restarts with every attempt); one on the shared window leaves the watchdog's default.

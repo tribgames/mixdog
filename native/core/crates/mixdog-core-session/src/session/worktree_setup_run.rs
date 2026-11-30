@@ -411,7 +411,7 @@ impl SetupRunner {
             output: OutputMode::Merged,
             owner: ProcessOwner::Internal,
             time_limit: Some(options.timeout),
-            no_child_processes: false,
+            active_process_limit: None,
         };
         let subscribed = match self.processes.spawn(request).await {
             Ok(_) => self.processes.subscribe_holding(&handle, Some(0)),

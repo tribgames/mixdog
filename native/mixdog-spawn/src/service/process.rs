@@ -119,7 +119,7 @@ fn spawn_request(params: ProcessSpawnParams) -> Result<SpawnRequest, CoreError> 
         output,
         owner: owner_of(&params.owner)?,
         time_limit: params.timeout_ms.map(Duration::from_millis),
-        no_child_processes: false,
+        active_process_limit: None,
     })
 }
 

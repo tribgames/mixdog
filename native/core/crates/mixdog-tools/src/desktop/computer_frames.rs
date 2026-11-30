@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use mixdog_app_protocol::v2::host::HostComputerDisplay;
 use mixdog_core_api::domain::computer::ComputerError;
+use mixdog_core_api::domain::computer::CoordinateSpace;
 use mixdog_core_api::domain::tool::ImageData;
 use regex::Regex;
 use serde_json::Map;
@@ -116,18 +117,27 @@ impl Frame {
         })
     }
 
-    /// `framePoint`: a capture pixel as the physical screen pixel it covers (halves round up, as `Math.round`).
-    fn point(&self, x: &Value, y: &Value) -> Result<(i64, i64), ComputerError> {
+    /// `framePoint`: a frame-bound point in `space` as the physical screen pixel it covers (halves round up, as `Math.round`).
+    fn point(&self, x: &Value, y: &Value, space: CoordinateSpace) -> Result<(i64, i64), ComputerError> {
+        let (limit_x, limit_y, denom_x, denom_y) = match space {
+            CoordinateSpace::FramePixels => (self.capture_width, self.capture_height, self.capture_width, self.capture_height),
+            CoordinateSpace::Normalized1000 => (1000, 1000, 1000, 1000),
+        };
         let inside = |v: &Value, size: i64| int(Some(v)).filter(|v| (0..size).contains(v));
-        let (Some(x), Some(y)) = (inside(x, self.capture_width), inside(y, self.capture_height)) else {
-            return Err(refused(format!("frame coordinates must be inside 0..{},0..{}", self.capture_width - 1, self.capture_height - 1)));
+        let (Some(x), Some(y)) = (inside(x, limit_x), inside(y, limit_y)) else {
+            return Err(refused(match space {
+                CoordinateSpace::FramePixels => {
+                    format!("frame coordinates must be inside 0..{},0..{}", self.capture_width - 1, self.capture_height - 1)
+                }
+                CoordinateSpace::Normalized1000 => "normalized 0..999 coordinates must be inside 0..999,0..999".to_string(),
+            }));
         };
         // In i128: a malformed reply's sizes cannot overflow the product.
-        let scaled = |v: i64, physical: i64, capture: i64| {
-            let value = (2 * i128::from(v) * i128::from(physical) + i128::from(capture)).div_euclid(2 * i128::from(capture));
+        let scaled = |v: i64, physical: i64, denom: i64| {
+            let value = (2 * i128::from(v) * i128::from(physical) + i128::from(denom)).div_euclid(2 * i128::from(denom));
             i64::try_from(value).unwrap_or(i64::MAX)
         };
-        Ok((self.origin_x + scaled(x, self.physical_width, self.capture_width), self.origin_y + scaled(y, self.physical_height, self.capture_height)))
+        Ok((self.origin_x + scaled(x, self.physical_width, denom_x), self.origin_y + scaled(y, self.physical_height, denom_y)))
     }
 }
 
@@ -389,13 +399,19 @@ impl Marks {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct ResolvedMarks {
+    source_point: bool,
+    destination_point: bool,
+}
+
 /// `resolveElementAliases` for the marks only the core knows: an OCR word named by `element` / `to_element` or by an `ocr:` ref /
 /// `to` becomes the frame-bound point of the latest capture (`frame_id`, `window_id`, `x`, `y`; `to_x`, `to_y` for a drag's end),
 /// agreeing with what the step names besides; with no marks published, an `ocr:` ref is stale. A mark of the helper's snapshot
 /// stays for the helper.
-fn resolve_marks(marks: &Marks, action: &str, step: &mut Map<String, Value>) -> Result<(), ComputerError> {
+fn resolve_marks(marks: &Marks, action: &str, step: &mut Map<String, Value>) -> Result<ResolvedMarks, ComputerError> {
     if !ALIAS_ACTIONS.contains(&action) {
-        return Ok(());
+        return Ok(ResolvedMarks::default());
     }
     let source = marks.named(step, "element", "ref")?;
     let destination = if action == "drag" { marks.named(step, "to_element", "to")? } else { None };
@@ -416,25 +432,28 @@ fn resolve_marks(marks: &Marks, action: &str, step: &mut Map<String, Value>) -> 
         return Err(refused("drag source and destination must both be semantic elements or both be OCR/frame points".into()));
     }
     if ![&source, &destination].into_iter().any(|target| matches!(target, Some(Named::Point(_)))) {
-        return Ok(());
+        return Ok(ResolvedMarks::default());
     }
     step.insert("frame_id".into(), json!(marks.frame_id));
     if let Some(window) = &marks.window_id {
         step.insert("window_id".into(), json!(window));
     }
+    let mut resolved = ResolvedMarks::default();
     if let Some(Named::Point(point)) = source {
         step.shift_remove("element");
         step.shift_remove("ref");
         step.insert("x".into(), json!(point.x));
         step.insert("y".into(), json!(point.y));
+        resolved.source_point = true;
     }
     if let Some(Named::Point(point)) = destination {
         step.shift_remove("to_element");
         step.shift_remove("to");
         step.insert("to_x".into(), json!(point.x));
         step.insert("to_y".into(), json!(point.y));
+        resolved.destination_point = true;
     }
-    Ok(())
+    Ok(resolved)
 }
 
 fn has(step: &Map<String, Value>, key: &str) -> bool {
@@ -443,13 +462,19 @@ fn has(step: &Map<String, Value>, key: &str) -> bool {
 
 /// Maps an `act` step's frame coordinates to the helper's (`resolveInputTarget`, `powerShellInputRequest`), or refuses a step on an
 /// unknown frame; a foreground step carries the idle observation of the capture it was read from.
+#[cfg_attr(not(test), expect(dead_code, reason = "unit tests cover the default frame-pixel space through map_step"))]
 pub(super) fn map_step(frames: &FrameStore, step: &mut Map<String, Value>) -> Result<(), ComputerError> {
-    map_step_at(frames, step, Instant::now())
+    map_step_in_space(frames, step, CoordinateSpace::FramePixels)
 }
 
-fn map_step_at(frames: &FrameStore, step: &mut Map<String, Value>, now: Instant) -> Result<(), ComputerError> {
+/// [`map_step`] using `space` for model-supplied pointer coordinates (OCR-mark points stay in frame pixels).
+pub(super) fn map_step_in_space(frames: &FrameStore, step: &mut Map<String, Value>, space: CoordinateSpace) -> Result<(), ComputerError> {
+    map_step_at(frames, step, space, Instant::now())
+}
+
+fn map_step_at(frames: &FrameStore, step: &mut Map<String, Value>, space: CoordinateSpace, now: Instant) -> Result<(), ComputerError> {
     let action = step.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
-    resolve_marks(&locked(&frames.marks).clone().unwrap_or_default(), &action, step)?;
+    let resolved_marks = resolve_marks(&locked(&frames.marks).clone().unwrap_or_default(), &action, step)?;
     let frame_id = step.shift_remove("frame_id").map(|id| id.as_str().map(str::to_string).unwrap_or_else(|| id.to_string()));
     let frame_id = frame_id.filter(|id| !id.is_empty());
     // Waypoints belong to a drag only (`input-target.ts`): on any other action they would leave its x/y unmapped.
@@ -467,7 +492,7 @@ fn map_step_at(frames: &FrameStore, step: &mut Map<String, Value>, now: Instant)
     }
     let frame = frames.lookup(frame_id.as_deref(), now)?;
     if bound && let Some(frame) = &frame {
-        bind_points(frame, &action, step, waypoints.as_deref())?;
+        bind_points(frame, &action, step, waypoints.as_deref(), space, resolved_marks)?;
     }
     if step.get("delivery").and_then(Value::as_str) == Some("foreground") {
         // Foreground input is bound to the idle proof of a fresh capture, or refused (`input-dispatch.ts`): without one the helper
@@ -491,7 +516,14 @@ fn map_step_at(frames: &FrameStore, step: &mut Map<String, Value>, now: Instant)
 }
 
 /// The step's points in physical pixels, its window the frame's, and the frame's related windows the ones a drag may cross.
-fn bind_points(frame: &Frame, action: &str, step: &mut Map<String, Value>, waypoints: Option<&[Value]>) -> Result<(), ComputerError> {
+fn bind_points(
+    frame: &Frame,
+    action: &str,
+    step: &mut Map<String, Value>,
+    waypoints: Option<&[Value]>,
+    space: CoordinateSpace,
+    resolved_marks: ResolvedMarks,
+) -> Result<(), ComputerError> {
     let coordinate = |step: &Map<String, Value>, key: &str| step.get(key).cloned().unwrap_or(Value::Null);
     let (needs_window, drag) = match (action, waypoints) {
         (_, Some(_)) => (Some("waypoint drag"), true),
@@ -503,7 +535,7 @@ fn bind_points(frame: &Frame, action: &str, step: &mut Map<String, Value>, waypo
         let mapped = points
             .iter()
             .map(|point| {
-                let (x, y) = frame.point(point.get("x").unwrap_or(&Value::Null), point.get("y").unwrap_or(&Value::Null))?;
+                let (x, y) = frame.point(point.get("x").unwrap_or(&Value::Null), point.get("y").unwrap_or(&Value::Null), space)?;
                 Ok(json!({"x": x, "y": y}))
             })
             .collect::<Result<Vec<_>, ComputerError>>()?;
@@ -517,11 +549,13 @@ fn bind_points(frame: &Frame, action: &str, step: &mut Map<String, Value>, waypo
         if !has(step, "x") || !has(step, "y") || (drag && (!has(step, "to_x") || !has(step, "to_y"))) {
             return Err(refused(missing));
         }
-        let (x, y) = frame.point(&coordinate(step, "x"), &coordinate(step, "y"))?;
+        let source_space = if resolved_marks.source_point { CoordinateSpace::FramePixels } else { space };
+        let (x, y) = frame.point(&coordinate(step, "x"), &coordinate(step, "y"), source_space)?;
         step.insert("x".into(), json!(x));
         step.insert("y".into(), json!(y));
         if drag {
-            let (to_x, to_y) = frame.point(&coordinate(step, "to_x"), &coordinate(step, "to_y"))?;
+            let destination_space = if resolved_marks.destination_point { CoordinateSpace::FramePixels } else { space };
+            let (to_x, to_y) = frame.point(&coordinate(step, "to_x"), &coordinate(step, "to_y"), destination_space)?;
             step.insert("to_x".into(), json!(to_x));
             step.insert("to_y".into(), json!(to_y));
         }
@@ -634,8 +668,8 @@ mod tests {
         assert!(refusal(&store, click("frame-9")).contains("stale_frame: unknown frame_id frame-9"));
         let at = Instant::now();
         store.remember_at(frame("frame-1"), at);
-        assert!(message(map_step_at(&store, &mut step(click("frame-9")), at).unwrap_err()).contains("unknown frame_id frame-9"));
-        let late = map_step_at(&store, &mut step(click("frame-1")), at + Duration::from_secs(61)).unwrap_err();
+        assert!(message(map_step_at(&store, &mut step(click("frame-9")), CoordinateSpace::FramePixels, at).unwrap_err()).contains("unknown frame_id frame-9"));
+        let late = map_step_at(&store, &mut step(click("frame-1")), CoordinateSpace::FramePixels, at + Duration::from_secs(61)).unwrap_err();
         assert!(message(late).contains("frame expired (frame-1)"));
         assert!(refusal(&store, click("frame-1")).contains("unknown frame_id"));
         assert!(refusal(&store, json!({"action":"click","x":1,"y":1})).contains("frame_id is required"));
@@ -683,7 +717,7 @@ mod tests {
         let at = Instant::now();
         store.remember(frame("frame-5"));
         let mut late = step(key);
-        let error = map_step_at(&store, &mut late, at + Duration::from_secs(301)).unwrap_err();
+        let error = map_step_at(&store, &mut late, CoordinateSpace::FramePixels, at + Duration::from_secs(301)).unwrap_err();
         assert!(format!("{error:?}").contains("input_observation_unavailable"), "{error:?}");
     }
 
@@ -838,5 +872,79 @@ mod tests {
         shown.window_id = None;
         store.remember_display(shown, DisplaySource { display_id: "1".into(), x: 0, y: 0, width: 1440, height: 900, scale_factor: 2.0 });
         store.assert_display_unchanged(&[display("1", 0, 0, 1440, 900, 2.0)]).unwrap();
+    }
+
+    #[test]
+    fn normalized_1000_maps_observed_clicks_inside_target_boxes_and_refuses_out_of_range() {
+        let store = FrameStore::default();
+        let observed = Frame {
+            id: "frame-obs".into(),
+            window_id: Some("hwnd:0x42".into()),
+            related_window_ids: Some(vec!["hwnd:0x42".into()]),
+            origin_x: 2606,
+            origin_y: 490,
+            physical_width: 1337,
+            physical_height: 1124,
+            capture_width: 1200,
+            capture_height: 1008,
+            idle: Some(InputIdle { ready: true, monitor: json!("m1"), sequence: 1, reason: None }),
+        };
+        store.remember(observed.clone());
+        store.remember_marks(&observed, BTreeMap::from([(7, OcrMark { x: 1100, y: 900, bounds: [1080, 890, 40, 20] })]));
+
+        // Observed Gemini clicks in normalized 0..999 space land inside the two target button boxes.
+        let mut click1 = step(json!({"action":"click","x":304,"y":934,"frame_id":"frame-obs"}));
+        map_step_in_space(&store, &mut click1, CoordinateSpace::Normalized1000).unwrap();
+        let (x1, y1) = (click1["x"].as_i64().unwrap(), click1["y"].as_i64().unwrap());
+        assert!((2980..=3044).contains(&x1) && (1520..=1557).contains(&y1), "click 1 landed at ({x1}, {y1})");
+        assert_eq!((x1, y1), (3012, 1540));
+
+        let mut click2 = step(json!({"action":"click","x":678,"y":671,"frame_id":"frame-obs"}));
+        map_step_in_space(&store, &mut click2, CoordinateSpace::Normalized1000).unwrap();
+        let (x2, y2) = (click2["x"].as_i64().unwrap(), click2["y"].as_i64().unwrap());
+        assert!((3476..=3551).contains(&x2) && (1227..=1263).contains(&y2), "click 2 landed at ({x2}, {y2})");
+        assert_eq!((x2, y2), (3512, 1244));
+
+        // Plain frame-pixel space keeps the existing pixel mapping unchanged.
+        let mut pixel_click = step(json!({"action":"click","x":304,"y":934,"frame_id":"frame-obs"}));
+        map_step_in_space(&store, &mut pixel_click, CoordinateSpace::FramePixels).unwrap();
+        assert_eq!((pixel_click["x"].as_i64().unwrap(), pixel_click["y"].as_i64().unwrap()), (2945, 1531));
+
+        // Drag endpoints and waypoints map through Normalized1000 as well.
+        let mut drag = step(json!({"action":"drag","x":0,"y":0,"to_x":500,"to_y":500,"frame_id":"frame-obs"}));
+        map_step_in_space(&store, &mut drag, CoordinateSpace::Normalized1000).unwrap();
+        assert_eq!((drag["x"].as_i64().unwrap(), drag["y"].as_i64().unwrap()), (2606, 490));
+        assert_eq!((drag["to_x"].as_i64().unwrap(), drag["to_y"].as_i64().unwrap()), (2606 + 669, 490 + 562));
+
+        let mut path = step(json!({"action":"drag","waypoints":[{"x":0,"y":0},{"x":500,"y":500}],"frame_id":"frame-obs"}));
+        map_step_in_space(&store, &mut path, CoordinateSpace::Normalized1000).unwrap();
+        assert_eq!(path["waypoints"], json!([{"x":2606,"y":490},{"x":2606 + 669,"y":490 + 562}]));
+
+        // Out-of-range coordinates are refused with a message naming the declared space (including the observed x=1050 scroll).
+        let scroll_err = message(
+            map_step_in_space(&store, &mut step(json!({"action":"scroll","x":1050,"y":500,"frame_id":"frame-obs"})), CoordinateSpace::Normalized1000)
+                .unwrap_err(),
+        );
+        assert!(scroll_err.contains("normalized 0..999") && scroll_err.contains("0..999,0..999"), "{scroll_err}");
+
+        for bad in [json!({"action":"click","x":1000,"y":0,"frame_id":"frame-obs"}), json!({"action":"click","x":-1,"y":500,"frame_id":"frame-obs"})] {
+            let err = message(map_step_in_space(&store, &mut step(bad), CoordinateSpace::Normalized1000).unwrap_err());
+            assert!(err.contains("normalized 0..999"), "{err}");
+        }
+        let frame_err = message(
+            map_step_in_space(&store, &mut step(json!({"action":"click","x":1200,"y":0,"frame_id":"frame-obs"})), CoordinateSpace::FramePixels).unwrap_err(),
+        );
+        assert!(frame_err.contains("frame coordinates must be inside 0..1199,0..1007"), "{frame_err}");
+
+        // Semantic element-ref actions are untouched, and OCR marks (stored in frame pixels even when >999) still map in frame pixels.
+        let mut semantic = step(json!({"action":"click","ref":"s1:e0"}));
+        map_step_in_space(&store, &mut semantic, CoordinateSpace::Normalized1000).unwrap();
+        assert_eq!(semantic["ref"], "s1:e0");
+        assert!(!semantic.contains_key("x"));
+
+        let mut ocr = step(json!({"action":"click","element":7}));
+        map_step_in_space(&store, &mut ocr, CoordinateSpace::Normalized1000).unwrap();
+        // Frame pixel (1100, 900) on 1200x1008 -> 2606 + round(1100*1337/1200) = 3832, 490 + round(900*1124/1008) = 1494.
+        assert_eq!((ocr["x"].as_i64().unwrap(), ocr["y"].as_i64().unwrap()), (3832, 1494));
     }
 }

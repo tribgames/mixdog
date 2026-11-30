@@ -286,7 +286,7 @@ fn spawn_request(handle: &str, command: CommandSpec, cwd: &AbsPath) -> SpawnRequ
         output: OutputMode::Merged,
         owner: ProcessOwner::Internal,
         time_limit: None,
-        no_child_processes: false,
+        active_process_limit: None,
     }
 }
 

@@ -62,6 +62,48 @@ impl ComputerAction {
     }
 }
 
+/// Coordinate space a model uses for `computer` pointer coordinates (`x`, `y`, `to_x`, `to_y`,
+/// `waypoints`) and zoom regions against a captured frame.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum CoordinateSpace {
+    /// Pixels of the captured frame image (`0..width-1`, `0..height-1`). Default for every model
+    /// that does not declare another convention.
+    #[default]
+    FramePixels,
+    /// Normalized 0..999 grid (Google/Gemini convention: `pixel = coord / 1000 * size`).
+    Normalized1000,
+}
+
+impl CoordinateSpace {
+    /// Coordinate convention declared for `model` by its family id: Google Gemini models
+    /// (`gemini-*`, `models/gemini-*`, `google/gemini-*`, `publishers/google/models/gemini-*`)
+    /// use the normalized 0..999 grid; every other model uses frame pixels.
+    pub fn for_model(model: &str) -> Self {
+        let tail = model.rsplit('/').next().unwrap_or(model);
+        if tail.len() >= 7 && tail.as_bytes()[..7].eq_ignore_ascii_case(b"gemini-") {
+            Self::Normalized1000
+        } else {
+            Self::FramePixels
+        }
+    }
+
+    /// Wire label emitted in structured capture replies (`coordinate_space`).
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::FramePixels => "frame",
+            Self::Normalized1000 => "normalized_1000",
+        }
+    }
+
+    /// Coordinate-convention clause appended to capture and zoom frame descriptions.
+    pub const fn description_clause(self) -> &'static str {
+        match self {
+            Self::FramePixels => "coordinates are pixels in this frame",
+            Self::Normalized1000 => "coordinates are normalized 0..999 in this frame (0,0 top-left to 999,999 bottom-right)",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ComputerRequest {
     pub action: ComputerAction,
@@ -145,6 +187,11 @@ pub struct ComputerStatus {
 pub trait ComputerBackend: Send + Sync {
     /// One `computer` tool action; runs on the backend's session thread.
     async fn run(&self, request: ComputerRequest, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError>;
+    /// One `computer` tool action using `space` as the calling model's pointer coordinate convention.
+    async fn run_in_space(&self, request: ComputerRequest, space: CoordinateSpace, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+        let _ = space;
+        self.run(request, cancel).await
+    }
     /// Phone remote-control input, injected in-process.
     fn inject(&self, input: ScreenInput) -> Result<InputOutcome, ComputerError>;
     /// Releases every key and button this backend holds down; returns the count.
@@ -176,5 +223,24 @@ pub trait ComputerSessions: Send + Sync {
     /// every ask; a set that has no such condition serves always.
     fn available(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CoordinateSpace;
+
+    #[test]
+    fn coordinate_space_declares_gemini_models_and_leaves_others_as_frame_pixels() {
+        for gemini in ["gemini-4-neon", "gemini-2.5-pro", "models/gemini-3.1-pro", "google/gemini-3-pro", "GEMINI-2.5-FLASH"] {
+            assert_eq!(CoordinateSpace::for_model(gemini), CoordinateSpace::Normalized1000, "{gemini}");
+        }
+        for other in ["", "default", "claude-sonnet-4-6", "gpt-5.4", "publishers/anthropic/models/claude-opus-4-6", "my-gemini-clone"] {
+            assert_eq!(CoordinateSpace::for_model(other), CoordinateSpace::FramePixels, "{other}");
+        }
+        assert_eq!(CoordinateSpace::FramePixels.wire_name(), "frame");
+        assert_eq!(CoordinateSpace::Normalized1000.wire_name(), "normalized_1000");
+        assert_eq!(CoordinateSpace::FramePixels.description_clause(), "coordinates are pixels in this frame");
+        assert!(CoordinateSpace::Normalized1000.description_clause().contains("normalized 0..999"));
     }
 }

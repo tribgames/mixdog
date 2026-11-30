@@ -759,6 +759,9 @@ impl ProviderAdapter for KeyPoolAdapter {
     fn native_pdf(&self) -> bool {
         self.pool.primary.native_pdf()
     }
+    fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
+        self.pool.primary.computer_coordinate_space(model)
+    }
     fn send_stages(&self, model: &str) -> mixdog_core_api::domain::provider::SendStages {
         self.pool.primary.send_stages(model)
     }

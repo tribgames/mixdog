@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use super::approval::ActionKind;
 use super::approval::ApprovalGate;
 use super::common::AbsPath;
+use super::computer::CoordinateSpace;
 use super::fs::FileService;
 use super::process::ProcessManager;
 use crate::turn_review::TurnReviewApi;
@@ -430,6 +431,8 @@ pub struct CallOptions {
     /// When the caller must have its answer, for a caller that gives a call up after a deadline: a tool that holds its
     /// answer for work to end (`shell`'s foreground wait, `task` wait) ends the hold by then as it ends it at its own limit.
     pub answer_by: Option<Instant>,
+    /// Pointer coordinate convention declared for the active model/route on `computer` calls.
+    pub computer_coordinate_space: CoordinateSpace,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

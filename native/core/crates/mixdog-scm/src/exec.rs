@@ -158,7 +158,7 @@ impl Exec {
             output: OutputMode::Separate,
             owner: ProcessOwner::Internal,
             time_limit,
-            no_child_processes: false,
+            active_process_limit: None,
         };
         let starting = std::time::Instant::now();
         let spawned = self.processes.spawn(request).await;

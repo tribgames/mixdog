@@ -3,6 +3,7 @@
 //! is a task that owns its processes, so cancelling it ends them.
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -242,6 +243,23 @@ pub(crate) struct Slot {
     /// The program as the last check found it: the preset's command, its file where the installer puts it, or the
     /// build Mixdog installed.
     pub(crate) program: Option<Program>,
+    /// Peak concurrent non-console-host processes observed during this CLI's unrestricted `--version` run
+    /// on Windows (`None` before a successful CLI version check, or on Unix / managers without job accounting).
+    ///
+    /// Invariant: a restricted quota read sets `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` to this observed count
+    /// (defaulting to 1 when none was observed). Because Windows does not charge `conhost.exe` against
+    /// `ActiveProcessLimit`, a direct executable observes 1 and stays capped at 1, while a launcher (Scoop
+    /// shim, `.cmd` wrapper) that spawns the real CLI as a child observes 2 (or N for a nested launcher) so
+    /// the wrapped CLI runs while any extra process it tries to start (such as a browser via `rundll32.exe`)
+    /// is refused.
+    ///
+    /// Divergent launchers:
+    /// - If `--print /usage` requires more concurrent processes than `--version`, the extra process is refused
+    ///   by the job limit and the quota read fails (the prior reading stays, and no browser opens).
+    /// - If `--print /usage` requires fewer concurrent processes than `--version` (for example, a wrapper that
+    ///   runs an extra concurrent helper only for `--version`), the unused slot(s) remain available inside the
+    ///   quota read's job.
+    launch_processes: Option<NonZeroU32>,
     pub(crate) running: Option<Running>,
     fault: Option<(Action, String)>,
     /// Sessions being started on the CLI: it is not replaced under them.
@@ -363,7 +381,7 @@ fn succeeded(ran: Result<Ran, Fault>) -> Result<(), String> {
 
 impl Agents {
     fn plain(program: &str, args: &[String], cwd: &AbsPath) -> Launch {
-        Launch { program: program.to_owned(), args: args.to_vec(), env: Vec::new(), env_remove: Vec::new(), cwd: cwd.clone(), no_child_processes: false }
+        Launch { program: program.to_owned(), args: args.to_vec(), env: Vec::new(), env_remove: Vec::new(), cwd: cwd.clone(), active_process_limit: None }
     }
 
     /// The CLI and what its version run printed: the preset's command on `PATH`, else the first of its other places it is in.
@@ -382,7 +400,7 @@ impl Agents {
                 env: preset.env.clone(),
                 env_remove: Vec::new(),
                 cwd: cwd.clone(),
-                no_child_processes: false,
+                active_process_limit: None,
             };
             match run_within(&self.parts.processes, launch, PROBE_LIMIT).await {
                 Err(Fault::NotFound) => {}
@@ -498,8 +516,10 @@ impl Agents {
         // A version run that failed says why in its own words, whatever version they hold; one that succeeded may print
         // its version on either stream.
         if ran.code != Some(0) {
+            self.set_launch_processes(preset, None);
             return Readiness::Failed { version: None, message: ran.said() };
         }
+        self.set_launch_processes(preset, ran.peak_active_processes);
         let Some(found) = Version::find(&ran.stdout).or_else(|| Version::find(&ran.stderr)) else { return Readiness::VersionUnknown };
         let version = found.to_string();
         if found < preset.minimum_version {
@@ -643,6 +663,12 @@ impl Agents {
     fn found_program(&self, preset: &AgentPreset, program: Program) {
         if let Some(slot) = lock(&self.slots).get_mut(&preset.id) {
             slot.program = Some(program);
+        }
+    }
+
+    fn set_launch_processes(&self, preset: &AgentPreset, processes: Option<NonZeroU32>) {
+        if let Some(slot) = lock(&self.slots).get_mut(&preset.id) {
+            slot.launch_processes = processes;
         }
     }
 
@@ -1249,7 +1275,7 @@ impl Agents {
         let cwd = AbsPath::new(self.parts.probe_cwd.clone())?;
         let (read, cancel) = (self.next_check.fetch_add(1, Ordering::Relaxed), CancellationToken::new());
         // A run of the CLI is held against an update of it, as a session's start is.
-        let (program, _starting) = {
+        let (program, active_process_limit, _starting) = {
             let mut slots = lock(&self.slots);
             if source.id != preset.id && !matches!(slots.get(&preset.id).and_then(|slot| slot.readiness.as_ref()), Some(Readiness::Ready { .. })) {
                 return None;
@@ -1262,12 +1288,13 @@ impl Agents {
             slot.starting += 1;
             let starting = Starting { agents: self.clone(), preset: source.id.clone() };
             let program = slot.program.clone().map_or_else(|| source.command.clone(), |program| program.path);
+            let active_process_limit = no_child_processes.then(|| slot.launch_processes.unwrap_or(NonZeroU32::MIN));
             if source.id != preset.id
                 && let Some(target) = slots.get_mut(&preset.id)
             {
                 target.usage_reads.push((read, cancel.clone()));
             }
-            (program, starting)
+            (program, active_process_limit, starting)
         };
         let launch = Launch {
             program,
@@ -1275,7 +1302,7 @@ impl Agents {
             env: source.env.clone(),
             env_remove: env_remove.to_vec(),
             cwd,
-            no_child_processes,
+            active_process_limit,
         };
         let asked = async { command_report(run_to_exit(&self.parts.processes, launch).await) };
         // An ended read drops the run, which ends the CLI's process.
@@ -1386,7 +1413,7 @@ mod tests {
         args: Vec<String>,
         env_set: Vec<(String, String)>,
         env_remove: Vec<String>,
-        no_child_processes: bool,
+        active_process_limit: Option<NonZeroU32>,
     }
 
     #[derive(Default)]
@@ -1395,7 +1422,10 @@ mod tests {
         silent: bool,
         /// Its version run never ends.
         version_hangs: bool,
+        /// Peak concurrent processes reported for each completed `--version` run.
+        version_peak: Mutex<Option<NonZeroU32>>,
         spawns: Mutex<Vec<RecordedSpawn>>,
+        peaks: Mutex<HashMap<String, Option<NonZeroU32>>>,
         events: Mutex<HashMap<String, mpsc::UnboundedReceiver<ProcessEvent>>>,
         senders: Mutex<HashMap<String, mpsc::UnboundedSender<ProcessEvent>>>,
         stdin_buf: Mutex<HashMap<String, String>>,
@@ -1409,13 +1439,17 @@ mod tests {
                 args: args.clone(),
                 env_set: request.env.set,
                 env_remove: request.env.remove,
-                no_child_processes: request.no_child_processes,
+                active_process_limit: request.active_process_limit,
             });
             let (tx, rx) = mpsc::unbounded_channel();
             if self.version_hangs && args.iter().any(|arg| arg == "--version") {
                 self.senders.lock().unwrap().insert(request.handle.0.clone(), tx);
             // An update ends at once, printing what a version run prints.
             } else if args.iter().any(|arg| arg == "--version" || arg == "update") {
+                if args.iter().any(|arg| arg == "--version") {
+                    let peak = *self.version_peak.lock().unwrap();
+                    self.peaks.lock().unwrap().insert(request.handle.0.clone(), peak);
+                }
                 let _ = tx.send(ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes: b"1.5.16\n".to_vec() });
                 let _ = tx.send(ProcessEvent::Exited { seq: 1, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
             } else if args.iter().any(|arg| arg == "/usage") {
@@ -1481,6 +1515,10 @@ mod tests {
 
         fn list(&self) -> Vec<ProcessInfo> {
             Vec::new()
+        }
+
+        fn peak_active_processes(&self, handle: &ProcessHandle) -> Option<NonZeroU32> {
+            self.peaks.lock().unwrap().get(&handle.0).copied().flatten()
         }
     }
 
@@ -1749,7 +1787,7 @@ mod tests {
         }
     }
 
-    /// Only the background quota read carries the no-browser restriction (`no_child_processes` on Windows,
+    /// Only the background quota read carries the no-browser restriction (`active_process_limit` on Windows,
     /// `DISPLAY`/`WAYLAND_DISPLAY` removal on Linux, unchanged on macOS). Version checks, updates, ACP
     /// sessions/probes and sign-in are unchanged.
     #[tokio::test]
@@ -1758,7 +1796,7 @@ mod tests {
         let presets = crate::preset::builtin();
         let official = presets.iter().find(|preset| preset.id == "antigravity").expect("antigravity preset").clone();
         let cli = presets.iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset").clone();
-        let processes = Arc::new(AgyProbeProcesses::default());
+        let processes = Arc::new(AgyProbeProcesses { version_peak: Mutex::new(NonZeroU32::new(1)), ..AgyProbeProcesses::default() });
         let cwd = std::env::temp_dir();
         let agents = Agents::new(AgentsParts {
             refusals: Arc::new(NoRefusals),
@@ -1799,6 +1837,7 @@ mod tests {
         let spawns = processes.spawns.lock().unwrap().clone();
         let expected_usage_env_remove: Vec<String> =
             if cfg!(target_os = "linux") { vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()] } else { Vec::new() };
+        let expected_usage_limit = cfg!(windows).then_some(NonZeroU32::MIN);
 
         let usage_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "/usage")).collect();
         let version_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args == ["--version"]).collect();
@@ -1813,19 +1852,20 @@ mod tests {
         assert_eq!(login_spawns.len(), 1, "expected login spawn: {spawns:?}");
 
         for spawn in usage_spawns {
-            assert_eq!(spawn.no_child_processes, cfg!(windows), "{spawn:?}");
+            assert_eq!(spawn.active_process_limit, expected_usage_limit, "{spawn:?}");
             assert_eq!(spawn.env_remove, expected_usage_env_remove, "{spawn:?}");
         }
         for spawn in version_spawns.into_iter().chain(update_spawns).chain(acp_spawns) {
-            assert!(!spawn.no_child_processes, "non-usage spawn must not restrict child processes: {spawn:?}");
+            assert_eq!(spawn.active_process_limit, None, "non-usage spawn must not cap active processes: {spawn:?}");
             assert!(spawn.env_remove.is_empty(), "non-usage spawn must not drop display env vars: {spawn:?}");
         }
-        assert!(!login_spawns[0].no_child_processes, "login must not restrict child processes: {:?}", login_spawns[0]);
+        assert_eq!(login_spawns[0].active_process_limit, None, "login must not cap active processes: {:?}", login_spawns[0]);
         assert_eq!(login_spawns[0].env_remove, ["DISPLAY", "WAYLAND_DISPLAY"]);
     }
 
     /// `usage_until` forwards both `env_remove` and `no_child_processes` from the preset's `UsageReport::Command`
-    /// into the `SpawnRequest` regardless of host platform.
+    /// into the `SpawnRequest` regardless of host platform, defaulting to an active-process limit of 1 when no
+    /// version run has been observed yet.
     #[tokio::test]
     async fn quota_read_forwards_preset_report_restrictions() {
         let _ = mixdog_rt::testing::tokens();
@@ -1860,7 +1900,72 @@ mod tests {
             let spawns = processes.spawns.lock().unwrap().clone();
             assert_eq!(spawns.len(), 1, "{spawns:?}");
             assert_eq!(spawns[0].env_remove, env_remove);
-            assert_eq!(spawns[0].no_child_processes, no_child_processes);
+            assert_eq!(spawns[0].active_process_limit, no_child_processes.then_some(NonZeroU32::MIN));
+        }
+    }
+
+    /// A restricted quota read gets the exact active-process limit observed during the CLI's `--version`
+    /// check: 1 for a direct executable and N for a launcher (Scoop shim, `.cmd` wrapper) that starts the
+    /// real CLI as a child, for both direct and delegated quota reads.
+    #[tokio::test]
+    async fn quota_read_uses_observed_version_process_count_for_direct_and_launcher() {
+        let _ = mixdog_rt::testing::tokens();
+        let mut presets = crate::preset::builtin();
+        let official = presets.iter().find(|preset| preset.id == "antigravity").expect("antigravity preset").clone();
+        let cli_preset = presets.iter_mut().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
+        // Enable the process cap explicitly so this test checks propagation on every host platform.
+        if let Some(UsageReport::Command { no_child_processes, .. }) = &mut cli_preset.usage {
+            *no_child_processes = true;
+        }
+        let cli = cli_preset.clone();
+        let processes = Arc::new(AgyProbeProcesses::default());
+        let cwd = std::env::temp_dir();
+        let agents = Agents::new(AgentsParts {
+            refusals: Arc::new(NoRefusals),
+            presets,
+            processes: processes.clone(),
+            files: Arc::new(NoFiles),
+            fit: crate::mcp::in_process_fit(),
+            enabled: Arc::new(|| true),
+            changed: Arc::new(|| {}),
+            probe_cwd: cwd.clone(),
+            definitions: cwd.clone(),
+            data_dir: cwd,
+            env: Arc::new(|_| None),
+            mcp_bridge: None,
+            registry: None,
+        });
+        lock(&agents.slots).entry(official.id.clone()).or_default().readiness = Some(Readiness::Ready {
+            version: "1.5.2".into(),
+            models: Models { available: vec![AgentModel { id: "gemini-3-pro".into(), name: "Gemini".into() }], ..Models::default() },
+        });
+
+        // Direct executable (`--version` observed peak = 1) -> quota read gets limit 1.
+        // Launcher (`--version` observed peak = 2) -> quota read gets limit 2.
+        // Nested launcher (`--version` observed peak = 3) -> quota read gets limit 3.
+        // Unobserved (`None`) -> quota read falls back safely to limit 1.
+        for (observed, expected) in [
+            (NonZeroU32::new(1), NonZeroU32::new(1)),
+            (NonZeroU32::new(2), NonZeroU32::new(2)),
+            (NonZeroU32::new(3), NonZeroU32::new(3)),
+            (None, NonZeroU32::new(1)),
+        ] {
+            *processes.version_peak.lock().unwrap() = observed;
+            processes.spawns.lock().unwrap().clear();
+
+            let mut done = agents.share_check(&mut lock(&agents.slots), &cli, Plan::Look);
+            let _ = done.wait_for(|done| *done).await;
+            assert!(matches!(agents.look(&cli).await, Some(Readiness::Ready { .. })));
+
+            assert_eq!(agents.usage(&cli).await, Some(Ok(json!({ "groups": [] }))));
+            assert_eq!(agents.usage(&official).await, Some(Ok(json!({ "groups": [] }))));
+
+            let spawns = processes.spawns.lock().unwrap().clone();
+            let usage_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "/usage")).collect();
+            assert_eq!(usage_spawns.len(), 2, "observed={observed:?}: {spawns:?}");
+            for spawn in usage_spawns {
+                assert_eq!(spawn.active_process_limit, expected, "observed={observed:?}: {spawn:?}");
+            }
         }
     }
 }

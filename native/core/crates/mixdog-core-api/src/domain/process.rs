@@ -4,6 +4,7 @@
 //! read by one io-pty reader per child; kill is an O(1) tree kill issued
 //! inline.
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -121,9 +122,10 @@ pub struct SpawnRequest {
     /// Caller-requested run limit (a tool argument); ends with
     /// `KillReason::TimeLimit`. Not a liveness check.
     pub time_limit: Option<Duration>,
-    /// Prevent the spawned process from starting any child process. On Windows, caps its job object
-    /// at an active-process limit of 1 (and excludes breakaway); ignored on Unix.
-    pub no_child_processes: bool,
+    /// Cap the number of concurrent active processes in this process's containment job. On Windows,
+    /// sets `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` to this count and excludes breakaway (Windows does not
+    /// charge `conhost.exe` against this limit); ignored on Unix.
+    pub active_process_limit: Option<NonZeroU32>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -372,6 +374,13 @@ pub trait ProcessManager: Send + Sync {
         let _ = handle;
         Ok(())
     }
+    /// Peak concurrent non-console-host processes observed in `handle`'s containment job once it
+    /// has exited (the exact quantity Windows enforces via `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`).
+    /// `None` on Unix, before exit, or for managers without job accounting.
+    fn peak_active_processes(&self, handle: &ProcessHandle) -> Option<NonZeroU32> {
+        let _ = handle;
+        None
+    }
 }
 
 #[cfg(test)]
@@ -464,7 +473,7 @@ mod tests {
             output: OutputMode::Separate,
             owner: ProcessOwner::Internal,
             time_limit: None,
-            no_child_processes: false,
+            active_process_limit: None,
         }
     }
 

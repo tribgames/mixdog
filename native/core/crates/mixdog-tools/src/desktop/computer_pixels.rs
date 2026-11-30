@@ -9,6 +9,7 @@ use mixdog_core_api::HostCapability;
 use mixdog_core_api::HostChannel;
 use mixdog_core_api::HostError;
 use mixdog_core_api::domain::computer::ComputerError;
+use mixdog_core_api::domain::computer::CoordinateSpace;
 use mixdog_core_api::domain::tool::ImageData;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::ids::Method;
@@ -223,12 +224,26 @@ pub(super) async fn fetch(
 /// `capture` of a screen (`screen` the display's index; the primary display by default): the display's pixels from the desktop, the
 /// frame they make (`displayScreenshotTarget`, `screenshotFrame`) remembered in `frames` so a click or a zoom can name it, and the reply
 /// as the tool returns it: the capture's text in its canonical form (`action`, `mode`, the frame and its size) and the image with its size.
+#[cfg_attr(not(test), expect(dead_code, reason = "unit tests cover default frame-pixel display capture through capture_display"))]
 pub(super) async fn capture_display(
     desktop: &dyn HostChannel,
     blobs: &dyn ComputerBlobs,
     frames: &FrameStore,
     ocr: Option<&dyn DisplayOcr>,
     command: &Map<String, Value>,
+    cancel: &CancellationToken,
+) -> Result<(Vec<ToolPart>, Frame), ComputerError> {
+    capture_display_in_space(desktop, blobs, frames, ocr, command, CoordinateSpace::FramePixels, cancel).await
+}
+
+/// [`capture_display`] stating pointer coordinates in `space`.
+pub(super) async fn capture_display_in_space(
+    desktop: &dyn HostChannel,
+    blobs: &dyn ComputerBlobs,
+    frames: &FrameStore,
+    ocr: Option<&dyn DisplayOcr>,
+    command: &Map<String, Value>,
+    space: CoordinateSpace,
     cancel: &CancellationToken,
 ) -> Result<(Vec<ToolPart>, Frame), ComputerError> {
     let quality = bounded_integer(command, "quality", DEFAULT_QUALITY, 0, 100, "quality")?;
@@ -263,7 +278,7 @@ pub(super) async fn capture_display(
         "mode": mode,
         "ok": true,
         "source": "screen",
-        "coordinate_space": "frame",
+        "coordinate_space": space.wire_name(),
         "screen": index,
         "display_id": display.id,
         "width": frame.capture_width,
@@ -273,11 +288,12 @@ pub(super) async fn capture_display(
         "accessibility_status": if mode == "vision" { "not_requested" } else { "empty" },
         "pixel_status": if mode == "ax" { "not_requested" } else { "available" },
         "description": format!(
-            "Screenshot of {title} ({}x{}, {} bytes, {encoding}); frame_id={}; coordinates are pixels in this frame",
+            "Screenshot of {title} ({}x{}, {} bytes, {encoding}); frame_id={}; {}",
             frame.capture_width,
             frame.capture_height,
             pixels.bytes.len(),
-            frame.id
+            frame.id,
+            space.description_clause()
         ),
     });
     // The text a recognition found (`include_ocr`, or a state or som capture that lists elements: a display has no accessibility
@@ -577,5 +593,44 @@ mod tests {
         assert!(refused(&|r| r["captureHeight"] = json!(100), blobs()).starts_with("coordinate_mismatch"));
         assert!(refused(&|r| r["captureWidth"] = json!(0), blobs()).contains("no size"));
         assert!(refused(&|_| {}, Blobs::default()).starts_with("no blob"));
+    }
+
+    #[test]
+    fn display_capture_states_declared_coordinate_space() {
+        let desktop = Desktop::new(displays(), reply());
+        let (frame_parts, _) = run(capture_display_in_space(
+            &desktop,
+            &blobs(),
+            &FrameStore::default(),
+            None,
+            &command(json!({"screen": 1, "mode": "vision"})),
+            CoordinateSpace::FramePixels,
+            &CancellationToken::new(),
+        ))
+        .unwrap();
+        let ToolPart::Text(frame_raw) = &frame_parts[0] else { panic!("text first") };
+        let frame_json: Value = serde_json::from_str(frame_raw).unwrap();
+        assert_eq!(frame_json["coordinate_space"], json!("frame"));
+        assert!(frame_json["description"].as_str().unwrap().ends_with("; coordinates are pixels in this frame"));
+
+        let (norm_parts, _) = run(capture_display_in_space(
+            &desktop,
+            &blobs(),
+            &FrameStore::default(),
+            None,
+            &command(json!({"screen": 1, "mode": "vision"})),
+            CoordinateSpace::Normalized1000,
+            &CancellationToken::new(),
+        ))
+        .unwrap();
+        let ToolPart::Text(norm_raw) = &norm_parts[0] else { panic!("text first") };
+        let norm_json: Value = serde_json::from_str(norm_raw).unwrap();
+        assert_eq!(norm_json["coordinate_space"], json!("normalized_1000"));
+        assert!(
+            norm_json["description"]
+                .as_str()
+                .unwrap()
+                .ends_with("; coordinates are normalized 0..999 in this frame (0,0 top-left to 999,999 bottom-right)")
+        );
     }
 }

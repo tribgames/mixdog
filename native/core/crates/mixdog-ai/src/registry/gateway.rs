@@ -594,6 +594,9 @@ impl ProviderAdapter for GatewayAdapter {
     fn native_pdf(&self) -> bool {
         false
     }
+    fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
+        self.account.computer_coordinate_space(model)
+    }
     /// The engine the model's route sends on declares what it takes: a Messages engine its own flags (OpenRouter takes
     /// a PDF there, DeepSeek no document at all), the Gemini engine a PDF, the Chat and Responses wires the provider's
     /// own `nativePdf = false`.

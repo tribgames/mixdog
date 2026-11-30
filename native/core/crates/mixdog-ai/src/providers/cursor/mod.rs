@@ -661,6 +661,10 @@ impl ProviderAdapter for CursorAdapter {
         false
     }
 
+    fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
+        mixdog_core_api::domain::computer::CoordinateSpace::for_model(model)
+    }
+
     /// The request carries text and base64 images only: any other attachment is lowered to text before it is built.
     fn native_documents(&self) -> Option<bool> {
         Some(false)

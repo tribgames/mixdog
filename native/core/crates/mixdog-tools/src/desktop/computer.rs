@@ -109,7 +109,10 @@ impl Tool for ComputerTool {
         let backend = self.sessions.backend_now(ctx.thread_id.as_str()).await;
         // The recovery names its target from the resolved input, whichever shape the call arrived in.
         let resolved = serde_json::json!({ "action": request.action.wire_name(), "input": request.input.clone() });
-        let parts = backend.run(request, ctx.cancel.clone()).await.map_err(|error| map_error(error, &resolved))?;
+        let parts = backend
+            .run_in_space(request, ctx.options.computer_coordinate_space, ctx.cancel.clone())
+            .await
+            .map_err(|error| map_error(error, &resolved))?;
         Ok(ToolOutput { parts, ..ToolOutput::default() })
     }
 }

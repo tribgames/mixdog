@@ -345,7 +345,7 @@ mod sys {
         let (child_input, input) = std::io::pipe()?;
         let (output, child_output) = std::io::pipe()?;
         let (errors, child_errors) = std::io::pipe()?;
-        let containment = Containment::create(false, false)?;
+        let containment = Containment::create(false, None)?;
         #[cfg(feature = "core-test")]
         let observe = crate::testing::spawn_window;
         #[cfg(not(feature = "core-test"))]

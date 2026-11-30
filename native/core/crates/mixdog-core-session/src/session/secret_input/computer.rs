@@ -288,11 +288,20 @@ impl SavedLoginComputerBackend {
 #[async_trait]
 impl ComputerBackend for SavedLoginComputerBackend {
     async fn run(&self, request: ComputerRequest, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+        self.run_in_space(request, mixdog_core_api::domain::computer::CoordinateSpace::FramePixels, cancel).await
+    }
+
+    async fn run_in_space(
+        &self,
+        request: ComputerRequest,
+        space: mixdog_core_api::domain::computer::CoordinateSpace,
+        cancel: CancellationToken,
+    ) -> Result<Vec<ToolPart>, ComputerError> {
         if request.action == ComputerAction::SavedLogin {
             return self.fill(&request.input, &cancel).await;
         }
         self.pixels(&request).await?;
-        self.inner.run(request, cancel).await
+        self.inner.run_in_space(request, space, cancel).await
     }
 
     fn inject(&self, input: ScreenInput) -> Result<InputOutcome, ComputerError> {

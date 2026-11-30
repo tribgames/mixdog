@@ -94,6 +94,13 @@ pub trait Conversation: Send + Sync {
     async fn compact_mid_turn(&self, _effective_window: Option<u64>) -> Result<Option<String>, String> {
         self.compact().await
     }
+
+    /// Mixdog's prompt for the session as the last summary [`Self::compact`], [`Self::compact_mid_turn`] or
+    /// [`Self::hand_over`] stored rebuilt it: the prompt the next turn is asked with, which the agent's session that goes
+    /// on from the summary is opened under. `None` while no stored summary rebuilt it.
+    fn rebuilt_prompt(&self) -> Option<Option<String>> {
+        None
+    }
 }
 
 /// The token occupancy at which Mixdog compacts an ACP session: the session's own automatic compaction trigger on the
@@ -607,7 +614,6 @@ async fn serve_with_refusal(
     };
     let thread = request.thread.clone();
     let cwd = request.cwd.clone();
-    let rules = request.rules.clone();
     let conversation = request.conversation.clone();
     let mut context = context;
     if context.attachments.is_none() {
@@ -720,13 +726,14 @@ async fn serve_with_refusal(
                         };
                     }
                 };
+                let rules = conversation.rebuilt_prompt().unwrap_or_else(|| session.rules.clone());
                 let (new_session, new_use) = tokio::select! {
                     biased;
                     () = context.cancel.cancelled() => {
                         drop(held);
                         break TurnEnd::Interrupted;
                     }
-                    opened = agents.open_session(&thread, preset, cwd.clone(), None, rules.clone()) => match opened {
+                    opened = agents.open_session(&thread, preset, cwd.clone(), None, rules) => match opened {
                         Ok(opened) => opened,
                         Err(refusal) => {
                             drop(held);
@@ -877,7 +884,7 @@ async fn begin(
     surface: &Arc<dyn TurnSurface>,
     context: &TurnContext,
 ) -> Result<Begun, (TurnEnd, bool)> {
-    let TurnRequest { thread, cwd, stored, rules, input, conversation, attachments, last_context_tokens, context_window } = request;
+    let TurnRequest { thread, cwd, stored, mut rules, input, conversation, attachments, last_context_tokens, context_window } = request;
     let refused = |refusal: Refusal| {
         let eligible = !matches!(refusal, Refusal::Closed);
         (TurnEnd::Failed { message: refusal.message(preset), code: refusal.signed_out().then_some(AUTH_REQUIRED), reported: false }, eligible)
@@ -934,6 +941,9 @@ async fn begin(
                 let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Compacted)).await;
                 compacted = Some(summary);
                 stored = None;
+                if let Some(rebuilt) = conversation.rebuilt_prompt() {
+                    rules = rebuilt;
+                }
             }
             Ok(None) => {}
             Err(why) => {
@@ -979,7 +989,7 @@ async fn begin(
             Err(refusal) => return Err(refused(refusal)),
         },
     };
-    let (session, session_use, header_cleared) = match resolved {
+    let (mut session, mut session_use, header_cleared) = match resolved {
         crate::agents::ExistingSession::Reuse(session, session_use) => (session, session_use, false),
         crate::agents::ExistingSession::Open { stored: open_stored, abandoned } => {
             // Unset an abandoned SESSION_KEY promptly before blocking on opening a replacement session.
@@ -990,7 +1000,7 @@ async fn begin(
             let (session, session_use) = tokio::select! {
                 biased;
                 () = context.cancel.cancelled() => return Err((TurnEnd::Interrupted, false)),
-                opened = agents.open_session(&thread, preset, cwd, open_stored, rules) => match opened {
+                opened = agents.open_session(&thread, preset, cwd.clone(), open_stored, rules) => match opened {
                     Ok(opened) => opened,
                     Err(refusal) => return Err(refused(refusal)),
                 },
@@ -1066,6 +1076,30 @@ async fn begin(
                 if !automatic && session.restarted {
                     let notice = format!("{} could not reopen its earlier session: the conversation above was summarized for the new one.", preset.label);
                     let _ = surface.notice(notice, false).await;
+                }
+                // The summary this hand-over stored rebuilt Mixdog's prompt, which the next turn is asked with: the session,
+                // opened under the prompt it replaced and sent nothing yet, is opened again under it.
+                if let Some(rebuilt) = conversation.rebuilt_prompt().filter(|rebuilt| *rebuilt != session.rules) {
+                    drop(session_use);
+                    let held = session.hold_server();
+                    session.close().await;
+                    agents.end_process(&thread);
+                    let replaced = session.session_id.clone();
+                    (session, session_use) = tokio::select! {
+                        biased;
+                        () = context.cancel.cancelled() => return Err((TurnEnd::Interrupted, false)),
+                        opened = agents.open_session(&thread, preset, cwd.clone(), None, rebuilt) => match opened {
+                            Ok(opened) => opened,
+                            Err(refusal) => return Err(refused(refusal)),
+                        },
+                    };
+                    drop(held);
+                    mixdog_rt::turn_trace!(
+                        "[acp] session={} new agent session {} of {} holds the prompt the hand-over rebuilt, in place of {replaced}",
+                        thread.as_str(),
+                        session.session_id,
+                        preset.id
+                    );
                 }
             }
             Ok(None) => {}

@@ -471,6 +471,7 @@ impl Run {
             answer_by: self.answer_by.clone(),
             native_pdf: self.provider.native_pdf(),
             sees_images: self.config.vision.as_ref().is_none_or(|vision| vision.sees_images(self.provider.id().as_str(), &self.model)),
+            computer_coordinate_space: self.computer_coordinate_space.unwrap_or_else(|| self.provider.computer_coordinate_space(&self.model)),
         })
     }
 

@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use mixdog_core_api::HostChannel;
 use mixdog_core_api::domain::computer::ComputerError;
+use mixdog_core_api::domain::computer::CoordinateSpace;
 use mixdog_core_api::domain::tool::ImageData;
 use mixdog_core_api::domain::tool::ToolPart;
 use serde_json::Map;
@@ -69,19 +70,46 @@ fn region_of(command: &Map<String, Value>) -> Result<[i64; 4], ComputerError> {
 }
 
 /// `zoomGeometry`: the region checked against the frame it names, as the physical rectangle it covers (halves round up, as `Math.round`).
+#[cfg_attr(not(test), expect(dead_code, reason = "unit tests cover default frame-pixel zoom regions through physical_region"))]
 fn physical_region(frame: &Frame, region: [i64; 4]) -> Result<Rect, ComputerError> {
+    physical_region_in_space(frame, region, CoordinateSpace::FramePixels)
+}
+
+fn physical_region_in_space(frame: &Frame, region: [i64; 4], space: CoordinateSpace) -> Result<Rect, ComputerError> {
     let [x0, y0, x1, y1] = region;
-    if x0 < 0 || y0 < 0 || x1 > frame.capture_width || y1 > frame.capture_height || x1 - x0 < MIN_REGION_EDGE || y1 - y0 < MIN_REGION_EDGE {
-        return Err(ComputerError::InvalidInput {
-            reason: format!(
-                "zoom region [x0,y0,x1,y1] must be at least 8x8 and inside frame {}x{}; received [{x0},{y0},{x1},{y1}]",
-                frame.capture_width, frame.capture_height
-            ),
-        });
-    }
-    let scaled = |v: i64, physical: i64, capture: i64| (2 * v * physical + capture).div_euclid(2 * capture);
-    let x = |v: i64| frame.origin_x + scaled(v, frame.physical_width, frame.capture_width);
-    let y = |v: i64| frame.origin_y + scaled(v, frame.physical_height, frame.capture_height);
+    let scaled = |v: i64, size: i64, denom: i64| {
+        let value = (2 * i128::from(v) * i128::from(size) + i128::from(denom)).div_euclid(2 * i128::from(denom));
+        i64::try_from(value).unwrap_or(i64::MAX)
+    };
+    let (denom_x, denom_y) = match space {
+        CoordinateSpace::FramePixels => {
+            if x0 < 0 || y0 < 0 || x1 > frame.capture_width || y1 > frame.capture_height || x1 - x0 < MIN_REGION_EDGE || y1 - y0 < MIN_REGION_EDGE {
+                return Err(ComputerError::InvalidInput {
+                    reason: format!(
+                        "zoom region [x0,y0,x1,y1] must be at least 8x8 and inside frame {}x{}; received [{x0},{y0},{x1},{y1}]",
+                        frame.capture_width, frame.capture_height
+                    ),
+                });
+            }
+            (frame.capture_width, frame.capture_height)
+        }
+        CoordinateSpace::Normalized1000 => {
+            let fx0 = scaled(x0, frame.capture_width, 1000);
+            let fy0 = scaled(y0, frame.capture_height, 1000);
+            let fx1 = scaled(x1, frame.capture_width, 1000);
+            let fy1 = scaled(y1, frame.capture_height, 1000);
+            if x0 < 0 || y0 < 0 || x1 > 1000 || y1 > 1000 || fx1 - fx0 < MIN_REGION_EDGE || fy1 - fy0 < MIN_REGION_EDGE {
+                return Err(ComputerError::InvalidInput {
+                    reason: format!(
+                        "zoom region [x0,y0,x1,y1] must be inside normalized 0..1000 space (at least 8x8 frame pixels); received [{x0},{y0},{x1},{y1}]"
+                    ),
+                });
+            }
+            (1000, 1000)
+        }
+    };
+    let x = |v: i64| frame.origin_x + scaled(v, frame.physical_width, denom_x);
+    let y = |v: i64| frame.origin_y + scaled(v, frame.physical_height, denom_y);
     Ok(Rect { x: x(x0), y: y(y0), width: x(x1) - x(x0), height: y(y1) - y(y0) })
 }
 
@@ -179,13 +207,18 @@ fn recognized_text(result: &Map<String, Value>) -> String {
 
 /// `captureZoom`: the region of a frame the backend holds, re-captured from the window's own surface and cut out; the crop is the
 /// backend's new frame.
-pub(super) async fn zoom(backend: &ProcessComputerBackend, command: Map<String, Value>, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+pub(super) async fn zoom(
+    backend: &ProcessComputerBackend,
+    command: Map<String, Value>,
+    space: CoordinateSpace,
+    cancel: &CancellationToken,
+) -> Result<Vec<ToolPart>, ComputerError> {
     let quality = bounded_integer(&command, "quality", DEFAULT_QUALITY, 0, 100, "quality")?;
     let max_width = bounded_integer(&command, "maxWidth", DEFAULT_MAX_WIDTH, MIN_MAX_WIDTH, MAX_MAX_WIDTH, "maxWidth")?;
     let region = region_of(&command)?;
     let frame_id = text(&command, "frame_id");
     let frame = backend.frames.lookup(Some(frame_id), Instant::now())?.ok_or_else(|| stale(&format!("unknown frame_id {frame_id} in this session")))?;
-    let physical = physical_region(&frame, region)?;
+    let physical = physical_region_in_space(&frame, region, space)?;
     let Some(window_id) = frame.window_id.as_deref() else {
         return Err(stale(&format!("exact capture source is unavailable ({})", frame.id)));
     };
@@ -209,8 +242,11 @@ pub(super) async fn zoom(backend: &ProcessComputerBackend, command: Map<String, 
     let [x0, y0, x1, y1] = region;
     let recognized = if wants_ocr(&command) { recognized_text(&result) } else { String::new() };
     let description = format!(
-        "Zoom of {} region ({x0},{y0})-({x1},{y1}) ({}x{}, {bytes} bytes, {encoding}); frame_id={zoom_id}; coordinates are pixels in this frame{recognized}",
-        frame.id, size.0, size.1
+        "Zoom of {} region ({x0},{y0})-({x1},{y1}) ({}x{}, {bytes} bytes, {encoding}); frame_id={zoom_id}; {}{recognized}",
+        frame.id,
+        size.0,
+        size.1,
+        space.description_clause()
     );
     *ZOOM_BASE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((zoom_id.clone(), base));
     backend.frames.clear();
@@ -240,6 +276,7 @@ async fn display_recognition(
 /// (`host/computer/pixels` with the region in physical pixels) and cut out there; the crop is the store's new frame, of the same display.
 /// A display whose layout changed since the frame was issued is a stale frame (`assertDisplayUnchanged`). `include_ocr` recognizes the
 /// crop with `ocr` (`recognizeZoomText`); with no recognizer attached the reply says the display's pixels carry no recognition.
+#[cfg_attr(not(test), expect(dead_code, reason = "unit tests cover default frame-pixel display zoom through zoom_display"))]
 pub(super) async fn zoom_display(
     desktop: &dyn HostChannel,
     blobs: &dyn ComputerBlobs,
@@ -248,13 +285,26 @@ pub(super) async fn zoom_display(
     command: Map<String, Value>,
     cancel: &CancellationToken,
 ) -> Result<Vec<ToolPart>, ComputerError> {
+    zoom_display_in_space(desktop, blobs, frames, ocr, command, CoordinateSpace::FramePixels, cancel).await
+}
+
+/// [`zoom_display`] interpreting `region` and stating coordinates in `space`.
+pub(super) async fn zoom_display_in_space(
+    desktop: &dyn HostChannel,
+    blobs: &dyn ComputerBlobs,
+    frames: &FrameStore,
+    ocr: Option<&dyn DisplayOcr>,
+    command: Map<String, Value>,
+    space: CoordinateSpace,
+    cancel: &CancellationToken,
+) -> Result<Vec<ToolPart>, ComputerError> {
     let quality = bounded_integer(&command, "quality", DEFAULT_QUALITY, 0, 100, "quality")?;
     let max_width = bounded_integer(&command, "maxWidth", DEFAULT_MAX_WIDTH, MIN_MAX_WIDTH, MAX_MAX_WIDTH, "maxWidth")?;
     let region = region_of(&command)?;
     let frame_id = text(&command, "frame_id");
     let frame = frames.lookup(Some(frame_id), Instant::now())?.ok_or_else(|| stale(&format!("unknown frame_id {frame_id} in this session")))?;
     let source = frames.display_of(&frame.id).ok_or_else(|| stale(&format!("exact capture source is unavailable ({})", frame.id)))?;
-    let physical = physical_region(&frame, region)?;
+    let physical = physical_region_in_space(&frame, region, space)?;
 
     let displays = read_displays(desktop, cancel).await?;
     frames.assert_display_unchanged(&displays)?;
@@ -271,11 +321,12 @@ pub(super) async fn zoom_display(
     let recognized = display_recognition(ocr, &command, &pixels.bytes, cancel).await?;
     let encoding = if pixels.mime == "image/jpeg" { format!("JPEG quality {quality}") } else { "PNG".to_string() };
     let description = format!(
-        "Zoom of {} region ({x0},{y0})-({x1},{y1}) ({}x{}, {} bytes, {encoding}); frame_id={zoom_id}; coordinates are pixels in this frame{recognized}",
+        "Zoom of {} region ({x0},{y0})-({x1},{y1}) ({}x{}, {} bytes, {encoding}); frame_id={zoom_id}; {}{recognized}",
         frame.id,
         pixels.capture.0,
         pixels.capture.1,
-        pixels.bytes.len()
+        pixels.bytes.len(),
+        space.description_clause()
     );
     let image = ToolPart::Image {
         mime: pixels.mime,
@@ -523,5 +574,36 @@ OCR 1 lines, language en-US; boxes are pixels in this frame:
         let error = run(zoom_display(&desktop, &blobs, &window, None, object(json!({"frame_id":"frame-a","region":[0,0,50,50]})), &CancellationToken::new()))
             .unwrap_err();
         assert!(reason(error).starts_with("stale_frame: exact capture source is unavailable"));
+    }
+
+    #[test]
+    fn normalized_1000_zoom_maps_regions_states_convention_and_refuses_out_of_range() {
+        // Normalized [250, 500, 750, 1000] over physical 300x200 at (-1920, 100) maps to (-1845, 200, 150x100).
+        let rect = physical_region_in_space(&frame(), [250, 500, 750, 1000], CoordinateSpace::Normalized1000).unwrap();
+        assert_eq!(rect, Rect { x: -1920 + 75, y: 100 + 100, width: 150, height: 100 });
+
+        let bad = reason(physical_region_in_space(&frame(), [0, 0, 1050, 500], CoordinateSpace::Normalized1000).unwrap_err());
+        assert!(bad.contains("normalized 0..1000"), "{bad}");
+
+        let (desktop, blobs, frames) = display_world();
+        // Display frame physical 3000x1500 at (-3000, 0): region [100, 50, 300, 150] in frame pixels was (-2800, 100, 400x200).
+        // Normalized [67, 67, 200, 200] -> wait: match display_world's fixed mock reply (-2800, 100, 400x200):
+        // x0 = 200/3000 = 67 (67*3000/1000 = 201), better use an exact mock: (-3000 + 300, 0 + 150, 600x300) for [100, 100, 300, 300].
+        desktop.pixels.lock().unwrap().as_mut().unwrap()["source"] =
+            json!({"x": -2700, "y": 150, "width": 600, "height": 300, "scaleFactor": 2.0, "displayId": "7", "windowId": null});
+        desktop.pixels.lock().unwrap().as_mut().unwrap()["captureWidth"] = json!(600);
+        desktop.pixels.lock().unwrap().as_mut().unwrap()["captureHeight"] = json!(300);
+        let parts = run(zoom_display_in_space(
+            &desktop,
+            &blobs,
+            &frames,
+            None,
+            object(json!({"frame_id":"frame-d","region":[100,100,300,300]})),
+            CoordinateSpace::Normalized1000,
+            &CancellationToken::new(),
+        ))
+        .unwrap();
+        let ToolPart::Text(text) = &parts[0] else { panic!("text first") };
+        assert!(text.ends_with("; coordinates are normalized 0..999 in this frame (0,0 top-left to 999,999 bottom-right)"), "{text}");
     }
 }

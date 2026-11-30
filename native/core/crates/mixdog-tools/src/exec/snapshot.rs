@@ -210,7 +210,7 @@ impl Snapshots {
             output: OutputMode::Separate,
             owner: ProcessOwner::Tool { thread_id: request.thread.clone(), tool_call_id: request.call.clone() },
             time_limit: Some(SNAPSHOT_TIMEOUT),
-            no_child_processes: false,
+            active_process_limit: None,
         };
         let mut finished_ok = false;
         let spawned = tokio::select! {

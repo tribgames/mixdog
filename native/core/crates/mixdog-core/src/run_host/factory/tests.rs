@@ -760,12 +760,23 @@ impl crate::run_host::run_approvals::RunApprovals for AskedFor {
     }
 }
 
-/// The test settings host: a turn start brings the header to `.1`, the settings as they stand now.
-struct LiveSettings(Arc<SessionDirectory>, Arc<Mutex<serde_json::Map<String, Value>>>);
+/// The test settings host: a turn start brings the header to `.1`, the settings as they stand now. `.2` is the stable
+/// block a rebuild of the prompt writes, folded where the host folds a compaction's: by the compaction's own fold, or by
+/// the turn start after one that left it owed; `None` rebuilds nothing.
+struct LiveSettings(Arc<SessionDirectory>, Arc<Mutex<serde_json::Map<String, Value>>>, Arc<Mutex<Option<String>>>);
 
 impl LiveSettings {
     fn threads(&self) -> mixdog_core_session::session::thread_state::SessionThreads {
         mixdog_core_session::session::thread_state::SessionThreads::new(self.0.clone())
+    }
+
+    /// The header once `.2` is folded into its prompt, which owes no fold from there; `None` while nothing is rebuilt.
+    async fn fold(&self, thread: &ThreadId) -> Result<Option<mixdog_store::schema::record::Header>, String> {
+        use mixdog_core_ports::ports::threads::ThreadState;
+        let Some(stable) = lock(&self.2).clone() else { return Ok(None) };
+        let set = std::iter::once(("promptStable".to_owned(), Value::String(stable))).collect();
+        self.threads().patch_header(thread, set, vec!["compactionFoldPending".to_owned()]).await.map_err(|error| format!("{error:?}"))?;
+        self.threads().header(thread).await.map(Some).map_err(|error| format!("{error:?}"))
     }
 }
 
@@ -777,7 +788,17 @@ impl super::super::turn_settings::TurnSettings for LiveSettings {
         if !set.is_empty() {
             self.threads().patch_header(thread, set, Vec::new()).await.map_err(|error| format!("{error:?}"))?;
         }
-        self.threads().header(thread).await.map_err(|error| format!("{error:?}"))
+        let header = self.threads().header(thread).await.map_err(|error| format!("{error:?}"))?;
+        if header.get("compactionFoldPending") == Some(&Value::Bool(true))
+            && let Some(folded) = self.fold(thread).await?
+        {
+            return Ok(folded);
+        }
+        Ok(header)
+    }
+
+    async fn fold_compacted(&self, thread: &ThreadId) -> Result<Option<mixdog_store::schema::record::Header>, String> {
+        self.fold(thread).await
     }
 }
 
@@ -2389,9 +2410,10 @@ async fn turn_world_routed(
     // The settings host the composition binds: here one whose live settings are one key, `responseLanguage`, that a
     // turn start writes into the header when it moved (`settings`, empty: nothing moved).
     let settings = Arc::new(Mutex::new(serde_json::Map::new()));
+    let rebuilt_prompt = Arc::new(Mutex::new(None));
     assert!(!lead, "a Lead surface host needs the recorded tool pool, which only the local comparison build has");
-    assert!(path.turn_settings.bind(Arc::new(LiveSettings(directory.clone(), settings.clone()))).is_ok());
-    World { workspace, rig, ledger, asked, store, next, directory, registry: world_registry, live_settings: settings, gateway }
+    assert!(path.turn_settings.bind(Arc::new(LiveSettings(directory.clone(), settings.clone(), rebuilt_prompt.clone()))).is_ok());
+    World { workspace, rig, ledger, asked, store, next, directory, registry: world_registry, live_settings: settings, rebuilt_prompt, gateway }
 }
 
 /// The two providers of a switched-off test: `primary` and the Codex fallback `openai-oauth`, each answering `answers`
@@ -2490,6 +2512,8 @@ struct World {
     registry: Arc<mixdog_ai::registry::providers::ProviderRegistry>,
     /// The live settings a turn start brings the header to ([`LiveSettings`]); empty moves nothing.
     live_settings: Arc<Mutex<serde_json::Map<String, Value>>>,
+    /// The stable block a fold of the prompt writes ([`LiveSettings`]); `None` rebuilds nothing.
+    rebuilt_prompt: Arc<Mutex<Option<String>>>,
     /// Where the sessions record each settled ask, the statusline footer's route spend.
     gateway: mixdog_core_session::session::gateway_usage::GatewayUsage,
 }

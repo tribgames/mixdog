@@ -34,6 +34,7 @@ use mixdog_core_api::domain::computer::ComputerBackend;
 use mixdog_core_api::domain::computer::ComputerError;
 use mixdog_core_api::domain::computer::ComputerRequest;
 use mixdog_core_api::domain::computer::ComputerStatus;
+use mixdog_core_api::domain::computer::CoordinateSpace;
 use mixdog_core_api::domain::computer::DesktopIdentity;
 use mixdog_core_api::domain::computer::DisplayId;
 use mixdog_core_api::domain::computer::DisplayInfo;
@@ -1821,7 +1822,7 @@ done
         backend.frames.remember_display(frame, DisplaySource { display_id: "12".into(), x: -1920, y: -200, width: 1920, height: 1080, scale_factor: 1.0 });
 
         let zoom = input(json!({"action": "zoom", "frame_id": "frame-d", "region": [0, 0, 480, 270]}));
-        let parts = backend.zoom(zoom, &CancellationToken::new()).await.unwrap();
+        let parts = backend.zoom(zoom, CoordinateSpace::FramePixels, &CancellationToken::new()).await.unwrap();
         assert!(text_of_first(&parts).starts_with("Zoom of frame-d region (0,0)-(480,270)"), "{parts:?}");
         let asked = locked(&desktop.asked).clone();
         assert!(asked.iter().any(|(method, params)| method == "host/computer/pixels" && params["region"]["width"] == 960), "{asked:?}");
@@ -2344,7 +2345,7 @@ impl ProcessComputerBackend {
             // A cleanup run is bounded as Node's (`lifecycle-abort.ts` `ABORT_CLEANUP_TIMEOUT_MS`): a hung one is killed and
             // reads as unconfirmed, and never holds the turn or a sweep.
             time_limit: (!stdin_piped).then_some(ABORT_CLEANUP_TIME_LIMIT),
-            no_child_processes: false,
+            active_process_limit: None,
         })
     }
 
@@ -2773,14 +2774,14 @@ impl ProcessComputerBackend {
     }
 
     /// A single helper action: its result, settled against the windows it started from, shaped as the tool's reply.
-    async fn single(&self, action: &str, command: Map<String, Value>, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+    async fn single(&self, action: &str, command: Map<String, Value>, space: CoordinateSpace, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
         let before = computer_settle::before(self, action, &command, cancel).await?;
         let asked = AUTO_CAPTURE_ACTIONS.contains(&action).then(|| command.clone());
         let mut result = self.call(command, cancel).await?;
         computer_settle::after(self, action, before, &mut result, cancel).await?;
         let mut parts = computer_reply::single(action, &result)?;
         if let Some(command) = asked {
-            self.capture_after_semantic(action, &command, &result, &mut parts, cancel).await?;
+            self.capture_after_semantic(action, &command, &result, &mut parts, space, cancel).await?;
         }
         Ok(parts)
     }
@@ -2913,13 +2914,17 @@ impl ComputerSecretHost for ProcessComputerBackend {
 #[async_trait]
 impl ComputerBackend for ProcessComputerBackend {
     async fn run(&self, request: ComputerRequest, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
-        let outcome = self.run_admitted(request.clone(), cancel.clone()).await;
+        self.run_in_space(request, CoordinateSpace::FramePixels, cancel).await
+    }
+
+    async fn run_in_space(&self, request: ComputerRequest, space: CoordinateSpace, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+        let outcome = self.run_admitted(request.clone(), space, cancel.clone()).await;
         // A stale target or frame refused an input action on a window: the exact window is captured again (after the command's
         // admission slot and lane are given back) and returned with the refusal, so the next call acts on fresh refs.
         let Err(ComputerError::Failed { message, .. }) = &outcome else { return outcome };
         let Some(window) = computer_recovery::recapture_window(request.action.wire_name(), &request.input, message) else { return outcome };
         let capture = ComputerRequest { action: ComputerAction::Capture, input: json!({ "window_id": window }) };
-        match self.run_admitted(capture, cancel).await {
+        match self.run_admitted(capture, space, cancel).await {
             Ok(parts) => Ok(computer_recovery::refusal_with_capture(message, &window, parts)),
             Err(_) => outcome,
         }
@@ -2954,7 +2959,7 @@ impl ComputerBackend for ProcessComputerBackend {
 
 impl ProcessComputerBackend {
     /// One command from its admission to the helper's reply; `run` adds the recapture a stale refusal calls for.
-    async fn run_admitted(&self, request: ComputerRequest, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+    async fn run_admitted(&self, request: ComputerRequest, space: CoordinateSpace, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
         // Node's client reads the bridge's discovery file before it validates, probes or dispatches anything; the calls that
         // end at the desktop's computer host (a capture of a screen, the Linux diagnose with its displays) are refused first here too.
         let reads_desktop = match request.action {
@@ -3003,7 +3008,7 @@ impl ProcessComputerBackend {
         let logged = command.clone();
         let started = Instant::now();
         *locked(&self.failed_capture_attempts) = None;
-        let outcome = self.run_command(command, asked_mode, note, &cancel).await;
+        let outcome = self.run_command(command, asked_mode, note, space, &cancel).await;
         self.keep_record_io(&logged, started, &outcome).await;
         outcome
     }
@@ -3014,6 +3019,7 @@ impl ProcessComputerBackend {
         mut command: Map<String, Value>,
         asked_mode: &str,
         note: Option<&'static str>,
+        space: CoordinateSpace,
         cancel: &CancellationToken,
     ) -> Result<Vec<ToolPart>, ComputerError> {
         // `trackComputerSession` (`client.mjs:366-371`) runs for each command sent.
@@ -3061,15 +3067,15 @@ impl ProcessComputerBackend {
             hold.other_session(&self.config.session_id).await;
         }
         let result = match name.as_str() {
-            "sequence" => self.act(command, cancel).await,
-            "capture" => self.capture(command, asked_mode, cancel).await,
-            "zoom" => self.zoom(command, cancel).await,
+            "sequence" => self.act(command, space, cancel).await,
+            "capture" => self.capture_in_space(command, asked_mode, space, cancel).await,
+            "zoom" => self.zoom(command, space, cancel).await,
             "list_history" => Ok(vec![ToolPart::Text(self.history(&issued).await.to_string())]),
             "wait_for_user" => control.wait_for_user(self, &command, cancel).await,
             "fill_saved_login" => Err(unsupported("saved_login needs the desktop host's secret store")),
             "verify" => computer_verify::run(self, command, cancel).await,
             "diagnose" => self.diagnose(&command, cancel).await,
-            _ => self.single(&name, command, cancel).await,
+            _ => self.single(&name, command, space, cancel).await,
         };
         // However the command ended, its pointer is held for the grace (`pointerHold.arm`).
         if let Some(hold) = hold {
@@ -3152,13 +3158,13 @@ impl ProcessComputerBackend {
 
     /// `zoom`: a region of the latest frame, cut from the display the frame was taken of (read through the desktop) or from the
     /// window's own surface (the helper).
-    async fn zoom(&self, command: Map<String, Value>, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+    async fn zoom(&self, command: Map<String, Value>, space: CoordinateSpace, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
         let mut parts = if self.frames.display_of(text(&command, "frame_id")).is_some() {
             let desktop = self.desktop()?;
             let blobs = self.display_blobs()?;
-            computer_zoom::zoom_display(desktop.as_ref(), blobs.as_ref(), &self.frames, Some(self), command.clone(), cancel).await?
+            computer_zoom::zoom_display_in_space(desktop.as_ref(), blobs.as_ref(), &self.frames, Some(self), command.clone(), space, cancel).await?
         } else {
-            computer_zoom::zoom(self, command.clone(), cancel).await?
+            computer_zoom::zoom(self, command.clone(), space, cancel).await?
         };
         self.keep_image(&command, &mut parts).await;
         Ok(parts)

@@ -38,7 +38,9 @@ pub(crate) enum Seen {
 #[cfg(windows)]
 mod imp {
     use std::collections::HashMap;
+    use std::collections::HashSet;
     use std::io;
+    use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::OnceLock;
@@ -74,9 +76,11 @@ mod imp {
     use super::ShutdownOutcome;
     use super::Waited;
 
-    /// `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` (winnt.h), which windows-sys does not export: the
-    /// last process of a job ended.
+    /// `JOB_OBJECT_MSG_*` (winnt.h), which windows-sys does not export.
     const JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO: u32 = 4;
+    const JOB_OBJECT_MSG_NEW_PROCESS: u32 = 6;
+    const JOB_OBJECT_MSG_EXIT_PROCESS: u32 = 7;
+    const JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS: u32 = 8;
 
     /// Kill-and-wait rounds of a cancel before it reports what is left (`KILL_ROUNDS` of `lib/shell-descendants.mjs`).
     const KILL_ROUNDS: usize = 3;
@@ -90,11 +94,31 @@ mod imp {
     /// The exit code a terminated job's processes report.
     pub(crate) const KILL_EXIT_CODE: u32 = 137;
 
+    /// Process accounting for one job, updated in FIFO order on the single [`Port`] thread.
+    ///
+    /// Windows attaches `conhost.exe` to jobs created with `CREATE_NO_WINDOW` and includes it in
+    /// `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.TotalProcesses`, yet does not charge `conhost.exe`
+    /// against `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`. Excluding `conhost.exe` and tracking the peak
+    /// concurrent non-host process count matches the exact quantity `ActiveProcessLimit` enforces:
+    /// 1 for a direct executable, 2 for a single launcher wrapping a child, etc.
+    #[derive(Default)]
+    struct JobAccounting {
+        active: HashSet<u32>,
+        conhosts: HashSet<u32>,
+        peak: u32,
+        drained: bool,
+    }
+
+    struct Watch {
+        notify: Notify,
+        state: Mutex<JobAccounting>,
+    }
+
     /// The one completion port every watched job reports to, and the job each message is for.
-    /// A job's "last member gone" arrives as a message, so nothing polls the job.
+    /// A job's process arrivals/exits and "last member gone" arrive in FIFO order on this single thread.
     struct Port {
         handle: HANDLE,
-        watchers: Mutex<HashMap<usize, Weak<Notify>>>,
+        watchers: Mutex<HashMap<usize, Weak<Watch>>>,
         next_key: AtomicUsize,
     }
 
@@ -120,11 +144,43 @@ mod imp {
                         if ok == 0 && overlapped.is_null() {
                             return;
                         }
-                        if message == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO {
-                            let watcher = port.watchers.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
-                            if let Some(notify) = watcher.and_then(|w| w.upgrade()) {
-                                notify.notify_waiters();
+                        let watcher = port.watchers.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+                        let Some(watch) = watcher.and_then(|w| w.upgrade()) else {
+                            continue;
+                        };
+                        match message {
+                            JOB_OBJECT_MSG_NEW_PROCESS => {
+                                let pid = overlapped as usize as u32;
+                                if pid != 0 {
+                                    let is_conhost = crate::console_hosts::is_conhost_pid(pid);
+                                    let mut state = watch.state.lock().unwrap_or_else(|e| e.into_inner());
+                                    if is_conhost {
+                                        state.conhosts.insert(pid);
+                                    } else {
+                                        state.active.insert(pid);
+                                        state.peak = state.peak.max(state.active.len() as u32);
+                                    }
+                                }
                             }
+                            JOB_OBJECT_MSG_EXIT_PROCESS | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS => {
+                                let pid = overlapped as usize as u32;
+                                if pid != 0 {
+                                    let mut state = watch.state.lock().unwrap_or_else(|e| e.into_inner());
+                                    if !state.conhosts.remove(&pid) {
+                                        state.active.remove(&pid);
+                                    }
+                                }
+                            }
+                            JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO => {
+                                {
+                                    let mut state = watch.state.lock().unwrap_or_else(|e| e.into_inner());
+                                    state.active.clear();
+                                    state.conhosts.clear();
+                                    state.drained = true;
+                                }
+                                watch.notify.notify_waiters();
+                            }
+                            _ => {}
                         }
                     }
                 })
@@ -137,11 +193,10 @@ mod imp {
     /// The limit flags of a new job: every job kills its members when its last handle closes; one that
     /// allows breakaway lets a member start a child with CREATE_BREAKAWAY_FROM_JOB (the computer helper's
     /// cursor watchdog, which must outlive the helper), and only that child leaves the job; one with
-    /// `no_child_processes` caps active processes at 1 (preventing any child process creation and
-    /// excluding breakaway).
-    pub(crate) fn job_limit_flags(breakaway_ok: bool, no_child_processes: bool) -> u32 {
+    /// `active_process_limit` caps concurrent active processes at that count and excludes breakaway.
+    pub(crate) fn job_limit_flags(breakaway_ok: bool, active_process_limit: Option<NonZeroU32>) -> u32 {
         let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if no_child_processes {
+        if active_process_limit.is_some() {
             flags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
         } else if breakaway_ok {
             flags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
@@ -155,17 +210,17 @@ mod imp {
 
         #[test]
         fn a_job_allows_breakaway_only_when_asked() {
-            assert_eq!(job_limit_flags(false, false), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
-            assert_eq!(job_limit_flags(true, false), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK);
-            assert_ne!(job_limit_flags(true, false) & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+            assert_eq!(job_limit_flags(false, None), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+            assert_eq!(job_limit_flags(true, None), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK);
+            assert_ne!(job_limit_flags(true, None) & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
         }
 
         #[test]
-        fn a_job_forbidding_child_processes_caps_active_processes_and_excludes_breakaway() {
+        fn a_job_with_an_active_process_limit_caps_active_processes_and_excludes_breakaway() {
             let expected = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-            assert_eq!(job_limit_flags(false, true), expected);
-            assert_eq!(job_limit_flags(true, true), expected);
-            assert_eq!(job_limit_flags(true, true) & JOB_OBJECT_LIMIT_BREAKAWAY_OK, 0);
+            assert_eq!(job_limit_flags(false, NonZeroU32::new(1)), expected);
+            assert_eq!(job_limit_flags(true, NonZeroU32::new(2)), expected);
+            assert_eq!(job_limit_flags(true, NonZeroU32::new(2)) & JOB_OBJECT_LIMIT_BREAKAWAY_OK, 0);
         }
     }
 
@@ -175,25 +230,25 @@ mod imp {
         /// handle names the job this process itself runs in.
         job: RwLock<HANDLE>,
         breakaway_ok: bool,
-        /// Set by the first [`Self::signal`]: the job's key at the port and the signal for "no members", or `None` when
-        /// the job could not report there.
-        watch: OnceLock<Option<(usize, Arc<Notify>)>>,
+        /// Associated before any process joins the job so every `NEW_PROCESS`, `EXIT_PROCESS`, and
+        /// `ACTIVE_PROCESS_ZERO` message is observed in order; `None` if the job could not report to the port.
+        watch: Option<(usize, Arc<Watch>)>,
     }
 
     unsafe impl Send for Containment {}
     unsafe impl Sync for Containment {}
 
     impl Containment {
-        pub(crate) fn create(breakaway_ok: bool, no_child_processes: bool) -> io::Result<Self> {
-            let breakaway_ok = breakaway_ok && !no_child_processes;
+        pub(crate) fn create(breakaway_ok: bool, active_process_limit: Option<NonZeroU32>) -> io::Result<Self> {
+            let breakaway_ok = breakaway_ok && active_process_limit.is_none();
             let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             if job.is_null() {
                 return Err(io::Error::last_os_error());
             }
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = job_limit_flags(breakaway_ok, no_child_processes);
-            if no_child_processes {
-                limits.BasicLimitInformation.ActiveProcessLimit = 1;
+            limits.BasicLimitInformation.LimitFlags = job_limit_flags(breakaway_ok, active_process_limit);
+            if let Some(limit) = active_process_limit {
+                limits.BasicLimitInformation.ActiveProcessLimit = limit.get();
             }
             let set = unsafe {
                 SetInformationJobObject(
@@ -208,7 +263,16 @@ mod imp {
                 unsafe { CloseHandle(job) };
                 return Err(error);
             }
-            Ok(Self { job: RwLock::new(job), breakaway_ok, watch: OnceLock::new() })
+            let watch = attach_watch(job);
+            Ok(Self { job: RwLock::new(job), breakaway_ok, watch })
+        }
+
+        /// Peak concurrent non-console-host processes observed in this job (`None` when the job
+        /// could not be watched on the completion port or observed no process).
+        pub(crate) fn peak_active_processes(&self) -> Option<NonZeroU32> {
+            let (_, watch) = self.watch.as_ref()?;
+            let state = watch.state.lock().unwrap_or_else(|e| e.into_inner());
+            NonZeroU32::new(state.peak)
         }
 
         fn handle(&self) -> RwLockReadGuard<'_, HANDLE> {
@@ -243,8 +307,9 @@ mod imp {
             }
         }
 
-        /// Blocks until the job reads empty or `within` has passed, woken by the port's message as
-        /// [`Self::until_gone`] is, for a caller off the runtime.
+        /// Blocks until the job reads empty (and, when watched, its `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO`
+        /// message has been processed by the port thread so process accounting is complete) or `within`
+        /// has passed, for a caller off the runtime.
         fn await_empty(&self, within: std::time::Duration) {
             struct Unpark(std::thread::Thread);
             impl std::task::Wake for Unpark {
@@ -252,21 +317,21 @@ mod imp {
                     self.0.unpark();
                 }
             }
-            // A job read empty gains no process, so only one still counting a process is watched.
-            if !matches!(self.observe(), super::Seen::Running { .. }) {
-                return;
-            }
-            let Some(notify) = self.signal() else {
+            let Some((_, watch)) = &self.watch else {
                 return;
             };
+            let drained = || watch.state.lock().unwrap_or_else(|e| e.into_inner()).drained;
+            if drained() {
+                return;
+            }
             let deadline = std::time::Instant::now() + within;
             let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
             let mut context = std::task::Context::from_waker(&waker);
             loop {
-                let mut notified = std::pin::pin!(notify.notified());
-                // Registered before the count is read, so the last exit in between is not missed.
+                let mut notified = std::pin::pin!(watch.notify.notified());
+                // Registered before checking `drained`, so the last exit in between is not missed.
                 notified.as_mut().enable();
-                if !matches!(self.observe(), super::Seen::Running { .. }) {
+                if drained() {
                     return;
                 }
                 while std::future::Future::poll(notified.as_mut(), &mut context).is_pending() {
@@ -295,15 +360,15 @@ mod imp {
             *job = std::ptr::null_mut();
             drop(job);
             // A wait the port's last message has not reached yet looks again, and finds the job gone.
-            if let Some(Some((_, notify))) = self.watch.get() {
-                notify.notify_waiters();
+            if let Some((_, watch)) = &self.watch {
+                watch.notify.notify_waiters();
             }
             true
         }
 
         /// Stops the job's reports to the port and closes its handle.
         fn close(&self, job: HANDLE) {
-            if let (Some(Some((key, _))), Some(port)) = (self.watch.get(), port()) {
+            if let (Some((key, _)), Some(port)) = (&self.watch, port()) {
                 port.watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
             }
             unsafe { CloseHandle(job) };
@@ -326,40 +391,9 @@ mod imp {
         /// A job is not named by a pid, so the root's exit changes nothing about it.
         pub(crate) fn root_reaped(&self) {}
 
-        /// Starts reporting this job to the completion port and returns the signal that is raised whenever its last
-        /// process ends; `None` if the job cannot report there. Windows takes one association per job, so the first call
-        /// makes it and every other caller, concurrent or later, waits for that one and gets its answer.
-        fn signal(&self) -> Option<Arc<Notify>> {
-            let watch = self.watch.get_or_init(|| {
-                let job = self.handle();
-                if job.is_null() {
-                    return None;
-                }
-                let port = port()?;
-                let key = port.next_key.fetch_add(1, Ordering::Relaxed);
-                let notify = Arc::new(Notify::new());
-                port.watchers.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Arc::downgrade(&notify));
-                let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: key as *mut std::ffi::c_void, CompletionPort: port.handle };
-                let set = unsafe {
-                    SetInformationJobObject(
-                        *job,
-                        JobObjectAssociateCompletionPortInformation,
-                        std::ptr::addr_of!(association).cast(),
-                        std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
-                    )
-                };
-                if set == 0 {
-                    port.watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
-                    return None;
-                }
-                Some((key, notify))
-            });
-            watch.as_ref().map(|(_, notify)| Arc::clone(notify))
-        }
-
         /// Whether this job can be watched for its last process ending.
         pub(crate) fn watchable(&self) -> bool {
-            self.signal().is_some()
+            self.watch.is_some()
         }
 
         /// `waitForShellDescendants`: [`Waited::Gone`] when the job is seen empty, [`Waited::Aborted`] when `abort`
@@ -379,14 +413,14 @@ mod imp {
         /// cannot be watched, is not empty: no message will announce its end, so it is asked again every
         /// `RECHECK`, as Node does where it has no exit event (`TERMINATION_RECHECK_MS`).
         async fn until_gone(&self) {
-            let Some(notify) = self.signal() else {
+            let Some((_, watch)) = &self.watch else {
                 while self.observe() != super::Seen::Gone {
                     tokio::time::sleep(RECHECK).await;
                 }
                 return;
             };
             loop {
-                let mut notified = std::pin::pin!(notify.notified());
+                let mut notified = std::pin::pin!(watch.notify.notified());
                 // Registered before the count is read, so the last exit in between is not missed.
                 notified.as_mut().enable();
                 match self.observe() {
@@ -466,6 +500,29 @@ mod imp {
         }
     }
 
+    /// Associates `job` with the shared completion port so process arrivals, exits, and
+    /// `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` are tracked from the job's first member.
+    fn attach_watch(job: HANDLE) -> Option<(usize, Arc<Watch>)> {
+        let port = port()?;
+        let key = port.next_key.fetch_add(1, Ordering::Relaxed);
+        let watch = Arc::new(Watch { notify: Notify::new(), state: Mutex::new(JobAccounting::default()) });
+        port.watchers.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Arc::downgrade(&watch));
+        let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: key as *mut std::ffi::c_void, CompletionPort: port.handle };
+        let set = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectAssociateCompletionPortInformation,
+                std::ptr::addr_of!(association).cast(),
+                std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
+            )
+        };
+        if set == 0 {
+            port.watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            return None;
+        }
+        Some((key, watch))
+    }
+
     /// Processes of `job` still running; `None` when the job could not be asked.
     fn active_of(job: HANDLE) -> Option<u32> {
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
@@ -505,10 +562,15 @@ mod imp {
     }
 
     impl Containment {
-        /// `breakaway_ok` and `no_child_processes` are Windows job-object limits. On Linux, callers
+        /// `breakaway_ok` and `active_process_limit` are Windows job-object limits. On Linux, callers
         /// suppress browser launches via `env.remove`; macOS stays as it is.
-        pub fn create(_breakaway_ok: bool, _no_child_processes: bool) -> std::io::Result<Self> {
+        pub fn create(_breakaway_ok: bool, _active_process_limit: Option<std::num::NonZeroU32>) -> std::io::Result<Self> {
             Ok(Self { tree: OnceLock::new() })
+        }
+
+        /// Peak concurrent non-console-host processes are tracked via Windows job objects only.
+        pub(crate) fn peak_active_processes(&self) -> Option<std::num::NonZeroU32> {
+            None
         }
 
         /// `pid` is our own child, just spawned and not yet reaped: the one moment its start token is
@@ -672,7 +734,7 @@ mod tests {
     #[test]
     fn terminate_is_sigterm_and_kill_is_sigkill() {
         let mut child = std::process::Command::new("sh").args(["-c", "trap '' TERM; while :; do sleep 1; done"]).process_group(0).spawn().unwrap();
-        let containment = Containment::create(false, false).unwrap();
+        let containment = Containment::create(false, None).unwrap();
         containment.adopt(child.id());
         std::thread::sleep(Duration::from_millis(300));
         containment.terminate();

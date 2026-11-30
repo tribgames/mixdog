@@ -452,7 +452,7 @@ impl Agents {
                     env: preset.env.clone(),
                     env_remove: env_remove.clone(),
                     cwd,
-                    no_child_processes: false,
+                    active_process_limit: None,
                 };
                 let (handle, events) =
                     spawn_piped(&self.parts.processes, launch).await.map_err(|fault| format!("{}'s sign-in did not start: {fault}", preset.label))?;

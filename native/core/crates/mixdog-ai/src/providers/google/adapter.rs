@@ -768,6 +768,14 @@ impl ProviderAdapter for GoogleAdapter {
         Some(self)
     }
 
+    fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
+        if self.codec.traits().is_gemini_family(model) {
+            mixdog_core_api::domain::computer::CoordinateSpace::Normalized1000
+        } else {
+            mixdog_core_api::domain::computer::CoordinateSpace::FramePixels
+        }
+    }
+
     fn send_stages(&self, model: &str) -> SendStages {
         let gemini_ladder = self.gemini_ladder(model);
         if !self.direct_gemini(model) {

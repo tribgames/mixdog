@@ -132,7 +132,16 @@ impl RedactingComputerBackend {
 #[async_trait]
 impl ComputerBackend for RedactingComputerBackend {
     async fn run(&self, request: ComputerRequest, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
-        match self.inner.run(request, cancel).await {
+        self.run_in_space(request, mixdog_core_api::domain::computer::CoordinateSpace::FramePixels, cancel).await
+    }
+
+    async fn run_in_space(
+        &self,
+        request: ComputerRequest,
+        space: mixdog_core_api::domain::computer::CoordinateSpace,
+        cancel: CancellationToken,
+    ) -> Result<Vec<ToolPart>, ComputerError> {
+        match self.inner.run_in_space(request, space, cancel).await {
             Ok(parts) => Ok(parts
                 .into_iter()
                 .map(|part| match part {

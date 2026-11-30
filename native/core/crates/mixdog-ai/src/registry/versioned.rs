@@ -132,6 +132,9 @@ impl ProviderAdapter for VersionedAdapter {
     fn native_pdf(&self) -> bool {
         self.inner.native_pdf()
     }
+    fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
+        self.inner.computer_coordinate_space(model)
+    }
     fn native_documents(&self) -> Option<bool> {
         self.inner.native_documents()
     }

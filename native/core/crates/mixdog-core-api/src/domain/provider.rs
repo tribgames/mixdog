@@ -2396,6 +2396,10 @@ pub trait ProviderAdapter: Send + Sync {
     fn native_pdf(&self) -> bool {
         true
     }
+    /// Pointer coordinate convention declared for `model` on `computer` tool calls.
+    fn computer_coordinate_space(&self, _model: &str) -> super::computer::CoordinateSpace {
+        super::computer::CoordinateSpace::FramePixels
+    }
     /// `provider.nativeDocuments`: `Some(false)` means the provider takes no document block of any
     /// kind, so every document variant is lowered to text. Unset by default.
     fn native_documents(&self) -> Option<bool> {

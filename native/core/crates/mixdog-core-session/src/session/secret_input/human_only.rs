@@ -222,11 +222,20 @@ impl GatedComputerBackend {
 #[async_trait]
 impl ComputerBackend for GatedComputerBackend {
     async fn run(&self, request: ComputerRequest, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+        self.run_in_space(request, mixdog_core_api::domain::computer::CoordinateSpace::FramePixels, cancel).await
+    }
+
+    async fn run_in_space(
+        &self,
+        request: ComputerRequest,
+        space: mixdog_core_api::domain::computer::CoordinateSpace,
+        cancel: CancellationToken,
+    ) -> Result<Vec<ToolPart>, ComputerError> {
         if request.action == ComputerAction::WaitForUser {
-            return self.inner.run(request, cancel).await;
+            return self.inner.run_in_space(request, space, cancel).await;
         }
         let _operation = self.lock.begin_computer_operation().map_err(|message| ComputerError::Failed { code: BLOCKED_CODE.into(), message })?;
-        self.inner.run(request, cancel).await
+        self.inner.run_in_space(request, space, cancel).await
     }
 
     fn inject(&self, input: ScreenInput) -> Result<InputOutcome, ComputerError> {

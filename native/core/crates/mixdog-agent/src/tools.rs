@@ -1241,6 +1241,7 @@ mod tests {
             sees_images: false,
             outside: false,
             answer_by: Default::default(),
+            computer_coordinate_space: Default::default(),
             live_cwd: None,
             clock: Arc::new(NoClock),
             tool_env: ToolEnv {
@@ -1580,6 +1581,8 @@ pub(crate) struct CallEnv {
     pub(crate) outside: bool,
     /// When that agent must have the calls' answers ([`CallOptions::answer_by`]), read as each call's tool starts.
     pub(crate) answer_by: AnswerBy,
+    /// Pointer coordinate convention declared for the active model/route on `computer` calls.
+    pub(crate) computer_coordinate_space: mixdog_core_api::domain::computer::CoordinateSpace,
 }
 /// When an agent outside the loop must have the answer to the call it waits on ([`CallOptions::answer_by`]), shared by a run
 /// and its calls: cleared for a call that agent no longer waits on, which a tool that has not started yet then never sees.
@@ -1902,6 +1905,7 @@ fn tool_context(
             called_as: (target.name != spec.name).then(|| target.name.clone()),
             outside_context: env.outside,
             answer_by: *env.answer_by.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            computer_coordinate_space: env.computer_coordinate_space,
         },
         review: env.tool_env.review.clone(),
     }

@@ -546,6 +546,37 @@ async fn a_compaction_leaves_the_agents_session_behind_before_it_stores_the_summ
     assert!(left < stored, "the summary was stored at {stored}, before the session was left behind at {left}");
 }
 
+/// The summary a compaction of an agent's session stores owes the session's rebuilt prompt a fold, which the compaction
+/// takes as it stores it: the agent's session that goes on from the summary is opened under the prompt the next turn is
+/// asked with, and that turn's start has nothing owed to fold into another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_compaction_leaves_the_prompt_the_next_turn_is_asked_with() {
+    let agent = Arc::new(Agent::default());
+    let header = json!({ "provider": "outside", "model": "default", "promptIdentity": {}, "promptStable": "stable as written" });
+    let (world, id, handle) = on_agents_route(&agent, &[], header).await;
+    start_turn(&id, &handle, "go").await;
+    until(&world, &handle, "the first turn", || lock(&agent.turns).len() == 1).await;
+    // The prompt's sources moved since it was written: a fold of it writes this.
+    *lock(&world.rebuilt_prompt) = Some("stable rebuilt".to_owned());
+    *lock(&world.rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "what was said before" })]);
+
+    let started =
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": "compact" } }), "op-2")).await.expect("turn/start");
+    assert!(matches!(started, Reply::Value(_)), "turn/start answers a value");
+    until(&world, &handle, "the compaction", || !lock(&agent.compacted).is_empty()).await;
+    assert!(matches!(lock(&agent.compacted).as_slice(), [Ok(Some(_))]), "{:?}", lock(&agent.compacted));
+    let compacted = handle.live_header().header().as_ref().clone();
+    assert_eq!(compacted.get("promptStable"), Some(&json!("stable rebuilt")), "the compaction folded the prompt it owes");
+    assert!(compacted.get("compactionFoldPending").is_none(), "no fold is left owed to the next turn's start");
+
+    let started =
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-3", "input": { "prompt": "next" } }), "op-3")).await.expect("turn/start");
+    assert!(matches!(started, Reply::Value(_)), "turn/start answers a value");
+    until(&world, &handle, "the next turn", || lock(&agent.turns).len() == 3).await;
+    let (next, _) = lock(&agent.turns)[2].clone();
+    assert_eq!(next.get("promptStable"), compacted.get("promptStable"), "the next turn is asked with the prompt the compaction left");
+}
+
 /// A turn on an agent's route whose agent cannot run now (signed out, not installed) is not the agent's: the route hops
 /// to its fallback before the turn's first request, as a route whose provider is not available does, with the agent's
 /// own refusal as the reason the hop records, and the turn runs on the fallback in the loop.

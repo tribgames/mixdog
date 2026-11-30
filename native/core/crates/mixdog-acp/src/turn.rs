@@ -251,41 +251,49 @@ impl TurnContext {
     }
 }
 
-/// The time the agent's model spent producing output in a turn: the sum of its streaming windows. A window runs from
-/// the first output or thought chunk after the turn's start or after a tool result to the last chunk before the next
-/// tool call or the turn's end. The prompt's dispatch, the agent's start, the wait for a first chunk, a tool's
-/// execution and an approval wait are in no window, so the output over this time is a decode speed. A turn that streamed
-/// no chunk has no time.
-#[derive(Debug, Default)]
+/// The time the agent had a turn, which a provider's request time is on the loop's route: the sum of its spans. A span
+/// runs from the turn's start, and from each point the agent has the turn back (the answers of its calls handed to it, or
+/// its output going on), to its next call, a wait on the user, or the turn's end. A call's execution and an approval wait
+/// are in no span; the wait for the agent's output is, as a provider's wait for its first token is in its request time,
+/// so a step that streams nothing before its call counts its time too.
+#[derive(Debug)]
 struct ModelTime {
-    /// The first and the last chunk of the window that is open.
-    window: Option<(i64, i64)>,
+    /// When the span that is open began.
+    open: Option<i64>,
     closed_ms: i64,
     /// A chunk has arrived in this turn.
     started: bool,
 }
 
 impl ModelTime {
+    /// The time of a turn that started at `now`, the agent's from there.
+    fn starting(now: i64) -> Self {
+        Self { open: Some(now), closed_ms: 0, started: false }
+    }
+
     /// A chunk of the agent's output or thought arrived; whether it is the turn's first.
-    fn chunk(&mut self, now: i64) -> bool {
-        match &mut self.window {
-            Some((_, last)) => *last = now,
-            None => self.window = Some((now, now)),
-        }
+    fn chunk(&mut self) -> bool {
         !std::mem::replace(&mut self.started, true)
     }
 
-    /// The window ends at its last chunk when the agent turns to a call or waits on the user.
-    fn mark(&mut self, mark: CallMark) {
-        if matches!(mark, CallMark::ToolCall | CallMark::ToolApproval)
-            && let Some((first, last)) = self.window.take()
-        {
-            self.closed_ms += (last - first).max(0);
+    /// At `now` the span ends as the agent turns to a call or waits on the user, and one begins as it has the turn back.
+    fn mark(&mut self, mark: CallMark, now: i64) {
+        match mark {
+            CallMark::ToolCall | CallMark::ToolApproval => {
+                if let Some(from) = self.open.take() {
+                    self.closed_ms += (now - from).max(0);
+                }
+            }
+            CallMark::Streaming | CallMark::ToolPhaseCompleted => {
+                self.open.get_or_insert(now);
+            }
+            CallMark::TaskWait(_) => {}
         }
     }
 
-    fn worked_ms(&self) -> u64 {
-        (self.closed_ms + self.window.map_or(0, |(first, last)| (last - first).max(0))) as u64
+    /// The time the agent had the turn by `now`.
+    fn worked_ms(&self, now: i64) -> u64 {
+        (self.closed_ms + self.open.map_or(0, |from| (now - from).max(0))) as u64
     }
 }
 
@@ -363,6 +371,36 @@ fn is_skill_call(name: &str, arguments: &Value) -> bool {
     matches!(name, "Skill" | "skill_view") || (name == "call_tool" && matches!(arguments.get("name").and_then(Value::as_str), Some("Skill" | "skill_view")))
 }
 
+/// Pointer coordinate space declared for an ACP session's active model or route:
+/// 1. The agent's live reported current model (`session.models().current`), when present.
+/// 2. Else the route's configured model (`route_model`), when not `"default"`.
+/// 3. Else the preset's declared `model_scope`, when it exclusively admits Gemini models.
+pub(crate) fn computer_coordinate_space(session: &AgentSession, route_model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
+    coordinate_space_for(session.models().current.as_deref(), route_model, &session.preset.quirks.model_scope)
+}
+
+fn coordinate_space_for(
+    current_model: Option<&str>,
+    route_model: &str,
+    scope: &crate::preset::ModelScope,
+) -> mixdog_core_api::domain::computer::CoordinateSpace {
+    use mixdog_core_api::domain::computer::CoordinateSpace;
+    if let Some(current) = current_model.filter(|model| !model.is_empty()) {
+        return CoordinateSpace::for_model(current);
+    }
+    if !route_model.is_empty() && route_model != crate::agents::DEFAULT_MODEL {
+        return CoordinateSpace::for_model(route_model);
+    }
+    match scope {
+        crate::preset::ModelScope::OnlyPrefixes(prefixes)
+            if !prefixes.is_empty() && prefixes.iter().all(|prefix| CoordinateSpace::for_model(prefix) == CoordinateSpace::Normalized1000) =>
+        {
+            CoordinateSpace::Normalized1000
+        }
+        _ => CoordinateSpace::FramePixels,
+    }
+}
+
 /// A call the agent made of a Mixdog tool, run as a task of its own beside the turn's other work: the agent's other
 /// calls, its reports and its questions are taken while it runs.
 struct Launch {
@@ -372,6 +410,7 @@ struct Launch {
     handover: Handover,
     calls: Arc<HandedCalls>,
     session: Arc<AgentSession>,
+    coordinate_space: mixdog_core_api::domain::computer::CoordinateSpace,
     attachments: Option<Arc<dyn crate::runs::Attachments>>,
     cwd: String,
     /// The turn's stop: it ends the call where it is.
@@ -398,10 +437,10 @@ impl Launch {
     /// on as a background task, no longer the turn's; for one the session's loss or the turn's stop ended where it was
     /// (an approval it waits on included), that.
     async fn run(self, due: Due) {
-        let Self { ask, id, handover, calls, session, attachments, cwd, stop, release, ended, fit } = self;
+        let Self { ask, id, handover, calls, session, coordinate_space, attachments, cwd, stop, release, ended, fit } = self;
         let call = ToolCall { id: id.clone(), name: ask.name.clone(), arguments: ask.arguments.clone(), native_type: None };
         let held = calls.clone();
-        let mut running: Running = Box::pin(async move { held.call_by(call, due.hold).await });
+        let mut running: Running = Box::pin(async move { held.call_by_in_space(call, due.hold, coordinate_space).await });
         let over = tokio::select! {
             biased;
             outcome = &mut running => Ok(outcome),
@@ -687,7 +726,7 @@ impl Reply<'_> {
     async fn mark(&mut self, mark: CallMark) {
         if self.marked != Some(mark) {
             self.marked = Some(mark);
-            self.model_time.mark(mark);
+            self.model_time.mark(mark, (self.context.now_ms)());
             let _ = self.surface.call_mark(mark).await;
         }
     }
@@ -912,7 +951,7 @@ impl Reply<'_> {
 
     /// A chunk of the agent's output or thought arrived; the turn's first is logged, so the log times the wait for it.
     fn note_chunk(&mut self) {
-        if self.model_time.chunk((self.context.now_ms)()) {
+        if self.model_time.chunk() {
             mixdog_rt::turn_trace!("[acp] agent session {} gave the first output of its turn", self.session.session_id);
         }
     }
@@ -1461,6 +1500,7 @@ impl Reply<'_> {
             handover: handed,
             calls,
             session: self.session.clone(),
+            coordinate_space: computer_coordinate_space(&self.session, &self.context.model),
             attachments: self.context.attachments.clone(),
             cwd: self.cwd.clone(),
             stop: self.stop.clone(),
@@ -1883,8 +1923,7 @@ enum Ended {
 
 /// What the turn reports of its tokens: the prompt answer's usage, and the agent's own report of its context
 /// (`reported`). `None` for a turn that has neither. `(started_at_ms, request_ms, run_ms)`: when the turn started, how
-/// long the agent's model streamed in it (what its speed is read over), and how long the whole turn ran (what the ledger
-/// records it over).
+/// long the agent had it (what its speed is read over), and how long the whole turn ran (what the ledger records it over).
 fn usage_of(
     answer: &Value,
     reported: Option<ContextUse>,
@@ -1917,7 +1956,7 @@ fn usage_of(
 
 /// A turn's timing at its end `now_ms`: `(started_at_ms, request_ms, run_ms)` of [`usage_of`].
 fn timing_of(started_at_ms: i64, time: &ModelTime, now_ms: i64) -> (i64, u64, u64) {
-    (started_at_ms, time.worked_ms(), (now_ms - started_at_ms).max(0) as u64)
+    (started_at_ms, time.worked_ms(now_ms), (now_ms - started_at_ms).max(0) as u64)
 }
 
 /// The protocol's answer to a request about a resource the agent does not hold (`RESOURCE_NOT_FOUND`): the code a
@@ -2009,7 +2048,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
         late: 0,
         last_text: String::new(),
         marked: None,
-        model_time: ModelTime::default(),
+        model_time: ModelTime::starting(started_at_ms),
         plans: 0,
         handed: 0,
         running: 0,
@@ -2457,66 +2496,59 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
 mod tests {
     use super::*;
 
-    /// The turn's output speed as the session's readout shows it: its output tokens over the model time the turn reports,
-    /// `None` where the readout folds no speed.
-    fn speed(time: &ModelTime, output_tokens: u64) -> Option<f64> {
-        let delta = serde_json::json!({ "deltaOutput": output_tokens, "requestMs": time.worked_ms() });
+    /// The turn's output speed as the session's readout shows it: its output tokens over the model time the turn reports
+    /// at its end `now`, `None` where the readout folds no speed.
+    fn speed(time: &ModelTime, now: i64, output_tokens: u64) -> Option<f64> {
+        let delta = serde_json::json!({ "deltaOutput": output_tokens, "requestMs": time.worked_ms(now) });
         let readout = mixdog_agent::compact::pressure::fold_usage_readout(None, &delta, delta.get("requestMs"));
         let (tokens, ms) = (readout["requestOutputTokens"].as_f64()?, readout["requestMs"].as_f64()?);
         (ms > 0.0).then(|| tokens / (ms / 1000.0))
     }
 
-    /// Turn 1 of the recorded session: 172 output tokens, a thinking stream of 524 ms that began 5187 ms into a turn of
-    /// 5711 ms. The wall time (prompt dispatch, agent start, the wait for the first chunk) is in no window, so the speed
-    /// is the decode speed and not the 30 tok/s the wall time gives.
+    /// Turn 1 of the recorded session: 172 output tokens over a turn of 5711 ms that made no call, its thinking streamed
+    /// from 5187 ms in. The agent had the whole turn, the wait for its first chunk included, as a provider's request time
+    /// includes its wait for the first token: the speed is the turn's 30 tok/s, not the 328 tok/s of its stream alone.
     #[test]
-    fn a_turns_model_time_is_its_streaming_window_and_not_its_wall_time() {
-        let mut time = ModelTime::default();
-        for at in [5_187, 5_300, 5_450, 5_711] {
-            time.chunk(at);
-        }
-        assert_eq!(time.worked_ms(), 524);
-        let speed = speed(&time, 172).expect("a speed");
-        assert!((speed - 328.2).abs() < 0.1, "{speed}");
-        assert!(172.0 / 5.711 < 31.0, "the wall time would have given about 30 tok/s");
+    fn a_turns_model_time_runs_from_its_start_and_not_from_its_first_chunk() {
+        let mut time = ModelTime::starting(0);
+        time.mark(CallMark::Streaming, 5_187);
+        assert_eq!(time.worked_ms(5_711), 5_711);
+        let speed = speed(&time, 5_711, 172).expect("a speed");
+        assert!((speed - 30.1).abs() < 0.1, "{speed}");
     }
 
-    /// Streamed segments with a call between them: the model time is the segments' sum; the call's execution and its
-    /// approval wait are outside every window, as is the wait for the first chunk after the call's result.
+    /// A call between two steps of the agent's: the call's execution and its approval wait are in no span, and the step
+    /// after it is the agent's from the moment the call's answer is handed back, its wait for a first chunk included.
     #[test]
-    fn a_turns_model_time_leaves_out_its_calls_their_approval_waits_and_the_waits_for_a_chunk() {
-        let mut time = ModelTime::default();
-        time.mark(CallMark::Streaming);
-        time.chunk(1_000);
-        time.chunk(1_500);
-        time.mark(CallMark::ToolCall);
-        time.mark(CallMark::ToolApproval);
-        time.mark(CallMark::ToolCall);
-        time.mark(CallMark::ToolPhaseCompleted);
-        time.mark(CallMark::Streaming);
-        assert_eq!(time.worked_ms(), 500, "the first segment, closed by the call");
-        time.chunk(4_200);
-        time.chunk(4_700);
-        assert_eq!(time.worked_ms(), 1_000, "the second segment opens at its first chunk, 2.7 s after the call began");
-        time.mark(CallMark::ToolCall);
-        assert_eq!(time.worked_ms(), 1_000, "a call still running at the end adds nothing");
-        assert_eq!(speed(&time, 300), Some(300.0));
+    fn a_turns_model_time_leaves_out_its_calls_and_their_approval_waits_and_keeps_the_waits_for_a_chunk() {
+        let mut time = ModelTime::starting(0);
+        time.mark(CallMark::Streaming, 1_000);
+        time.mark(CallMark::ToolCall, 1_500);
+        time.mark(CallMark::ToolApproval, 1_600);
+        time.mark(CallMark::ToolCall, 3_000);
+        assert_eq!(time.worked_ms(3_000), 1_500, "the first step, from the turn's start to its call");
+        time.mark(CallMark::ToolPhaseCompleted, 3_200);
+        time.mark(CallMark::Streaming, 4_200);
+        time.mark(CallMark::ToolCall, 4_700);
+        assert_eq!(time.worked_ms(4_700), 3_000, "the second step, from the answer handed back 1 s before its first chunk");
+        assert_eq!(time.worked_ms(9_000), 3_000, "a call still running at the end adds nothing");
+        assert_eq!(speed(&time, 9_000, 300), Some(100.0));
     }
 
-    /// A turn with a call between streamed segments reports two spans: the streaming windows' sum, which its speed in the
+    /// A turn with a call between the agent's steps reports two spans: the time the agent had it, which its speed in the
     /// session's readout is read over, and the whole run, which the ledger records it over so the quota table's spread of
     /// the turn's meter rises covers all of it.
     #[test]
-    fn a_turn_with_calls_between_its_segments_reports_its_windows_to_the_readout_and_its_whole_run_to_the_ledger() {
-        let mut time = ModelTime::default();
-        time.chunk(1_000);
-        time.chunk(1_500);
-        time.mark(CallMark::ToolCall);
-        time.mark(CallMark::ToolPhaseCompleted);
-        time.chunk(4_200);
-        time.chunk(4_700);
-        assert_eq!(timing_of(200, &time, 5_000), (200, 1_000, 4_800));
-        assert_eq!(timing_of(200, &ModelTime::default(), 5_000), (200, 0, 4_800), "no chunk: no model time, the same run");
+    fn a_turn_with_calls_between_its_steps_reports_the_agents_time_to_the_readout_and_its_whole_run_to_the_ledger() {
+        let mut time = ModelTime::starting(200);
+        time.mark(CallMark::Streaming, 1_000);
+        time.mark(CallMark::ToolCall, 1_500);
+        time.mark(CallMark::ToolPhaseCompleted, 4_000);
+        time.mark(CallMark::Streaming, 4_200);
+        assert_eq!(timing_of(200, &time, 5_000), (200, 2_300, 4_800));
+        let mut calling = ModelTime::starting(200);
+        calling.mark(CallMark::ToolCall, 700);
+        assert_eq!(timing_of(200, &calling, 5_000), (200, 500, 4_800), "a call that runs to the turn's end: the agent's time ends at it");
     }
 
     /// A call of an agent that gives a call up after a deadline is answered a tenth of that deadline before it, and a
@@ -2530,15 +2562,19 @@ mod tests {
         assert_eq!((answer_due(None, received), hold_due(None, received)), (None, None));
     }
 
-    /// A turn that streamed no chunk, or whose chunks all came at once, has no model time, and the readout shows no
-    /// speed for it, never one over the wall time.
+    /// Steps of the agent's that stream nothing before their call (a call made straight from the answer handed back)
+    /// still count the time the agent had them, as a provider's request that answers with a call alone counts its wait:
+    /// the output the turn reports is read over that time, never over none. A turn that took no time shows no speed.
     #[test]
-    fn a_turn_without_a_streaming_window_has_no_speed() {
-        let none = ModelTime::default();
-        assert_eq!((none.worked_ms(), speed(&none, 172)), (0, None));
-        let mut once = ModelTime::default();
-        once.chunk(5_000);
-        assert_eq!((once.worked_ms(), speed(&once, 172)), (0, None));
+    fn a_step_that_streams_no_text_still_counts_its_waiting_time() {
+        let mut time = ModelTime::starting(0);
+        time.mark(CallMark::ToolCall, 2_000);
+        time.mark(CallMark::ToolPhaseCompleted, 2_500);
+        time.mark(CallMark::ToolCall, 4_500);
+        time.mark(CallMark::ToolPhaseCompleted, 5_000);
+        assert_eq!(time.worked_ms(6_000), 5_000, "two steps of 2 s with no chunk, and the last second to the turn's end");
+        assert_eq!(speed(&time, 6_000, 500), Some(100.0));
+        assert_eq!(speed(&ModelTime::starting(5_000), 5_000, 172), None);
     }
 
     struct OpenEvents(tokio::sync::Notify);
@@ -2875,7 +2911,7 @@ mod tests {
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, incoming) = crate::connection::Connection::start(
             input.clone(),
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
         )
         .await
         .expect("connection");
@@ -2975,7 +3011,7 @@ mod tests {
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _incoming) = crate::connection::Connection::start(
             processes,
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
         )
         .await
         .expect("connection");
@@ -3095,7 +3131,7 @@ mod tests {
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _incoming) = crate::connection::Connection::start(
             processes,
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
         )
         .await
         .expect("connection");
@@ -3139,7 +3175,7 @@ mod tests {
             late: 0,
             last_text: String::new(),
             marked: None,
-            model_time: ModelTime::default(),
+            model_time: ModelTime::starting(0),
             plans: 0,
             handed: 0,
             running: 0,
@@ -3228,7 +3264,7 @@ mod tests {
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _incoming) = crate::connection::Connection::start(
             processes,
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
         )
         .await
         .expect("connection");
@@ -3383,7 +3419,7 @@ mod tests {
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, incoming) = crate::connection::Connection::start(
             processes,
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
         )
         .await
         .expect("connection");
@@ -3645,7 +3681,7 @@ mod tests {
             let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
             let (connection, _incoming) = crate::connection::Connection::start(
                 processes,
-                crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+                crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
             )
             .await
             .expect("connection");
@@ -3771,5 +3807,25 @@ mod tests {
             assert!(marks.lock().unwrap().contains(&CallMark::Streaming));
             assert_eq!(*deltas.lock().unwrap(), vec!["  \nhello".to_owned()]);
         }
+    }
+
+    #[test]
+    fn computer_coordinate_space_follows_declared_session_model_route_and_preset() {
+        use mixdog_core_api::domain::computer::CoordinateSpace;
+
+        let gemini_only = crate::preset::ModelScope::OnlyPrefixes(vec!["gemini-".into()]);
+        let non_gemini = crate::preset::ModelScope::ExceptPrefixes(vec!["gemini-".into()]);
+
+        // Live reported current model wins over route and preset.
+        assert_eq!(coordinate_space_for(Some("gemini-4-neon"), "default", &non_gemini), CoordinateSpace::Normalized1000);
+        assert_eq!(coordinate_space_for(Some("claude-sonnet-4-6"), "gemini-4-neon", &gemini_only), CoordinateSpace::FramePixels);
+
+        // Without a live current model, an explicit route model decides.
+        assert_eq!(coordinate_space_for(None, "gemini-4-neon", &non_gemini), CoordinateSpace::Normalized1000);
+        assert_eq!(coordinate_space_for(None, "claude-sonnet-4-6", &gemini_only), CoordinateSpace::FramePixels);
+
+        // On the "default" route with no live model yet, a Gemini-only preset declares Normalized1000; others keep FramePixels.
+        assert_eq!(coordinate_space_for(None, crate::agents::DEFAULT_MODEL, &gemini_only), CoordinateSpace::Normalized1000);
+        assert_eq!(coordinate_space_for(None, crate::agents::DEFAULT_MODEL, &non_gemini), CoordinateSpace::FramePixels);
     }
 }

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use mixdog_core_api::domain::computer::ComputerError;
+use mixdog_core_api::domain::computer::CoordinateSpace;
 use mixdog_core_api::domain::tool::ToolPart;
 use serde_json::Map;
 use serde_json::Value;
@@ -546,7 +547,7 @@ mod tests {
         let config = ComputerConfig { data_dir: Some(data.path().to_path_buf()), ..ComputerConfig::new("helper", "arrow-1") };
         let with_desk = ProcessComputerBackend::new(config, manager.clone()).with_desktop(desk.clone());
         let click = object(json!({"action": "click", "ref": "e1", "delivery": "background"}));
-        with_desk.send_step(click, "hwnd:0x2", "background", &CancellationToken::new()).await.unwrap();
+        with_desk.send_step(click, "hwnd:0x2", "background", CoordinateSpace::FramePixels, &CancellationToken::new()).await.unwrap();
         let sent = desk.asked.lock().unwrap().clone();
         let prepare = sent.iter().find(|(method, _)| method == "host/computer/cursorPrepare").expect("the arrow was readied");
         assert_eq!((prepare.1["sessionThreadId"].clone(), prepare.1["windowId"].clone()), (json!("arrow-1"), json!("hwnd:0x2")));
@@ -555,13 +556,19 @@ mod tests {
         // A step that is no pointer action asks nothing; a run with no overlay readies nothing and leaves the row.
         let wait = object(json!({"action": "wait", "duration": 0, "delivery": "background"}));
         let before = asked(&desk).len();
-        with_desk.send_step(wait, "hwnd:0x2", "background", &CancellationToken::new()).await.unwrap();
+        with_desk.send_step(wait, "hwnd:0x2", "background", CoordinateSpace::FramePixels, &CancellationToken::new()).await.unwrap();
         assert_eq!(asked(&desk).len(), before);
         let config = ComputerConfig { data_dir: Some(data.path().to_path_buf()), ..ComputerConfig::new("helper", "arrow-2") };
         let bare = ProcessComputerBackend::new(config, manager.clone());
-        bare.send_step(object(json!({"action": "click", "ref": "e1", "delivery": "background"})), "hwnd:0x2", "background", &CancellationToken::new())
-            .await
-            .unwrap();
+        bare.send_step(
+            object(json!({"action": "click", "ref": "e1", "delivery": "background"})),
+            "hwnd:0x2",
+            "background",
+            CoordinateSpace::FramePixels,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
         assert!(data.path().join("computer-failures").is_dir(), "an arrow that was not readied is a diagnostic row");
     }
 
@@ -591,13 +598,13 @@ mod tests {
         with_desk.frames.remember_display(shown, DisplaySource { display_id: "7".into(), x: -3000, y: 0, width: 3000, height: 1500, scale_factor: 2.0 });
 
         let click = object(json!({"action": "click", "x": 10, "y": 10, "frame_id": "frame-d", "delivery": "background"}));
-        let error = with_desk.send_step(click, "hwnd:0x2", "background", &CancellationToken::new()).await.unwrap_err();
+        let error = with_desk.send_step(click, "hwnd:0x2", "background", CoordinateSpace::FramePixels, &CancellationToken::new()).await.unwrap_err();
         assert_eq!(error, ComputerError::Failed { code: "stale_frame".into(), message: "stale_frame: display layout changed (frame-d)".into() });
         assert_eq!(asked(&desk), ["host/computer/displays"]);
 
         let before = asked(&desk).len();
         let wait = object(json!({"action": "wait", "duration": 0, "delivery": "background"}));
-        with_desk.send_step(wait, "hwnd:0x2", "background", &CancellationToken::new()).await.unwrap();
+        with_desk.send_step(wait, "hwnd:0x2", "background", CoordinateSpace::FramePixels, &CancellationToken::new()).await.unwrap();
         assert_eq!(asked(&desk).len(), before, "a step with no frame leaves the layout alone");
     }
 
@@ -908,7 +915,7 @@ fn sequence_reply(window_id: &str, total_steps: usize, sequence: Sequence, mut c
 
 impl ProcessComputerBackend {
     /// `runBoundedSequence`: the window the call names, its steps, and a capture of the window the sequence ended on.
-    pub(super) async fn act(&self, mut command: Map<String, Value>, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+    pub(super) async fn act(&self, mut command: Map<String, Value>, space: CoordinateSpace, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
         let steps = match command.shift_remove("steps") {
             Some(Value::Array(steps)) => steps,
             _ => Vec::new(),
@@ -930,7 +937,7 @@ impl ProcessComputerBackend {
         {
             return Ok(vec![ToolPart::Text(preflight_refused(&window_id, &planned, &refused).to_string())]);
         }
-        let ran = self.run_steps(&planned, &window_id, &delivery, cancel).await;
+        let ran = self.run_steps(&planned, &window_id, &delivery, space, cancel).await;
         // A sequence that stopped early (failed step, target transition, abort) never sends the last step that would end its hold,
         // so every background sequence ends the session's holds itself, before the capture.
         let held = if delivery != "foreground" { self.release_holds(cancel).await? } else { None };
@@ -954,7 +961,7 @@ impl ProcessComputerBackend {
         }
         // A window transition or an unfinished sequence earns the whole observation, not a delta.
         let full = !sequence.stopped_reason.is_empty() || sequence.last_transition.as_ref().is_some_and(retargets);
-        let (capture_after, observed) = self.observe_after(&command, &sequence.final_window_id, full, cancel).await?;
+        let (capture_after, observed) = self.observe_after(&command, &sequence.final_window_id, full, space, cancel).await?;
         let mut parts = vec![ToolPart::Text(sequence_reply(&window_id, total_steps, sequence, capture_after).to_string())];
         parts.extend(observed);
         Ok(parts)
@@ -1007,7 +1014,14 @@ impl ProcessComputerBackend {
     }
 
     /// `executeComputerSequenceSteps`: sends each step and shapes its row; stops after a failed, uncertain or retargeting step.
-    async fn run_steps(&self, planned: &[Map<String, Value>], window_id: &str, delivery: &str, cancel: &CancellationToken) -> Result<Sequence, ComputerError> {
+    async fn run_steps(
+        &self,
+        planned: &[Map<String, Value>],
+        window_id: &str,
+        delivery: &str,
+        space: CoordinateSpace,
+        cancel: &CancellationToken,
+    ) -> Result<Sequence, ComputerError> {
         let mut sequence = Sequence {
             rows: Vec::new(),
             completed_steps: 0,
@@ -1018,7 +1032,7 @@ impl ProcessComputerBackend {
         };
         for (index, step) in planned.iter().enumerate() {
             let action = text(step, "action").to_owned();
-            let (result, caught) = match self.send_step(step.clone(), window_id, delivery, cancel).await {
+            let (result, caught) = match self.send_step(step.clone(), window_id, delivery, space, cancel).await {
                 Ok(result) => (result, false),
                 Err(error) => (failed_result(&action, error)?, true),
             };
@@ -1071,13 +1085,14 @@ impl ProcessComputerBackend {
         mut step: Map<String, Value>,
         window_id: &str,
         delivery: &str,
+        space: CoordinateSpace,
         cancel: &CancellationToken,
     ) -> Result<Map<String, Value>, ComputerError> {
         // Node admits each step again right before its input transport (`input-dispatch.ts`): observation-only mode turned on
         // mid-sequence refuses the step in the host's words, a failed row that stops the steps left.
         computer_policy::admit(&step, self.observe_only(), &self.frames)?;
         self.assert_display_unchanged(&step, cancel).await?;
-        computer_frames::map_step(&self.frames, &mut step)?;
+        computer_frames::map_step_in_space(&self.frames, &mut step, space)?;
         let action = text(&step, "action").to_owned();
         if POINTER_ACTIONS.contains(&action.as_str()) {
             self.prepare_pointer(&step, &action, window_id, cancel).await?;
@@ -1177,6 +1192,7 @@ impl ProcessComputerBackend {
         command: &Map<String, Value>,
         result: &Map<String, Value>,
         parts: &mut Vec<ToolPart>,
+        space: CoordinateSpace,
         cancel: &CancellationToken,
     ) -> Result<(), ComputerError> {
         let Some(Value::Object(mut payload)) = parts.first().and_then(|part| match part {
@@ -1230,7 +1246,7 @@ impl ProcessComputerBackend {
             }
             // A window that opened or closed, or a successor target, changes what the refs the model holds refer to: the whole list.
             let full = transition.is_some_and(retargets);
-            self.observe_after(command, target, full, cancel).await?
+            self.observe_after(command, target, full, space, cancel).await?
         };
         let reason = capture_after.get("capture_target_reason").and_then(Value::as_str).filter(|reason| !reason.is_empty()).map(str::to_owned);
         let reason = reason.or_else(|| transition.and_then(|transition| transition.get("next_target_reason")).and_then(Value::as_str).map(str::to_owned));
@@ -1297,6 +1313,7 @@ impl ProcessComputerBackend {
         command: &Map<String, Value>,
         window_id: &str,
         full: bool,
+        space: CoordinateSpace,
         cancel: &CancellationToken,
     ) -> Result<(Map<String, Value>, Vec<ToolPart>), ComputerError> {
         let mut capture = Map::new();
@@ -1307,7 +1324,7 @@ impl ProcessComputerBackend {
         }
         // `captureAfterAction`: the capture that follows an action sends what changed, unless the whole observation is owed.
         capture.insert("observation_delta".into(), json!(!full));
-        match self.capture(capture, "", cancel).await {
+        match self.capture_in_space(capture, "", space, cancel).await {
             Ok(mut parts) => {
                 let metadata = match parts.first() {
                     Some(ToolPart::Text(text)) => serde_json::from_str::<Value>(text).ok().and_then(|value| value.as_object().cloned()),

@@ -91,8 +91,12 @@ impl SessionTools for AgentSessionTools {
 /// core and the environment.
 pub fn prompt_of(header: &Header) -> Option<String> {
     let blocks = mixdog_core_prompt::prompt::blocks::SystemBlocks::from_header(header);
-    let text =
-        [blocks.base, blocks.stable, blocks.core, blocks.env].into_iter().flatten().filter(|block| !block.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+    prompt_text([blocks.base, blocks.stable, blocks.core, blocks.env].into_iter().flatten())
+}
+
+/// The blocks of a session's system prompt, in request order, as the one text its agent is given.
+fn prompt_text(blocks: impl IntoIterator<Item = String>) -> Option<String> {
+    let text = blocks.into_iter().filter(|block| !block.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
     (!text.is_empty()).then_some(text)
 }
 
@@ -352,6 +356,10 @@ impl Conversation for Held {
 
     async fn compact_mid_turn(&self, effective_window: Option<u64>) -> Result<Option<String>, String> {
         self.0.compact_mid_turn(effective_window).await
+    }
+
+    fn rebuilt_prompt(&self) -> Option<Option<String>> {
+        self.0.rebuilt_prompt().map(|system| prompt_text(system.iter().map(mixdog_agent::message::AgentMessage::text)))
     }
 }
 

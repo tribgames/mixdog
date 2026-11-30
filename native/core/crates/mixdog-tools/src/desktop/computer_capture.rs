@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use mixdog_core_api::domain::computer::ComputerError;
+use mixdog_core_api::domain::computer::CoordinateSpace;
 use mixdog_core_api::domain::tool::ImageData;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_rt::time::sleep;
@@ -30,7 +31,7 @@ use super::computer_marks_draw::Mark;
 use super::computer_marks_draw::MarkSource;
 use super::computer_marks_draw::paint_marks_or_input;
 use super::computer_ocr;
-use super::computer_pixels::capture_display;
+use super::computer_pixels::capture_display_in_space;
 
 /// A capture's snapshot round trip, and each read of the input observer around it; reaching it retires the helper
 /// (`CAPTURE_ACCESSIBILITY_TIMEOUT_MS`, `shared/common.ts`).
@@ -74,17 +75,28 @@ const CACHED_TIMEOUT_ERROR: &str =
 
 impl ProcessComputerBackend {
     /// `capture`: the accessibility snapshot, plus the window's pixels unless the mode is `ax`.
-    pub(super) async fn capture(&self, mut command: Map<String, Value>, asked_mode: &str, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+    pub(super) async fn capture(&self, command: Map<String, Value>, asked_mode: &str, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+        self.capture_in_space(command, asked_mode, CoordinateSpace::FramePixels, cancel).await
+    }
+
+    /// [`Self::capture`] stating pointer coordinates in `space`.
+    pub(super) async fn capture_in_space(
+        &self,
+        mut command: Map<String, Value>,
+        asked_mode: &str,
+        space: CoordinateSpace,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ToolPart>, ComputerError> {
         if command.contains_key("screen") {
-            return self.capture_screen(&command, asked_mode, cancel).await;
+            return self.capture_screen(&command, asked_mode, space, cancel).await;
         }
         let mode = command.shift_remove("mode").and_then(|mode| mode.as_str().map(str::to_string)).unwrap_or_else(|| "state".into());
-        if let Some(parts) = self.capture_window(&command, &mode, false, cancel).await? {
+        if let Some(parts) = self.capture_window(&command, &mode, false, space, cancel).await? {
             return Ok(parts);
         }
         // The input observer was replaced during the capture: one read of fresh pixels bound to the replacement's
         // (`captureComputer(command, forcedWindowId, true)`).
-        self.capture_window(&command, &mode, true, cancel).await?.ok_or_else(observation_unavailable)
+        self.capture_window(&command, &mode, true, space, cancel).await?.ok_or_else(observation_unavailable)
     }
 
     /// One window capture (`captureComputer`): the observer's read, the bounded snapshot, the pixels, the observer's read again.
@@ -95,6 +107,7 @@ impl ProcessComputerBackend {
         command: &Map<String, Value>,
         mode: &str,
         replacement: bool,
+        space: CoordinateSpace,
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<ToolPart>>, ComputerError> {
         // `beginCaptureAttempt`: a new capture invalidates the frame before it, whatever it ends in.
@@ -185,7 +198,7 @@ impl ProcessComputerBackend {
         if let Some(pixels) = pixels {
             let marked = frame.clone().filter(|_| mode == "som");
             let from = parts.len();
-            parts.extend(self.pixel_parts(&pixels.result, frame, quality, &capture)?);
+            parts.extend(self.pixel_parts(&pixels.result, frame, quality, &capture, space)?);
             if let Some(frame) = marked
                 && let Some(overlay) = mark_frame(&mut parts[from..], capture.accessibility, &self.frames.ocr_boxes(&frame), &frame, quality)
             {
@@ -363,6 +376,7 @@ impl ProcessComputerBackend {
         frame: Option<Frame>,
         quality: i64,
         ocr: &computer_ocr::Capture,
+        space: CoordinateSpace,
     ) -> Result<Vec<ToolPart>, ComputerError> {
         let mut parts = parts_of(result)?;
         let issued = frame.clone();
@@ -373,8 +387,11 @@ impl ProcessComputerBackend {
             let encoding = if mime.as_str() == "image/jpeg" { format!("JPEG quality {quality}") } else { "PNG".to_string() };
             let window = frame.window_id.as_deref().map(|id| format!(" window_id={id}")).unwrap_or_default();
             let description = format!(
-                "Screenshot of window \"{subject}\" ({}x{}, {bytes} bytes, {encoding}); frame_id={}{window}; coordinates are pixels in this frame",
-                frame.capture_width, frame.capture_height, frame.id
+                "Screenshot of window \"{subject}\" ({}x{}, {bytes} bytes, {encoding}); frame_id={}{window}; {}",
+                frame.capture_width,
+                frame.capture_height,
+                frame.id,
+                space.description_clause()
             );
             (*width, *height) = (u32::try_from(frame.capture_width).ok(), u32::try_from(frame.capture_height).ok());
             parts[0] = ToolPart::Text(description);
@@ -388,7 +405,13 @@ impl ProcessComputerBackend {
     /// they make remembered so a click or a zoom can name it, and the text its words are (`computer_pixels::capture_display`).
     ///
     /// `asked_mode` is the call's own `mode`: the reply text carries it (`args.input?.mode || 'state'`), not the one a Linux fallback rewrote.
-    async fn capture_screen(&self, command: &Map<String, Value>, asked_mode: &str, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+    async fn capture_screen(
+        &self,
+        command: &Map<String, Value>,
+        asked_mode: &str,
+        space: CoordinateSpace,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ToolPart>, ComputerError> {
         let desktop = self.desktop()?;
         let blobs = self.display_blobs()?;
         let mut asked = command.clone();
@@ -396,7 +419,7 @@ impl ProcessComputerBackend {
         if !asked_mode.is_empty() {
             asked.insert("mode".into(), json!(asked_mode));
         }
-        let (mut parts, _) = capture_display(desktop.as_ref(), blobs.as_ref(), &self.frames, Some(self), &asked, cancel).await?;
+        let (mut parts, _) = capture_display_in_space(desktop.as_ref(), blobs.as_ref(), &self.frames, Some(self), &asked, space, cancel).await?;
         self.keep_image(command, &mut parts).await;
         Ok(parts)
     }
@@ -1549,5 +1572,45 @@ mod tests {
         assert!(shown.contains("#1 [s1:e0] Button \"Apply\""), "som text should include mark and ref: {shown}");
         assert!(shown.contains("@600,100,100,50"), "coordinates should be projected into 1200x600 frame space: {shown}");
         assert!(!shown.contains("3872") && !shown.contains("3772"), "screen-space coordinates must not leak: {shown}");
+    }
+
+    #[tokio::test]
+    async fn window_capture_states_declared_coordinate_space() {
+        let make = || {
+            window(
+                json!({"text": "Window: T [hwnd:0x2]\n[s1:e0] Button \"OK\" @120,100,50,20 click", "window_id": "hwnd:0x2", "total_elements": 1, "elements": [
+                {"ref": "s1:e0", "role": "Button", "name": "OK", "enabled": true, "x": 120, "y": 100, "width": 50, "height": 20, "actions": ["click"]}]}),
+                pixels(json!({"image_width": 200, "image_height": 100})),
+            )
+        };
+        let backend_frame = state("capture-space-frame", &make());
+        let parts_frame = backend_frame
+            .capture_in_space(command(json!({"mode": "state"})), "", CoordinateSpace::FramePixels, &CancellationToken::new())
+            .await
+            .unwrap();
+        let text_frame = texts(&parts_frame);
+        assert!(text_frame[1].ends_with("; coordinates are pixels in this frame"), "{}", text_frame[1]);
+
+        let backend_norm = state("capture-space-norm", &make());
+        let parts_norm = backend_norm
+            .capture_in_space(command(json!({"mode": "state"})), "", CoordinateSpace::Normalized1000, &CancellationToken::new())
+            .await
+            .unwrap();
+        let text_norm = texts(&parts_norm);
+        assert!(
+            text_norm[1].ends_with("; coordinates are normalized 0..999 in this frame (0,0 top-left to 999,999 bottom-right)"),
+            "{}",
+            text_norm[1]
+        );
+
+        // ax-mode emits no frame description and leaves accessibility bounds untouched.
+        let parts_ax = backend_norm
+            .capture_in_space(command(json!({"mode": "ax"})), "", CoordinateSpace::Normalized1000, &CancellationToken::new())
+            .await
+            .unwrap();
+        let text_ax = texts(&parts_ax);
+        assert_eq!(text_ax.len(), 1);
+        assert!(text_ax[0].contains("@120,100,50,20"), "{}", text_ax[0]);
+        assert!(!text_ax[0].contains("normalized 0..999"), "{}", text_ax[0]);
     }
 }

@@ -574,6 +574,8 @@ pub struct Run {
     pub(crate) outside: bool,
     /// When the agent outside must have the answer to the call the run makes now ([`crate::handed`]); its calls carry it.
     pub(crate) answer_by: crate::tools::AnswerBy,
+    /// Pointer coordinate convention override for handed calls (`None` asks `self.provider.computer_coordinate_space(&self.model)`).
+    pub(crate) computer_coordinate_space: Option<mixdog_core_api::domain::computer::CoordinateSpace>,
     /// The session's provider state as the run last saw it: the host's value at
     /// the start (`config.options.provider_state`), then each report of a provider.
     pub(crate) provider_state: Option<ProviderState>,
@@ -728,6 +730,7 @@ impl Run {
             unprojected: false,
             outside: false,
             answer_by: Default::default(),
+            computer_coordinate_space: None,
             skipped_fallbacks: Vec::new(),
         }
     }

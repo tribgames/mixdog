@@ -39,18 +39,43 @@ impl Member {
         (unsafe { WaitForSingleObject(self.0, 0) }) == WAIT_OBJECT_0
     }
 
+    fn image_name(&self) -> Option<String> {
+        let mut path = [0u16; 1024];
+        let mut len = path.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(self.0, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len) } == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&path[..len as usize]))
+    }
+
+    #[allow(dead_code, reason = "used by the library's job-port watcher, not the stdio helper binary")]
+    fn is_conhost(&self) -> bool {
+        self.image_name()
+            .and_then(|path| path.rsplit('\\').next().map(|name| name.eq_ignore_ascii_case("conhost.exe")))
+            .unwrap_or(false)
+    }
+
     /// Whether it may be a console host on its way out: its image is `conhost.exe`, or its image can no longer be read,
     /// which Windows answers for a process already tearing down (access denied, or a device error once its image is
     /// unmapped). Either is waited on with the hosts; one that is in fact a survivor is still in the job at the deadline.
     fn may_be_exiting_host(&self) -> bool {
-        let mut path = [0u16; 1024];
-        let mut len = path.len() as u32;
-        if unsafe { QueryFullProcessImageNameW(self.0, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len) } == 0 {
-            return true;
+        match self.image_name() {
+            None => true,
+            Some(path) => path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case("conhost.exe")),
         }
-        let path = String::from_utf16_lossy(&path[..len as usize]);
-        path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case("conhost.exe"))
     }
+}
+
+/// Whether `pid` currently names a Windows console host (`conhost.exe`). Returns `false` when the
+/// process can no longer be opened or queried (for example a short-lived non-host process that has
+/// already exited); `conhost.exe` outlives its console clients so it stays queryable at creation.
+#[allow(dead_code, reason = "used by the library's job-port watcher, not the stdio helper binary")]
+pub(crate) fn is_conhost_pid(pid: u32) -> bool {
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    Member(handle).is_conhost()
 }
 
 impl Drop for Member {

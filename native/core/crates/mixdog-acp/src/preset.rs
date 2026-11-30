@@ -296,8 +296,10 @@ pub enum UsageReport {
         /// Variables the report runs without so a failed token refresh prints its link instead of opening a browser
         /// (Linux: `DISPLAY` and `WAYLAND_DISPLAY`; macOS stays as it is).
         env_remove: Vec<String>,
-        /// Start the report as a process that can start no other process (Windows job object active-process limit of 1,
-        /// preventing a failed refresh from launching a browser; macOS stays as it is).
+        /// Prevent the CLI itself from starting another process on Windows: upkeep caps the job at
+        /// the peak concurrent non-console-host process count observed during the CLI's `--version`
+        /// run (1 for a direct executable, N for a launcher that wraps the CLI, defaulting to 1 when
+        /// unobserved), preventing a failed refresh from launching a browser; macOS stays as it is.
         no_child_processes: bool,
     },
     /// Another preset's report: reads the shared account's quota through the preset whose id is `preset_id`.
@@ -602,8 +604,10 @@ pub fn builtin() -> Vec<AgentPreset> {
         }),
         // The `/usage` command in print mode: the account's quota as data, with no turn.
         // On a failed token refresh (for example after wake before the network is back), `agy` tries to open a Google
-        // sign-in page: Windows blocks child creation (`rundll32.exe`) with a job object active-process limit of 1,
-        // Linux drops `DISPLAY` and `WAYLAND_DISPLAY` so `agy` prints its link only, and macOS stays as it is.
+        // sign-in page: Windows caps the job at the active process count observed during the CLI's `--version` run
+        // (1 for a direct executable, or the launcher+CLI count for a Scoop shim / `.cmd` wrapper) so the CLI cannot
+        // launch a browser (`rundll32.exe`), Linux drops `DISPLAY` and `WAYLAND_DISPLAY` so `agy` prints its link only,
+        // and macOS stays as it is.
         usage: Some(UsageReport::Command {
             args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()],
             env_remove: if cfg!(target_os = "linux") { vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()] } else { Vec::new() },

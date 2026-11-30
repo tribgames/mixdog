@@ -348,6 +348,10 @@ pub struct History {
     clock: Arc<dyn Clock>,
     /// The session's reading of the agent's context and the trigger it reached, when it reached it.
     due: Option<(u64, u64)>,
+    /// Where the prompt fold a stored summary owes is taken, as a run of the loop takes its compaction's.
+    fold: Arc<dyn mixdog_agent::env::McpCatalog>,
+    /// The system messages of the session's prompt as the fold of the last summary this history stored left them.
+    rebuilt: Mutex<Option<Vec<AgentMessage>>>,
 }
 
 /// The reading and the trigger of a context that reached the session's compaction trigger: the pressure a provider's
@@ -590,6 +594,12 @@ impl History {
         self.standing().is_none() && self.holds_conversation()
     }
 
+    /// The system messages of the session's prompt as the last summary this history stored rebuilt them, which the next
+    /// turn is asked with; `None` while it stored none, or the session's prompt is never rebuilt.
+    pub fn rebuilt_prompt(&self) -> Option<Vec<AgentMessage>> {
+        lock(&self.rebuilt).clone()
+    }
+
     /// The agent's context reached the session's compaction trigger: the reading and the trigger.
     pub fn compaction_due(&self) -> Option<(u64, u64)> {
         self.due
@@ -750,6 +760,13 @@ impl History {
         let compaction = Compaction { replacement, at: self.clock.now_ms(), dropped_count: rows.len().saturating_sub(kept_count) as u64, dropped: None };
         self.port.compacted(compaction).await.map_err(|error| format!("the summary could not be stored: {error:?}"))?;
         self.held.store(before.len(), Ordering::SeqCst);
+        // The write marked the prompt fold it owes. Taken now, the agent's session that goes on from the summary is
+        // opened under the prompt the next turn is asked with; one that fails stays owed to the next turn start.
+        match self.fold.fold_compacted().await {
+            Ok(Some(system)) => *lock(&self.rebuilt) = Some(system),
+            Ok(None) => {}
+            Err(error) => tracing::warn!("[session] the prompt a compaction owes could not be rebuilt: {error}"),
+        }
         // The reading was of the context the summary replaced: the session has none until the agent reports again.
         let now = mixdog_js::json_number(self.clock.now_ms() as f64);
         let set = [("lastContextTokens", json!(0)), ("lastContextTokensUpdatedAt", now), ("lastContextTokensStaleAfterCompact", json!(false))]
@@ -1128,29 +1145,34 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
         }),
         None => Arc::new(OutsideVision::from_header(&header)),
     };
-    let calls = Arc::new(HandedCalls::new(HandedParts {
-        tools,
-        tool_env,
-        gate,
-        hooks: hooks.clone(),
-        guards: guards.clone(),
-        reuse,
-        clock: clock.clone(),
-        observer,
-        mcp: Some(Arc::new(ThreadMcp { parts: parts.clone(), thread: thread.clone(), surface })),
-        live_cwd,
-        artifacts,
-        images,
-        failures: failures.clone(),
-        repeat,
-        cancel: cancel.clone(),
-        slot,
-        asks: Some(asks),
-        limits,
-        hidden_agent,
-        vision: Some(vision),
-        reactions: Some(reactions),
-    }));
+    let thread_mcp: Arc<dyn mixdog_agent::env::McpCatalog> = Arc::new(ThreadMcp { parts: parts.clone(), thread: thread.clone(), surface });
+    let header_model = header.get("model").and_then(Value::as_str).unwrap_or_default();
+    let calls = Arc::new(
+        HandedCalls::new(HandedParts {
+            tools,
+            tool_env,
+            gate,
+            hooks: hooks.clone(),
+            guards: guards.clone(),
+            reuse,
+            clock: clock.clone(),
+            observer,
+            mcp: Some(thread_mcp.clone()),
+            live_cwd,
+            artifacts,
+            images,
+            failures: failures.clone(),
+            repeat,
+            cancel: cancel.clone(),
+            slot,
+            asks: Some(asks),
+            limits,
+            hidden_agent,
+            vision: Some(vision),
+            reactions: Some(reactions),
+        })
+        .with_computer_coordinate_space(mixdog_core_api::domain::computer::CoordinateSpace::for_model(header_model)),
+    );
     let held = Arc::new(std::sync::atomic::AtomicUsize::new(stored_ids.len()));
     let (stopped_item, ended_input) = (input_item.clone(), input_body.clone());
     let model = header.get("model").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -1191,6 +1213,8 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
         is_continuation: false,
         clock: clock.clone(),
         due: due(compact.as_ref(), context_tokens),
+        fold: thread_mcp.clone(),
+        rebuilt: Mutex::default(),
     });
     let mut round_header = header.clone();
     let mut current_input = initial_outgoing_input;
@@ -1229,6 +1253,8 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                     is_continuation: true,
                     clock: clock.clone(),
                     due: due(round_policy.as_ref(), round_context_tokens),
+                    fold: thread_mcp.clone(),
+                    rebuilt: Mutex::default(),
                 }
             }
         };

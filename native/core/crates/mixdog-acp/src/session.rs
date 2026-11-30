@@ -429,7 +429,7 @@ pub fn launch(preset: &AgentPreset, program: &Program, cwd: AbsPath) -> Launch {
         env: preset.env.iter().chain(&program.env).cloned().collect(),
         env_remove: Vec::new(),
         cwd,
-        no_child_processes: false,
+        active_process_limit: None,
     }
 }
 
@@ -1696,7 +1696,7 @@ mod tests {
         let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let processes: Arc<dyn ProcessManager> = Arc::new(StalledProcesses { writes: writes.clone() });
         let (connection, _incoming) =
-            Connection::start(processes, Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), no_child_processes: false })
+            Connection::start(processes, Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), active_process_limit: None })
                 .await
                 .expect("connection");
         let mut preset = antigravity();
@@ -1841,7 +1841,7 @@ mod tests {
         let (written_tx, mut written_rx) = mpsc::unbounded_channel();
         let processes: Arc<dyn ProcessManager> = Arc::new(RecordingProcesses { written_tx, buf: Mutex::new(String::new()) });
         let (connection, _rx) =
-            Connection::start(processes, Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), no_child_processes: false })
+            Connection::start(processes, Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), active_process_limit: None })
                 .await
                 .expect("connection");
         let session = AgentSession::test_session_for(connection);
