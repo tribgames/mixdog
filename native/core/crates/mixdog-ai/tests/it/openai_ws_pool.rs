@@ -100,6 +100,7 @@ struct Socket {
     frames: VecDeque<Result<Message, TransportFault>>,
     /// After its frames the server stays silent (the link neither ends nor delivers) instead of ending.
     silent: bool,
+    link: Arc<dyn TransportKeepalive>,
 }
 
 #[async_trait]
@@ -117,12 +118,14 @@ impl WsSocket for Socket {
         }
     }
     fn link(&self) -> Arc<dyn TransportKeepalive> {
-        Arc::new(Alive)
+        self.link.clone()
     }
 }
 
 enum Dialed {
     Socket(Vec<Result<Message, TransportFault>>),
+    /// A socket whose age the test sets: its link keeps the schedule the adapter arms.
+    Aging(Vec<Result<Message, TransportFault>>, Arc<mixdog_core_api::domain::mock::MockKeepalive>),
     /// The upgrade completes, the server sends these frames and then nothing, for ever.
     Silent(Vec<Result<Message, TransportFault>>),
     Rejected(u16),
@@ -187,12 +190,18 @@ impl WsDial for Dial {
         match next {
             Dialed::Stuck => std::future::pending().await,
             Dialed::Reset => Err(ConnectError::Transport(TransportFault::Reset)),
-            Dialed::Socket(frames) => {
-                Ok((Box::new(Socket { sent: self.sent.clone(), frames: frames.into(), silent: false }), Response::builder().status(101).body(None).unwrap()))
-            }
-            Dialed::Silent(frames) => {
-                Ok((Box::new(Socket { sent: self.sent.clone(), frames: frames.into(), silent: true }), Response::builder().status(101).body(None).unwrap()))
-            }
+            Dialed::Socket(frames) => Ok((
+                Box::new(Socket { sent: self.sent.clone(), frames: frames.into(), silent: false, link: Arc::new(Alive) }),
+                Response::builder().status(101).body(None).unwrap(),
+            )),
+            Dialed::Aging(frames, link) => Ok((
+                Box::new(Socket { sent: self.sent.clone(), frames: frames.into(), silent: false, link }),
+                Response::builder().status(101).body(None).unwrap(),
+            )),
+            Dialed::Silent(frames) => Ok((
+                Box::new(Socket { sent: self.sent.clone(), frames: frames.into(), silent: true, link: Arc::new(Alive) }),
+                Response::builder().status(101).body(None).unwrap(),
+            )),
             Dialed::Rejected(status) => Err(ConnectError::Rejected(Response::builder().status(status).body(Some(b"{}".to_vec())).unwrap())),
         }
     }
@@ -581,6 +590,29 @@ async fn the_next_request_continues_on_the_same_socket_with_only_its_tail() {
     for frame in &sent {
         assert!(frame["client_metadata"]["session_id"].is_string(), "every frame carries the identity block");
     }
+}
+
+/// OpenAI ends a socket 60 minutes after it opened, whatever is streaming on it: a socket that close to the limit starts no
+/// new response (#449, a turn begun 17 seconds before the hour was cut after its output had started).
+#[tokio::test]
+async fn a_socket_close_to_the_providers_connection_limit_starts_no_new_response() {
+    let link = Arc::new(mixdog_core_api::domain::mock::MockKeepalive::new(TransportKind::WebSocket));
+    // What the old socket does with a second response: its output starts, then the provider retires the connection.
+    let mut old = answer("resp_1", "first");
+    old.extend(answer("resp_cut", "partial").into_iter().take(3));
+    old.push(connection_limit());
+    let dial = Dial::with(vec![Dialed::Aging(old, link.clone()), Dialed::Socket(answer("resp_2", "second"))]);
+    let adapter = adapter(true, Arc::default(), dial.clone());
+    drain(&adapter, request(vec![say(Role::User, "hi")])).await.unwrap();
+    link.set_age(Duration::from_secs(59 * 60 + 43));
+    let history = vec![say(Role::User, "hi"), say(Role::Assistant, "first"), say(Role::User, "more")];
+    drain(&adapter, request(history)).await.expect("the turn runs whole on a new socket");
+
+    assert_eq!(*dial.dials.lock().unwrap(), 2, "the old socket is not reused");
+    let sent = frames(&dial);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].get("previous_response_id"), None, "the new socket holds no earlier response");
+    assert_eq!(sent[1]["input"].as_array().unwrap().len(), 3, "so the whole history is sent");
 }
 
 #[tokio::test]
