@@ -178,7 +178,7 @@ jobs:
             done
             exit 0
           fi
-          # The full gate (a call, the nightly run, a manual run that asks for it) runs every lane on every system it is declared for,
+          # The full gate (a call, a manual run that asks for it) runs every lane on every system it is declared for,
           # and the reconciliation in `complete` then requires the evidence of all of them. A push runs every lane but the Rust core,
           # whose crates it selects as a pull request does, on Linux; a pull request runs the lanes its change can affect.
           if [[ "$FULL_GATE" == true ]]; then echo "full=true" >> "$GITHUB_OUTPUT"; else echo "full=false" >> "$GITHUB_OUTPUT"; fi
