@@ -105,14 +105,14 @@ async fn delayed_start_still_gets_its_full_time_limit_after_launch() {
     tokio::task::spawn_blocking(mixdog_spawn::testing::wait_launch_window_entered).await.unwrap();
     // Delay the start longer than `time_limit`: the run limit begins after launch, not at queue.
     mixdog_rt::time::sleep(Duration::from_millis(650)).await;
+    let released = Instant::now();
     drop(guard);
 
     spawn_task.await.unwrap().unwrap();
-    let after_start = Instant::now();
     let (_, exit) = collect(&m, &h).await;
-    let ran = after_start.elapsed();
+    let ran = released.elapsed();
     assert_eq!(exit.killed, Some(KillReason::TimeLimit));
-    assert!(ran >= Duration::from_millis(300), "child lost its post-start time_limit to start delay: ran only {ran:?} of {limit:?}");
+    assert!(ran >= limit, "child lost its post-start time_limit to start delay: ran only {ran:?} of {limit:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

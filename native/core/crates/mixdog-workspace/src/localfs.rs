@@ -4140,7 +4140,7 @@ mod tests {
             if f() {
                 return true;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
         f()
     }
@@ -4154,8 +4154,8 @@ mod tests {
         // the whole line is its preview.
         let line = format!("needle {}\n", format!("e{}", "\u{301}".repeat(200)).repeat(200));
         std::fs::write(root.join("a.txt").as_path(), line.repeat(300)).unwrap();
-        let fs = LocalFileService::new();
-        let mut stream = fs.search_text(lanes().maintenance, needle_request(&root, None));
+        let producers = Arc::new(Producers::new(scheduler(16, NODE_QUEUE, Duration::from_secs(30))));
+        let mut stream = searched(&producers, &needle_request(&root, None), false, as_is(), true);
         let first = stream.next().await.unwrap().unwrap();
         assert_eq!(first.text, format!("{}{LONG_LINE_MARK}", &line[..line.len() - 1]), "the preview is not cut short");
         let fits = QUEUE_BYTES / first.weight();
@@ -4170,9 +4170,8 @@ mod tests {
             queued_bytes += item.weight();
         }
         assert!(queued_bytes <= QUEUE_BYTES, "{queued_bytes}");
-        let started = Instant::now();
-        stream.close().await;
-        assert!(started.elapsed() < CLOSE_GRACE, "{:?} found {}", started.elapsed(), found());
+        within("close stops the parked producer", stream.close()).await;
+        assert_eq!(producers.counts(), ProducerCounts::default(), "close returns once the producer has ended, not given up");
         assert_eq!(probe::search(root.as_path()).live, 0, "close returns once the producer has ended");
 
         // A preview larger than the whole queue's bytes (1,200,008 bytes in 8 clusters) is queued whole, alone.
@@ -4180,26 +4179,62 @@ mod tests {
         let line = format!("needle {}", format!("e{}", "\u{301}".repeat(600_000)));
         assert!(line.len() > QUEUE_BYTES);
         std::fs::write(root.join("b.txt").as_path(), format!("{line}\n{line}\n")).unwrap();
-        let mut stream = fs.search_text(lanes().maintenance, needle_request(&root, None));
+        let mut stream = searched(&producers, &needle_request(&root, None), false, as_is(), true);
         for _ in 0..2 {
             let item = within("a match larger than the queue", stream.next()).await.unwrap().unwrap();
             assert_eq!(item.text, format!("{line}{LONG_LINE_MARK}"));
         }
         assert!(within("the search's end", stream.next()).await.is_none());
-        stream.close().await;
+        within("close returns once the producer has ended", stream.close()).await;
+        assert_eq!(producers.counts(), ProducerCounts::default());
     }
     /// A file of 1 GiB with no match is read in checked chunks: a stop or a deadline that arrives mid-file ends the
     /// search at the next chunk.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_or_a_deadline_mid_file_ends_the_search_of_a_huge_file() {
         let (_dir, root) = root();
+        let producers = Arc::new(Producers::new(scheduler(16, NODE_QUEUE, Duration::from_secs(30))));
+        // Pause mid-file so the stop is armed before the in-flight read returns, making the chunk bound exact.
+        struct Paused {
+            inner: Box<dyn Read + Send>,
+            read: Arc<AtomicU64>,
+            reached: Option<oneshot::Sender<()>>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl Read for Paused {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.read.load(Ordering::SeqCst) >= 16 << 20
+                    && let Some(reached) = self.reached.take()
+                {
+                    let _ = reached.send(());
+                    let _ = self.release.recv();
+                }
+                self.inner.read(buf)
+            }
+        }
         let (listing, open, read) = one_gib_file(&root);
-        let mut stream = search_over(&PRODUCERS, &needle_request(&root, None), listing, open);
-        assert!(eventually(|| read.load(Ordering::SeqCst) >= 16 << 20).await);
-        let started = Instant::now();
-        stream.close().await;
-        assert!(started.elapsed() < CLOSE_GRACE, "the stop is seen at the next read");
+        let (reached_tx, reached_rx) = oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let paused_read = read.clone();
+        let paused_state = Mutex::new(Some((reached_tx, release_rx)));
+        let open: Opener = Box::new(move |path| {
+            let (reached, release) = paused_state.lock().unwrap().take().expect("one open");
+            Ok(Box::new(Paused { inner: open(path)?, read: paused_read.clone(), reached: Some(reached), release }) as Box<dyn Read + Send>)
+        });
+        let mut stream = search_over(&producers, &needle_request(&root, None), listing, open);
+        within("16 MiB read", reached_rx).await.unwrap();
+        let before_close = read.load(Ordering::SeqCst);
+        {
+            let close = stream.close();
+            let mut close = std::pin::pin!(close);
+            let polled = close.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+            assert!(polled.is_pending(), "close waits for the in-flight read");
+            drop(release_tx);
+            within("the stop ends the producer", close).await;
+        }
+        assert_eq!(producers.counts(), ProducerCounts::default(), "the stop is seen at the next read, not given up");
         let at_close = read.load(Ordering::SeqCst);
+        assert!(at_close <= before_close + READ_CHUNK as u64, "read {} bytes past stop", at_close - before_close);
         assert_eq!(probe::search(root.as_path()).live, 0);
         assert_eq!(read.load(Ordering::SeqCst), at_close, "nothing is read after close returns");
         assert!(at_close < GIB);
@@ -4216,21 +4251,23 @@ mod tests {
         let (listing, open, read) = one_gib_file(&root);
         let deadline = Instant::now() + Duration::from_secs(2);
         let open: Opener = Box::new(move |path| Ok(Box::new(Held(open(path)?, deadline)) as Box<dyn Read + Send>));
-        let mut stream = search_over(&PRODUCERS, &needle_request(&root, Some(deadline)), listing, open);
+        let mut stream = search_over(&producers, &needle_request(&root, Some(deadline)), listing, open);
         let err = stream.next().await.unwrap().unwrap_err();
         assert!(matches!(err.kind, FsErrorKind::TimedOut), "{err:?}");
         assert_eq!(err.path.map(|p| p.as_path().to_path_buf()), Some(root.join("big.txt").as_path().to_path_buf()), "the cut file is named");
         assert!(stream.next().await.is_none());
-        stream.close().await;
+        within("close after deadline", stream.close()).await;
+        assert_eq!(producers.counts(), ProducerCounts::default());
         assert!(read.load(Ordering::SeqCst) < GIB);
         assert_eq!(probe::search(root.as_path()).live, 0);
 
         // Dropping the stream stops the producer without waiting for it: it ends at its next read.
         let (listing, open, read) = one_gib_file(&root);
-        let stream = search_over(&PRODUCERS, &needle_request(&root, None), listing, open);
+        let stream = search_over(&producers, &needle_request(&root, None), listing, open);
         assert!(eventually(|| read.load(Ordering::SeqCst) >= 16 << 20).await);
         drop(stream);
-        assert!(eventually(|| probe::search(root.as_path()).live == 0).await);
+        until(&producers, "the dropped stream's producer ends at its next read", |c| c == ProducerCounts::default()).await;
+        assert_eq!(probe::search(root.as_path()).live, 0);
         assert!(read.load(Ordering::SeqCst) < GIB);
     }
     /// Waits until `test` holds of `producers`' counts, at most 10 s.
@@ -4282,12 +4319,11 @@ mod tests {
         let (listing, release, _) = hung_listing();
         let started = Instant::now();
         let mut stream = search_over(&producers, &needle_request(&root, Some(started + Duration::from_millis(100))), listing, no_files());
-        let err = stream.next().await.unwrap().unwrap_err();
+        let err = within("the deadline does not wait for the walk", stream.next()).await.unwrap().unwrap_err();
         assert!(matches!(err.kind, FsErrorKind::TimedOut) && err.path.is_none(), "{err:?}");
-        assert!(started.elapsed() < Duration::from_secs(1), "the deadline does not wait for the walk");
         let closing = Instant::now();
-        stream.close().await;
-        assert!(closing.elapsed() >= CLOSE_GRACE && closing.elapsed() < CLOSE_GRACE * 3, "{:?}", closing.elapsed());
+        within("close gives up after the grace", stream.close()).await;
+        assert!(closing.elapsed() >= CLOSE_GRACE, "{:?}", closing.elapsed());
         assert_eq!(producers.counts(), ProducerCounts { stalled: 1, ..Default::default() }, "given up, still in its read, no slot");
         drop(release);
         settled(&producers, "the given-up thread ends once its read returns", ProducerCounts::default()).await;

@@ -1112,12 +1112,12 @@ impl GraphCache {
                 continue;
             }
             state.in_flight = true;
+            let waited = Instant::now();
             #[cfg(test)]
             flight.cv.notify_all();
             drop(state);
 
             let mut guard = LeaderGuard { flight, armed: true };
-            let waited = Instant::now();
             let _turn = flight.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             note(|t| t.root_wait_ms += elapsed_ms(waited));
             let (ledger_rev, result, retained, generation) = work();

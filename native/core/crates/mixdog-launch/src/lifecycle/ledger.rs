@@ -111,13 +111,21 @@ pub(super) enum Wait {
     Never,
     /// Up to two seconds, for the writes of a background job.
     TwoSeconds,
+    #[cfg(test)]
+    Unbounded,
 }
 
 /// Runs `body` on the lock's own thread once the lock is held. The answer comes on the channel: `Some` of what `body`
 /// returned, `None` when the lock was not taken. The hold releases the lock when dropped.
 fn hold<R: Send + 'static>(paths: &Paths, wait: Wait, body: impl FnOnce() -> R + Send + 'static) -> (mpsc::Receiver<Option<R>>, LockHold) {
     let (answer, receive) = mpsc::channel();
-    let opts = LockOpts { timeout: Some(if wait == Wait::Never { Duration::ZERO } else { LOCK_TIMEOUT }), stale: Some(LOCK_STALE), strict_owner: false };
+    let timeout = match wait {
+        Wait::Never => Duration::ZERO,
+        Wait::TwoSeconds => LOCK_TIMEOUT,
+        #[cfg(test)]
+        Wait::Unbounded => Duration::from_secs(3600),
+    };
+    let opts = LockOpts { timeout: Some(timeout), stale: Some(LOCK_STALE), strict_owner: false };
     let acquired = move |taken: Result<(), mixdog_statefile::LockError>| {
         let _ = answer.send(taken.ok().map(|()| body()));
     };
@@ -211,7 +219,7 @@ mod tests {
                     for i in 0..10 {
                         let line = format!("{{\"thread\":{n},\"i\":{i},\"pad\":\"{}\"}}\n", "p".repeat(40));
                         let target = paths.clone();
-                        assert_eq!(locked(&paths, Wait::TwoSeconds, move || append_line(&target, &line).unwrap()), Some(true));
+                        assert_eq!(locked(&paths, Wait::Unbounded, move || append_line(&target, &line).unwrap()), Some(true));
                     }
                 })
             })

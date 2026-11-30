@@ -175,6 +175,7 @@ async fn a_core_that_ends_after_serving_leaves_a_sidecar_with_every_key_a_reader
     let found = ensure_core(world.options("crash-after-serving")).await.expect("serving");
     let sidecars = world.sidecars();
     assert_eq!(sidecars.len(), 1);
+    world.stop(found.pid);
     until("the exit is recorded", || !record(&sidecars[0])["exitedAt"].is_null());
     let ended = record(&sidecars[0]);
     assert_eq!((ended["pid"].as_u64(), ended["ready"].as_bool(), ended["exitCode"].as_i64()), (Some(u64::from(found.pid)), Some(true), Some(7)));

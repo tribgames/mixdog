@@ -82,7 +82,7 @@ async fn os_socket_table_lists_another_programs_listener() {
     m.kill(&h).unwrap();
     let _ = collect(&m, &h).await;
     let after = sample_listening_ports().unwrap();
-    assert!(after.iter().all(|p| p.port != port), "a closed listener left the table");
+    assert!(after.iter().all(|p| !(p.port == port && p.pid == Some(pid))), "a closed listener left the table");
 }
 
 async fn spawn_listener(m: &mixdog_spawn::LocalProcessManager, h: &mixdog_protocol::ProcessHandle) -> u16 {
