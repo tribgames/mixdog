@@ -5,6 +5,8 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+## v1.5.1 - 2026-11-30
+
 ### Cambios
 
 - Los errores ahora muestran un titular breve y el siguiente paso, con el texto original en «Mostrar detalles»; los estados transitorios ya no se muestran como errores.
