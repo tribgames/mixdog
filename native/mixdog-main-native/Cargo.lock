@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-browser-rules"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-js",
  "url",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-js"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "chrono",
  "chrono-tz",

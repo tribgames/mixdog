@@ -5,6 +5,8 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+## v1.5.2 - 2026-11-30
+
 Cette version partage l'ordre de la barre latérale Sessions entre le bureau et le téléphone, et corrige la vue d'écran sur le téléphone, la connexion à un connecteur ainsi qu'une liste d'agents vide.
 
 ### Modifications

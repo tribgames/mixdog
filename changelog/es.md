@@ -5,6 +5,8 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+## v1.5.2 - 2026-11-30
+
 Esta versión comparte el orden de la barra lateral de Sesiones entre el escritorio y el teléfono, y corrige la vista de pantalla en el teléfono, el inicio de sesión en un conector y una lista de agentes vacía.
 
 ### Cambios
