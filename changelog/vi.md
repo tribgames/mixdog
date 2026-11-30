@@ -15,6 +15,8 @@ Bản phát hành này chia sẻ thứ tự thanh bên Phiên giữa máy tính 
 - Sửa lỗi xem màn hình một thẻ trình duyệt trên điện thoại làm ngắt kết nối máy tính, khiến màn hình không bao giờ hiển thị (#445).
 - Sửa lỗi đăng nhập vào các trình kết nối như Capacities bị từ chối với `invalid_scope` (#444).
 - Sửa lỗi danh sách Agent trong Quy trình bị trống khi chỉ dẫn của các agent quá dài (#446).
+- Sửa lỗi xóa thẻ tệp đính kèm làm gộp các khoảng trắng liên tiếp trong tin nhắn đang nhập (#447, cảm ơn @22nsuk).
+- Sửa lỗi câu trả lời của OpenAI bị cắt ngang khi bắt đầu ngay trước giới hạn 60 phút của kết nối (#449).
 - Sửa lỗi máy Mac bị treo hàng chục giây khi chuyển đổi hoặc xem trước nhiều tài liệu Office cùng lúc.
 - Sửa lỗi trạng thái công cụ đang chạy làm mất thông tin mà một công cụ đã báo cáo khi lệnh gọi công cụ tiếp theo bắt đầu.
 - Sửa lỗi ứng dụng iOS không được cập nhật cùng với 1.5.1; bản dựng TestFlight giờ đây khớp với ứng dụng Android.
