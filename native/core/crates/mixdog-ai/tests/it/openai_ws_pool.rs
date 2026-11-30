@@ -30,10 +30,9 @@ use mixdog_ai::transport::WsDial;
 use mixdog_ai::transport::WsSocket;
 use mixdog_ai::transport::ws::ConnectError;
 use mixdog_ai::transport::ws::Message;
-use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
-use mixdog_core_api::domain::keepalive::LinkLiveness;
 use mixdog_core_api::domain::keepalive::TransportKeepalive;
 use mixdog_core_api::domain::keepalive::TransportKind;
+use mixdog_core_api::domain::mock::MockKeepalive;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::Message as ChatMessage;
 use mixdog_core_api::domain::provider::ModelRequest;
@@ -79,23 +78,8 @@ impl HttpSend for Http {
     }
 }
 
-struct Alive;
-impl TransportKeepalive for Alive {
-    fn kind(&self) -> TransportKind {
-        TransportKind::WebSocket
-    }
-    fn arm(&self, _: &KeepaliveSchedule) -> Result<(), TransportFault> {
-        Ok(())
-    }
-    fn liveness(&self) -> LinkLiveness {
-        LinkLiveness::Alive
-    }
-    fn may_start_response(&self) -> bool {
-        true
-    }
-}
-
 struct Socket {
+    link: Arc<MockKeepalive>,
     sent: Arc<Mutex<Vec<String>>>,
     frames: VecDeque<Result<Message, TransportFault>>,
     /// After its frames the server stays silent (the link neither ends nor delivers) instead of ending.
@@ -117,7 +101,7 @@ impl WsSocket for Socket {
         }
     }
     fn link(&self) -> Arc<dyn TransportKeepalive> {
-        Arc::new(Alive)
+        self.link.clone()
     }
 }
 
@@ -134,6 +118,7 @@ enum Dialed {
 
 struct Dial {
     script: Mutex<VecDeque<Dialed>>,
+    links: Mutex<Vec<Arc<MockKeepalive>>>,
     sent: Arc<Mutex<Vec<String>>>,
     headers: Mutex<Vec<tokio_tungstenite::tungstenite::http::HeaderMap>>,
     dials: Mutex<u32>,
@@ -147,6 +132,7 @@ impl Dial {
     fn with(script: Vec<Dialed>) -> Arc<Self> {
         Arc::new(Self {
             script: Mutex::new(script.into()),
+            links: Mutex::default(),
             sent: Arc::default(),
             headers: Mutex::default(),
             dials: Mutex::new(0),
@@ -184,15 +170,17 @@ impl WsDial for Dial {
         *self.dials.lock().unwrap() += 1;
         self.began.send_modify(|n| *n += 1);
         let next = self.script.lock().unwrap().pop_front().expect("a scripted dial");
+        let socket = |frames: Vec<_>, silent| {
+            let link = Arc::new(MockKeepalive::new(TransportKind::WebSocket));
+            self.links.lock().unwrap().push(link.clone());
+            let socket = Socket { link, sent: self.sent.clone(), frames: frames.into(), silent };
+            Ok((Box::new(socket) as Box<dyn WsSocket>, Response::builder().status(101).body(None).unwrap()))
+        };
         match next {
             Dialed::Stuck => std::future::pending().await,
             Dialed::Reset => Err(ConnectError::Transport(TransportFault::Reset)),
-            Dialed::Socket(frames) => {
-                Ok((Box::new(Socket { sent: self.sent.clone(), frames: frames.into(), silent: false }), Response::builder().status(101).body(None).unwrap()))
-            }
-            Dialed::Silent(frames) => {
-                Ok((Box::new(Socket { sent: self.sent.clone(), frames: frames.into(), silent: true }), Response::builder().status(101).body(None).unwrap()))
-            }
+            Dialed::Socket(frames) => socket(frames, false),
+            Dialed::Silent(frames) => socket(frames, true),
             Dialed::Rejected(status) => Err(ConnectError::Rejected(Response::builder().status(status).body(Some(b"{}".to_vec())).unwrap())),
         }
     }
@@ -580,6 +568,39 @@ async fn the_next_request_continues_on_the_same_socket_with_only_its_tail() {
     assert_eq!(tail[0]["content"][0]["text"], "more");
     for frame in &sent {
         assert!(frame["client_metadata"]["session_id"].is_string(), "every frame carries the identity block");
+    }
+}
+
+#[tokio::test]
+async fn rotates_the_socket_between_responses_at_55_minutes() {
+    for codex in [true, false] {
+        let mut old = answer("resp_1", "first");
+        old.extend(answer("resp_2", "second"));
+        old.extend(answer("resp_stale", "stale"));
+        let dial = Dial::with(vec![Dialed::Socket(old), Dialed::Socket(answer("resp_3", "third"))]);
+        let adapter = adapter(codex, Arc::default(), dial.clone());
+        let mut history = vec![say(Role::User, "one")];
+        drain(&adapter, request(history.clone())).await.unwrap();
+        let link = dial.links.lock().unwrap()[0].clone();
+        link.set_age(Duration::from_secs(55 * 60 - 1));
+        history.extend([say(Role::Assistant, "first"), say(Role::User, "two")]);
+        let mut stream = adapter.attempt(request(history.clone())).await.unwrap();
+        link.set_age(Duration::from_secs(55 * 60));
+        let mut completed = false;
+        while let Some(event) = stream.next().await {
+            completed |= matches!(event.unwrap(), StreamEvent::Completed { .. });
+        }
+        assert!(completed, "the in-flight response finishes on its socket");
+        history.extend([say(Role::Assistant, "second"), say(Role::User, "three")]);
+        drain(&adapter, request(history)).await.unwrap();
+
+        assert_eq!(*dial.dials.lock().unwrap(), 2, "the next send must open a fresh connection");
+        let sent = frames(&dial);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[1]["previous_response_id"], "resp_1");
+        assert_eq!(sent[2].get("previous_response_id"), None);
+        let input: Vec<_> = sent[2]["input"].as_array().unwrap().iter().map(|item| item["content"][0]["text"].as_str().unwrap()).collect();
+        assert_eq!(input, ["one", "first", "two", "second", "three"]);
     }
 }
 

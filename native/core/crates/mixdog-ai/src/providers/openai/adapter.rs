@@ -459,7 +459,8 @@ impl OpenAiAdapter {
             id,
             codec,
             policy: super::policy::retry_policy(),
-            keepalive: KeepaliveSchedule { ws: ws_ping, ..KeepaliveSchedule::SPEC },
+            // Leave time for an in-flight response before OpenAI closes the socket at 60 minutes.
+            keepalive: KeepaliveSchedule { ws: ws_ping, ..KeepaliveSchedule::SPEC }.with_ws_max_age(Duration::from_secs(55 * 60)),
             http: links.http,
             dial: links.dial,
             credentials: links.credentials,
