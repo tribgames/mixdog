@@ -141,6 +141,7 @@ slow-timeout = { period = "120s", terminate-after = 3 }
 [test-groups]
 migration-crash-matrix = { max-threads = 1 }
 pg-cluster = { max-threads = 1 }
+office-engine = { max-threads = 4 }
 
 [[profile.default.overrides]]
 filter = 'package(mixdog-migrate) & test(=desktop_profile::tests::the_crash_matrix_ends_in_the_state_of_an_uninterrupted_run)'
@@ -227,6 +228,13 @@ slow-timeout = { period = "120s", terminate-after = 6 }
 [[profile.default.overrides]]
 filter = 'package(mixdog-workspace) & (test(=no_lane_job_runs_while_idle) | test(=external_writes_are_pushed_without_lane_jobs))'
 threads-required = 'num-test-threads'
+
+# A process that builds the office engine reads every font file of the system and keeps them (600 MiB to 1 GiB on the
+# machines measured): the sixteen such tests started together took 78-90 s each on a 16 GB Mac and starved the tests beside
+# them (run 46471157330). Four at a time fit in memory.
+[[profile.default.overrides]]
+filter = 'package(mixdog-exthost-worker) & binary(=it) & test(/^(office_run|office_turn_review|skill_office_engine)::/)'
+test-group = 'office-engine'
 
 # Known long tests start first in each partition so they do not form a tail at the end of a leg (ordering only).
 [[profile.default.overrides]]
