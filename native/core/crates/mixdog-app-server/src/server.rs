@@ -287,6 +287,15 @@ impl AppServer {
     }
 }
 
+/// A host connection's binary frames, on their way to the core's media ([`CoreHandle::host_media`]).
+struct CoreMedia(Arc<dyn CoreHandle>);
+
+impl mixdog_core_api::HostMediaSink for CoreMedia {
+    fn frame(&self, from: ConnectionId, frame: Bytes) {
+        self.0.host_media().frame(from, frame);
+    }
+}
+
 /// One connection, as the transport drives it. Dropping it is the close of the connection
 /// (P §4.5): its gate closes, queued requests are discarded, subscriptions are detached and
 /// it leaves server-request eligibility. Running requests finish and their responses are
@@ -329,16 +338,6 @@ impl ConnectionHandle {
                 Inbound::Continue
             }
         }
-    }
-
-    /// An X17 binary frame: only a connection that declared the host media role may send one.
-    pub fn on_binary(&self, frame: Bytes) -> Result<(), CloseCode> {
-        let may_send = self.conn.session().and_then(|session| session.host.as_ref()).is_some_and(|host| host.media);
-        if !may_send {
-            return Err(CloseCode::UnsupportedData);
-        }
-        self.shared.core.host_media().frame(self.conn.id, frame);
-        Ok(())
     }
 
     /// Whether this connection opted out of server notifications named `method`
@@ -810,6 +809,10 @@ impl Shared {
         }
         if feed_ranges {
             conn.sink.coalesce_appends();
+        }
+        // Before the response: a host sends its first picture only after it read that its media was taken.
+        if conn.session().and_then(|session| session.host.as_ref()).is_some_and(|host| host.media) {
+            conn.sink.accept_host_media(Arc::new(CoreMedia(Arc::clone(&self.core))));
         }
         if let Some(display) = capabilities.tool_output {
             conn.sink.cut_tool_output(display.chars as usize, display.lines as usize);

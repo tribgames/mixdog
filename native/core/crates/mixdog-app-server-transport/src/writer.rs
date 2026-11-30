@@ -669,6 +669,10 @@ impl ConnectionSink for ConnectionWriter {
         Box::pin(Arc::clone(&self.shared).queue_answer(frame))
     }
 
+    fn accept_host_media(&self, media: Arc<dyn HostMediaSink>) {
+        self.grant_host_media(media);
+    }
+
     fn coalesce_appends(&self) {
         self.shared.appends_on.store(true, Ordering::Release);
     }

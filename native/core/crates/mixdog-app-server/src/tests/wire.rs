@@ -68,12 +68,19 @@ impl Wire {
     /// A client connection that has completed `initialize` as a `kind` client named `device`; its frames start after the
     /// initialize answer, which is checked and kept apart.
     pub(crate) async fn client(&self, device: &str, kind: &str) -> WireClient {
+        self.client_with(device, kind, json!({})).await
+    }
+
+    /// [`Self::client`] announcing `capabilities`.
+    pub(crate) async fn client_with(&self, device: &str, kind: &str, capabilities: Value) -> WireClient {
         let tcp = TcpStream::connect(self.addr).await.expect("dial the listener");
         let mut request = format!("ws://{}/rpc", self.addr).into_client_request().unwrap();
         request.headers_mut().insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
         let (ws, _) = tokio_tungstenite::client_async(request, tcp).await.expect("the upgrade");
         let mut client = WireClient { ws, frames: Vec::new() };
-        client.send(0, "initialize", json!({ "clientInfo": { "name": "test", "title": device, "version": VERSION, "kind": kind }, "capabilities": {} })).await;
+        client
+            .send(0, "initialize", json!({ "clientInfo": { "name": "test", "title": device, "version": VERSION, "kind": kind }, "capabilities": capabilities }))
+            .await;
         let answer = client.answer(0).await;
         assert!(answer.get("result").is_some(), "initialize: {answer}");
         client.frames.clear();
@@ -91,6 +98,10 @@ impl WireClient {
     pub(crate) async fn send(&mut self, id: i64, method: &str, params: Value) {
         let frame = json!({ "id": id, "method": method, "params": params });
         self.ws.send(Message::text(frame.to_string())).await.expect("send a request");
+    }
+
+    pub(crate) async fn binary(&mut self, frame: Vec<u8>) {
+        self.ws.send(Message::Binary(frame.into())).await.expect("send a binary frame");
     }
 
     /// Receives until `done` holds of every frame received so far; fails at [`DEADLINE`] naming `what`.
