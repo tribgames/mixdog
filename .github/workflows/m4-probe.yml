@@ -1,0 +1,29 @@
+name: M4 probe
+on:
+  push:
+    branches: [ci/m4-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: mixdog-m4-build2
+    timeout-minutes: 10
+    steps:
+      - name: What the Mac has for signing and iOS builds
+        shell: bash
+        run: |
+          set +e
+          export PATH="/opt/homebrew/bin:$PATH"
+          echo "== user"; id -un; sw_vers | tr '\n' ' '; echo
+          echo "== sudo"; sudo -n true 2>&1 && echo SUDO_OK
+          echo "== xcode"; ls -d /Applications/Xcode*.app 2>&1; xcode-select -p; xcodebuild -version 2>&1 | tr '\n' ' '; echo
+          echo "== sdks"; xcodebuild -showsdks 2>&1 | grep -iE 'iphoneos|macosx' 
+          echo "== tools"; for t in pod brew node npm python3 gtar ruby jq gh xcrun codesign security; do printf '%s: ' "$t"; command -v "$t" || echo MISSING; done
+          pod --version 2>&1 | head -1
+          echo "== gnu-tar"; ls "$(brew --prefix gnu-tar 2>/dev/null)/libexec/gnubin/tar" 2>&1
+          echo "== python"; python3 --version; python3 -c 'import jwt, cryptography; print("pyjwt", jwt.__version__, "cryptography", cryptography.__version__)' 2>&1
+          echo "== keychains"; security list-keychains -d user
+          echo "== identities"; security find-identity -v -p codesigning 2>&1 | sed -E 's/[A-F0-9]{40}/<id>/'
+          echo "== rosetta"; /usr/bin/pgrep -q oahd && echo ROSETTA_ON || echo ROSETTA_OFF; arch -x86_64 /usr/bin/true 2>&1 && echo X86_RUNS
+          echo "== disk"; df -h / | tail -1
+          echo "== runners"; ls -d "$HOME"/actions-runner* /Users/Shared/mixdog-ci/* 2>&1 | head
