@@ -90,6 +90,8 @@ pub(super) struct Scripted {
     pub(super) hang_inference: Arc<AtomicBool>,
     /// Notified when a hung `/inference` request has been read.
     pub(super) inference_seen: Arc<Notify>,
+    /// Notified once an `/inference` reply has been read and closed by its caller.
+    pub(super) inference_served: Arc<Notify>,
     /// Lets a held `/inference` request go on (never notified for a request meant to hang).
     pub(super) release_inference: Arc<Notify>,
     /// While set, `/inference` answers HTTP 500.
@@ -134,6 +136,7 @@ async fn serve(
     requests: Arc<Mutex<Vec<Value>>>,
     hang: Arc<AtomicBool>,
     seen: Arc<Notify>,
+    served: Arc<Notify>,
     release: Arc<Notify>,
     fail: Arc<AtomicBool>,
 ) {
@@ -163,6 +166,9 @@ async fn serve(
                 .write_all(format!("HTTP/1.1 500 Internal Server Error\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len()).as_bytes())
                 .await;
             let _ = stream.shutdown().await;
+            let mut eof = [0u8; 1];
+            let _ = stream.read(&mut eof).await;
+            served.notify_one();
             continue;
         }
         let reply = r#"{"text":" hello world "}"#;
@@ -172,6 +178,10 @@ async fn serve(
             )
             .await;
         let _ = stream.shutdown().await;
+        // Wait for the caller to read the reply and close so paused-clock tests see no loopback I/O left in flight.
+        let mut eof = [0u8; 1];
+        let _ = stream.read(&mut eof).await;
+        served.notify_one();
     }
 }
 
@@ -210,6 +220,7 @@ impl ProcessManager for Scripted {
                 self.requests_shared.clone(),
                 self.hang_inference.clone(),
                 self.inference_seen.clone(),
+                self.inference_served.clone(),
                 self.release_inference.clone(),
                 self.fail_inference.clone(),
             ));

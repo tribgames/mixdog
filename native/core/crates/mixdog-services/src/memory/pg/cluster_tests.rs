@@ -1,6 +1,6 @@
 use super::*;
 use crate::memory::tests::awaiting::{awaiting, awaiting_for};
-use crate::memory::tests::fakes::{Fake, as_postgres_names, dead_pid, pid_file, serve_data_directory};
+use crate::memory::tests::fakes::{Fake, as_postgres_names, dead_pid, pid_file, pid_file_started, serve_data_directory};
 use crate::memory::tests::support::preferred_port;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
@@ -253,7 +253,7 @@ async fn a_stop_ends_the_wait_for_an_alive_postmaster() {
 async fn a_start_removes_the_pid_file_a_dead_postmaster_left() {
     let dir = tempfile::tempdir().unwrap();
     let file = pgdata(dir.path()).join("postmaster.pid");
-    pid_file(&pgdata(dir.path()), dead_pid(dir.path()), 55_903);
+    pid_file_started(&pgdata(dir.path()), dead_pid(dir.path()), an_hour_ago(), 55_903);
     let (probe, _seen) = Probe::new();
     let starting = start_in(dir.path(), &probe, RECOVERY_WAIT, SPAWN_LOCK_WAIT, &CancellationToken::new());
     let failed = awaiting("the start to fail at pg_ctl", starting).await.unwrap().err().expect("no runtime to start");
@@ -415,7 +415,7 @@ async fn only_a_server_that_serves_this_data_directory_is_attached() {
     let port = listener.local_addr().unwrap().port();
     let named = Arc::new(std::sync::Mutex::new(as_postgres_names(&other)));
     let server = tokio::spawn(serve_data_directory(listener, named.clone()));
-    pid_file(&data, dead_pid(ours.path()), port);
+    pid_file_started(&data, dead_pid(ours.path()), an_hour_ago(), port);
     let start = Start { health: None, recovery_wait: RECOVERY_WAIT, lock_wait: SPAWN_LOCK_WAIT, before_spawn: None };
     let ensure = || {
         let (profile, start) = (ours.path().to_owned(), start.clone());
@@ -433,7 +433,7 @@ async fn only_a_server_that_serves_this_data_directory_is_attached() {
     assert!(!data.join("postmaster.pid").exists(), "the file its dead writer left was removed before that start");
 
     *named.lock().unwrap() = as_postgres_names(&data);
-    pid_file(&data, dead_pid(ours.path()), port);
+    pid_file_started(&data, dead_pid(ours.path()), an_hour_ago(), port);
     serving(port, &data, lane).await.expect("this profile's server");
     assert_eq!(ensure().await.expect("attached").port(), port);
     server.abort();
@@ -553,8 +553,7 @@ async fn a_folder_postgres_cannot_be_handed_is_refused_with_what_to_do() {
 const FOLDER_IN_CODE_PAGE: &[u8] = b"C:/Users/\xb1\xe8\xc7\xf6\xc3\xb6/.mixdog/data/pgdata";
 
 /// `postmaster.pid` of a postmaster whose data folder is named outside ASCII: line two holds the folder in the system code page.
-fn pid_file_in_code_page(data: &Path, pid: u32, port: u16) {
-    let started = crate::memory::tests::fakes::now_seconds();
+fn pid_file_in_code_page(data: &Path, pid: u32, started: u64, port: u16) {
     let bytes = [format!("{pid}\n").as_bytes(), FOLDER_IN_CODE_PAGE, format!("\n{started}\n{port}\n").as_bytes()].concat();
     std::fs::write(data.join("postmaster.pid"), bytes).unwrap();
 }
@@ -588,7 +587,7 @@ async fn a_pid_file_naming_the_data_folder_in_the_system_code_page_still_gives_p
         lock_wait: SPAWN_LOCK_WAIT,
         before_spawn: Some(Arc::new(move |port: u16| -> futures::future::BoxFuture<'static, ()> {
             told.store(port, Ordering::SeqCst);
-            pid_file_in_code_page(&written, pid, port);
+            pid_file_in_code_page(&written, pid, crate::memory::tests::fakes::now_seconds(), port);
             Box::pin(async {})
         })),
     };
@@ -605,7 +604,7 @@ async fn a_pid_file_naming_the_data_folder_in_the_system_code_page_still_gives_p
 
     let gone = dir.path().join("gone");
     std::fs::create_dir_all(&gone).unwrap();
-    pid_file_in_code_page(&data, dead_pid(&gone), started.port());
+    pid_file_in_code_page(&data, dead_pid(&gone), an_hour_ago(), started.port());
     let dispatched = dispatch_fast_stop(&runtime, &Processes::for_tests(), lane, &data, None, StopDispatch::ExternalStartUnresolved).await;
     assert_eq!(dispatched, StopDispatch::AlreadyAbsent, "the stop reads the pid and finds it gone");
     assert_eq!(initiate_fast_stop(&runtime, &data, None).collect().await, StopDispatch::AlreadyAbsent, "so does a stop started late");
@@ -860,7 +859,7 @@ async fn a_second_starter_is_refused_while_the_spawn_lock_is_held() {
     });
     awaiting("the holder to take the spawn lock", held).await.unwrap().expect("the lock is taken");
     assert!(lock_file.exists(), "the lock is Node's file: <dataDir>/pg-spawn.lock");
-    pid_file(&pgdata(dir.path()), dead_pid(dir.path()), 55_907);
+    pid_file_started(&pgdata(dir.path()), dead_pid(dir.path()), an_hour_ago(), 55_907);
     let (probe, _seen) = Probe::new();
     let refused = awaiting("the refused start", start_in(dir.path(), &probe, RECOVERY_WAIT, Duration::ZERO, &CancellationToken::new()))
         .await
@@ -938,20 +937,23 @@ async fn pg_ctl_start_is_spawned_below_normal_priority() {
     #[cfg(windows)]
     let args = {
         std::fs::copy(r"C:\Windows\System32\PING.EXE", &image).unwrap();
-        ["-n", "3", "127.0.0.1"]
+        ["-n", "60", "127.0.0.1"]
     };
     #[cfg(unix)]
     let args = {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::write(&image, "#!/bin/sh\nexec /bin/sleep \"$@\"\n").unwrap();
         std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).unwrap();
-        ["2"]
+        ["60"]
     };
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
     let (run, _output) = spawn_start(&runtime, dir.path(), &args).unwrap();
     let pid = SPAWNED_START.with(std::cell::Cell::get).expect("pg_ctl was spawned");
-    assert!(crate::memory::tests::fakes::below_normal(pid), "{}", crate::memory::tests::fakes::priority_report(pid));
-    awaiting_for(Duration::from_secs(30), "the stand-in pg_ctl to end", run).await.unwrap().unwrap();
+    let below = crate::memory::tests::fakes::below_normal(pid);
+    let report = if below { String::new() } else { crate::memory::tests::fakes::priority_report(pid) };
+    crate::memory::tests::fakes::kill_pid(pid);
+    let _ = awaiting_for(Duration::from_secs(30), "the stand-in pg_ctl to end", run).await.unwrap();
+    assert!(below, "{report}");
 }
 
 /// Minimal fake `ProcessManager` for `PgCluster::ensure_inner` tests: handles `initdb` (creating

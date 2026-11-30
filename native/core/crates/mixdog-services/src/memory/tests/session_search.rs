@@ -292,6 +292,7 @@ async fn a_search_and_an_append_wait_out_the_scrubs_exclusive_lock() {
 
 /// Every `file@offset` under `root` that holds the bytes of `value`.
 fn holders(root: &std::path::Path, value: &str) -> Vec<String> {
+    let finder = memchr::memmem::Finder::new(value.as_bytes());
     let mut found = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -303,10 +304,8 @@ fn holders(root: &std::path::Path, value: &str) -> Vec<String> {
             }
             // A file the server removes between the listing and the read holds nothing.
             let Ok(bytes) = std::fs::read(&path) else { continue };
-            for (offset, window) in bytes.windows(value.len()).enumerate() {
-                if window == value.as_bytes() {
-                    found.push(format!("{}@{offset}", path.display()));
-                }
+            for offset in finder.find_iter(&bytes) {
+                found.push(format!("{}@{offset}", path.display()));
             }
         }
     }

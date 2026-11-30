@@ -6715,6 +6715,7 @@ dependencies = [
  "hyper-util",
  "indexmap",
  "libc",
+ "memchr",
  "mixdog-agent",
  "mixdog-ai",
  "mixdog-app-protocol",

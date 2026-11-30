@@ -356,17 +356,16 @@ impl EmbeddingProvider {
         locked(&self.restarts).accountings
     }
 
-    /// The last launch is now, so a test does not depend on how long its host took to die.
+    /// Pins the last launch far in the future so backoff checks do not race real wall time.
     #[cfg(test)]
-    pub(crate) fn stamp_launch_now(&self) {
-        locked(&self.restarts).last_launch = Some(Instant::now());
+    pub(crate) fn hold_launch_in_backoff(&self) {
+        locked(&self.restarts).last_launch = Some(Instant::now() + Duration::from_secs(3600));
     }
 
-    /// Moves the last launch `by` into the past: the backoff has run that much longer (a test's clock).
+    /// Places the last launch `by` into the past from now, so a backoff of at most `by` has elapsed.
     #[cfg(test)]
     pub(crate) fn backdate_launch(&self, by: Duration) {
-        let mut restarts = locked(&self.restarts);
-        restarts.last_launch = restarts.last_launch.and_then(|at| at.checked_sub(by));
+        locked(&self.restarts).last_launch = Instant::now().checked_sub(by);
     }
 
     /// The shared load, as an owned future a task can run to its end.
