@@ -300,6 +300,17 @@ test('the full gate (a call, the nightly run, a manual full run) selects every c
   assert.deepEqual(buildRunners(['mixdog-pc', 'mixdog-m4-gate', 'another']), ['ubuntu-22.04', 'mixdog-m4-gate', 'mixdog-pc']);
   assert.deepEqual(buildRunners(['mixdog-pc-linux']), ['mixdog-pc-linux', 'macos-15', 'windows-2022']);
   assert.deepEqual([...new Set(JSON.parse(result.test_matrix_macos).include.map((leg) => leg.runner))], ['macos-15']);
+  // the Mac that built the archive runs all of its tests, in one leg; the other systems' legs stay hosted
+  const onOwn = select([], { all: true, ownMachines: ['mixdog-pc', 'mixdog-pc-linux', 'mixdog-m4-gate'] });
+  assert.deepEqual(
+    JSON.parse(onOwn.test_matrix_macos).include.map((leg) => [leg.runner, leg.part, leg.of]),
+    [['mixdog-m4-gate', 1, 1]]
+  );
+  for (const [os, hosted] of [
+    ['linux', 'ubuntu-22.04'],
+    ['windows', 'windows-2022'],
+  ])
+    assert.deepEqual([...new Set(JSON.parse(onOwn[`test_matrix_${os}`]).include.map((leg) => leg.runner))], [hosted]);
   assert.deepEqual(
     JSON.parse(result.core_real_matrix).include.map((entry) => `${entry.os}:${entry.target}`),
     ['linux:x86_64-unknown-linux-gnu', 'macos:aarch64-apple-darwin', 'windows:x86_64-pc-windows-msvc']

@@ -885,6 +885,8 @@ test('every workflow: a build in a kept build folder is preceded by the removal 
       let starts = false;
       const builds = steps.flatMap((step, at) => {
         const label = `${ref} step ${JSON.stringify(step.name ?? step.uses ?? String(at + 1))}`;
+        // nextest runs the binaries of an archive as they are: it compiles nothing into the folder
+        if (/--archive-file\b/.test(step.run ?? '') && !/\bnextest\s+archive\b/.test(step.run)) return [];
         const own = cargoBuilds(step.run, step['working-directory'] ?? base);
         const scripts = scriptBuilds(step);
         if (!own.length && !scripts.length) return [];

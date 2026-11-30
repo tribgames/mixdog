@@ -47,10 +47,19 @@ export const SYSTEMS = [
     testsPerLeg: 3000,
   },
   // The macOS archive is built on the project's own M4 (ten cores; the hosted runner's three took 36-40 minutes, run
-  // 46049828800) and run on the hosted legs, which answer at the path that runner checks out at (release-gate.yml, "Give the
-  // checkout the path the macOS archive was built at"). It builds only: the Office tests' LibreOffice instances hung the
-  // window server of a logged-in Mac.
-  { os: 'macos', runner: 'macos-15', buildRunner: 'mixdog-m4-gate', nextest: 'mac', exe: '', maxLegs: 3 },
+  // 46049828800) and its tests run there too, in one leg after the build (`testsOnBuildRunner`): an account runs five hosted
+  // macOS jobs at once, and the three hosted legs waited 10-16 minutes for a slot behind the gate's other macOS jobs (run
+  // 46419042163). With the M4 off, the hosted legs, which answer at the path the M4 checks out at (release-gate.yml, "Give
+  // the checkout the path the macOS archive was built at").
+  {
+    os: 'macos',
+    runner: 'macos-15',
+    buildRunner: 'mixdog-m4-gate',
+    testsOnBuildRunner: true,
+    nextest: 'mac',
+    exe: '',
+    maxLegs: 3,
+  },
   // The Windows archive is built on the project's own PC (twenty cores; the hosted runner's four took 24-29 minutes), at
   // D:\a\mixdog\mixdog, the hosted runner's own checkout path.
   {
@@ -317,17 +326,27 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
   // app against this run's Windows dev daemon.
   const wantsDaemon = (system) =>
     ((mixdogdDev || entry) && system.os === 'linux') || (mixdogdWindows && system.os === 'windows');
-  const mixdogd = SYSTEMS.filter(wantsDaemon).map(({ maxLegs, testsPerLeg, buildRunner, ...system }) => system);
+  const mixdogd = SYSTEMS.filter(wantsDaemon).map(
+    ({ maxLegs, testsPerLeg, buildRunner, testsOnBuildRunner, ...system }) => system
+  );
   // One test job per system, each needing only its own system's archive.
   const test = {};
   const build = {};
-  for (const { maxLegs, testsPerLeg = TESTS_PER_LEG, buildRunner, ...system } of SYSTEMS) {
+  for (const { maxLegs, testsPerLeg = TESTS_PER_LEG, buildRunner, testsOnBuildRunner = false, ...system } of SYSTEMS) {
     const on = scope !== 'none' && systems.includes(system.os);
-    const legs = on ? Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg))) : 0;
-    test[system.os] = Array.from({ length: legs }, (_, index) => ({ ...system, part: index + 1, of: legs }));
+    const own = ownMachines.includes(buildRunner);
     // One build of the selection per system, on one runner.
-    const runner = ownMachines.includes(buildRunner) ? buildRunner : system.runner;
+    const runner = own ? buildRunner : system.runner;
     build[system.os] = on ? [{ os: system.os, runner }] : [];
+    // The machine that built the archive runs every test of it in one leg: it is one runner, so more legs would only queue.
+    const there = own && testsOnBuildRunner;
+    const legs = !on ? 0 : there ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
+    test[system.os] = Array.from({ length: legs }, (_, index) => ({
+      ...system,
+      runner: there ? buildRunner : system.runner,
+      part: index + 1,
+      of: legs,
+    }));
   }
   // When core-build-<os> already takes the project's own machine, keep mixdogd-<os> on the hosted runner so the two jobs run
   // in parallel instead of queueing behind each other on the one machine.

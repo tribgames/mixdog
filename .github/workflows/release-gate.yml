@@ -2582,9 +2582,12 @@ jobs:
       # The tests run against a throwaway data directory; no user backup is taken (what k1-lanes.mjs set for its children).
       MIXDOG_SKIP_USER_DATA_BACKUP: "1"
     steps: &core-tests-steps
+      # The project's own machine runs this leg in the checkout its build keeps (core-build's first step): a clean would
+      # remove the build folder.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref || github.sha }}
+          clean: ${{ runner.environment == 'github-hosted' }}
       # Windows: nextest unpacks the archive into the temporary folder (1m11s a time to C:, the system disk, in run 44959677392),
       # and the tests make their folders there; both move to D:, the runner's local disk, where the checkout is. The workflow
       # retire replays need a folder on another volume than the temporary folder: on C: then (MIXDOG_TEST_OTHER_VOLUME below).
@@ -2622,6 +2625,8 @@ jobs:
         if: matrix.os == 'macos'
         shell: bash
         run: |
+          # A runner started as a service has no Homebrew on its search path.
+          export PATH="/opt/homebrew/bin:$PATH"
           for attempt in 1 2 3; do
             brew install --cask font-carlito && break
             if [ "$attempt" -eq 3 ]; then exit 1; fi
@@ -2637,10 +2642,11 @@ jobs:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       - uses: ./.github/actions/install-nextest
       # The macOS archive is built on the project's own machine, whose checkout is at /Users/Shared/mixdog-ci/mixdog/mixdog
-      # (core-select.mjs SYSTEMS), and its test binaries hold that path (env!("CARGO_MANIFEST_DIR")): this checkout answers at it.
+      # (core-select.mjs SYSTEMS), and its test binaries hold that path (env!("CARGO_MANIFEST_DIR")): a hosted runner's
+      # checkout answers at it. That machine's own checkout is the path.
       - &macos-build-path
         name: Give the checkout the path the macOS archive was built at
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
         shell: bash
         run: |
           mkdir -p /Users/Shared/mixdog-ci/mixdog
@@ -2658,6 +2664,8 @@ jobs:
       # is missing, so a leg without the package would be green and test nothing.
       - name: Install the packages the tests read (pptxgenjs, jszip and @napi-rs/canvas, without scripts)
         run: |
+          # A kept checkout holds the last run's copies.
+          rm -rf ci-node-subset node_modules
           node scripts/ci/lock-subset.mjs ci-node-subset pptxgenjs jszip @napi-rs/canvas
           for attempt in 1 2 3; do
             npm ci --prefix ci-node-subset --ignore-scripts --prefer-offline --no-audit --no-fund && break
