@@ -2221,6 +2221,8 @@ jobs:
           # shellcheck disable=SC2086
           cd native/core
           cargo nextest archive --manifest-path Cargo.toml --locked --timings $ARCHIVE_ARGS "${features[@]}" --archive-file ../../core-tests.tar.zst
+          # Which run's archive the kept checkout holds: the test leg that runs here reads it in place (core-tests).
+          printf '%s' "$GITHUB_RUN_ID" > ../../core-tests.run
       # When each unit compiled and how many ran at once (cargo --timings): the split of this build between the libraries, the
       # test binaries and their links, which the log does not give.
       - name: Upload the build timings
@@ -2651,7 +2653,15 @@ jobs:
         run: |
           mkdir -p /Users/Shared/mixdog-ci/mixdog
           ln -s "$GITHUB_WORKSPACE" /Users/Shared/mixdog-ci/mixdog/mixdog
+      # The machine that built this run's archive has it in its checkout: fetching it back took 13 minutes there (run
+      # 46437014727), longer than its tests.
+      - name: Find this run's archive in the kept checkout (the project's own machine)
+        id: built-here
+        if: runner.environment == 'self-hosted'
+        run: |
+          if [[ -f core-tests.tar.zst && "$(cat core-tests.run 2>/dev/null)" == "$GITHUB_RUN_ID" ]]; then echo "found=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: steps.built-here.outputs.found != 'true'
         with:
           name: core-tests-${{ env.GATE_KEY }}-${{ matrix.os }}
       # Without the install scripts, as the full install was: the tests read no postinstall output (prune-embedding-runtime,
