@@ -211,8 +211,10 @@ mod tests {
 
     use super::*;
 
+    /// The ages are counted back from one fixed instant: the order of the boots is theirs, whatever the clock does while
+    /// the files are written.
     fn boot(dir: &Path, stem: &str, record: Option<&str>, raw: usize, age_secs: u64) {
-        let at = SystemTime::now() - Duration::from_secs(age_secs);
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 - age_secs);
         let stamp = |path: std::path::PathBuf| std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
         std::fs::write(dir.join(format!("{stem}.err.log")), vec![b'x'; raw]).unwrap();
         stamp(dir.join(format!("{stem}.err.log")));
