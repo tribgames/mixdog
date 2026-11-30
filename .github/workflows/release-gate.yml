@@ -805,6 +805,7 @@ jobs:
       # JUnit report by binary and full test path, plus the ignore dispositions of the unfiltered listing, and the check after it fails a
       # damaged receipt and a skip with no exact reviewed exception (scripts/ci/coverage/exceptions.json).
       - uses: ./.github/actions/install-nextest
+      - *own-home
       - name: Unit tests
         shell: bash
         env:
@@ -1674,6 +1675,7 @@ jobs:
       # build that takes 5.5 minutes cold against 4 warm on its slowest system (runs 46008360592, 46017338304), beside
       # an archive build of half an hour.
       - uses: ./.github/actions/install-nextest
+      - *own-home
       - name: Test the process manager with the core's features
         shell: bash
         env:
