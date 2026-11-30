@@ -2722,6 +2722,21 @@ jobs:
           test -f node_modules/jszip/package.json
           test -f node_modules/@napi-rs/canvas/package.json
       - *own-home
+      # Windows: the profile folders and the app's own folders, each read from a variable of its own, as the local merge check
+      # gives its tests (the user's are the ones the app on that PC runs with).
+      - name: Give the tests a profile of their own (the project's own PC)
+        if: runner.environment == 'self-hosted' && runner.os == 'Windows'
+        run: |
+          root="$RUNNER_TEMP/test-profile"
+          rm -rf "$root"
+          {
+            printf 'CARGO_HOME=%s\nRUSTUP_HOME=%s\n' "${CARGO_HOME:-$(cygpath -w "$USERPROFILE/.cargo")}" "${RUSTUP_HOME:-$(cygpath -w "$USERPROFILE/.rustup")}"
+            for name in APPDATA LOCALAPPDATA HOME USERPROFILE MIXDOG_DESKTOP_USER_DATA MIXDOG_DATA_DIR MIXDOG_HOME MIXDOG_CONFIG_DIR MIXDOG_RUNTIME_ROOT; do
+              dir="$root/$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
+              mkdir -p "$dir"
+              printf '%s=%s\n' "$name" "$(cygpath -w "$dir")"
+            done
+          } >> "$GITHUB_ENV"
       - name: Run partition ${{ matrix.part }} of ${{ matrix.of }}
         env:
           FILTER: ${{ needs.changes.outputs.core_filter }}
