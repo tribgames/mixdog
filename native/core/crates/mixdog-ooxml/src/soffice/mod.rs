@@ -6,7 +6,9 @@
 //!
 //! One profile means one LibreOffice at a time: a second process sharing it either fails outright or blocks until the first exits,
 //! so conversions run in the order they were requested. A conversion that failed drops the profile; the next one builds a clean
-//! copy. The profile is removed by [`Soffice::shutdown`], which the process calls as it ends.
+//! copy. The profile is removed by [`Soffice::shutdown`], which the process calls as it ends. LibreOffice is a desktop application
+//! even headless, and several started together by processes with a queue each stall the session they all attach to, so a
+//! conversion also takes its user's turn among every process ([`Soffice::machine_turn`]).
 //!
 //! The calls block the thread of the job that makes them (every file access takes the job's proof) and run the program on a
 //! runtime of their own; a run is cancelled by setting the flag it was given.
@@ -44,6 +46,8 @@ const REGISTRY_TIMEOUT: Duration = Duration::from_secs(5);
 const RENDER_TIMEOUT: Duration = Duration::from_secs(120);
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ERROR_LOCATIONS: usize = 100;
+/// The file whose lock is the turn of a conversion among every process of the user ([`Soffice::machine_turn_file`]).
+const MACHINE_TURN: &str = "soffice.turn";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -407,10 +411,52 @@ impl Soffice {
         Ok(vec![("FONTCONFIG_FILE".to_owned(), file.display().to_string())])
     }
 
-    /// One headless conversion, queued behind the others. The profile is resolved inside the queue: a failed conversion ahead of this
-    /// one discards it, and the path it used is gone by the time this one runs.
+    /// Where the turn's file may be, in the order they are tried: under the home the process was given, which every process
+    /// started for that home shares and no other user's does (a temporary folder is neither: a shell may be given one of its
+    /// own, and `/tmp` is every user's); then the temporary folder, for a process with no home or one it cannot write to.
+    fn machine_turn_files(&self) -> Vec<PathBuf> {
+        let home = Some(&self.host.home).filter(|home| !home.as_os_str().is_empty()).map(|home| home.join(".mixdog").join(MACHINE_TURN));
+        home.into_iter().chain([self.host.temp_dir.join(MACHINE_TURN)]).collect()
+    }
+
+    /// The turn's file, made where it can be ([`Self::machine_turn_files`]).
+    fn open_machine_turn<P: WriteProof>(&self, proof: &P) -> Result<(mixdog_fsio::File, PathBuf), String> {
+        let mut refused = String::new();
+        for path in self.machine_turn_files() {
+            let made = path.parent().map_or(Ok(()), |folder| mixdog_fsio::create_dir_all(proof, folder));
+            match made.and_then(|()| OpenOptions::new().write(true).create(true).open(proof, &path)) {
+                Ok(file) => return Ok((file, path)),
+                Err(error) => refused = os_message(&error, "open", &path),
+            }
+        }
+        Err(refused)
+    }
+
+    /// The turn among every process running as this user, waited for behind whoever holds it: the lock of one file, which the
+    /// system gives up with the file however its holder ends. `None` once `cancel` is set, whether the turn was free or not:
+    /// another process may hold it for as long as its own conversion takes, and a file's lock has no wait a caller can end, so
+    /// it is asked for again at the pace a run looks at its cancellation.
+    fn machine_turn<P: WriteProof>(&self, proof: &P, cancel: Option<&AtomicBool>) -> Result<Option<mixdog_fsio::File>, String> {
+        let (file, path) = self.open_machine_turn(proof)?;
+        loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                return Ok(None);
+            }
+            match file.try_lock(proof) {
+                Ok(()) => return Ok(Some(file)),
+                Err(std::fs::TryLockError::Error(error)) => return Err(os_message(&error, "flock", &path)),
+                Err(std::fs::TryLockError::WouldBlock) => mixdog_fsio::sleep(proof, run::POLL),
+            }
+        }
+    }
+
+    /// One headless conversion, queued behind the others of this process and then of the machine. The profile is resolved inside
+    /// the queue: a failed conversion ahead of this one discards it, and the path it used is gone by the time this one runs.
     fn convert<P: WriteProof>(&self, proof: &P, program: &str, input: &Path, job: &Conversion<'_>) -> Result<RunResult, String> {
         let _turn = self.queue.enter();
+        let Some(_machine) = self.machine_turn(proof, job.cancel)? else {
+            return Ok(RunResult::Failed(job.cancelled_message.to_owned()));
+        };
         let profile = self.profiles.shared_dir(proof).map_err(|error| error.message)?;
         let mut options = RunOptions::new(job.timeout, job.timeout_message.clone(), job.cancelled_message).cancelled_by(job.cancel);
         options.env = self.font_environment(proof, &profile)?;
@@ -803,6 +849,40 @@ mod tests {
             drop(first);
         });
         assert_eq!(*lock(&served), [1, 2, 3]);
+    }
+
+    /// Two drivers stand for two processes: each has a queue of its own, and one LibreOffice at a time is kept between them by
+    /// the turn they share.
+    #[test]
+    fn a_second_process_does_not_get_the_turn_the_first_holds() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let driver = || Soffice::new(Host::new(Os::Linux, temp.path(), temp.path(), &[]));
+        let (first, second) = (driver(), driver());
+        let held = first.machine_turn(&mixdog_fsio::Unlaned, None).expect("the turn's file").expect("the first takes the turn");
+        let (asked, _) = second.open_machine_turn(&mixdog_fsio::Unlaned).expect("the turn's file");
+        assert!(matches!(asked.try_lock(&mixdog_fsio::Unlaned), Err(std::fs::TryLockError::WouldBlock)), "the turn is held");
+        drop((asked, held));
+        assert!(second.machine_turn(&mixdog_fsio::Unlaned, None).expect("the turn's file").is_some(), "the first gave the turn up");
+    }
+
+    /// A conversion whose caller gave up takes no turn, a free one included: it must not start LibreOffice.
+    #[test]
+    fn a_cancelled_conversion_takes_no_turn() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let driver = Soffice::new(Host::new(Os::Linux, temp.path(), temp.path(), &[]));
+        let cancelled = AtomicBool::new(true);
+        assert!(driver.machine_turn(&mixdog_fsio::Unlaned, Some(&cancelled)).expect("the turn's file").is_none());
+    }
+
+    /// A home that cannot hold the turn's file leaves the turn in the temporary folder: a conversion needs no more than it did.
+    #[test]
+    fn the_turn_is_kept_in_the_temporary_folder_when_the_home_cannot_hold_it() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let home = temp.path().join("home");
+        std::fs::write(&home, b"").expect("a file where the home would be");
+        let driver = Soffice::new(Host::new(Os::Linux, &home, temp.path(), &[]));
+        let (_, path) = driver.open_machine_turn(&mixdog_fsio::Unlaned).expect("the turn's file");
+        assert_eq!(path, temp.path().join(MACHINE_TURN));
     }
 }
 

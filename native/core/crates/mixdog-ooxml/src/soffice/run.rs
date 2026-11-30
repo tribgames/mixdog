@@ -21,7 +21,7 @@ pub const MAX_STDERR_CHARS: usize = 64 * 1024;
 pub const KILL_GRACE: Duration = Duration::from_secs(10);
 
 /// How often a wait looks at the cancellation flag and the clock.
-const POLL: Duration = Duration::from_millis(25);
+pub(crate) const POLL: Duration = Duration::from_millis(25);
 
 /// What a run came to: `{ ok: true }` or `{ ok: false, error }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
