@@ -214,8 +214,9 @@ export function judgeScrollEvent(input: {
     return 'pin';
   }
   if (!input.pinned || !(input.top < input.previousTop) || input.distance <= END_TOLERANCE_PX) return 'none';
-  const leave = input.inFlight ? END_TOLERANCE_PX : FOLLOW_LEAVE_PX;
-  return input.upward && (input.leftBy ?? input.distance) > leave ? 'unpin' : 'restore';
+  // A held view has left wherever it stands past the end tolerance: nothing is put back under the hand.
+  const left = input.inFlight || (input.leftBy ?? input.distance) > FOLLOW_LEAVE_PX;
+  return input.upward && left ? 'unpin' : 'restore';
 }
 
 /** Does a finger lift need its own judgement of the scroll it ended? Only a
