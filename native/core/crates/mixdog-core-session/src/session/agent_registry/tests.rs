@@ -2533,7 +2533,7 @@ fn a_child_that_outlives_its_deadline_fails_the_test() {
         command.arg("30");
         command
     };
-    let _ = output_within(command, std::time::Duration::from_secs(1), "a sleeping child");
+    let _ = output_within(command, std::time::Duration::from_millis(100), "a sleeping child");
 }
 /// The production keeper reads its table once: later reads are memory, current with its own writes.
 #[tokio::test]
@@ -3273,6 +3273,7 @@ async fn crowd_rig() -> Crowd {
     let owned = json!({ "parentSessionId": lead, "ownerSessionId": lead });
     let mut scopes = vec![scope_of(&lead)];
     let mut running = Vec::new();
+    let mut stored = Vec::with_capacity(800);
     for i in 0..300 {
         let busy = i < 30;
         let tag = if busy { format!("r{i}") } else { format!("d{i}") };
@@ -3298,15 +3299,17 @@ async fn crowd_rig() -> Crowd {
         }
         let mut header = session(&id, &tag, &at(created), Value::Object(fields));
         header.insert("worker".into(), Value::Object(row));
-        put_stored(&core, &id, header).await;
+        stored.push((id, header));
     }
     for i in 0..500 {
         let id = format!("sess_gone_{i}");
         let gone = obj(json!({ "tombstone": tombstone(&format!("g{i}"), &at(NOW - HOUR - i), owned.clone()) }));
         let mut header = obj(json!({ "createdAt": at(NOW - 4 * HOUR) }));
         header.insert("worker".into(), Value::Object(without_row(&gone).unwrap()));
-        put_stored(&core, &id, header).await;
+        stored.push((id, header));
     }
+    let core_ref = &core;
+    futures::future::join_all(stored.into_iter().map(|(id, header)| async move { put_stored(core_ref, &id, header).await })).await;
     core.written().await;
     eprintln!("[crowd] the data set was written in {:?}", began.elapsed());
     Crowd { core, _dir: dir, scopes, running }

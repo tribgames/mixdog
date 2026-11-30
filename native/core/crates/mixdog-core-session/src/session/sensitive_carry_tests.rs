@@ -567,18 +567,20 @@ async fn a_quit_ends_the_owed_rewrites_between_sessions_and_the_next_start_rewri
 }
 
 /// The search copy of a test: tells every session dropped and every one indexed again. `.1`: what a drop answers (`None`
-/// refuses it, `Some(deleted)` confirms it); `.3`: how many indexing attempts of a session answer "not readable yet".
-struct Copy(Mutex<Vec<String>>, Option<bool>, Mutex<Vec<String>>, usize);
+/// refuses it, `Some(deleted)` confirms it); `.3`: how many indexing attempts of a session answer "not readable yet";
+/// `.4`: wakes waiters after each invalidate or reindex call is recorded.
+struct Copy(Mutex<Vec<String>>, Option<bool>, Mutex<Vec<String>>, usize, tokio::sync::Notify);
 
 impl Copy {
     fn dropping(deleted: Option<bool>, unread: usize) -> Arc<Self> {
-        Arc::new(Self(Mutex::default(), deleted, Mutex::default(), unread))
+        Arc::new(Self(Mutex::default(), deleted, Mutex::default(), unread, tokio::sync::Notify::new()))
     }
 }
 
 impl super::store::SearchCopy for Copy {
     fn invalidate(&self, session: &str) -> futures::future::BoxFuture<'static, Result<bool, String>> {
         self.0.lock().expect("copies").push(session.to_owned());
+        self.4.notify_waiters();
         let dropped = self.1;
         Box::pin(async move { dropped.ok_or_else(|| "the search copy is unavailable".to_owned()) })
     }
@@ -587,6 +589,8 @@ impl super::store::SearchCopy for Copy {
         let mut tried = self.2.lock().expect("reindexed");
         tried.push(session.to_owned());
         let readable = tried.len() > self.3;
+        drop(tried);
+        self.4.notify_waiters();
         Box::pin(async move { Ok(readable) })
     }
 }
@@ -601,17 +605,6 @@ async fn one_owed(tokens: LaneTokens) -> (tempfile::TempDir, SqliteStore) {
     assert!(marks.remember("t", &[fill(CODE)]));
     threads.projected().await;
     (data, index)
-}
-
-/// Polls `done` until it holds (each poll a short wait), or fails the test.
-async fn eventually(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..500 {
-        if done() {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    panic!("{what}");
 }
 
 /// The settlement is written before the release: a session whose settlement cannot be written stays withheld (its reads
@@ -667,7 +660,7 @@ async fn a_search_copy_stays_owed_and_unsearched_until_it_is_confirmed_gone() {
     let refusing = Copy::dropping(None, 0);
     let stop = CancellationToken::new();
     let discharge = tokio::spawn(threads.clone().discharge_search_debt(refusing.clone(), stop.clone()));
-    eventually("the discharge tries the copy", || !refusing.0.lock().expect("copies").is_empty()).await;
+    crate::eventually_on!(&[&refusing.4], || (!refusing.0.lock().expect("copies").is_empty()).then_some(())).await;
     stop.cancel();
     discharge.await.expect("the discharge ends at the stop");
     assert_eq!(threads.search_withheld(), ["t"], "an unconfirmed copy is still owed");
@@ -681,11 +674,11 @@ async fn a_search_copy_stays_owed_and_unsearched_until_it_is_confirmed_gone() {
     let dropping = Copy::dropping(Some(true), 1);
     let stop = CancellationToken::new();
     let discharge = tokio::spawn(threads.clone().discharge_search_debt(dropping.clone(), stop.clone()));
-    eventually("the debt is discharged", || threads.search_withheld().is_empty()).await;
-    eventually("the new copy is tried", || dropping.2.lock().expect("reindexed").len() == 1).await;
+    crate::eventually_on!(&[&dropping.4], || (dropping.2.lock().expect("reindexed").len() == 1).then_some(())).await;
+    assert!(threads.search_withheld().is_empty(), "the debt is discharged");
     assert!(!debt.exists(), "the debt left the journal");
     threads.tell_released();
-    eventually("a later release tries the unread copy again", || dropping.2.lock().expect("reindexed").len() == 2).await;
+    crate::eventually_on!(&[&dropping.4], || (dropping.2.lock().expect("reindexed").len() == 2).then_some(())).await;
     threads.tell_released();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     stop.cancel();
@@ -783,7 +776,14 @@ async fn a_debt_with_no_copy_kept_is_discharged_without_indexing_again() {
     let absent = Copy::dropping(Some(false), 0);
     let stop = CancellationToken::new();
     let discharge = tokio::spawn(threads.clone().discharge_search_debt(absent.clone(), stop.clone()));
-    eventually("the debt is discharged", || threads.search_withheld().is_empty()).await;
+    crate::eventually_on!(&[&absent.4], || (!absent.0.lock().expect("copies").is_empty()).then_some(())).await;
+    // `search_discharged` runs after `invalidate` returns `Ok(false)` with no `reindex` call or test-visible notify after it.
+    super::testing::awaiting(|| "the debt is discharged".to_owned(), async {
+        while !threads.search_withheld().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     threads.tell_released();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     stop.cancel();

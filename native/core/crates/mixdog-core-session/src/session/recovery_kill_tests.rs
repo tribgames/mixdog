@@ -333,6 +333,22 @@ async fn a_recovery_in_a_fork_leaves_the_rows_of_the_recovered_parent_alone() {
     assert_eq!(said(&heir_rows[..4]), said(&parent_rows), "the parent's rows come first, as they were");
     assert!(heir_rows.iter().chain(&parent_rows).all(|row| row.pointer("/meta/restartRecovery").is_none()), "no read shows the stored mark");
 }
+/// A copy of a killed child's data folder: each pass of a kill matrix starts from the same stored state.
+#[allow(clippy::disallowed_methods, reason = "test fixture copies a killed child's data directory for each pass")]
+fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).expect("create target dir");
+    for entry in std::fs::read_dir(src).expect("read source dir") {
+        let entry = entry.expect("dir entry");
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if entry.file_type().expect("file type").is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).expect("copy file");
+        }
+    }
+}
+
 /// The kill points are every boundary a kill can leave the store at, three kinds (`CommitPoint`): before a commit's batch reaches the
 /// store, after the store acknowledged it, and between two records of one batch. The last kind is needed: the store's format
 /// (`mixdog-store/FORMAT.md` §7, "a crash is recovered automatically") keeps every complete frame of a batch the crash cut, so a
@@ -342,10 +358,12 @@ async fn a_recovery_in_a_fork_leaves_the_rows_of_the_recovered_parent_alone() {
 /// position, and each is killed at here: the next open finishes the recovery with no row missing or doubled.
 #[test]
 fn a_kill_at_any_write_of_a_recovery_leaves_it_to_finish_at_the_next_open() {
+    let seeded = tempfile::tempdir().expect("seed data dir");
+    let Ended::Held(thread) = run_child(seeded.path(), "seed", None, None) else { panic!("the seed holds") };
     let mut killed_at = 0;
     for point in 0..64 {
         let dir = tempfile::tempdir().expect("data dir");
-        let Ended::Held(thread) = run_child(dir.path(), "seed", None, None) else { panic!("the seed holds") };
+        copy_dir(seeded.path(), dir.path());
         let ended = run_child(dir.path(), "recover", Some(point), Some(&thread));
         killed_at += usize::from(matches!(ended, Ended::Held(_)));
         assert!(matches!(run_child(dir.path(), "verify", None, Some(&thread)), Ended::Done));
@@ -363,17 +381,19 @@ fn a_child_that_does_not_leave_after_its_result_is_ended_by_the_parent() {
     let dir = tempfile::tempdir().expect("data dir");
     assert!(matches!(run_child(dir.path(), "linger", None, None), Ended::Done));
 }
-/// A recovery killed at point `first`, then the recovery of that killed again at each of its own points, each pair on a thread
-/// seeded anew: the open after the second kill finishes the recovery with each row once. How many second kills cut a write;
-/// `None` when the first recovery has no point `first` (it ended before it).
+/// A recovery killed at point `first`, then the recovery of that killed again at each of its own points, each pair on a fresh
+/// copy of the post-first-kill data directory: the open after the second kill finishes the recovery with each row once. How many
+/// second kills cut a write; `None` when the first recovery has no point `first` (it ended before it).
 fn second_kills_after(first: usize) -> Option<usize> {
+    let after_first = tempfile::tempdir().expect("first-kill data dir");
+    let Ended::Held(thread) = run_child(after_first.path(), "seed", None, None) else { panic!("the seed holds") };
+    if !matches!(run_child(after_first.path(), "recover", Some(first), Some(&thread)), Ended::Held(_)) {
+        return None;
+    }
     let mut pairs = 0;
     for second in 0..64 {
         let dir = tempfile::tempdir().expect("data dir");
-        let Ended::Held(thread) = run_child(dir.path(), "seed", None, None) else { panic!("the seed holds") };
-        if !matches!(run_child(dir.path(), "recover", Some(first), Some(&thread)), Ended::Held(_)) {
-            return None;
-        }
+        copy_dir(after_first.path(), dir.path());
         let again = run_child(dir.path(), "recover", Some(second), Some(&thread));
         pairs += usize::from(matches!(again, Ended::Held(_)));
         assert!(matches!(run_child(dir.path(), "verify", None, Some(&thread)), Ended::Done));
