@@ -5,6 +5,8 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+## v1.5.1 - 2026-11-30
+
 ### Modifications
 
 - Les erreurs affichent désormais un titre court et la prochaine étape, avec le texte d'origine sous « Afficher les détails » ; les états transitoires ne sont plus affichés comme des erreurs.

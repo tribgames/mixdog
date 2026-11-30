@@ -5,6 +5,8 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+## v1.5.1 - 2026-11-30
+
 ### Changes
 
 - Errors now show a short headline and the next step, with the original text under "Show details"; passing states are no longer shown as errors.

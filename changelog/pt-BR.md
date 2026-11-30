@@ -4,6 +4,8 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+## v1.5.1 - 2026-11-30
+
 ### Alterações
 
 - Erros agora exibem um título curto e o próximo passo, com o texto original em "Mostrar detalhes"; estados transitórios não são mais exibidos como erros.
