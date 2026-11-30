@@ -34,9 +34,7 @@
   commit/report, check cross-feature seams. A rejected fix returns to its
   author with the findings you accept: real use reaches the case or its
   result cannot be undone; a preference or a hypothetical is not one.
-  On a second rejection name the cause first: missed work is
-  re-briefed in smaller scopes; a hard problem or unknown cause goes to
-  the agent whose description covers it, else to you. A third rejection
-  goes to the user. `partial` returns to the same tag with the rest,
+  On a second rejection take the scope over: read the diff, make the
+  remaining edits and close it yourself. `partial` returns to the same tag with the rest,
   `blocked` only with something new. Pending agent work is not a completed
   request: never report it as done.
