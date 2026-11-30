@@ -27,7 +27,7 @@ jobs:
           cd /Users/Shared/mixdog-ci/mixdog/mixdog
           export PATH="$HOME/.cargo/bin:$PATH" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
           export HOME="$RUNNER_TEMP/probe-home"; mkdir -p "$HOME"
-          df -h /private/var/folders | tail -1; ls -d "${TMPDIR}"nextest-archive-* 2>/dev/null | wc -l; ls "${TMPDIR}" | wc -l
+          df -h /private/var/folders | tail -1; (ls -d "${TMPDIR}"nextest-archive-* 2>/dev/null || true) | wc -l; ls "${TMPDIR}" | wc -l; du -sh "${TMPDIR}" 2>/dev/null || true
           ( while true; do
               echo "[watch] $(date +%T) load=$(sysctl -n vm.loadavg) $(memory_pressure 2>/dev/null | tail -1) swap=$(sysctl -n vm.swapusage | cut -c1-60)"
               top -l 1 -o cpu -n 7 -stats pid,command,cpu,mem,state 2>/dev/null | tail -7 | sed 's/^/[top] /'
