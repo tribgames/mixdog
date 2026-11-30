@@ -91,9 +91,10 @@ pub struct VerticalMetrics {
 
 /// A parsed face: what was read from it, and its bytes (shared by the faces of a collection). A face found by a scan
 /// keeps its path and no bytes; they are read the first time the face is used ([`Face::ensure_loaded`]), so a scan of
-/// every font of the machine does not hold them all in memory.
+/// every font of the machine does not hold them all in memory. The faces of one scanned file share the place the bytes
+/// are read into: the file is read once, whichever of them is used first.
 pub struct Face {
-    data: OnceLock<Arc<[u8]>>,
+    data: Arc<OnceLock<Arc<[u8]>>>,
     path: Option<PathBuf>,
     index: u32,
     pub family: String,
@@ -250,7 +251,7 @@ impl Face {
             instances,
             index,
             path: None,
-            data: OnceLock::new(),
+            data: Arc::default(),
         })
     }
 
@@ -288,10 +289,12 @@ impl Face {
     /// read the first time a face is used ([`Face::ensure_loaded`]).
     pub fn scanned_at(path: &Path, data: &[u8]) -> Result<Vec<Self>, FontError> {
         let count = ttf_parser::fonts_in_collection(data).unwrap_or(1);
+        let file: Arc<OnceLock<Arc<[u8]>>> = Arc::default();
         (0..count)
             .map(|index| {
                 let mut face = Self::describe(data, index)?;
                 face.path = Some(path.to_path_buf());
+                face.data = Arc::clone(&file);
                 Ok(face)
             })
             .collect()
@@ -351,7 +354,7 @@ impl Face {
     /// A face with no font data and the given family: tests of the registry and of matching only.
     pub(crate) fn stub(family: &str) -> Self {
         Self {
-            data: OnceLock::new(),
+            data: Arc::default(),
             path: None,
             index: 0,
             family: family.to_owned(),

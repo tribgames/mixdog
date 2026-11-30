@@ -92,9 +92,11 @@ fn a_directory_scan_lists_every_collection_member_once_and_loads_no_bytes() {
         assert_eq!(registry.face(id).path(), Some(path.as_path()));
         assert!(registry.face(id).bytes().is_none(), "a scan keeps no font bytes");
     }
-    assert_eq!(registry.face(1).ensure_loaded(&Unlaned).unwrap().as_ref(), bytes.as_slice());
+    let loaded = std::sync::Arc::clone(registry.face(1).ensure_loaded(&Unlaned).unwrap());
+    assert_eq!(loaded.as_ref(), bytes.as_slice());
     assert!(registry.face(1).parsed().unwrap().glyph_index('A').is_some());
-    assert!(registry.face(0).bytes().is_none(), "using one face does not load its neighbours' files");
+    let neighbour = registry.face(0).ensure_loaded(&Unlaned).unwrap();
+    assert!(std::sync::Arc::ptr_eq(neighbour, &loaded), "the members of one file share its bytes: the file is read and held once");
     let mut aliased = Registry::new();
     assert_eq!(aliased.register_bytes(&path, bytes, Some("Collection")).unwrap(), vec![0, 1]);
     assert_eq!(aliased.family("Collection"), Some(&[0, 1][..]));
