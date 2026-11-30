@@ -107,10 +107,15 @@ pub fn resolve_voice_runtime(data_dir: &Path, manifest: &RuntimeManifest) -> Voi
     let whisper_root = data_dir.join("voice-runtime");
     let active = active_name(&whisper_root);
     let prefix = format!("whisper-{}-", manifest.version);
-    let stale = active.as_deref().is_some_and(|name| !name.starts_with(&prefix));
+    let stale = active.as_deref().is_some_and(|name| !manifest.variants.iter().any(|(id, _)| name.strip_prefix(&prefix) == Some(id.as_str())));
+    // The variant is read whatever version the name carries: a runtime an app update left behind
+    // the manifest keeps transcribing until the install path replaces it.
     let whisper_cmd = active.as_deref().and_then(|name| {
-        let variant = name.strip_prefix(&prefix)?;
-        let executable = &manifest.variants.iter().find(|(id, _)| id == variant)?.1;
+        let installed = name.strip_prefix("whisper-")?;
+        // One directory name: a version may carry a hyphen (`1.10.2-mixdog.1`), never a path separator.
+        let one_name = |version: &str| !version.is_empty() && !version.contains(['/', '\\']);
+        let version_of = |id: &str| installed.strip_suffix(id)?.strip_suffix('-');
+        let executable = &manifest.variants.iter().find(|(id, _)| version_of(id).is_some_and(one_name))?.1;
         let path = whisper_root.join(name).join(executable);
         has_data(&path).then_some(path)
     });
@@ -234,6 +239,21 @@ mod tests {
         assert_eq!(info.model, "ggml.bin");
         assert_eq!(info.model_bytes, 6);
         assert_eq!(info.ffmpeg_version, "6.1.1-mixdog.1");
+    }
+
+    #[test]
+    fn a_runtime_older_than_the_manifest_stays_installed_and_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        put(&d.join("voice-runtime/active-version"), b"whisper-1.9.0-vulkan");
+        put(&d.join("voice-runtime/whisper-1.9.0-vulkan/Release/whisper-cli"), b"x");
+        put(&d.join("voice-runtime/whisper-1.9.0-vulkan/Release").join(SERVER_NAME), b"x");
+        put(&d.join("voice/models/ggml.bin"), b"123456");
+        put(&d.join("ffmpeg-runtime/active-version"), b"ffmpeg-6.1.1-mixdog.1");
+        put(&d.join("ffmpeg-runtime/ffmpeg-6.1.1-mixdog.1/ffmpeg"), b"x");
+        let rt = resolve_voice_runtime(d, &manifest());
+        assert!(rt.installed && rt.stale, "{rt:?}");
+        assert_eq!(voice_runtime_info(&rt, &manifest()).runtime_version, "1.9.0");
     }
 
     #[test]

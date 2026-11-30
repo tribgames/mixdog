@@ -187,7 +187,7 @@ impl VoiceSetup {
             Ok(runtime) => runtime,
             Err(error) => return ToggleResult::Failed(format!("Voice setup failed: {error}")),
         };
-        if current && runtime.installed {
+        if current && runtime.installed && !runtime.stale {
             return ToggleResult::Enabled(true);
         }
         if self.busy.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
@@ -282,6 +282,27 @@ mod tests {
         assert_eq!(*installer.seen.lock().unwrap(), vec![Missing { whisper: true, model: true, ffmpeg: true }]);
         assert_eq!(*store.0.lock().unwrap(), vec![true]);
         assert_eq!(setup.status().await["components"], json!({"whisper": true, "model": true, "ffmpeg": true}));
+    }
+
+    #[tokio::test]
+    async fn turning_on_what_is_already_on_replaces_a_runtime_older_than_the_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path());
+        let mut newer = manifest();
+        newer.version = "9.9.9".into();
+        let pipeline = Arc::new(VoicePipeline::new(
+            dir.path().to_owned(),
+            newer,
+            Arc::new(Fixed(json!({ "enabled": true }))),
+            Arc::new(FakeEngine::default()),
+            Arc::new(FakeTools::default()),
+            mixdog_rt::testing::tokens().durability_io,
+        ));
+        let installer = Arc::new(Installer { dir: dir.path().to_owned(), seen: Mutex::default(), off_during: None });
+        let setup = VoiceSetup::new(pipeline, Arc::new(Store(Mutex::default())), installer.clone());
+        assert_eq!(setup.status().await["installed"], true);
+        assert_eq!(setup.toggle(Some(true)).await, ToggleResult::Enabled(true));
+        assert_eq!(*installer.seen.lock().unwrap(), vec![Missing { whisper: true, model: false, ffmpeg: false }]);
     }
 
     #[tokio::test]
