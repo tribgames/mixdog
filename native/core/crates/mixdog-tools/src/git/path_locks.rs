@@ -14,6 +14,94 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 static LOCKS: Mutex<Option<HashMap<String, Arc<Semaphore>>>> = Mutex::new(None);
+#[cfg(test)]
+static WAITER_COUNTS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+#[cfg(test)]
+static WAITERS_CHANGED: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn waiters_notify() -> &'static tokio::sync::Notify {
+    WAITERS_CHANGED.get_or_init(tokio::sync::Notify::new)
+}
+
+#[cfg(test)]
+struct WaiterGuard {
+    key: String,
+}
+
+#[cfg(test)]
+impl WaiterGuard {
+    fn enter(key: &str) -> Self {
+        let mut counts = WAITER_COUNTS.lock().expect("path lock waiters");
+        *counts.get_or_insert_with(HashMap::new).entry(key.to_owned()).or_insert(0) += 1;
+        drop(counts);
+        waiters_notify().notify_waiters();
+        Self { key: key.to_owned() }
+    }
+}
+
+#[cfg(test)]
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        let mut counts = WAITER_COUNTS.lock().expect("path lock waiters");
+        if let Some(map) = counts.as_mut()
+            && let Some(count) = map.get_mut(&self.key)
+        {
+            *count -= 1;
+            if *count == 0 {
+                map.remove(&self.key);
+            }
+        }
+        drop(counts);
+        waiters_notify().notify_waiters();
+    }
+}
+
+/// The permit of `semaphore`. A test build counts the wait as a waiter of `key` from its first pending poll until it ends.
+async fn acquire(key: &str, semaphore: Arc<Semaphore>) -> Result<OwnedSemaphorePermit, tokio::sync::AcquireError> {
+    #[cfg(not(test))]
+    {
+        let _ = key;
+        semaphore.acquire_owned().await
+    }
+    #[cfg(test)]
+    {
+        let acquire = semaphore.acquire_owned();
+        tokio::pin!(acquire);
+        let mut waiting: Option<WaiterGuard> = None;
+        std::future::poll_fn(|cx| {
+            let polled = std::future::Future::poll(acquire.as_mut(), cx);
+            if polled.is_pending() && waiting.is_none() {
+                waiting = Some(WaiterGuard::enter(key));
+            }
+            polled
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn wait_for_path_lock_waiters(path: &Path, expected: usize) {
+    let key = path_key(path);
+    let notify = waiters_notify();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let changed = notify.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let waiters = {
+                let counts = WAITER_COUNTS.lock().expect("path lock waiters");
+                counts.as_ref().and_then(|m| m.get(&key)).copied().unwrap_or(0)
+            };
+            if waiters >= expected {
+                return;
+            }
+            changed.await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("path lock for {} did not reach {expected} waiter(s)", path.display()));
+}
 
 /// Holds the locks of its paths until dropped.
 #[must_use = "the paths stay locked while the guard lives"]
@@ -59,8 +147,9 @@ pub async fn lock_paths(paths: &[&Path], cancel: &CancellationToken) -> Option<P
         };
         // Pushed before the wait so a cancelled wait still releases its map entry.
         held.push(Held { key, semaphore: semaphore.clone(), permit: None });
+        let waited = &held[held.len() - 1].key;
         let permit = tokio::select! {
-            permit = semaphore.acquire_owned() => permit.ok()?,
+            permit = acquire(waited, semaphore) => permit.ok()?,
             () = cancel.cancelled() => return None,
         };
         if let Some(last) = held.last_mut() {

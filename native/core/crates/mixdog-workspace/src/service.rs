@@ -755,15 +755,23 @@ mod serverdownload_calls {
         let begun = call(&service, "transfer/serverDownload/begin", begin_params(&downloads, "s1", "x.bin")).await.unwrap();
         let id = begun["downloadId"].as_str().unwrap();
         assert_eq!(parts(&downloads), 1);
+        let discarded = service.server_downloads.discarded().notified();
+        tokio::pin!(discarded);
+        discarded.as_mut().enable();
         assert_eq!(call(&service, "transfer/serverDownload/abort", json!({ "downloadId": id })).await.unwrap(), json!(true));
         assert_eq!(call(&service, "transfer/serverDownload/abort", json!({ "downloadId": id })).await.unwrap(), json!(false));
-        for _ in 0..100 {
-            if parts(&downloads) == 0 {
-                return;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if parts(&downloads) == 0 {
+                    return;
+                }
+                discarded.as_mut().await;
+                discarded.set(service.server_downloads.discarded().notified());
+                discarded.as_mut().enable();
             }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        panic!("the part file is still there");
+        })
+        .await
+        .expect("the part file is still there");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -8,6 +8,7 @@ const DEADLINE: Duration = Duration::from_secs(30);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unconfirmed_foreground_kill_keeps_the_owner_busy_until_the_command_exits() {
     let rig = rig();
+    rig.runtime.set_kill_verify(Duration::from_millis(10));
     rig.processes.refuse_kill.store(true, SeqCst);
     let call = ctx(&rig, "u1");
     let (owner, cancel) = (call.thread_id.clone(), call.cancel.clone());
@@ -61,6 +62,7 @@ async fn the_shutdown_during_the_unconfirmed_wait_leaves_the_folder_reserved() {
     for case in cases.as_array().unwrap() {
         let name = case["case"].as_str().unwrap();
         let rig = rig();
+        rig.runtime.set_kill_verify(Duration::from_millis(10));
         rig.processes.refuse_kill.store(true, SeqCst);
         let call = ctx(&rig, "u1");
         let (owner, cancel) = (call.thread_id.clone(), call.cancel.clone());

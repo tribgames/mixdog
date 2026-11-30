@@ -458,18 +458,27 @@ mod tests {
         assert_eq!(std::fs::read(third).unwrap(), b"two");
         assert!(parts(dir.path()).is_empty());
     }
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn an_idle_download_expires_with_its_part() {
         let dir = tempfile::tempdir().unwrap();
         let downloads = ServerDownloads::with_idle(1 << 20, Duration::from_millis(60), lanes());
+        let discarded = downloads.discarded.notified();
+        tokio::pin!(discarded);
+        discarded.as_mut().enable();
         let begun = downloads.begin(Arc::new(Fake::of(b"0123")), dir.path(), "/srv", "x").await.unwrap();
         assert_eq!(parts(dir.path()).len(), 1);
-        for _ in 0..100 {
-            if parts(dir.path()).is_empty() {
-                break;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if parts(dir.path()).is_empty() {
+                    return;
+                }
+                discarded.as_mut().await;
+                discarded.set(downloads.discarded.notified());
+                discarded.as_mut().enable();
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        })
+        .await
+        .expect("idle download discarded");
         assert!(parts(dir.path()).is_empty());
         assert!(downloads.step(&begun.download_id).await.unwrap_err().message.contains("gone"));
     }
@@ -478,13 +487,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let downloads = ServerDownloads::new(1 << 20, lanes());
         let begun = downloads.begin(Arc::new(Fake::of(b"0123")), dir.path(), "/srv", "x").await.unwrap();
+        let discarded = downloads.discarded.notified();
+        tokio::pin!(discarded);
+        discarded.as_mut().enable();
         assert!(downloads.abort(&begun.download_id));
-        for _ in 0..100 {
-            if parts(dir.path()).is_empty() {
-                break;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if parts(dir.path()).is_empty() {
+                    return;
+                }
+                discarded.as_mut().await;
+                discarded.set(downloads.discarded.notified());
+                discarded.as_mut().enable();
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        })
+        .await
+        .expect("aborted download discarded");
         assert!(parts(dir.path()).is_empty());
         assert!(!downloads.abort(&begun.download_id));
         assert!(downloads.step(&begun.download_id).await.is_err());
@@ -567,6 +585,8 @@ pub struct ServerDownloads {
     lanes: Lanes,
     downloads: Mutex<HashMap<String, Download>>,
     finished: Mutex<FinishedDownloads>,
+    #[cfg(test)]
+    discarded: tokio::sync::Notify,
 }
 impl ServerDownloads {
     pub fn new(max_bytes: u64, lanes: Lanes) -> Arc<Self> {
@@ -585,7 +605,14 @@ impl ServerDownloads {
             lanes,
             downloads: Mutex::default(),
             finished: Mutex::new(FinishedDownloads::new(max_finished)),
+            #[cfg(test)]
+            discarded: tokio::sync::Notify::new(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn discarded(&self) -> &tokio::sync::Notify {
+        &self.discarded
     }
 
     async fn on_lane<R: Send + 'static>(&self, job: impl FnOnce() -> WsResult<R> + Send + 'static) -> WsResult<R> {
@@ -625,6 +652,8 @@ impl ServerDownloads {
                 Ok(())
             })
             .await;
+        #[cfg(test)]
+        self.discarded.notify_waiters();
     }
 
     pub async fn begin(&self, reader: Arc<dyn RemoteFileReader>, downloads_dir: &Path, root: &str, rel: &str) -> WsResult<Begun> {

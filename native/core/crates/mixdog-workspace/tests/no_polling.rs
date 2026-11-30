@@ -47,7 +47,15 @@ fn request(method: &'static str, params: Value) -> CoreRequest {
     CoreRequest { method: Method(method), params, op: None, ctx: CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new()) }
 }
 
-async fn idle_run(idle: Duration) {
+struct EditorRig {
+    _dir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    tokens: mixdog_rt::LaneTokens,
+    _service: Arc<WorkspaceService>,
+    conn: MockConnection,
+}
+
+async fn setup_editor() -> EditorRig {
     let tokens = mixdog_rt::testing::tokens();
     let dir = tempfile::tempdir().unwrap();
     let base = canonical(dir.path()).unwrap();
@@ -74,6 +82,14 @@ async fn idle_run(idle: Duration) {
     })
     .unwrap();
     service.catalog().add(&root.to_string_lossy(), &CancellationToken::new(), None).await.unwrap();
+    // NTFS defers parent-directory metadata updates after file creation until the directory is
+    // enumerated; listing the setup folders before `fs/watch` flushes them so `search/update`'s
+    // walk does not emit a delayed `fs/changed` frame into the idle window.
+    for folder in [root.clone(), root.join("src"), root.join(".mixdog")] {
+        if let Ok(entries) = std::fs::read_dir(&folder) {
+            for _ in entries {}
+        }
+    }
     let conn = MockConnection::new(ConnectionId(1), limits);
 
     let Reply::Subscribe(watch) =
@@ -96,10 +112,21 @@ async fn idle_run(idle: Duration) {
     };
     assert!(opened["transferId"].is_string());
 
-    // The editor is "open": everything above has settled. From here on no lane job may start. File-system calls made outside a
-    // lane job (the notify backend's watch thread, the store's writer thread) are not counted.
-    mixdog_rt::time::sleep(Duration::from_secs(2)).await;
+    // Wait for every setup frame (both feed snapshots plus the initial search update and completion)
+    // before opening the idle window.
+    mixdog_rt::time::timeout(
+        Duration::from_secs(15),
+        conn.drain_text_until(|texts| {
+            texts.iter().any(|f| f.starts_with("s-fs:") && f.contains("feed/snapshot"))
+                && texts.iter().any(|f| f.starts_with("s-search:") && f.contains("feed/snapshot"))
+                && texts.iter().any(|f| f.starts_with("s-search:") && f.contains("search/updated"))
+                && texts.iter().any(|f| f.starts_with("s-search:") && f.contains("search/completed"))
+        }),
+    )
+    .await
+    .expect("setup frames arrive within 15 s");
     conn.drain_text();
+
     // Calibration: a stat run through the crate's entry point shows in the counter, so a zero below
     // means something.
     let calibrate = job_snapshot();
@@ -111,27 +138,46 @@ async fn idle_run(idle: Duration) {
     .unwrap()
     .unwrap();
     assert_eq!(job_snapshot().started, calibrate.started + 1, "the counter cannot see a lane job");
+
+    EditorRig { _dir: dir, root, tokens, _service: service, conn }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_lane_job_runs_while_idle() {
+    let seconds: u64 = std::env::var("MIXDOG_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+    let idle = Duration::from_secs(seconds);
+    let rig = setup_editor().await;
+    let _ = &rig.tokens;
+
     let open = job_snapshot();
     mixdog_rt::time::sleep(idle).await;
     let close = job_snapshot();
     if let Some(violation) = idle_window_violation(open, close) {
         panic!("{violation} over an idle window of {idle:?}: a lane job polls");
     }
-    assert!(conn.drain_text().is_empty(), "frames arrived while idle");
+    let unexpected = rig.conn.drain_text();
+    assert!(unexpected.is_empty(), "frames arrived while idle: {unexpected:?}");
+    eprintln!("idle {idle:?}: 0 lane jobs started");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn external_writes_are_pushed_without_lane_jobs() {
+    let rig = setup_editor().await;
 
     // An external write is pushed, not found by a poll: no lane job runs between the write and the frame, and the frame follows
     // the chain of the OS watch: the backend's callback named the written file, the worker took that event from its queue, the
-    // worker handed a batch naming it to the sink, and only then did this loop find the frame.
-    mixdog_workspace::watcher::await_backend_event(&root.join("src/main.rs"));
+    // worker handed a batch naming it to the sink, and only then did the connection receive the frame.
+    mixdog_workspace::watcher::await_backend_event(&rig.root.join("src/main.rs"));
     let before_write = job_snapshot();
     let started = Instant::now();
-    std::fs::write(root.join("src/main.rs"), "fn main() { /* edited */ }\n").unwrap();
-    let found = loop {
-        if conn.drain_text().iter().any(|f| f.contains("fs/changed") && f.contains("main.rs")) {
-            break Instant::now();
-        }
-        mixdog_rt::time::sleep(Duration::from_millis(5)).await;
-    };
+    std::fs::write(rig.root.join("src/main.rs"), "fn main() { /* edited */ }\n").unwrap();
+    mixdog_rt::time::timeout(
+        Duration::from_secs(15),
+        rig.conn.drain_text_until(|texts| texts.iter().any(|f| f.contains("fs/changed") && f.contains("main.rs"))),
+    )
+    .await
+    .expect("fs/changed frame for main.rs within 15 s");
+    let found = Instant::now();
     if let Some(violation) = idle_window_violation(before_write, job_snapshot()) {
         panic!("{violation} between the external write and its fs/changed: the change was found by a lane job, not pushed");
     }
@@ -150,12 +196,6 @@ async fn idle_run(idle: Duration) {
     let since = |at: Instant| at.saturating_duration_since(started);
     let (heard, taken, pushed) = (since(told), since(took), since(handed));
     eprintln!(
-        "idle {idle:?}: 0 lane jobs started; external write pushed after {latency:?} (heard from the OS after {heard:?}, taken by the worker after {taken:?}, batch pushed after {pushed:?})"
+        "external write pushed after {latency:?} (heard from the OS after {heard:?}, taken by the worker after {taken:?}, batch pushed after {pushed:?})"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn no_lane_job_runs_while_idle_and_external_writes_are_pushed() {
-    let seconds: u64 = std::env::var("MIXDOG_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
-    idle_run(Duration::from_secs(seconds)).await;
 }

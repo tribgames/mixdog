@@ -216,6 +216,8 @@ pub struct FileGrantStore {
     cancel: mixdog_rt::CancellationToken,
     /// Epoch ms stamped on a grant or audit line that carries none.
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    #[cfg(test)]
+    corrupt_waiting: tokio::sync::Notify,
 }
 
 impl FileGrantStore {
@@ -240,6 +242,8 @@ impl FileGrantStore {
             durability,
             writes: mixdog_rt::Gate::new(),
             cancel: mixdog_rt::CancellationToken::new(),
+            #[cfg(test)]
+            corrupt_waiting: tokio::sync::Notify::new(),
         })
     }
 
@@ -252,6 +256,8 @@ impl FileGrantStore {
             Read::Table(table) => Ok(table),
             Read::Missing => Ok(GrantTable::default()),
             Read::Corrupt => {
+                #[cfg(test)]
+                self.corrupt_waiting.notify_waiters();
                 let _order = self.writes.enter(&self.cancel).await.map_err(|_| cancelled())?;
                 let path = self.grants_path.clone();
                 run(self.durability, move |lane| load_locked(lane, &path)).await
@@ -512,11 +518,14 @@ mod tests {
         let store = store_in(dir.path());
         // A writer holds the order while the reader looks at the damaged file.
         let order = store.writes.enter(&store.cancel).await.expect("writer order");
+        let waiting = store.corrupt_waiting.notified();
+        tokio::pin!(waiting);
+        waiting.as_mut().enable();
         let reader = {
             let store = store.clone();
             tokio::spawn(async move { store.mode_for("bot", &comment(), false).await })
         };
-        mixdog_rt::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await.expect("reader reached writer order");
         assert!(!reader.is_finished(), "the reader waits for the writer order");
         let mut repaired = GrantTable::default();
         repaired.grant("bot", &comment(), ApprovalRemember::Agent, "", 1);

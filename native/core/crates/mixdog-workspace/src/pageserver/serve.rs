@@ -295,6 +295,16 @@ mod tests {
         }
 
         async fn with_ttl(ttl: Duration) -> Self {
+            Self::build(ttl, None).await
+        }
+
+        async fn with_manual_clock(ttl: Duration) -> (Self, Arc<ManualClock>) {
+            let clock = ManualClock::new();
+            let fx = Self::build(ttl, Some(clock.clone())).await;
+            (fx, clock)
+        }
+
+        async fn build(ttl: Duration, manual: Option<Arc<ManualClock>>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let root = crate::pathguard::canonical(dir.path()).unwrap().join("site");
             std::fs::create_dir_all(root.join("assets")).unwrap();
@@ -312,7 +322,10 @@ mod tests {
                 std::fs::write(root.join(name), body).unwrap();
             }
             let mock = Arc::new(Mock::default());
-            let server = PageServer::with_ttl(dir.path().join("state").join("page.port"), mock.clone(), lanes(), ttl);
+            let server = match manual {
+                Some(clock) => PageServer::with_manual_clock(dir.path().join("state").join("page.port"), mock.clone(), lanes(), ttl, clock, None),
+                None => PageServer::with_ttl(dir.path().join("state").join("page.port"), mock.clone(), lanes(), ttl),
+            };
             let port = server.origin().await.unwrap().rsplit(':').next().unwrap().parse().unwrap();
             Self { _dir: dir, root, server, mock, port }
         }
@@ -531,12 +544,12 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn lease_expiry_is_absolute_rather_than_extended_by_traffic() {
-        let fx = Fx::with_ttl(Duration::from_millis(900)).await;
+        let (fx, clock) = Fx::with_manual_clock(Duration::from_secs(10)).await;
         let url = fx.project().await;
         assert_eq!(fx.get(&url, None).await.status, 200);
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        clock.advance(Duration::from_secs(5));
         assert_eq!(fx.get(&url, None).await.status, 200);
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        clock.advance(Duration::from_secs(5));
         assert_eq!(fx.get(&url, None).await.status, 404);
         let fresh = fx.project().await;
         assert_eq!(fx.get(&fresh, None).await.status, 200);
@@ -578,7 +591,7 @@ mod tests {
     async fn authorization_after_expiry_owner_closure_or_eviction_cannot_revive_the_lease() {
         for cause in ["expiry", "owner closure", "capacity eviction"] {
             for fails in [false, true] {
-                let fx = Fx::with_ttl(Duration::from_millis(1500)).await;
+                let (fx, clock) = Fx::with_manual_clock(Duration::from_secs(10)).await;
                 let url = fx.server.lease_url(&fx.root, "page.html", file_scope(), Some("w1".into())).await.unwrap();
                 let gate = fx.mock.gate();
                 *gate.outcome.lock().unwrap() = fails.then_some(Refusal::Transient);
@@ -586,7 +599,7 @@ mod tests {
                 let pending = tokio::spawn(async move { request(port, "GET", &path, Some(&host)).await });
                 gate.entered.notified().await;
                 match cause {
-                    "expiry" => tokio::time::sleep(Duration::from_millis(1700)).await,
+                    "expiry" => clock.advance(Duration::from_secs(11)),
                     "owner closure" => fx.server.revoke_owner("w1"),
                     _ => {
                         for _ in 0..MAX_LOCAL_PAGE_LEASES {
@@ -733,7 +746,16 @@ mod tests {
         let tokens = mixdog_rt::testing::tokens();
         let lanes =
             Lanes { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io, cpu_bulk: tokens.cpu_bulk };
-        let server = PageServer::with_ttl(dir.path().join("page.port"), Arc::new(Mock::default()), lanes, Duration::from_millis(60));
+        let manual = ManualClock::new();
+        let swept = Arc::new(tokio::sync::Notify::new());
+        let server = PageServer::with_manual_clock(
+            dir.path().join("page.port"),
+            Arc::new(Mock::default()),
+            lanes,
+            Duration::from_secs(60),
+            manual.clone(),
+            Some(swept.clone()),
+        );
 
         let files =
             Arc::new(BTreeMap::from([(INDEX.to_owned(), VirtualFile { bytes: b"<p>virtual</p>".to_vec().into(), content_type: HTML_TYPE.to_owned() })]));
@@ -743,13 +765,23 @@ mod tests {
         assert_eq!(server.leases.pin_count(), 1);
         assert_eq!(server.leases.len(), 2);
 
-        // Wait for the background expiry sweeper with no further requests or inserts.
-        for _ in 0..100 {
-            if weak_files.upgrade().is_none() && server.leases.pin_count() == 0 && server.leases.len() == 0 {
-                break;
+        // Wait for the background expiry sweeper to park after seeing both leases,
+        // then advance past TTL with no further requests or inserts.
+        manual.parked_with_leases(2).await;
+        manual.advance(Duration::from_secs(60));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let done = swept.notified();
+                tokio::pin!(done);
+                done.as_mut().enable();
+                if weak_files.upgrade().is_none() && server.leases.pin_count() == 0 && server.leases.len() == 0 {
+                    return;
+                }
+                done.await;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        })
+        .await
+        .expect("expiry sweeper ran after clock advance");
         assert!(weak_files.upgrade().is_none(), "virtual buffer Arc dropped promptly on TTL expiry");
         assert_eq!(server.leases.len(), 0, "expired leases swept");
         assert_eq!(server.leases.pin_count(), 0, "expired pins pruned");
@@ -824,12 +856,82 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+pub(super) struct ManualClock {
+    base: Instant,
+    offset_ms: std::sync::atomic::AtomicU64,
+    moved: tokio::sync::watch::Sender<u64>,
+    parked_leases: tokio::sync::watch::Sender<usize>,
+}
+
+#[cfg(test)]
+impl ManualClock {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            base: Instant::now(),
+            offset_ms: std::sync::atomic::AtomicU64::new(0),
+            moved: tokio::sync::watch::Sender::new(0),
+            parked_leases: tokio::sync::watch::Sender::new(0),
+        })
+    }
+
+    pub(super) fn now(&self) -> Instant {
+        self.base + Duration::from_millis(self.offset_ms.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn offset_of(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.base).as_millis() as u64
+    }
+
+    pub(super) fn advance(&self, delta: Duration) {
+        let add = delta.as_millis() as u64;
+        let now = self.offset_ms.fetch_add(add, std::sync::atomic::Ordering::SeqCst) + add;
+        self.moved.send_replace(now);
+    }
+
+    pub(super) async fn parked_with_leases(&self, n: usize) {
+        let mut rx = self.parked_leases.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if *rx.borrow_and_update() >= n {
+                    return;
+                }
+                rx.changed().await.expect("manual clock parked_leases channel open");
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("expiry sweeper did not park with {n} leases"));
+    }
+
+    /// Sleeps until `from_ms + ms`, anchored to the clock reading from `expire_due` so a concurrent
+    /// `advance` between `expire_due` and `sleep` cannot push the target past the deadline.
+    fn sleep_from(&self, from_ms: u64, ms: u64, leases: usize) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        let target = from_ms.saturating_add(ms);
+        let mut moved = self.moved.subscribe();
+        self.parked_leases.send_replace(leases);
+        Box::pin(async move {
+            loop {
+                if *moved.borrow_and_update() >= target {
+                    return;
+                }
+                if moved.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+}
+
 pub struct PageServer {
     me: Weak<PageServer>,
     port_file: PathBuf,
     authority: Arc<dyn PageAuthority>,
     lanes: Lanes,
     ttl: Duration,
+    #[cfg(test)]
+    manual: Option<Arc<ManualClock>>,
+    #[cfg(test)]
+    swept: Option<Arc<tokio::sync::Notify>>,
     leases: Leases,
     listening: OnceCell<Listening>,
 }
@@ -839,7 +941,49 @@ impl PageServer {
     }
 
     pub(super) fn with_ttl(port_file: PathBuf, authority: Arc<dyn PageAuthority>, lanes: Lanes, ttl: Duration) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self { me: me.clone(), port_file, authority, lanes, ttl, leases: Leases::new(), listening: OnceCell::new() })
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            port_file,
+            authority,
+            lanes,
+            ttl,
+            #[cfg(test)]
+            manual: None,
+            #[cfg(test)]
+            swept: None,
+            leases: Leases::new(),
+            listening: OnceCell::new(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_manual_clock(
+        port_file: PathBuf,
+        authority: Arc<dyn PageAuthority>,
+        lanes: Lanes,
+        ttl: Duration,
+        manual: Arc<ManualClock>,
+        swept: Option<Arc<tokio::sync::Notify>>,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            port_file,
+            authority,
+            lanes,
+            ttl,
+            manual: Some(manual),
+            swept,
+            leases: Leases::new(),
+            listening: OnceCell::new(),
+        })
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(manual) = &self.manual {
+            return manual.now();
+        }
+        Instant::now()
     }
 
     /// `http://127.0.0.1:<port>`: the app frames visualize pages from this origin only, so its CSP names it exactly. Starts the listener.
@@ -852,13 +996,42 @@ impl PageServer {
                 let task = super::http::spawn_accept_loop(listener, self.me.clone(), port)?;
                 let changed = self.leases.changed();
                 let server = self.me.clone();
+                #[cfg(test)]
+                let manual = self.manual.clone();
                 let expiry_task = mixdog_rt::spawn("pageserver-lease-expiry", mixdog_rt::TaskClass::Work, async move {
+                    #[cfg(test)]
+                    let last_sweep = std::sync::atomic::AtomicU64::new(0);
+                    #[cfg(test)]
+                    let last_len = std::sync::atomic::AtomicUsize::new(0);
                     crate::lease_end::run_deadlines(
                         &changed,
-                        |ms| mixdog_rt::time::sleep(Duration::from_millis(ms)),
+                        |ms| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+                            #[cfg(test)]
+                            if let Some(clock) = &manual {
+                                return clock.sleep_from(
+                                    last_sweep.load(std::sync::atomic::Ordering::SeqCst),
+                                    ms,
+                                    last_len.load(std::sync::atomic::Ordering::SeqCst),
+                                );
+                            }
+                            Box::pin(mixdog_rt::time::sleep(Duration::from_millis(ms)))
+                        },
                         || {
                             let server = server.upgrade()?;
-                            server.leases.expire_due(Instant::now())
+                            let now = server.now();
+                            #[cfg(test)]
+                            if let Some(clock) = &server.manual {
+                                last_sweep.store(clock.offset_of(now), std::sync::atomic::Ordering::SeqCst);
+                            }
+                            let next = server.leases.expire_due(now);
+                            #[cfg(test)]
+                            {
+                                last_len.store(server.leases.len(), std::sync::atomic::Ordering::SeqCst);
+                                if let Some(swept) = &server.swept {
+                                    swept.notify_waiters();
+                                }
+                            }
+                            next
                         },
                     )
                     .await;
@@ -880,14 +1053,18 @@ impl PageServer {
         self.check_scope(&scope, &page).await?;
         let path: Vec<String> =
             page.components().skip(location_root.components().count()).map(|part| percent_encode(&part.as_os_str().to_string_lossy())).collect();
-        let token = self.leases.insert(Lease {
-            root: location_root,
-            page,
-            scope,
-            owner_id,
-            expires_at: Instant::now() + self.ttl,
-            pin: Some(Pinned { root: root.to_path_buf(), rel: rel.to_string() }),
-        });
+        let now = self.now();
+        let token = self.leases.insert_at(
+            Lease {
+                root: location_root,
+                page,
+                scope,
+                owner_id,
+                expires_at: now + self.ttl,
+                pin: Some(Pinned { root: root.to_path_buf(), rel: rel.to_string() }),
+            },
+            now,
+        );
         Ok(format!("{origin}/{token}/{}", path.join("/")))
     }
 
@@ -900,8 +1077,11 @@ impl PageServer {
         let scope = PageScope::Virtual { files };
         self.check_scope(&scope, Path::new(INDEX)).await?;
         let origin = self.origin().await?;
-        let token =
-            self.leases.insert(Lease { root: PathBuf::new(), page: PathBuf::from(INDEX), scope, owner_id, expires_at: Instant::now() + self.ttl, pin: None });
+        let now = self.now();
+        let token = self.leases.insert_at(
+            Lease { root: PathBuf::new(), page: PathBuf::from(INDEX), scope, owner_id, expires_at: now + self.ttl, pin: None },
+            now,
+        );
         Ok(format!("{origin}/{token}/{INDEX}"))
     }
 
@@ -922,7 +1102,7 @@ impl PageServer {
     }
 
     fn is_active(&self, token: &str) -> bool {
-        self.leases.active(token, Instant::now()).is_some()
+        self.leases.active(token, self.now()).is_some()
     }
 
     /// The answer to one request.
@@ -949,7 +1129,7 @@ impl PageServer {
         }
         let mut parts = path.split('/').skip(1);
         let token = parts.next().unwrap_or_default();
-        let lease = self.leases.active(token, Instant::now()).ok_or(StatusCode::NOT_FOUND)?;
+        let lease = self.leases.active(token, self.now()).ok_or(StatusCode::NOT_FOUND)?;
         let segments = parts.map(percent_decode).collect::<Option<Vec<String>>>().ok_or(StatusCode::BAD_REQUEST)?;
         if let PageScope::Virtual { files } = &lease.scope {
             return self.serve_virtual(head, token, &lease, files.get(&segments.join("/"))).await;

@@ -46,8 +46,8 @@ pub(super) fn display_rel(abs: &Path, root: &Path) -> String {
 pub(super) struct Answer {
     pub text: String,
     pub dependency_roots: Option<Vec<PathBuf>>,
-    /// False when the answer is known partial (a federated section failed, or the graph hit its
-    /// file cap): Node's `markScopedCacheIncomplete`, so the result is not reused.
+    /// False when the answer is known partial (a federated section failed, or the graph left
+    /// unindexed files): Node's `markScopedCacheIncomplete`, so the result is not reused.
     pub complete: bool,
     /// The whole answer is an error body (`classifyResultKind`). A single call's error does not
     /// make it incomplete, but a federated parent counts an erroring section as a failed one.

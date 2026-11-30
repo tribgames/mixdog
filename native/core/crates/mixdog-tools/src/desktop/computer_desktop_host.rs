@@ -1281,7 +1281,7 @@ mod tests {
         assert!(!may_have_executed(&read_only));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cancelled_call_abandons_the_request_and_aborts_the_session() {
         let host = FakeHost::new(vec![Answer::Hang, ok("OK")]);
         let cancel = CancellationToken::new();

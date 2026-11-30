@@ -1328,7 +1328,7 @@ fn process_env(name: &str) -> Option<String> {
 async fn cancel_foreground(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, job: &Arc<Job>) {
     // A kill of a process that just exited is not an error.
     let _ = ctx.processes.kill(&job.handle);
-    if mixdog_rt::time::timeout(super::KILL_VERIFY, job.settled()).await.is_ok() {
+    if mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await.is_ok() {
         runtime.release(&job.id);
         return;
     }
@@ -1706,7 +1706,7 @@ impl ShellTool {
             tokio::select! {
                 biased;
                 error = &mut write_failed => {
-                    let _ = mixdog_rt::time::timeout(super::KILL_VERIFY, job.settled()).await;
+                    let _ = mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await;
                     drop(lease);
                     runtime.release(&job.id);
                     if ended_by_run_limit(&job) {
@@ -1743,7 +1743,7 @@ impl ShellTool {
             tokio::select! {
                 biased;
                 error = &mut write_failed => {
-                    let _ = mixdog_rt::time::timeout(super::KILL_VERIFY, job.settled()).await;
+                    let _ = mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await;
                     drop(lease);
                     runtime.release(&job.id);
                     if !ended_by_run_limit(&job) {

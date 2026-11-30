@@ -2565,7 +2565,7 @@ mod tests {
         assert!(lsp.state.lock().unwrap().states.is_empty());
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn dispose_under_waits_for_in_flight_idle_shutdown_and_overlapping_disposal() {
         let pm = Arc::new(ScriptedPm::default());
         let sink = Arc::new(Sink::default());
@@ -2951,7 +2951,7 @@ mod tests {
         assert!(session.conn.pending.lock().unwrap().is_empty());
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn dispose_under_waits_for_child_exit_after_kill() {
         let pm = Arc::new(ScriptedPm::default());
         let sink = Arc::new(Sink::default());
@@ -2995,7 +2995,7 @@ mod tests {
         assert!(lsp.state.lock().unwrap().sessions.is_empty());
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn dropping_opening_task_during_cancelled_start_shutdown_still_kills_and_reaps_before_dispose_returns() {
         let pm = Arc::new(ScriptedPm::default());
         pm.hold_initialize.store(true, Ordering::SeqCst);
@@ -3074,7 +3074,7 @@ mod tests {
         assert!(lsp.state.lock().unwrap().states.is_empty());
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn dropping_disposal_midway_leaves_no_cancelled_session_and_serializes_replacement() {
         let pm = Arc::new(ScriptedPm::default());
         let sink = Arc::new(Sink::default());
@@ -3139,11 +3139,14 @@ mod tests {
         assert_eq!(pm.spawn_count.load(Ordering::SeqCst), 2, "replacement must not spawn before old server exits");
 
         // Wait until both shutdown requests have arrived, then release both shutdowns and exits.
-        for _ in 0..50 {
+        loop {
+            let arrived = pm.shutdown_arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
             if pm.held_shutdowns.lock().unwrap().len() == 2 {
                 break;
             }
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+            mixdog_rt::time::timeout(Duration::from_secs(2), arrived).await.expect("both shutdowns arrived");
         }
         let held_sd = std::mem::take(&mut *pm.held_shutdowns.lock().unwrap());
         assert_eq!(held_sd.len(), 2, "both cancelled servers must receive shutdown even after disposal was dropped");
@@ -3151,11 +3154,14 @@ mod tests {
         for (h, id) in &held_sd {
             pm.say(h, &json!({ "jsonrpc": "2.0", "id": id, "result": Value::Null }));
         }
-        for _ in 0..50 {
+        loop {
+            let arrived = pm.kill_arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
             if pm.killed.lock().unwrap().len() == 2 {
                 break;
             }
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+            mixdog_rt::time::timeout(Duration::from_secs(2), arrived).await.expect("both kills arrived");
         }
         assert_eq!(pm.killed.lock().unwrap().len(), 2, "both cancelled servers must be killed");
         let stopped: Vec<_> = lsp.state.lock().unwrap().stopping.values().map(|stopping| stopping.done.clone()).collect();
@@ -3370,7 +3376,7 @@ mod tests {
         lsp.dispose().await;
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn aborting_opening_task_during_inflight_launch_does_not_let_dispose_return_early() {
         let pm = Arc::new(ScriptedPm::default());
         pm.hold_inflight_spawn.store(true, Ordering::SeqCst);
@@ -3542,8 +3548,8 @@ mod tests {
         }
         assert!(session.idle_task.lock().unwrap().is_none(), "idle timer must not arm while reopened document is open");
         assert!(sink.cleared.lock().unwrap().is_empty(), "obsolete close must not clear reopened document feeds");
-        // Allow writer task to flush notifications before asserting on ScriptedPm.
-        mixdog_rt::time::sleep(Duration::from_millis(30)).await;
+        // Flush writer task notifications before asserting on ScriptedPm.
+        session.conn.request("$/testFlush", Value::Null, Duration::from_secs(2), "flush").await.unwrap();
         {
             let notes = pm.notifications.lock().unwrap();
             assert_eq!(notes.iter().filter(|(m, _)| m == "textDocument/didOpen").count(), 1);
@@ -3555,7 +3561,7 @@ mod tests {
         assert!(session.documents.lock().unwrap().is_empty());
         assert!(session.idle_task.lock().unwrap().is_some(), "final close must arm idle shutdown");
         assert_eq!(sink.cleared.lock().unwrap().len(), 1);
-        mixdog_rt::time::sleep(Duration::from_millis(30)).await;
+        session.conn.request("$/testFlush", Value::Null, Duration::from_secs(2), "flush").await.unwrap();
         assert_eq!(pm.notifications.lock().unwrap().iter().filter(|(m, _)| m == "textDocument/didClose").count(), 1);
 
         lsp.dispose().await;
@@ -3641,7 +3647,7 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while !session_a.closing.load(Ordering::SeqCst) {
             assert!(tokio::time::Instant::now() < deadline, "session_a did not transition to closing");
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
         }
 
         *lsp.document_post_ensure_gate.lock().unwrap() = None;
@@ -3697,7 +3703,7 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while !s1.closing.load(Ordering::SeqCst) {
             assert!(tokio::time::Instant::now() < deadline, "S1 did not transition to closing");
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
         }
         lsp.state.lock().unwrap().health.failures.clear();
         sink.cleared.lock().unwrap().clear();
@@ -3718,7 +3724,7 @@ mod tests {
         }
         assert!(s2.idle_task.lock().unwrap().is_none(), "stale close must not arm idle shutdown on S2");
         assert!(sink.cleared.lock().unwrap().is_empty(), "stale close must not clear Pane B's diagnostics");
-        mixdog_rt::time::sleep(Duration::from_millis(30)).await;
+        s2.conn.request("$/testFlush", Value::Null, Duration::from_secs(2), "flush").await.unwrap();
         assert_eq!(pm.notifications.lock().unwrap().iter().filter(|(m, _)| m == "textDocument/didClose").count(), 0);
 
         // Pane B closes normally and cleans up S2.
@@ -3726,7 +3732,7 @@ mod tests {
         assert!(s2.documents.lock().unwrap().is_empty());
         assert!(s2.idle_task.lock().unwrap().is_some());
         assert_eq!(sink.cleared.lock().unwrap().len(), 1);
-        mixdog_rt::time::sleep(Duration::from_millis(30)).await;
+        s2.conn.request("$/testFlush", Value::Null, Duration::from_secs(2), "flush").await.unwrap();
         assert_eq!(pm.notifications.lock().unwrap().iter().filter(|(m, _)| m == "textDocument/didClose").count(), 1);
 
         lsp.dispose().await;
@@ -3910,7 +3916,8 @@ mod tests {
             "ready"
         );
 
-        mixdog_rt::time::sleep(Duration::from_millis(40)).await;
+        let session = lsp.state.lock().unwrap().sessions.values().next().unwrap().clone();
+        session.conn.request("$/testFlush", Value::Null, Duration::from_secs(2), "flush").await.unwrap();
         let messages = pm.notification_messages.lock().unwrap().clone();
         let opens: Vec<&Value> = messages.iter().filter(|m| m["method"] == "textDocument/didOpen").collect();
         let changes: Vec<&Value> = messages.iter().filter(|m| m["method"] == "textDocument/didChange").collect();
@@ -3927,7 +3934,6 @@ mod tests {
         assert_eq!(changes[1]["params"]["contentChanges"][0]["text"], json!("fresh reopened text"));
         assert_eq!(closes.len(), 0, "deferred close of att-old must not close att-new");
 
-        let session = lsp.state.lock().unwrap().sessions.values().next().unwrap().clone();
         assert_eq!(session.documents.lock().unwrap().values().next().unwrap().owners, HashSet::from(["att-new".to_owned()]));
 
         lsp.dispose().await;

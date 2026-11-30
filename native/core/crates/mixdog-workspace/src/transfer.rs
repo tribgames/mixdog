@@ -530,6 +530,8 @@ impl IdleTimer for TokioTimer {
 
 pub struct Transfers {
     reads: Mutex<HashMap<String, Read>>,
+    #[cfg(test)]
+    reads_lock_waits: (Mutex<usize>, std::sync::Condvar),
     /// Insertion ordered, so a device's oldest grant is the first of its own.
     grants: Mutex<Vec<(String, Grant)>>,
     /// Staged downloads, oldest first. Locked after `grants` and `reads` when taken with them.
@@ -572,6 +574,8 @@ impl Transfers {
     pub fn with_clock(clock: Arc<dyn IdleClock>, idle: std::time::Duration) -> Self {
         Self {
             reads: Mutex::default(),
+            #[cfg(test)]
+            reads_lock_waits: (Mutex::new(0), std::sync::Condvar::new()),
             grants: Mutex::default(),
             staged: Mutex::default(),
             generations: Mutex::default(),
@@ -1219,12 +1223,54 @@ impl Transfers {
         })
     }
 
+    fn lock_reads(&self) -> std::sync::MutexGuard<'_, HashMap<String, Read>> {
+        #[cfg(test)]
+        match self.reads.try_lock() {
+            Ok(guard) => return guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => panic!("transfer reads poisoned: {poisoned}"),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let mut waits = self.reads_lock_waits.0.lock().expect("reads lock waits");
+                *waits += 1;
+                self.reads_lock_waits.1.notify_all();
+            }
+        }
+        self.reads.lock().expect("transfer reads")
+    }
+
+    #[cfg(test)]
+    fn reads_lock_waits(&self) -> usize {
+        *self.reads_lock_waits.0.lock().expect("reads lock waits")
+    }
+
+    #[cfg(test)]
+    fn wake_reads_lock_waits(&self) {
+        let _guard = self.reads_lock_waits.0.lock().expect("reads lock waits");
+        self.reads_lock_waits.1.notify_all();
+    }
+
+    #[cfg(test)]
+    fn wait_for_reads_lock_wait(&self, target: usize, aborted: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut waits = self.reads_lock_waits.0.lock().expect("reads lock waits");
+        while *waits < target {
+            assert!(!aborted(), "operation finished without blocking on the transfer reads lock");
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                panic!("transfer reads lock did not reach {target} waiter(s) (saw {})", *waits);
+            };
+            let (guard, timeout) = self.reads_lock_waits.1.wait_timeout(waits, remaining).expect("reads lock waits");
+            waits = guard;
+            if timeout.timed_out() && *waits < target {
+                panic!("transfer reads lock did not reach {target} waiter(s) (saw {})", *waits);
+            }
+        }
+    }
+
     /// Runs `write` in one step with the test that `lease` is still held: the transfer is in the table for the device it was leased
     /// to and inside its idle time and its thirty minutes. Nothing is read and the idle time is not renewed (a delivery is not
     /// activity of the phone); an unpair, a finish, the sweep and the end of the lease take the same table lock, so each is ordered
     /// before the test (refused) or after the write (allowed). `write` must not wait.
     pub fn media_commit(&self, lease: &MediaLease, write: &mut dyn FnMut()) -> bool {
-        let reads = self.reads.lock().expect("transfer reads");
+        let reads = self.lock_reads();
         // Sampled after the lock is taken: a delivery that waited for it across a deadline is judged at the time it holds it.
         let now = self.now_ms();
         let held = reads.get(&lease.transfer_id).is_some_and(|read| {
@@ -2155,19 +2201,43 @@ mod tests {
         start_ms: i64,
         elapsed_ms: tokio::sync::watch::Sender<u64>,
         /// The waits begun on this timer, so a test knows a scheduler is asleep before it moves the clock.
-        sleeps: std::sync::atomic::AtomicUsize,
+        sleeps: tokio::sync::watch::Sender<usize>,
+        observed: tokio::sync::watch::Sender<u64>,
     }
 
     impl Manual {
         /// Returns once `n` waits have begun in all.
         pub(super) async fn asleep(&self, n: usize) {
-            for _ in 0..500 {
-                if self.sleeps.load(std::sync::atomic::Ordering::SeqCst) >= n {
-                    return;
+            let mut rx = self.sleeps.subscribe();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if *rx.borrow_and_update() >= n {
+                        return;
+                    }
+                    rx.changed().await.expect("manual clock sleeps channel open");
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            panic!("the scheduler did not begin wait {n}");
+            })
+            .await
+            .unwrap_or_else(|_| panic!("the scheduler did not begin wait {n}"));
+        }
+
+        /// Returns once the scheduler has observed the current clock and stayed parked, or `ended` has fired.
+        pub(super) async fn settled(&self, ended: &tokio_util::sync::CancellationToken) {
+            let target = *self.elapsed_ms.borrow();
+            let mut seen = self.observed.subscribe();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if ended.is_cancelled() || *seen.borrow_and_update() >= target {
+                        return;
+                    }
+                    tokio::select! {
+                        () = ended.cancelled() => return,
+                        res = seen.changed() => res.expect("manual clock observed channel open"),
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("the scheduler did not settle at {target}"));
         }
 
         pub(super) fn new() -> Arc<Self> {
@@ -2175,7 +2245,13 @@ mod tests {
         }
         /// A clock whose epoch time is `start_ms` plus the time it was moved by.
         pub(super) fn starting_at(start_ms: i64) -> Arc<Self> {
-            Arc::new(Self { base: Instant::now(), start_ms, elapsed_ms: tokio::sync::watch::Sender::new(0), sleeps: std::sync::atomic::AtomicUsize::new(0) })
+            Arc::new(Self {
+                base: Instant::now(),
+                start_ms,
+                elapsed_ms: tokio::sync::watch::Sender::new(0),
+                sleeps: tokio::sync::watch::Sender::new(0),
+                observed: tokio::sync::watch::Sender::new(0),
+            })
         }
         pub(super) fn advance(&self, ms: u64) {
             self.elapsed_ms.send_modify(|elapsed| *elapsed += ms);
@@ -2198,12 +2274,15 @@ mod tests {
         fn sleep_until(&self, deadline: Instant) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
             let mut elapsed = self.elapsed_ms.subscribe();
             let base = self.base;
-            self.sleeps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let observed = self.observed.clone();
+            self.sleeps.send_modify(|s| *s += 1);
             Box::pin(async move {
                 loop {
-                    if base + std::time::Duration::from_millis(*elapsed.borrow_and_update()) >= deadline {
+                    let now_ms = *elapsed.borrow_and_update();
+                    if base + std::time::Duration::from_millis(now_ms) >= deadline {
                         return;
                     }
+                    observed.send_replace(now_ms);
                     if elapsed.changed().await.is_err() {
                         return;
                     }
@@ -2379,15 +2458,19 @@ mod tests {
         let leased = t.begin_grant("device:phone", &grant_of(&t, dir.path(), "device:phone", "s1").grant_id).unwrap();
         let lease = t.media_lease("phone", &leased.media.asset_id).unwrap();
         let held = t.reads.lock().unwrap();
+        let waits = t.reads_lock_waits();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let writing = std::thread::spawn({
-            let (t, lease) = (t.clone(), lease.clone());
+            let (t, lease, done) = (t.clone(), lease.clone(), done.clone());
             move || {
                 let mut wrote = false;
                 let allowed = t.media_commit(&lease, &mut || wrote = true);
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                t.wake_reads_lock_waits();
                 (allowed, wrote)
             }
         });
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        t.wait_for_reads_lock_wait(waits + 1, || done.load(std::sync::atomic::Ordering::SeqCst));
         manual.advance(LEASE_IDLE_MS as u64 + 1);
         drop(held);
         assert_eq!(writing.join().unwrap(), (false, false), "judged at the time it held the lock, not the time it began to wait");
@@ -2412,7 +2495,7 @@ mod tests {
         }
 
         fn sleeps(&self) -> usize {
-            self.manual.sleeps.load(std::sync::atomic::Ordering::SeqCst)
+            *self.manual.sleeps.borrow()
         }
 
         async fn lease(&self) -> MediaLease {
@@ -2434,16 +2517,13 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), lease.ended.cancelled()).await.is_ok()
     }
 
-    async fn stays_live(lease: &MediaLease) -> bool {
-        tokio::time::timeout(std::time::Duration::from_millis(100), lease.ended.cancelled()).await.is_err()
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn the_scheduler_ends_an_untouched_lease_at_its_idle_deadline() {
         let rig = SchedulerRig::start();
         let lease = rig.lease().await;
         rig.manual.advance(LEASE_IDLE_MS as u64 - 1);
-        assert!(stays_live(&lease).await);
+        rig.manual.settled(&lease.ended).await;
+        assert!(!lease.ended.is_cancelled());
         rig.manual.advance(1);
         assert!(ends_within_seconds(&lease).await, "ended at its idle deadline");
     }
@@ -2458,7 +2538,8 @@ mod tests {
         let before = rig.sleeps();
         rig.manual.advance(1);
         rig.manual.asleep(before + 1).await;
-        assert!(stays_live(&lease).await, "the stale timer found the deadline moved and ended nothing");
+        rig.manual.settled(&lease.ended).await;
+        assert!(!lease.ended.is_cancelled(), "the stale timer found the deadline moved and ended nothing");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2473,7 +2554,8 @@ mod tests {
         rig.manual.asleep(before + 1).await;
         assert!(rig.t.media_commit(&lease, &mut || {}));
         rig.manual.advance(idle - 2);
-        assert!(stays_live(&lease).await);
+        rig.manual.settled(&lease.ended).await;
+        assert!(!lease.ended.is_cancelled());
         rig.manual.advance(1);
         assert!(ends_within_seconds(&lease).await, "ended at the deadline the read set");
     }
@@ -2488,7 +2570,7 @@ mod tests {
             rig.manual.advance(step);
             left -= step;
             assert_eq!(rig.t.read_media(&lease, 0, 4).unwrap(), b"0123");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            rig.manual.settled(&lease.ended).await;
             assert!(!lease.ended.is_cancelled(), "alive with {left} ms to go");
         }
         rig.manual.advance(left);

@@ -63,7 +63,7 @@ pub(crate) fn invalid_args(field: &str, message: impl Into<String>) -> ToolError
 /// The `ToolOutput::meta` key holding a result's dependency roots.
 pub const DEPENDENCY_ROOTS_META: &str = "dependencyRoots";
 /// The `ToolOutput::meta` key saying whether the answer is whole (`false`: a federated section
-/// failed or the graph hit its file cap), so the cache must not reuse it.
+/// failed, the graph left unindexed files, or output was capped), so the cache must not reuse it.
 pub const COMPLETE_META: &str = "complete";
 
 /// The absolute paths a `code_graph` result depends on (Node's `outcome.dependencyRoots`), for

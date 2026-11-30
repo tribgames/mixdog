@@ -371,8 +371,7 @@ mod tests {
 
         let mut silent = rig(true, Vec::new());
         silent.relay = None;
-        mixdog_rt::time::sleep(Duration::from_millis(50)).await;
-        assert!(silent.asked.try_recv().is_err());
+        assert!(mixdog_rt::time::timeout(Duration::from_secs(5), silent.asked.recv()).await.expect("relay task exits").is_none());
     }
 }
 

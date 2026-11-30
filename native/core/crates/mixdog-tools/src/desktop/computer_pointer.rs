@@ -300,14 +300,14 @@ mod tests {
         mixdog_rt::time::timeout(GRACE * 4, seen.recv()).await.is_err()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_grace_ends_the_hold_and_gives_the_cursor_back() {
         let (hold, _, mut seen) = hold();
         hold.command_ended("a");
         assert_eq!((next(&mut seen).await, next(&mut seen).await), ("pointer a".to_owned(), "theme a".to_owned()));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_command_running_when_the_grace_ends_keeps_the_hold_for_the_one_that_ends_it() {
         let (hold, host, mut seen) = hold();
         host.running.store(true, Ordering::Relaxed);
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(next(&mut seen).await, "pointer a");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_new_command_end_rearms_instead_of_stacking() {
         let (hold, _, mut seen) = hold();
         hold.command_ended("a");
@@ -328,7 +328,7 @@ mod tests {
         assert!(quiet(&mut seen).await, "one release for two arms");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_end_of_a_turn_releases_a_held_pointer_at_once_and_only_a_held_one() {
         let (hold, _, mut seen) = hold();
         hold.turn_ended("a").await;
@@ -339,7 +339,7 @@ mod tests {
         assert!(quiet(&mut seen).await, "the timer ended with it");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn another_session_takes_the_pointer_from_every_other_hold() {
         let (hold, _, mut seen) = hold();
         hold.command_ended("a");
@@ -353,7 +353,7 @@ mod tests {
         assert!(quiet(&mut seen).await);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_user_moving_the_pointer_releases_a_held_session_only() {
         let (hold, _, mut seen) = hold();
         hold.released_by_user("a");
@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(next(&mut seen).await, "theme a");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_pause_ends_every_hold_without_a_release() {
         let (hold, _, mut seen) = hold();
         hold.command_ended("a");
@@ -443,11 +443,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_answer_that_does_not_come_in_time_is_a_timeout_and_the_desktops_own_timeout_passes_through() {
         let cancel = CancellationToken::new();
         let (silent, _) = desktop(true, None);
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         assert_eq!(prepare_cursor(Some(&silent), "prep-slow", None, 0.0, 0.0, &cancel).await, CursorPrepare::Timeout);
         assert!(started.elapsed() >= PREPARE_CAP && started.elapsed() < Duration::from_secs(5));
         let (late, _) = desktop(true, Some(Ok(json!({"state": "timeout"}))));
@@ -455,12 +455,12 @@ mod tests {
         assert!(!is_ready("prep-slow") && !is_ready("prep-late"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cancelled_action_stops_asking() {
         let (silent, _) = desktop(true, None);
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         assert_eq!(prepare_cursor(Some(&silent), "prep-cancel", None, 0.0, 0.0, &cancel).await, CursorPrepare::Unavailable);
         assert!(started.elapsed() < PREPARE_CAP);
     }

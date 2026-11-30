@@ -78,11 +78,15 @@ impl Leases {
     /// Stores `lease` under a new token (24 random bytes, base64url). Expired leases go first; then, while the table is full, the least
     /// recently used one.
     pub fn insert(&self, lease: Lease) -> String {
+        self.insert_at(lease, Instant::now())
+    }
+
+    /// [`Self::insert`] evaluated at `now`.
+    pub fn insert_at(&self, lease: Lease, now: Instant) -> String {
         let mut bytes = [0u8; 24];
         bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
         bytes[16..].copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..8]);
         let token = URL_SAFE_NO_PAD.encode(bytes);
-        let now = Instant::now();
         {
             let mut table = self.table();
             table.slots.retain(|_, slot| now < slot.lease.expires_at);

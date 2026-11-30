@@ -411,7 +411,7 @@ async fn cancel_outcome(runtime: &ExecRuntime, processes: &dyn ProcessManager, j
     if !send_kill(runtime, processes, job) && !was_queued {
         return CancelOutcome::Unconfirmed;
     }
-    if mixdog_rt::time::timeout(super::KILL_VERIFY, job.settled()).await.is_err() {
+    if mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await.is_err() {
         return CancelOutcome::Unconfirmed;
     }
     CancelOutcome::Cancelled

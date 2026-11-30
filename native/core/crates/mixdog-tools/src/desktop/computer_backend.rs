@@ -1406,12 +1406,13 @@ done
                 tokio::spawn(async move { backend.run(read(), token).await })
             })
             .collect();
-        for _ in 0..500 {
-            if shared.budget.pending_of("s1") == 4 {
-                break;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while shared.budget.pending_of("s1") < 4 {
+                tokio::task::yield_now().await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        })
+        .await
+        .expect("four commands became pending");
         assert_eq!(shared.budget.pending_of("s1"), 4, "four commands are pending");
         let sent = locked(&manager.lines).len();
         let fifth = backend.run(read(), CancellationToken::new()).await;

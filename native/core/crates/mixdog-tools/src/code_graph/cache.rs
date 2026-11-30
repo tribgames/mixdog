@@ -549,6 +549,8 @@ pub struct GraphCache {
     builds: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     reconciles: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    clock_ms: Option<Arc<AtomicU64>>,
     /// Serialises the commit (merge, write, prune, sweep) within this helper.
     commit: Mutex<()>,
     /// Node's resident graphs (`memory-cache.mjs`), least recently used first: per project root, the indexed
@@ -789,12 +791,13 @@ mod tests {
     fn the_budget_drops_the_oldest_builds_and_the_sweep_removes_their_payloads() {
         let tmp = tempfile::tempdir().unwrap();
         let big = "x".repeat(600 * 1024);
-        let cache = GraphCache::new(tmp.path().join("cache")).with_max_bytes(1024 * 1024);
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let cache = GraphCache::new(tmp.path().join("cache")).with_max_bytes(1024 * 1024).with_clock(clock.clone());
         let roots: Vec<PathBuf> = (0..3).map(|n| root(tmp.path(), &format!("r{n}"))).collect();
         for r in &roots {
             cache.stage(r, vec![file("a.mjs", &big)]);
             cache.flush().unwrap();
-            std::thread::sleep(Duration::from_millis(5));
+            clock.fetch_add(10, Ordering::SeqCst);
         }
         let listed = cache.roots();
         assert_eq!(listed, vec![roots[2].clone()], "only the newest fits 1 MB");
@@ -980,6 +983,8 @@ impl GraphCache {
             builds: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             reconciles: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            clock_ms: None,
             commit: Mutex::new(()),
             resident: Mutex::default(),
             // `CODE_GRAPH_MEMORY_MAX_ENTRIES` and `CODE_GRAPH_MEMORY_MAX_BYTES`.
@@ -1077,6 +1082,8 @@ impl GraphCache {
             if state.in_flight {
                 let target = state.completed_flight + 1;
                 state.waiters += 1;
+                #[cfg(test)]
+                flight.cv.notify_all();
                 let waited = Instant::now();
                 while state.completed_flight < target {
                     state = flight.cv.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1105,6 +1112,8 @@ impl GraphCache {
                 continue;
             }
             state.in_flight = true;
+            #[cfg(test)]
+            flight.cv.notify_all();
             drop(state);
 
             let mut guard = LeaderGuard { flight, armed: true };
@@ -1548,6 +1557,47 @@ impl GraphCache {
     }
 
     #[cfg(test)]
+    pub(super) fn with_clock(mut self, clock_ms: Arc<AtomicU64>) -> Self {
+        self.clock_ms = Some(clock_ms);
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_root_flight(&self, root: &Path, expected_waiters: usize) {
+        let flight = self.root_flight(&identity_key(root).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut state = flight.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !state.in_flight || state.waiters < expected_waiters {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                panic!(
+                    "root flight for {} did not reach in_flight=true with {expected_waiters} waiter(s) (in_flight={}, waiters={})",
+                    root.display(),
+                    state.in_flight,
+                    state.waiters
+                );
+            };
+            let (guard, timeout) = flight.cv.wait_timeout(state, remaining).unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = guard;
+            if timeout.timed_out() && (!state.in_flight || state.waiters < expected_waiters) {
+                panic!(
+                    "root flight for {} did not reach in_flight=true with {expected_waiters} waiter(s) (in_flight={}, waiters={})",
+                    root.display(),
+                    state.in_flight,
+                    state.waiters
+                );
+            }
+        }
+    }
+
+    fn current_ms(&self) -> i64 {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock_ms {
+            return clock.load(Ordering::SeqCst) as i64;
+        }
+        now_ms()
+    }
+
+    #[cfg(test)]
     pub(super) fn builds(&self) -> usize {
         self.builds.load(Ordering::SeqCst)
     }
@@ -1635,7 +1685,7 @@ impl GraphCache {
     pub(super) fn stage_files(&self, root: &Path, key: String, files: Vec<CachedFile>, receipts: Receipts) {
         let staged = Staged {
             root: root.to_string_lossy().into_owned(),
-            built_at: now_ms(),
+            built_at: self.current_ms(),
             generation: 0,
             kind: StagedKind::Files { files, epoch: self.ledger.epoch().to_owned(), receipts },
         };
@@ -1647,7 +1697,7 @@ impl GraphCache {
     pub(super) fn stage_graph(&self, root: &Path, key: String, graph: Arc<Graph>, receipts: Receipts) {
         let staged = Staged {
             root: root.to_string_lossy().into_owned(),
-            built_at: now_ms(),
+            built_at: self.current_ms(),
             generation: 0,
             kind: StagedKind::StrongGraph { graph, epoch: self.ledger.epoch().to_owned(), receipts },
         };
@@ -1675,7 +1725,7 @@ impl GraphCache {
             key,
             Staged {
                 root: root.to_string_lossy().into_owned(),
-                built_at: now_ms(),
+                built_at: self.current_ms(),
                 generation,
                 kind: StagedKind::Graph { weak, epoch, receipts, delta: merged_delta },
             },

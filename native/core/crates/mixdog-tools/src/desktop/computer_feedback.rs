@@ -263,7 +263,7 @@ mod tests {
         let pointer = Pointer::new(Some(absent), "thr_1");
         pointer.on_line(r#"{"id":1,"x":1,"y":2,"held":false,"phase":"move"}"#);
         drop(pointer);
-        assert!(mixdog_rt::time::timeout(Duration::from_millis(200), asked.recv()).await.map_or(true, |sent| sent.is_none()));
+        assert!(mixdog_rt::time::timeout(Duration::from_secs(5), asked.recv()).await.expect("relay task exits").is_none());
         // With no desktop at all there is no relay to run, and a line is dropped.
         Pointer::new(None, "thr_1").on_line(r#"{"id":1,"x":1,"y":2,"held":false,"phase":"move"}"#);
     }

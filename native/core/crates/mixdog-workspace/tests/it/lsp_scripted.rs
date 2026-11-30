@@ -51,6 +51,7 @@ struct Scripted {
     framer: Mutex<Framer>,
     /// Every message the manager wrote to the server, in order.
     received: Mutex<Vec<Value>>,
+    received_notify: tokio::sync::Notify,
     /// `(program, args)` of each spawn.
     spawned: Mutex<Vec<(String, Vec<String>)>>,
     killed: Mutex<u32>,
@@ -75,13 +76,19 @@ impl Scripted {
 
     /// A notification is written to the server by a task of its own, so it arrives after the call that queued it returns.
     async fn sent(&self, method: &str) -> Value {
-        for _ in 0..500 {
-            if let Some(found) = self.received.lock().unwrap().iter().find(|m| m["method"] == method).cloned() {
-                return found;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let arrived = self.received_notify.notified();
+                tokio::pin!(arrived);
+                arrived.as_mut().enable();
+                if let Some(found) = self.received.lock().unwrap().iter().find(|m| m["method"] == method).cloned() {
+                    return found;
+                }
+                arrived.await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        panic!("the server was sent no {method}")
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the server was sent no {method}"))
     }
 }
 
@@ -107,6 +114,7 @@ impl ProcessManager for Scripted {
         let messages = self.framer.lock().unwrap().push(&bytes);
         for message in messages {
             self.received.lock().unwrap().push(message.clone());
+            self.received_notify.notify_waiters();
             let (Some(method), Some(id)) = (message["method"].as_str(), message.get("id")) else {
                 if message["method"] == "textDocument/didOpen" {
                     let uri = message["params"]["textDocument"]["uri"].clone();
@@ -150,6 +158,7 @@ impl ProcessManager for Scripted {
 struct Sink {
     statuses: Mutex<Vec<Value>>,
     diagnostics: Mutex<Vec<Value>>,
+    diagnostics_notify: tokio::sync::Notify,
 }
 
 impl LspSink for Sink {
@@ -158,6 +167,7 @@ impl LspSink for Sink {
     }
     fn diagnostics(&self, event: Value) {
         self.diagnostics.lock().unwrap().push(event);
+        self.diagnostics_notify.notify_waiters();
     }
 }
 
@@ -258,13 +268,19 @@ async fn started_server() -> Started {
 }
 
 async fn first_diagnostics(sink: &Sink) -> Value {
-    for _ in 0..200 {
-        if !sink.diagnostics.lock().unwrap().is_empty() {
-            break;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let arrived = sink.diagnostics_notify.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
+            if let Some(first) = sink.diagnostics.lock().unwrap().first().cloned() {
+                return first;
+            }
+            arrived.await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    sink.diagnostics.lock().unwrap()[0].clone()
+    })
+    .await
+    .expect("diagnostics arrived")
 }
 
 #[tokio::test(flavor = "multi_thread")]

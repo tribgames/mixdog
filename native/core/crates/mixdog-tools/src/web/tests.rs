@@ -600,7 +600,7 @@ mod tools {
         let web = service(|c| c.search = Some(fake.clone()));
         (fake, web)
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn identical_searches_share_one_provider_call_and_cache() {
         let (fake, web) = searcher();
         let (a, b) = tokio::join!(call(&web, "web_search", json!({"query": "rust"})), call(&web, "web_search", json!({"query": " rust "})),);
@@ -625,7 +625,7 @@ mod tools {
         mixdog_rt::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(fake.cancelled.load(Ordering::SeqCst), 1);
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn batch_search_keeps_successes_and_reports_failures() {
         let (_, web) = searcher();
         let error = call(&web, "web_search", json!({"query": ["rust", "boom", "rust"]})).await.unwrap_err();
@@ -645,7 +645,7 @@ mod tools {
     }
     /// `index.mjs:575,496`: Node fans out on the list as given and de-duplicates inside, so a list of the same query twice is one
     /// `### Query:` section, while a list of one has none.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_list_of_one_query_twice_is_a_fanned_out_section() {
         let (_, web) = searcher();
         let twice = text(&call(&web, "web_search", json!({"query": ["rust", " rust "]})).await);
@@ -900,7 +900,7 @@ mod tools {
         assert!(shown.contains(&"x".repeat(20_000)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn web_search_schema_and_ignored_context_size_cache_key() {
         let (fake, web) = searcher();
         let spec = web.tools().into_iter().find(|t| t.spec().name == "web_search").unwrap().spec().clone();

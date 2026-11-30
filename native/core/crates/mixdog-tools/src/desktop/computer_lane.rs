@@ -323,6 +323,16 @@ mod tests {
         assert_eq!(heard.load(Ordering::SeqCst), 2, "a background command never waits");
     }
 
+    async fn wait_queued(lane: &Lane, expected: u32) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while lane.section().map(|section| section.queued) != Some(expected) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("lane did not reach queued={expected}"));
+    }
+
     #[tokio::test]
     async fn a_second_foreground_command_waits_and_is_refused() {
         let lane = Arc::new(Lane::default());
@@ -333,8 +343,7 @@ mod tests {
             let (lane, cancel) = (lane.clone(), cancel.clone());
             tokio::spawn(async move { lane.enter(Kind::Command, &cancel).await.map(drop) })
         };
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert_eq!(lane.section().map(|section| section.queued), Some(1));
+        wait_queued(&lane, 1).await;
         drop(first);
         match second.await.unwrap() {
             Err(ComputerError::Failed { code, message }) => {
@@ -359,8 +368,7 @@ mod tests {
                 tokio::spawn(async move { lane.enter(kind, &cancel).await.map(drop) })
             })
             .collect();
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert_eq!(lane.section().map(|section| section.queued), Some(2));
+        wait_queued(&lane, 2).await;
         drop(first);
         for request in waiting {
             assert!(request.await.unwrap().is_ok());
@@ -376,7 +384,7 @@ mod tests {
             let (lane, cancel) = (lane.clone(), cancel.clone());
             tokio::spawn(async move { lane.enter(Kind::Command, &cancel).await.map(drop) })
         };
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        wait_queued(&lane, 1).await;
         cancel.cancel();
         assert!(matches!(waiting.await.unwrap(), Err(ComputerError::Cancelled)));
         assert_eq!(lane.section().map(|section| section.queued), Some(0));

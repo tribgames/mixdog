@@ -2397,11 +2397,11 @@ async fn a_running_background_shell_is_listed_and_read_as_its_header() {
 }
 /// What the model reads for a timeout, a cancelled foreground command, a hold that ran out, an explicit background start
 /// and the cancel of a running and an ended task.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_timeout_a_cancel_a_hold_and_a_background_start_each_answer_with_their_own_text() {
     let mut rig = rig();
     // A clock that moves, as the hold text counts real seconds.
-    let begun = std::time::Instant::now();
+    let begun = tokio::time::Instant::now();
     let mut config = rig.runtime.config.clone_for_test();
     config.now_ms = Arc::new(move || golden_ms() + begun.elapsed().as_millis() as u64);
     rig.runtime = ExecRuntime::new(config);
@@ -2449,10 +2449,10 @@ async fn a_timeout_a_cancel_a_hold_and_a_background_start_each_answer_with_their
 /// then, as the end of the hold gives it: a command held for its long `wait_ms` moves to the background, and a `task`
 /// wait of a long `timeout_ms` answers the task still running, each at the time the caller set and as it answers at
 /// its own limit.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_caller_that_must_have_the_answer_sooner_ends_the_shell_hold_and_the_task_wait_then() {
     let mut rig = rig();
-    let begun = std::time::Instant::now();
+    let begun = tokio::time::Instant::now();
     let mut config = rig.runtime.config.clone_for_test();
     config.now_ms = Arc::new(move || golden_ms() + begun.elapsed().as_millis() as u64);
     rig.runtime = ExecRuntime::new(config);
@@ -2464,13 +2464,13 @@ async fn a_caller_that_must_have_the_answer_sooner_ends_the_shell_hold_and_the_t
         c
     };
 
-    let asked = std::time::Instant::now();
+    let asked = tokio::time::Instant::now();
     let held = body(rig.shell.call(&within_a_second("d1"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "wait_ms": 600000})).await);
     assert!(asked.elapsed() < std::time::Duration::from_secs(10), "the hold ran past the caller's time: {held}");
     assert!(held.starts_with("background task\ntask_id: task-d1\n"), "{held}");
     assert!(regex::Regex::new(r"\nmoved to background after the [01]s hold; still running\. ").unwrap().is_match(&held), "{held}");
 
-    let asked = std::time::Instant::now();
+    let asked = tokio::time::Instant::now();
     let input = serde_json::json!({"action": "wait", "task_id": "task-d1", "timeout_ms": 3_600_000});
     let output = rig.task.call(&within_a_second("d2"), input).await.unwrap();
     assert!(asked.elapsed() < std::time::Duration::from_secs(10), "the wait ran past the caller's time");
@@ -3090,11 +3090,13 @@ struct NormalPriorityProcesses {
     inner: Arc<mixdog_spawn::LocalProcessManager>,
     launched: Mutex<HashMap<u32, Launched>>,
     on_spawn: Mutex<Option<Box<dyn FnMut(u32) + Send>>>,
+    /// Every job the shell tool asked to demote.
+    demoted: Mutex<Vec<ProcessHandle>>,
 }
 
 impl NormalPriorityProcesses {
     fn new(inner: Arc<mixdog_spawn::LocalProcessManager>) -> Self {
-        Self { inner, launched: Mutex::new(HashMap::new()), on_spawn: Mutex::new(None) }
+        Self { inner, launched: Mutex::new(HashMap::new()), on_spawn: Mutex::new(None), demoted: Mutex::new(Vec::new()) }
     }
 
     fn prepare_spawned(&self, pid: u32) {
@@ -3106,6 +3108,10 @@ impl NormalPriorityProcesses {
         if let Some(hook) = self.on_spawn.lock().unwrap().as_mut() {
             hook(pid);
         }
+    }
+
+    fn asked_to_demote(&self, handle: &ProcessHandle) -> bool {
+        self.demoted.lock().unwrap().contains(handle)
     }
 
     fn launched(&self, pid: u32) -> Launched {
@@ -3182,6 +3188,7 @@ impl ProcessManager for NormalPriorityProcesses {
     }
 
     fn lower_priority(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+        self.demoted.lock().unwrap().push(handle.clone());
         self.inner.lower_priority(handle)
     }
 }
@@ -3240,11 +3247,8 @@ async fn promoted_background_shell_runs_below_normal_priority_unless_opted_out()
     let started = body(rig.shell.run(&ctx(&rig, "bg-prio-optout"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &opt_out).await);
     assert!(started.starts_with("background task\n"), "{started}");
     let optout_job = rig.runtime.get(&owner, "task-bg-prio-optout").expect("opt-out job exists");
-    assert_eq!(
-        priority::inspect::priority_raw(optout_job.pid),
-        normal_pm.launched(optout_job.pid).raw,
-        "MIXDOG_BG_PRIORITY=0 must leave the promoted job at its launch priority",
-    );
+    // What the tool asked for, not the nice the OS reports: a hosted runner has changed a job's nice from outside the test.
+    assert!(!normal_pm.asked_to_demote(&optout_job.handle), "MIXDOG_BG_PRIORITY=0 must leave the promoted job at its launch priority");
     rig.task.call(&ctx(&rig, "cancel-bg-prio-optout"), serde_json::json!({"action": "cancel", "task_id": "task-bg-prio-optout"})).await.unwrap();
     optout_job.settled().await;
 
@@ -3261,11 +3265,7 @@ async fn promoted_background_shell_runs_below_normal_priority_unless_opted_out()
     *normal_pm.on_spawn.lock().unwrap() = None;
     assert!(started.starts_with("background task\n"), "{started}");
     let live_job = rig.runtime.get(&owner, "task-bg-prio-live-optout").expect("live opt-out job exists");
-    assert_eq!(
-        priority::inspect::priority_raw(live_job.pid),
-        normal_pm.launched(live_job.pid).raw,
-        "MIXDOG_BG_PRIORITY=0 set before promotion must take effect live",
-    );
+    assert!(!normal_pm.asked_to_demote(&live_job.handle), "MIXDOG_BG_PRIORITY=0 set before promotion must take effect live");
     rig.task.call(&ctx(&rig, "cancel-bg-prio-live-optout"), serde_json::json!({"action": "cancel", "task_id": "task-bg-prio-live-optout"})).await.unwrap();
     live_job.settled().await;
 }

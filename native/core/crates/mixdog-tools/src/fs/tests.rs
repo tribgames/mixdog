@@ -1287,8 +1287,6 @@ async fn count_of_a_streaming_size_file_with_invalid_utf8_decodes_it_lossily() {
 /// the link waits for a holder of the referent's own path.
 #[tokio::test]
 async fn an_edit_through_a_symlink_waits_for_the_referents_lock() {
-    use std::time::Duration;
-
     let dir = tempfile::tempdir().unwrap();
     let root = AbsPath::new(dir.path().join("ws")).unwrap();
     std::fs::create_dir_all(root.as_path().join("real")).unwrap();
@@ -1323,7 +1321,7 @@ async fn an_edit_through_a_symlink_waits_for_the_referents_lock() {
             text_of(EditTool::new().call(&ctx, args).await)
         })
     };
-    mixdog_rt::time::sleep(Duration::from_millis(100)).await;
+    crate::git::path_locks::wait_for_path_lock_waiters(referent.as_path(), 1).await;
     assert!(!through_link.is_finished(), "an edit through a symlink ran under its referent's lock");
     drop(held);
     let (is_error, text) = through_link.await.unwrap();
@@ -1332,8 +1330,6 @@ async fn an_edit_through_a_symlink_waits_for_the_referents_lock() {
 }
 #[tokio::test]
 async fn writes_to_one_path_wait_for_its_path_lock() {
-    use std::time::Duration;
-
     let root = AbsPath::new(std::env::temp_dir().join("mixdog-fs-lock").join("ws")).unwrap();
     let ctx = Arc::new(context(&root).await);
     let readme = AbsPath::new(root.as_path().join("README.md")).unwrap();
@@ -1355,7 +1351,7 @@ async fn writes_to_one_path_wait_for_its_path_lock() {
     let (unrelated_error, text) = unrelated.await.unwrap();
     assert!(!unrelated_error, "{text}");
 
-    mixdog_rt::time::sleep(Duration::from_millis(50)).await;
+    crate::git::path_locks::wait_for_path_lock_waiters(readme.as_path(), 2).await;
     assert!(!first.is_finished() && !second.is_finished(), "edits ran under a held path lock");
     drop(held);
 
@@ -1501,7 +1497,6 @@ async fn edit_and_apply_patch_through_a_junction_serialize_and_keep_both_edits()
 /// A holder of the real file's in-process lock holds up a patch aimed at it through a junction.
 #[tokio::test]
 async fn apply_patch_through_a_junction_waits_for_the_referents_lock() {
-    use std::time::Duration;
     let (_dir, root) = small_dir();
     std::fs::create_dir_all(root.as_path().join("real")).unwrap();
     std::fs::write(root.as_path().join("real").join("a.txt"), "one\n").unwrap();
@@ -1518,7 +1513,7 @@ async fn apply_patch_through_a_junction_waits_for_the_referents_lock() {
             text_of(ApplyPatchTool::new().call(&ctx, args).await)
         })
     };
-    mixdog_rt::time::sleep(Duration::from_millis(150)).await;
+    crate::git::path_locks::wait_for_path_lock_waiters(referent.as_path(), 1).await;
     assert!(!task.is_finished(), "a patch through a junction ran under its referent's lock");
     drop(held);
     let (is_error, text) = task.await.unwrap();
@@ -1526,7 +1521,7 @@ async fn apply_patch_through_a_junction_waits_for_the_referents_lock() {
 }
 /// The advisory lock excludes another holder of the same real file, takes a lock a dead process
 /// left, and releases only a lock that still carries its own token.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_advisory_lock_waits_for_a_live_holder_reclaims_a_dead_one_and_releases_only_its_own() {
     use std::time::Duration;
     let (_dir, root) = small_dir();
@@ -1580,6 +1575,9 @@ async fn edit_and_apply_patch_wait_for_the_advisory_lock_of_their_file() {
         let lock_file = super::advisory::lock_file_for(&super::advisory::lock_directory(), &root.as_path().join(name));
         std::fs::create_dir_all(lock_file.parent().unwrap()).unwrap();
         std::fs::write(&lock_file, format!("{}.foreign", std::process::id())).unwrap();
+        let contended = super::advisory::contended().notified();
+        tokio::pin!(contended);
+        contended.as_mut().enable();
         let task = {
             let ctx = ctx.clone();
             tokio::spawn(async move {
@@ -1591,7 +1589,7 @@ async fn edit_and_apply_patch_wait_for_the_advisory_lock_of_their_file() {
                 text_of(if is_edit { EditTool::new().call(&ctx, args).await } else { ApplyPatchTool::new().call(&ctx, args).await })
             })
         };
-        mixdog_rt::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::timeout(Duration::from_secs(5), contended).await.expect("waiting on advisory lock");
         assert!(!task.is_finished(), "{name} was written under another holder's advisory lock");
         std::fs::remove_file(&lock_file).unwrap();
         let (is_error, text) = task.await.unwrap();

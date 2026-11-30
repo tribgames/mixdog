@@ -160,6 +160,10 @@ impl Searches for InProcess {
 struct PathLocks {
     held: Mutex<Vec<LockKey>>,
     released: Condvar,
+    #[cfg(test)]
+    waiters: AtomicUsize,
+    #[cfg(test)]
+    waiter_entered: Condvar,
 }
 
 /// A file as the file system names it: its resolved directory and leaf name, with the directory's
@@ -197,11 +201,28 @@ impl PathLocks {
         }
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         while unique.iter().any(|k| held.iter().any(|h| h.same(k))) {
+            #[cfg(test)]
+            {
+                self.waiters.fetch_add(1, Ordering::SeqCst);
+                self.waiter_entered.notify_all();
+            }
             held = self.released.wait(held).unwrap_or_else(|e| e.into_inner());
+            #[cfg(test)]
+            self.waiters.fetch_sub(1, Ordering::SeqCst);
         }
         held.extend(unique.iter().cloned());
         drop(held);
         Held { locks: self.clone(), keys: unique }
+    }
+
+    #[cfg(test)]
+    fn wait_for_waiters(&self, expected: usize) {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let (_held, timed_out) = self
+            .waiter_entered
+            .wait_timeout_while(held, Duration::from_secs(5), |_| self.waiters.load(Ordering::SeqCst) < expected)
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(!timed_out.timed_out(), "path lock did not reach {expected} waiter(s)");
     }
 
     #[cfg(test)]
@@ -1260,6 +1281,8 @@ struct Control {
     /// A test's deadline, passed when it says ([`pause::expire`]).
     #[cfg(test)]
     forced: AtomicBool,
+    #[cfg(test)]
+    parked: AtomicUsize,
 }
 
 impl Control {
@@ -1277,6 +1300,8 @@ impl Control {
             parallel: AtomicBool::new(false),
             #[cfg(test)]
             forced: AtomicBool::new(false),
+            #[cfg(test)]
+            parked: AtomicUsize::new(0),
         }
     }
 
@@ -1322,7 +1347,11 @@ impl Control {
                 queued.bytes += weight;
                 return true;
             }
+            #[cfg(test)]
+            self.parked.fetch_add(1, Ordering::SeqCst);
             queued = self.room.wait(queued).unwrap_or_else(PoisonError::into_inner);
+            #[cfg(test)]
+            self.parked.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
@@ -1837,6 +1866,18 @@ mod pause {
                 ctl.forced.store(true, Ordering::SeqCst);
             }
         }
+    }
+
+    /// Number of producers under `scope` currently parked on a full queue.
+    pub(super) fn parked(scope: &Path) -> usize {
+        CONTROLS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(root, _)| root.starts_with(scope))
+            .filter_map(|(_, ctl)| ctl.upgrade())
+            .map(|ctl| ctl.parked.load(Ordering::SeqCst))
+            .sum()
     }
 }
 
@@ -2924,7 +2965,8 @@ mod tests {
             let key = resolve_write(busy.as_path()).unwrap().key;
             tokio::task::spawn_blocking(move || drop(locks.acquire([key])))
         };
-        mixdog_rt::time::sleep(Duration::from_millis(150)).await;
+        let locks = fs.locks.clone();
+        tokio::task::spawn_blocking(move || locks.wait_for_waiters(1)).await.unwrap();
         assert!(!waiting.is_finished(), "the same file must wait");
         drop(held);
         waiting.await.unwrap();
@@ -3639,7 +3681,7 @@ mod tests {
             if parallel {
                 reached("readers at the files after the next", || opens.lock().unwrap().times.len() >= PARALLEL_AFTER + 3).await;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            reached("the producer parked on a full queue", || pause::parked(root.as_path()) >= 1).await;
             assert_eq!(found(), fits as u64 + 1, "parallel {parallel}: the queue and one item, nothing more");
             stream.close().await;
         }
@@ -3658,11 +3700,10 @@ mod tests {
                 let content = if i == PARALLEL_AFTER { big.as_str() } else { "x\n" };
                 fs::write(root.join(format!("f{i:03}.txt")).as_path(), content).unwrap();
             }
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let stream = searched(&producers, &needle_request(&root, Some(deadline)), false, as_is(), parallel);
+            let stream = searched(&producers, &needle_request(&root, None), false, as_is(), parallel);
             reached("the queue full", || probe::search(root.as_path()).found >= QUEUE as u64).await;
-            assert!(Instant::now() < deadline, "the queue filled before the deadline");
-            tokio::time::sleep_until((deadline + Duration::from_millis(100)).into()).await;
+            reached("the producer parked on a full queue", || pause::parked(root.as_path()) >= 1).await;
+            pause::expire(root.as_path());
             answers.push(shown(&drained(stream).await));
         }
         assert_eq!(answers[1], answers[0]);
@@ -4099,7 +4140,7 @@ mod tests {
             if f() {
                 return true;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
         }
         f()
     }
@@ -4120,7 +4161,7 @@ mod tests {
         let fits = QUEUE_BYTES / first.weight();
         let found = || probe::search(root.as_path()).found;
         assert!(eventually(|| found() == fits as u64 + 1).await, "found {}", found());
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(eventually(|| pause::parked(root.as_path()) >= 1).await, "producer did not park on full queue");
         assert_eq!(found(), fits as u64 + 1, "the producer waits while the queue's bytes are taken");
         let mut queued_bytes = 0;
         for _ in 0..fits {
@@ -4159,10 +4200,9 @@ mod tests {
         stream.close().await;
         assert!(started.elapsed() < CLOSE_GRACE, "the stop is seen at the next read");
         let at_close = read.load(Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(probe::search(root.as_path()).live, 0);
         assert_eq!(read.load(Ordering::SeqCst), at_close, "nothing is read after close returns");
         assert!(at_close < GIB);
-        assert_eq!(probe::search(root.as_path()).live, 0);
 
         let (listing, open, read) = one_gib_file(&root);
         let mut stream = search_over(&PRODUCERS, &needle_request(&root, Some(Instant::now() + Duration::from_millis(100))), listing, open);

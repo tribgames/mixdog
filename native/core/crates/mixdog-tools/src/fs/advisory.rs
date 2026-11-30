@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
-use std::time::Instant;
+use tokio::time::Instant;
 
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolError;
@@ -158,6 +158,12 @@ fn timeout_error(target: &Path, lock_file: &Path, holder: i64) -> ToolError {
     fail(ToolErrorCode::Io { os_code: None }, format!("Error: advisory lock timeout: {} ({}) held by pid {holder}", target.display(), lock_file.display()))
 }
 
+#[cfg(test)]
+pub(super) fn contended() -> &'static tokio::sync::Notify {
+    static NOTIFY: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+    NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
+
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 async fn pause(ctx: &ToolContext, wait: Duration) -> Result<(), ToolError> {
     tokio::select! {
@@ -194,6 +200,8 @@ async fn acquire(ctx: &ToolContext, target: &Path, lock_file: &Path, timeout: Du
             if Instant::now() >= deadline {
                 return Err(timeout_error(target, lock_file, holder.pid));
             }
+            #[cfg(test)]
+            contended().notify_waiters();
             pause(ctx, poll).await?;
             continue;
         }

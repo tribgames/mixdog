@@ -66,6 +66,8 @@ pub struct ProjectFileLeases {
     /// Woken when a lease is added, so the expiry scheduler looks again at the earliest deadline.
     changed: Notify,
     leases: Mutex<Vec<(String, Lease)>>,
+    #[cfg(test)]
+    lock_waits: (Mutex<usize>, std::sync::Condvar),
 }
 
 /// Whether what authorized a stream still holds: asked before every read of it.
@@ -254,11 +256,57 @@ impl ProjectFileLeases {
     /// [`with_clock`](Self::with_clock) with the sleep of the expiry scheduler also the caller's, so a test that moves the clock
     /// moves the scheduler's wait with it.
     pub fn with_clock_and_sleeper(lanes: Lanes, now: Arc<dyn Fn() -> u64 + Send + Sync>, sleeper: Arc<dyn Sleeper>) -> Arc<Self> {
-        Arc::new(Self { lanes, now, sleeper, changed: Notify::new(), leases: Mutex::default() })
+        Arc::new(Self {
+            lanes,
+            now,
+            sleeper,
+            changed: Notify::new(),
+            leases: Mutex::default(),
+            #[cfg(test)]
+            lock_waits: (Mutex::new(0), std::sync::Condvar::new()),
+        })
     }
 
     fn leases(&self) -> std::sync::MutexGuard<'_, Vec<(String, Lease)>> {
+        #[cfg(test)]
+        match self.leases.try_lock() {
+            Ok(guard) => return guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let mut waits = self.lock_waits.0.lock().unwrap_or_else(PoisonError::into_inner);
+                *waits += 1;
+                self.lock_waits.1.notify_all();
+            }
+        }
         self.leases.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn lock_waits(&self) -> usize {
+        *self.lock_waits.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn wake_lock_waits(&self) {
+        let _guard = self.lock_waits.0.lock().unwrap_or_else(PoisonError::into_inner);
+        self.lock_waits.1.notify_all();
+    }
+
+    #[cfg(test)]
+    fn wait_for_lock_wait(&self, target: usize, aborted: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut waits = self.lock_waits.0.lock().unwrap_or_else(PoisonError::into_inner);
+        while *waits < target {
+            assert!(!aborted(), "operation finished without blocking on the leases table lock");
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                panic!("leases table lock did not reach {target} waiter(s) (saw {})", *waits);
+            };
+            let (guard, timeout) = self.lock_waits.1.wait_timeout(waits, remaining).unwrap_or_else(PoisonError::into_inner);
+            waits = guard;
+            if timeout.timed_out() && *waits < target {
+                panic!("leases table lock did not reach {target} waiter(s) (saw {})", *waits);
+            }
+        }
     }
 
     /// The expiry scheduler: one task for the owner, not one timer per stream. It ends each lease at its stored deadline (the entry
@@ -583,15 +631,17 @@ mod tests {
             }
         });
         inside.recv().unwrap();
+        let waits = leases.lock_waits();
         let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let revoking = std::thread::spawn({
             let (leases, revoked) = (leases.clone(), revoked.clone());
             move || {
                 leases.revoke_device("phone-1");
                 revoked.store(true, Ordering::SeqCst);
+                leases.wake_lock_waits();
             }
         });
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        leases.wait_for_lock_wait(waits + 1, || revoked.load(Ordering::SeqCst));
         assert!(!revoked.load(Ordering::SeqCst), "the unpair waits for the commit in progress");
         release.send(()).unwrap();
         assert_eq!(committing.join().unwrap(), (true, true), "commit first is allowed");
@@ -612,12 +662,18 @@ mod tests {
     struct Manual {
         now: AtomicU64,
         moved: tokio::sync::watch::Sender<u64>,
-        sleeps: std::sync::atomic::AtomicUsize,
+        sleeps: tokio::sync::watch::Sender<usize>,
+        observed: tokio::sync::watch::Sender<u64>,
     }
 
     impl Manual {
         fn new(start: u64) -> Arc<Self> {
-            Arc::new(Self { now: AtomicU64::new(start), moved: tokio::sync::watch::Sender::new(start), sleeps: std::sync::atomic::AtomicUsize::new(0) })
+            Arc::new(Self {
+                now: AtomicU64::new(start),
+                moved: tokio::sync::watch::Sender::new(start),
+                sleeps: tokio::sync::watch::Sender::new(0),
+                observed: tokio::sync::watch::Sender::new(0),
+            })
         }
 
         fn clock(self: &Arc<Self>) -> Arc<dyn Fn() -> u64 + Send + Sync> {
@@ -632,13 +688,36 @@ mod tests {
 
         /// Returns once the scheduler has begun `n` waits in all.
         async fn asleep(&self, n: usize) {
-            for _ in 0..500 {
-                if self.sleeps.load(Ordering::SeqCst) >= n {
-                    return;
+            let mut rx = self.sleeps.subscribe();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if *rx.borrow_and_update() >= n {
+                        return;
+                    }
+                    rx.changed().await.expect("manual clock sleeps channel open");
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            panic!("the scheduler did not begin wait {n}");
+            })
+            .await
+            .unwrap_or_else(|_| panic!("the scheduler did not begin wait {n}"));
+        }
+
+        /// Returns once the scheduler has observed the current clock and stayed parked, or `ended` has fired.
+        async fn settled(&self, ended: &CancellationToken) {
+            let target = self.now.load(Ordering::SeqCst);
+            let mut seen = self.observed.subscribe();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if ended.is_cancelled() || *seen.borrow_and_update() >= target {
+                        return;
+                    }
+                    tokio::select! {
+                        () = ended.cancelled() => return,
+                        res = seen.changed() => res.expect("manual clock observed channel open"),
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("the scheduler did not settle at {target}"));
         }
     }
 
@@ -646,12 +725,15 @@ mod tests {
         fn sleep(&self, ms: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
             let target = self.now.load(Ordering::SeqCst) + ms;
             let mut moved = self.moved.subscribe();
-            self.sleeps.fetch_add(1, Ordering::SeqCst);
+            let observed = self.observed.clone();
+            self.sleeps.send_modify(|s| *s += 1);
             Box::pin(async move {
                 loop {
-                    if *moved.borrow_and_update() >= target {
+                    let now = *moved.borrow_and_update();
+                    if now >= target {
                         return;
                     }
+                    observed.send_replace(now);
                     if moved.changed().await.is_err() {
                         return;
                     }
@@ -662,10 +744,6 @@ mod tests {
 
     async fn ended_within(token: &CancellationToken) -> bool {
         tokio::time::timeout(std::time::Duration::from_secs(5), token.cancelled()).await.is_ok()
-    }
-
-    async fn not_ended(token: &CancellationToken) -> bool {
-        tokio::time::timeout(std::time::Duration::from_millis(100), token.cancelled()).await.is_err()
     }
 
     /// A delivery that waits for the table's lock across the lease's expiry is judged at the time it holds the lock: the time is
@@ -679,16 +757,20 @@ mod tests {
         let id = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
         let commit = leases.open(&id, "phone-1").await.unwrap().lease().unwrap().commit;
         let held = leases.leases();
+        let waits = leases.lock_waits();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let writing = std::thread::spawn({
-            let commit = commit.clone();
+            let (commit, leases, done) = (commit.clone(), leases.clone(), done.clone());
             move || {
                 let mut wrote = false;
                 let allowed = commit(&mut || wrote = true);
+                done.store(true, Ordering::SeqCst);
+                leases.wake_lock_waits();
                 (allowed, wrote)
             }
         });
-        // The delivery is at the lock; the hour ends while it waits.
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The delivery starts before expiry and blocks on the table lock until `held` drops.
+        leases.wait_for_lock_wait(waits + 1, || done.load(Ordering::SeqCst));
         manual.advance(LEASE_TTL_MS);
         drop(held);
         assert_eq!(writing.join().unwrap(), (false, false), "judged at the time it held the lock, not the time it began to wait");
@@ -716,11 +798,14 @@ mod tests {
         let later = leases.open(&second, "phone-2").await.unwrap().lease().unwrap().ended;
         manual.asleep(2).await;
         manual.advance(LEASE_TTL_MS / 2 - 1);
-        assert!(not_ended(&ended).await && !leases.is_empty(), "one millisecond before the deadline");
+        manual.settled(&ended).await;
+        assert!(!ended.is_cancelled() && !leases.is_empty(), "one millisecond before the deadline");
         manual.advance(1);
         assert!(ended_within(&ended).await, "the timer published the end at the deadline");
+        manual.asleep(3).await;
         assert_eq!(leases.len(), 1, "the expired entry left the table");
-        assert!(not_ended(&later).await, "the other lease is untouched");
+        manual.settled(&later).await;
+        assert!(!later.is_cancelled(), "the other lease is untouched");
         // An unpair removes its device's lease and ends its event; an eviction for the cap ends the oldest one's.
         leases.revoke_device("phone-2");
         assert!(ended_within(&later).await && leases.is_empty());

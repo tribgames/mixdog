@@ -495,7 +495,7 @@ fn an_edit_to_an_extended_config_invalidates_the_held_graph() {
     assert_eq!(second.node("web/alias.ts").unwrap().resolved_imports, vec!["web/other/math.ts".to_owned()]);
 }
 
-/// A monorepo of ~11,000 files is indexed whole: the files that sort last (`z/`) are not what the cap drops.
+/// A monorepo of ~11,000 files is indexed whole: the files that sort last (`z/`) are not dropped.
 #[test]
 fn a_project_past_ten_thousand_files_is_indexed_whole() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1674,7 +1674,7 @@ fn simultaneous_refreshes_of_one_root_publish_one_generation_and_lose_no_write()
     fs::write(root.join("src/a.mjs"), "export const a = 1;\nexport function w0() {}\n").unwrap();
     let leases: Vec<_> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..4).map(|_| scope.spawn(|| cache.graph(&root, &[]).unwrap())).collect();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        cache.wait_root_flight(&root, 3);
         drop(guard);
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
@@ -1736,7 +1736,7 @@ fn concurrent_queries_on_several_roots_all_complete_while_graphs_are_retired() {
         std::thread::spawn(move || {
             for _ in 0..3 {
                 let lease = cache.graph(&root, &[]).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::yield_now();
                 drop(lease);
             }
             done.send(()).unwrap();
@@ -1841,7 +1841,8 @@ fn a_root_wait_is_measured_on_the_call_that_waited() {
             super::cache::take_timings()
         })
     };
-    // The wait is real time here (a lock has no clock to move): long enough to be measured, short enough not to matter.
+    cache.wait_root_flight(&root, 0);
+    // The wait is real time here so the production `Instant` measurement is exercised.
     std::thread::sleep(std::time::Duration::from_millis(120));
     drop(guard);
     let spent = waiter.join().unwrap();
@@ -1861,7 +1862,6 @@ fn background_persistence_emits_its_own_event_for_the_generation_a_call_reported
         let graph = cache.graph(&root, &[]).unwrap();
         let spent = super::cache::take_timings();
         // The flush comes later, on another turn of the lane.
-        std::thread::sleep(std::time::Duration::from_millis(20));
         cache.flush().unwrap();
         (spent.generation, graph.nodes.len())
     });
@@ -2932,7 +2932,7 @@ fn overlapping_callers_perform_single_reconcile_and_adopt_generation() {
                 })
             })
             .collect();
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        cache.wait_root_flight(&root, 3);
         drop(guard);
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
@@ -2959,7 +2959,7 @@ fn overlapping_callers_perform_single_reconcile_and_adopt_generation() {
                 })
             })
             .collect();
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        cache.wait_root_flight(&root, 3);
         drop(guard2);
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
