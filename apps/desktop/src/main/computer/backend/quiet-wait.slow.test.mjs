@@ -7,9 +7,6 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { loadComputerSource } from './native-assets.ts';
 
-// Timer and process scheduling slack when asserting elapsed time against a cap.
-const CAP_TOLERANCE_MS = 50;
-
 // Runs the real Wait-UntilQuiet / Get-QuietSample / Do-Wait with stubbed window
 // data. It loads only the wait source and the Do-Wait function: no host, no
 // window, no input.
@@ -31,56 +28,18 @@ async function runWaits(body) {
   }
 }
 
-test('quiet mode ends after 3 stable samples and runs to the cap while the window list changes', {
-  skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 90_000,
-}, async () => {
-  const result = await runWaits(`
-$script:n = 0
-$stable = Wait-UntilQuiet 3 { 'same' }
-$changing = Wait-UntilQuiet 1 { $script:n++; "windows $script:n" }
-# Three samples 200 ms apart need 400 ms; a 300 ms cap cannot prove stability.
-$short = Wait-UntilQuiet 0.3 { 'same' }
-[Console]::Out.WriteLine('@@QUIET@@' + (@{ stable = $stable; changing = $changing; short = $short } | ConvertTo-Json -Depth 4 -Compress))
-`);
-  assert.equal(result.short.quiet, false);
-  assert.ok(
-    result.short.waited_ms >= 290 && result.short.waited_ms <= 300 + CAP_TOLERANCE_MS,
-    `a 300 ms wait on a stable window ended at ${result.short.waited_ms} ms`
-  );
-  assert.equal(result.stable.quiet, true);
-  // 3 samples 200 ms apart: two intervals, far under the 3000 ms cap.
-  assert.ok(
-    result.stable.waited_ms >= 390 && result.stable.waited_ms < 800,
-    `stable waited ${result.stable.waited_ms} ms`
-  );
-  assert.equal(result.changing.quiet, false);
-  assert.equal(result.changing.reason, 'still_changing');
-  assert.ok(result.changing.waited_ms >= 990 && result.changing.waited_ms <= 1000 + CAP_TOLERANCE_MS);
-});
-
-test('a window title that changes only in case is not quiet', {
-  skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 90_000,
-}, async () => {
-  const result = await runWaits(`
-$script:n = 0
-$cased = Wait-UntilQuiet 1 { $script:n++; if ($script:n % 2) { 'w1|Report' } else { 'w1|report' } }
-[Console]::Out.WriteLine('@@QUIET@@' + (@{ cased = $cased } | ConvertTo-Json -Depth 4 -Compress))
-`);
-  assert.equal(result.cased.quiet, false);
-  assert.equal(result.cased.reason, 'still_changing');
-});
-
 // Replaces Start-QuietSleep to log each deadline the wait sleeps to (on its own
 // Stopwatch) and then wakes `$script:extraMs` after it. Samples log their start
 // on the same Stopwatch, which PowerShell's dynamic scope makes visible to them.
 const SLEEP_LOG = `
 $script:sleepUntil = @()
+$script:sleepAt = @()
 $script:starts = @()
 function Start-QuietSleep([double]$untilMs, [System.Diagnostics.Stopwatch]$clock) {
+  $at = $clock.Elapsed.TotalMilliseconds
+  $script:sleepAt += $at
   $script:sleepUntil += $untilMs
-  $ms = $untilMs - $clock.Elapsed.TotalMilliseconds
+  $ms = $untilMs - $at
   if ($ms -gt 0) { [System.Threading.Thread]::Sleep([int]$ms + $script:extraMs) }
 }
 `;
@@ -95,6 +54,69 @@ function assertCapContract(result, capMs) {
     `a sleep runs past the ${capMs} ms cap: ${result.sleepUntil}`
   );
 }
+
+test('quiet mode ends after 3 stable samples and runs to the cap while the window list changes', {
+  skip: process.platform !== 'win32' && 'Windows only',
+  timeout: 90_000,
+}, async () => {
+  const result = await runWaits(`
+${SLEEP_LOG}
+$script:extraMs = 0
+$script:n = 0
+$stable = Wait-UntilQuiet 3 { $script:starts += $clock.Elapsed.TotalMilliseconds; $script:n++; 'same' }
+$stableLog = @{ result = $stable; samples = $script:n; starts = @($script:starts); sleepAt = @($script:sleepAt); sleepUntil = @($script:sleepUntil) }
+
+$script:sleepUntil = @(); $script:sleepAt = @(); $script:starts = @(); $script:n = 0
+$changing = Wait-UntilQuiet 1 { $script:starts += $clock.Elapsed.TotalMilliseconds; $script:n++; "windows $script:n" }
+$changingLog = @{ result = $changing; samples = $script:n; starts = @($script:starts); sleepAt = @($script:sleepAt); sleepUntil = @($script:sleepUntil) }
+
+# Three samples 200 ms apart need 400 ms; a 300 ms cap cannot prove stability.
+$script:sleepUntil = @(); $script:sleepAt = @(); $script:starts = @(); $script:n = 0
+$short = Wait-UntilQuiet 0.3 { $script:starts += $clock.Elapsed.TotalMilliseconds; $script:n++; 'same' }
+$shortLog = @{ result = $short; samples = $script:n; starts = @($script:starts); sleepAt = @($script:sleepAt); sleepUntil = @($script:sleepUntil) }
+
+[Console]::Out.WriteLine('@@QUIET@@' + (@{ stable = $stableLog; changing = $changingLog; short = $shortLog } | ConvertTo-Json -Depth 5 -Compress))
+`);
+  assert.equal(result.short.result.quiet, false);
+  assertCapContract(result.short, 300);
+  assert.equal(result.short.sleepUntil.at(-1), 300);
+  assert.ok(result.short.samples < 3);
+  assert.ok(result.short.result.waited_ms >= 290, `a 300 ms wait on a stable window ended at ${result.short.result.waited_ms} ms`);
+
+  assert.equal(result.stable.result.quiet, true);
+  assert.equal(result.stable.samples, 3);
+  assert.equal(result.stable.sleepUntil.length, 2, 'two intervals between 3 stable samples, then done');
+  for (let i = 0; i < result.stable.sleepUntil.length; i += 1) {
+    const until = result.stable.sleepUntil[i];
+    const requested = until - result.stable.sleepAt[i];
+    const sinceSampleStart = until - result.stable.starts[i];
+    assert.ok(
+      requested <= 200 + 1e-6 && sinceSampleStart >= 200 - 1e-6,
+      `sleep ${i} requested ${requested.toFixed(2)} ms (${sinceSampleStart.toFixed(2)} ms from sample start), expected 200 ms`
+    );
+  }
+  assertCapContract(result.stable, 3000);
+  assert.ok(result.stable.result.waited_ms >= 390, `stable waited ${result.stable.result.waited_ms} ms`);
+
+  assert.equal(result.changing.result.quiet, false);
+  assert.equal(result.changing.result.reason, 'still_changing');
+  assertCapContract(result.changing, 1000);
+  assert.equal(result.changing.sleepUntil.at(-1), 1000);
+  assert.ok(result.changing.result.waited_ms >= 990);
+});
+
+test('a window title that changes only in case is not quiet', {
+  skip: process.platform !== 'win32' && 'Windows only',
+  timeout: 90_000,
+}, async () => {
+  const result = await runWaits(`
+$script:n = 0
+$cased = Wait-UntilQuiet 1 { $script:n++; if ($script:n % 2) { 'w1|Report' } else { 'w1|report' } }
+[Console]::Out.WriteLine('@@QUIET@@' + (@{ cased = $cased } | ConvertTo-Json -Depth 4 -Compress))
+`);
+  assert.equal(result.cased.quiet, false);
+  assert.equal(result.cased.reason, 'still_changing');
+});
 test('a slow sample does not carry the wait past its cap', {
   skip: process.platform !== 'win32' && 'Windows only',
   timeout: 90_000,

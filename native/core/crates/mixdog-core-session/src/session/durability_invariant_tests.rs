@@ -302,18 +302,52 @@ fn directory(
 /// The failure budgets are the process's: one test of this module runs at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn generated_failure_schedules_keep_the_accepted_units_in_order_and_no_marked_value_on_disk() {
+async fn run_seed_range(seeds: std::ops::RangeInclusive<u64>) {
     let _serial = SERIAL.lock().await;
     install_hooks();
     let mut failures = Vec::new();
     let began = std::time::Instant::now();
-    for seed in 1..=SEEDS {
+    let last = *seeds.end();
+    for seed in seeds {
         failures.extend(World::new(seed, false).await.run().await);
         // Of a run that is ended for its time, how far it had come and how fast.
-        eprintln!("[schedules] seed {seed} of {SEEDS} ended {:?} after the first began", began.elapsed());
+        eprintln!("[schedules] seed {seed} of {last} ended {:?} after the first began", began.elapsed());
     }
     assert!(failures.is_empty(), "{} failing sequences:\n{}", failures.len(), failures.join("\n"));
+}
+
+mod generated_failure_schedules_keep_the_accepted_units_in_order_and_no_marked_value_on_disk {
+    use super::SEEDS;
+    use super::run_seed_range;
+
+    const CHUNKS: u64 = 8;
+    const CHUNK_SIZE: u64 = SEEDS / CHUNKS;
+    const _: () = assert!(SEEDS.is_multiple_of(CHUNKS));
+
+    macro_rules! seed_chunk {
+        ($($name:ident: $chunk:literal),* $(,)?) => {
+            $(
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn $name() {
+                    const { assert!($chunk < CHUNKS) };
+                    let start = $chunk * CHUNK_SIZE + 1;
+                    let end = start + CHUNK_SIZE - 1;
+                    run_seed_range(start..=end).await;
+                }
+            )*
+        };
+    }
+
+    seed_chunk! {
+        seeds_01_to_08: 0,
+        seeds_09_to_16: 1,
+        seeds_17_to_24: 2,
+        seeds_25_to_32: 3,
+        seeds_33_to_40: 4,
+        seeds_41_to_48: 5,
+        seeds_49_to_56: 6,
+        seeds_57_to_64: 7,
+    }
 }
 
 /// A run left open as its session ends (core shutdown while the log refuses every write: Node's exit drain fails and the

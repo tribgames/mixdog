@@ -371,7 +371,14 @@ async fn build(
     let policy = if config.hooks.relay_only { RTCIceTransportPolicy::Relay } else { policy };
     let rtc_config =
         RTCConfigurationBuilder::new().with_ice_servers(ice_servers).with_ice_transport_policy(policy).with_bundle_policy(RTCBundlePolicy::MaxBundle).build();
-    let settings = SettingEngineBuilder::new().with_include_loopback_candidate(config.include_loopback).with_multicast_dns_mode(mdns).build();
+    let settings = SettingEngineBuilder::new().with_include_loopback_candidate(config.include_loopback).with_multicast_dns_mode(mdns);
+    #[cfg(test)]
+    let settings = if let Some((disconnected, failed, keepalive)) = config.hooks.ice_timeouts {
+        settings.with_ice_timeouts(disconnected, failed, keepalive)
+    } else {
+        settings
+    };
+    let settings = settings.build();
     let mut builder = PeerConnectionBuilder::new()
         .with_configuration(rtc_config)
         .with_setting_engine(settings)

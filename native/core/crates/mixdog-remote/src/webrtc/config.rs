@@ -60,6 +60,8 @@ pub(crate) struct PeerHooks {
     pub turn_udp_timeout_gate: Option<std::sync::Arc<webrtc::peer_connection::TurnUdpTimeoutGate>>,
     /// Receives each TURN gatherer's transport protocol once that gatherer reaches a terminal Allocate outcome.
     pub turn_gatherer_finished: Option<tokio::sync::mpsc::UnboundedSender<rtc::peer_connection::transport::RTCIceServerTransportProtocol>>,
+    /// ICE `(disconnected_timeout, failed_timeout, keepalive_interval)` overrides (`Some(Duration::ZERO)` disables a timer).
+    pub ice_timeouts: Option<(Option<std::time::Duration>, Option<std::time::Duration>, Option<std::time::Duration>)>,
     /// Gather relay candidates only, so a connection on one machine cannot open over a host pair.
     pub relay_only: bool,
 }

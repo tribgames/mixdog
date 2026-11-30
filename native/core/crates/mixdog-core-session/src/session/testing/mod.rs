@@ -544,9 +544,8 @@ pub type CompactionHook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 /// The next commit tells `.0` it arrived, then waits for `.1` before it commits.
 type CommitGate = Arc<Mutex<Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>>>;
 
-/// Waits for the test to release `gate`, failing when it has not within ten seconds. The wait blocks the thread the
-/// gated lane job runs on (inline, the store's caller's: a runtime worker): a test that needs the session's actor to
-/// step while a batch is held uses [`MemStore::on_compaction`] instead, which holds nothing.
+/// Waits for the test to release `gate`, failing when it has not within ten seconds. Callers on a runtime worker use
+/// [`wait_off_worker`] so the wait does not hold a worker LIFO slot while the session's actor needs to step.
 fn wait_for_release(go: &std::sync::mpsc::Receiver<()>, gate: &str) {
     go.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|_| panic!("{gate} was not released within 10s"));
 }
@@ -606,7 +605,7 @@ impl SessionLog for MemLog {
         let gate = lock(&self.commit_gate).take();
         if let Some((arrived, go)) = gate {
             arrived.notify_one();
-            wait_for_release(&go, "the commit gate");
+            wait_off_worker(&go, "the commit gate");
         }
         if self.fail_next.swap(false, Ordering::SeqCst) {
             return Err(BarrierError::failed("test"));
@@ -634,7 +633,7 @@ impl SessionLog for MemLog {
         let gate = if sets_compaction { lock(&self.header_gate).take() } else { None };
         if let Some((arrived, go)) = gate {
             arrived.notify_one();
-            wait_for_release(&go, "the header gate");
+            wait_off_worker(&go, "the header gate");
         }
         let hook = if sets_compaction { lock(&self.on_compaction).take() } else { None };
         if let Some(hook) = hook {
@@ -933,7 +932,7 @@ impl ThreadStore for MemStore {
         let gate = lock(&self.create_gate).take();
         if let Some((arrived, go)) = gate {
             arrived.notify_one();
-            wait_for_release(&go, "the create gate");
+            wait_off_worker(&go, "the create gate");
         }
         let mut log = MemLog {
             log: self.log(id),
@@ -1828,7 +1827,7 @@ impl Feed for RecFeed {
         };
         if let Some((_, arrived, go)) = held {
             arrived.notify_one();
-            wait_for_release(&go, "the publish gate");
+            wait_off_worker(&go, "the publish gate");
         }
         if let Some(log) = lock(&self.timeline).clone() {
             let mut shown = lock(&self.shown);

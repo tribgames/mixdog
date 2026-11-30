@@ -15,7 +15,12 @@ const { RowOverflowMenu } = await import('./RowOverflowMenu.tsx');
 
 // Well past the hover delay, and the longest a "short" one may take.
 const REST = 400;
-const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+function fakeTimers(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
+  return (ms) => act(async () => void t.mock.timers.tick(ms));
+}
 
 const ROW = 32;
 const MENU = { left: 100, right: 300, top: 100 };
@@ -40,7 +45,7 @@ async function mountMenu(picked = []) {
   const trigger = host.querySelector('.row-overflow-trigger');
   await act(async () => {
     trigger.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setImmediate(resolve));
   });
   // jsdom lays nothing out: the menu is one column of ROW-tall items, its
   // submenu a panel to the right of it.
@@ -86,10 +91,11 @@ const press = (key) =>
   act(async () => {
     const event = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
     (document.activeElement || document.body).dispatchEvent(event);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setImmediate(resolve));
   });
 
-test('resting on an item with a submenu opens it beside the menu after a short delay', async () => {
+test('resting on an item with a submenu opens it beside the menu after a short delay', async (t) => {
+  const wait = fakeTimers(t);
   const view = await mountMenu();
   try {
     assert.equal(expanded('sections'), 'false');
@@ -114,7 +120,8 @@ test('resting on an item with a submenu opens it beside the menu after a short d
   }
 });
 
-test('moving diagonally toward the open submenu keeps it; resting on a sibling hands over or closes it', async () => {
+test('moving diagonally toward the open submenu keeps it; resting on a sibling hands over or closes it', async (t) => {
+  const wait = fakeTimers(t);
   const view = await mountMenu();
   try {
     await moveTo(null, item('sections'), 150, 140);
@@ -163,7 +170,8 @@ test('moving diagonally toward the open submenu keeps it; resting on a sibling h
   }
 });
 
-test('a touch passing over an item opens nothing; a tap or click opens its submenu at once', async () => {
+test('a touch passing over an item opens nothing; a tap or click opens its submenu at once', async (t) => {
+  const wait = fakeTimers(t);
   const picked = [];
   const view = await mountMenu(picked);
   try {
@@ -181,7 +189,8 @@ test('a touch passing over an item opens nothing; a tap or click opens its subme
   }
 });
 
-test('ArrowRight or Enter opens a submenu on its first item; ArrowLeft and Escape return to the parent item', async () => {
+test('ArrowRight or Enter opens a submenu on its first item; ArrowLeft and Escape return to the parent item', async (t) => {
+  const wait = fakeTimers(t);
   const view = await mountMenu();
   try {
     item('sections').focus();
@@ -191,6 +200,7 @@ test('ArrowRight or Enter opens a submenu on its first item; ArrowLeft and Escap
     await press('ArrowDown');
     assert.equal(document.activeElement, submenu().querySelector('[data-action-id="recent"]'));
     await press('ArrowLeft');
+    await wait(0);
     assert.equal(submenu(), null);
     assert.equal(expanded('sections'), 'false');
     assert.equal(document.activeElement, item('sections'));
@@ -201,10 +211,12 @@ test('ArrowRight or Enter opens a submenu on its first item; ArrowLeft and Escap
     assert.equal(expanded('sort'), 'true');
     assert.equal(document.activeElement, submenu().querySelector('[data-action-id="by-name"]'));
     await press('Escape');
+    await wait(0);
     assert.equal(submenu(), null, 'Escape left the submenu open');
     assert.ok(item('open'), 'Escape in the submenu closed the whole menu');
     assert.equal(document.activeElement, item('sort'));
     await press('Escape');
+    await wait(0);
     assert.equal(menus().length, 0);
     assert.equal(document.activeElement, view.trigger);
   } finally {
@@ -212,7 +224,8 @@ test('ArrowRight or Enter opens a submenu on its first item; ArrowLeft and Escap
   }
 });
 
-test('a hover still pending when the menu closes opens nothing in the menu reopened after it', async () => {
+test('a hover still pending when the menu closes opens nothing in the menu reopened after it', async (t) => {
+  const wait = fakeTimers(t);
   const view = await mountMenu();
   try {
     await moveTo(null, item('sections'), 150, 140);
@@ -220,7 +233,7 @@ test('a hover still pending when the menu closes opens nothing in the menu reope
     assert.equal(menus().length, 0);
     await act(async () => {
       view.trigger.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setImmediate(resolve));
     });
     assert.equal(menus().length, 1, 'the menu reopened');
     await wait(REST);
@@ -231,7 +244,8 @@ test('a hover still pending when the menu closes opens nothing in the menu reope
   }
 });
 
-test('arrowing to another item closes a submenu the pointer opened', async () => {
+test('arrowing to another item closes a submenu the pointer opened', async (t) => {
+  const wait = fakeTimers(t);
   const view = await mountMenu();
   try {
     item('open').focus();

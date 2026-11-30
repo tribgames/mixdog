@@ -1041,29 +1041,38 @@ async fn a_seal_between_the_final_check_and_the_spawn_never_leaves_the_work_runn
 #[test]
 fn a_start_racing_the_latch_is_refused_or_aborted() {
     let thread = ThreadId::from("sess_race".to_owned());
-    for round in 0..2000 {
-        let latches = Arc::new(super::control::StopLatches::default());
-        let token = mixdog_rt::CancellationToken::new();
-        let cancel = mixdog_agent::cancel::Cancel::from_token(&token);
-        let turn = mixdog_core_api::ids::TurnId::from(format!("t{round}"));
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let starter = {
-            let (latches, thread, barrier, cancel, turn) = (latches.clone(), thread.clone(), barrier.clone(), cancel.clone(), turn.clone());
-            std::thread::spawn(move || {
-                barrier.wait();
-                latches.begin(&thread, &turn, &[work_stops::submission("x")], &cancel)
-            })
-        };
-        let latcher = {
-            let (latches, thread, barrier) = (latches.clone(), thread.clone(), barrier.clone());
-            std::thread::spawn(move || {
-                barrier.wait();
-                let abort = mixdog_agent::cancel::Abort::runtime_abort(thread.as_str(), mixdog_agent::cancel::USER_CANCEL);
-                latches.latch(&thread, [work_stops::submission("x")], &abort)
-            })
-        };
-        let started = starter.join().unwrap();
-        let saw = latcher.join().unwrap();
+    let rounds: Vec<_> = (0..2000)
+        .map(|round| {
+            let token = mixdog_rt::CancellationToken::new();
+            let cancel = mixdog_agent::cancel::Cancel::from_token(&token);
+            let turn = mixdog_core_api::ids::TurnId::from(format!("t{round}"));
+            (super::control::StopLatches::default(), token, cancel, turn)
+        })
+        .collect();
+    let barrier = std::sync::Barrier::new(2);
+    let (started, saw) = std::thread::scope(|scope| {
+        let starter = scope.spawn(|| {
+            rounds
+                .iter()
+                .map(|(latches, _, cancel, turn)| {
+                    barrier.wait();
+                    latches.begin(&thread, turn, &[work_stops::submission("x")], cancel)
+                })
+                .collect::<Vec<_>>()
+        });
+        let latcher = scope.spawn(|| {
+            rounds
+                .iter()
+                .map(|(latches, _, _, _)| {
+                    let abort = mixdog_agent::cancel::Abort::runtime_abort(thread.as_str(), mixdog_agent::cancel::USER_CANCEL);
+                    barrier.wait();
+                    latches.latch(&thread, [work_stops::submission("x")], &abort)
+                })
+                .collect::<Vec<_>>()
+        });
+        (starter.join().unwrap(), latcher.join().unwrap())
+    });
+    for (round, (((_, _, cancel, _), started), saw)) in rounds.iter().zip(started).zip(saw).enumerate() {
         assert!(!started || (saw && cancel.is_aborted()), "round {round}: started {started}, latch saw it {saw}");
         assert!(started || !saw, "round {round}: a refused start is not running");
     }

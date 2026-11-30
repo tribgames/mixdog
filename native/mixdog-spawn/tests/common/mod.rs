@@ -171,7 +171,35 @@ pub fn pid_alive(pid: u32) -> bool {
         CloseHandle(process);
         ok != 0 && code == 259
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    {
+        if unsafe { libc::kill(pid as i32, 0) } != 0 {
+            return false;
+        }
+        let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let Some(close) = stat.iter().rposition(|&byte| byte == b')') else {
+            return true;
+        };
+        let state = stat.get(close + 2..).and_then(|rest| std::str::from_utf8(rest).ok()).and_then(|rest| rest.split(' ').next());
+        !matches!(state, Some("Z" | "X"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        const SZOMB: u32 = 5;
+        if unsafe { libc::kill(pid as i32, 0) } != 0 {
+            return false;
+        }
+        let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+        let got = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDT_SHORTBSDINFO, 0, (&mut info as *mut libc::proc_bsdshortinfo).cast(), size) };
+        if got <= 0 {
+            return std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+        }
+        got == size && info.pbsi_status != SZOMB
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     unsafe {
         libc::kill(pid as i32, 0) == 0
     }

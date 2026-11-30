@@ -203,7 +203,10 @@ test('gateway image lanes group under their provider name and icon and can be pi
   }
 });
 
-test('a slow gateway catalog lists as loading, re-polls until its models land, and a failure offers Retry', async () => {
+test('a slow gateway catalog lists as loading, re-polls until its models land, and a failure offers Retry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(dom.window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(dom.window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   const nano = {
     id: 'nano-gpt',
     label: 'NanoGPT',
@@ -246,7 +249,11 @@ test('a slow gateway catalog lists as loading, re-polls until its models land, a
   };
   const retryButton = () =>
     [...document.querySelectorAll('[data-media-generation] button')].find((button) => button.textContent === 'Retry');
-  const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+  const advance = (ms) =>
+    act(async () => {
+      t.mock.timers.tick(ms);
+      await new Promise((resolve) => setImmediate(resolve));
+    });
 
   const view = await mount(api);
   try {
@@ -262,7 +269,7 @@ test('a slow gateway catalog lists as loading, re-polls until its models land, a
     assert.equal(loading.disabled, true);
 
     nanoState = loaded;
-    for (let waited = 0; laneCalls.length < 2 && waited < 10_000; waited += 50) await wait(50);
+    await advance(1_000);
     assert.ok(laneCalls.length >= 2, 'a pending catalog is polled again');
     rows = await imageRows();
     assert.ok(
@@ -270,7 +277,7 @@ test('a slow gateway catalog lists as loading, re-polls until its models land, a
       'the late models become choosable'
     );
     const settled = laneCalls.length;
-    await wait(1_200);
+    await advance(1_200);
     assert.equal(laneCalls.length, settled, 'polling stops once every catalog answered');
     assert.equal(retryButton(), undefined, 'no Retry while every catalog answered');
   } finally {

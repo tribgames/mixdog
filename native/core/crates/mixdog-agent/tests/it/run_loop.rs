@@ -2970,7 +2970,7 @@ async fn abort_while_the_provider_is_silent_returns_at_once() {
     assert_eq!(dump(&failure.transcript), ["user:go"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn abort_does_not_wait_for_stalled_storage() {
     // First model call: waits for the user entry's ack, selecting on the token.
     let h = Harness::new(vec![]);
@@ -2979,10 +2979,10 @@ async fn abort_does_not_wait_for_stalled_storage() {
     cfg.first_request_after = Some(Ticket(1));
     let task = tokio::spawn(h.run(cfg, vec![], vec![AgentMessage::user("go")]).run());
     tokio::task::yield_now().await;
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     h.cancel.cancel();
-    let failure = task.await.unwrap().expect_err("aborted");
-    assert!(started.elapsed() < Duration::from_millis(50), "abort bound (RL G3)");
+    let failure = tokio::time::timeout(Duration::from_millis(50), task).await.expect("abort bound (RL G3)").unwrap().expect_err("aborted");
+    assert_eq!(started.elapsed(), Duration::ZERO, "abort bound (RL G3)");
     assert!(matches!(failure.error, AgentError::Aborted));
     assert!(h.provider.requests().is_empty(), "no request before the ack");
 
@@ -2993,10 +2993,10 @@ async fn abort_does_not_wait_for_stalled_storage() {
     while h.sink.committed.lock().unwrap().is_empty() {
         tokio::task::yield_now().await;
     }
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     h.cancel.cancel();
-    let failure = task.await.unwrap().expect_err("aborted");
-    assert!(started.elapsed() < Duration::from_millis(50), "abort bound (RL G3)");
+    let failure = tokio::time::timeout(Duration::from_millis(50), task).await.expect("abort bound (RL G3)").unwrap().expect_err("aborted");
+    assert_eq!(started.elapsed(), Duration::ZERO, "abort bound (RL G3)");
     assert_eq!(dump(&failure.transcript), ["user:go", "assistant[echo#c1]:"]);
 }
 

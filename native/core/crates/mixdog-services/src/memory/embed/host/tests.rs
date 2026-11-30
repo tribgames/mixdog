@@ -166,14 +166,14 @@ fn collect_reports(listener: tokio::net::TcpListener) -> Reports {
 }
 
 async fn fixture() -> Fixture {
-    fixture_with(Limits::NODE).await
+    fixture_with_first_limit(Limits::NODE).await
 }
 
-async fn fixture_with(limits: Limits) -> Fixture {
-    fixture_for(config::DEFAULT_MODEL_ID, limits, None).await
+async fn fixture_with_first_limit(first_limit: Limits) -> Fixture {
+    fixture_for(config::DEFAULT_MODEL_ID, first_limit, None).await
 }
 
-async fn fixture_for(model_id: &str, limits: Limits, held_load: Option<(usize, Arc<tokio::sync::Notify>)>) -> Fixture {
+async fn fixture_for(model_id: &str, first_limit: Limits, held_load: Option<(usize, Arc<tokio::sync::Notify>)>) -> Fixture {
     let cache = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = EmbedConfig {
@@ -192,6 +192,7 @@ async fn fixture_for(model_id: &str, limits: Limits, held_load: Option<(usize, A
     let counted = loads.clone();
     let provider = Arc::new(EmbeddingProvider::installed_model_with_load(cache.path(), model_id, move || {
         let launch_index = counted.fetch_add(1, Ordering::SeqCst);
+        let limits = if launch_index == 0 { first_limit } else { Limits::NODE };
         let gate = held_load.as_ref().filter(|(index, _)| *index == launch_index).map(|(_, gate)| gate.clone());
         let (config, launch) = (config.clone(), launch.clone());
         let launched = launched.clone();
@@ -464,7 +465,7 @@ async fn a_crash_backs_off_but_a_recovered_child_retires_without_penalizing_the_
     assert!(!ended(&mut stream).await.success(), "the child crashed");
     assert!(!f.provider.is_ready());
     // Put the last launch inside the backoff, independently of the child's startup time.
-    f.provider.stamp_launch_now();
+    f.provider.hold_launch_in_backoff();
     let refused = f.provider.embed_query("hello").await.unwrap_err();
     assert!(refused.contains("restart backoff"), "{refused}");
     f.provider.backdate_launch(Duration::from_secs(1));
@@ -473,7 +474,7 @@ async fn a_crash_backs_off_but_a_recovered_child_retires_without_penalizing_the_
     assert_ne!(first, second);
     ended(&mut new_stream).await;
 
-    f.provider.stamp_launch_now();
+    f.provider.hold_launch_in_backoff();
     assert_eq!(f.provider.embed_query("unseen").await.unwrap().unwrap(), [6.0, 1.0, 0.25]);
     let (mut third_stream, third) = peer(&f).await;
     assert_ne!(second, third);
@@ -484,7 +485,7 @@ async fn a_crash_backs_off_but_a_recovered_child_retires_without_penalizing_the_
 /// next request starts another host.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_that_never_answers_is_ended_at_its_request_limit_and_the_next_request_starts_another() {
-    let f = fixture_with(Limits::new(LIMIT, Duration::from_millis(300))).await;
+    let f = fixture_with_first_limit(Limits::new(LIMIT, Duration::from_millis(300))).await;
     let model = f.provider.warmup().await.unwrap().unwrap();
     let (mut stream, first) = peer(&f).await;
     let began = std::time::Instant::now();
@@ -494,7 +495,7 @@ async fn a_host_that_never_answers_is_ended_at_its_request_limit_and_the_next_re
     ended(&mut stream).await;
     assert!(!f.provider.is_ready());
     // The host's end counts toward the restart backoff.
-    f.provider.stamp_launch_now();
+    f.provider.hold_launch_in_backoff();
     assert!(f.provider.warmup().await.err().expect("refused during the backoff").contains("restart backoff"));
     f.provider.backdate_launch(Duration::from_secs(1));
     let next = f.provider.warmup().await.unwrap().unwrap();
@@ -631,7 +632,7 @@ async fn a_failed_exit_is_accounted_once_by_concurrent_warmups() {
     ended(&mut stream).await;
     let before = f.provider.accountings();
     // The next launch is inside the backoff the failure starts, so no host launches in this test.
-    f.provider.stamp_launch_now();
+    f.provider.hold_launch_in_backoff();
     let warmups = concurrent_warmups(&f, 2);
     holders(&model, 4).await;
     assert_eq!((f.provider.restart_count(), f.provider.accountings()), (0, before));
@@ -677,7 +678,6 @@ async fn only_a_clean_exit_of_the_host_resets_the_restart_backoff() {
     let _ = model.embed("quit", InputType::Query).await;
     ended(&mut stream).await;
     assert!(matches!(model.ended().await, Lifecycle::Ended { exit: Ok(status), retired: false, .. } if status.success()));
-    f.provider.stamp_launch_now();
     f.provider.backdate_launch(Duration::from_secs(60));
     let next = f.provider.warmup().await.unwrap().unwrap();
     assert_eq!(f.provider.restart_count(), 0, "the clean exit reset it");

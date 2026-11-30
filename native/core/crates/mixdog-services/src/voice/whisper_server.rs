@@ -448,8 +448,10 @@ mod tests {
     /// request, and the unreceived reply must give the count back so the idle release still runs.
     #[tokio::test(start_paused = true)]
     async fn a_transcribe_cancelled_before_its_handle_reply_does_not_pin_the_child() {
+        use crate::paused_loopback::on_the_wire;
+
         let (dir, manager, server, contract) = scripted_server(Some(Duration::from_millis(200)));
-        server.ensure_ready(&contract).await.unwrap();
+        on_the_wire("the whisper-server start", server.ensure_ready(&contract)).await.unwrap();
         assert_eq!(manager.servers.lock().unwrap().len(), 1);
         let wav = dir.path().join("a.wav");
         // One poll queues `Handle` behind the idle command in the mailbox; the future is then
@@ -473,20 +475,21 @@ mod tests {
     /// The idle timer belongs to the actor: a start whose caller gave up still ends in a release.
     #[tokio::test(start_paused = true)]
     async fn an_abandoned_start_still_arms_the_idle_release() {
+        use crate::paused_loopback::on_the_wire;
+
         let (_dir, manager, server, contract) = scripted_server(Some(Duration::from_millis(200)));
         // Polled once, so the command is queued, then dropped.
         assert!(mixdog_rt::time::timeout(Duration::ZERO, server.ensure_ready(&contract)).await.is_err());
+        on_the_wire("the abandoned start's warm-up", manager.inference_served.notified()).await;
+        assert_eq!(manager.servers.lock().unwrap().len(), 1);
         let started = tokio::time::Instant::now();
-        let mut seen = false;
         while started.elapsed() < Duration::from_secs(30) {
-            let live = manager.servers.lock().unwrap().len();
-            seen |= live == 1;
-            if seen && live == 0 {
+            if manager.servers.lock().unwrap().is_empty() {
                 return;
             }
             mixdog_rt::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("the abandoned start's child (seen: {seen}) was never released");
+        panic!("the abandoned start's child was never released");
     }
 
     /// Ready is reported only once the warm-up inference has reached the server.

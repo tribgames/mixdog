@@ -388,9 +388,11 @@ async fn at_the_cutoff_a_blocked_sessions_releases_are_settled_and_a_healthy_ses
     let unsubmitted = release_on(&workers, "a", "a2", Some(released("a1")));
     let healthy = release(&workers, "b", "b");
 
-    let overran = tokio::time::timeout(std::time::Duration::from_millis(300), RowWrites::drain(&workers)).await;
-    assert!(overran.is_err(), "the drain waits on the blocked session until its deadline");
-    assert_eq!(healthy.now(), Some(ReleaseOutcome::Stored), "the healthy session drained while the other was blocked");
+    let mut drain = Box::pin(RowWrites::drain(&workers));
+    assert!(futures::poll!(drain.as_mut()).is_pending(), "the drain waits on the blocked session");
+    assert_eq!(within("b stored", healthy.outcome()).await, ReleaseOutcome::Stored, "the healthy session drained while the other was blocked");
+    assert!(futures::poll!(drain.as_mut()).is_pending(), "the drain still waits on the blocked session after the healthy one finished");
+    drop(drain);
     assert_eq!((submitted.now(), unsubmitted.now()), (None, None), "nothing of the blocked session is answered before the cutoff");
 
     RowWrites::headers_closed(&workers);

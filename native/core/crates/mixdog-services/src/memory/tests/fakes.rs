@@ -179,3 +179,27 @@ fn query_below_normal(pid: u32) -> bool {
     // SAFETY: a plain query of another process's nice value.
     unsafe { libc::getpriority(libc::PRIO_PROCESS, pid as libc::id_t) == 10 }
 }
+
+/// Ends a stand-in process spawned by a test once its assertion has run.
+pub fn kill_pid(pid: u32) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+        // SAFETY: opens the stand-in child, terminates it, and closes the handle.
+        unsafe {
+            let process = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !process.is_null() {
+                TerminateProcess(process, 1);
+                CloseHandle(process);
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: signals the stand-in child spawned by this test.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+}

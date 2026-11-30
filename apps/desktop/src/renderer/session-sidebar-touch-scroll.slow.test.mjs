@@ -194,15 +194,21 @@ test('a re-sort by activity during a phone fling holds until the list rests, the
   await wait(400);
   const { frames, writes } = await page.evaluate(() => window.probe);
   // Recent's head, read at the top of the list (the window mounts only the rows near the viewport).
-  const order = await page.evaluate(async () => {
+  await page.evaluate(() => {
     const scroller = document.querySelector('.session-sidebar-sessions .session-sidebar-scroll');
     scroller.scrollTop = 0;
     scroller.dispatchEvent(new Event('scroll'));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    return [...document.querySelectorAll('.recent-session-list .session-row[data-session-id]')]
-      .slice(0, 2)
-      .map((row) => row.dataset.sessionId);
   });
+  await page.waitForFunction(() => {
+    const scroller = document.querySelector('.session-sidebar-sessions .session-sidebar-scroll');
+    const first = scroller?.querySelector('.recent-session-list .session-row[data-session-id]');
+    return Boolean(first && first.getBoundingClientRect().top < scroller.getBoundingClientRect().top + 100);
+  });
+  const order = await page.evaluate(() =>
+    [...document.querySelectorAll('.recent-session-list .session-row[data-session-id]')]
+      .slice(0, 2)
+      .map((row) => row.dataset.sessionId)
+  );
   assert.deepEqual(errors, []);
 
   const moving = (index) => frames[index].top !== frames[index - 1].top;

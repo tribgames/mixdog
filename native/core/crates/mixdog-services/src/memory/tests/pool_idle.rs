@@ -16,11 +16,12 @@ async fn connections_nobody_used_are_closed_with_their_backends_and_the_next_que
     assert_eq!(db.open_connections(), 3);
     db.query("SELECT 1", &[]).await.expect("a query on a held connection");
     // Queries one after another use one connection: the other two are left alone and reach the limit.
+    let quiet = Instant::now();
     mixdog_rt::time::sleep(Duration::from_millis(300)).await;
     for _ in 0..4 {
         db.query("SELECT 1", &[]).await.expect("a repeated query");
     }
-    assert_eq!(db.close_idle(Duration::from_millis(250)), 2, "the connections a repeated query did not take are idle");
+    assert_eq!(db.close_idle(quiet.elapsed()), 2, "the connections a repeated query did not take are idle");
     assert_eq!(db.open_connections(), 1);
     drop(futures::future::join_all((0..3).map(|_| db.client())).await);
     assert_eq!(db.open_connections(), 3);

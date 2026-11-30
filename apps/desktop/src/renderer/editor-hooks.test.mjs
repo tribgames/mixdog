@@ -21,6 +21,18 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { useEditorMountSession } = await import('./use-editor-mount-session.ts');
 const { useEditorFileSession } = await import('./use-editor-file-session.ts');
 
+const flush = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
+function fakeTimers(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
+  return (ms) =>
+    act(async () => {
+      t.mock.timers.tick(ms);
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+}
+
 test('editor mount hook wires commands and model binding before publishing ready', async () => {
   const events = [];
   let onMount;
@@ -140,7 +152,8 @@ test('a hidden file can format, save and back up its retained model without a mo
   assert.equal(backups.at(-1)[3], 'edited');
 });
 
-test('a tab whose file vanished explains it instead of printing ENOENT', async () => {
+test('a tab whose file vanished explains it instead of printing ENOENT', async (t) => {
+  const advance = fakeTimers(t);
   let session;
   window.mixdogDesktop = {
     readProjectFile: async (_project, relPath) => {
@@ -166,7 +179,8 @@ test('a tab whose file vanished explains it instead of printing ENOENT', async (
   try {
     await act(async () => root.render(React.createElement(Harness)));
     // A first read retries a missing file briefly (a just-created entry).
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 400)));
+    await advance(60);
+    await advance(180);
     assert.equal(session.load, null);
     assert.equal(session.error, 'File was deleted or renamed on disk.');
   } finally {
@@ -175,7 +189,8 @@ test('a tab whose file vanished explains it instead of printing ENOENT', async (
   }
 });
 
-test('a Rich-held edit is what backups keep, including the final one on unmount', async () => {
+test('a Rich-held edit is what backups keep, including the final one on unmount', async (t) => {
+  const advance = fakeTimers(t);
   let text = 'saved';
   const model = { getValue: () => text, setValue: (value) => (text = value) };
   const backups = [];
@@ -208,27 +223,26 @@ test('a Rich-held edit is what backups keep, including the final one on unmount'
     });
     return null;
   }
-  const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
   const root = createRoot(document.querySelector('main'));
   let heldText = 'saved https://example.com/$HOME$';
   try {
     await act(async () => root.render(React.createElement(Harness)));
-    await wait(50);
+    await flush();
     // The model is unchanged (the edit is only in Rich), yet it is backed up.
     await act(async () => session.setRichHeld(true, () => heldText));
-    await wait(600);
+    await advance(600);
     assert.equal(backups.at(-1), 'saved https://example.com/$HOME$');
     // Typing on while held: the backup reads the latest held text.
     heldText = 'saved https://example.com/$HOME$ more';
     await act(async () => session.setRichHeld(true, () => heldText));
-    await wait(600);
+    await advance(600);
     assert.equal(backups.at(-1), heldText);
     // Released into the model: backups follow the model again.
     const deletesBefore = deletes;
     text = heldText;
     await act(async () => session.setRichHeld(false));
     await act(async () => session.onEditorChange(text));
-    await wait(600);
+    await advance(600);
     assert.equal(backups.at(-1), heldText);
     assert.equal(deletes, deletesBefore);
     // Held again, then the pane goes away before the debounce: the final
@@ -237,13 +251,14 @@ test('a Rich-held edit is what backups keep, including the final one on unmount'
     await act(async () => session.setRichHeld(true, () => heldText));
   } finally {
     await act(async () => root.unmount());
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setImmediate(resolve));
     delete window.mixdogDesktop;
   }
   assert.equal(backups.at(-1), heldText);
 });
 
-test('releasing a held edit with a clean model removes its backup', async () => {
+test('releasing a held edit with a clean model removes its backup', async (t) => {
+  const advance = fakeTimers(t);
   let text = 'saved';
   const model = { getValue: () => text, setValue: (value) => (text = value) };
   const log = [];
@@ -274,13 +289,13 @@ test('releasing a held edit with a clean model removes its backup', async () => 
   const root = createRoot(document.querySelector('main'));
   try {
     await act(async () => root.render(React.createElement(Harness)));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    await flush();
     log.length = 0;
     await act(async () => session.setRichHeld(true, () => 'held'));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)));
+    await advance(600);
     // Discarded in Rich: nothing unsaved remains.
     await act(async () => session.setRichHeld(false));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    await flush();
   } finally {
     await act(async () => root.unmount());
     delete window.mixdogDesktop;
@@ -331,7 +346,8 @@ function heldBackupHarness(api, { active = false } = {}) {
   return { state, Harness };
 }
 
-test('a held backup keeps the disk text the held edit was based on, so recovery reports an outside change', async () => {
+test('a held backup keeps the disk text the held edit was based on, so recovery reports an outside change', async (t) => {
+  const advance = fakeTimers(t);
   const { resolveEditorBackup } = await import('./editor-file-loader.ts');
   const backups = [];
   let disk = 'saved';
@@ -343,15 +359,15 @@ test('a held backup keeps the disk text the held edit was based on, so recovery 
   const root = createRoot(document.querySelector('main'));
   try {
     await act(async () => root.render(React.createElement(Harness)));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    await flush();
     await act(async () => state.session.setRichHeld(true, () => 'saved plus held'));
     // Changed outside, then reverted to that version while the edit is held.
     disk = 'changed outside';
     await act(async () => assert.equal(await state.session.revertFromDisk(), true));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)));
+    await advance(600);
   } finally {
     await act(async () => root.unmount());
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setImmediate(resolve));
     delete window.mixdogDesktop;
   }
   const last = backups.at(-1);
@@ -393,7 +409,7 @@ test('disk watching treats a held edit as unsaved and does not reload over it', 
   const root = createRoot(document.querySelector('main'));
   try {
     await act(async () => root.render(React.createElement(Harness)));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    await flush();
     await act(async () => state.session.setRichHeld(true, () => 'saved plus held'));
     const readsBefore = reads;
     mtime = 9;
@@ -401,7 +417,7 @@ test('disk watching treats a held edit as unsaved and does not reload over it', 
     assert.ok(watchId, 'the open file is watched');
     await act(async () => {
       for (const listener of [...listeners]) listener({ watchId, changedPaths: ['C:/Project/demo/held.md'] });
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setImmediate(resolve));
     });
     assert.equal(reads, readsBefore, 'no automatic reload');
     assert.equal(state.session.diskChanged, true, 'flagged as changed on disk');
@@ -411,7 +427,8 @@ test('disk watching treats a held edit as unsaved and does not reload over it', 
   }
 });
 
-test('a save settling its backup after a held edit is discarded does not recreate the backup', async () => {
+test('a save settling its backup after a held edit is discarded does not recreate the backup', async (t) => {
+  const advance = fakeTimers(t);
   const log = [];
   let openGate;
   const gate = new Promise((resolve) => (openGate = resolve));
@@ -425,14 +442,14 @@ test('a save settling its backup after a held edit is discarded does not recreat
   const root = createRoot(document.querySelector('main'));
   try {
     await act(async () => root.render(React.createElement(Harness)));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    await flush();
     state.setText('edited');
     await act(async () => state.session.onEditorChange('edited'));
     let saved;
     await act(async () => {
       // The write completes; its backup deletion is paused at the gate.
       saved = state.session.save();
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => setImmediate(resolve));
     });
     await act(async () => state.session.setRichHeld(true, () => 'held'));
     let discarded;
@@ -445,17 +462,18 @@ test('a save settling its backup after a held edit is discarded does not recreat
       await saved;
       await discarded;
     });
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)));
+    await advance(600);
   } finally {
     await act(async () => root.unmount());
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setImmediate(resolve));
     delete window.mixdogDesktop;
   }
   assert.ok(!log.some((entry) => entry.startsWith('write:')), `no backup after the discard: ${log.join(', ')}`);
   assert.equal(log.at(-1), 'delete');
 });
 
-test('an edit held while a save is writing keeps its backup and the save does not report success', async () => {
+test('an edit held while a save is writing keeps its backup and the save does not report success', async (t) => {
+  const advance = fakeTimers(t);
   const log = [];
   let finishWrite;
   const { state, Harness } = heldBackupHarness({
@@ -466,14 +484,14 @@ test('an edit held while a save is writing keeps its backup and the save does no
   const root = createRoot(document.querySelector('main'));
   try {
     await act(async () => root.render(React.createElement(Harness)));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    await flush();
     state.setText('edited');
     await act(async () => state.session.onEditorChange('edited'));
     log.length = 0;
     let saved;
     await act(async () => {
       saved = state.session.save();
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => setImmediate(resolve));
     });
     assert.ok(finishWrite, 'the write started');
     await act(async () => state.session.setRichHeld(true, () => 'edited and held'));
@@ -482,7 +500,7 @@ test('an edit held while a save is writing keeps its backup and the save does no
       finishWrite();
       result = await saved;
     });
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)));
+    await advance(600);
     assert.equal(result, false, 'the held edit is not in the file');
     assert.match(state.session.saveError, /Rich/);
     assert.equal(state.dirty.at(-1), true);
@@ -494,7 +512,8 @@ test('an edit held while a save is writing keeps its backup and the save does no
   }
 });
 
-test('reverting while an edit is held keeps the held backup', async () => {
+test('reverting while an edit is held keeps the held backup', async (t) => {
+  const advance = fakeTimers(t);
   const log = [];
   const { state, Harness } = heldBackupHarness({
     writeEditorBackup: async (...args) => log.push(`write:${args[2]}`),
@@ -503,11 +522,11 @@ test('reverting while an edit is held keeps the held backup', async () => {
   const root = createRoot(document.querySelector('main'));
   try {
     await act(async () => root.render(React.createElement(Harness)));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    await flush();
     await act(async () => state.session.setRichHeld(true, () => 'held'));
     log.length = 0;
     await act(async () => assert.equal(await state.session.revertFromDisk(), true));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)));
+    await advance(600);
     assert.equal(state.dirty.at(-1), true);
     assert.ok(!log.includes('delete'), `the held backup is never deleted: ${log.join(', ')}`);
     assert.equal(log.at(-1), 'write:held');

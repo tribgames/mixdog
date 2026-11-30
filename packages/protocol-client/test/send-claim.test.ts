@@ -18,6 +18,7 @@ interface Frame {
 async function rig(limits: Record<string, unknown> = {}) {
   const net = new MockNetwork();
   const frames: Frame[] = [];
+  const onFrame = new Set<() => void>();
   const open = net.open.bind(net);
   net.open = async (target, sink: TransportSink): Promise<TransportWriter> => {
     const writer = await open(target, sink);
@@ -26,6 +27,7 @@ async function rig(limits: Record<string, unknown> = {}) {
       ...writer,
       send: (text, sent) => {
         frames.push({ body: JSON.parse(text), sent });
+        for (const notify of [...onFrame]) notify();
         sent?.(Promise.resolve());
         return writer.send(text);
       },
@@ -71,9 +73,25 @@ async function rig(limits: Record<string, unknown> = {}) {
     conn.serverSend({ id: frame.id, result });
     return frame;
   };
+  const waitPuts = async (count: number): Promise<void> => {
+    if (putsOf(frames).length < count) {
+      await new Promise<void>((resolve) => {
+        const check = () => {
+          if (putsOf(frames).length >= count) {
+            onFrame.delete(check);
+            resolve();
+          }
+        };
+        onFrame.add(check);
+      });
+    }
+    // Drain any chunks queued in the same dispatch turn before asserting exact counts.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
   return {
     client,
     frames,
+    waitPuts,
     answerNext,
     /** The next request the client writes, unanswered. */
     next: async (): Promise<{ id: number; method: string; params: { offset?: number } }> =>
@@ -177,8 +195,6 @@ test('a multi-chunk upload hands its claim to the last chunk, once: the upload h
   );
 });
 
-// Digest and base64 of a large put take real time before the first frame.
-const settleIo = (): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, 300));
 type PutFrame = { id: number; method: string; params: { offset: number } };
 const putsOf = (frames: Array<{ body: unknown }>): PutFrame[] =>
   frames.map((f) => f.body as PutFrame).filter((b) => b.method === 'blob/put');
@@ -189,14 +205,14 @@ const putAt = (frames: Array<{ body: unknown }>, index: number): PutFrame => {
 };
 
 test('a multi-chunk put sends the next chunk before the first is answered, within maxUploadInFlightBytes', async () => {
-  const { client, frames, reply } = await rig();
+  const { client, frames, waitPuts, reply } = await rig();
   const limits = options.initializeResult.limits;
   const chunk = limits.maxBlobPutChunkBytes as number;
   const wire = 4 * Math.ceil(chunk / 3);
   const fit = Math.floor((limits.maxUploadInFlightBytes as number) / wire);
   const total = fit + 2;
   const uploaded = client.putBlob(new Uint8Array(chunk * total), 'application/octet-stream');
-  await settleIo();
+  await waitPuts(fit);
   assert.equal(putsOf(frames).length, fit, 'every chunk the budget holds is out before any answer');
   assert.deepEqual(
     putsOf(frames).map((p) => p.params.offset),
@@ -204,10 +220,10 @@ test('a multi-chunk put sends the next chunk before the first is answered, withi
     'in order'
   );
   reply({ id: putAt(frames, 0).id, result: {} });
-  await settleIo();
+  await waitPuts(fit + 1);
   assert.equal(putsOf(frames).length, fit + 1, 'an answer frees budget for the next chunk');
   for (const put of putsOf(frames).slice(1)) reply({ id: put.id, result: {} });
-  await settleIo();
+  await waitPuts(total);
   reply({ id: putAt(frames, fit + 1).id, result: {} });
   const ref = await uploaded;
   assert.equal(ref.blob.bytes, chunk * total);
@@ -215,20 +231,20 @@ test('a multi-chunk put sends the next chunk before the first is answered, withi
 });
 
 test('a core that states no in-flight budget is served one chunk at a time', async () => {
-  const { client, frames, reply } = await rig({ maxUploadInFlightBytes: 0 });
+  const { client, frames, waitPuts, reply } = await rig({ maxUploadInFlightBytes: 0 });
   const chunk = options.initializeResult.limits.maxBlobPutChunkBytes as number;
   const uploaded = client.putBlob(new Uint8Array(chunk * 2), 'application/octet-stream');
-  await settleIo();
+  await waitPuts(1);
   assert.equal(putsOf(frames).length, 1);
   reply({ id: putAt(frames, 0).id, result: {} });
-  await settleIo();
+  await waitPuts(2);
   assert.equal(putsOf(frames).length, 2);
   reply({ id: putAt(frames, 1).id, result: {} });
   await uploaded;
 });
 
 test('a chunk failing mid-way fails the put once with its error, and no chunk is sent after it', async () => {
-  const { client, frames, reply } = await rig();
+  const { client, frames, waitPuts, reply } = await rig();
   const chunk = options.initializeResult.limits.maxBlobPutChunkBytes as number;
   let progress = 0;
   const uploaded = client.putBlob(new Uint8Array(chunk * 3), 'application/octet-stream', {
@@ -240,7 +256,7 @@ test('a chunk failing mid-way fails the put once with its error, and no chunk is
     () => 'resolved',
     (error: Error) => error.message
   );
-  await settleIo();
+  await waitPuts(3);
   const [first, second, third] = putsOf(frames) as [PutFrame, PutFrame, PutFrame];
   reply({ id: first.id, result: {} });
   reply({
@@ -254,10 +270,10 @@ test('a chunk failing mid-way fails the put once with its error, and no chunk is
 });
 
 test('chunks the core refuses as out of order resume from the bytes it holds, nothing already held is sent again', async () => {
-  const { client, frames, reply } = await rig();
+  const { client, frames, waitPuts, reply } = await rig();
   const chunk = options.initializeResult.limits.maxBlobPutChunkBytes as number;
   const uploaded = client.putBlob(new Uint8Array(chunk * 3), 'application/octet-stream');
-  await settleIo();
+  await waitPuts(3);
   const [first, second, third] = putsOf(frames) as [PutFrame, PutFrame, PutFrame];
   const outOfOrder = {
     code: -32602,
@@ -267,12 +283,12 @@ test('chunks the core refuses as out of order resume from the bytes it holds, no
   reply({ id: first.id, result: {} });
   reply({ id: second.id, error: outOfOrder });
   reply({ id: third.id, error: outOfOrder });
-  await settleIo();
+  await waitPuts(4);
   const resumed = putsOf(frames);
   assert.equal(resumed.length, 4);
   assert.equal(putAt(frames, 3).params.offset, chunk, 'it resumes after the acknowledged chunk');
   reply({ id: putAt(frames, 3).id, result: {} });
-  await settleIo();
+  await waitPuts(5);
   assert.equal(putAt(frames, 4).params.offset, chunk * 2);
   reply({ id: putAt(frames, 4).id, result: {} });
   await uploaded;

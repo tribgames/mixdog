@@ -87,6 +87,9 @@ test('every press asks the shared read again: no per-row success suppresses a la
 });
 
 test('an enabled sidebar warms nothing on a pointer device and the first two rows on a touch surface; press is unchanged', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   const agent = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent');
   t.after(() => {
     if (agent) Object.defineProperty(window.navigator, 'userAgent', agent);
@@ -113,7 +116,7 @@ test('an enabled sidebar warms nothing on a pointer device and the first two row
     document.body.append(host);
     const root = createRoot(host);
     await act(async () => root.render(React.createElement(Probe)));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 1000)));
+    await act(async () => void t.mock.timers.tick(1000));
     const idle = [...calls];
     handle('r3');
     await act(async () => root.unmount());

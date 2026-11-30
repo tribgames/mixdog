@@ -169,14 +169,14 @@ fn calls_on_one_worker() {
         server.close().await;
     });
 }
-/// `regex` matched against `haystack` under `stop` (none: no stop set) on a cpu-bulk lane of one thread: the answer, the
+/// `regex` matched against `haystack` under `stop` on a cpu-bulk lane of one thread: the answer, the
 /// steps at which the match read the stop, and how long the match took. A second job on the same lane then runs, so
 /// the lane's thread is free again.
 fn on_the_lane(
     tokens: &mixdog_rt::LaneTokens,
     regex: &Arc<fancy_regex::Regex>,
     haystack: &Arc<String>,
-    stop: Option<bool>,
+    stop: bool,
 ) -> (Result<bool, fancy_regex::Error>, Vec<u64>, Duration) {
     use mixdog_rt::LaneToken;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -187,10 +187,7 @@ fn on_the_lane(
             .submit(&CancellationToken::new(), move |_lane| {
                 probe::take_reads();
                 let started = std::time::Instant::now();
-                let answer = match stop {
-                    Some(stop) => fancy_regex::interrupt::checking(Arc::new(AtomicBool::new(stop)), || regex.is_match(haystack.as_str())),
-                    None => regex.is_match(haystack.as_str()),
-                };
+                let answer = fancy_regex::interrupt::checking(Arc::new(AtomicBool::new(stop)), || regex.is_match(haystack.as_str()));
                 let took = started.elapsed();
                 (answer, probe::take_reads(), took)
             })
@@ -210,9 +207,8 @@ fn a_long_match_reads_its_stop_within_a_bounded_number_of_steps_and_frees_its_la
         let regex = Arc::new(fancy_regex::RegexBuilder::new(&pattern).backtrack_limit(usize::MAX).build().unwrap());
         let haystack = Arc::new(haystack);
 
-        let (_, _, unread) = on_the_lane(&tokens, &regex, &haystack, None);
-        let (answer, reads, read) = on_the_lane(&tokens, &regex, &haystack, Some(false));
-        eprintln!("{shape}: {read:?} reading the stop {} times, {unread:?} with no stop", reads.len());
+        let (answer, reads, read) = on_the_lane(&tokens, &regex, &haystack, false);
+        eprintln!("{shape}: {read:?} reading the stop {} times", reads.len());
         assert!(matches!(answer, Ok(true)), "{shape}: {answer:?}");
         assert!(reads.len() >= min_reads, "{shape}: read {} times", reads.len());
         // The bound of `interrupt`: `INTERVAL + CHUNK` steps, plus a pass of the meta engine over at most the haystack.
@@ -223,7 +219,7 @@ fn a_long_match_reads_its_stop_within_a_bounded_number_of_steps_and_frees_its_la
             before = *read;
         }
 
-        let (answer, reads, _) = on_the_lane(&tokens, &regex, &haystack, Some(true));
+        let (answer, reads, _) = on_the_lane(&tokens, &regex, &haystack, true);
         assert!(matches!(answer, Err(fancy_regex::Error::RuntimeError(fancy_regex::RuntimeError::BacktrackLimitExceeded))), "{shape}: {answer:?}");
         assert_eq!(reads.len(), 1, "{shape}: the match ended at its first read of the stop");
         assert!(reads[0] <= INTERVAL + CHUNK as u64, "{shape}: first read after {} steps", reads[0]);

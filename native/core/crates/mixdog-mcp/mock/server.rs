@@ -5,6 +5,8 @@
 //! `notifications/cancelled` arrived).
 #![allow(clippy::disallowed_methods, reason = "a plain blocking test process, not a runtime thread")]
 
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io::BufRead;
 use std::io::Write;
 use std::sync::Arc;
@@ -17,9 +19,17 @@ use std::time::Duration;
 use serde_json::Value;
 use serde_json::json;
 
+#[derive(Default)]
+struct CancelState {
+    cancelled: HashSet<String>,
+    waiters: HashMap<String, std::sync::mpsc::Sender<()>>,
+    closed: bool,
+}
+
 struct Shared {
     out: Mutex<std::io::Stdout>,
     cancels: AtomicUsize,
+    cancel_state: Mutex<CancelState>,
     grown: AtomicBool,
     elicit_answer: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
     /// The arguments of the last `describe_emails` call.
@@ -65,6 +75,28 @@ fn call(shared: &Arc<Shared>, id: Value, params: &Value) {
                 );
             }
             text("slow done")
+        }
+        "progress" => {
+            let key = id.to_string();
+            let (tx, rx) = std::sync::mpsc::channel();
+            {
+                let mut state = shared.cancel_state.lock().unwrap();
+                if state.closed || state.cancelled.remove(&key) {
+                    return;
+                }
+                state.waiters.insert(key.clone(), tx);
+            }
+            let mut tick = 0u64;
+            while matches!(rx.recv_timeout(Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                tick += 1;
+                send(
+                    shared,
+                    json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                                    "params": {"progressToken": token, "progress": tick}}),
+                );
+            }
+            shared.cancel_state.lock().unwrap().waiters.remove(&key);
+            return;
         }
         "hang" => return,
         "crash" => {
@@ -159,6 +191,7 @@ fn main() {
     let shared = Arc::new(Shared {
         out: Mutex::new(std::io::stdout()),
         cancels: AtomicUsize::new(0),
+        cancel_state: Mutex::new(CancelState::default()),
         grown: AtomicBool::new(false),
         elicit_answer: Mutex::new(None),
         last_describe: Mutex::new(Value::Null),
@@ -262,6 +295,15 @@ fn main() {
             }
             (Some("notifications/cancelled"), None) => {
                 shared.cancels.fetch_add(1, Ordering::SeqCst);
+                if let Some(req_id) = message["params"].get("requestId") {
+                    let key = req_id.to_string();
+                    let mut state = shared.cancel_state.lock().unwrap();
+                    if let Some(tx) = state.waiters.remove(&key) {
+                        let _ = tx.send(());
+                    } else {
+                        state.cancelled.insert(key);
+                    }
+                }
             }
             (None, Some(id)) if id == json!("e1") => {
                 if let Some(tx) = shared.elicit_answer.lock().unwrap().take() {
@@ -273,6 +315,11 @@ fn main() {
             }
             _ => {}
         }
+    }
+    {
+        let mut state = shared.cancel_state.lock().unwrap();
+        state.closed = true;
+        state.waiters.clear();
     }
     if let Some(path) = std::env::var_os("MOCK_STOPPED") {
         std::fs::write(path, b"closed stdin").unwrap();

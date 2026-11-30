@@ -57,7 +57,10 @@ function deferredReads() {
   return calls;
 }
 
-const sleep = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+function fakeTimers(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  return (ms) => act(async () => void t.mock.timers.tick(ms));
+}
 
 async function mount(items) {
   const host = document.createElement('div');
@@ -70,7 +73,8 @@ async function mount(items) {
   };
 }
 
-test('idle after a scroll reads nearby cut rows, two at a time', async () => {
+test('idle after a scroll reads nearby cut rows, two at a time', async (t) => {
+  const sleep = fakeTimers(t);
   resetFullToolOutputs();
   resetToolOutputPrefetch();
   const calls = deferredReads();
@@ -98,7 +102,8 @@ test('idle after a scroll reads nearby cut rows, two at a time', async () => {
   assert.equal(calls.length, 3, 'rows that left are not read');
 });
 
-test('no background read starts while a history page is pending', async () => {
+test('no background read starts while a history page is pending', async (t) => {
+  const sleep = fakeTimers(t);
   resetFullToolOutputs();
   resetToolOutputPrefetch();
   const calls = deferredReads();
@@ -116,7 +121,8 @@ test('no background read starts while a history page is pending', async () => {
   await unmount();
 });
 
-test('a scroll drops the reads queued for where the reader was', async () => {
+test('a scroll drops the reads queued for where the reader was', async (t) => {
+  const sleep = fakeTimers(t);
   resetFullToolOutputs();
   resetToolOutputPrefetch();
   const calls = deferredReads();
@@ -397,7 +403,8 @@ test('a mounted row keeps its full output past the limit; an unsubscribed read i
   assert.ok(heldToolOutputReads() <= 64, 'the read counts toward the limit once its row left');
 });
 
-test('nothing is prefetched while the link to the host is down', async () => {
+test('nothing is prefetched while the link to the host is down', async (t) => {
+  const sleep = fakeTimers(t);
   resetFullToolOutputs();
   resetToolOutputPrefetch();
   const calls = deferredReads();
@@ -480,7 +487,8 @@ test('a press during a background read shows that read loading', async () => {
   await act(async () => root.unmount());
 });
 
-test('nothing is read while a finger is on the screen', async () => {
+test('nothing is read while a finger is on the screen', async (t) => {
+  const sleep = fakeTimers(t);
   resetFullToolOutputs();
   resetToolOutputPrefetch();
   const calls = deferredReads();

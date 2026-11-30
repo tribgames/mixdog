@@ -382,12 +382,12 @@ async fn a_wrapped_sign_in_link_in_an_unexpected_reply_loses_its_whole_query() {
 #[tokio::test]
 async fn an_unreachable_server_is_the_network_sentence() {
     let pki = pki();
-    let closed = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    let verifier = GmailAppPassword::with_servers(Target::new("localhost", closed), Target::new("localhost", closed), pki.roots, quick());
+    let unbound = tokio::net::TcpSocket::new_v4().unwrap();
+    unbound.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = unbound.local_addr().unwrap().port();
+    let verifier = GmailAppPassword::with_servers(Target::new("127.0.0.1", closed), Target::new("127.0.0.1", closed), pki.roots, quick());
     assert_eq!(verifier.check(EMAIL, SECRET).await.unwrap_err(), texts("NETWORK"));
+    drop(unbound);
 }
 
 #[tokio::test]
