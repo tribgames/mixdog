@@ -450,7 +450,7 @@ test('release-gate.yml: a pull request restores shared caches and never saves on
   }
   const action = parse(read('.github/actions/setup-node-ci/action.yml'));
   const restore = action.runs.steps.find((step) => step.uses?.startsWith('actions/cache/restore@'));
-  assert.equal(restore.if, "github.event_name == 'pull_request'");
+  assert.equal(restore.if, "github.event_name == 'pull_request' && runner.environment == 'github-hosted'");
   // a push saves the entry from a hosted runner only: one of the project's own machines keeps its npm cache on its disk
   assert.equal(
     action.runs.steps[0].with.cache,

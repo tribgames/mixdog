@@ -276,6 +276,23 @@ test('baseline: a complete, intact run of every declared leg covers the inventor
   assert.deepEqual(run({ manifest, plan, receipts }), []);
 });
 
+test('the one leg of a machine that ran every partition of a system stands for each of them, and never beside them', () => {
+  const { manifest, plan, receipts } = baseline();
+  const whole = receiptOf(plan, 'linux/core/1of2', 'root', []);
+  whole.path = 'linux/core/1of1#root';
+  whole.receipt.envelope.leg = 'linux/core/1of1';
+  const partitions = (entry) => entry.receipt.envelope.leg.startsWith('linux/core/');
+  assert.deepEqual(run({ manifest, plan, receipts: [...receipts.filter((entry) => !partitions(entry)), whole] }), []);
+  // with the partitions' own receipts beside it, each has two
+  const beside = run({ manifest, plan, receipts: [...receipts, whole] });
+  assert.equal(beside.filter((text) => /a second receipt for linux\/core\/[12]of2 slot root/.test(text)).length, 2, beside.join('\n'));
+  // a one-leg name of a job the plan has no partitions of is still unknown
+  const stray = receiptOf(plan, 'linux/core/1of2', 'root', []);
+  stray.path = 'linux/other/1of1#root';
+  stray.receipt.envelope.leg = 'linux/other/1of1';
+  assert.ok(run({ manifest, plan, receipts: [...receipts, stray] }).some((text) => /names the leg linux\/other\/1of1, which the plan does not declare/.test(text)));
+});
+
 test('a partial rerun reuses successful legs from the same run, without mixing attempts inside a leg', () => {
   const { manifest, plan, receipts } = baseline();
   const context = { ...RUN, attempt: '2', allowReused: true };

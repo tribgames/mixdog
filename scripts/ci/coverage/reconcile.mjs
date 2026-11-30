@@ -430,6 +430,19 @@ function parentLinkProblems({ path, leg, slot, env, actual, parent, fail }) {
     );
 }
 
+/**
+ * The plan legs a receipt's leg discharges: the leg itself, or, for the one leg of a system whose machine ran every partition of
+ * its tests (core-select.mjs `testsOnBuildRunner`: `<os>/<job>/1of1` where the plan declares `<os>/<job>/NofM`), each of them:
+ * it ran, and reports, what all of them would have.
+ */
+function legsOf(planLegs, id) {
+  const own = planLegs.get(id);
+  if (own) return [own];
+  const whole = /^(.+)\/1of1$/.exec(id);
+  if (!whole) return [];
+  return [...planLegs.values()].filter((leg) => leg.id.startsWith(`${whole[1]}/`) && /^\d+of\d+$/.test(leg.id.slice(whole[1].length + 1)));
+}
+
 function artifacts(receipts, legs, context, fail) {
   const planLegs = new Map(legs.map((leg) => [leg.id, leg]));
   const byLeg = new Map();
@@ -454,36 +467,35 @@ function artifacts(receipts, legs, context, fail) {
     if (legAttempts.has(env.leg) && legAttempts.get(env.leg) !== attempt)
       fail(`${path}: leg ${env.leg} mixes producer attempts`);
     legAttempts.set(env.leg, attempt);
-    const leg = planLegs.get(env.leg);
-    if (!leg) {
-      fail(`${path}: names the leg ${env.leg}, which the plan does not declare`);
-      continue;
+    const discharged = legsOf(planLegs, env.leg);
+    if (discharged.length === 0) fail(`${path}: names the leg ${env.leg}, which the plan does not declare`);
+    for (const leg of discharged) {
+      if (OS_OF[receipt.platform] !== leg.os) fail(`${path}: ran on ${receipt.platform}, the leg ${leg.id} is ${leg.os}`);
+      const slot = leg.slots.find((entry) => entry.id === env.slot);
+      if (!slot) {
+        fail(`${path}: slot ${env.slot} is not a slot of ${leg.id} (${leg.slots.map((entry) => entry.id).join(', ')})`);
+        continue;
+      }
+      if (env.producer !== slot.producer)
+        fail(
+          `${path}: written by the ${env.producer} producer, the plan's producer of ${leg.id} slot ${slot.id} is ${slot.producer}`
+        );
+      parentLinkProblems({
+        path,
+        leg,
+        slot,
+        env: { ...env, leg: leg.id },
+        actual: parent === null ? undefined : byPath.get(parent),
+        parent,
+        fail,
+      });
+      const slots = byLeg.get(leg.id) ?? new Map();
+      if (slots.has(env.slot))
+        fail(`${path}: a second receipt for ${leg.id} slot ${env.slot} (${slots.get(env.slot).path})`);
+      else slots.set(env.slot, { path, receipt });
+      byLeg.set(leg.id, slots);
+      intact.push({ path, receipt, leg });
     }
-    if (OS_OF[receipt.platform] !== leg.os) fail(`${path}: ran on ${receipt.platform}, the leg ${leg.id} is ${leg.os}`);
-    const slot = leg.slots.find((entry) => entry.id === env.slot);
-    if (!slot) {
-      fail(`${path}: slot ${env.slot} is not a slot of ${leg.id} (${leg.slots.map((entry) => entry.id).join(', ')})`);
-      continue;
-    }
-    if (env.producer !== slot.producer)
-      fail(
-        `${path}: written by the ${env.producer} producer, the plan's producer of ${leg.id} slot ${slot.id} is ${slot.producer}`
-      );
-    parentLinkProblems({
-      path,
-      leg,
-      slot,
-      env,
-      actual: parent === null ? undefined : byPath.get(parent),
-      parent,
-      fail,
-    });
-    const slots = byLeg.get(leg.id) ?? new Map();
-    if (slots.has(env.slot))
-      fail(`${path}: a second receipt for ${leg.id} slot ${env.slot} (${slots.get(env.slot).path})`);
-    else slots.set(env.slot, { path, receipt });
-    byLeg.set(leg.id, slots);
-    intact.push({ path, receipt, leg });
   }
   for (const leg of legs) {
     for (const slot of leg.slots) {
