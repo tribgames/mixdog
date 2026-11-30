@@ -834,11 +834,12 @@ jobs:
             openbox &
             openbox_pid=$!
             wm_ready=0
+            # Every root property is watched: xprop drops a named one whose atom the window manager has not made yet.
             while IFS= read -r line; do
               case "$line" in
-                *"window id #"*) wm_ready=1; break ;;
+                _NET_SUPPORTING_WM_CHECK*"window id #"*) wm_ready=1; break ;;
               esac
-            done < <(timeout 15 xprop -root -spy _NET_SUPPORTING_WM_CHECK)
+            done < <(timeout 15 xprop -root -spy)
             test "$wm_ready" -eq 1
             kill -0 "$openbox_pid"
             dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties.Set string:org.a11y.Status string:IsEnabled variant:boolean:true >/dev/null

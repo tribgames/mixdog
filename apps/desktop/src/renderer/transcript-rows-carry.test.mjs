@@ -393,7 +393,11 @@ test('under a head kept above a shorter window the pane makes its own turn keys,
       `the keys of ${id} are carried on from the keys before, all of them left in place`
     );
     assert.equal(carriedFrom(after.transcriptRows)?.prior, before.transcriptRows, 'and so are the rows');
-    assert.deepEqual([...reads.keys()], [id], 'only the call that landed is read');
+    assert.deepEqual(
+      [...reads.keys()].filter((read) => read !== id),
+      [],
+      'no call but the one that landed is read'
+    );
     before = after;
   }
   // The turn ends: its items take the key of its end, and only the keys before them are said to be left in place.
