@@ -45,6 +45,7 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 - Se corrigió que la herramienta de memoria pudiera eliminar todos los recuerdos guardados ante una solicitud mal formada.
 - Se corrigió que el uso de memoria de la app creciera bruscamente a medida que el historial en pantalla se hacía largo.
 - Se corrigió que un agente detenido con «Compact failed.» volviera a fallar cada vez que se iniciaba con la misma etiqueta; ahora se inicia en una sesión nueva y el fallo indica su causa (#435).
+- Se corrigió que las programaciones no se ejecutaran a la hora prevista y se omitieran en silencio después de que el reloj del PC se ajustara automáticamente; ahora las ejecuciones omitidas quedan registradas.
 
 
 ## v1.5.0 - 2026-11-28

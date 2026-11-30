@@ -45,6 +45,7 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 - Correction de l'outil mémoire qui pouvait supprimer toutes les mémoires enregistrées en cas de requête mal formée.
 - Correction de l'utilisation mémoire de l'application qui augmentait fortement à mesure que l'historique affiché à l'écran s'allongeait.
 - Correction d'un agent arrêté avec « Compact failed. » qui échouait de nouveau à chaque démarrage sous le même tag ; il démarre désormais dans une nouvelle session et l'échec indique sa cause (#435).
+- Correction des planifications qui ne s'exécutaient pas à l'heure prévue et étaient ignorées silencieusement après un ajustement automatique de l'horloge du PC ; les exécutions ignorées sont désormais consignées.
 
 
 ## v1.5.0 - 2026-11-28

@@ -44,6 +44,7 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 - Risolto il problema per cui lo strumento memoria poteva eliminare tutte le memorie salvate a fronte di una richiesta malformata.
 - Risolto il problema per cui l'uso della memoria dell'app cresceva bruscamente man mano che la cronologia sullo schermo diventava lunga.
 - Risolto il problema per cui un agente arrestato con «Compact failed.» continuava a fallire ogni volta che veniva avviato con lo stesso tag; ora si avvia in una nuova sessione e l'errore ne indica la causa (#435).
+- Risolto il problema per cui le pianificazioni non venivano eseguite all'orario previsto e venivano saltate silenziosamente dopo una regolazione automatica dell'orologio del PC; ora le esecuzioni saltate vengono registrate.
 
 
 ## v1.5.0 - 2026-11-28
