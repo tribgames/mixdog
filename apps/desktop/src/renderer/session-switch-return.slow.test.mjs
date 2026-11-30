@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { paneFrames, seededKeys } from './test-support/session-switch-rig.mjs';
+import { COLD, assertAtEnd, assertHandover, assertPainted, assertRowsOf, assertRowsStayPut, assertStill, describe, leftLongSession, longKeys, one, open, readAroundAsked, rig, switchTo } from './test-support/session-switch-transcript.mjs';
+
+// ───────────────────────────── a session shown for the first time ─────────────────────────────
+
+test('a session opened from New Task: the draft stays as it was until the session is shown at its end, and nothing moves while older pages arrive', async (t) => {
+  const p = await rig(t);
+  await p.run(() => window.rig.core.seed('A', 300, { tools: 1 }));
+  const draft = await one(p);
+  assert.equal(draft.session, 'new-task');
+  const frames = await switchTo(p, 'A');
+  const arrived = assertHandover(frames, draft, 'A', 'first open');
+  assert.ok(arrived >= 2, 'the draft is shown while the session is read');
+  const rested = frames.at(-1);
+  assert.ok(Math.abs(rested.gap) <= 1, 'it opens on the latest row');
+  assert.equal(rested.last.key, 'A:A-r300');
+  for (const view of frames.slice(arrived)) assertRowsOf(view, longKeys, 'first open');
+  assert.deepEqual([rested.viewport.left, rested.viewport.width], [draft.viewport.left, draft.viewport.width]);
+  assert.deepEqual([rested.composer.left, rested.composer.width], [draft.composer.left, draft.composer.width]);
+});
+
+test('back to New Task from a session: the draft is shown in the frame of the switch, with no row of the session it left', async (t) => {
+  const p = await rig(t);
+  await p.act(() => {
+    window.rig.core.seed('A', 40, { tools: 1 });
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  const shown = await one(p);
+  const back = paneFrames(await p.frames(({ ws }) => ws.open(ws.draft()), { count: 8 }));
+  for (const [index, view] of back.entries()) {
+    assert.equal(view.session, 'new-task', `frame ${index + 1}`);
+    assert.ok(!view.cover && !view.hidden, `frame ${index + 1}: a draft has nothing to load`);
+    assert.deepEqual(view.mounted, [], `frame ${index + 1}: no row of the session it left`);
+  }
+  const again = paneFrames(await p.frames(open('A'), { count: 8 }));
+  assertStill(again, shown, 'back to the session');
+});
+
+// ───────────────────────────── a return ─────────────────────────────
+
+for (const scroll of [0, -3000]) {
+  const place = scroll ? 'read from above' : 'at its end';
+  test(`back to a session the pane kept, ${place}: the frame of the switch shows it where its reader was`, async (t) => {
+    const p = await rig(t);
+    const left = await leftLongSession(p, { scroll });
+    assert.equal(left.following, !scroll);
+    const frames = paneFrames(await p.frames(open('A'), { count: 12 }));
+    assertStill(frames, left, 'kept session');
+    for (const view of frames) assertRowsOf(view, longKeys, 'kept session');
+    assert.equal(await p.run(() => window.rig.core.resumes('A')), 1, 'a session the pane keeps stays followed');
+  });
+
+  test(`back to a session the pane let go, ${place}: the pane shows what it showed until the session is read, then its end, followed`, async (t) => {
+    const p = await rig(t);
+    await leftLongSession(p, { scroll, then: COLD });
+    assert.deepEqual(await p.run(() => window.rig.core.followed().sort()), ['B', 'C', 'D'], 'A is no longer followed');
+    const before = await one(p);
+    const frames = await switchTo(p, 'A');
+    const arrived = assertHandover(frames, before, 'A', 'session let go');
+    assert.ok(arrived >= 2, 'the session is read again before it is shown');
+    assertAtEnd(frames.slice(arrived), 'A:A-r300', 'session let go');
+    for (const view of frames.slice(arrived)) assertRowsOf(view, longKeys, 'session let go');
+    assert.ok(!(await readAroundAsked(p, 'A')), 'no read around the place the reader left is asked');
+    assert.equal(await p.run(() => window.rig.core.resumes('A')), 2);
+  });
+
+  test(`back to a session whose kept state was dropped, ${place}: no cover, and its end, followed`, async (t) => {
+    const p = await rig(t);
+    await leftLongSession(p, { scroll, then: COLD });
+    await p.run(() => window.rig.store.evictInactive());
+    assert.equal(await p.run(() => window.rig.store.get('A')), null, 'nothing is held of A');
+    const before = await one(p);
+    const frames = await switchTo(p, 'A');
+    const arrived = assertHandover(frames, before, 'A', 'dropped session');
+    assertAtEnd(frames.slice(arrived), 'A:A-r300', 'dropped session');
+  });
+}
+
+test('a conversation the pane keeps mounted: the scroll made just before leaving is the place it shows when it is shown again', async (t) => {
+  const p = await rig(t);
+  await p.act(() => {
+    window.rig.core.seed('A', 300, { tools: 1 });
+    window.rig.core.seed('B', 12);
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  await p.run(() => window.rig.wheel('pane-1', -3000));
+  const earlier = await one(p);
+  // A last notch and the switch in one task: no scroll event, no frame and no report lies between them.
+  await p.act(() => {
+    window.rig.jump('pane-1', document.querySelector('.transcript').scrollTop - 700);
+    window.rig.ws.open(window.rig.ws.session('B'));
+  });
+  assert.equal((await one(p)).session, 'B');
+  const frames = paneFrames(await p.frames(open('A'), { count: 12 }));
+  assertPainted(frames, 'kept, last scroll');
+  const moved = new Map(
+    earlier.shown.map((entry) => entry.split('@')).map(([key, offset]) => [key, Number(offset) + 700])
+  );
+  for (const view of frames) {
+    assert.equal(view.session, 'A', `the kept session is shown from the frame of the switch (${describe(view)})`);
+    assert.equal(view.following, false, 'its reader is off the end');
+    const shared = view.shown.map((entry) => entry.split('@')).filter(([key]) => moved.has(key));
+    assert.ok(shared.length > 0, `rows that were on screen before the last scroll are on screen (${describe(view)})`);
+    for (const [key, offset] of shared) assert.equal(Number(offset), moved.get(key), `${key} is 700px lower`);
+  }
+  assert.equal(await p.run(() => window.rig.core.resumes('A')), 1, 'a session the pane keeps stays followed');
+});
+
+test('the chat text size changed while away, the reader above the end: no frame is covered, and the return is the end, followed', async (t) => {
+  const p = await rig(t);
+  await leftLongSession(p, { scroll: -3000, then: COLD });
+  await p.act(() => window.rig.setTextSize('large'));
+  const before = await one(p);
+  const frames = await switchTo(p, 'A');
+  const arrived = assertHandover(frames, before, 'A', 'text size');
+  assertAtEnd(frames.slice(arrived), 'A:A-r300', 'text size');
+});
+
+test('row sizes learned at another text size, then the size set back: the return is the end, followed, and it stays', async (t) => {
+  const p = await rig(t);
+  await leftLongSession(p, { scroll: -3000, then: COLD });
+  // Sessions read at the large size teach the list sizes that are not those of the rows the reader comes back to.
+  await p.act(() => window.rig.setTextSize('large'));
+  for (const id of ['E', 'F']) {
+    await p.act((session) => {
+      window.rig.core.seed(session, 60, { tools: 1 });
+      window.rig.ws.open(window.rig.ws.session(session));
+    }, id);
+    await p.run(() => window.rig.wheel('pane-1', -2000));
+  }
+  await p.act(() => window.rig.setTextSize('default'));
+  const before = await one(p);
+  const frames = await switchTo(p, 'A');
+  const arrived = assertHandover(frames, before, 'A', 'sizes learned elsewhere');
+  assertAtEnd(frames.slice(arrived), 'A:A-r300', 'sizes learned elsewhere');
+});
+
+test('a kept session at another text size: the frame of the switch shows the reader on the row it was on', async (t) => {
+  const p = await rig(t);
+  const left = await leftLongSession(p, { scroll: -3000 });
+  await p.act(() => window.rig.setTextSize('large'));
+  const before = await one(p);
+  const frames = paneFrames(await p.frames(open('A'), { count: 12 }));
+  const arrived = assertHandover(frames, before, 'A', 'text size, kept');
+  for (const view of frames.slice(arrived)) {
+    assert.equal(view.first.key, left.first.key);
+    assert.equal(view.first.offset, left.first.offset);
+  }
+});
+
+// ───────────────────────────── what changed while the session was not shown ─────────────────────────────
+
+/** Session S (`turns` turns, short enough to be held whole) shown and at rest, then other sessions opened. */
+async function leftSession(p, { turns = 30, scroll = 0, before = null, then = ['B'] } = {}) {
+  await p.act((count) => {
+    window.rig.core.seed('S', count, { tools: 1 });
+    window.rig.ws.open(window.rig.ws.session('S'));
+  }, turns);
+  if (before) await p.act(before);
+  if (scroll) await p.run((by) => window.rig.wheel('pane-1', by), scroll);
+  const left = await one(p);
+  for (const id of then) {
+    await p.act((session) => {
+      window.rig.core.seed(session, 12);
+      window.rig.ws.open(window.rig.ws.session(session));
+    }, id);
+  }
+  return left;
+}
+
+for (const then of [['B'], COLD]) {
+  const kept = then.length === 1 ? 'kept' : 'let go';
+  test(`turns ran while away (session ${kept}), the reader at the end: the first frame of the session is its new end, never the old one`, async (t) => {
+    const p = await rig(t);
+    const left = await leftSession(p, { then });
+    await p.run(() => window.rig.core.seed('S', 3, { tools: 1 }));
+    const before = await one(p);
+    const frames = await switchTo(p, 'S');
+    const arrived = assertHandover(frames, before, 'S', 'new end');
+    for (const view of frames.slice(arrived)) {
+      assert.equal(view.last.key, 'S:S-r33', 'the newest reply is the last row');
+      assert.ok(Math.abs(view.gap) <= 1, `on the end (off by ${view.gap})`);
+      assertRowsOf(view, seededKeys('S', 33, { tools: 1 }), 'new end');
+    }
+    assert.notDeepEqual(frames.at(-1).shown, left.shown);
+  });
+
+  test(`a turn started while away and still runs (session ${kept}): the session's first frame is the running end, with no gap under it`, async (t) => {
+    const p = await rig(t);
+    await leftSession(p, { then });
+    await p.run(() => {
+      const { core } = window.rig;
+      core.prompt('S');
+      core.tool('S', 'S-t31.0');
+      core.reply('S', { storedId: 'S-n31.0', body: 'A short note between two tool calls.' });
+      core.tool('S', 'S-t31.1');
+      core.reply('S', { storedId: 'S-n31.1', body: 'Another note, before the next call.' });
+      core.tool('S', 'S-t31.2');
+      core.reply('S', { storedId: 'S-n31.2', body: 'A third note.' });
+    });
+    const before = await one(p);
+    const frames = await switchTo(p, 'S');
+    const arrived = assertHandover(frames, before, 'S', 'running on return');
+    for (const view of frames.slice(arrived)) {
+      assert.ok(view.busy, 'the turn reads as running');
+      assert.ok(Math.abs(view.gap) <= 1, `on the end (off by ${view.gap})`);
+      assert.ok(
+        view.shown.some((entry) => entry.startsWith('S:S-n31.2@')),
+        'the rows that ran while away are shown'
+      );
+    }
+  });
+}
+
+test('turns ran while away (session kept), the reader scrolled up: the rows on screen stand where they were, the new ones below', async (t) => {
+  const p = await rig(t);
+  const left = await leftSession(p, { scroll: -2500, then: ['B'] });
+  await p.run(() => window.rig.core.seed('S', 3, { tools: 1 }));
+  const before = await one(p);
+  const frames = await switchTo(p, 'S');
+  const arrived = assertHandover(frames, before, 'S', 'rows while away', left);
+  for (const view of frames.slice(arrived)) assertRowsOf(view, seededKeys('S', 33, { tools: 1 }), 'rows while away');
+  assert.ok(frames.at(-1).height > left.height, 'the turns that ran are in the list');
+});
+
+test('more turns ran while away than the tail holds, the reader scrolled up: the return is the new end, followed', async (t) => {
+  const p = await rig(t);
+  await leftSession(p, { scroll: -2500, then: COLD });
+  await p.run(() => window.rig.core.seed('S', 20, { tools: 1 }));
+  const before = await one(p);
+  const frames = await switchTo(p, 'S');
+  const arrived = assertHandover(frames, before, 'S', 'a tail longer than held');
+  assertAtEnd(frames.slice(arrived), 'S:S-r50', 'a tail longer than held');
+  for (const view of frames.slice(arrived))
+    assertRowsOf(view, seededKeys('S', 50, { tools: 1 }), 'a tail longer than held');
+});
+
+test('a reply streaming when the session was left and finished while away: one reply row under the key it streamed with, then its end', async (t) => {
+  const p = await rig(t);
+  const left = await leftSession(p, {
+    before: () => {
+      window.rig.core.prompt('S');
+      window.rig.core.stream('S', 'The first line of the reply.\nThe second line of it.\n');
+    },
+  });
+  assert.ok(left.busy && left.liveBand, 'the turn was running when the session was left');
+  await p.run(() => {
+    window.rig.core.stream('S', 'A third line, written while away.\n');
+    window.rig.core.reply('S');
+    window.rig.core.end('S');
+  });
+  const before = await one(p);
+  const frames = await switchTo(p, 'S');
+  assertHandover(frames, before, 'S', 'finished while away');
+  const rested = frames.at(-1);
+  assert.equal(rested.busy, false);
+  assert.equal(rested.liveBand, false, 'no activity band under a finished turn');
+  assert.equal(rested.last.key, 'S:S-r31', 'the reply keeps its row');
+  assert.ok(Math.abs(rested.gap) <= 1);
+  assertRowsOf(
+    rested,
+    [...seededKeys('S', 30, { tools: 1 }), 'S:gap:S-u31', 'S:S-u31', 'S:S-r31'],
+    'finished while away'
+  );
+});
+
+for (const kind of ['question', 'approval']) {
+  test(`a ${kind} raised while away: it waits on return, and the transcript column is where it was`, async (t) => {
+    const p = await rig(t);
+    const left = await leftSession(p, { scroll: -2500 });
+    await p.run((asked) => {
+      window.rig.core.prompt('S');
+      window.rig.core.ask('S', asked);
+    }, kind);
+    const before = await one(p);
+    const frames = await switchTo(p, 'S');
+    assertPainted(frames, kind);
+    const arrived = frames.findIndex((view) => view.session === 'S');
+    assertStill(frames.slice(0, arrived), before, `${kind}, before the handover`);
+    // A question is brought into view when it arrives (question-card-keys.ts); an approval waits in the dock, which
+    // takes its height from the lower edge of the transcript.
+    if (kind === 'approval') assertRowsStayPut(frames.slice(arrived), left, kind);
+    for (const view of frames.slice(arrived)) {
+      assert.deepEqual(view.column, left.column, 'the transcript column does not move');
+      assert.deepEqual([view.viewport.left, view.viewport.width], [left.viewport.left, left.viewport.width]);
+    }
+    assert.ok(await p.run(() => window.rig.store.get('S').toolApproval), 'the lane holds the pending request');
+    if (kind === 'question') assert.ok(frames.at(-1).question, 'the question card is shown');
+  });
+}
