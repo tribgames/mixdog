@@ -200,13 +200,15 @@ pub struct ActivityTracker {
     leases: BTreeMap<String, FocusLease>,
     last_epoch: u64,
     infer_start_from_submit: bool,
+    /// The shell exited ([`Self::exit`]): the state stays ended, whatever its last output or a view still reports.
+    ended: bool,
 }
 
 impl ActivityTracker {
     /// `infer_start_from_submit`: the integration reports prompts only (cmd), so a line
     /// submitted at a prompt is what starts a command.
     pub fn new(infer_start_from_submit: bool) -> Self {
-        Self { current: None, focus: BTreeSet::new(), leases: BTreeMap::new(), last_epoch: 0, infer_start_from_submit }
+        Self { current: None, focus: BTreeSet::new(), leases: BTreeMap::new(), last_epoch: 0, infer_start_from_submit, ended: false }
     }
 
     pub fn state(&self) -> Option<ActivityState> {
@@ -214,7 +216,7 @@ impl ActivityTracker {
     }
 
     fn set(&mut self, state: Option<ActivityState>) -> Option<Option<ActivityState>> {
-        if self.current == state {
+        if self.ended || self.current == state {
             return None;
         }
         self.current = state;
@@ -291,7 +293,9 @@ impl ActivityTracker {
         for (_, lease) in std::mem::take(&mut self.leases) {
             lease.cancel();
         }
-        self.set(None)
+        let change = self.set(None);
+        self.ended = true;
+        change
     }
 }
 
@@ -303,6 +307,18 @@ mod focus_lease {
         tracker.marker(Marker::Start);
         tracker.marker(Marker::Done { exit_code: Some(0) });
         tracker.state()
+    }
+
+    /// A prompt the shell printed before it was ended can be read after the end: the ended tab stays ended (it was reported idle again,
+    /// after its end, and counted as a live terminal).
+    #[test]
+    fn a_marker_read_after_the_exit_does_not_revive_the_activity() {
+        let mut tracker = ActivityTracker::new(false);
+        tracker.marker(Marker::Prompt);
+        assert_eq!(tracker.exit(), Some(None));
+        assert_eq!(tracker.marker(Marker::Prompt), None);
+        assert_eq!(tracker.marker(Marker::Start), None);
+        assert_eq!(tracker.state(), None);
     }
 
     /// A view whose focus lease lapses no longer counts as focused: a command that completes then leaves the tab `finished`, not `idle`
