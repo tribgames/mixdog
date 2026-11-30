@@ -363,7 +363,7 @@ fn succeeded(ran: Result<Ran, Fault>) -> Result<(), String> {
 
 impl Agents {
     fn plain(program: &str, args: &[String], cwd: &AbsPath) -> Launch {
-        Launch { program: program.to_owned(), args: args.to_vec(), env: Vec::new(), env_remove: Vec::new(), cwd: cwd.clone() }
+        Launch { program: program.to_owned(), args: args.to_vec(), env: Vec::new(), env_remove: Vec::new(), cwd: cwd.clone(), no_child_processes: false }
     }
 
     /// The CLI and what its version run printed: the preset's command on `PATH`, else the first of its other places it is in.
@@ -376,8 +376,14 @@ impl Agents {
             None => Some(location.path.clone()),
         });
         for program in std::iter::once(preset.command.clone()).chain(installed) {
-            let launch =
-                Launch { program: program.clone(), args: preset.version_args.clone(), env: preset.env.clone(), env_remove: Vec::new(), cwd: cwd.clone() };
+            let launch = Launch {
+                program: program.clone(),
+                args: preset.version_args.clone(),
+                env: preset.env.clone(),
+                env_remove: Vec::new(),
+                cwd: cwd.clone(),
+                no_child_processes: false,
+            };
             match run_within(&self.parts.processes, launch, PROBE_LIMIT).await {
                 Err(Fault::NotFound) => {}
                 Ok(ran) => return Ok((program, ran)),
@@ -1194,14 +1200,18 @@ impl Agents {
         }
     }
 
-    /// The preset whose CLI runs the quota report for `preset`, and the arguments it runs with.
-    fn usage_command<'a>(&'a self, preset: &'a AgentPreset) -> Option<(&'a AgentPreset, &'a [String])> {
+    /// The preset whose CLI runs the quota report for `preset`, its arguments, and the launch restrictions it carries.
+    fn usage_command<'a>(&'a self, preset: &'a AgentPreset) -> Option<(&'a AgentPreset, &'a [String], &'a [String], bool)> {
         match preset.usage.as_ref()? {
-            UsageReport::Command { args } => Some((preset, args.as_slice())),
+            UsageReport::Command { args, env_remove, no_child_processes } => {
+                Some((preset, args.as_slice(), env_remove.as_slice(), *no_child_processes))
+            }
             UsageReport::FromPreset { preset_id } => {
                 let source = self.parts.presets.iter().find(|other| other.id == *preset_id)?;
                 match source.usage.as_ref()? {
-                    UsageReport::Command { args } => Some((source, args.as_slice())),
+                    UsageReport::Command { args, env_remove, no_child_processes } => {
+                        Some((source, args.as_slice(), env_remove.as_slice(), *no_child_processes))
+                    }
                     UsageReport::FromPreset { .. } => None,
                 }
             }
@@ -1211,7 +1221,7 @@ impl Agents {
     /// Whether `preset`'s quota can be read now: the feature is on, the preset (and the CLI preset it reads through,
     /// when delegated) was last found ready (installed, current, signed in). Nothing is started to find that out.
     pub fn reports_usage(&self, preset: &AgentPreset) -> bool {
-        let Some((source, _)) = self.usage_command(preset) else {
+        let Some((source, _, _, _)) = self.usage_command(preset) else {
             return false;
         };
         if !self.enabled() {
@@ -1232,7 +1242,7 @@ impl Agents {
 
     /// [`Self::usage`], ended by `stop` (`None`) and by the time a provider's own usage request is given (`Some(Err)`).
     pub async fn usage_until(self: &Arc<Self>, preset: &AgentPreset, stop: &CancellationToken) -> Option<Result<Value, String>> {
-        let (source, args) = self.usage_command(preset)?;
+        let (source, args, env_remove, no_child_processes) = self.usage_command(preset)?;
         if !self.enabled() {
             return None;
         }
@@ -1259,7 +1269,14 @@ impl Agents {
             }
             (program, starting)
         };
-        let launch = Launch { program, args: args.to_vec(), env: source.env.clone(), env_remove: Vec::new(), cwd };
+        let launch = Launch {
+            program,
+            args: args.to_vec(),
+            env: source.env.clone(),
+            env_remove: env_remove.to_vec(),
+            cwd,
+            no_child_processes,
+        };
         let asked = async { command_report(run_to_exit(&self.parts.processes, launch).await) };
         // An ended read drops the run, which ends the CLI's process.
         let answered = tokio::select! {
@@ -1364,13 +1381,21 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Debug)]
+    struct RecordedSpawn {
+        args: Vec<String>,
+        env_set: Vec<(String, String)>,
+        env_remove: Vec<String>,
+        no_child_processes: bool,
+    }
+
     #[derive(Default)]
     struct AgyProbeProcesses {
         /// Its ACP mode reads its input and answers nothing.
         silent: bool,
         /// Its version run never ends.
         version_hangs: bool,
-        spawns: Mutex<Vec<(Vec<String>, Vec<(String, String)>)>>,
+        spawns: Mutex<Vec<RecordedSpawn>>,
         events: Mutex<HashMap<String, mpsc::UnboundedReceiver<ProcessEvent>>>,
         senders: Mutex<HashMap<String, mpsc::UnboundedSender<ProcessEvent>>>,
         stdin_buf: Mutex<HashMap<String, String>>,
@@ -1380,7 +1405,12 @@ mod tests {
     impl ProcessManager for AgyProbeProcesses {
         async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
             let CommandSpec::Argv { args, .. } = request.command else { panic!("argv expected") };
-            self.spawns.lock().unwrap().push((args.clone(), request.env.set));
+            self.spawns.lock().unwrap().push(RecordedSpawn {
+                args: args.clone(),
+                env_set: request.env.set,
+                env_remove: request.env.remove,
+                no_child_processes: request.no_child_processes,
+            });
             let (tx, rx) = mpsc::unbounded_channel();
             if self.version_hangs && args.iter().any(|arg| arg == "--version") {
                 self.senders.lock().unwrap().insert(request.handle.0.clone(), tx);
@@ -1482,12 +1512,13 @@ mod tests {
         assert_eq!(report, Some(Ok(json!({ "groups": [] }))));
 
         let spawns = processes.spawns.lock().unwrap().clone();
-        let args: Vec<&[String]> = spawns.iter().map(|(args, _)| args.as_slice()).collect();
-        assert_eq!(args.len(), 3, "{spawns:?}");
-        for (argv, env) in &spawns {
+        assert_eq!(spawns.len(), 3, "{spawns:?}");
+        for spawn in &spawns {
             assert!(
-                env.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"),
-                "spawn {argv:?} must set AGY_CLI_DISABLE_AUTO_UPDATE=true, got {env:?}"
+                spawn.env_set.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"),
+                "spawn {:?} must set AGY_CLI_DISABLE_AUTO_UPDATE=true, got {:?}",
+                spawn.args,
+                spawn.env_set
             );
         }
     }
@@ -1520,7 +1551,7 @@ mod tests {
         assert_eq!(agents.look(&preset).await, failed);
         agents.recheck();
         assert_eq!(agents.look(&preset).await, failed);
-        let acp_runs = processes.spawns.lock().unwrap().iter().filter(|(args, _)| args.first().is_some_and(|arg| arg == "acp")).count();
+        let acp_runs = processes.spawns.lock().unwrap().iter().filter(|spawn| spawn.args.first().is_some_and(|arg| arg == "acp")).count();
         assert_eq!(acp_runs, 2, "the check again started the ACP mode anew");
     }
 
@@ -1551,7 +1582,7 @@ mod tests {
         agents.recheck();
         assert_eq!(agents.look(&preset).await, Some(Readiness::Failed { version: None, message }));
         assert!(processes.senders.lock().unwrap().is_empty(), "the version run was ended");
-        let runs: Vec<Vec<String>> = processes.spawns.lock().unwrap().iter().map(|(args, _)| args.clone()).collect();
+        let runs: Vec<Vec<String>> = processes.spawns.lock().unwrap().iter().map(|spawn| spawn.args.clone()).collect();
         assert_eq!(runs, [vec!["--version".to_owned()]]);
     }
 
@@ -1597,8 +1628,8 @@ mod tests {
 
         let spawns = processes.spawns.lock().unwrap().clone();
         assert_eq!(spawns.len(), 1, "{spawns:?}");
-        assert_eq!(spawns[0].0, ["--print", "/usage", "--output-format", "json"]);
-        assert!(spawns[0].1.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"));
+        assert_eq!(spawns[0].args, ["--print", "/usage", "--output-format", "json"]);
+        assert!(spawns[0].env_set.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"));
     }
 
     /// The agents' CLI is the user's own program. Under a profile that never turned the agents on in Providers, the
@@ -1640,7 +1671,7 @@ mod tests {
                     assert_eq!(agents.usage(preset).await, Some(Ok(json!({ "groups": [] }))), "{profile}");
                 }
             }
-            let spawned: Vec<String> = processes.spawns.lock().unwrap().iter().map(|(args, _)| args[0].clone()).collect();
+            let spawned: Vec<String> = processes.spawns.lock().unwrap().iter().map(|spawn| spawn.args[0].clone()).collect();
             assert_eq!(spawned, ran, "{profile}");
         }
     }
@@ -1715,6 +1746,121 @@ mod tests {
                 registry: None,
             });
             assert_eq!(agents.used_before().await, used, "{case}");
+        }
+    }
+
+    /// Only the background quota read carries the no-browser restriction (`no_child_processes` on Windows,
+    /// `DISPLAY`/`WAYLAND_DISPLAY` removal on Linux, unchanged on macOS). Version checks, updates, ACP
+    /// sessions/probes and sign-in are unchanged.
+    #[tokio::test]
+    async fn quota_read_is_launched_restricted_and_other_cli_runs_are_not() {
+        let _ = mixdog_rt::testing::tokens();
+        let presets = crate::preset::builtin();
+        let official = presets.iter().find(|preset| preset.id == "antigravity").expect("antigravity preset").clone();
+        let cli = presets.iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset").clone();
+        let processes = Arc::new(AgyProbeProcesses::default());
+        let cwd = std::env::temp_dir();
+        let agents = Agents::new(AgentsParts {
+            refusals: Arc::new(NoRefusals),
+            presets,
+            processes: processes.clone(),
+            files: Arc::new(NoFiles),
+            fit: crate::mcp::in_process_fit(),
+            enabled: Arc::new(|| true),
+            changed: Arc::new(|| {}),
+            probe_cwd: cwd.clone(),
+            definitions: cwd.clone(),
+            data_dir: cwd,
+            env: Arc::new(|_| None),
+            mcp_bridge: None,
+            registry: None,
+        });
+
+        // Mark the earlier official step done so CLI refresh, login and delegated usage all run.
+        lock(&agents.slots).entry(official.id.clone()).or_default().readiness = Some(Readiness::Ready {
+            version: "1.5.2".into(),
+            models: Models { available: vec![AgentModel { id: "gemini-3-pro".into(), name: "Gemini".into() }], ..Models::default() },
+        });
+
+        // Refresh check of the CLI only (without re-checking the registry preset against `NoFiles`):
+        // runs `--version`, `update`, `--version`, `acp`.
+        let mut done = agents.share_check(&mut lock(&agents.slots), &cli, Plan::Refresh);
+        let _ = done.wait_for(|done| *done).await;
+        assert!(matches!(agents.look(&cli).await, Some(Readiness::Ready { .. })));
+
+        // Sign-in: runs `acp --login` (not restricted from spawning child processes).
+        let login = agents.begin_login(&cli).await.expect("CLI login starts");
+        login.cancel();
+
+        // Direct and delegated quota reads.
+        assert_eq!(agents.usage(&cli).await, Some(Ok(json!({ "groups": [] }))));
+        assert_eq!(agents.usage(&official).await, Some(Ok(json!({ "groups": [] }))));
+
+        let spawns = processes.spawns.lock().unwrap().clone();
+        let expected_usage_env_remove: Vec<String> =
+            if cfg!(target_os = "linux") { vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()] } else { Vec::new() };
+
+        let usage_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "/usage")).collect();
+        let version_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args == ["--version"]).collect();
+        let update_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args == ["update"]).collect();
+        let acp_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args == ["acp", "--disable-telemetry"]).collect();
+        let login_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args == ["acp", "--login"]).collect();
+
+        assert_eq!(usage_spawns.len(), 2, "expected direct and delegated usage reads: {spawns:?}");
+        assert!(!version_spawns.is_empty(), "expected version check spawn: {spawns:?}");
+        assert!(!update_spawns.is_empty(), "expected update spawn: {spawns:?}");
+        assert!(!acp_spawns.is_empty(), "expected ACP probe spawn: {spawns:?}");
+        assert_eq!(login_spawns.len(), 1, "expected login spawn: {spawns:?}");
+
+        for spawn in usage_spawns {
+            assert_eq!(spawn.no_child_processes, cfg!(windows), "{spawn:?}");
+            assert_eq!(spawn.env_remove, expected_usage_env_remove, "{spawn:?}");
+        }
+        for spawn in version_spawns.into_iter().chain(update_spawns).chain(acp_spawns) {
+            assert!(!spawn.no_child_processes, "non-usage spawn must not restrict child processes: {spawn:?}");
+            assert!(spawn.env_remove.is_empty(), "non-usage spawn must not drop display env vars: {spawn:?}");
+        }
+        assert!(!login_spawns[0].no_child_processes, "login must not restrict child processes: {:?}", login_spawns[0]);
+        assert_eq!(login_spawns[0].env_remove, ["DISPLAY", "WAYLAND_DISPLAY"]);
+    }
+
+    /// `usage_until` forwards both `env_remove` and `no_child_processes` from the preset's `UsageReport::Command`
+    /// into the `SpawnRequest` regardless of host platform.
+    #[tokio::test]
+    async fn quota_read_forwards_preset_report_restrictions() {
+        let _ = mixdog_rt::testing::tokens();
+        let base = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
+        for (env_remove, no_child_processes) in [(vec!["DISPLAY".to_owned(), "WAYLAND_DISPLAY".to_owned()], true), (Vec::new(), false)] {
+            let mut preset = base.clone();
+            preset.usage = Some(UsageReport::Command {
+                args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()],
+                env_remove: env_remove.clone(),
+                no_child_processes,
+            });
+            let processes = Arc::new(AgyProbeProcesses::default());
+            let cwd = std::env::temp_dir();
+            let agents = Agents::new(AgentsParts {
+                refusals: Arc::new(NoRefusals),
+                presets: vec![preset.clone()],
+                processes: processes.clone(),
+                files: Arc::new(NoFiles),
+                fit: crate::mcp::in_process_fit(),
+                enabled: Arc::new(|| true),
+                changed: Arc::new(|| {}),
+                probe_cwd: cwd.clone(),
+                definitions: cwd.clone(),
+                data_dir: cwd,
+                env: Arc::new(|_| None),
+                mcp_bridge: None,
+                registry: None,
+            });
+            lock(&agents.slots).entry(preset.id.clone()).or_default().readiness = Some(Readiness::Ready { version: "1.5.20".into(), models: Models::default() });
+            assert_eq!(agents.usage(&preset).await, Some(Ok(json!({ "groups": [] }))));
+
+            let spawns = processes.spawns.lock().unwrap().clone();
+            assert_eq!(spawns.len(), 1, "{spawns:?}");
+            assert_eq!(spawns[0].env_remove, env_remove);
+            assert_eq!(spawns[0].no_child_processes, no_child_processes);
         }
     }
 }

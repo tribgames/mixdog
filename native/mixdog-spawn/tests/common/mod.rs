@@ -89,6 +89,7 @@ pub fn request(handle: &ProcessHandle, command: CommandSpec) -> SpawnRequest {
         output: OutputMode::Merged,
         owner: ProcessOwner::Internal,
         time_limit: None,
+        no_child_processes: false,
     }
 }
 

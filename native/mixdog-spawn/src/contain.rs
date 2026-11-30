@@ -57,6 +57,7 @@ mod imp {
     use windows_sys::Win32::System::IO::GetQueuedCompletionStatus;
     use windows_sys::Win32::System::IO::OVERLAPPED;
     use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
+    use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
     use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_BREAKAWAY_OK;
     use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     use windows_sys::Win32::System::JobObjects::JOBOBJECT_ASSOCIATE_COMPLETION_PORT;
@@ -135,9 +136,17 @@ mod imp {
 
     /// The limit flags of a new job: every job kills its members when its last handle closes; one that
     /// allows breakaway lets a member start a child with CREATE_BREAKAWAY_FROM_JOB (the computer helper's
-    /// cursor watchdog, which must outlive the helper), and only that child leaves the job.
-    pub(crate) fn job_limit_flags(breakaway_ok: bool) -> u32 {
-        if breakaway_ok { JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK } else { JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE }
+    /// cursor watchdog, which must outlive the helper), and only that child leaves the job; one with
+    /// `no_child_processes` caps active processes at 1 (preventing any child process creation and
+    /// excluding breakaway).
+    pub(crate) fn job_limit_flags(breakaway_ok: bool, no_child_processes: bool) -> u32 {
+        let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if no_child_processes {
+            flags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        } else if breakaway_ok {
+            flags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        }
+        flags
     }
 
     #[cfg(test)]
@@ -146,9 +155,17 @@ mod imp {
 
         #[test]
         fn a_job_allows_breakaway_only_when_asked() {
-            assert_eq!(job_limit_flags(false), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
-            assert_eq!(job_limit_flags(true), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK);
-            assert_ne!(job_limit_flags(true) & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+            assert_eq!(job_limit_flags(false, false), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+            assert_eq!(job_limit_flags(true, false), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK);
+            assert_ne!(job_limit_flags(true, false) & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+        }
+
+        #[test]
+        fn a_job_forbidding_child_processes_caps_active_processes_and_excludes_breakaway() {
+            let expected = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            assert_eq!(job_limit_flags(false, true), expected);
+            assert_eq!(job_limit_flags(true, true), expected);
+            assert_eq!(job_limit_flags(true, true) & JOB_OBJECT_LIMIT_BREAKAWAY_OK, 0);
         }
     }
 
@@ -167,13 +184,17 @@ mod imp {
     unsafe impl Sync for Containment {}
 
     impl Containment {
-        pub(crate) fn create(breakaway_ok: bool) -> io::Result<Self> {
+        pub(crate) fn create(breakaway_ok: bool, no_child_processes: bool) -> io::Result<Self> {
+            let breakaway_ok = breakaway_ok && !no_child_processes;
             let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             if job.is_null() {
                 return Err(io::Error::last_os_error());
             }
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = job_limit_flags(breakaway_ok);
+            limits.BasicLimitInformation.LimitFlags = job_limit_flags(breakaway_ok, no_child_processes);
+            if no_child_processes {
+                limits.BasicLimitInformation.ActiveProcessLimit = 1;
+            }
             let set = unsafe {
                 SetInformationJobObject(
                     job,
@@ -484,7 +505,9 @@ mod imp {
     }
 
     impl Containment {
-        pub fn create(_breakaway_ok: bool) -> std::io::Result<Self> {
+        /// `breakaway_ok` and `no_child_processes` are Windows job-object limits. On Linux, callers
+        /// suppress browser launches via `env.remove`; macOS stays as it is.
+        pub fn create(_breakaway_ok: bool, _no_child_processes: bool) -> std::io::Result<Self> {
             Ok(Self { tree: OnceLock::new() })
         }
 
@@ -649,7 +672,7 @@ mod tests {
     #[test]
     fn terminate_is_sigterm_and_kill_is_sigkill() {
         let mut child = std::process::Command::new("sh").args(["-c", "trap '' TERM; while :; do sleep 1; done"]).process_group(0).spawn().unwrap();
-        let containment = Containment::create(false).unwrap();
+        let containment = Containment::create(false, false).unwrap();
         containment.adopt(child.id());
         std::thread::sleep(Duration::from_millis(300));
         containment.terminate();

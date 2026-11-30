@@ -446,7 +446,14 @@ impl Agents {
                 if !self.enabled() {
                     return Err("ACP agents were turned off before the sign-in started.".to_owned());
                 }
-                let launch = Launch { program: self.program(preset).path, args: args.clone(), env: preset.env.clone(), env_remove: env_remove.clone(), cwd };
+                let launch = Launch {
+                    program: self.program(preset).path,
+                    args: args.clone(),
+                    env: preset.env.clone(),
+                    env_remove: env_remove.clone(),
+                    cwd,
+                    no_child_processes: false,
+                };
                 let (handle, events) =
                     spawn_piped(&self.parts.processes, launch).await.map_err(|fault| format!("{}'s sign-in did not start: {fault}", preset.label))?;
                 let shared = shared(handle, Answer::Stdin);

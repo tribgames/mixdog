@@ -282,6 +282,7 @@ impl LoginFlow for GithubLogin {
             output: OutputMode::Merged,
             owner: ProcessOwner::Internal,
             time_limit: None,
+            no_child_processes: false,
         };
         let attempt = crate::seam::attempt_begin(&program, &args, true, request.cwd.as_path(), &request.env.set, &request.env.remove);
         let spawned = self.processes.spawn(request).await;

@@ -121,6 +121,9 @@ pub struct SpawnRequest {
     /// Caller-requested run limit (a tool argument); ends with
     /// `KillReason::TimeLimit`. Not a liveness check.
     pub time_limit: Option<Duration>,
+    /// Prevent the spawned process from starting any child process. On Windows, caps its job object
+    /// at an active-process limit of 1 (and excludes breakaway); ignored on Unix.
+    pub no_child_processes: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -461,6 +464,7 @@ mod tests {
             output: OutputMode::Separate,
             owner: ProcessOwner::Internal,
             time_limit: None,
+            no_child_processes: false,
         }
     }
 

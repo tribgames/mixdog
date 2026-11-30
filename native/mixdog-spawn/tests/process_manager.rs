@@ -962,3 +962,30 @@ async fn default_process_config_is_uncapped() {
     let expected = if cfg!(windows) { ShutdownOutcome::Clean } else { ShutdownOutcome::Unverified };
     assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), expected);
 }
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_child_processes_prevents_spawning_a_child_on_windows() {
+    let m = manager();
+    let cmd = || CommandSpec::Shell { script: "echo parent-ran & cmd.exe /d /c echo child-ran".into(), shell: Some("cmd".into()) };
+
+    let allowed = handle("allow-children");
+    m.spawn(request(&allowed, cmd())).await.unwrap();
+    let (out, exit) = tokio::time::timeout(WAIT, collect(&m, &allowed)).await.unwrap();
+    let out = text(&out);
+    assert_eq!(exit.status, ExitStatus::Code(0), "unrestricted output: {out:?}");
+    assert!(out.contains("parent-ran"), "unrestricted parent did not run: {out:?}");
+    assert!(out.contains("child-ran"), "unrestricted child did not run: {out:?}");
+
+    let restricted = handle("no-children");
+    let mut req = request(&restricted, cmd());
+    req.no_child_processes = true;
+    m.spawn(req).await.unwrap();
+    let (out, exit) = tokio::time::timeout(WAIT, collect(&m, &restricted)).await.unwrap();
+    let out = text(&out);
+    assert!(out.contains("parent-ran"), "restricted parent did not run: {out:?}");
+    assert!(!out.contains("child-ran"), "restricted process must not start a child: {out:?}");
+    assert_ne!(exit.status, ExitStatus::Code(0), "failed child start must exit non-zero: {out:?}");
+
+    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
+}

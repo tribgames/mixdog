@@ -2344,6 +2344,7 @@ impl ProcessComputerBackend {
             // A cleanup run is bounded as Node's (`lifecycle-abort.ts` `ABORT_CLEANUP_TIMEOUT_MS`): a hung one is killed and
             // reads as unconfirmed, and never holds the turn or a sweep.
             time_limit: (!stdin_piped).then_some(ABORT_CLEANUP_TIME_LIMIT),
+            no_child_processes: false,
         })
     }
 

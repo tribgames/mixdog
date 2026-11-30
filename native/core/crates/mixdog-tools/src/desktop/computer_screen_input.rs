@@ -766,6 +766,7 @@ impl Inner {
             // The remote screen's input process is no automation scope's.
             owner: ProcessOwner::ComputerHelper { scope: None },
             time_limit,
+            no_child_processes: false,
         }
     }
 

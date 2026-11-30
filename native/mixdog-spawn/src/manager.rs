@@ -1249,7 +1249,7 @@ fn launch_process(
     if !request.cwd.as_path().is_dir() {
         return Err(ProcessError::Io { os_code: Some(if cfg!(windows) { 3 } else { 2 }) });
     }
-    let containment = Containment::create(crate::contain::breakaway_ok(&request.owner)).map_err(|e| io_error(&e))?;
+    let containment = Containment::create(crate::contain::breakaway_ok(&request.owner), request.no_child_processes).map_err(|e| io_error(&e))?;
     let scope = match &request.owner {
         ProcessOwner::ComputerHelper { scope: Some(scope) } => Some(Arc::clone(&scope.0)),
         _ => None,
@@ -2158,6 +2158,7 @@ mod node_pty_exit {
                     output: OutputMode::Merged,
                     owner: ProcessOwner::Internal,
                     time_limit: None,
+                    no_child_processes: false,
                 },
                 SpawnOptions {
                     on_exit: Some(Box::new(move |_| {
@@ -2303,6 +2304,7 @@ mod leftovers {
                 output: OutputMode::Merged,
                 owner: ProcessOwner::Internal,
                 time_limit: None,
+                no_child_processes: false,
             })
             .await
             .unwrap();
@@ -2368,6 +2370,7 @@ mod spawn_cancellable_tests {
             output: OutputMode::Separate,
             owner: ProcessOwner::Internal,
             time_limit: None,
+            no_child_processes: false,
         }
     }
 

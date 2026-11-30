@@ -1797,6 +1797,7 @@ mod tests {
             env: Vec::new(),
             env_remove: Vec::new(),
             cwd: AbsPath::new(std::env::current_dir().unwrap()).unwrap(),
+            no_child_processes: false,
         };
         let (connection, _incoming) = Connection::start(manager, launch).await.unwrap();
         let session = AgentSession::test_session_for(connection);
@@ -1887,6 +1888,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             env: Vec::new(),
             env_remove: Vec::new(),
             cwd: AbsPath::new(std::env::current_dir().unwrap()).unwrap(),
+            no_child_processes: false,
         };
         let (connection, mut incoming) = Connection::start(manager, launch).await.unwrap();
         let session = AgentSession::test_session_for(connection);
@@ -2242,6 +2244,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             env: Vec::new(),
             env_remove: Vec::new(),
             cwd: AbsPath::new(std::env::current_dir().unwrap()).unwrap(),
+            no_child_processes: false,
         };
         let (connection, _incoming) = Connection::start(manager, launch).await.unwrap();
         let shared = crate::shared::SharedServer::test_server_for(connection, Arc::new(NoopFiles), "antigravity");
@@ -2485,6 +2488,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             env: Vec::new(),
             env_remove: Vec::new(),
             cwd: AbsPath::new(std::env::current_dir().unwrap()).unwrap(),
+            no_child_processes: false,
         };
         let (connection, _incoming) = Connection::start(manager.clone(), launch).await.unwrap();
         let session = AgentSession::test_session_for(connection);

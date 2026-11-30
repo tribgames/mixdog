@@ -291,7 +291,15 @@ impl Login {
 pub enum UsageReport {
     /// The CLI's own report: run to its exit with `args`, it prints one JSON object whose `command.data.groups` hold the
     /// quota's buckets (each with an `id`, a `window`, a `remaining_fraction` and a `reset_time`).
-    Command { args: Vec<String> },
+    Command {
+        args: Vec<String>,
+        /// Variables the report runs without so a failed token refresh prints its link instead of opening a browser
+        /// (Linux: `DISPLAY` and `WAYLAND_DISPLAY`; macOS stays as it is).
+        env_remove: Vec<String>,
+        /// Start the report as a process that can start no other process (Windows job object active-process limit of 1,
+        /// preventing a failed refresh from launching a browser; macOS stays as it is).
+        no_child_processes: bool,
+    },
     /// Another preset's report: reads the shared account's quota through the preset whose id is `preset_id`.
     FromPreset { preset_id: String },
 }
@@ -593,7 +601,14 @@ pub fn builtin() -> Vec<AgentPreset> {
             opens_browser: cfg!(windows) || cfg!(target_os = "macos"),
         }),
         // The `/usage` command in print mode: the account's quota as data, with no turn.
-        usage: Some(UsageReport::Command { args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()] }),
+        // On a failed token refresh (for example after wake before the network is back), `agy` tries to open a Google
+        // sign-in page: Windows blocks child creation (`rundll32.exe`) with a job object active-process limit of 1,
+        // Linux drops `DISPLAY` and `WAYLAND_DISPLAY` so `agy` prints its link only, and macOS stays as it is.
+        usage: Some(UsageReport::Command {
+            args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()],
+            env_remove: if cfg!(target_os = "linux") { vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()] } else { Vec::new() },
+            no_child_processes: cfg!(windows),
+        }),
         same_quota_as: Some("antigravity-oauth".into()),
         // Below it the CLI lists only Gemini models to a client that is not an allowed editor.
         minimum_version: Version::new(1, 5, 1),
@@ -634,7 +649,14 @@ mod tests {
         assert_eq!((official.quirks.runs_default, cli.quirks.runs_default), (true, false));
         assert_eq!([&official, &cli].map(|preset| preset.same_quota_as.as_deref()), [Some("antigravity-oauth"); 2]);
         assert_eq!(official.usage, Some(UsageReport::FromPreset { preset_id: "antigravity-cli".into() }));
-        assert_eq!(cli.usage, Some(UsageReport::Command { args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()] }));
+        assert_eq!(
+            cli.usage,
+            Some(UsageReport::Command {
+                args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()],
+                env_remove: if cfg!(target_os = "linux") { vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()] } else { Vec::new() },
+                no_child_processes: cfg!(windows),
+            })
+        );
         assert!(matches!(official.distribution, Distribution::Registry { .. }) && official.version_args.is_empty());
         assert!(matches!(cli.distribution, Distribution::Cli { .. }));
     }
