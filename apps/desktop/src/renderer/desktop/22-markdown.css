@@ -517,19 +517,24 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
    literal too — the 22px chrome step gave a 20px heading a 1.1 ratio and a
    two-line title closed up on itself. */
 .markdown h1 {
-  margin: 32px 0 8px;
-  font-size: calc(18px * var(--mx-content-scale, 1));
-  line-height: calc(26px * var(--mx-content-scale, 1));
-}
-.markdown h2 {
   margin: 28px 0 8px;
-  font-size: calc(18px * var(--mx-content-scale, 1));
-  font-weight: 700;
-  line-height: calc(26px * var(--mx-content-scale, 1));
+  font-size: calc(17px * var(--mx-content-scale, 1));
+  font-weight: var(--mx-weight-strong);
+  line-height: var(--mx-line-body);
+}
+/* h2 is the heading a reply repeats most: one step under h1 (1.07x the body)
+   at the emphasis weight, since a second 18px/700 rung made every section
+   title the loudest text on screen. h3 sits at body size; its full ink sets
+   it apart from the muted h4. */
+.markdown h2 {
+  margin: 24px 0 8px;
+  font-size: calc(16px * var(--mx-content-scale, 1));
+  font-weight: var(--mx-weight-strong);
+  line-height: var(--mx-line-body);
 }
 .markdown h3 {
-  margin: 22px 0 8px;
-  font-size: calc(16px * var(--mx-content-scale, 1));
+  margin: 20px 0 6px;
+  font-size: var(--mx-font-body);
   font-weight: var(--mx-weight-strong);
   line-height: var(--mx-line-body);
 }
