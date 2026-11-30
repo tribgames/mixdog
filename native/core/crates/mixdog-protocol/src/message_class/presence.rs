@@ -64,8 +64,9 @@ fn call_args(call: &Value) -> Option<Value> {
     })
 }
 
-/// A call the transcript draws a card for (`restoredToolCallItems` and the later
-/// `isTranscriptHiddenToolItem` once its result is attached).
+/// A call the transcript draws a card for (`restoredToolCallItems` and
+/// `isTranscriptHiddenToolItem`): control tools, task waits, built-in skill loads, and
+/// skill calls without a result (pending or interrupted without a tool record) show no card.
 fn call_shown(call: &Value, results: &HashMap<String, String>) -> bool {
     let name = call_name(call);
     if crate::tool_visibility::is_hidden_control_tool_name(&name) {
@@ -74,7 +75,9 @@ fn call_shown(call: &Value, results: &HashMap<String, String>) -> bool {
     if is_task_wait(&name, call_args(call).as_ref()) {
         return false;
     }
-    let result = call.get("id").and_then(Value::as_str).and_then(|id| results.get(id)).map_or("", String::as_str);
+    let Some(result) = call.get("id").and_then(Value::as_str).and_then(|id| results.get(id)) else {
+        return !crate::tool_visibility::is_skill_tool_name(&name);
+    };
     !is_hidden_tool_item(&name, result)
 }
 
@@ -144,4 +147,58 @@ pub fn messages_shown(messages: &[Value], text: &mut UserText<'_>) -> Vec<bool> 
         }
     }
     messages.iter().map(|message| message_shown(message, text, &results)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::messages_shown;
+    use super::super::user_text::Blobs;
+    use super::super::user_text::ReadError;
+    use super::super::user_text::UserText;
+
+    struct NoBlobs;
+
+    impl Blobs for NoBlobs {
+        fn text_within(&self, _hex: &str, _max_bytes: u64) -> Result<Option<String>, ReadError> {
+            Ok(None)
+        }
+    }
+
+    fn assistant_call(id: &str, name: &str) -> serde_json::Value {
+        json!({
+            "role": "assistant",
+            "content": "",
+            "toolCalls": [{ "id": id, "name": name, "arguments": { "name": "docx" } }],
+        })
+    }
+
+    fn tool_result(id: &str, content: &str) -> serde_json::Value {
+        json!({ "role": "tool", "tool_call_id": id, "content": content })
+    }
+
+    #[test]
+    fn skill_call_hides_until_a_non_builtin_result_arrives() {
+        let mut text = UserText::new(&NoBlobs);
+        // Pending or interrupted without a tool result: hidden.
+        assert_eq!(messages_shown(&[assistant_call("s1", "Skill")], &mut text), vec![false]);
+        // Built-in skill load: hidden.
+        assert_eq!(
+            messages_shown(&[assistant_call("s2", "Skill"), tool_result("s2", "Loaded built-in skill: docx")], &mut text),
+            vec![false, false]
+        );
+        // User skill load: shown.
+        assert_eq!(
+            messages_shown(&[assistant_call("s3", "Skill"), tool_result("s3", "Loaded skill: notes")], &mut text),
+            vec![true, false]
+        );
+        // Failed skill load: shown.
+        assert_eq!(
+            messages_shown(&[assistant_call("s4", "skill_view"), tool_result("s4", "Error: skill not found")], &mut text),
+            vec![true, false]
+        );
+        // Non-skill pending call stays shown.
+        assert_eq!(messages_shown(&[assistant_call("r1", "read")], &mut text), vec![true]);
+    }
 }

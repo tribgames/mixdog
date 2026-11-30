@@ -29,7 +29,7 @@ import { showsResponseFooter, TranscriptResponseFooter, TranscriptRow } from './
 import { backgroundWorkCounts, completionActivityKey, hadLiveActivity, LiveActivity } from './transcript-status';
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
-import { AskUserRecord, askUserCardKey, splitAskUser, toolCallsOf } from './ask-user-record';
+import { AskUserRecord, askUserCardKey, questionCardCallId, splitAskUser, toolCallsOf } from './ask-user-record';
 import { PreviewedTurnChangesCard, type TurnPreviewContext } from './transcript-visualize-card';
 import { ToolTurnProvider } from './TurnChangesCard';
 import { turnRecordOf } from './turn-changes-model';
@@ -597,7 +597,9 @@ function toolActivityRowNode(
   // Questions leave the tool roll-up: a waiting one is the live card, an
   // answered one stays as its summary.
   // Exactly one call holds the card (askUserCardKey).
-  const cardKey = questionCard ? askUserCardKey(liveItems, String(snapshot.toolApproval?.toolCallId ?? '')) : undefined;
+  const cardKey = questionCard
+    ? askUserCardKey(liveItems, questionCardCallId(questionCard, String(snapshot.toolApproval?.toolCallId ?? '')))
+    : undefined;
   const parts = toolActivityParts(row.items, cardKey !== undefined, cardKey);
   const record = turnRecordOf(settledItems, settledTurnKeys, row.turnKey);
   if (parts.length === 1 && parts[0]?.tools) {

@@ -1,7 +1,7 @@
 import { ArrowUpRight, SquareTerminal } from 'lucide-react';
 import { type MutableRefObject, type ReactNode, createContext, useContext, useId, useState } from 'react';
 import type { ToolApprovalDecision } from '../shared/contract';
-import type { Handoff } from './agent-chat-place';
+import type { Handoff, TerminalTaskStatus } from './agent-chat-place';
 import { collapseHandoffs, taskReportIsQuiet } from './agent-chat-place';
 import { RoomMemberFace, useRoomContacts } from './agent-room-parts';
 import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
@@ -10,7 +10,7 @@ import type { Approval } from './desktop-types';
 import { t } from './i18n';
 import MarkdownBody from './MarkdownBody';
 import { QuestionCard } from './QuestionCard';
-import { AskUserRecord } from './ask-user-record';
+import { AskUserRecord, formatLocalAskUserResult } from './ask-user-record';
 import { approvalQuestions, type QuestionDraft } from './question-card-logic';
 import { approvalInstanceKey } from './renderer-logic.mjs';
 import { CopyControl } from './transcript-primitives';
@@ -46,13 +46,14 @@ function HandoffQuestion({ sessionId }: { sessionId: string }) {
 /** The card of one handed-off question (`line` above it while it shows). */
 function HandoffQuestionCard({ pending, line }: { pending: HandoffQuestionEntry; line?: ReactNode }) {
   const context = useContext(HandoffQuestionsContext);
-  // The id this view's accepted answer settled, until the copy settles.
-  const [answered, setAnswered] = useState('');
+  // The accepted answer for this id, kept as its AskUserRecord until the server copy settles.
+  const [answered, setAnswered] = useState<{ id: string; result: string } | null>(null);
   const id = String(pending.id ?? '');
   const questions = approvalQuestions(pending.args);
   if (!context || !id || !questions) return null;
-  if (typeof pending.record === 'string') {
-    const item = { kind: 'tool', id, name: 'ask_user', args: pending.args, result: pending.record, status: 'done' };
+  const settledResult = typeof pending.record === 'string' ? pending.record : answered?.id === id ? answered.result : null;
+  if (settledResult !== null) {
+    const item = { kind: 'tool', id, name: 'ask_user', args: pending.args, result: settledResult, status: 'done' };
     return (
       <>
         {line}
@@ -60,11 +61,10 @@ function HandoffQuestionCard({ pending, line }: { pending: HandoffQuestionEntry;
       </>
     );
   }
-  if (answered === id) return null;
   const { chatSessionId } = context;
   const resolve = async (decision: ToolApprovalDecision) => {
     const accepted = await window.mixdogDesktop.resolveToolApprovalForSession(chatSessionId, id, decision);
-    if (accepted === true) setAnswered(id);
+    if (accepted === true) setAnswered({ id, result: formatLocalAskUserResult(questions, decision) });
     return accepted;
   };
   return (
@@ -128,8 +128,12 @@ export function useHandoffTarget(sessionId: string, agentId: string, fallback: s
   return { member, name: member?.name ?? title, waiting, asking };
 }
 
+/** Terminal status for a visible task-wait row whose session later ended. */
+export const TaskWaitEndedContext = createContext<TerminalTaskStatus | undefined>(undefined);
+
 /** One faint line: the dot (accent while the session works, amber while it
- *  waits for approval), the target and what it was handed, its state, Open. */
+ *  waits for approval, steady once ended), the target and what it was handed,
+ *  its state, Open. */
 function HandoffLineView({
   sessionId,
   member,
@@ -138,6 +142,7 @@ function HandoffLineView({
   waiting,
   asking = false,
   progress = '',
+  ended,
 }: {
   sessionId: string;
   member: ReturnType<typeof useHandoffTarget>['member'];
@@ -146,10 +151,18 @@ function HandoffLineView({
   waiting: boolean;
   asking?: boolean;
   progress?: string;
+  ended?: TerminalTaskStatus;
 }) {
-  let state: 'working' | 'approval' | 'question' = 'working';
-  if (waiting) state = asking ? 'question' : 'approval';
-  const label = { working: t('Working'), approval: t('Approval needed'), question: t('Answer needed') }[state];
+  let state: 'working' | 'approval' | 'question' | TerminalTaskStatus = ended ?? 'working';
+  if (!ended && waiting) state = asking ? 'question' : 'approval';
+  const label = {
+    working: t('Working'),
+    approval: t('Approval needed'),
+    question: t('Answer needed'),
+    completed: t('Completed'),
+    failed: t('Failed'),
+    cancelled: t('Cancelled'),
+  }[state];
   const update = state === 'working' ? handoffProgressText(progress) : '';
   const updateId = useId();
   return (
@@ -192,6 +205,7 @@ export function AgentHandoffLine({ handoff, count = 1 }: { handoff: Omit<Handoff
         waiting={waiting}
         asking={asking}
         progress={handoff.progress}
+        ended={handoff.ended}
       />
       {handoff.prompt && <HandoffQuestion sessionId={handoff.sessionId} />}
     </>
@@ -221,10 +235,17 @@ function AgentTaskWait({ routine }: { routine: Record<string, unknown> }) {
   const sessionId = String(routine.sessionId || '');
   const agentId = typeof routine.agentId === 'string' ? routine.agentId : '';
   const { member, name, waiting, asking } = useHandoffTarget(sessionId, agentId, String(routine.name || ''));
-  if (!waiting) return null;
+  const ended = useContext(TaskWaitEndedContext);
   return (
     <>
-      <HandoffLineView sessionId={sessionId} member={member} what={name} waiting asking={asking} />
+      <HandoffLineView
+        sessionId={sessionId}
+        member={member}
+        what={name}
+        waiting={waiting}
+        asking={asking}
+        ended={ended}
+      />
       <HandoffQuestion sessionId={sessionId} />
     </>
   );

@@ -69,7 +69,7 @@ export type TranscriptRowModel =
     };
 
 function isCompletionTranscriptItem(item: TranscriptItem | undefined): boolean {
-  return item?.kind === 'statusdone' || item?.kind === 'turndone';
+  return item?.kind === 'turndone';
 }
 
 /** Whether a row shows only conversation a compaction took out of the model
@@ -142,7 +142,8 @@ const sameTurnChanges = (left: TurnChangesRef | undefined, right: TurnChangesRef
     left.checkpointId === right.checkpointId &&
     left.boundary === right.boundary &&
     left.trailing === right.trailing &&
-    left.reclosed === right.reclosed);
+    left.reclosed === right.reclosed &&
+    left.archived === right.archived);
 
 /** `anchor`: the item (or tool group's first item) whose row begins the turn. */
 function beginBuilderTurn(builder: TranscriptRowBuilder, sessionKey: string, turnKey: string, anchor?: object): void {
@@ -532,10 +533,9 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
         }
         if (isVisibleTranscriptItem(item) && !isTranscriptCancelledStatusText(item.text)) visiblePrompts.push(index);
       }
-      if (item?.kind === 'turndone') turnEnds.push(index);
-      if (item?.kind === 'turndone' && item.archived !== true) {
-        // An archived turn's Undo/Reapply would act on files and the model state
-        // of a conversation the model no longer holds.
+      if (item?.kind === 'turndone') {
+        turnEnds.push(index);
+        // Archived turns keep their card in place (Undo/Reapply disabled) so compaction never unmounts older cards.
         const checkpointId =
           typeof item.checkpointId === 'string' && item.checkpointId
             ? item.checkpointId
@@ -670,6 +670,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
         boundary: id !== undefined && id !== null ? String(id) : `${checkpointId}:${index}`,
         trailing,
         ...(reclosed ? { reclosed } : {}),
+        ...(items[index]?.archived === true ? { archived: true } : {}),
       };
     };
     /** The completion a reply row closes with, and the card that rides on the row with it. */

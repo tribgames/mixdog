@@ -144,6 +144,8 @@ function sessionCallsOf(items: readonly TranscriptItem[]): { member: TranscriptI
   return calls;
 }
 
+export type TerminalTaskStatus = 'completed' | 'failed' | 'cancelled';
+
 /** Work an agent handed to a session in one `session` call, which reports
  *  back when that session's turn ends: an accepted send to an ordinary
  *  session or to another bot's chat (`agentId`, that bot; '' otherwise), or a
@@ -159,9 +161,11 @@ export type Handoff = {
   /** The first line of the session's latest progress update since this
    *  hand-off (a hidden `working` report), shown by its line while it works. */
   progress?: string;
-  /** The newest open hand-off to its session: its line carries that
+  /** The newest hand-off to its session: its line carries that
    *  session's pending question card (agent-task-line.tsx). */
   prompt?: boolean;
+  /** Terminal status once its report landed: the line keeps its place and updates in place. */
+  ended?: TerminalTaskStatus;
 };
 
 function itemHandoffs(item: TranscriptItem): Handoff[] {
@@ -208,49 +212,72 @@ function progressLineOf(record: Record<string, unknown>): string {
   return typeof line === 'string' ? line.trim() : '';
 }
 
-/** The terminal task report rows of one session: whether one names no send
- *  (an older report), and the sends the others name. */
-type SessionEnds = { uncorrelated: boolean; sendIds: Set<string> };
+/** The terminal task report rows of one session: the latest status, whether
+ *  one names no send (an older report), and the sends the others name. */
+type SessionEnds = {
+  uncorrelated?: TerminalTaskStatus;
+  latest?: TerminalTaskStatus;
+  sendStatuses: Map<string, TerminalTaskStatus>;
+};
 
 /** The sends a terminal task report answers: one turn can answer several
  *  sends folded into it, and its report lists them all (`sendIds`, with
  *  `sendId` the first). null for any other record. */
-function reportEnds(record: Record<string, unknown> | null): { sessionId: string; sendIds: string[] } | null {
+function reportEnds(
+  record: Record<string, unknown> | null
+): { sessionId: string; status: TerminalTaskStatus; sendIds: string[] } | null {
   if (record?.kind !== 'task' || typeof record.sessionId !== 'string') return null;
-  if (!TASK_REPORT_ENDED.has(String(record.status))) return null;
+  const status = String(record.status);
+  if (!TASK_REPORT_ENDED.has(status)) return null;
   const sendIds = [record.sendId, ...(Array.isArray(record.sendIds) ? record.sendIds : [])].filter(
     (id): id is string => typeof id === 'string' && id !== ''
   );
-  return { sessionId: record.sessionId, sendIds };
+  return { sessionId: record.sessionId, status: status as TerminalTaskStatus, sendIds };
 }
 
-function noteEnds(ends: Map<string, SessionEnds>, sessionId: string, sendIds: readonly string[]): void {
-  const session = ends.get(sessionId) ?? { uncorrelated: false, sendIds: new Set<string>() };
-  if (!sendIds.length) session.uncorrelated = true;
-  for (const id of sendIds) session.sendIds.add(id);
+function noteEnds(
+  ends: Map<string, SessionEnds>,
+  sessionId: string,
+  status: TerminalTaskStatus,
+  sendIds: readonly string[]
+): void {
+  const session = ends.get(sessionId) ?? { sendStatuses: new Map<string, TerminalTaskStatus>() };
+  session.latest ??= status;
+  if (!sendIds.length) session.uncorrelated ??= status;
+  for (const id of sendIds) {
+    if (!session.sendStatuses.has(id)) session.sendStatuses.set(id, status);
+  }
   ends.set(sessionId, session);
 }
 
-function handoffEnded(answered: Map<string, SessionEnds>, after: Map<string, SessionEnds>, handoff: Handoff): boolean {
-  if (handoff.sendId && answered.get(handoff.sessionId)?.sendIds.has(handoff.sendId)) return true;
+function handoffEndedStatus(
+  answered: Map<string, SessionEnds>,
+  after: Map<string, SessionEnds>,
+  handoff: Handoff
+): TerminalTaskStatus | undefined {
+  if (handoff.sendId) {
+    const matched = answered.get(handoff.sessionId)?.sendStatuses.get(handoff.sendId);
+    if (matched) return matched;
+  }
   const later = after.get(handoff.sessionId);
-  return Boolean(later) && (later?.uncorrelated === true || !handoff.sendId);
+  if (!later) return undefined;
+  if (later.uncorrelated) return later.uncorrelated;
+  return !handoff.sendId ? later.latest : undefined;
 }
 
 type HandoffIndex = {
   /** Row index → the hand-off lines that row paints, in call order. */
   lines: Map<number, Handoff[]>;
   /** Task report rows that paint nothing: a start or progress, and a wait
-   *  for the user that a hand-off line already carries, that a later wait of
-   *  the same session repeats, or that the session's later end closed. */
+   *  for the user that an earlier hand-off line already carries. */
   hiddenReports: Set<number>;
-  /** The other wait rows, by row index: their session. Each shows only while
-   *  that session waits for the user (taskReportHidden). */
-  waits: Map<number, string>;
+  /** Visible wait rows whose session later ended: their terminal status so the
+   *  line updates in place instead of vanishing. */
+  waitEnded: Map<number, TerminalTaskStatus>;
 };
 
 const NO_HANDOFFS: Handoff[] = [];
-const NO_HANDOFF_INDEX: HandoffIndex = { lines: new Map(), hiddenReports: new Set(), waits: new Map() };
+const NO_HANDOFF_INDEX: HandoffIndex = { lines: new Map(), hiddenReports: new Set(), waitEnded: new Map() };
 
 /** A row a hand-off index is made of: a tool round that handed work off, a task report. */
 function handsOffOrReports(row: TranscriptRowModel): boolean {
@@ -259,73 +286,86 @@ function handsOffOrReports(row: TranscriptRowModel): boolean {
 }
 
 /** What the hand-off rounds and task reports of a row list leave open. */
-type HandoffWalk = Pick<HandoffIndex, 'hiddenReports' | 'waits'> & {
-  /** Per turn, its rounds with open hand-offs, oldest first: the row and its hand-offs. */
+type HandoffWalk = Pick<HandoffIndex, 'hiddenReports' | 'waitEnded'> & {
+  /** Per turn, its rounds with hand-offs, oldest first: the row and its hand-offs. */
   rounds: Map<string, [number, Handoff[]][]>;
 };
 
-/** `places`: the rows that hand work off or report on a task, oldest first. No other row is read. */
-function walkHandoffs(rows: readonly TranscriptRowModel[], places: readonly number[]): HandoffWalk {
+/** `places` and `placeRows`: the rows that hand work off or report on a task, oldest first. No other row is read. */
+function walkHandoffs(places: readonly number[], placeRows: readonly TranscriptRowModel[]): HandoffWalk {
   const taskReport = (row: TranscriptRowModel) => (row._tag === 'AssistantPart' ? asRecord(row.item.routine) : null);
   const answered = new Map<string, SessionEnds>();
-  for (const at of places) {
-    const ends = reportEnds(taskReport(rows[at]));
-    if (ends?.sendIds.length) noteEnds(answered, ends.sessionId, ends.sendIds);
+  const hiddenReports = new Set<number>();
+  // Forward pass: correlated send answers, and which sessions already have a
+  // hand-off line before each wait report (only those waits stay hidden; a
+  // visible wait never vanishes when later rows arrive).
+  const priorLineSessions = new Set<string>();
+  for (let place = 0; place < places.length; place += 1) {
+    const at = places[place];
+    const row = placeRows[place];
+    if (row._tag === 'ToolActivity') {
+      for (const handoff of handoffsOf(row.items)) priorLineSessions.add(handoff.sessionId);
+      continue;
+    }
+    const record = taskReport(row);
+    if (record?.kind !== 'task') continue;
+    const sessionId = typeof record.sessionId === 'string' ? record.sessionId : '';
+    const status = String(record.status);
+    if (status === 'blocked') {
+      if (sessionId && priorLineSessions.has(sessionId)) hiddenReports.add(at);
+    } else if (!TASK_REPORT_ENDED.has(status)) {
+      hiddenReports.add(at);
+    }
+    const ends = reportEnds(record);
+    if (ends?.sendIds.length) noteEnds(answered, ends.sessionId, ends.status, ends.sendIds);
   }
   // Walking back: the terminal reports after each row, and each turn's
-  // rounds with open handoffs, newest first.
+  // hand-off rounds, newest first. Lines keep their place and update in place
+  // when their report arrives instead of disappearing.
   const after = new Map<string, SessionEnds>();
   const rounds = new Map<string, [number, Handoff[]][]>();
   const lineSessions = new Set<string>();
-  const waits = new Map<number, string>();
-  const waited = new Set<string>();
-  const hiddenReports = new Set<number>();
+  const waitEnded = new Map<number, TerminalTaskStatus>();
   // Per session, the latest progress update after the row the walk is at.
   const progress = new Map<string, string>();
   for (let place = places.length - 1; place >= 0; place -= 1) {
     const at = places[place];
-    const row = rows[at];
+    const row = placeRows[place];
     if (row._tag === 'AssistantPart') {
       const record = taskReport(row);
       if (record?.kind !== 'task') continue;
       const sessionId = typeof record.sessionId === 'string' ? record.sessionId : '';
       const line = record.status === 'working' ? progressLineOf(record) : '';
       if (line && sessionId && !progress.has(sessionId)) progress.set(sessionId, line);
-      // Only the latest wait of a session that has not ended since can show.
-      if (record.status === 'blocked' && sessionId && !waited.has(sessionId) && !after.has(sessionId)) {
-        waited.add(sessionId);
-        waits.set(at, sessionId);
-      } else if (!TASK_REPORT_ENDED.has(String(record.status))) hiddenReports.add(at);
+      if (record.status === 'blocked' && sessionId && !hiddenReports.has(at)) {
+        const ended = after.get(sessionId)?.latest;
+        if (ended) waitEnded.set(at, ended);
+      }
       const ends = reportEnds(record);
-      if (ends) noteEnds(after, ends.sessionId, ends.sendIds);
+      if (ends) noteEnds(after, ends.sessionId, ends.status, ends.sendIds);
       continue;
     }
     if (row._tag !== 'ToolActivity') continue;
-    const open = handoffsOf(row.items)
-      .filter((handoff) => !handoffEnded(answered, after, handoff))
-      .map((handoff) => {
-        const line = progress.get(handoff.sessionId);
-        return line ? { ...handoff, progress: line } : handoff;
-      });
-    if (!open.length) continue;
-    // The newest open hand-off to a session carries that session's question
-    // card; walking back, that is the first one met (the last in its round).
-    for (let i = open.length - 1; i >= 0; i -= 1) {
-      if (lineSessions.has(open[i].sessionId)) continue;
-      lineSessions.add(open[i].sessionId);
-      open[i] = { ...open[i], prompt: true };
+    const items = handoffsOf(row.items).map((handoff) => {
+      const ended = handoffEndedStatus(answered, after, handoff);
+      if (ended) return { ...handoff, ended };
+      const line = progress.get(handoff.sessionId);
+      return line ? { ...handoff, progress: line } : handoff;
+    });
+    if (!items.length) continue;
+    // The newest hand-off to a session carries that session's question card;
+    // walking back, that is the first one met (the last in its round).
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (lineSessions.has(items[i].sessionId)) continue;
+      lineSessions.add(items[i].sessionId);
+      items[i] = { ...items[i], prompt: true };
     }
     const turn = rounds.get(row.turnKey) ?? [];
-    turn.push([at, open]);
+    turn.push([at, items]);
     rounds.set(row.turnKey, turn);
   }
-  for (const [at, sessionId] of waits) {
-    if (!lineSessions.has(sessionId)) continue;
-    waits.delete(at);
-    hiddenReports.add(at);
-  }
   for (const turn of rounds.values()) turn.reverse();
-  return { rounds, hiddenReports, waits };
+  return { rounds, hiddenReports, waitEnded };
 }
 
 /** The row a turn's hand-off lines sit at: its live reply, else its live band, else its last finished reply that paints;
@@ -350,12 +390,19 @@ function handoffAnchor(rows: readonly TranscriptRowModel[], turnKey: string): nu
   return undefined;
 }
 
+function isHandoffAnchorCandidate(row: TranscriptRowModel): boolean {
+  return row._tag === 'Thinking' || (row._tag === 'AssistantPart' && row.item.kind === 'assistant');
+}
+
 /** What a hand-off index is carried on with. */
 interface HandoffCarry {
   /** The rows last read. */
   rows: readonly TranscriptRowModel[];
   /** The rows that hand work off or report on a task, oldest first; `changed`: one came, went or changed since the walk. */
   places: number[];
+  placeRows: TranscriptRowModel[];
+  /** Count of rows in `rows` that can anchor a turn's hand-off lines (Thinking or assistant reply). */
+  anchorCandidateCount: number;
   changed: boolean;
   walk: HandoffWalk | null;
   /** The turns a row of which came, went or changed since the lines were placed. */
@@ -398,6 +445,8 @@ const handoffIndexOf = carriedFold<TranscriptRowModel, HandoffCarry, HandoffInde
   make: () => ({
     rows: [],
     places: [],
+    placeRows: [],
+    anchorCandidateCount: 0,
     changed: false,
     walk: null,
     touched: new Set(),
@@ -405,9 +454,14 @@ const handoffIndexOf = carriedFold<TranscriptRowModel, HandoffCarry, HandoffInde
     placed: new Map(),
   }),
   rewind(state, from) {
-    for (let at = from; at < state.rows.length; at += 1) state.touched.add(state.rows[at].turnKey);
+    for (let at = from; at < state.rows.length; at += 1) {
+      const row = state.rows[at];
+      state.touched.add(row.turnKey);
+      if (isHandoffAnchorCandidate(row)) state.anchorCandidateCount -= 1;
+    }
     while (state.places.length > 0 && (state.places.at(-1) as number) >= from) {
       state.places.pop();
+      state.placeRows.pop();
       state.changed = true;
     }
   },
@@ -415,8 +469,10 @@ const handoffIndexOf = carriedFold<TranscriptRowModel, HandoffCarry, HandoffInde
     for (let at = from; at < rows.length; at += 1) {
       const row = rows[at];
       state.touched.add(row.turnKey);
+      if (isHandoffAnchorCandidate(row)) state.anchorCandidateCount += 1;
       if (!handsOffOrReports(row)) continue;
       state.places.push(at);
+      state.placeRows.push(row);
       state.changed = true;
     }
     state.rows = rows;
@@ -433,7 +489,7 @@ const handoffIndexOf = carriedFold<TranscriptRowModel, HandoffCarry, HandoffInde
     if (state.changed || !state.walk || !held) {
       // The rounds were walked again: every open turn's lines are placed, at the anchor known for it unless one of its
       // rows changed.
-      state.walk = walkHandoffs(rows, state.places);
+      state.walk = walkHandoffs(state.places, state.placeRows);
       state.changed = false;
       for (const turnKey of touched) state.anchors.delete(turnKey);
       const anchors = state.anchors;
@@ -441,23 +497,28 @@ const handoffIndexOf = carriedFold<TranscriptRowModel, HandoffCarry, HandoffInde
       state.placed = new Map();
       const lines = new Map<number, Handoff[]>();
       for (const [turnKey, rounds] of state.walk.rounds) {
-        const anchor = anchors.has(turnKey) ? anchors.get(turnKey) : handoffAnchor(rows, turnKey);
+        const anchor =
+          state.anchorCandidateCount === 0
+            ? undefined
+            : anchors.has(turnKey)
+              ? anchors.get(turnKey)
+              : handoffAnchor(rows, turnKey);
         placeHandoffs(state, lines, turnKey, rounds, anchor);
       }
-      return { lines, hiddenReports: state.walk.hiddenReports, waits: state.walk.waits };
+      return { lines, hiddenReports: state.walk.hiddenReports, waitEnded: state.walk.waitEnded };
     }
     // The same rounds: only a turn one of whose rows changed can have moved its anchor.
     let lines: Map<number, Handoff[]> | null = null;
     for (const turnKey of touched) {
       const rounds = state.walk.rounds.get(turnKey);
       if (!rounds) continue;
-      const anchor = handoffAnchor(rows, turnKey);
+      const anchor = state.anchorCandidateCount === 0 ? undefined : handoffAnchor(rows, turnKey);
       if (anchor === state.anchors.get(turnKey)) continue;
       lines ??= new Map(held.lines);
       for (const at of state.placed.get(turnKey) ?? []) lines.delete(at);
       placeHandoffs(state, lines, turnKey, rounds, anchor);
     }
-    return lines ? { lines, hiddenReports: held.hiddenReports, waits: held.waits } : held;
+    return lines ? { lines, hiddenReports: held.hiddenReports, waitEnded: held.waitEnded } : held;
   },
 });
 
@@ -478,11 +539,9 @@ export type HandoffGroup = {
 
 /** The lines a block paints: hand-offs to one target collapse into one line
  *  with a count. A line's state (working, waiting for approval, a question)
- *  is read live from its target session, so one target is one state; an
- *  ended hand-off is no longer among `handoffs`, so it never joins a working
- *  one. The data keeps every hand-off with its own send id; only the paint
- *  merges. The merged line keeps the first's place and the question card if
- *  any of them carries it. */
+ *  is read live from its target session while any member is still open; once
+ *  every member has ended, the line stays in place with its terminal status.
+ *  The data keeps every hand-off with its own send id; only the paint merges. */
 export function collapseHandoffs(handoffs: readonly Handoff[]): HandoffGroup[] {
   const groups = new Map<string, HandoffGroup>();
   for (const handoff of handoffs) {
@@ -493,26 +552,30 @@ export function collapseHandoffs(handoffs: readonly Handoff[]): HandoffGroup[] {
       continue;
     }
     group.count += 1;
-    if (handoff.prompt && !group.handoff.prompt) group.handoff = { ...group.handoff, prompt: true };
+    if (!handoff.ended && group.handoff.ended) {
+      group.handoff = { ...handoff, prompt: Boolean(handoff.prompt || group.handoff.prompt) };
+    } else {
+      if (handoff.prompt && !group.handoff.prompt) group.handoff = { ...group.handoff, prompt: true };
+      if (handoff.ended && group.handoff.ended) group.handoff = { ...group.handoff, ended: handoff.ended };
+    }
   }
   return [...groups.values()];
 }
 
 /** Whether the task report at `rows[index]` paints nothing: a start or
- *  progress, a wait its hand-off line (or a later wait of that session)
- *  already shows or the session's end closed, and — given `waiting`, the
- *  sessions waiting for the user now (the attention index's `needsUser`) —
- *  a wait of a session that no longer waits. The row renderer and the
- *  height estimates (transcriptRowVariant) take this one decision. */
+ *  progress, or a wait an earlier hand-off line already shows. A wait that
+ *  painted stays visible and updates in place when the session resumes or ends. */
 export function taskReportHidden(
   rows: readonly TranscriptRowModel[],
   index: number,
-  waiting?: ReadonlySet<string>
+  _waiting?: ReadonlySet<string>
 ): boolean {
-  const found = handoffIndexOf(rows);
-  if (found.hiddenReports.has(index)) return true;
-  const session = found.waits.get(index);
-  return Boolean(session && waiting && !waiting.has(session));
+  return handoffIndexOf(rows).hiddenReports.has(index);
+}
+
+/** Terminal status for a visible task-wait report whose session later ended. */
+export function taskWaitEndedAt(rows: readonly TranscriptRowModel[], index: number): TerminalTaskStatus | undefined {
+  return handoffIndexOf(rows).waitEnded.get(index);
 }
 
 type Sender = { side: AgentChatSide; speaker: string; source?: string; bot?: boolean };

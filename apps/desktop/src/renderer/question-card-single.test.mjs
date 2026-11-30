@@ -285,3 +285,43 @@ test('a question left without a result does not get a second card that wipes the
     await act(async () => root.unmount());
   }
 });
+
+test('answered ask_user transitions directly into AskUserRecord without collapsing between acceptance and tool result', async () => {
+  decisions.length = 0;
+  const approval = { id: 'ap-keep', kind: 'question', toolCallId: 'c-keep', args: { questions } };
+  const base = { sessionId: 's', busy: true };
+  const ui = await mountRows({ ...base, items: [askUser('c-keep', null)], toolApproval: approval });
+  const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
+  try {
+    assert.equal(ui.doc.querySelectorAll('.question-card').length, 1);
+    assert.equal(surfaceCount(), 1);
+    await clickFirstOption(ui);
+    await act(async () =>
+      ui.doc
+        .querySelector('button[data-action="send"]')
+        .dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    );
+    // Still holding toolApproval before server clears it: AskUserRecord immediately takes the slot, no tool row flash.
+    assert.equal(ui.doc.querySelectorAll('.question-card').length, 0);
+    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1);
+    assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0);
+    assert.equal(surfaceCount(), 1);
+
+    // Server clears toolApproval before the ask_user tool result lands: AskUserRecord still holds the slot.
+    await ui.show({ ...base, items: [askUser('c-keep', null)], toolApproval: null });
+    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1);
+    assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0);
+    assert.equal(surfaceCount(), 1);
+
+    // Tool result finally lands: AskUserRecord remains mounted without any dip.
+    await ui.show({
+      ...base,
+      items: [askUser('c-keep', 'User has answered your questions: "Which?"="A". You can now continue with these answers in mind.')],
+      toolApproval: null,
+    });
+    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1);
+    assert.equal(surfaceCount(), 1);
+  } finally {
+    await ui.done();
+  }
+});

@@ -136,7 +136,7 @@ test('a tool round painting a hand-off line is not estimated from hidden rounds�
   await agent.unmount();
 });
 
-test('after its report, the round estimates as a hidden round, not at its held line size', async () => {
+test('after its report, the round keeps its line estimate instead of collapsing to 0px', async () => {
   const rows = [tools(11), handoffRound(2), handoffRound(3)];
   const agent = await mountEstimates(rows, 'agent');
   agent.measure(0, true);
@@ -145,13 +145,15 @@ test('after its report, the round estimates as a hidden round, not at its held l
   assert.equal(agent.measure(1, false, 30, 'lines:1'), 30);
   // Rounds with one line learn their own shape.
   assert.equal(agent.estimates.estimateRow(2), 30);
-  // The session reported: the round paints nothing now.
+  // The session reported: the line stays in place and updates its state, keeping its held estimate.
   agent.setRows([...rows, endReport(2)]);
-  assert.equal(agent.estimates.estimateRow(1), 0, 'the hidden shape, no stale held size');
+  assert.equal(agent.estimates.estimateRow(1), withLine, 'the ended hand-off line keeps its held estimate');
+  agent.setRows([...rows, endReport(2), endReport(3)]);
+  assert.equal(agent.estimates.estimateRow(2), 30, 'a learned ended hand-off line keeps its 30px estimate');
   await agent.unmount();
 });
 
-test('a line round measured after its report landed is recorded under the line it painted', async () => {
+test('a line round measured after its report landed keeps the line variant and height', async () => {
   const rows = [tools(12), handoffRound(4)];
   const agent = await mountEstimates(rows, 'agent');
   agent.measure(0, true);
@@ -159,7 +161,7 @@ test('a line round measured after its report landed is recorded under the line i
   // line's 30px box.
   agent.setRows([...rows, endReport(4)]);
   assert.equal(agent.measure(1, false, 30, 'lines:1'), 30);
-  assert.equal(agent.estimates.estimateRow(1), 0, 'the hidden round did not learn the line’s height');
+  assert.equal(agent.estimates.estimateRow(1), 30, 'the ended round still estimates at the line height');
   assert.equal(transcriptRowHeightStore().estimate(rows[1], WIDTH, 'agent', 'lines:1'), 30);
   await agent.unmount();
 });
@@ -206,17 +208,19 @@ test('the row carrying a turn’s hand-off lines has their variant: the live ban
       done.map((_, index) => transcriptRowVariant(done, index, NONE)),
       ['', 'lines:1']
     );
-    // The reply learned with its line: once the report ends the line, it is
-    // estimated again, not held at the size it had with the line.
+    // The reply learned with its line: once the report ends the line, the line
+    // stays in place and updates its state, so the reply keeps its variant and estimate.
     const chat = await mountEstimates(done, surface);
     chat.estimates.estimateRow(1);
     assert.equal(chat.measure(1, false, 140, 'lines:1'), 140);
     assert.equal(transcriptRowHeightStore().estimate(answer, WIDTH, surface, 'lines:1'), 140);
     chat.setRows([...done, endReport(5)]);
-    assert.equal(transcriptRowVariant([...done, endReport(5)], 1, NONE), '');
-    const without = chat.estimates.estimateRow(1);
-    assert.notEqual(without, 140, `${surface}: not the size it had with its line`);
-    assert.equal(without, transcriptRowHeightStore().estimate(answer, WIDTH, surface, ''));
+    assert.equal(transcriptRowVariant([...done, endReport(5)], 1, NONE), 'lines:1');
+    assert.equal(
+      transcriptRowHeightStore().estimate(answer, WIDTH, surface, 'lines:1'),
+      140,
+      `${surface}: keeps the height learned with its line`
+    );
     await chat.unmount();
   }
 });
@@ -233,12 +237,12 @@ test('a wait report its hand-off line carries is hidden: estimated at 0px under 
   const chat = await mountEstimates(rows, 'agent');
   assert.equal(chat.estimates.estimateRow(1), 0);
   await chat.unmount();
-  // With no line for its session it shows only while the session waits:
-  // the variant follows that same decision, and the held estimate with it.
+  // With no earlier hand-off line for its session, a wait report stays visible
+  // even when the session stops waiting (updating in place instead of vanishing).
   assert.equal(transcriptRowVariant([wait], 0, new Set([wait.item.routine.sessionId])), '');
-  assert.equal(transcriptRowVariant([wait], 0, NONE), 'hidden');
+  assert.equal(transcriptRowVariant([wait], 0, NONE), '');
   const alone = await mountEstimates([wait], 'agent');
-  assert.equal(alone.estimates.estimateRow(0), 0, 'not waiting: hidden, 0px');
+  assert.notEqual(alone.estimates.estimateRow(0), 0, 'standalone wait stays visible');
   await alone.unmount();
 });
 

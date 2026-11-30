@@ -683,13 +683,13 @@ export interface ToolActivityBrowserPage {
   path: string;
 }
 
-/** The last page a group's browser calls navigated to, for the page card
- *  under the group. Failed calls and calls that name no http(s) address
- *  (a click, a snapshot, a wait on a URL fragment) leave no page. */
+/** The last page a group's finished browser calls navigated to, for the page card
+ *  under the group. Running calls, failed calls and calls that name no http(s)
+ *  address (a click, a snapshot, a wait on a URL fragment) leave no page. */
 export function desktopToolActivityBrowserPage(items: readonly TranscriptItem[]): ToolActivityBrowserPage | null {
   let page: ToolActivityBrowserPage | null = null;
   for (const item of flattenedToolActivityItems(items)) {
-    if (item.isError) continue;
+    if (item.isError || !toolItemDone(item)) continue;
     const surface = desktopToolActivitySurface(item.name, item.args);
     if (surface.normalizedName !== 'browser') continue;
     // The action rides at the argument root, beside the nested `input` the

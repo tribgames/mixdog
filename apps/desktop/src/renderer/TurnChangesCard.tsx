@@ -463,6 +463,7 @@ function TurnChangesCardBody({
   boundary,
   trailing,
   reclosed,
+  archived,
   frame,
   visualized,
   visualizedFor,
@@ -604,7 +605,7 @@ function TurnChangesCardBody({
   const mutation = useTurnChangesMutation({
     sessionId,
     checkpointId,
-    busy: surface.busy,
+    busy: surface.busy || Boolean(archived),
     adopt: (next) => {
       // The reader acted on the card: its answer is the card's, whatever its height.
       acted.current = true;
@@ -659,7 +660,11 @@ function TurnChangesCardBody({
   // Why the card's actions wait, said as it is.
   const waitingReason = turnChangesWaitingReason(superseded, fromRecords, error, stalled);
   const readState = turnChangesReadState(superseded, unread, error);
-  const blockedReason = surface.busy || mutation.mutating ? t('Unavailable while the session is busy') : waitingReason;
+  const blockedReason = archived
+    ? t('Conversation compacted')
+    : surface.busy || mutation.mutating
+      ? t('Unavailable while the session is busy')
+      : waitingReason;
   const mutate: MutateChanges = (capability, file, success) => mutation.mutate(revision, capability, file, success);
   const activate: ActivateChange = (event, file) => {
     activateTurnChange(event, file, surface, { checkpointId, boundary }, reply.root, excluded);
@@ -770,6 +775,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
       boundary={turnChanges.boundary}
       trailing={turnChanges.trailing}
       reclosed={turnChanges.reclosed}
+      archived={turnChanges.archived}
       frame={frame}
       visualized={visualized}
       visualizedFor={visualizedFor}
@@ -804,6 +810,7 @@ function TurnChangesUndoBody({
   boundary,
   trailing,
   reclosed,
+  archived,
   visualized,
 }: { surface: TurnChangesSurface; visualized: readonly string[] } & TurnChangesRef) {
   const { sessionId } = surface;
@@ -813,7 +820,13 @@ function TurnChangesUndoBody({
     surface.trailingCheckpointShown
   );
   const { reply, adopt, invalidate } = useTurnChanges({ sessionId, checkpointId, boundary, enabled: !running });
-  const mutation = useTurnChangesMutation({ sessionId, checkpointId, busy: surface.busy, adopt, invalidate });
+  const mutation = useTurnChangesMutation({
+    sessionId,
+    checkpointId,
+    busy: surface.busy || Boolean(archived),
+    adopt,
+    invalidate,
+  });
   const { error, setError } = mutation;
   useEffect(() => {
     if (!error) return;
@@ -827,7 +840,8 @@ function TurnChangesUndoBody({
   if (running || !shown || shown.status !== 'ready' || !allChangesVisualized(shown.files, visualized, shown.root))
     return null;
   let blockedReason = '';
-  if (surface.busy || mutation.mutating) blockedReason = t('Unavailable while the session is busy');
+  if (archived) blockedReason = t('Conversation compacted');
+  else if (surface.busy || mutation.mutating) blockedReason = t('Unavailable while the session is busy');
   else if (shown !== reply) blockedReason = t('Reading this turn\u2019s changes');
   return (
     <TurnActionButton
@@ -859,6 +873,7 @@ export function TurnChangesUndo({
       boundary={turnChanges.boundary}
       trailing={turnChanges.trailing}
       reclosed={turnChanges.reclosed}
+      archived={turnChanges.archived}
       visualized={visualized}
     />
   );

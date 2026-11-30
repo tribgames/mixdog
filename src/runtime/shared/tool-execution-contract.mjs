@@ -210,15 +210,16 @@ export function isTranscriptSkillToolName(name) {
   return TRANSCRIPT_SKILL_TOOL_RE.test(normalizeTranscriptToolName(name));
 }
 
-function isBuiltinSkillToolResult(result) {
-  return BUILTIN_SKILL_RESULT_RE.test(String(result ?? '').trim());
+function isHiddenSkillToolResult(result) {
+  const text = String(result ?? '').trim();
+  return !text || BUILTIN_SKILL_RESULT_RE.test(text);
 }
 
-/** Settled tool item (name + result) that the transcript must not show. */
+/** Tool item (name + result) that the transcript must not show: control tools, skill calls without a result yet, and built-in skill loads. */
 export function isTranscriptHiddenToolItem(item) {
   if (!item) return false;
   if (isTranscriptHiddenControlToolName(item.name)) return true;
-  return isTranscriptSkillToolName(item.name) && isBuiltinSkillToolResult(item.result);
+  return isTranscriptSkillToolName(item.name) && isHiddenSkillToolResult(item.result);
 }
 
 const INTERNAL_TRANSCRIPT_INTERRUPT_RE = /^\[request interrupted by user(?: for tool use)?\]$/i;

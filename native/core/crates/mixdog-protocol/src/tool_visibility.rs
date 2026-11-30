@@ -31,10 +31,18 @@ pub fn is_skill_tool_name(name: &str) -> bool {
     SKILL_TOOL.is_match(&transcript_tool_name(name))
 }
 
-/// A settled tool item (its name and result text) that the transcript must not show. A
-/// built-in skill load is known by its result stub.
+/// A tool item (its name and result text) that the transcript must not show. Control
+/// tools hide by name; a skill call stays hidden until a non-empty, non-built-in result
+/// is known (a user skill or failure), so pending and unanswered calls never flash.
 pub fn is_hidden_tool_item(name: &str, result: &str) -> bool {
-    is_hidden_control_tool_name(name) || (is_skill_tool_name(name) && BUILTIN_SKILL_RESULT.is_match(js_trim(result)))
+    if is_hidden_control_tool_name(name) {
+        return true;
+    }
+    if !is_skill_tool_name(name) {
+        return false;
+    }
+    let trimmed = js_trim(result);
+    trimmed.is_empty() || BUILTIN_SKILL_RESULT.is_match(trimmed)
 }
 
 fn truthy(value: &Value) -> bool {
@@ -109,10 +117,15 @@ mod tests {
     fn control_tools_hide_by_name_and_skills_by_their_result() {
         assert!(is_hidden_tool_item("  Functions.TODO ", ""));
         assert!(is_hidden_tool_item("tool_search", ""));
+        assert!(!is_hidden_tool_item("shell", ""));
         assert!(!is_hidden_tool_item("shell", "Loaded built-in skill: x"));
+        assert!(is_hidden_tool_item("skill", ""));
+        assert!(is_hidden_tool_item("skill", "   \n\t "));
         assert!(is_hidden_tool_item("skill", "\n loaded built-in skill: browser"));
         assert!(!is_hidden_tool_item("skill", "Loaded user skill: x"));
+        assert!(!is_hidden_tool_item("skill", "Error: unknown skill"));
         assert!(!is_hidden_tool_item("skill_x", "Loaded built-in skill: x"));
+        assert!(!is_hidden_tool_item("skill_x", ""));
     }
 
     #[test]

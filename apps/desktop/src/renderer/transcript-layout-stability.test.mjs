@@ -1116,3 +1116,51 @@ test('status/footer slot stays continuous while the closing assistant row drains
   assert.equal(document.querySelector('.live-activity-slot[data-busy="true"]'), null);
   assert.ok(document.querySelector('.response-footer'), 'Completed footer takes the slot immediately');
 });
+
+test('a failed or stopped turn end settles the Thinking band on the same frame even while busy is still true', async (t) => {
+  const { root } = mount(t);
+  const prompt = { kind: 'user', id: 'u1', text: 'Run task' };
+  const reply = { kind: 'assistant', id: 'a1', text: 'Working on it.' };
+  let rows = [];
+  function Rows(props) {
+    rows = useTranscriptRows({
+      identity: props.identity,
+      sessionKey: props.identity,
+      settledItems: props.items,
+      settledRowItems: props.items,
+      failedTurnKeys: props.failedTurnKeys ?? [],
+      precomputedTurnKeys: null,
+      pendingItems: [],
+      liveItem: null,
+      busy: props.busy,
+      commandBusy: false,
+      commandActivityVisible: false,
+      optimisticActivityStartedAt: 0,
+    }).transcriptRows;
+    return null;
+  }
+  const render = (props) => act(async () => root.render(React.createElement(Rows, props)));
+
+  for (const [label, identity, endItem, failedTurnKeys] of [
+    ['failed', 'band-failed', { kind: 'turndone', id: 'd-fail', status: 'failed', detail: 'boom' }, ['turn:u1']],
+    ['stopped', 'band-stopped', { kind: 'turndone', id: 'd-stop', status: 'cancelled' }, []],
+  ]) {
+    await render({ identity, items: [prompt, reply], busy: true, failedTurnKeys: [] });
+    assert.equal(rows.at(-1)?._tag, 'Thinking', `${label}: Thinking band stands while running`);
+    const runningCount = rows.length;
+
+    // Terminal turndone lands while snapshot.busy has not yet cleared to false: no Thinking band under the end.
+    await render({ identity, items: [prompt, reply, endItem], busy: true, failedTurnKeys });
+    assert.equal(
+      rows.some((row) => row._tag === 'Thinking'),
+      false,
+      `${label}: Thinking band does not stay under the end while busy is still true`
+    );
+    const endedBusyCount = rows.length;
+    assert.equal(endedBusyCount, runningCount, `${label}: end replaces the band in place`);
+
+    // snapshot.busy flips to false on the next frame: row count stays identical.
+    await render({ identity, items: [prompt, reply, endItem], busy: false, failedTurnKeys });
+    assert.equal(rows.length, endedBusyCount, `${label}: busy clearing drops no row`);
+  }
+});

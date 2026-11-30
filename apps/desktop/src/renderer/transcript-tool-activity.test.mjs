@@ -162,7 +162,13 @@ test('Goal and load control tools stay hidden while ordinary tools remain visibl
     name,
     result: 'ok',
   }));
-  // Built-in skill loads hide by their result stub; user/plugin skills show.
+  // Skill calls stay hidden while pending and on built-in loads; user/plugin skills and failures show.
+  const pendingSkill = {
+    kind: 'tool',
+    id: 'skill-pending',
+    name: 'Skill',
+    args: { name: 'docx' },
+  };
   const builtinSkill = {
     kind: 'tool',
     id: 'skill-builtin',
@@ -177,7 +183,7 @@ test('Goal and load control tools stay hidden while ordinary tools remain visibl
     args: { name: 'mixdog-refs' },
     result: 'Loaded skill: mixdog-refs',
   };
-  const rows = project([...hidden, builtinSkill, userSkill, visible]).rows;
+  const rows = project([...hidden, pendingSkill, builtinSkill, userSkill, visible]).rows;
 
   assert.equal(rows.length, 1);
   assert.equal(rows[0]._tag, 'ToolActivity');
@@ -2343,4 +2349,88 @@ test('a provisional pipe row without a trailing newline never latches rich mode 
     setToolActivityExpansion('collapsed');
     dom.close();
   }
+});
+
+test('a live tool call that fails with empty output stays visible instead of vanishing once stored', async () => {
+  const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
+  const prompt = { kind: 'user', id: 'u-fail', text: 'run check' };
+  const running = { kind: 'tool', id: 'call-fail-empty', name: 'shell', args: { command: 'false' }, status: 'running' };
+  const failedEmpty = {
+    kind: 'tool',
+    id: 'call-fail-empty',
+    name: 'shell',
+    args: { command: 'false' },
+    status: 'error',
+    isError: true,
+    completedAt: 100,
+    count: 1,
+    completedCount: 1,
+    errorCount: 1,
+    result: '',
+  };
+  const liveRows = projectSettledTranscriptRows({
+    sessionKey: 's-empty-fail',
+    items: [prompt, running],
+    turnKeys: ['t1', 't1'],
+    failedTurns: new Set(),
+  }).rows;
+  const storedRows = projectSettledTranscriptRows({
+    sessionKey: 's-empty-fail',
+    items: [prompt, failedEmpty],
+    turnKeys: ['t1', 't1'],
+    failedTurns: new Set(),
+  }).rows;
+  assert.equal(liveRows.filter((row) => row._tag === 'ToolActivity').length, 1);
+  assert.equal(
+    storedRows.filter((row) => row._tag === 'ToolActivity').length,
+    1,
+    'failed tool call with no output keeps its row instead of vanishing'
+  );
+  assert.equal(storedRows.length, liveRows.length);
+});
+
+test('uncommitted provisional tool calls add no row until committed so withdrawal at turn end drops no row', async () => {
+  const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
+  const prompt = { kind: 'user', id: 'u-prov', text: 'check files' };
+  const provisional = {
+    kind: 'tool',
+    id: 'call:prov-1',
+    name: 'read',
+    args: { file_path: 'a.ts' },
+    provisional: true,
+  };
+  const committed = {
+    kind: 'tool',
+    id: 'call:prov-1',
+    name: 'read',
+    args: { file_path: 'a.ts' },
+  };
+  const before = projectSettledTranscriptRows({
+    sessionKey: 's-prov',
+    items: [prompt],
+    turnKeys: ['t1'],
+    failedTurns: new Set(),
+  }).rows;
+  const streaming = projectSettledTranscriptRows({
+    sessionKey: 's-prov',
+    items: [prompt, provisional],
+    turnKeys: ['t1', 't1'],
+    failedTurns: new Set(),
+  }).rows;
+  const withdrawn = projectSettledTranscriptRows({
+    sessionKey: 's-prov',
+    items: [prompt],
+    turnKeys: ['t1'],
+    failedTurns: new Set(),
+  }).rows;
+  assert.equal(streaming.length, before.length, 'provisional tool call takes no row');
+  assert.equal(withdrawn.length, streaming.length, 'withdrawing provisional tool call drops no row');
+
+  const settled = projectSettledTranscriptRows({
+    sessionKey: 's-prov',
+    items: [prompt, committed],
+    turnKeys: ['t1', 't1'],
+    failedTurns: new Set(),
+  }).rows;
+  assert.equal(settled.filter((row) => row._tag === 'ToolActivity').length, 1, 'committed tool call renders once');
 });

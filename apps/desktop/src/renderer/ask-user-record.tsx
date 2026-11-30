@@ -1,3 +1,4 @@
+import { isValidElement, type ReactNode } from 'react';
 import { loginSiteLabel } from '../shared/login-site';
 import type { TranscriptItem } from './desktop-types';
 import { carriedLast } from './list-carry';
@@ -46,6 +47,55 @@ export function askUserCardKey(items: readonly TranscriptItem[], callId: string)
   const index = lastWaitingAskUser(items);
   const waiting = index < 0 ? undefined : toolCallsOf(items[index]).findLast(isWaitingAskUser);
   return waiting && askUserKey(waiting);
+}
+
+/** Whether `items` still holds a waiting `ask_user` call for `callId` (or any waiting call when `callId` is empty). */
+export function hasWaitingAskUser(items: readonly TranscriptItem[], callId: string): boolean {
+  for (const item of items) {
+    for (const member of toolCallsOf(item)) {
+      if (!isWaitingAskUser(member)) continue;
+      if (!callId || askUserKey(member) === callId) return true;
+    }
+  }
+  return false;
+}
+
+/** The call id a `questionCard` targets: an optimistic answered record names its own call even after `toolApproval` clears. */
+export function questionCardCallId(questionCard: ReactNode, fallbackCallId: string): string {
+  if (isValidElement<{ item?: TranscriptItem }>(questionCard) && questionCard.type === AskUserRecord) {
+    return String(questionCard.props.item?.callId ?? '') || fallbackCallId;
+  }
+  return fallbackCallId;
+}
+
+/** Formats this device's accepted `ask_user` decision as the runtime's result text so the card stays in place as its record until the tool result lands. */
+export function formatLocalAskUserResult(
+  questions: readonly { question: string }[],
+  decision: {
+    approved?: boolean;
+    answers?: readonly ({ selected?: readonly string[]; text?: string } | null | undefined)[];
+    reply?: string;
+  }
+): string {
+  if (!decision.approved) return 'User dismissed the question without answering.';
+  const answers = decision.answers ?? [];
+  const hasAnswers = answers.some((entry) => (entry?.selected?.length ?? 0) > 0 || Boolean(entry?.text?.trim()));
+  const reply = typeof decision.reply === 'string' ? decision.reply.trim() : '';
+  const parts = questions.map((question, index) => {
+    const entry = answers[index];
+    const picked = entry?.selected?.length ? JSON.stringify(entry.selected.join(', ')) : '';
+    const typedText = typeof entry?.text === 'string' ? entry.text.trim() : '';
+    const typed = typedText ? `${JSON.stringify(typedText)} (typed)` : '';
+    const joined = [picked, typed].filter(Boolean).join(' + ');
+    return `${JSON.stringify(question.question)}=${joined || '(no answer)'}`;
+  });
+  if (!reply) {
+    return hasAnswers
+      ? `User has answered your questions: ${parts.join('; ')}.`
+      : 'User dismissed the question without answering.';
+  }
+  const lead = `User replied in chat: ${JSON.stringify(reply)}. `;
+  return hasAnswers ? `${lead}User has answered your questions: ${parts.join('; ')}.` : lead;
 }
 
 /** Where a transcript's newest waiting question is, carried on from the list a frame made it from. */

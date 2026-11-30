@@ -21,7 +21,7 @@ const call = (id, name, input, output, live = false) => ({
   meta: { status: output === undefined ? 'inProgress' : 'completed', at: 3 },
 });
 const read = (id, path = 'f') => call(id, 'read', { path }, 'out');
-/** A skill load: shown from its start, and hidden for good when its result names a built-in skill. */
+/** A skill load: hidden until its result is known, then shown for a user skill or failure and hidden for a built-in load. */
 const skill = (id, output, live = false) => call(id, 'skill', { name: 'notes' }, output, live);
 const agent = (id, status = 'completed') => ({
   type: 'subAgentActivity',
@@ -154,26 +154,25 @@ test('a reply streaming after a reconnect to a shorter window keeps the rows, th
   }
 });
 
-test('two skill loads settling as built-in in one frame, one leaving its card to the load after it and one leaving the place before the agent: the rows of a whole read', () => {
+test('two pending skill loads settling as user skills in one frame, one taking the card before the load after it and one appearing before the agent: the rows of a whole read', () => {
   const lane = lanes('whole-read-settled-among-shown');
   try {
     lane.follow([user('P')]);
-    // Parallel calls of the turn running, each on a card from its start: `S` and `T` are one card under `S`, and `U`
-    // shows before `G`.
+    // Parallel calls of the turn running: pending skill calls `S` and `U` take no row yet, so `T`, `R`, and `G` show.
     lane.start(skill('S', undefined, true));
     lane.complete(skill('T', 'Loaded skill: notes', true));
     lane.complete(call('R', 'read', { path: 'f' }, 'out', true));
     lane.start(skill('U', undefined, true));
     lane.complete(agent('G'));
     lane.publish();
-    assert.deepEqual(lane.whole(), ['P', 'S', 'R', 'U', 'G']);
-    assert.deepEqual(lane.carried(), lane.whole());
-    // Both loads turn out built-in before the next frame and hide: the card is `T`'s, and `U` goes. Only `P` stayed in
-    // place, and the rows after it no longer match the rows shown.
-    lane.complete(skill('S', 'Loaded built-in skill: notes', true));
-    lane.complete(skill('U', 'Loaded built-in skill: notes', true));
-    lane.publish();
     assert.deepEqual(lane.whole(), ['P', 'T', 'R', 'G']);
+    assert.deepEqual(lane.carried(), lane.whole());
+    // Both loads turn out to be user skills before the next frame: `S` takes the card with `T`, and `U` appears before
+    // `G`. Only `P` stayed in place, and the rows after it no longer match the rows shown.
+    lane.complete(skill('S', 'Loaded skill: notes', true));
+    lane.complete(skill('U', 'Loaded skill: notes', true));
+    lane.publish();
+    assert.deepEqual(lane.whole(), ['P', 'S', 'R', 'U', 'G']);
     assert.deepEqual(lane.carried(), lane.whole());
     lane.land(reply('done', 'ok'));
     assert.deepEqual(lane.carried(), lane.whole());
@@ -182,21 +181,44 @@ test('two skill loads settling as built-in in one frame, one leaving its card to
   }
 });
 
-test('a skill load settling as built-in inside a window shown under a head kept above it: the head goes, as in a whole read', () => {
+test('a pending skill load settling as a user skill inside a window shown under a head kept above it: the head goes, as in a whole read', () => {
   const lane = lanes('whole-read-settled-under-head');
   try {
     lane.follow([user('H'), user('P'), skill('S'), read('R')]);
-    assert.deepEqual(lane.whole(), ['H', 'P', 'S', 'R']);
+    assert.deepEqual(lane.whole(), ['H', 'P', 'R']);
     // The window from `P` on, under the ids shown: `H` is kept above it.
     lane.follow([user('P'), skill('S'), read('R')], true);
-    assert.deepEqual(lane.whole(), ['H', 'P', 'S', 'R']);
+    assert.deepEqual(lane.whole(), ['H', 'P', 'R']);
     assert.deepEqual(lane.carried(), lane.whole());
-    // The load turns out built-in and hides: the window is `P`, `R`, with only `P` in place, and no longer matches the
-    // rows shown.
-    lane.land(skill('S', 'Loaded built-in skill: notes'));
-    assert.deepEqual(lane.whole(), ['P', 'R']);
+    // The load turns out to be a user skill and shows: the window is `P`, `S`, `R`, with only `P` in place, and no
+    // longer matches the rows shown.
+    lane.land(skill('S', 'Loaded skill: notes'));
+    assert.deepEqual(lane.whole(), ['P', 'S', 'R']);
     assert.deepEqual(lane.carried(), lane.whole());
     lane.land(reply('done', 'ok'));
+    assert.deepEqual(lane.carried(), lane.whole());
+  } finally {
+    lane.close();
+  }
+});
+
+test('a pending skill call adds no row and a built-in skill result never adds one', () => {
+  const lane = lanes('whole-read-pending-builtin-skill');
+  try {
+    lane.follow([user('P')]);
+    assert.deepEqual(lane.whole(), ['P']);
+    lane.start(skill('S', undefined, true));
+    lane.publish();
+    assert.deepEqual(lane.whole(), ['P']);
+    assert.deepEqual(lane.carried(), ['P']);
+    lane.land(skill('S', 'Loaded built-in skill: notes', true));
+    assert.deepEqual(lane.whole(), ['P']);
+    assert.deepEqual(lane.carried(), ['P']);
+    lane.start(skill('U', undefined, true));
+    lane.publish();
+    assert.deepEqual(lane.whole(), ['P']);
+    lane.land(skill('U', 'Loaded skill: notes', true));
+    assert.deepEqual(lane.whole(), ['P', 'U']);
     assert.deepEqual(lane.carried(), lane.whole());
   } finally {
     lane.close();

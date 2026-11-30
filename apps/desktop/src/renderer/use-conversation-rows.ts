@@ -5,6 +5,7 @@ import type { TranscriptItem } from './desktop-types';
 import { isRoomTypingItem } from './agent-chat-place';
 import { carriedLast, keptFrom, noteCarried, sharedPrefix } from './list-carry';
 import { transcriptTurnKeys, turnKeysTakenOver } from './renderer-logic.mjs';
+import { isTakenOverTurnEnd } from './transcript-primitives';
 import {
   appendLiveTranscriptRows,
   closesReply,
@@ -698,11 +699,11 @@ export function useTranscriptRows({
   useLayoutEffect(() => {
     commitTranscriptLifecycle(identity, nextLifecycle, sessionKey);
   }, [identity, sessionKey, nextLifecycle]);
-  // A finished turn's completion (folded footer or standalone tool-ending row) stands where its band was, also while its own activity is still reported.
+  // A finished, failed or stopped turn's end stands where its band was, also while its own activity is still reported.
   const turnSettled =
     end !== null &&
     !turnPastEnd &&
-    settledProjection.endsWithCompletion &&
+    (settledProjection.endsWithCompletion || !isTakenOverTurnEnd(end)) &&
     (!commandActivityVisible || activityOfEndedTurn);
   const thinking = Boolean(
     (busy && !turnSettled) ||

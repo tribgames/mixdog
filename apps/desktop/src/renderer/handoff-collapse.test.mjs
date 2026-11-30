@@ -69,16 +69,29 @@ test('two working sends to one session paint one line with a count', () => {
   assert.match(lines[0], /×2/);
 });
 
-test('an ended send and a working one paint one line without a count', () => {
-  const { lines, handoffs } = paint([
+test('an ended send and a working one keep one merged working line, and ending both updates in place without dropping the line', () => {
+  const partial = paint([
     round('r1', send('c1', A, 's1')),
     round('r2', send('c2', A, 's2')),
     reply,
     report(A, 's1'),
   ]);
-  assert.equal(handoffs.length, 1);
-  assert.equal(lines.length, 1);
-  assert.doesNotMatch(lines[0], /×/);
+  assert.equal(partial.handoffs.length, 2);
+  assert.equal(partial.handoffs[0].ended, 'completed');
+  assert.equal(partial.handoffs[1].ended, undefined);
+  assert.equal(partial.lines.length, 1);
+  assert.match(partial.lines[0], /×2/);
+  assert.match(partial.lines[0], /Working/);
+
+  const finished = paint([
+    round('r1', send('c1', A, 's1')),
+    round('r2', send('c2', A, 's2')),
+    reply,
+    report(A, 's1'),
+    report(A, 's2'),
+  ]);
+  assert.equal(finished.lines.length, 1, 'line stays in place after all sends end');
+  assert.match(finished.lines[0], /Completed/);
 });
 
 test('the merged line and its question card survive the first send ending', async () => {
@@ -110,10 +123,10 @@ test('the merged line and its question card survive the first send ending', asyn
   });
   assert.equal(input.value, 'typed answer');
 
-  // The first send ends: same root, the group keeps its identity.
+  // The first send ends: same root, the group keeps its identity and stays mounted.
   await act(async () => root.render(rendered([...open, report(A, 's1')])));
   assert.equal(host.querySelectorAll('.mx-handoff-line').length, 1);
-  assert.doesNotMatch(host.querySelector('.mx-handoff-line').textContent, /×/);
+  assert.match(host.querySelector('.mx-handoff-line').textContent, /×2/);
   assert.equal(host.querySelector('.mx-handoff-line'), line, 'the line node is kept');
   assert.equal(host.querySelector('.question-other input'), input, 'the question card is kept');
   assert.equal(input.value, 'typed answer');

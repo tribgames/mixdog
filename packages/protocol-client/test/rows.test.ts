@@ -64,24 +64,43 @@ test('a call_tool bridge of a hidden tool is hidden as its direct form; string a
   });
 });
 
-test('an unfinished Skill call emits visibly on start while a completed built-in skill load stays hidden', () => {
-  const skill = (output?: string): Obj => ({
+test('a Skill call hides while pending or unanswered, hides on built-in load, and shows on user skill or failure', () => {
+  const skill = (output?: string, status?: string, live = true): Obj => ({
     type: 'toolCall',
     id: 's',
     name: 'Skill',
     input: { name: 'pdf' },
     ...(output === undefined ? {} : { output }),
-    meta: { status: output === undefined ? 'inProgress' : 'completed', at: 1 },
-    run: { live: true, callId: 's' },
+    meta: { status: status ?? (output === undefined ? 'inProgress' : 'completed'), at: 1 },
+    ...(live ? { run: { live: true, callId: 's' } } : { run: { callId: 's' } }),
   });
-  const started = project([skill()]);
-  assert.equal(started.length, 1, 'unfinished Skill call shows on start');
-  assert.equal(started[0]?.count, 1);
-  assert.equal(started[0]?.completedCount, 0);
-  assert.deepEqual(project([skill('Loaded built-in skill: pdf')]), []);
+  assert.deepEqual(project([skill()]), [], 'pending Skill call adds no row');
+  assert.deepEqual(project([skill('Loaded built-in skill: pdf')]), [], 'built-in skill load stays hidden');
+  assert.deepEqual(
+    project([skill(undefined, 'interrupted', false)]),
+    [],
+    'unanswered Skill call from an interrupted turn stays hidden'
+  );
+  assert.deepEqual(
+    project([
+      {
+        type: 'toolCall',
+        id: 'b',
+        name: 'call_tool',
+        input: { name: 'Skill', arguments: { name: 'pdf' } },
+        meta: { status: 'inProgress', at: 1 },
+        run: { live: true, callId: 'b' },
+      },
+    ]),
+    [],
+    'pending bridged Skill call adds no row'
+  );
   const shown = project([skill('Loaded skill: mine')]);
   assert.equal(shown.length, 1);
   assert.equal(shown[0]?.count, 1);
+  const failed = project([skill('Error: unknown skill', 'failed')]);
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0]?.isError, true);
 });
 
 test('an imported Skill run, finished and counted with no result body, stays shown', () => {

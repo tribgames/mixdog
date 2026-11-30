@@ -11,6 +11,7 @@ import {
 } from './ApprovalCard';
 import { BrowserApprovalCard, useBrowserApprovals } from './BrowserApprovalHost';
 import { QuestionCard } from './QuestionCard';
+import { AskUserRecord, askUserCardKey, formatLocalAskUserResult, hasWaitingAskUser } from './ask-user-record';
 import { useAgentChatSession } from './agent-chat-mode';
 import { approvalQuestions, buildAnswers, type QuestionDraft } from './question-card-logic';
 import type { ComposerIslandFlash } from './ComposerIsland';
@@ -141,6 +142,31 @@ export function useConversationApprovals(
   // The pending question card's current drafts, kept by the card.
   const questionDrafts = useRef<QuestionDraft[]>([]);
   const pendingApproval = snapshot.toolApproval;
+  const items = snapshot.items ?? NO_ITEMS;
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  // This device's accepted question answer, kept as an AskUserRecord in the call's slot until the tool result lands.
+  const [localAnsweredQuestion, setLocalAnsweredQuestion] = useState<{
+    sessionId: string;
+    approvalId: string;
+    callId: string;
+    args: unknown;
+    result: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!localAnsweredQuestion) return;
+    if (
+      localAnsweredQuestion.sessionId !== decidedSessionId ||
+      !hasWaitingAskUser(items, localAnsweredQuestion.callId)
+    ) {
+      setLocalAnsweredQuestion(null);
+    }
+  }, [localAnsweredQuestion, decidedSessionId, items]);
+  useEffect(() => {
+    if (!localAnsweredQuestion) return;
+    const timer = window.setTimeout(() => setLocalAnsweredQuestion(null), RETIRED_APPROVAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [localAnsweredQuestion]);
   // The drafts belong to one approval: a new one starts empty.
   const draftsApprovalId = useRef('');
   if (draftsApprovalId.current !== String(pendingApproval?.id ?? '')) {
@@ -165,7 +191,19 @@ export function useConversationApprovals(
       if (accepted === true) {
         releaseApprovalCardState(approvalId);
         answeredHere.current = approvalId;
-        if (sameSession && pendingApproval.kind !== 'question') {
+        if (sameSession && pendingApproval.kind === 'question') {
+          const answeredQuestions = approvalQuestions(pendingApproval.args);
+          if (answeredQuestions) {
+            const callId = askUserCardKey(itemsRef.current, String(pendingApproval.toolCallId ?? '')) ?? '';
+            setLocalAnsweredQuestion({
+              sessionId: decidedSessionId,
+              approvalId,
+              callId,
+              args: pendingApproval.args,
+              result: formatLocalAskUserResult(answeredQuestions, decision),
+            });
+          }
+        } else if (sameSession && pendingApproval.kind !== 'question') {
           setLocalDecided({
             sessionId: decidedSessionId,
             approval: pendingApproval,
@@ -241,6 +279,26 @@ export function useConversationApprovals(
         />
       );
     }
+  }
+  if (
+    !questionCard &&
+    localAnsweredQuestion &&
+    localAnsweredQuestion.sessionId === decidedSessionId &&
+    hasWaitingAskUser(items, localAnsweredQuestion.callId)
+  ) {
+    questionCard = (
+      <AskUserRecord
+        item={{
+          kind: 'tool',
+          id: localAnsweredQuestion.approvalId,
+          callId: localAnsweredQuestion.callId || undefined,
+          name: 'ask_user',
+          args: localAnsweredQuestion.args,
+          result: localAnsweredQuestion.result,
+          status: 'done',
+        }}
+      />
+    );
   }
   const { answerHint, relay, wrapSubmit } = useRelayedQuestion(snapshot, Boolean(pendingApproval), routeSessionIdRef, {
     dismiss: dismissQuestion,

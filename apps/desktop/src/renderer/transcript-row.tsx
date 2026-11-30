@@ -43,7 +43,6 @@ import {
 import { CopyControl } from './transcript-primitives';
 import { REVEAL_JOIN_CHARS, useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { type BackgroundWorkCounts, CompletionStatus, ModelSwitchDivider } from './transcript-status';
-import { shouldSuppressFullyFailedToolItem } from './transcript-tool-model';
 import { ToolCard } from './transcript-tool-ui';
 import { SteerStatus } from './transcript-steer-status';
 import { AppliedSkills, SkillMentionText, appliedSkillsOf } from './composer-skill-mentions';
@@ -243,10 +242,10 @@ const visibleItems = new WeakMap<TranscriptItem, boolean>();
 
 function readsVisible(item: TranscriptItem): boolean {
   if (item.kind === 'tool') {
+    const hiddenTool = (entry: TranscriptItem) => entry.provisional === true || isTranscriptHiddenToolRow(entry);
     const members = Array.isArray(item.toolMembers) ? item.toolMembers : [];
-    const hiddenAggregate =
-      item.aggregate === true && members.length > 0 && members.every((member) => isTranscriptHiddenToolRow(member));
-    return !isTranscriptHiddenToolRow(item) && !hiddenAggregate && !shouldSuppressFullyFailedToolItem(item);
+    const hiddenAggregate = item.aggregate === true && members.length > 0 && members.every(hiddenTool);
+    return !hiddenTool(item) && !hiddenAggregate;
   }
   if (item.kind === 'statusdone' || item.kind === 'turndone' || item.kind === 'notice') return true;
   // A reply of only whitespace has no row after a reload either.
@@ -557,7 +556,7 @@ export const TranscriptRow = memo(
     );
     const { menuProps, menuElement } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext));
     if (item.kind === 'tool') {
-      if (shouldSuppressFullyFailedToolItem(item)) return null;
+      if (item.provisional === true) return null;
       return <ToolCard item={item} disclosureScope={disclosureScope} />;
     }
     if (item.kind === 'statusdone' || item.kind === 'turndone') {

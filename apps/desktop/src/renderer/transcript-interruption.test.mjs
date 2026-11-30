@@ -62,3 +62,28 @@ test('a delayed live item whose id already settled is not projected twice', () =
   assert.equal(rows.length, 1);
   assert.equal(rows[0].item.text, 'done');
 });
+
+test('a failed turn keeps earlier statusdone rows instead of swallowing them when failure lands', () => {
+  const beforeItems = [
+    { kind: 'user', id: 'u1', text: 'hello' },
+    { kind: 'statusdone', id: 's1', status: 'compacted', label: 'Conversation compacted' },
+  ];
+  const beforeRows = projectSettledTranscriptRows({
+    sessionKey: 'session',
+    items: beforeItems,
+    turnKeys: ['turn', 'turn'],
+    failedTurns: new Set(),
+  }).rows;
+  assert.equal(beforeRows.some((row) => row.item?.id === 's1'), true, 'statusdone renders while turn runs');
+
+  const afterItems = [...beforeItems, { kind: 'turndone', id: 'd1', status: 'failed', detail: 'Provider error' }];
+  const afterRows = projectSettledTranscriptRows({
+    sessionKey: 'session',
+    items: afterItems,
+    turnKeys: ['turn', 'turn', 'turn'],
+    failedTurns: new Set(['turn']),
+  }).rows;
+  assert.equal(afterRows.some((row) => row.item?.id === 's1'), true, 'statusdone stays visible after turn fails');
+  assert.equal(afterRows.at(-1)?._tag, 'Error');
+  assert.ok(afterRows.length >= beforeRows.length, 'row count does not drop when failure lands');
+});

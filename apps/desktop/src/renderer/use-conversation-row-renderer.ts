@@ -21,6 +21,7 @@ import {
   routineGroupOf,
   routineReplyIsQuiet,
   taskReportHidden,
+  taskWaitEndedAt,
 } from './agent-chat-place';
 import {
   AgentBotFolded,
@@ -30,9 +31,14 @@ import {
   AgentRoutineTrigger,
   AgentTypingRow,
 } from './agent-chat-row';
-import { AgentHandoffBlock, HandoffQuestionsContext, RoomHandoffQuestions } from './agent-task-line';
+import {
+  AgentHandoffBlock,
+  HandoffQuestionsContext,
+  RoomHandoffQuestions,
+  TaskWaitEndedContext,
+} from './agent-task-line';
 import { useSessionAttentionIndex } from './session-attention-index';
-import { askUserCardKey, splitAskUser } from './ask-user-record';
+import { askUserCardKey, questionCardCallId, splitAskUser } from './ask-user-record';
 import {
   BrowserPeekLine,
   SavedSignInLines,
@@ -352,7 +358,9 @@ export function useConversationRowRenderer({
   // Sessions waiting for the user now: a wait report shows only for them.
   const waiting = useSessionAttentionIndex().needsUser;
   // The one call the live card sits at; every placement decision shares it.
-  const cardKey = questionCard ? askUserCardKey(liveItems, String(snapshot.toolApproval?.toolCallId ?? '')) : undefined;
+  const cardKey = questionCard
+    ? askUserCardKey(liveItems, questionCardCallId(questionCard, String(snapshot.toolApproval?.toolCallId ?? '')))
+    : undefined;
   const homeAgent = agentIdOfHomeSession(disclosureScope) || MIXY_AGENT_ID;
   // A room's members type through its own typing rows.
   const inRoom = Boolean(roomIdOfSession(disclosureScope));
@@ -497,7 +505,11 @@ export function useConversationRowRenderer({
         cardProps: agentMode ? { compact: true, frame: asideRow } : null,
       });
       const seat: TurnCardsSeat = { cards, placed: false, visualized, revealed, previewContext };
-      const node = renderRow(row, index, rows, seat);
+      const waitEnded = taskWaitEndedAt(rows, index);
+      const renderedNode = renderRow(row, index, rows, seat);
+      const node = waitEnded
+        ? createElement(TaskWaitEndedContext.Provider, { value: waitEnded }, renderedNode)
+        : renderedNode;
       const carded = cards && !seat.placed ? createElement(Fragment, null, node, cards) : node;
       // A room member's handed-off questions, under its newest words.
       const seated = roomQuestionSeatsAt(rows, index, currentAsking);

@@ -50,6 +50,8 @@ export type TurnChangesRef = {
   trailing: boolean;
   /** A trailing card whose checkpoint an earlier end had closed (a completion wake closes it again): it stood before. */
   reclosed?: boolean;
+  /** The turn was compacted out of model context: the card stays mounted with Undo/Reapply disabled. */
+  archived?: boolean;
 };
 
 /** A card is held back while its turn runs only when it is new with the transcript's last end: one that stood on an

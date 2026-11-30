@@ -456,19 +456,24 @@ function toolMetaField(value: unknown): Obj {
   };
 }
 
-/** A tool row the transcript does not show: a control tool, a task wait or a built-in skill load, a `call_tool` bridge request
- * judged as the tool it runs. */
+/** A tool row the transcript does not show: a control tool, a task wait, a pending/unanswered skill call or a built-in skill
+ * load, a `call_tool` bridge request judged as the tool it runs. Imported runs carry counts only (never results) and stay shown. */
 export function isTranscriptHiddenToolRow(row: {
   name?: unknown;
   args?: unknown;
   result?: unknown;
   count?: unknown;
   completedCount?: unknown;
+  imported?: unknown;
 }): boolean {
   const target = node.toolCallDisplayIdentity(row.name, row.args);
-  if (node.isTranscriptHiddenToolItem({ name: target.name, result: row.result })) return true;
-  if (node.isTaskWaitToolCall(String(target.name ?? ''), target.args)) return true;
-  return false;
+  if (
+    node.isTranscriptHiddenControlToolName(target.name) ||
+    node.isTaskWaitToolCall(String(target.name ?? ''), target.args)
+  )
+    return true;
+  if (row.imported === true) return false;
+  return node.isTranscriptHiddenToolItem({ name: target.name, result: row.result });
 }
 
 /** A row only the live turn shows, which a reload does not restore: a run notice (restored notices carry their routine,

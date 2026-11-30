@@ -310,3 +310,64 @@ test('the thumbnail slot is the same box before the picture, once it arrives lat
       stopReveal();
     }
   }));
+
+test('a pending browser open or navigate shows no address card before its result lands', () =>
+  withCardDom(async ({ doc, root }) => {
+    const stopReveal = onBrowserPageRevealRequested(() => {});
+    const pendingOpen = {
+      kind: 'tool',
+      id: 'open-1',
+      name: 'browser',
+      args: { action: 'open', input: { url: 'https://example.com/app' } },
+      status: 'running',
+    };
+    const pendingNav = {
+      kind: 'tool',
+      id: 'nav-1',
+      name: 'browser',
+      args: { action: 'navigate', input: { url: 'https://example.com/docs' } },
+      status: 'running',
+    };
+    try {
+      assert.equal(desktopToolActivityBrowserPage([pendingOpen]), null, 'pending open produces no page card');
+      assert.equal(desktopToolActivityBrowserPage([pendingNav]), null, 'pending navigate produces no page card');
+      await act(async () =>
+        root.render(React.createElement(ToolActivityGroup, { items: [pendingOpen], disclosureScope: 'sess-open' }))
+      );
+      assert.equal(doc.querySelector('.transcript-browser-page'), null, 'no premature address card while open runs');
+      assert.equal(doc.querySelector('.transcript-browser-peek'), null, 'no peek line while open runs');
+
+      // When open succeeds in the browser panel: peek line appears directly, never swapped from an address card.
+      await act(async () =>
+        root.render(
+          React.createElement(ToolActivityGroup, {
+            items: [
+              {
+                ...pendingOpen,
+                status: 'done',
+                completedAt: 1,
+                result: 'Shown in the browser panel: page p1 — Example (https://example.com/app).',
+              },
+            ],
+            disclosureScope: 'sess-open',
+          })
+        )
+      );
+      assert.equal(doc.querySelector('.transcript-browser-page'), null);
+      assert.ok(doc.querySelector('.transcript-browser-peek'), 'peek line renders once result lands');
+
+      // On failure: neither card ever appeared.
+      await act(async () =>
+        root.render(
+          React.createElement(ToolActivityGroup, {
+            items: [{ ...pendingOpen, status: 'error', completedAt: 1, isError: true, result: 'Error: failed' }],
+            disclosureScope: 'sess-open',
+          })
+        )
+      );
+      assert.equal(doc.querySelector('.transcript-browser-page'), null);
+      assert.equal(doc.querySelector('.transcript-browser-peek'), null);
+    } finally {
+      stopReveal();
+    }
+  }));

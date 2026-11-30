@@ -2039,32 +2039,41 @@ test('a hand-off line stays until that send’s own report, per send', async (t)
     },
   });
   const show = (rows) => renderRows(render, rowOptions(HOME), rows);
-  // Which sends still show their line, in order.
-  const open = () => [...document.querySelectorAll('main .mx-handoff-line')].map((line) => line.textContent);
+  // Which sends still show working vs ended, in order (line count never drops).
+  const all = () => [...document.querySelectorAll('main .mx-handoff-line')];
+  const open = () => all().filter((line) => line.dataset.state === 'working').map((line) => line.textContent);
 
   // Two sends to one session in a round paint one line with their count.
   await show([round('r1', [send('a', DEV, 'atask_1'), send('b', DEV, 'atask_2')])]);
   assert.equal(open().length, 1);
   assert.match(open()[0], /×2/);
-  // Across rounds: send A, send B, then A's answer: only B still owes one.
+  // Across rounds: send A, send B, then A's answer: both lines stay mounted; only A switches to completed.
   const rounds = [round('r1', [send('a', DEV, 'atask_1')]), round('r2', [send('b', DEV, 'atask_2')])];
   await show(rounds);
+  assert.equal(all().length, 2);
   assert.equal(open().length, 2);
   await show([...rounds, answer('ans-a', DEV, 'atask_1')]);
+  assert.equal(all().length, 2, "A's line stays in place instead of vanishing");
   assert.equal(open().length, 1, "A's answer ends A's line only");
+  assert.equal(all()[0].dataset.state, 'completed');
   await show([...rounds, answer('ans-a', DEV, 'atask_1'), answer('ans-b', DEV, 'atask_2')]);
+  assert.equal(all().length, 2, 'both lines stay in place');
   assert.equal(open().length, 0, "B's own answer ends it");
   // A report without a correlation (an older one) ends by session, as before.
   await show([...rounds, answer('old', DEV, '')]);
+  assert.equal(all().length, 2);
   assert.equal(open().length, 0);
   // A failed end ends the send too; a start does not.
   await show([...rounds, answer('f', DEV, 'atask_2', 'failed')]);
+  assert.equal(all().length, 2);
   assert.equal(open().length, 1);
+  assert.equal(all()[1].dataset.state, 'failed');
   await show([...rounds, answer('s', DEV, 'atask_2', 'started')]);
   assert.equal(open().length, 2);
   // Sends folded into one running turn get one report that lists them all: it
   // ends each of them, never a send it does not list.
   await show([...rounds, answer('one', DEV, 'atask_1', 'completed', ['atask_1', 'atask_2'])]);
+  assert.equal(all().length, 2);
   assert.equal(open().length, 0, 'the one report ends both sends');
   await show([...rounds, answer('one', DEV, 'atask_1', 'completed', ['atask_1', 'atask_3'])]);
   assert.equal(open().length, 1, "a report that does not list B leaves B's line");
@@ -2148,13 +2157,15 @@ test('a hand-off line keeps Working and shows the latest progress update only on
   assert.equal(lines().length, 1);
   assert.equal(hover(), 'Reviewer asked for a fix.');
   assert.equal(cards(), 0);
-  // The final report ends the line (and the update with it); its card shows once.
+  // The final report updates the line in place (dropping the working hover); its card shows once.
   await show([
     ...first,
     update('p2', 'Reviewer asked for a fix.'),
     report('end', { status: 'completed', summary: 'Done.', sendId: 'atask_1' }),
   ]);
-  assert.equal(lines().length, 0, 'cleared when the final report lands');
+  assert.equal(lines().length, 1, 'line stays in place when the final report lands');
+  assert.equal(lines()[0].dataset.state, 'completed');
+  assert.equal(hover(), null, 'working progress clears once completed');
   assert.equal(cards(), 1);
   // An update stored before this send belongs to an earlier one: never shown.
   await show([update('p0', 'Old news.'), sent]);
@@ -2430,32 +2441,28 @@ test('work handed to a session: its wait reports draw nothing while the line car
   assert.equal(main().children[3].childElementCount + main().children[4].childElementCount, 0);
 });
 
-test('work handed to a session: a wait with no hand-off line shows one named line on its latest report, only while the session waits', async (t) => {
-  const { show, lines, linesRow, nodeOf, waiting } = await mountHandoff(t);
-  const older = [user('u1', DAY1), handedReplied, handedTaskWait('w1'), handedTaskWait('w2')];
+test('work handed to a session: a wait with no hand-off line stays in place and updates its state when the session resumes or ends', async (t) => {
+  const { show, lines, nodeOf, waiting } = await mountHandoff(t);
+  const older = [user('u1', DAY1), handedReplied, handedTaskWait('w1')];
   await waiting([TASK]);
   await show(older);
   assert.deepEqual(lines(), ['Fence fix · Approval needed·Open']);
-  assert.equal(linesRow(), 3, 'on the latest wait');
   await waiting([]);
-  assert.deepEqual(lines(), [], 'gone once the session no longer waits');
-  assert.equal(await nodeOf(older, 3), null);
-  assert.equal(transcriptRowVariant(older, 3, new Set()), 'hidden');
+  assert.deepEqual(lines(), ['Fence fix · Working·Open'], 'updates in place instead of vanishing when wait clears');
+  assert.equal(transcriptRowVariant(older, 2, new Set()), '');
   await waiting([TASK]);
-  assert.notEqual(await nodeOf(older, 3), null);
-  assert.equal(transcriptRowVariant(older, 3, new Set([TASK])), '');
+  assert.deepEqual(lines(), ['Fence fix · Approval needed·Open']);
+  // A later wait report does not drop the earlier visible wait.
+  const withSecond = [...older, handedTaskWait('w2')];
+  await show(withSecond);
+  assert.equal(lines().length, 2, 'earlier wait row stays mounted');
+  // A terminal report updates wait rows in place instead of dropping them.
+  await show([...withSecond, handedTaskEnded('done', 'completed')]);
+  assert.deepEqual(lines(), ['Fence fix · Completed·Open', 'Fence fix · Completed·Open']);
+  assert.notEqual(await nodeOf(older, 2), null);
 });
 
-test('work handed to a session: a wait the session’s later end closed paints nothing at all', async (t) => {
-  const { show, main, lines, waiting } = await mountHandoff(t);
-  const older = [user('u1', DAY1), handedReplied, handedTaskWait('w1'), handedTaskWait('w2')];
-  await waiting([TASK]);
-  await show([...older, handedTaskEnded('done', 'completed')]);
-  assert.deepEqual(lines(), []);
-  assert.equal(main().children[2].childElementCount + main().children[3].childElementCount, 0);
-});
-
-test('work handed to a session: its terminal report removes the line and shows the session card, no folded answer', async (t) => {
+test('work handed to a session: its terminal report updates the line in place and shows the session card, no folded answer', async (t) => {
   const { show, main, lines } = await mountHandoff(t);
   for (const [status, label] of [
     ['completed', 'Completed'],
@@ -2463,7 +2470,8 @@ test('work handed to a session: its terminal report removes the line and shows t
     ['cancelled', 'Cancelled'],
   ]) {
     await show([...handedRows(), handedEnded('e', status, 'atask_1')]);
-    assert.deepEqual(lines(), [], status);
+    assert.deepEqual(lines(), [`Sent to Dev session · ${label}·Open`], status);
+    assert.equal(main().querySelector('.mx-handoff-line').dataset.state, status);
     const cards = main().querySelectorAll('.mx-task-card');
     assert.equal(cards.length, 1, status);
     assert.equal(cards[0].dataset.status, status);
@@ -2493,11 +2501,11 @@ test('work handed to a session: a created task session shows its name alone, the
   assert.equal(opened.at(-1), TASK);
 });
 
-test('work handed to a session: a created session’s end is the task card, and notify:false draws no line', async (t) => {
+test('work handed to a session: a created session’s end updates the line in place and shows the task card, and notify:false draws no line', async (t) => {
   const { show, main, lines } = await mountHandoff(t);
   const made = handedRound('r3', [handedCreate('c1')]);
   await show([user('u1', DAY1), made, handedReplied, handedStarted, handedTaskEnded('done', 'completed')]);
-  assert.deepEqual(lines(), []);
+  assert.deepEqual(lines(), ['Fence fix · Completed·Open']);
   assert.equal(main().querySelector('.mx-task-card-meta').textContent, 'Task session · Completed');
   await show([user('u1', DAY1), handedRound('r4', [handedCreate('c2', { notify: false })]), handedReplied]);
   assert.deepEqual(lines(), []);
@@ -2519,7 +2527,7 @@ test('work handed to another bot’s chat: its face and name, then its answer as
     sendId: 'atask_5',
   });
   await show([user('u1', DAY1), toBot, handedReplied, botAnswer]);
-  assert.deepEqual(lines(), []);
+  assert.deepEqual(lines(), ['Sent to agent-a70d746b04 · Completed·Open']);
   assert.equal(main().querySelector('.mx-bot-fold'), null, 'no folded bot bubble');
   const botCard = main().querySelector('.mx-task-card');
   assert.equal(botCard.querySelector('.turn-changes-title strong').textContent, 'agent-a70d746b04');
@@ -2569,7 +2577,7 @@ test('work handed to a session: a coding transcript shows the wait on the line a
   assert.equal(main().children[3].childElementCount, 0, 'its wait report draws nothing');
   await waiting([]);
   await show([user('u1', DAY1), handedSent, handedReplied, handedEnded('e', 'completed', 'atask_1')], false);
-  assert.deepEqual(lines(), []);
+  assert.deepEqual(lines(), ['Sent to Dev session · Completed·Open']);
   assert.equal(main().querySelector('.mx-task-card-meta').textContent, 'Session · Completed');
 });
 

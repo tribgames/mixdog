@@ -356,6 +356,14 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
 .mx-handoff-line:is([data-state="approval"], [data-state="question"]) > .mx-bot-sent-dot {
   background: var(--mx-warning, #e0b34a);
 }
+.mx-handoff-line:is([data-state="completed"], [data-state="cancelled"]) > .mx-bot-sent-dot {
+  background: var(--mx-text-muted, currentColor);
+  animation: none;
+}
+.mx-handoff-line[data-state="failed"] > .mx-bot-sent-dot {
+  background: var(--mx-error, #e05252);
+  animation: none;
+}
 .mx-bot-sent-face {
   display: inline-flex;
   width: 18px;
