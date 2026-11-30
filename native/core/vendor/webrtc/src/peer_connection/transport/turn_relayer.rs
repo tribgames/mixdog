@@ -1,5 +1,6 @@
 //! TURN relayer for async peer connections.
 
+use super::super::TurnUdpTimeoutGate;
 use super::turn_stream::{
     TurnStream, TurnStreamEndpoint, TurnStreamEvent, TurnStreamId, TurnStreamIo,
 };
@@ -49,6 +50,9 @@ pub(crate) enum RTCTurnRelayEventOut {
     /// through, and with it its allocation.
     LocalIceCandidateGone(SocketAddr),
     TurnGatheringComplete,
+    /// mixdog: a single TURN gatherer reached a terminal Allocate outcome; emitted after
+    /// `TurnGatheringComplete` when that outcome completed gathering.
+    TurnGathererFinished(RTCIceServerTransportProtocol),
 }
 
 #[derive(Debug)]
@@ -134,6 +138,12 @@ pub(crate) struct RTCTurnRelayer {
     /// provider, and no async-layer code selects crypto on its own.
     crypto_provider: Arc<dyn RTCCryptoProvider>,
     allocation_refresh_interval_cap: Option<Duration>,
+    /// mixdog: initial UDP retransmission interval in ms (0 keeps rtc-turn's 200 ms default).
+    rto_in_ms: u64,
+    /// mixdog: reliable (TCP/TLS) transaction timeout (`None` keeps RFC 8489 Ti, 39.5 s).
+    reliable_transaction_timeout: Option<Duration>,
+    /// mixdog: optional gate holding UDP transaction timeouts until released.
+    udp_timeout_gate: Option<Arc<TurnUdpTimeoutGate>>,
     clients: HashMap<ClientKey, ManagedTurnClient>,
     relay_addrs: HashMap<SocketAddr, ClientKey>,
     /// mixdog: absent, only `turn:…?transport=udp` urls are gathered.
@@ -174,6 +184,9 @@ impl RTCTurnRelayer {
             runtime,
             crypto_provider,
             allocation_refresh_interval_cap,
+            rto_in_ms: 0,
+            reliable_transaction_timeout: None,
+            udp_timeout_gate: None,
             clients: HashMap::new(),
             relay_addrs: HashMap::new(),
             stream_io: None,
@@ -194,6 +207,30 @@ impl RTCTurnRelayer {
     pub(crate) fn with_stream_io(mut self, stream_io: TurnStreamIo) -> Self {
         self.stream_io = Some(stream_io);
         self
+    }
+
+    /// mixdog: overrides the initial UDP TURN retransmission interval (`None` keeps the 200 ms default).
+    pub(crate) fn with_rto(mut self, rto: Option<Duration>) -> Self {
+        self.rto_in_ms = rto.map_or(0, |d| d.as_millis().clamp(1, u64::MAX as u128) as u64);
+        self
+    }
+
+    /// mixdog: overrides the reliable (TCP/TLS) TURN transaction timeout (`None` keeps Ti, 39.5 s).
+    pub(crate) fn with_reliable_transaction_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.reliable_transaction_timeout = timeout;
+        self
+    }
+
+    /// mixdog: holds UDP TURN transaction timeouts while the gate is held.
+    pub(crate) fn with_udp_timeout_gate(mut self, gate: Option<Arc<TurnUdpTimeoutGate>>) -> Self {
+        self.udp_timeout_gate = gate;
+        self
+    }
+
+    fn udp_timeout_held(&self) -> bool {
+        self.udp_timeout_gate
+            .as_ref()
+            .is_some_and(|gate| gate.is_held())
     }
 
     pub(crate) fn state(&self) -> RTCIceGatheringState {
@@ -470,7 +507,8 @@ impl RTCTurnRelayer {
                             password: url.password.clone(),
                             realm: String::new(),
                             software: String::new(),
-                            rto_in_ms: 0,
+                            rto_in_ms: self.rto_in_ms,
+                            reliable_transaction_timeout: self.reliable_transaction_timeout,
                             allocation_refresh_interval_cap: self.allocation_refresh_interval_cap,
                         },
                         Arc::clone(&self.crypto_provider),
@@ -820,7 +858,8 @@ impl RTCTurnRelayer {
                         password,
                         realm: String::new(),
                         software: String::new(),
-                        rto_in_ms: 0,
+                        rto_in_ms: self.rto_in_ms,
+                        reliable_transaction_timeout: self.reliable_transaction_timeout,
                         allocation_refresh_interval_cap: self.allocation_refresh_interval_cap,
                     },
                     Arc::clone(&self.crypto_provider),
@@ -1101,6 +1140,8 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
         let keys: Vec<ClientKey> = self.clients.keys().copied().collect();
         for four_tuple in keys {
             let mut gathered_complete = false;
+            // mixdog: transport of the gatherer that just finished, if any.
+            let mut finished_protocol = None;
             // mixdog: a stream client whose Allocate failed, or whose request ran out.
             let mut retire = false;
             let mut local_candidate = None;
@@ -1128,6 +1169,7 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
                                 relay_addr,
                             ));
                             gathered_complete = true;
+                            finished_protocol = Some(managed_client.protocol);
                         }
                         TurnEvent::AllocateError(tid, err)
                             if tid == managed_client.allocate_tid =>
@@ -1138,6 +1180,7 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
                             );
                             managed_client.gather_finished = true;
                             gathered_complete = true;
+                            finished_protocol = Some(managed_client.protocol);
                             retire = matches!(managed_client.link, Link::Stream { .. });
                         }
                         TurnEvent::CreatePermissionResponse(tid, peer_addr) => {
@@ -1178,6 +1221,7 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
                             } else if tid == managed_client.allocate_tid {
                                 managed_client.gather_finished = true;
                                 gathered_complete = true;
+                                finished_protocol = Some(managed_client.protocol);
                             }
                             // mixdog: over a connection a request is sent once and waited for
                             // as long as a transaction may take. One that ran out means the
@@ -1225,21 +1269,33 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
             if gathered_complete {
                 self.maybe_emit_gathering_complete();
             }
+            if let Some(protocol) = finished_protocol {
+                self.events
+                    .push_back(RTCTurnRelayEventOut::TurnGathererFinished(protocol));
+            }
         }
 
         self.events.pop_front()
     }
 
     fn handle_timeout(&mut self, now: Self::Time) -> Result<()> {
-        for managed_client in self.clients.values_mut() {
+        let hold_udp = self.udp_timeout_held();
+        for (key, managed_client) in self.clients.iter_mut() {
+            if hold_udp && matches!(key, ClientKey::Udp(_)) {
+                continue;
+            }
             managed_client.client.handle_timeout(now)?;
         }
         Ok(())
     }
 
     fn poll_timeout(&mut self) -> Option<Self::Time> {
+        let hold_udp = self.udp_timeout_held();
         let mut eto = None;
-        for managed_client in self.clients.values_mut() {
+        for (key, managed_client) in self.clients.iter_mut() {
+            if hold_udp && matches!(key, ClientKey::Udp(_)) {
+                continue;
+            }
             if let Some(next) = managed_client.client.poll_timeout() {
                 eto = Some(eto.map_or(next, |current| std::cmp::min(current, next)));
             }

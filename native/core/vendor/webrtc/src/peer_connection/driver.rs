@@ -7,6 +7,7 @@ use super::transport::stun_gatherer::{
 };
 use super::transport::turn_relayer::{RTCTurnRelayEventIn, RTCTurnRelayEventOut, RTCTurnRelayer};
 use super::transport::turn_stream::{STREAM_EVENTS, TurnStreamEvent, TurnStreamIo};
+use super::{TurnGathererFinishedCallback, TurnUdpTimeoutGate};
 use crate::data_channel::{DataChannelEvent, DataChannelImpl, RTCDataChannelId};
 use crate::media_stream::track_local::TrackLocalEvent;
 use crate::media_stream::track_remote::static_rtp::TrackRemoteStaticRTP;
@@ -540,6 +541,14 @@ pub(crate) struct PeerConnectionDriver<A = SocketAddr> {
     /// old candidates and replacing the transports they name are the same decision (webrtc#868).
     discard_local_candidates_during_ice_restart: bool,
     turn_allocation_refresh_interval_cap: Option<Duration>,
+    /// mixdog
+    turn_rto: Option<Duration>,
+    /// mixdog
+    turn_reliable_transaction_timeout: Option<Duration>,
+    /// mixdog
+    turn_udp_timeout_gate: Option<Arc<TurnUdpTimeoutGate>>,
+    /// mixdog
+    on_turn_gatherer_finished: Option<TurnGathererFinishedCallback>,
     /// mixdog: what every relayer this driver builds opens its TCP and TLS connections with.
     turn_stream_io: TurnStreamIo,
     /// mixdog: what those connections report, on a queue of their own: the application's queue
@@ -569,12 +578,17 @@ where
         discard_local_candidates_during_ice_restart: bool,
         turn_allocation_refresh_interval_cap: Option<Duration>,
         turn_tls_config: Option<Arc<rustls::ClientConfig>>,
+        turn_rto: Option<Duration>,
+        turn_reliable_transaction_timeout: Option<Duration>,
+        turn_udp_timeout_gate: Option<Arc<TurnUdpTimeoutGate>>,
+        on_turn_gatherer_finished: Option<TurnGathererFinishedCallback>,
     ) -> Self {
         let runtime = Arc::clone(&inner.runtime);
         let (turn_stream_tx, turn_stream_rx) = channel(STREAM_EVENTS);
         let turn_stream_io = TurnStreamIo {
             events: turn_stream_tx,
             tls: turn_tls_config,
+            setup_timeout: turn_reliable_transaction_timeout,
         };
         Self {
             inner,
@@ -593,7 +607,10 @@ where
                 runtime,
                 Arc::clone(&crypto_provider),
             )
-            .with_stream_io(turn_stream_io.clone()),
+            .with_stream_io(turn_stream_io.clone())
+            .with_rto(turn_rto)
+            .with_reliable_transaction_timeout(turn_reliable_transaction_timeout)
+            .with_udp_timeout_gate(turn_udp_timeout_gate.clone()),
             mdns_socket: None,
             udp_sockets: HashMap::new(),
             gso_scratch: Vec::new(),
@@ -611,6 +628,10 @@ where
             crypto_provider,
             discard_local_candidates_during_ice_restart,
             turn_allocation_refresh_interval_cap,
+            turn_rto,
+            turn_reliable_transaction_timeout,
+            turn_udp_timeout_gate,
+            on_turn_gatherer_finished,
             turn_stream_io,
             turn_stream_rx: Some(turn_stream_rx),
         }
@@ -730,7 +751,10 @@ where
             runtime,
             Arc::clone(&self.crypto_provider),
         )
-        .with_stream_io(self.turn_stream_io.clone());
+        .with_stream_io(self.turn_stream_io.clone())
+        .with_rto(self.turn_rto)
+        .with_reliable_transaction_timeout(self.turn_reliable_transaction_timeout)
+        .with_udp_timeout_gate(self.turn_udp_timeout_gate.clone());
 
         Ok(())
     }
@@ -890,6 +914,14 @@ where
                 self.inner.data_channel_backpressure.notify_waiters();
             }
 
+            // mixdog: register before `poll_timeout` so a concurrent release cannot be missed.
+            let udp_gate = self
+                .turn_udp_timeout_gate
+                .as_ref()
+                .filter(|gate| gate.is_held())
+                .cloned();
+            let udp_gate_listener = udp_gate.as_ref().map(|gate| gate.listen());
+
             // 4.a poll next timeout
             let timeout = self.poll_timeout().await;
             // The runtime's clock, not the wall clock: this instant is what reaches
@@ -954,6 +986,20 @@ where
             };
             futures::pin_mut!(consumed);
 
+            let udp_gate_pending = match (&udp_gate, udp_gate_listener) {
+                (Some(gate), Some(listener)) if gate.is_held() => Some(Some(listener)),
+                (Some(_), Some(_)) => Some(None),
+                _ => None,
+            };
+            let udp_gate_released = async move {
+                match udp_gate_pending {
+                    Some(Some(listener)) => listener.await,
+                    Some(None) => {}
+                    None => futures::future::pending::<()>().await,
+                }
+            };
+            futures::pin_mut!(udp_gate_released);
+
             let timer = self.inner.runtime.sleep(delay_from_now);
             futures::pin_mut!(timer);
 
@@ -989,6 +1035,11 @@ where
 
                 // Timer expired
                 _ = timer.fuse() => {
+                    self.handle_timeout(self.inner.runtime.now()).await?;
+                }
+
+                // mixdog: held UDP TURN timeouts were released; handle due timeouts now.
+                _ = udp_gate_released.fuse() => {
                     self.handle_timeout(self.inner.runtime.now()).await?;
                 }
 
@@ -1321,6 +1372,7 @@ where
                 self.turn_gathering_complete = true;
                 self.finish_gathering_if_ready().await;
             }
+            RTCTurnRelayEventOut::TurnGathererFinished(_) => {}
         }
     }
 
@@ -2187,14 +2239,25 @@ where
             self.handle_stun_gather_event(event).await;
         }
 
+        let mut finished_turn = Vec::new();
         // 2.b turn_relayer poll_event()
         while let Some(event) = self.turn_relayer.poll_event() {
-            self.handle_turn_relay_event(event).await;
+            if let RTCTurnRelayEventOut::TurnGathererFinished(protocol) = event {
+                finished_turn.push(protocol);
+            } else {
+                self.handle_turn_relay_event(event).await;
+            }
         }
 
         // 2.c peer_connection poll_event() - Process all events
         for event in Self::drain_core_events(self.inner.clone()).await {
             self.handle_rtc_event(event).await;
+        }
+
+        if let Some(cb) = &self.on_turn_gatherer_finished {
+            for protocol in finished_turn {
+                cb(protocol);
+            }
         }
     }
 

@@ -141,6 +141,9 @@ pub struct ClientConfig {
     pub software: String,
     /// The initial retransmission timeout in milliseconds; each retry doubles it.
     pub rto_in_ms: u64,
+    /// mixdog: optional override for the transaction timeout over a reliable transport (`None`
+    /// keeps RFC 8489 Ti, 39.5 s).
+    pub reliable_transaction_timeout: Option<Duration>,
     /// Optional upper bound for the interval between allocation Refresh requests.
     ///
     /// By default, allocations are refreshed at half the lifetime advertised by the server.
@@ -161,6 +164,7 @@ impl Default for ClientConfig {
             realm: "".to_string(),
             software: "".to_string(),
             rto_in_ms: 0,
+            reliable_transaction_timeout: None,
             allocation_refresh_interval_cap: None,
         }
     }
@@ -180,6 +184,8 @@ pub struct Client {
     tr_map: TransactionMap,
     binding_mgr: BindingManager,
     rto_in_ms: u64,
+    /// mixdog
+    reliable_transaction_timeout: Duration,
     allocation_refresh_interval_cap: Option<Duration>,
     /// mixdog: the Allocate each outstanding Allocate wire transaction belongs to.
     allocate_flows: HashMap<TransactionId, AllocateFlow>,
@@ -229,6 +235,9 @@ impl Client {
             } else {
                 DEFAULT_RTO_IN_MS
             },
+            reliable_transaction_timeout: config
+                .reliable_transaction_timeout
+                .unwrap_or(RELIABLE_TRANSACTION_TIMEOUT),
             allocation_refresh_interval_cap: config.allocation_refresh_interval_cap,
             allocate_flows: HashMap::new(),
             relays: HashMap::new(),
@@ -878,6 +887,7 @@ impl Client {
             peer_addr: to,
             transport_protocol: self.transport_protocol,
             interval: self.rto_in_ms,
+            reliable_timeout: self.reliable_transaction_timeout,
         });
 
         trace!(

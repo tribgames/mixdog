@@ -463,3 +463,24 @@ async fn a_pairing_prompt_ends_with_its_leg() {
     assert!(!runtime.resolve_claim("claim-1", true).await.unwrap(), "no prompt is left to approve");
     runtime.close().await;
 }
+
+#[tokio::test]
+async fn handshake_timeout_defaults_to_ten_seconds_and_can_be_overridden() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = || RuntimeConfig {
+        dir: dir.path().to_path_buf(),
+        relay_url: None,
+        app_version: None,
+        durability: mixdog_rt::testing::tokens().durability_io,
+        dialer: Arc::new(IdleCore),
+        registry: Arc::new(DeviceRegistry::default()),
+        section: Arc::new(RemoteSection::new(Arc::new(Silent), RemoteSectionValue::default())),
+        settings: Arc::new(AccessSettings::new(dir.path().to_path_buf(), Arc::new(|| "PC".to_owned()))),
+        link: LegLink::default(),
+        events: Arc::new(Quiet),
+    };
+    let default = RemoteRuntime::new(cfg(), Box::new(|_| Box::new(NoEffects)));
+    assert_eq!(default.inner.state().handshake_timeout, Duration::from_secs(10));
+    let custom = RemoteRuntime::new(cfg(), Box::new(|_| Box::new(NoEffects))).with_handshake_timeout(Duration::from_millis(250));
+    assert_eq!(custom.inner.state().handshake_timeout, Duration::from_millis(250));
+}

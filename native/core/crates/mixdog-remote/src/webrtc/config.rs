@@ -52,6 +52,14 @@ pub(crate) struct PeerHooks {
     pub builds: std::sync::Arc<std::sync::Mutex<Vec<rtc::ice::mdns::MulticastDnsMode>>>,
     /// Verifies `turns:` servers in place of the machine's roots (`peer::turn_tls`).
     pub turn_tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+    /// Initial UDP TURN retransmission interval (`None` keeps the library's 200 ms default).
+    pub turn_rto: Option<std::time::Duration>,
+    /// Reliable (TCP/TLS) TURN transaction timeout and TCP/TLS connection setup timeout (`None` keeps RFC 8489 Ti, 39.5 s).
+    pub turn_reliable_timeout: Option<std::time::Duration>,
+    /// Holds UDP TURN transaction timeouts until released.
+    pub turn_udp_timeout_gate: Option<std::sync::Arc<webrtc::peer_connection::TurnUdpTimeoutGate>>,
+    /// Receives each TURN gatherer's transport protocol once that gatherer reaches a terminal Allocate outcome.
+    pub turn_gatherer_finished: Option<tokio::sync::mpsc::UnboundedSender<rtc::peer_connection::transport::RTCIceServerTransportProtocol>>,
     /// Gather relay candidates only, so a connection on one machine cannot open over a host pair.
     pub relay_only: bool,
 }

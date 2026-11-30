@@ -384,6 +384,25 @@ async fn build(
         builder = builder.with_turn_tls_config(tls);
     }
     #[cfg(test)]
+    if let Some(rto) = config.hooks.turn_rto {
+        builder = builder.with_turn_rto(rto);
+    }
+    #[cfg(test)]
+    if let Some(timeout) = config.hooks.turn_reliable_timeout {
+        builder = builder.with_turn_reliable_transaction_timeout(timeout);
+    }
+    #[cfg(test)]
+    if let Some(gate) = &config.hooks.turn_udp_timeout_gate {
+        builder = builder.with_turn_udp_timeout_gate(Arc::clone(gate));
+    }
+    #[cfg(test)]
+    if let Some(tx) = &config.hooks.turn_gatherer_finished {
+        let tx = tx.clone();
+        builder = builder.with_on_turn_gatherer_finished(Arc::new(move |protocol| {
+            let _ = tx.send(protocol);
+        }));
+    }
+    #[cfg(test)]
     if let Some(runtime) = &config.hooks.runtime {
         builder = builder.with_runtime(Arc::clone(runtime));
     }

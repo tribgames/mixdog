@@ -679,25 +679,15 @@ async fn max_framerate_and_bitrate_bind_the_encoder() {
         }
         (count, start.elapsed().as_secs_f64())
     }
-    // Every frame is settled (encoded or replaced) once the counters add up.
-    async fn settled(track: &Vp8Track) -> super::track::TrackStats {
-        loop {
-            let s = track.stats();
-            if s.frames_captured > 0 && s.frames_encoded + s.frames_superseded >= s.frames_captured {
-                return s;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
     let (pushed, _) = run(&mut sink, 1000).await;
-    let free = settled(&track).await;
+    let free = mixdog_rt::time::timeout(BOUND, track.wait_settled()).await.expect("free encoder settles");
     assert!(free.frames_encoded * 2 >= pushed, "unconstrained keeps most frames: {free:?}");
     track
         .set_encoding(mixdog_core_api::domain::media::EncodingParams { max_bitrate_bps: Some(200_000), max_framerate: Some(10), maintain_resolution: true })
         .unwrap();
-    let before = settled(&track).await.frames_encoded;
+    let before = mixdog_rt::time::timeout(BOUND, track.wait_settled()).await.expect("encoder settles").frames_encoded;
     let (_, seconds) = run(&mut sink, 2000).await;
-    let limited = settled(&track).await;
+    let limited = mixdog_rt::time::timeout(BOUND, track.wait_settled()).await.expect("limited encoder settles");
     let encoded = (limited.frames_encoded - before) as f64;
     assert!(encoded <= seconds * 10.0 + 2.0, "10 fps cap over {seconds:.2}s ({encoded})");
     assert!(encoded >= 3.0, "the cap does not starve the stream ({encoded})");
@@ -715,18 +705,6 @@ async fn feed(sink: &mut super::sources::FrameSink, count: u32) {
     }
 }
 
-/// Keeps the shared source producing until `done` holds: a loaded host supersedes frames, so a
-/// fixed number of pictures does not guarantee a fixed number of encodes.
-async fn feed_until(sink: &mut super::sources::FrameSink, done: impl Fn() -> bool) {
-    mixdog_rt::time::timeout(BOUND, async {
-        while !done() {
-            feed(sink, 1).await;
-        }
-    })
-    .await
-    .expect("the condition holds while the source keeps producing");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_viewers_of_one_source_each_get_their_own_rate() {
     let tokens = mixdog_rt::testing::tokens();
@@ -741,8 +719,9 @@ async fn two_viewers_of_one_source_each_get_their_own_rate() {
     let start = std::time::Instant::now();
     feed(&mut sink, 90).await;
     let seconds = start.elapsed().as_secs_f64();
-    mixdog_rt::time::sleep(Duration::from_millis(300)).await;
-    let (s, f) = (slow.stats(), fast.stats());
+    let (s, f) = mixdog_rt::time::timeout(BOUND, async { tokio::join!(slow.wait_settled(), fast.wait_settled()) })
+        .await
+        .expect("both viewers settle");
     assert!(s.frames_encoded as f64 <= seconds * 5.0 + 2.0, "slow viewer capped at 5 fps: {s:?}");
     assert!(f.frames_encoded > s.frames_encoded * 2, "the other viewer is not held to that cap: {f:?} vs {s:?}");
     assert_eq!((s.bitrate_bps, f.bitrate_bps), (150_000, 900_000));
@@ -762,15 +741,35 @@ async fn a_keyframe_request_reaches_only_its_own_viewer() {
     let one = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
     let two = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
     let (mut a, mut b) = (one.subscribe(), two.subscribe());
-    let drains = [tokio::spawn(async move { while a.next().await.is_some() {} }), tokio::spawn(async move { while b.next().await.is_some() {} })];
-    feed_until(&mut sink, || one.stats().frames_encoded >= 5 && two.stats().frames_encoded >= 5).await;
+    let mut seq = 0u8;
+    let push_one = |sink: &mut super::sources::FrameSink, seq: &mut u8| {
+        *seq = seq.wrapping_add(7);
+        sink.push(PixelFormat::Bgrx, 64, 48, 256, Bytes::from(vec![*seq; 64 * 48 * 4])).unwrap();
+    };
+    for _ in 0..5 {
+        push_one(&mut sink, &mut seq);
+        mixdog_rt::time::timeout(BOUND, async {
+            let (ra, rb) = tokio::join!(a.next(), b.next());
+            assert!(ra.is_some() && rb.is_some());
+        })
+        .await
+        .expect("both viewers encode the pushed frame");
+    }
     let (one_before, two_before) = (one.stats().keyframes, two.stats().keyframes);
     one.request_keyframe();
-    feed_until(&mut sink, || one.stats().keyframes > one_before).await;
-    feed(&mut sink, 6).await;
+    let keyframe = mixdog_rt::time::timeout(BOUND, a.next()).await.expect("requester receives keyframe").expect("stream open");
+    assert!(keyframe.keyframe, "the requester got a keyframe");
+    for _ in 0..6 {
+        push_one(&mut sink, &mut seq);
+        mixdog_rt::time::timeout(BOUND, async {
+            let (ra, rb) = tokio::join!(a.next(), b.next());
+            assert!(ra.is_some() && rb.is_some());
+        })
+        .await
+        .expect("both viewers encode subsequent frames");
+    }
     assert_eq!(one.stats().keyframes, one_before + 1, "the requester got its keyframe");
     assert_eq!(two.stats().keyframes, two_before, "the other viewer did not");
-    drains.iter().for_each(|d| d.abort());
     one.stop();
     two.stop();
     shared.stop();
@@ -786,31 +785,23 @@ async fn a_viewer_that_never_reads_does_not_slow_the_other() {
     // The stalled viewer subscribes and never reads: its ring overflows.
     let _never_read = stalled.subscribe();
     let mut reader = healthy.subscribe();
-    let delivered = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let counter = Arc::clone(&delivered);
-    let reading = tokio::spawn(async move {
-        while reader.next().await.is_some() {
-            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut delivered = 0u64;
+    mixdog_rt::time::timeout(BOUND, async {
+        let mut n = 0u32;
+        while healthy.stats().frames_encoded < 20 || stalled.stats().frames_encoded < 20 {
+            let v = (n as u8).wrapping_mul(7);
+            n = n.wrapping_add(1);
+            sink.push(PixelFormat::Bgrx, 64, 48, 256, Bytes::from(vec![v; 64 * 48 * 4])).unwrap();
+            assert!(reader.next().await.is_some(), "healthy viewer receives each frame");
+            delivered += 1;
         }
-    });
-    feed(&mut sink, 60).await;
-    // Under load the encoder may replace frames with newer ones; settled means all are accounted.
-    let settle = async {
-        loop {
-            let s = healthy.stats();
-            if s.frames_captured > 0 && s.frames_encoded + s.frames_superseded >= s.frames_captured {
-                return s;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    let healthy_stats = mixdog_rt::time::timeout(BOUND, settle).await.expect("the healthy encoder settles");
+    })
+    .await
+    .expect("both encoders keep running while one viewer never reads");
+    let healthy_stats = mixdog_rt::time::timeout(BOUND, healthy.wait_settled()).await.expect("the healthy encoder settles");
     assert!(healthy_stats.frames_encoded >= 20, "{healthy_stats:?}");
     assert!(stalled.stats().frames_encoded >= 20, "its own encoder keeps running too");
-    mixdog_rt::time::sleep(Duration::from_millis(200)).await;
-    reading.abort();
-    let delivered = delivered.load(std::sync::atomic::Ordering::Relaxed);
-    assert!(delivered >= healthy_stats.frames_encoded - 4, "the healthy viewer got its pictures ({delivered})");
+    assert!(delivered >= healthy_stats.frames_encoded.saturating_sub(4), "the healthy viewer got its pictures ({delivered})");
     healthy.stop();
     stalled.stop();
     shared.stop();

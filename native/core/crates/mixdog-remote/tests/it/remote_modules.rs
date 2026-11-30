@@ -492,9 +492,10 @@ impl mixdog_core_api::state::StatePublisher for Recorded {
 // ---- bridge (LR §9) ----
 
 struct MockUp {
+    peer: String,
     to_core: mpsc::UnboundedSender<Frame>,
     from_core: mpsc::UnboundedReceiver<UpEvent>,
-    closed: Arc<Mutex<Vec<u16>>>,
+    closed: mpsc::UnboundedSender<(String, u16)>,
 }
 
 #[async_trait]
@@ -506,29 +507,34 @@ impl Upstream for MockUp {
         self.from_core.recv().await
     }
     async fn close(&mut self, code: u16) {
-        self.closed.lock().unwrap().push(code);
+        let _ = self.closed.send((self.peer.clone(), code));
     }
 }
 
 type CoreEnd = (mpsc::UnboundedReceiver<Frame>, mpsc::UnboundedSender<UpEvent>);
 
 struct MockDialer {
-    cores: Mutex<Vec<CoreEnd>>,
-    closed: Arc<Mutex<Vec<u16>>>,
+    cores: mpsc::UnboundedSender<CoreEnd>,
+    closed: mpsc::UnboundedSender<(String, u16)>,
     fail: bool,
 }
 
 #[async_trait]
 impl Dialer for MockDialer {
-    async fn dial(&self, _peer: &str) -> Result<Box<dyn Upstream>, DialError> {
+    async fn dial(&self, peer: &str) -> Result<Box<dyn Upstream>, DialError> {
         if self.fail {
             return Err(DialError);
         }
         let (to_core, core_rx) = mpsc::unbounded_channel();
         let (core_tx, from_core) = mpsc::unbounded_channel();
-        self.cores.lock().unwrap().push((core_rx, core_tx));
-        Ok(Box::new(MockUp { to_core, from_core, closed: self.closed.clone() }))
+        let _ = self.cores.send((core_rx, core_tx));
+        Ok(Box::new(MockUp { peer: peer.to_owned(), to_core, from_core, closed: self.closed.clone() }))
     }
+}
+
+struct MockDialerEvents {
+    cores: mpsc::UnboundedReceiver<CoreEnd>,
+    closed: mpsc::UnboundedReceiver<(String, u16)>,
 }
 
 struct Collect(mpsc::UnboundedSender<ToPhone>);
@@ -540,10 +546,16 @@ impl PhoneSink for Collect {
     }
 }
 
-fn rig(fail: bool) -> (Bridge, Arc<MockDialer>, mpsc::UnboundedReceiver<ToPhone>) {
-    let dialer = Arc::new(MockDialer { cores: Mutex::new(Vec::new()), closed: Arc::default(), fail });
+fn mock_dialer(fail: bool) -> (Arc<MockDialer>, MockDialerEvents) {
+    let (cores_tx, cores) = mpsc::unbounded_channel();
+    let (closed_tx, closed) = mpsc::unbounded_channel();
+    (Arc::new(MockDialer { cores: cores_tx, closed: closed_tx, fail }), MockDialerEvents { cores, closed })
+}
+
+fn rig(fail: bool) -> (Bridge, MockDialerEvents, mpsc::UnboundedReceiver<ToPhone>) {
+    let (dialer, events) = mock_dialer(fail);
     let (tx, rx) = mpsc::unbounded_channel();
-    (Bridge::new(dialer.clone(), Arc::new(Collect(tx))), dialer, rx)
+    (Bridge::new(dialer, Arc::new(Collect(tx))), events, rx)
 }
 
 #[tokio::test]
@@ -554,28 +566,37 @@ async fn bridge_tells_the_phone_when_the_core_is_unreachable() {
     assert_eq!(code, 1013);
 }
 
-/// A core socket whose send never completes, and that counts its closes.
-struct Blocked(Arc<Mutex<u32>>);
+/// A core socket whose send never completes, and that reports its send entry and closes.
+struct Blocked {
+    sending: Arc<tokio::sync::Notify>,
+    closed: mpsc::UnboundedSender<()>,
+}
 
 #[async_trait]
 impl Upstream for Blocked {
     async fn send(&mut self, _: Frame) -> Result<(), DialError> {
+        self.sending.notify_one();
         std::future::pending().await
     }
     async fn recv(&mut self) -> Option<UpEvent> {
         std::future::pending().await
     }
     async fn close(&mut self, _: u16) {
-        *self.0.lock().unwrap() += 1;
+        let _ = self.closed.send(());
     }
 }
 
-struct BlockedDialer(Arc<Mutex<u32>>);
+struct BlockedDialer {
+    dialed: mpsc::UnboundedSender<()>,
+    sending: Arc<tokio::sync::Notify>,
+    closed: mpsc::UnboundedSender<()>,
+}
 
 #[async_trait]
 impl Dialer for BlockedDialer {
     async fn dial(&self, _: &str) -> Result<Box<dyn Upstream>, DialError> {
-        Ok(Box::new(Blocked(self.0.clone())))
+        let _ = self.dialed.send(());
+        Ok(Box::new(Blocked { sending: self.sending.clone(), closed: self.closed.clone() }))
     }
 }
 
@@ -762,99 +783,110 @@ fn remote_section_publishes_the_whole_value_at_start_and_on_every_change() {
     assert_eq!(log[2].2["settings"], json!({"enabled": true}), "a pair-code change carries the rest of the section");
     assert_eq!(log[3].2["pairCode"], serde_json::Value::Null);
 }
-async fn settle() {
-    mixdog_rt::time::sleep(Duration::from_millis(50)).await;
+async fn next_event<T>(what: &str, rx: &mut mpsc::UnboundedReceiver<T>) -> T {
+    mixdog_rt::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+        .unwrap_or_else(|| panic!("{what}: channel closed"))
 }
 #[tokio::test(start_paused = true)]
 async fn bridge_is_byte_transparent_and_forwards_core_close() {
-    let (bridge, dialer, mut phone) = rig(false);
+    let (bridge, mut dialer, mut phone) = rig(false);
     bridge.client_open_as("p1", 0);
     let frames = [Frame::Text("{\"a\":1} \u{1F600}".into()), Frame::Binary(vec![0, 255, 1]), Frame::Text(String::new())];
     for frame in &frames {
         assert!(bridge.from_phone("p1", 0, frame.clone()));
     }
-    settle().await;
-    let (mut core_rx, core_tx) = dialer.cores.lock().unwrap().pop().unwrap();
+    let (mut core_rx, core_tx) = next_event("core dialed", &mut dialer.cores).await;
     for frame in &frames {
-        assert_eq!(&core_rx.recv().await.unwrap(), frame);
+        assert_eq!(&next_event("core received frame", &mut core_rx).await, frame);
         core_tx.send(UpEvent::Frame(frame.clone())).unwrap();
-        assert_eq!(phone.recv().await.unwrap(), ToPhone::Frame { peer_id: "p1".into(), generation: 0, frame: frame.clone() });
+        assert_eq!(next_event("phone received frame", &mut phone).await, ToPhone::Frame { peer_id: "p1".into(), generation: 0, frame: frame.clone() });
     }
     core_tx.send(UpEvent::Closed { code: 4002, reason: "version".into() }).unwrap();
-    assert_eq!(phone.recv().await.unwrap(), ToPhone::Close { peer_id: "p1".into(), generation: 0, code: 4002, reason: "version".into() });
+    assert_eq!(next_event("phone received close", &mut phone).await, ToPhone::Close { peer_id: "p1".into(), generation: 0, code: 4002, reason: "version".into() });
 }
 #[tokio::test(start_paused = true)]
 async fn bridge_closes_on_client_close_revoke_leg_loss_and_target_change() {
-    let (bridge, dialer, _phone) = rig(false);
+    let (bridge, mut dialer, mut phone) = rig(false);
+    // Keep core ends alive so `MockUp::recv()` stays open until the bridge closes the socket.
+    let mut live_cores = Vec::new();
     for id in ["a", "b", "c"] {
         bridge.client_open_as(id, 0);
     }
-    settle().await;
-    bridge.close_peer("a", 0);
-    settle().await;
+    for _ in 0..3 {
+        live_cores.push(next_event("core dialed", &mut dialer.cores).await);
+    }
+    assert!(bridge.close_peer("a", 0));
+    let (closed_peer, _) = next_event("peer a closed", &mut dialer.closed).await;
+    assert_eq!(closed_peer, "a");
     assert_eq!(bridge.peer_count(), 2);
     bridge.close_all();
-    settle().await;
+    let mut remaining = [
+        next_event("remaining peer 1 closed", &mut dialer.closed).await.0,
+        next_event("remaining peer 2 closed", &mut dialer.closed).await.0,
+    ];
+    remaining.sort();
+    assert_eq!(remaining, ["b", "c"]);
     assert_eq!(bridge.peer_count(), 0);
-    assert_eq!(dialer.closed.lock().unwrap().len(), 3);
     bridge.client_open_as("d", 0);
-    settle().await;
+    live_cores.push(next_event("peer d dialed", &mut dialer.cores).await);
     let (other, _, _) = rig(false);
     drop(other);
-    bridge.set_target(Arc::new(MockDialer { cores: Mutex::new(Vec::new()), closed: Arc::default(), fail: true }));
-    settle().await;
+    let (failing, _failing_events) = mock_dialer(true);
+    bridge.set_target(failing);
+    let (closed_peer, _) = next_event("peer d closed on target change", &mut dialer.closed).await;
+    assert_eq!(closed_peer, "d");
     assert_eq!(bridge.peer_count(), 0);
     bridge.client_open_as("e", 0);
-    settle().await;
+    let ToPhone::Close { peer_id, code, .. } = next_event("peer e refused", &mut phone).await else { panic!("expected close") };
+    assert_eq!((peer_id.as_str(), code), ("e", 1013));
 }
 /// A socket blocked in its send is closed when the peer is reopened, and nothing it later does can close the replacement: the old
 /// open is no longer the peer's, which is what a sink checks before it acts on a close.
 #[tokio::test(start_paused = true)]
 async fn a_blocked_old_socket_is_closed_on_reopen_and_its_open_is_no_longer_current() {
-    let closes = Arc::new(Mutex::new(0));
+    let (dialed_tx, mut dialed) = mpsc::unbounded_channel();
+    let sending = Arc::new(tokio::sync::Notify::new());
+    let (closed_tx, mut closed) = mpsc::unbounded_channel();
     let (tx, mut phone) = mpsc::unbounded_channel();
-    let bridge = Bridge::new(Arc::new(BlockedDialer(closes.clone())), Arc::new(Collect(tx)));
+    let bridge = Bridge::new(Arc::new(BlockedDialer { dialed: dialed_tx, sending: sending.clone(), closed: closed_tx }), Arc::new(Collect(tx)));
     bridge.client_open_as("p1", 0);
-    settle().await;
+    next_event("initial open dialed", &mut dialed).await;
     assert!(bridge.from_phone("p1", 0, Frame::Text("x".into())));
-    settle().await;
+    mixdog_rt::time::timeout(Duration::from_secs(5), sending.notified()).await.expect("blocked send entered");
     assert!(bridge.is_current("p1", 0));
     bridge.client_open_as("p1", 1);
-    settle().await;
-    assert_eq!(*closes.lock().unwrap(), 1, "the blocked send did not keep the old socket open");
+    next_event("the blocked send did not keep the old socket open", &mut closed).await;
+    next_event("replacement open dialed", &mut dialed).await;
+    assert!(closed.try_recv().is_err(), "only the old socket was closed");
     assert!(!bridge.is_current("p1", 0) && bridge.is_current("p1", 1));
     assert!(phone.try_recv().is_err(), "the retired open reported nothing to the phone");
 }
 /// A frame the core has taken frees its place: a phone that keeps up is never refused.
 #[tokio::test(start_paused = true)]
 async fn the_budget_is_freed_as_the_core_takes_frames() {
-    let (bridge, dialer, _phone) = rig(false);
+    let (bridge, mut dialer, _phone) = rig(false);
     bridge.client_open_as("p1", 0);
-    settle().await;
-    let (mut core_rx, _core_tx) = dialer.cores.lock().unwrap().pop().unwrap();
+    let (mut core_rx, _core_tx) = next_event("core dialed", &mut dialer.cores).await;
     for _ in 0..3 {
         for _ in 0..200 {
             assert!(bridge.from_phone("p1", 0, Frame::Text("x".into())));
         }
         for _ in 0..200 {
-            core_rx.recv().await.unwrap();
+            next_event("core took frame", &mut core_rx).await;
         }
-        settle().await;
     }
 }
 #[tokio::test(start_paused = true)]
 async fn a_stalled_phone_does_not_delay_another() {
-    let dialer = Arc::new(MockDialer { cores: Mutex::new(Vec::new()), closed: Arc::default(), fail: false });
+    let (dialer, mut events) = mock_dialer(false);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let bridge = Bridge::new(dialer.clone(), Arc::new(SlowFor("slow", tx)));
+    let bridge = Bridge::new(dialer, Arc::new(SlowFor("slow", tx)));
     bridge.client_open_as("slow", 0);
-    settle().await;
+    let (_, slow_tx) = next_event("slow peer dialed", &mut events.cores).await;
     bridge.client_open_as("fast", 0);
-    settle().await;
-    let (fast_tx, slow_tx) = {
-        let mut cores = dialer.cores.lock().unwrap();
-        (cores.pop().unwrap().1, cores.pop().unwrap().1)
-    };
+    let (_, fast_tx) = next_event("fast peer dialed", &mut events.cores).await;
     for _ in 0..3 {
         slow_tx.send(UpEvent::Frame(Frame::Text("x".into()))).unwrap();
     }

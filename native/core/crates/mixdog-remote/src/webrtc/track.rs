@@ -84,6 +84,8 @@ struct Control {
 struct Shared {
     control: Mutex<Control>,
     wake: Notify,
+    #[cfg(test)]
+    stats_changed: Notify,
     out: broadcast::Sender<Arc<EncodedSample>>,
     stats: Mutex<TrackStats>,
     source: Arc<SharedSource>,
@@ -119,6 +121,8 @@ impl Vp8Track {
                 next_subscription: 0,
             }),
             wake: Notify::new(),
+            #[cfg(test)]
+            stats_changed: Notify::new(),
             out,
             stats: Mutex::new(TrackStats::default()),
             source: Arc::clone(&source),
@@ -148,6 +152,20 @@ impl Vp8Track {
         let mut stats = lock(&self.shared.stats).clone();
         stats.source = self.shared.source.state();
         stats
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn wait_settled(&self) -> TrackStats {
+        loop {
+            let changed = self.shared.stats_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let s = self.stats();
+            if s.frames_captured > 0 && s.frames_encoded + s.frames_superseded + s.frames_failed >= s.frames_captured {
+                return s;
+            }
+            changed.await;
+        }
     }
 }
 
@@ -319,6 +337,8 @@ impl Pipeline {
         if let Err(error) = self.picture.fill(frame) {
             tracing::warn!(?error, "webrtc live view: frame refused");
             lock(&self.shared.stats).frames_failed += 1;
+            #[cfg(test)]
+            self.shared.stats_changed.notify_waiters();
             return None;
         }
         Some(frame.captured_at)
@@ -335,6 +355,8 @@ impl Pipeline {
             stats.height = height;
             stats.bitrate_bps = bitrate_bps;
         }
+        #[cfg(test)]
+        self.shared.stats_changed.notify_waiters();
         // No receiver is normal (no viewer yet); the next subscriber asks for a keyframe.
         let _ = self.shared.out.send(Arc::new(EncodedSample { data: encoded.data, keyframe: encoded.keyframe, duration, width, height }));
     }
@@ -342,6 +364,8 @@ impl Pipeline {
     fn encoder_failed(&mut self, error: MediaError) {
         tracing::warn!(?error, "webrtc live view: encoder failed");
         lock(&self.shared.stats).frames_failed += 1;
+        #[cfg(test)]
+        self.shared.stats_changed.notify_waiters();
         // The next picture builds a fresh encoder and starts with a keyframe.
         self.encoder = None;
     }
@@ -428,6 +452,8 @@ async fn media_loop(shared: Arc<Shared>, mut frames: watch::Receiver<Option<Shot
                         // Too soon after the last picture: only the newest of a burst is kept.
                         if held.replace(newest).is_some() {
                             lock(&shared.stats).frames_superseded += 1;
+                            #[cfg(test)]
+                            shared.stats_changed.notify_waiters();
                         }
                         // The slot opens once; later frames of the burst replace the held picture
                         // without pushing the slot back.

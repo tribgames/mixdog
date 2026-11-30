@@ -1,8 +1,8 @@
 # rtc-turn 0.21.1, as modified for Mixdog
 
 rtc-turn 0.21.1 as published on crates.io (MIT OR Apache-2.0; the crate ships no licence file, `LICENSE-MIT` and
-`LICENSE-APACHE` here are those of `rtc` 0.21.1, the same repository), vendored for one change in `src/client/mod.rs` and
-`src/client/proto.rs`. The changes are marked `mixdog` in the source. `native/core/Cargo.toml` pins the base
+`LICENSE-APACHE` here are those of `rtc` 0.21.1, the same repository), vendored for changes in `src/client/mod.rs`,
+`src/client/proto.rs` and `src/client/transaction.rs`. The changes are marked `mixdog` in the source. `native/core/Cargo.toml` pins the base
 (`rtc = "=0.21.1"`, which requires this version) and patches it in.
 
 ## One Allocate, one completion id
@@ -23,6 +23,12 @@ reports every outcome of the Allocate with the id `allocate` returned:
 
 A 438 (Stale Nonce) answer to the authenticated request is retried once under the nonce it carries (RFC 8489 §9.2.5),
 as a third wire transaction of the same Allocate; a second 438 fails it.
+
+## Configurable reliable transaction timeout
+
+`ClientConfig::reliable_transaction_timeout` (`Option<Duration>`, default `None`) overrides the RFC 8489 §6.2.2 Ti
+wait (39.5 s) used for transactions over reliable transports (TCP/TLS) in `src/client/transaction.rs` so tests do not
+wait 39.5 s in wall-clock time while production keeps the 39.5 s default.
 
 The manifest drops the example, the bench and the dev-dependencies (their files are not copied). The crate's tests are
 not built here; `mixdog-remote` covers the change (`src/webrtc/turn_tests.rs`, module `allocate`: silence before and

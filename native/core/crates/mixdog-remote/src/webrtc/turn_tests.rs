@@ -91,10 +91,6 @@ use super::tests::to_candidate;
 
 /// A test bound, not a protocol timer.
 const BOUND: Duration = Duration::from_secs(30);
-/// Longer than the seven tries of a UDP transaction (7.8 s at the client's 200 ms first wait).
-const UDP_RUNS_OUT: Duration = Duration::from_secs(12);
-/// Longer than the one wait of a request over a connection (Ti, 39.5 s).
-const STREAM_RUNS_OUT: Duration = Duration::from_secs(50);
 const USERNAME: &str = "user";
 const PASSWORD: &str = "pass";
 const REALM: &str = "mixdog.test";
@@ -501,7 +497,7 @@ async fn serve_udp(socket: Arc<UdpSocket>, script: Script, stats: Arc<Stats>) {
             tokio::task::yield_now().await;
             continue;
         };
-        bump(&stats.udp_requests);
+        stats.tell(&stats.udp_requests);
         if script.udp == Leg::Silent {
             continue;
         }
@@ -515,7 +511,7 @@ async fn write_stream(mut io: impl AsyncWrite + Unpin, mut queue: mpsc::Unbounde
         match writes {
             Writes::Whole => {}
             Writes::Coalesced => {
-                tokio::time::sleep(Duration::from_millis(3)).await;
+                mixdog_rt::time::sleep(Duration::from_millis(3)).await;
                 while let Ok(more) = queue.try_recv() {
                     bytes.extend_from_slice(&more);
                 }
@@ -674,7 +670,7 @@ impl TurnServer {
         let plain = Arc::clone(&server);
         tasks.push(tokio::spawn(async move {
             while let Ok((stream, _)) = tcp.accept().await {
-                bump(&plain.stats.tcp_connections);
+                plain.stats.tell(&plain.stats.tcp_connections);
                 let server = Arc::clone(&plain);
                 tokio::spawn(async move { serve_stream(stream, server.script.tcp == Leg::Answers, None, &server.drop_tcp, &server).await });
             }
@@ -686,7 +682,7 @@ impl TurnServer {
                 let (server, acceptor) = (Arc::clone(&secure), acceptor.clone());
                 tokio::spawn(async move {
                     let Ok(stream) = acceptor.accept(stream).await else { return };
-                    bump(&server.stats.tls_handshakes);
+                    server.stats.tell(&server.stats.tls_handshakes);
                     serve_stream(stream, server.script.tls == Leg::Answers, Some(&server.stats.tls_requests), &server.drop_tls, &server).await;
                 });
             }
@@ -922,10 +918,38 @@ impl Rig {
     }
 }
 
-async fn eventually(what: &str, done: impl Fn() -> bool) {
+async fn eventually(what: &str, stats: &Stats, done: impl Fn() -> bool) {
     let reached = mixdog_rt::time::timeout(BOUND, async {
-        while !done() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        loop {
+            let told = stats.told.notified();
+            tokio::pin!(told);
+            told.as_mut().enable();
+            if done() {
+                break;
+            }
+            told.await;
+        }
+    })
+    .await;
+    assert!(reached.is_ok(), "{what}");
+}
+
+async fn eventually_two(what: &str, first: &Stats, second: &Stats, done: impl Fn() -> bool) {
+    let reached = mixdog_rt::time::timeout(BOUND, async {
+        loop {
+            let a = first.told.notified();
+            let b = second.told.notified();
+            tokio::pin!(a);
+            tokio::pin!(b);
+            a.as_mut().enable();
+            b.as_mut().enable();
+            if done() {
+                break;
+            }
+            tokio::select! {
+                () = &mut a => {}
+                () = &mut b => {}
+            }
         }
     })
     .await;
@@ -944,15 +968,20 @@ fn relayed_over(pair: CandidatePair, protocol: RelayProtocol) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_answers_that_never_arrive_leave_the_tcp_relay_carrying_both_ways() {
     let server = TurnServer::start(Script { udp: Leg::Silent, ..Script::default() }).await;
-    let mut rig = Rig::start(server.desktop(&[&server.udp_url, &server.tcp_url])).await;
+    let udp_gate = webrtc::peer_connection::TurnUdpTimeoutGate::held();
+    let mut config = server.desktop(&[&server.udp_url, &server.tcp_url]);
+    config.hooks.turn_rto = Some(Duration::from_millis(2));
+    config.hooks.turn_udp_timeout_gate = Some(Arc::clone(&udp_gate));
+    let mut rig = Rig::start(config).await;
     rig.opened().await;
     relayed_over(rig.seen.selected(), RelayProtocol::Tcp);
     assert!(!rig.seen.end_of_candidates, "the open did not wait for the silent UDP gatherer");
     rig.exchange(1).await;
     assert_eq!((rig.seen.relays_over(RelayProtocol::Tcp), rig.seen.relays_over(RelayProtocol::Udp), rig.seen.other_candidates), (1, 0, 0));
-    assert!(count(&server.stats().udp_requests) > 0, "the UDP requests reached the server");
+    rig.until_server("the UDP requests reached the server", BOUND, server.stats(), || count(&server.stats().udp_requests) > 0).await;
 
-    rig.until("the UDP gatherer runs out and the gathering ends", UDP_RUNS_OUT, |seen| seen.end_of_candidates).await;
+    udp_gate.release();
+    rig.until("the UDP gatherer runs out and the gathering ends", BOUND, |seen| seen.end_of_candidates).await;
     assert!(rig.seen.open_at_end_of_candidates);
     assert_eq!(rig.seen.failed, None, "one gatherer's end is not the connection's");
     rig.exchange(2).await;
@@ -995,7 +1024,7 @@ async fn tcp_carries_through_stale_nonces_refreshes_and_releases_on_close() {
     assert_eq!(count(&stats.releases), 0);
     let Rig { carrier, mut events, .. } = rig;
     drop(carrier);
-    eventually("the release arrives and the connection ends", || count(&stats.releases) == 1 && count(&stats.streams_closed) == 1).await;
+    eventually("the release arrives and the connection ends", stats, || count(&stats.releases) == 1 && count(&stats.streams_closed) == 1).await;
     while events.recv().await.is_some() {}
     assert_eq!((count(&stats.allocations), count(&stats.tcp_connections)), (1, 1), "nothing was opened again");
 }
@@ -1026,9 +1055,11 @@ async fn a_tls_server_with_the_wrong_name_or_issuer_gathers_nothing_and_is_never
         let server = TurnServer::start(Script { identity, ..Script::default() }).await;
         let mut rig = Rig::start(server.desktop(&[&server.tls_url])).await;
         rig.until("the gathering ends", BOUND, |seen| seen.end_of_candidates).await;
-        rig.run_for(Duration::from_millis(500)).await;
-        let stats = server.stats();
         assert_eq!((rig.seen.relays.len(), rig.seen.open), (0, None));
+        let Rig { carrier, mut events, .. } = rig;
+        drop(carrier);
+        while events.recv().await.is_some() {}
+        let stats = server.stats();
         assert_eq!(count(&stats.tls_connections), 1, "one attempt");
         assert_eq!((count(&stats.tls_requests), count(&stats.tcp_connections), count(&stats.udp_requests), count(&stats.allocations)), (0, 0, 0, 0));
     }
@@ -1040,15 +1071,42 @@ async fn a_tls_server_with_the_wrong_name_or_issuer_gathers_nothing_and_is_never
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn silent_transports_end_with_the_attempt_and_no_end_of_candidates_is_made_up() {
     let server = TurnServer::start(Script { udp: Leg::Silent, tcp: Leg::Silent, tls: Leg::Silent, ..Script::default() }).await;
-    let mut rig = Rig::start(server.desktop(&[&server.udp_url, &server.tcp_url, &server.tls_url])).await;
-    rig.run_for(UDP_RUNS_OUT).await;
+    let (finished_tx, mut finished_rx) = mpsc::unbounded_channel();
+    let mut config = server.desktop(&[&server.udp_url, &server.tcp_url, &server.tls_url]);
+    config.hooks.turn_rto = Some(Duration::from_millis(2));
+    config.hooks.turn_gatherer_finished = Some(finished_tx);
+    let mut rig = Rig::start(config).await;
     let stats = server.stats();
+    let mut udp_given_up = false;
+    let reached = mixdog_rt::time::timeout(BOUND, async {
+        while !(udp_given_up && count(&stats.udp_requests) >= 7 && count(&stats.tcp_connections) == 1 && count(&stats.tls_handshakes) == 1) {
+            let told = stats.told.notified();
+            tokio::pin!(told);
+            told.as_mut().enable();
+            if udp_given_up && count(&stats.udp_requests) >= 7 && count(&stats.tcp_connections) == 1 && count(&stats.tls_handshakes) == 1 {
+                break;
+            }
+            tokio::select! {
+                () = rig.step() => {}
+                Some(proto) = finished_rx.recv(), if !udp_given_up => {
+                    if proto == rtc::peer_connection::transport::RTCIceServerTransportProtocol::Udp {
+                        udp_given_up = true;
+                    }
+                }
+                () = told => {}
+            }
+        }
+    })
+    .await;
+    assert!(reached.is_ok(), "the UDP gatherer gave up after 7 tries and both stream handshakes arrived: {:?}", rig.seen);
     assert_eq!((rig.seen.relays.len(), rig.seen.open, rig.seen.end_of_candidates), (0, None, false), "{:?}", rig.seen);
     assert_eq!((count(&stats.tcp_connections), count(&stats.tls_handshakes), count(&stats.streams_closed)), (1, 1, 0));
     let Rig { carrier, mut events, .. } = rig;
     drop(carrier);
-    eventually("both connections end", || count(&stats.streams_closed) == 2).await;
-    while events.recv().await.is_some() {}
+    eventually("both connections end", stats, || count(&stats.streams_closed) == 2).await;
+    while let Some(event) = events.recv().await {
+        assert!(!matches!(event, CarrierEvent::Candidate { candidate: None, .. }), "no end of candidates is made up: {event:?}");
+    }
     assert_eq!(count(&stats.allocations), 0);
 }
 
@@ -1063,7 +1121,7 @@ async fn a_refused_permission_keeps_the_relay_from_carrying() {
     assert_eq!((rig.seen.relays_over(RelayProtocol::Tcp), rig.seen.open, count(&stats.to_peer)), (1, None, 0));
     let Rig { carrier, .. } = rig;
     drop(carrier);
-    eventually("the allocation is released", || count(&stats.releases) == 1).await;
+    eventually("the allocation is released", stats, || count(&stats.releases) == 1).await;
 }
 
 /// The server drops the connection under an open path. Its allocation is gone with it: nothing
@@ -1074,11 +1132,12 @@ async fn a_lost_connection_is_not_reopened_and_the_next_attempt_starts_clean() {
     let server = TurnServer::start(Script::default()).await;
     let mut rig = Rig::start(server.desktop(&[&server.tcp_url])).await;
     rig.opened().await;
+    rig.until("the gathering ends", BOUND, |seen| seen.end_of_candidates).await;
     rig.exchange(1).await;
     let stats = server.stats();
     server.server.drop_streams();
-    eventually("the server's end closes", || count(&stats.streams_closed) == 1).await;
-    rig.run_for(Duration::from_secs(2)).await;
+    eventually("the server's end closes", stats, || count(&stats.streams_closed) == 1).await;
+    rig.until("the path fails without reopening", BOUND, |seen| seen.failed.is_some()).await;
     assert_eq!((count(&stats.tcp_connections), count(&stats.allocations)), (1, 1), "no reconnect behind the old candidate");
     assert_eq!(rig.seen.relays.len(), 1, "and no new candidate");
     let Rig { carrier, mut events, .. } = rig;
@@ -1108,7 +1167,7 @@ async fn a_dropped_connection_leaves_no_allocation_on_the_server() {
     // Wait until the client itself has gathered every relay candidate, not just until the server
     // created the allocations: dropping before the 3rd Allocate response reaches the client would
     // retire that stream without a relay address to release.
-    tokio::time::timeout(BOUND, async {
+    mixdog_rt::time::timeout(BOUND, async {
         let mut relays = 0usize;
         while relays < 3 {
             match opened.events.recv().await {
@@ -1122,7 +1181,7 @@ async fn a_dropped_connection_leaves_no_allocation_on_the_server() {
     .expect("the client gathers every transport's relay candidate");
     assert_eq!(count(&stats.held), 3);
     drop(opened);
-    eventually("the server holds nothing of the dropped connection", || count(&stats.held) == 0 && count(&stats.streams_closed) == 2).await;
+    eventually("the server holds nothing of the dropped connection", stats, || count(&stats.held) == 0 && count(&stats.streams_closed) == 2).await;
     assert_eq!((count(&stats.allocations), count(&stats.releases)), (3, 3), "each allocation was released, not left to its stream's end or its lifetime");
 }
 
@@ -1140,7 +1199,7 @@ async fn a_close_with_data_still_queued_releases_on_each_connection() {
     rig.carrier.send((0..64).map(|_| CarrierItem { channel: CarrierChannel::App, data: Bytes::from(vec![7; 1021]) }).collect());
     let Rig { carrier, mut events, .. } = rig;
     drop(carrier);
-    eventually("both releases arrive and both connections end", || count(&stats.releases) == 2 && count(&stats.streams_closed) == 2).await;
+    eventually("both releases arrive and both connections end", stats, || count(&stats.releases) == 2 && count(&stats.streams_closed) == 2).await;
     while events.recv().await.is_some() {}
     assert_eq!((count(&stats.held), count(&stats.after_release)), (0, 0), "what was queued is dropped, not written behind the release");
 }
@@ -1162,16 +1221,18 @@ async fn a_connection_lost_under_the_selected_pair_fails_the_path_at_once() {
 
 /// A server that grants the Allocate and then answers nothing. A request over a connection is sent
 /// once: each permission is asked for once however many checks wait on it, and when the first
-/// runs out its wait (Ti, 39.5 s, which is how long this case takes) the connection is given up,
+/// runs out its wait (Ti, shortened here via `turn_reliable_timeout`) the connection is given up,
 /// with nothing written on it afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_never_answered_is_sent_once_and_ends_its_connection_when_it_runs_out() {
     let server = TurnServer::start(Script { mute_after_allocate: true, ..Script::default() }).await;
-    let mut rig = Rig::start(server.desktop(&[&server.tcp_url])).await;
+    let mut config = server.desktop(&[&server.tcp_url]);
+    config.hooks.turn_reliable_timeout = Some(Duration::from_millis(400));
+    let mut rig = Rig::start(config).await;
     let stats = server.stats();
     rig.until_server("a permission is asked for", BOUND, stats, || !stats.permission_peers.lock().unwrap().is_empty()).await;
     assert_eq!(count(&stats.streams_closed), 0);
-    rig.until_server("the connection ends when the request runs out", STREAM_RUNS_OUT, stats, || count(&stats.streams_closed) == 1).await;
+    rig.until_server("the connection ends when the request runs out", BOUND, stats, || count(&stats.streams_closed) == 1).await;
     let asked = stats.permission_peers.lock().unwrap().clone();
     let peers: HashSet<SocketAddr> = asked.iter().copied().collect();
     assert_eq!(asked.len(), peers.len(), "no permission was asked for twice: {asked:?}");
@@ -1217,7 +1278,7 @@ async fn a_connection_lost_while_another_transport_still_gathers_does_not_fail_t
     let stats = server.stats();
     assert!(!rig.seen.end_of_candidates && count(&stats.tls_handshakes) == 1, "the TLS gatherer is still waiting on its Allocate");
     server.server.drop_tcp.notify_waiters();
-    eventually("the server's end of the TCP connection closes", || count(&stats.streams_closed) == 1).await;
+    eventually("the server's end of the TCP connection closes", stats, || count(&stats.streams_closed) == 1).await;
     rig.run_for(Duration::from_secs(3)).await;
     assert_eq!((rig.seen.failed.clone(), rig.seen.end_of_candidates), (None, false), "still gathering, so not failed");
 }
@@ -1266,7 +1327,7 @@ async fn a_configuration_change_takes_the_released_relay_candidate_back() {
     peer::make_offer(pc.as_ref(), true).await.expect("a restart offer, which gathers under the new configuration");
     let live = next_relay(&mut opened.events).await;
     assert_ne!(released, live);
-    eventually("the old allocation is released and the new server holds one", || {
+    eventually_two("the old allocation is released and the new server holds one", old.stats(), new.stats(), || {
         (count(&old.stats().releases), count(&old.stats().held), count(&new.stats().held)) == (1, 0, 1)
     })
     .await;
@@ -1394,7 +1455,12 @@ async fn a_lost_udp_socket_retires_its_relay_and_the_desktop_moves_to_the_tcp_re
         while rig.seen.at_phone.len() == had {
             sent += 1;
             rig.carrier.send(vec![CarrierItem { channel: CarrierChannel::App, data: Bytes::from(vec![sent; 3]) }]);
-            rig.run_for(Duration::from_millis(500)).await;
+            let _ = mixdog_rt::time::timeout(Duration::from_millis(100), async {
+                while rig.seen.at_phone.len() == had {
+                    rig.step().await;
+                }
+            })
+            .await;
         }
     })
     .await;
@@ -1662,5 +1728,46 @@ mod allocate {
         answer(&mut client, transport_protocol, now, refusal(second, CODE_FORBIDDEN, "nonce-1"));
         assert!(matches!(client.poll_event(), Some(Event::AllocateError(id, _)) if id == allocate));
         assert!(run_out(&mut client).is_empty(), "a completed Allocate does not also time out");
+    }
+
+    #[test]
+    fn default_and_custom_transaction_timeouts_match_config() {
+        use std::time::Duration;
+
+        let span = |rto_in_ms: u64, reliable_transaction_timeout: Option<Duration>, transport_protocol: TransportProtocol| {
+            let config = ClientConfig {
+                turn_serv_addr: SERVER.to_owned(),
+                local_addr: LOCAL.parse().unwrap(),
+                transport_protocol,
+                username: "user".to_owned(),
+                password: "pass".to_owned(),
+                rto_in_ms,
+                reliable_transaction_timeout,
+                ..ClientConfig::default()
+            };
+            let mut client = Client::new(config, rtc::crypto::default_provider().expect("a crypto provider")).expect("a TURN client");
+            let start = Instant::now();
+            client.allocate(start).expect("an Allocate");
+            let _ = sent(&mut client);
+            let first = client.poll_timeout().expect("first deadline").duration_since(start);
+            let mut last = start;
+            for _ in 0..64 {
+                let Some(deadline) = client.poll_timeout() else { break };
+                last = deadline;
+                client.handle_timeout(deadline).expect("timeout");
+                while client.poll_write().is_some() {}
+            }
+            (first, last.duration_since(start))
+        };
+
+        // Production defaults are unchanged: 200 ms UDP RTO (7.8 s across 7 tries) and 39.5 s Ti over TCP.
+        assert_eq!(span(0, None, TransportProtocol::UDP), (Duration::from_millis(200), Duration::from_millis(7_800)));
+        assert_eq!(span(0, None, TransportProtocol::TCP), (Duration::from_millis(39_500), Duration::from_millis(39_500)));
+        // Custom overrides take effect on both transports.
+        assert_eq!(span(10, None, TransportProtocol::UDP), (Duration::from_millis(10), Duration::from_millis(1_270)));
+        assert_eq!(
+            span(0, Some(Duration::from_millis(250)), TransportProtocol::TCP),
+            (Duration::from_millis(250), Duration::from_millis(250))
+        );
     }
 }

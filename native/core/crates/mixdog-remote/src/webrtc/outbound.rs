@@ -134,25 +134,43 @@ pub(crate) mod fakes {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use super::fakes::Stalled;
+    use tokio::sync::Notify;
+    use tokio::sync::watch;
+
     use super::*;
+
+    const WAIT: Duration = Duration::from_secs(5);
 
     fn frame(len: usize) -> Frame {
         Frame::Binary(BytesMut::from(vec![0u8; len].as_slice()))
     }
 
+    struct NotifyingStalled(Arc<Notify>);
+
+    #[async_trait::async_trait]
+    impl Outlet for NotifyingStalled {
+        async fn put(&self, _frame: Frame) -> Result<(), String> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+
+        async fn pending(&self) -> usize {
+            0
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_peer_that_never_reads_cannot_block_the_pusher() {
         mixdog_rt::testing::tokens();
-        let outbound = Outbound::new("test-writer", Arc::new(Stalled), 100, |_| {});
+        let entered = Arc::new(Notify::new());
+        let outbound = Outbound::new("test-writer", Arc::new(NotifyingStalled(Arc::clone(&entered))), 100, |_| {});
         for _ in 0..10 {
             outbound.push(frame(10)).expect("within the bound");
         }
-        // Let the writer take its first frame and stall inside the write.
-        mixdog_rt::time::sleep(Duration::from_millis(1)).await;
+        // Wait for the writer to take its first frame and stall inside the write.
+        mixdog_rt::time::timeout(WAIT, entered.notified()).await.expect("writer took the first frame");
         assert!(outbound.push(frame(1)).is_err(), "past the bound is refused, not waited on");
         assert_eq!(outbound.buffered().await, 100);
     }
@@ -179,29 +197,29 @@ mod tests {
         });
         outbound.push(frame(5)).unwrap();
         outbound.push(frame(5)).unwrap();
-        assert_eq!(reports.recv().await.as_deref(), Some("channel closed"));
-        assert_eq!(reports.recv().await, None, "reported once; the writer's end closes the report");
+        assert_eq!(mixdog_rt::time::timeout(WAIT, reports.recv()).await.expect("failure reported").as_deref(), Some("channel closed"));
+        assert_eq!(mixdog_rt::time::timeout(WAIT, reports.recv()).await.expect("report channel closed"), None, "reported once; the writer's end closes the report");
         assert_eq!(outbound.buffered().await, 5, "the unwritten second frame is still counted");
     }
 
-    struct Held(Arc<AtomicBool>);
+    struct Held(watch::Sender<bool>);
 
     impl Drop for Held {
         fn drop(&mut self) {
-            self.0.store(true, Ordering::Relaxed);
+            let _ = self.0.send(true);
         }
     }
 
     struct Pinned {
-        entered: Arc<AtomicBool>,
-        released: Arc<AtomicBool>,
+        entered: Arc<Notify>,
+        released: watch::Sender<bool>,
     }
 
     #[async_trait::async_trait]
     impl Outlet for Pinned {
         async fn put(&self, _frame: Frame) -> Result<(), String> {
-            let _held = Held(Arc::clone(&self.released));
-            self.entered.store(true, Ordering::Relaxed);
+            let _held = Held(self.released.clone());
+            self.entered.notify_one();
             std::future::pending().await
         }
 
@@ -213,16 +231,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dropping_the_outbound_ends_a_writer_stuck_in_a_write() {
         mixdog_rt::testing::tokens();
-        let entered = Arc::new(AtomicBool::new(false));
-        let released = Arc::new(AtomicBool::new(false));
-        let outlet = Pinned { entered: Arc::clone(&entered), released: Arc::clone(&released) };
+        let entered = Arc::new(Notify::new());
+        let (released_tx, mut released_rx) = watch::channel(false);
+        let outlet = Pinned { entered: Arc::clone(&entered), released: released_tx };
         let outbound = Outbound::new("test-writer", Arc::new(outlet), 100, |_| {});
         outbound.push(frame(1)).unwrap();
-        mixdog_rt::time::sleep(Duration::from_millis(1)).await;
-        assert!(entered.load(Ordering::Relaxed));
-        assert!(!released.load(Ordering::Relaxed));
+        mixdog_rt::time::timeout(WAIT, entered.notified()).await.expect("writer entered the stuck write");
+        assert!(!*released_rx.borrow());
         drop(outbound);
-        mixdog_rt::time::sleep(Duration::from_millis(1)).await;
-        assert!(released.load(Ordering::Relaxed), "the stuck write was dropped");
+        mixdog_rt::time::timeout(WAIT, released_rx.wait_for(|done| *done))
+            .await
+            .expect("the stuck write was dropped")
+            .unwrap();
     }
 }

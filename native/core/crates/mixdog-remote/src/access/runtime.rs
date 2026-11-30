@@ -295,6 +295,7 @@ struct State {
     web: Option<RelayWebPush>,
     retry: Duration,
     retry_cancel: Option<CancellationToken>,
+    handshake_timeout: Duration,
 }
 
 struct Inner {
@@ -842,6 +843,7 @@ impl RemoteRuntime {
                     web: None,
                     retry: Duration::ZERO,
                     retry_cancel: None,
+                    handshake_timeout: HANDSHAKE_TIMEOUT,
                 }),
                 roster: tokio::sync::OnceCell::new(),
                 gate: tokio::sync::Semaphore::new(1),
@@ -867,6 +869,12 @@ impl RemoteRuntime {
             }
         });
         Self { inner }
+    }
+
+    /// Overrides the end-to-end handshake deadline for newly opened clients (default: 10 s).
+    pub fn with_handshake_timeout(self, timeout: Duration) -> Self {
+        self.inner.state().handshake_timeout = timeout;
+        self
     }
 
     /// The `PhoneSink` of the bridge, for compositions that build their own `Bridge`.
@@ -2049,10 +2057,11 @@ impl RemoteRuntime {
     /// Node closes a client whose end-to-end handshake has not finished in 10 s (`remote-relay-clients.ts` `E2EE_HANDSHAKE_TIMEOUT_MS`),
     /// so a phone that opens and never answers does not hold one of the 64 places.
     fn arm_handshake_deadline(&self, client_id: &str, challenge: String) {
+        let timeout = self.inner.state().handshake_timeout;
         let (runtime, client_id) = (self.clone(), client_id.to_owned());
         tokio::spawn(async move {
             // `handshakeTimer.unref()` in Node.
-            mixdog_rt::time::sleep_unrefed(HANDSHAKE_TIMEOUT).await;
+            mixdog_rt::time::sleep_unrefed(timeout).await;
             // One step under the table lock: a new open of the id takes the same lock, so it either comes first (the challenge no
             // longer matches, nothing happens) or after the whole close.
             let closed = {

@@ -15,7 +15,7 @@ const MAX_RTX_INTERVAL_IN_MS: u64 = 1600;
 const MAX_RTX_COUNT: u16 = 7; // total 7 requests (Rc)
 /// Ti (RFC 8489 §6.2.2): over a reliable transport a request is sent once, and
 /// this is how long the client waits for its answer.
-const RELIABLE_TRANSACTION_TIMEOUT: Duration = Duration::from_millis(39_500);
+pub(crate) const RELIABLE_TRANSACTION_TIMEOUT: Duration = Duration::from_millis(39_500);
 
 pub(crate) enum TransactionType {
     BindingRequest,
@@ -37,6 +37,8 @@ pub(crate) struct TransactionConfig {
     pub(crate) peer_addr: SocketAddr,
     pub(crate) transport_protocol: TransportProtocol,
     pub(crate) interval: u64,
+    /// mixdog: wait before a transaction over a reliable transport times out (default Ti, 39.5 s).
+    pub(crate) reliable_timeout: Duration,
 }
 
 // Transaction represents a transaction
@@ -66,7 +68,7 @@ impl Transaction {
             n_rtx: 0,
             interval: config.interval,
             timeout: if is_reliable(config.transport_protocol) {
-                config.now.add(RELIABLE_TRANSACTION_TIMEOUT)
+                config.now.add(config.reliable_timeout)
             } else {
                 config.now.add(Duration::from_millis(config.interval))
             },

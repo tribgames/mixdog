@@ -72,6 +72,51 @@ use driver::{
 };
 
 use rtc::data_channel::{RTCDataChannelId, RTCDataChannelInit};
+use rtc::peer_connection::transport::RTCIceServerTransportProtocol;
+
+/// mixdog: holds UDP TURN transaction timeouts until released, so tests can order a stream
+/// path ahead of a silent UDP gatherer's timeout without relying on a wall-clock margin.
+#[derive(Default)]
+pub struct TurnUdpTimeoutGate {
+    held: AtomicBool,
+    released: crate::runtime::Notify,
+}
+
+impl std::fmt::Debug for TurnUdpTimeoutGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurnUdpTimeoutGate")
+            .field("held", &self.is_held())
+            .finish()
+    }
+}
+
+impl TurnUdpTimeoutGate {
+    /// Creates a gate that holds UDP TURN timeouts until [`Self::release`] is called.
+    pub fn held() -> Arc<Self> {
+        Arc::new(Self {
+            held: AtomicBool::new(true),
+            released: crate::runtime::Notify::new(),
+        })
+    }
+
+    /// Releases held UDP TURN timeouts and wakes any waiting driver.
+    pub fn release(&self) {
+        self.held.store(false, Ordering::Release);
+        self.released.notify_waiters();
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn listen(&self) -> impl std::future::Future<Output = ()> + '_ {
+        self.released.listen()
+    }
+}
+
+/// mixdog: callback invoked when a single TURN gatherer finishes gathering.
+pub(crate) type TurnGathererFinishedCallback =
+    Arc<dyn Fn(RTCIceServerTransportProtocol) + Send + Sync>;
 use rtc::ice::mdns::MulticastDnsMode;
 use rtc::peer_connection::RTCPeerConnectionBuilder;
 use rtc::peer_connection::configuration::{RTCAnswerOptions, RTCOfferOptions};
@@ -191,6 +236,14 @@ pub struct PeerConnectionBuilder<A: ToSocketAddrs> {
     setting_engine: SettingEngine,
     /// mixdog
     turn_tls_config: Option<Arc<rustls::ClientConfig>>,
+    /// mixdog
+    turn_rto: Option<Duration>,
+    /// mixdog
+    turn_reliable_transaction_timeout: Option<Duration>,
+    /// mixdog
+    turn_udp_timeout_gate: Option<Arc<TurnUdpTimeoutGate>>,
+    /// mixdog
+    on_turn_gatherer_finished: Option<TurnGathererFinishedCallback>,
 }
 
 impl<A: ToSocketAddrs> Default for PeerConnectionBuilder<A> {
@@ -204,6 +257,10 @@ impl<A: ToSocketAddrs> Default for PeerConnectionBuilder<A> {
             dedicated_reactor_pool_size: 0,
             setting_engine: SettingEngine::default(),
             turn_tls_config: None,
+            turn_rto: None,
+            turn_reliable_transaction_timeout: None,
+            turn_udp_timeout_gate: None,
+            on_turn_gatherer_finished: None,
             // `usize::MAX` = unbounded: no send back-pressure unless the application
             // opts in via `with_data_channel_send_buffer_limit`. This keeps `send`/
             // `send_text` non-blocking by default (zero behaviour change).
@@ -255,6 +312,34 @@ impl<A: ToSocketAddrs> PeerConnectionBuilder<A> {
     /// without TLS. `turn:…?transport=tcp` needs none.
     pub fn with_turn_tls_config(mut self, config: Arc<rustls::ClientConfig>) -> Self {
         self.turn_tls_config = Some(config);
+        self
+    }
+
+    /// mixdog: initial retransmission interval for UDP TURN transactions (`None` keeps the 200 ms default).
+    pub fn with_turn_rto(mut self, rto: Duration) -> Self {
+        self.turn_rto = Some(rto);
+        self
+    }
+
+    /// mixdog: timeout for TCP/TLS TURN transactions and TCP/TLS connection setup (`None` keeps RFC 8489 Ti, 39.5 s).
+    pub fn with_turn_reliable_transaction_timeout(mut self, timeout: Duration) -> Self {
+        self.turn_reliable_transaction_timeout = Some(timeout);
+        self
+    }
+
+    /// mixdog: holds UDP TURN transaction timeouts until the gate is released.
+    pub fn with_turn_udp_timeout_gate(mut self, gate: Arc<TurnUdpTimeoutGate>) -> Self {
+        self.turn_udp_timeout_gate = Some(gate);
+        self
+    }
+
+    /// mixdog: invoked after any single TURN gatherer finishes (allocated, errored, or timed out)
+    /// and the driver has drained any resulting ICE events.
+    pub fn with_on_turn_gatherer_finished(
+        mut self,
+        callback: Arc<dyn Fn(RTCIceServerTransportProtocol) + Send + Sync>,
+    ) -> Self {
+        self.on_turn_gatherer_finished = Some(callback);
         self
     }
 
@@ -418,6 +503,10 @@ impl<A: ToSocketAddrs> PeerConnectionBuilder<A> {
             turn_allocation_refresh_interval_cap,
             crypto_provider,
             self.turn_tls_config,
+            self.turn_rto,
+            self.turn_reliable_transaction_timeout,
+            self.turn_udp_timeout_gate,
+            self.on_turn_gatherer_finished,
         )
         .await
     }
@@ -1019,6 +1108,10 @@ impl PeerConnectionImpl {
         turn_allocation_refresh_interval_cap: Option<Duration>,
         crypto_provider: Arc<dyn crypto::RTCCryptoProvider>,
         turn_tls_config: Option<Arc<rustls::ClientConfig>>,
+        turn_rto: Option<Duration>,
+        turn_reliable_transaction_timeout: Option<Duration>,
+        turn_udp_timeout_gate: Option<Arc<TurnUdpTimeoutGate>>,
+        on_turn_gatherer_finished: Option<TurnGathererFinishedCallback>,
     ) -> Result<Self> {
         let configuration = core.get_configuration();
         let ice_servers = configuration.ice_servers().to_vec();
@@ -1081,6 +1174,10 @@ impl PeerConnectionImpl {
                 discard_local_candidates_during_ice_restart,
                 turn_allocation_refresh_interval_cap,
                 turn_tls_config,
+                turn_rto,
+                turn_reliable_transaction_timeout,
+                turn_udp_timeout_gate,
+                on_turn_gatherer_finished,
             );
 
             if let Err(e) = driver

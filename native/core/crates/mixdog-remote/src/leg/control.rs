@@ -36,6 +36,11 @@ impl ControlRequests {
     /// Sends `{type, requestId, ...payload}` through `send` and waits for the relay's answer.
     /// `send` returns false when the leg is down.
     pub async fn request(&self, kind: &str, payload: Map<String, Value>, send: impl FnOnce(Value) -> bool) -> Answer {
+        self.request_with_timeout(kind, payload, REVOKE_TIMEOUT, send).await
+    }
+
+    /// Like [`Self::request`], with an explicit deadline in place of [`REVOKE_TIMEOUT`].
+    pub async fn request_with_timeout(&self, kind: &str, payload: Map<String, Value>, timeout: Duration, send: impl FnOnce(Value) -> bool) -> Answer {
         let request_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         self.pending().insert(request_id.clone(), tx);
@@ -47,7 +52,7 @@ impl ControlRequests {
             self.pending().remove(&request_id);
             return Err(ControlError::NotConnected);
         }
-        match mixdog_rt::time::timeout(REVOKE_TIMEOUT, rx).await {
+        match mixdog_rt::time::timeout(timeout, rx).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err(ControlError::NotConnected),
             Err(_) => {

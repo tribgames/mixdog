@@ -146,7 +146,7 @@ async fn leg_pairs_and_serves_a_phone(relay_port: u16) {
     let revoked = controls.request("revoke-client", mixdog_remote::clients::revoke_payload("nobody"), send(out_tx.clone())).await;
     assert!(matches!(revoked, Err(mixdog_remote::leg::ControlError::Failed(_))));
     // A relay without TURN configured ignores the request; the caller's timeout degrades to no servers.
-    let ice = controls.request("ice-servers-request", Map::new(), send(out_tx.clone())).await;
+    let ice = controls.request_with_timeout("ice-servers-request", Map::new(), Duration::from_millis(150), send(out_tx.clone())).await;
     assert_eq!(ice, Err(mixdog_remote::leg::ControlError::TimedOut));
 
     // Pairing v2: a published 6-digit code comes back for the lease that asked.

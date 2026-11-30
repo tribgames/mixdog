@@ -87,6 +87,8 @@ pub(crate) enum TurnStreamEvent {
 pub(crate) struct TurnStreamIo {
     pub(crate) events: Sender<TurnStreamEvent>,
     pub(crate) tls: Option<Arc<rustls::ClientConfig>>,
+    /// mixdog: optional override for connection setup timeout (`None` keeps Ti, 39.5 s).
+    pub(crate) setup_timeout: Option<Duration>,
 }
 
 /// The driver's end of one connection. Dropping it closes the connection, as
@@ -162,7 +164,7 @@ async fn run(
 ) {
     let setup = timeout(
         runtime.as_ref(),
-        SETUP_TIMEOUT,
+        sink.setup_timeout.unwrap_or(SETUP_TIMEOUT),
         establish(runtime.as_ref(), &sink, &endpoint),
     )
     .await;

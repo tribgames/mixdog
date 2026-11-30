@@ -54,7 +54,13 @@ TURN relay candidates are gathered over TCP and TLS as well as UDP. Upstream's r
   still gets the removals before the driver returns; a connection to a TURN server counts as a transport, so losing the last
   UDP socket does not end a driver that still has one; the loop also wakes on `close_wake`.
 - `src/peer_connection/mod.rs`: `PeerConnectionBuilder::with_turn_tls_config(Arc<rustls::ClientConfig>)`: the caller's
-  roots, verifier and crypto provider, used as given. A connection that is dropped stops its driver as `close()` does
+  roots, verifier and crypto provider, used as given. `PeerConnectionBuilder::with_turn_rto(Duration)` overrides the
+  initial UDP TURN retransmission interval (`None` keeps the 200 ms default).
+  `PeerConnectionBuilder::with_turn_reliable_transaction_timeout(Duration)` overrides both the TCP/TLS TURN transaction
+  timeout and the TCP/TLS connection setup timeout (`TurnStreamIo::setup_timeout`; `None` keeps RFC 8489 Ti, 39.5 s).
+  `PeerConnectionBuilder::with_turn_udp_timeout_gate(Arc<TurnUdpTimeoutGate>)` holds UDP TURN transaction timeouts
+  until released and wakes the driver on release; `PeerConnectionBuilder::with_on_turn_gatherer_finished` notifies after
+  any single TURN gatherer finishes and the driver has drained resulting ICE events. A connection that is dropped stops its driver as `close()` does
   (`PeerConnectionRef::signal_close`): upstream stopped only a driver on the reactor pool, and a driver left on the
   general runtime went on refreshing its TURN allocations, which then never expired on the server. The stop is the
   `closing` flag with a wake on a queue of its own (`close_wake`); `close()` no longer awaits room on the application's
