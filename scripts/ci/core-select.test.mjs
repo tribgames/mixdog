@@ -311,7 +311,7 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     'mixdog-m4-gate',
     'mixdog-m4-build',
     'mixdog-m4-build2',
-    'mixdog-m4-build2',
+    'mixdog-m4-gate',
     'mixdog-m4-build',
   ]);
   assert.deepEqual(macRunners(['mixdog-m4-build']), ['macos-15', 'mixdog-m4-build', 'macos-15', 'macos-15', 'mixdog-m4-build']);

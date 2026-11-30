@@ -56,8 +56,6 @@ export const SYSTEMS = [
     runner: 'macos-15',
     buildRunner: 'mixdog-m4-gate',
     testsOnBuildRunner: true,
-    // Its other runner checks (core-lint) beside the archive build, from a checkout of its own.
-    lintRunner: 'mixdog-m4-build2',
     nextest: 'mac',
     exe: '',
     maxLegs: 3,
@@ -579,9 +577,11 @@ export function selectCore({
   const lint =
     scope === 'none'
       ? []
-      : SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner, lintRunner }) => ({
+      : // The machine that runs a system's tests checks it too, one job after another: beside the tests, on the Mac's other
+        // runner, the check took the processors a test of live connections needed (run 46463257833).
+        SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner, buildRunner, testsOnBuildRunner }) => ({
           os,
-          runner: ownMachines.includes(lintRunner) ? lintRunner : runner,
+          runner: testsOnBuildRunner && ownMachines.includes(buildRunner) ? buildRunner : runner,
         }));
   // The doctest packages (coverage/plan.json rust.doctests) the selection holds.
   const doctests = selected.filter((crate) => DOCTEST_DIRS.includes(crate.dir)).map((crate) => crate.name);

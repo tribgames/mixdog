@@ -3238,6 +3238,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref || github.sha }}
+          # The machine that built the archive checks in the same checkout, whose build folder it keeps (core-build's first step).
+          clean: ${{ runner.environment == 'github-hosted' }}
       - name: Check that the build is a clean checkout
         run: node scripts/ci/check-clean-checkout.mjs --build
       - *rust-homes-on-d
@@ -3249,7 +3251,7 @@ jobs:
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
           components: clippy
-      # A hosted runner's entry only: the project's own machine compiles them in less time than the entry takes to arrive.
+      # A hosted runner's entry only: the project's own machine keeps its build folder.
       - name: Restore the checked dependencies
         id: deps
         if: runner.environment == 'github-hosted'
