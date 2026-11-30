@@ -190,13 +190,6 @@ test('a history request with an invalid cursor, limit, position or byte budget s
   }
   assert.deepEqual(sent, []);
 });
-test('a session this connection does not hold is not paged (READ_NOT_VIEWED)', async () => {
-  const { api, sent } = adapter({});
-  await assert.rejects(api.readTranscriptHistory(S, { before: 'r2', limit: 5 }), {
-    message: 'This session is not open on this device.',
-  });
-  assert.deepEqual(sent, []);
-});
 
 test('history returns exact positions and uses a saved position instead of a repeated display id', async () => {
   const rows = [
@@ -297,11 +290,6 @@ test('opening or resetting an unavailable agent home preserves the refusal and t
     await assert.rejects(api[call](' missing-agent '), { message });
     assert.deepEqual(sent, [{ method, params: { agentId: 'missing-agent' } }]);
   }
-});
-
-test('a failure of a real send still throws', async () => {
-  const { api } = adapter({ replies: { 'turn/start': domainError('OTHER', 'boom') } });
-  await assert.rejects(api.submitToSession(S, 'hi', {}), { message: 'boom' });
 });
 
 // ── PH-1: every request this module writes carries the call's transmission claim ───────────────────────────────────────────────

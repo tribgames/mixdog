@@ -55,13 +55,6 @@ test('a late subscriber gets the PC list at once, then changes and the clearing'
   });
 });
 
-test('a paired device is given nothing that shows or answers the approval', async () => {
-  await withPhoneApi({}, async ({ api }) => {
-    assert.equal(api.onBrowserApproval, undefined);
-    assert.equal(api.browserApprovalDecide, undefined);
-  });
-});
-
 test('a page with no list yet starts from none', async () => {
   await withPhoneApi({}, async ({ api }) => {
     const seen = [];

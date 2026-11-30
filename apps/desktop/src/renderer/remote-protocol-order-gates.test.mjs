@@ -91,7 +91,6 @@ test('keystrokes and resizes go out once the connection is up, without waiting f
     'both terminal calls to be sent once the connection is up, with the view sync still unfinished',
     10_000
   );
-  // Node's fire waits for the connection and sends (remote-shim-calls.ts:354); the core's frame names are the spec table's, so there is no
-  // The order is the assertion.
+  // A fire waits for the connection and sends; the order is the assertion.
   assert.deepEqual(log, ['connection up', 'terminal/input', 'terminal/resize']);
 });

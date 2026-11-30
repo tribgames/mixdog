@@ -1449,7 +1449,9 @@ test("a press on Undo of a card kept back gives the read's card and does nothing
   await p.act(() => document.querySelector('.pane-cell .turn-changes-card .turn-changes-action').click());
   assert.deepEqual((await cardsInView(p)).at(-1), [2, ''], 'the card the core read');
   const after = await state();
-  assert.deepEqual(after.calls, before.calls, 'nothing was asked of the core: no undo');
+  // A read the pane started earlier may land between the two looks; only a call that changes something is the press's.
+  const changing = (calls) => calls.filter((name) => /revert|reapply|undo/i.test(name));
+  assert.deepEqual(changing(after.calls), changing(before.calls), 'nothing was asked of the core: no undo');
   assert.equal(after.panes, before.panes, 'no pane opened');
   // The same press on the card as it now stands does act.
   await p.act(() => document.querySelector('.pane-cell .turn-changes-card .turn-changes-action').click());
