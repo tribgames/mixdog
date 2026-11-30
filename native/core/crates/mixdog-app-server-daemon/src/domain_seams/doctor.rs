@@ -459,6 +459,7 @@ mod tests {
         assert_eq!(probe_version(&runtime, &live), None);
     }
     #[cfg(windows)]
+    #[allow(clippy::disallowed_types, reason = "a test asks for the file unshared to learn that the script's handle closed")]
     fn wait_until_unlocked(held: &Path) {
         use std::os::windows::fs::OpenOptionsExt;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
