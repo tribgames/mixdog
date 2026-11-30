@@ -1133,6 +1133,8 @@ pub struct CallCounted {
     pages: bool,
     /// The page read named here fails once ([`Self::fail`]).
     failing: Mutex<Option<&'static str>>,
+    /// Whether the process this store serves still writes ([`Self::end_writes`]).
+    writes: Writes,
 }
 
 /// The one call of a [`CallCounted`] being held: it has been entered (`entered`) and does not reach the store until `release`.
@@ -1159,13 +1161,17 @@ impl HeldCall {
 
 impl CallCounted {
     pub fn new(inner: Arc<dyn ThreadStore>) -> Arc<Self> {
-        Arc::new(Self { inner, calls: Mutex::default(), held: Mutex::default(), hook: None, pages: false, failing: Mutex::default() })
+        Self::over(inner, None, false)
+    }
+
+    fn over(inner: Arc<dyn ThreadStore>, hook: Option<CommitHook>, pages: bool) -> Arc<Self> {
+        Arc::new(Self { inner, calls: Mutex::default(), held: Mutex::default(), hook, pages, failing: Mutex::default(), writes: Writes::default() })
     }
 
     /// [`Self::new`] over a store that places pages: its page reads (`unit_page`, `history_page`, `call_results`) are the
     /// store's own, each held by [`Self::hold`] and failed by [`Self::fail`] under its name.
     pub fn paging(inner: Arc<dyn ThreadStore>) -> Arc<Self> {
-        Arc::new(Self { inner, calls: Mutex::default(), held: Mutex::default(), hook: None, pages: true, failing: Mutex::default() })
+        Self::over(inner, None, true)
     }
 
     /// The next page read named `name` fails, once, without reaching the store.
@@ -1251,7 +1257,6 @@ impl ThreadStore for CallCounted {
         fn copies_of(&self, id: &ThreadId) -> futures::future::BoxFuture<'static, Result<super::seams::OffloadCopies, CoreError>>;
         fn record_offload_scan(&self, session: &str, ordinal: i64, sources: Vec<String>) -> futures::future::BoxFuture<'static, Result<(), CoreError>>;
         fn context_cpu(&self, lane: &InLane<CpuInteractive>, read: ContextRead) -> Result<ContextStep, CoreError>;
-        fn draft_write(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, write: &super::turn_draft::DraftWrite) -> Result<(), CoreError>;
     }
 
     fn committed_op(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<super::seams::StoredOp>, CoreError> {
@@ -1338,13 +1343,20 @@ impl ThreadStore for CallCounted {
 
     fn open_log(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, at: AppendPosition) -> Result<Box<dyn SessionLog>, BarrierError> {
         lock(&self.calls).push("open_log");
-        Ok(self.hooked(self.inner.open_log(lane, id, at)?))
+        let log = self.writes.run(|| Err(process_ended()), || self.inner.open_log(lane, id, at))?;
+        Ok(self.ending(self.hooked(log)))
     }
 
     fn create_log(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, session: &CommitRecord) -> Result<(Box<dyn SessionLog>, u64), BarrierError> {
         lock(&self.calls).push("create_log");
-        let (log, ordinal) = self.inner.create_log(lane, id, session)?;
-        Ok((self.hooked(log), ordinal))
+        let (log, ordinal) = self.writes.run(|| Err(process_ended()), || self.inner.create_log(lane, id, session))?;
+        Ok((self.ending(self.hooked(log)), ordinal))
+    }
+
+    fn draft_write(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, write: &super::turn_draft::DraftWrite) -> Result<(), CoreError> {
+        lock(&self.calls).push("draft_write");
+        self.gate("draft_write");
+        self.writes.run(|| Err(CoreError::Internal { incident_id: "test-process-ended".into() }), || self.inner.draft_write(lane, id, write))
     }
 }
 
@@ -1397,7 +1409,7 @@ impl SessionLog for HookedLog {
 impl CallCounted {
     /// [`Self::new`] whose logs call `hook` around each commit.
     pub fn with_commit_hook(inner: Arc<dyn ThreadStore>, hook: CommitHook) -> Arc<Self> {
-        Arc::new(Self { inner, calls: Mutex::default(), held: Mutex::default(), hook: Some(hook), pages: false, failing: Mutex::default() })
+        Self::over(inner, Some(hook), false)
     }
 
     fn hooked(&self, log: Box<dyn SessionLog>) -> Box<dyn SessionLog> {
@@ -1405,6 +1417,60 @@ impl CallCounted {
             Some(hook) => Box::new(HookedLog { inner: log, hook: hook.clone() }),
             None => log,
         }
+    }
+
+    fn ending(&self, log: Box<dyn SessionLog>) -> Box<dyn SessionLog> {
+        Box::new(EndingLog { inner: log, writes: self.writes.clone() })
+    }
+
+    /// The process this store serves ends here, as a killed one does: the write in flight finishes first, and no write of its
+    /// logs or drafts reaches the store after this returns (each fails as not applied), so another process that opens the same
+    /// files has nothing appended behind it.
+    pub fn end_writes(&self) {
+        off_worker(|| *self.writes.0.write().unwrap_or_else(std::sync::PoisonError::into_inner) = true);
+    }
+}
+
+/// Whether the process a [`CallCounted`] serves still writes. Each write holds it read while it runs, so its end waits for the
+/// write in flight and no write starts after it.
+#[derive(Clone, Default)]
+struct Writes(Arc<std::sync::RwLock<bool>>);
+
+impl Writes {
+    /// What `write` returns while the process writes, else what `ended` does.
+    fn run<T>(&self, ended: impl FnOnce() -> T, write: impl FnOnce() -> T) -> T {
+        let over = self.0.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *over { ended() } else { write() }
+    }
+}
+
+fn process_ended() -> BarrierError {
+    BarrierError::failed("processEnded")
+}
+
+/// A log of a [`CallCounted`], none of whose writes reaches the store once the process it serves ended.
+struct EndingLog {
+    inner: Box<dyn SessionLog>,
+    writes: Writes,
+}
+
+impl SessionLog for EndingLog {
+    fn commit(&mut self, lane: &InLane<DurabilityIo>, batch: &[CommitRecord]) -> Result<Vec<u64>, BarrierError> {
+        self.writes.run(|| Err(process_ended()), || self.inner.commit(lane, batch))
+    }
+
+    fn retry(&mut self, lane: &InLane<DurabilityIo>) -> Result<(), BarrierError> {
+        self.writes.run(|| Err(process_ended()), || self.inner.retry(lane))
+    }
+
+    fn redact(&mut self, lane: &InLane<DurabilityIo>) {
+        self.writes.run(|| (), || self.inner.redact(lane));
+    }
+
+    fn retire(self: Box<Self>, lane: &InLane<DurabilityIo>) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        let Self { inner, writes } = *self;
+        let ended = || -> futures::future::BoxFuture<'static, Result<(), String>> { Box::pin(std::future::ready(Err("the process ended".to_owned()))) };
+        writes.run(ended, || inner.retire(lane))
     }
 }
 

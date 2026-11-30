@@ -573,6 +573,7 @@ fn draft_files(data: &std::path::Path) -> String {
 async fn a_result_drafted_for_a_call_whose_provider_repeated_an_id_is_recovered_for_that_call_over_the_real_store() {
     use mixdog_core_api::domain::mock::MockOwnership;
     use mixdog_core_session::session::StoreThreads;
+    use mixdog_core_session::session::testing::CallCounted;
     use mixdog_store::sqlite::SqliteStore;
 
     let data = tempfile::tempdir().expect("data dir");
@@ -607,7 +608,8 @@ async fn a_result_drafted_for_a_call_whose_provider_repeated_an_id_is_recovered_
     };
     let first = scripted_rounds(vec![vec![call("c", "quick", 1), tool_use()], vec![call("h", "holder", 2), call("c", "quick", 2), tool_use()]]);
     let (rig, workspace) = (Rig::new(), tempfile::tempdir().unwrap());
-    let mut deps = rig.deps_parts(store.clone());
+    let dying = CallCounted::paging(store.clone());
+    let mut deps = rig.deps_parts(dying.clone());
     deps.runs = Arc::new(RunHostFactory::new(
         mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
         mixdog_tools::web::NativeSearchUsageSinks::new(),
@@ -642,7 +644,10 @@ async fn a_result_drafted_for_a_call_whose_provider_repeated_an_id_is_recovered_
     let second_request = format!("{:?}", lock(&first.requests)[1].messages);
     assert!(second_request.contains("[summary]") && !second_request.contains("quick-1"), "the first call left the model context: {second_request}");
 
-    // The process dies here: the held call never ends, and the files are what the next process has.
+    // The process dies here: the held call never ends, and the files are what the next process has. Nothing of it is written
+    // after this: a write still due (its usage save, 150 ms after a response) landing behind the next open would leave that
+    // process's writer refusing every write ("another writer appended"), its recovery among them.
+    dying.end_writes();
     let next = scripted_rounds(vec![answer_events("later")]);
     let mut deps = rig.deps_parts(store);
     deps.runs = Arc::new(RunHostFactory::new(
