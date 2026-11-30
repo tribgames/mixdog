@@ -1,9 +1,11 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { chmod, cp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 import { extractFile, listPackage, statFile } from '@electron/asar';
 import { createAsarPackage } from './asar-pack.mjs';
@@ -424,10 +426,26 @@ export async function hashBrowserImportNativeTools(nativeToolsDir) {
   return hash.digest('hex');
 }
 
-async function fingerprint(inputs, root = repoRoot) {
+/** The files under `inputs` that git ignores in the checkout `root`: a snapshot of the checkout never holds them. */
+async function ignoredFiles(inputs, root) {
+  const { stdout } = await promisify(execFile)(
+    'git',
+    ['-C', root, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', ...inputs],
+    { maxBuffer: 64 * 1024 * 1024 }
+  );
+  return new Set(stdout.split('\0').filter(Boolean).map((file) => resolve(root, file)));
+}
+
+/** The core's inputs as the deploy's snapshot holds them, read from the checkout the core is built in. */
+async function coreSourceFingerprint(root) {
+  const inputs = coreInputs(root);
+  return fingerprint(inputs, root, await ignoredFiles(inputs, root));
+}
+
+async function fingerprint(inputs, root = repoRoot, left = new Set()) {
   const fileSet = new Set();
   for (const input of inputs) {
-    for (const file of await filesForInput(input)) fileSet.add(file);
+    for (const file of await filesForInput(input)) if (!left.has(resolve(file))) fileSet.add(file);
   }
   const files = [...fileSet];
   files.sort((left, right) => left.localeCompare(right));
@@ -893,7 +911,7 @@ async function main() {
     // from are the sources now: its sidecar holds their fingerprint.
     const root = resolve(args['source-root'] || repoRoot);
     const binary = resolve(args.binary || '');
-    const { hash } = await fingerprint(coreInputs(root), root);
+    const { hash } = await coreSourceFingerprint(root);
     const sidecar = `${binary}.source-hash`;
     if (action === 'stamp-core-binary') {
       await writeFile(sidecar, `${hash}\n`);
@@ -924,7 +942,7 @@ async function main() {
     // The core is built in the real checkout (cargo's incremental state lives there), not in the frozen
     // snapshot the plan was fingerprinted in: its inputs must still be the ones the plan names.
     const root = resolve(args['source-root'] || repoRoot);
-    const { hash } = await fingerprint(coreInputs(root), root);
+    const { hash } = await coreSourceFingerprint(root);
     if (hash !== plan.groups.core.hash) {
       throw new Error(
         `The core sources in ${root} changed after planning; rerun the deploy so a mixed build is never installed`
