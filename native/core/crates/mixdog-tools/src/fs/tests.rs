@@ -1330,7 +1330,10 @@ async fn an_edit_through_a_symlink_waits_for_the_referents_lock() {
 }
 #[tokio::test]
 async fn writes_to_one_path_wait_for_its_path_lock() {
-    let root = AbsPath::new(std::env::temp_dir().join("mixdog-fs-lock").join("ws")).unwrap();
+    // The folder as the system names it: an edit also locks where its target really is, and under another name (macOS's
+    // temporary folder is reached through a link) the two edits would wait on that lock, not on the one held here.
+    let dir = tempfile::tempdir().unwrap();
+    let root = AbsPath::new(mixdog_workspace::pathguard::canonical(dir.path()).unwrap().join("ws")).unwrap();
     let ctx = Arc::new(context(&root).await);
     let readme = AbsPath::new(root.as_path().join("README.md")).unwrap();
 

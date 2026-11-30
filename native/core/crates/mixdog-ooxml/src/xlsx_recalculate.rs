@@ -412,7 +412,7 @@ pub fn recalculate_portable_workbook<P: WriteProof>(
         return Ok(libre_office);
     }
     // LibreOffice answered and failed for its own reason; that answer stands.
-    if soffice.available() {
+    if soffice.available(proof) {
         return Ok(libre_office);
     }
     if path.extension().map(|extension| extension.to_string_lossy().to_lowercase()).as_deref() != Some("xlsx") {
