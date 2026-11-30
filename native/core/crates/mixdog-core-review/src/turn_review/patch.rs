@@ -539,16 +539,29 @@ pub fn file_state(file: &Obj) -> &'static str {
     if obj_str(file, "state") == "reverted" { "reverted" } else { "applied" }
 }
 
-/// The record file the caller named: its current path first, then a rename's old path. Absolute
-/// paths are taken relative to the recorded root.
-pub fn find_change_file<'a>(record: &'a Obj, value: &str) -> Option<&'a Obj> {
-    let mut target = clean(value).replace('\\', "/");
+/// `value` as a record names it: relative to `record.root` when it lies inside that root, else
+/// the path as given (an outside-root entry is stored by its absolute path).
+pub(super) fn record_change_path(record: &Obj, value: &str) -> String {
+    let target = clean(value).replace('\\', "/");
     if target.is_empty() {
-        return None;
+        return target;
     }
     let root = obj_str(record, "root");
     if nodepath::is_absolute_host(&target) && !root.is_empty() {
-        target = nodepath::relative_host(root, &nodepath::resolve_host(&[&target])).replace('\\', "/");
+        let rel = nodepath::relative_host(root, &nodepath::resolve_host(&[&target]));
+        if !rel.is_empty() && !nodepath::is_absolute_host(&rel) && !nodepath::split_segments(&rel).contains(&"..") {
+            return rel.replace('\\', "/");
+        }
+    }
+    target
+}
+
+/// The record file the caller named: its current path first, then a rename's old path. Absolute
+/// paths inside the recorded root are taken relative to it; paths outside stay as given.
+pub fn find_change_file<'a>(record: &'a Obj, value: &str) -> Option<&'a Obj> {
+    let target = record_change_path(record, value);
+    if target.is_empty() {
+        return None;
     }
     let key = change_path_key(&target);
     let files: Vec<&Obj> = record.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_object).collect()).unwrap_or_default();

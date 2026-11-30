@@ -705,3 +705,58 @@ async fn forget_session_after_replaced_turn_stops_delayed_baseline_and_detached_
     assert!(rig.review.store().load_turn_change_record("s1", "cp2").await.is_none(), "deleted session must not persist cp2 change record");
     assert!(rig.review.store().load_turn_snapshot_record("s1").await.is_none(), "deleted session must not persist snapshot record");
 }
+
+/// A tracked turn stores edits outside its project root inside `files` by their absolute path;
+/// asking for that listed file's patch by the path the list returned (including an un-normalized
+/// spelling such as `/worktree/./dot.yml`) must find it instead of relativizing or normalizing it.
+#[tokio::test(flavor = "multi_thread")]
+async fn outside_file_in_tracked_turn_returns_its_patch_when_asked_by_listed_path() {
+    let mut rig = Rig::new();
+    let outside_dir = rig.ws.parent().unwrap().join("worktree");
+    let outside = outside_dir.join("probe.yml");
+    let dot_file = outside_dir.join("dot.yml");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::write(&outside, "jobs:\n  ios:\n").unwrap();
+    std::fs::write(&dot_file, "jobs:\n  web:\n").unwrap();
+    let dot_raw = format!("{}/./dot.yml", plain(&outside_dir));
+
+    rig.begin("cp1").await;
+    let changes = vec![
+        CallChange {
+            path: plain(&outside),
+            new_path: None,
+            before: ReviewContent::bytes(b"jobs:\n".to_vec()),
+            after: ReviewContent::bytes(b"jobs:\n  ios:\n".to_vec()),
+        },
+        CallChange {
+            path: dot_raw,
+            new_path: None,
+            before: ReviewContent::bytes(b"jobs:\n".to_vec()),
+            after: ReviewContent::bytes(b"jobs:\n  web:\n".to_vec()),
+        },
+    ];
+    rig.review.record_tool_changes("s1", &rig.ws_text, changes).await;
+    rig.seal(1, "cp1").await;
+
+    let listed = rig.changes("cp1").await;
+    assert_eq!(listed["status"], "ready");
+    let listed_paths: Vec<String> = listed["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap().to_owned()).collect();
+    let expected = [(plain(&outside).replace('\\', "/"), "+  ios:\n"), (format!("{}/./dot.yml", plain(&outside_dir).replace('\\', "/")), "+  web:\n")];
+    assert_eq!(listed_paths.len(), expected.len(), "{listed_paths:?}");
+
+    let mut patches = Vec::new();
+    for (expected_path, expected_line) in &expected {
+        assert!(listed_paths.contains(expected_path), "{listed_paths:?} missing {expected_path}");
+        let single = rig.review.turn_changes("s1", ChangesRead { checkpoint_id: "cp1".into(), patch: true, file: Some(expected_path.clone()) }).await.unwrap();
+        let patch = single["patch"].as_str().unwrap().to_owned();
+        assert!(patch.contains(&format!("diff --git a/{expected_path} b/{expected_path}\n")), "{patch}");
+        assert!(patch.contains(expected_line), "{patch}");
+        patches.push((expected_path.clone(), patch));
+    }
+
+    rig.restart().await;
+    for (expected_path, expected_patch) in &patches {
+        let review_patch = rig.review.turn_review_file_patch(&rig.ws_text, "s1", expected_path).await;
+        assert_eq!(review_patch["patch"].as_str(), Some(expected_patch.as_str()));
+    }
+}

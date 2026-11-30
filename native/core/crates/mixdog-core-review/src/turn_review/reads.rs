@@ -27,6 +27,7 @@ use super::patch::file_state;
 use super::patch::find_change_file;
 use super::patch::is_unmeasured_file;
 use super::patch::obj_str;
+use super::patch::record_change_path;
 use super::patch::split_patch_sections;
 use super::patch::turn_changes_reply;
 use super::patch::unknown_state_change_file;
@@ -101,16 +102,6 @@ fn files_value(files: Vec<Obj>) -> Value {
 
 fn record_patch_omitted(file: &Obj, patch: &str) -> bool {
     file.get("patchOmitted") == Some(&Value::Bool(true)) && patch.is_empty()
-}
-
-/// `value` as `findChangeFile` reads it: relative to the record's root.
-fn relative_record_path(record: &Obj, value: &str) -> String {
-    let target = clean(value).replace('\\', "/");
-    let root = obj_str(record, "root");
-    if nodepath::is_absolute_host(&target) && !root.is_empty() {
-        return nodepath::relative_host(root, &nodepath::resolve_host(&[&target])).replace('\\', "/");
-    }
-    target
 }
 
 impl Inner {
@@ -266,7 +257,7 @@ impl Inner {
         let record = self.latest_turn_record(&owner).await;
         let matched = record.as_ref().and_then(|r| find_change_file(r, &path));
         let Some((record, matched)) = record.as_ref().zip(matched) else { return file_patch_reply(&path, "", REVIEW_FILE_PATCH_SHOW_MAX_BYTES) };
-        if file_state(matched) != "applied" || change_path_key(obj_str(matched, "path")) != change_path_key(&relative_record_path(record, &path)) {
+        if file_state(matched) != "applied" || change_path_key(obj_str(matched, "path")) != change_path_key(&record_change_path(record, &path)) {
             return file_patch_reply(&path, "", REVIEW_FILE_PATCH_SHOW_MAX_BYTES);
         }
         let patch = change_display_patch(matched);
