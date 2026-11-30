@@ -139,6 +139,23 @@ async fn setup_editor() -> EditorRig {
     .unwrap();
     assert_eq!(job_snapshot().started, calibrate.started + 1, "the counter cannot see a lane job");
 
+    // macOS `fseventsd` reads `/dev/fsevents` asynchronously, so setup writes made before `fs/watch`
+    // can still be in flight when `FSEventStreamStart` returns and arrive later as live events. Two
+    // consecutive barrier files prove delivery is complete without waiting on time: the first proves
+    // the backend read past every setup write (even if coalesced into one callback in arbitrary path
+    // order), and the second is strictly behind that callback in the watcher's FIFO queue so every
+    // setup path has already flushed out of the batcher.
+    for marker in [".mixdog-watch-barrier-1", ".mixdog-watch-barrier-2"] {
+        std::fs::File::create_new(root.join(marker)).unwrap();
+        mixdog_rt::time::timeout(
+            Duration::from_secs(15),
+            conn.drain_text_until(|texts| texts.iter().any(|f| f.starts_with("s-fs:") && f.contains("fs/changed") && f.contains(marker))),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("fs/changed frame for {marker} within 15 s"));
+    }
+    conn.drain_text();
+
     EditorRig { _dir: dir, root, tokens, _service: service, conn }
 }
 
