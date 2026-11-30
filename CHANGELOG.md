@@ -47,6 +47,7 @@ the Unreleased section is empty, and stamps it with the released version.
 - Fixed the app's memory use growing sharply as the on-screen history got long.
 - Fixed an agent that stopped with "Compact failed." failing again each time it was started under the same tag; it now starts in a fresh session, and the failure states its cause (#435).
 - Fixed schedules being silently skipped instead of running at their scheduled time after the PC's clock was automatically adjusted; skipped runs are now recorded.
+- Fixed a slight touch on the mouse wheel or trackpad causing the conversation to stop following a reply in progress; it now stops following only when you scroll up.
 
 
 ## v1.5.0 - 2026-11-28

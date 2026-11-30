@@ -46,6 +46,7 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 - Sửa lỗi mức sử dụng bộ nhớ của ứng dụng tăng vọt khi lịch sử hiển thị trên màn hình dài ra.
 - Sửa lỗi một agent dừng với thông báo "Compact failed." lại tiếp tục thất bại mỗi khi khởi chạy lại dưới cùng một thẻ; giờ đây agent bắt đầu trong một phiên mới và thông báo lỗi nêu rõ nguyên nhân (#435).
 - Sửa lỗi lịch trình không chạy vào giờ đã hẹn mà bị bỏ qua âm thầm sau khi đồng hồ PC tự động điều chỉnh; giờ đây các lần bị bỏ qua đều được ghi lại.
+- Sửa lỗi cuộc trò chuyện ngừng cuộn theo câu trả lời đang được viết chỉ sau một chạm nhẹ vào con lăn chuột hoặc bàn di chuột; giờ đây việc cuộn theo chỉ dừng lại khi bạn cuộn lên trên.
 
 
 ## v1.5.0 - 2026-11-28

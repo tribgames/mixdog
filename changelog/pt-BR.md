@@ -46,6 +46,7 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 - Corrigido o problema em que o uso de memória do app crescia acentuadamente conforme o histórico na tela ficava longo.
 - Corrigido o problema em que um agente interrompido com "Compact failed." voltava a falhar sempre que era iniciado com a mesma tag; agora ele inicia em uma nova sessão e a falha informa a causa (#435).
 - Corrigido o problema em que agendamentos não eram executados no horário marcado e eram ignorados silenciosamente após o ajuste automático do relógio do PC; agora as execuções ignoradas ficam registradas.
+- Corrigido o problema em que um leve toque na roda do mouse ou no trackpad fazia a conversa parar de acompanhar uma resposta em andamento; agora ela só para de acompanhar quando você rola para cima.
 
 
 ## v1.5.0 - 2026-11-28

@@ -46,6 +46,7 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 - Behoben, dass der Speicherverbrauch der App stark anstieg, sobald der angezeigte Verlauf lang wurde.
 - Behoben, dass ein Agent, der mit „Compact failed.“ gestoppt hatte, bei jedem erneuten Start unter demselben Tag wieder fehlschlug; er startet nun in einer neuen Sitzung, und der Fehler nennt die Ursache (#435).
 - Behoben, dass Zeitpläne nach einer automatischen Anpassung der PC-Uhr zur vorgesehenen Zeit nicht ausgeführt, sondern stillschweigend übersprungen wurden; übersprungene Ausführungen werden nun protokolliert.
+- Behoben, dass die Unterhaltung einer laufenden Antwort schon bei einer leichten Berührung des Mausrads oder Trackpads nicht mehr folgte; das Mitscrollen stoppt nun erst, wenn Sie nach oben scrollen.
 
 
 ## v1.5.0 - 2026-11-28
