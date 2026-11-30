@@ -1101,11 +1101,26 @@ async fn a_dropped_connection_leaves_no_allocation_on_the_server() {
     let server = TurnServer::start(Script::default()).await;
     mixdog_rt::testing::tokens();
     let config = server.desktop(&[&server.udp_url, &server.tcp_url, &server.tls_url]);
-    let opened = peer::open(&config, None).await.expect("the connection is built");
+    let mut opened = peer::open(&config, None).await.expect("the connection is built");
     opened.pc.create_data_channel(TRANSPORT_CHANNEL_LABEL, None).await.expect("a channel for the offer to negotiate");
     peer::make_offer(opened.pc.as_ref(), false).await.expect("the offer, which starts the gathering");
     let stats = server.stats();
-    eventually("every transport allocates", || count(&stats.held) == 3).await;
+    // Wait until the client itself has gathered every relay candidate, not just until the server
+    // created the allocations: dropping before the 3rd Allocate response reaches the client would
+    // retire that stream without a relay address to release.
+    tokio::time::timeout(BOUND, async {
+        let mut relays = 0usize;
+        while relays < 3 {
+            match opened.events.recv().await {
+                Some(peer::Raw::Candidate { candidate: Some(_), relay_protocol: Some(_), .. }) => relays += 1,
+                Some(_) => {}
+                None => panic!("events ended after {relays} relay candidates"),
+            }
+        }
+    })
+    .await
+    .expect("the client gathers every transport's relay candidate");
+    assert_eq!(count(&stats.held), 3);
     drop(opened);
     eventually("the server holds nothing of the dropped connection", || count(&stats.held) == 0 && count(&stats.streams_closed) == 2).await;
     assert_eq!((count(&stats.allocations), count(&stats.releases)), (3, 3), "each allocation was released, not left to its stream's end or its lifetime");

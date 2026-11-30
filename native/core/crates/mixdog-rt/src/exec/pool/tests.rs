@@ -218,6 +218,47 @@ fn an_elastic_lanes_wedged_worker_is_replaced_and_the_lane_keeps_serving() {
     assert_eq!(stuck_done.recv_timeout(TEST_WAIT), Ok(()));
 }
 
+static READY_BEFORE_WAIT_GATE: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
+
+fn ready_before_wait(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
+    if id == 0 {
+        let watch = watch.clone();
+        start_thread(format!("mixdog-{}-{id}", watch.kind.name()), Some(LANE_STACK), move || {
+            let serves = watch.begin_serving(id);
+            if let Some(ready) = ready {
+                let _ = ready.send(Ok(()));
+            }
+            READY_BEFORE_WAIT_GATE.get_or_init(|| std::sync::Barrier::new(2)).wait();
+            if serves {
+                while let Some(job) = watch.next_job(id) {
+                    watch.begin(id);
+                    run_job(&watch.stats, job);
+                    if watch.end(id) {
+                        return;
+                    }
+                }
+            }
+            watch.stats.freed.notify_waiters();
+        })
+        .map(drop)
+    } else {
+        start_worker(watch, id, ready)
+    }
+}
+
+/// A warm worker that reported ready but has not yet reached `next_job` still counts as idle:
+/// submitting one job does not spuriously grow an elastic lane above its warm thread count.
+#[test]
+fn an_elastic_lane_does_not_grow_for_one_job_while_its_warm_worker_is_entering_wait() {
+    let failures = Arc::new(AtomicU64::new(0));
+    let lane = LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 2, 4, 4, LEASE, Duration::MAX, &failures, take, ready_before_wait).unwrap();
+    let (queued, rx) = job(LaneKind::InteractiveIo);
+    lane.submit(queued).unwrap();
+    assert_eq!(lane.snapshot().threads, 1);
+    READY_BEFORE_WAIT_GATE.get_or_init(|| std::sync::Barrier::new(2)).wait();
+    assert_eq!(rx.recv_timeout(TEST_WAIT), Ok(7));
+}
+
 #[test]
 fn a_job_that_reports_progress_keeps_its_lease() {
     let failures = Arc::new(AtomicU64::new(0));

@@ -98,8 +98,15 @@ const HARNESS = `
 const PROBES = `
   window.armProbe = () => {
     const viewport = document.querySelector('.transcript');
-    const probe = { writes: 0, written: 0, frames: [] };
+    const probe = { writes: 0, written: 0, frames: [], flingStart: null };
     window.probe = probe;
+    viewport.addEventListener(
+      'touchmove',
+      () => {
+        if (probe.flingStart === null) probe.flingStart = performance.now();
+      },
+      { passive: true }
+    );
     const native = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
     const read = () => native.get.call(viewport);
     const note = (before) => {
@@ -162,7 +169,7 @@ function frameMotion(frames) {
     if (!onScreen.slice(onScreen.indexOf(lowest)).every((key) => before.absorbed[key])) continue;
     const content = after.rows[lowest] - before.rows[lowest];
     const fling = after.top - before.top - (after.written - before.written);
-    motion.push({ t: after.t, row: lowest, content, fling, shift: content + fling });
+    motion.push({ from: before.t, t: after.t, row: lowest, content, fling, shift: content + fling });
   }
   return motion;
 }
@@ -252,8 +259,13 @@ async function upwardFlings({ page, cdp, top }, count, beforeEach = async () => 
   let rest = 0;
   for (let flick = 0; flick < count; flick += 1) {
     await beforeEach();
-    marks.push(await page.evaluate(() => performance.now()));
+    await page.evaluate(() => {
+      window.probe.flingStart = null;
+    });
     await fling(cdp, 1_600);
+    const mark = await page.evaluate(() => window.probe.flingStart);
+    assert.ok(Number.isFinite(mark), `fling ${flick} delivered touchmove to the transcript`);
+    marks.push(mark);
     let previous = -1;
     const deadline = Date.now() + 15_000;
     for (let quiet = 0; quiet < 6; ) {
@@ -276,7 +288,7 @@ async function upwardFlings({ page, cdp, top }, count, beforeEach = async () => 
         .filter((step) => step.t >= mark && step.t < (marks[index + 1] ?? Number.POSITIVE_INFINITY))
         .reduce((sum, step) => sum + step.fling, 0)
   );
-  const flinging = (step) => marks.some((mark, index) => step.t >= mark && step.t <= settles[index]);
+  const flinging = (step) => marks.some((mark, index) => step.from >= mark && step.t <= settles[index]);
   return { probe, motion, travel, rest, flinging };
 }
 
@@ -317,7 +329,8 @@ test('on Android an upward touch fling from the tail runs its course while a rep
         const viewport = document.querySelector('.transcript');
         const live = document.querySelector('[data-timeline-key="live"]');
         if (!live || window.isFollowing?.() !== true || (window.streamTicks ?? 0) < since + 2) return false;
-        return live.getBoundingClientRect().top < viewport.getBoundingClientRect().bottom;
+        const atTail = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2;
+        return atTail && live.getBoundingClientRect().top < viewport.getBoundingClientRect().bottom;
       },
       { timeout: 10_000 },
       startTicks

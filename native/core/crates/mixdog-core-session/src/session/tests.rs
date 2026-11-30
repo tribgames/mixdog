@@ -6045,15 +6045,18 @@ async fn a_message_drained_as_its_turn_ends_behind_a_read_leaves_the_queue_with_
     let store = super::testing::CallCounted::paging(awaiting(|| "the store to open".to_owned(), real_store(data.path())).await);
     let rig = Rig::new();
     let ends = Arc::new(tokio::sync::Notify::new());
-    let script_ends = ends.clone();
+    let next_ends = Arc::new(tokio::sync::Notify::new());
+    let (script_ends, script_next_ends) = (ends.clone(), next_ends.clone());
     rig.set_script(Arc::new(move |run| {
-        let ends = script_ends.clone();
+        let (ends, next_ends) = (script_ends.clone(), script_next_ends.clone());
         Box::pin(async move {
             if run.port.input_durable().await.is_err() {
                 return RunOutcome::Interrupted;
             }
             if matches!(&run.input.prompt, mixdog_protocol::PromptContent::Text(text) if text == "first") {
                 ends.notified().await;
+            } else if matches!(&run.input.prompt, mixdog_protocol::PromptContent::Text(text) if text == "next") {
+                next_ends.notified().await;
             }
             RunOutcome::Completed(Default::default())
         })
@@ -6092,6 +6095,7 @@ async fn a_message_drained_as_its_turn_ends_behind_a_read_leaves_the_queue_with_
     let mut to_a = lane_frames(&a.drain_text());
     assert_next_still_queued(&to_a);
     read.release();
+    next_ends.notify_one();
     asked.await;
     let shown =
         |frames: &[String]| lane_frames(frames).iter().skip_while(|frame| frame["method"] != "turn/started").any(|frame| frame["method"] == "thread/frame");

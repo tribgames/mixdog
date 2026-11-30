@@ -1219,10 +1219,11 @@ impl Watch {
 
     /// A counted worker took the lane's priority. `false` when the lane already has `max_threads` serving workers (the one it
     /// replaced came back while it started): it ends without serving.
-    fn begin_serving(&self) -> bool {
+    fn begin_serving(&self, id: usize) -> bool {
         let mut pending = lock(&self.pending);
         pending.starting -= 1;
         if self.serving(&pending) <= self.max_threads {
+            pending.idle.insert(id, Instant::now());
             return true;
         }
         self.stats.live.fetch_sub(1, Relaxed);
@@ -1447,7 +1448,7 @@ fn worker(watch: &Arc<Watch>, id: usize, ready: Option<&mpsc::Sender<io::Result<
         }
         return;
     }
-    let serves = watch.begin_serving();
+    let serves = watch.begin_serving(id);
     if let Some(ready) = ready {
         let _ = ready.send(Ok(()));
     }

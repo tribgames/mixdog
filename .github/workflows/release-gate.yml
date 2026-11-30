@@ -811,17 +811,38 @@ jobs:
             return 1
           }
           apt_retry 120 update -qq
-          apt_retry 300 install -y -qq --no-install-recommends xvfb openbox zenity at-spi2-core libatk-adaptor dbus-x11 xinput
+          apt_retry 300 install -y -qq --no-install-recommends xvfb openbox zenity at-spi2-core libatk-adaptor dbus-x11 xinput x11-utils
       - name: Drive a real X11 desktop through the backend
         if: runner.os == 'Linux'
         run: |
           cargo build --locked --release --manifest-path native/mixdog-computer/Cargo.toml
           dbus-run-session -- bash -euc '
-            Xvfb :99 -screen 0 1280x800x24 &
-            export DISPLAY=:99
-            sleep 1
+            tmp=$(mktemp -d)
+            xvfb_pid=
+            openbox_pid=
+            cleanup() {
+              if [ -n "$openbox_pid" ]; then kill "$openbox_pid" 2>/dev/null || true; fi
+              if [ -n "$xvfb_pid" ]; then kill "$xvfb_pid" 2>/dev/null || true; fi
+              rm -rf "$tmp"
+            }
+            trap cleanup EXIT
+            mkfifo "$tmp/display"
+            Xvfb -displayfd 3 -screen 0 1280x800x24 3>"$tmp/display" &
+            xvfb_pid=$!
+            read -r -t 15 display_num <"$tmp/display"
+            export DISPLAY=":$display_num"
             openbox &
-            sleep 1
+            openbox_pid=$!
+            wm_ready=0
+            while IFS= read -r line; do
+              case "$line" in
+                *"window id #"*) wm_ready=1; break ;;
+              esac
+            done < <(timeout 15 xprop -root -spy _NET_SUPPORTING_WM_CHECK)
+            test "$wm_ready" -eq 1
+            kill -0 "$openbox_pid"
+            dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties.Set string:org.a11y.Status string:IsEnabled variant:boolean:true >/dev/null
+            dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress >/dev/null
             node scripts/computer-backend-smoke.mjs native/mixdog-computer/target/release/mixdog-computer
           '
       - name: Save the compiled Computer Use backend
@@ -1382,7 +1403,8 @@ jobs:
         shell: bash
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/desktop-slow.json
-        run: npm run test:slow --prefix apps/desktop -- --test-shard=${{ matrix.shard }}/3 --exclude-path src/main/web-push-electron-runtime.slow.test.mjs
+        # Cap worker processes on 4-vCPU runners so concurrent cold Chrome + esbuild launches do not contend with heavy bundling tests.
+        run: npm run test:slow --prefix apps/desktop -- --test-concurrency=2 --test-shard=${{ matrix.shard }}/3 --exclude-path src/main/web-push-electron-runtime.slow.test.mjs
       # web-push-electron-runtime.slow.test.mjs runs apps/relay/lib/web-push.test.mjs under Electron, whose receipt is a child slot of
       # the plan's: a shard gets its files by their place in the lane's list, which any new slow file moves, so it runs here, in shard 1.
       - name: Run the Electron Web Push check by itself

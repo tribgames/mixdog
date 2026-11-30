@@ -83,13 +83,33 @@ async function integrityOf(file) {
   return `sha512-${hash.digest('base64')}`;
 }
 
-async function alreadyPublished({ name, version, integrity }) {
-  const response = await fetch(`${registry}/${name}/${version}`, {
-    headers: { 'Cache-Control': 'no-cache' },
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
-  });
+function transientRegistryError(message, options) {
+  return Object.assign(new Error(message, options), { transient: true });
+}
+
+function isTransientFetchError(error) {
+  if (error?.name === 'TimeoutError') return true;
+  return error instanceof TypeError && error.cause?.message !== 'unexpected redirect';
+}
+
+export async function alreadyPublished({ name, version, integrity }, fetchImpl = fetch) {
+  let response;
+  try {
+    response = await fetchImpl(`${registry}/${name}/${version}`, {
+      headers: { 'Cache-Control': 'no-cache' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error) {
+    if (isTransientFetchError(error)) {
+      throw transientRegistryError(`Cannot check ${name}@${version}: ${error.message}`, { cause: error });
+    }
+    throw error;
+  }
   if (response.status === 404) return false;
+  if (response.status === 408 || response.status === 429 || response.status >= 500) {
+    throw transientRegistryError(`Cannot check ${name}@${version}: HTTP ${response.status}`);
+  }
   if (!response.ok) throw new Error(`Cannot check ${name}@${version}: HTTP ${response.status}`);
   const metadata = await response.json();
   const sri = metadata.dist?.integrity;
@@ -140,11 +160,19 @@ async function publish(staged, version, dryRun) {
 
 /**
  * npm accepts a publish before the registry serves the version ("being processed and may take a few minutes"; 1.5.0 took
- * about four): `check` is asked again every 15 s until the version is there, and a version there with other bytes is its
- * error. The job's timeout is the limit.
+ * about four): `check` is asked again every 15 s until the version is there, transient registry failures keep polling,
+ * and a version there with other bytes (or another non-transient error) is its error. The job's timeout is the limit.
  */
 export async function untilPublished(check, sleep = defaultSleep) {
-  while (!(await check())) await sleep(15_000);
+  for (;;) {
+    try {
+      if (await check()) return;
+    } catch (error) {
+      if (!error?.transient) throw error;
+      console.warn(`Transient registry error while confirming publish: ${error.message}`);
+    }
+    await sleep(15_000);
+  }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

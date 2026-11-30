@@ -61,15 +61,22 @@ async function ok(request) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function until(label, read, accept) {
+async function until(label, read, accept, guard) {
   const deadline = Date.now() + 15_000;
   let last;
   while (Date.now() < deadline) {
+    guard?.();
     last = await read();
     if (accept(last)) return last;
     await sleep(250);
   }
   throw new Error(`${label} never held; last: ${JSON.stringify(last)?.slice(0, 600)}`);
+}
+
+function assertAlive(child, name) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    throw new Error(`${name} exited early (code=${child.exitCode}, signal=${child.signalCode})`);
+  }
 }
 
 async function entryOf(windowId) {
@@ -78,31 +85,34 @@ async function entryOf(windowId) {
 }
 
 async function openDialog(title) {
-  const child = spawn('zenity', ['--entry', `--title=${title}`, '--text=Name'], { stdio: 'ignore' });
+  const child = spawn('zenity', ['--entry', `--title=${title}`, '--text=Name'], {
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
   const listed = await until(
     `${title} listed`,
     () => ok({ action: 'list_windows', read_only: true }),
-    (result) => result.windows.some((window) => window.title === title)
+    (result) => result.windows.some((window) => window.title === title),
+    () => {
+      assertAlive(host, 'mixdog-computer');
+      assertAlive(child, `zenity (${title})`);
+    }
   );
   return { process: child, window: listed.windows.find((candidate) => candidate.title === title) };
 }
 
-const dialog = spawn('zenity', ['--entry', `--title=${TITLE}`, '--text=Name'], { stdio: 'ignore' });
-const openedDialogs = [dialog];
+const openedDialogs = [];
 try {
   const idle = await until(
     'input observer ready',
     () => ok({ action: 'input_idle_state', read_only: true }),
-    (state) => state.observer_ready === true
+    (state) => state.observer_ready === true,
+    () => assertAlive(host, 'mixdog-computer')
   );
   console.log('observer', idle);
 
-  const listed = await until(
-    'dialog listed',
-    () => ok({ action: 'list_windows', read_only: true }),
-    (result) => result.windows.some((window) => window.title === TITLE)
-  );
-  const window = listed.windows.find((candidate) => candidate.title === TITLE);
+  const first = await openDialog(TITLE);
+  openedDialogs.push(first.process);
+  const window = first.window;
   console.log('window', window);
   assert.ok(window.width > 0 && window.height > 0);
 

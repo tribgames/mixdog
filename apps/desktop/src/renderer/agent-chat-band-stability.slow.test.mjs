@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
@@ -76,14 +76,23 @@ const buildFixture = () =>
     }),
   ]));
 
-async function measured(t, { width, phone }) {
-  const [bundle, styles] = await buildFixture();
-  const browser = await puppeteer.launch({
+let sharedBrowser = null;
+const launchBrowser = () =>
+  (sharedBrowser ??= puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
-  });
-  t.after(() => browser.close());
+  }));
+
+after(async () => {
+  const browser = await sharedBrowser?.catch(() => null);
+  await browser?.close();
+});
+
+async function measured(t, { width, phone }) {
+  const [bundle, styles] = await buildFixture();
+  const browser = await launchBrowser();
   const page = await browser.newPage();
+  t.after(() => page.close());
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.stack.split('\n').slice(0, 4).join(' <- ')));
   await page.setViewport({ width, height: 700 });

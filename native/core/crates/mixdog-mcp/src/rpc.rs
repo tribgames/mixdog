@@ -68,17 +68,20 @@ pub struct RequestOptions<'a> {
 const NOTICE_QUEUE: usize = 64;
 
 struct Notice {
+    seq: u64,
     message: Value,
     /// Told how the send ended; `None` when nobody waits for it.
     sent: Option<oneshot::Sender<Result<(), RpcError>>>,
 }
 
-/// The one writer of everything that is not a request. The request path never waits on it, so
-/// a peer that stops answering cannot hold a caller past its own cancel or timeout; the
-/// transport bounds each send by `NOTICE`.
-async fn write_notices(transport: Arc<dyn Transport>, mut queue: mpsc::Receiver<Notice>) {
+/// The one writer of everything that is not a request. A cancelled or timed-out call queues its
+/// cancel here and returns at once, so a peer that stops answering cannot hold it past its own
+/// cancel or timeout; a later request waits inside its own bounds for earlier queued notices so
+/// it cannot overtake them on the wire. The transport bounds each send by `NOTICE`.
+async fn write_notices(transport: Arc<dyn Transport>, mut queue: mpsc::Receiver<Notice>, done: watch::Sender<u64>) {
     while let Some(notice) = queue.recv().await {
         let outcome = transport.send(notice.message, NOTICE).await.map_err(|e| RpcError::Transport(e.to_string(), e.os_code()));
+        done.send_replace(notice.seq);
         if let Some(sent) = notice.sent {
             let _ = sent.send(outcome);
         }
@@ -98,6 +101,8 @@ pub struct RpcClient {
     closed: watch::Sender<Option<CloseCause>>,
     tools_changed: Notify,
     notices: mpsc::Sender<Notice>,
+    notice_queued: Mutex<u64>,
+    notice_done: watch::Sender<u64>,
     /// The answer to the server's `roots/list`, when the client declared roots ([`RpcClient::serve_roots`]).
     roots: std::sync::OnceLock<RootsList>,
 }
@@ -117,9 +122,12 @@ impl RpcClient {
     pub fn start(transport: Arc<dyn Transport>, incoming: IncomingRx) -> Arc<Self> {
         let (closed, _) = watch::channel(None);
         let (notices, queue) = mpsc::channel(NOTICE_QUEUE);
-        mixdog_rt::spawn("mcp.rpc.notify", TaskClass::Work, write_notices(Arc::clone(&transport), queue));
+        let (notice_done, _) = watch::channel(0);
+        mixdog_rt::spawn("mcp.rpc.notify", TaskClass::Work, write_notices(Arc::clone(&transport), queue, notice_done.clone()));
         let client = Arc::new(Self {
             notices,
+            notice_queued: Mutex::new(0),
+            notice_done,
             transport,
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
@@ -237,7 +245,13 @@ impl RpcClient {
     }
 
     fn enqueue(&self, message: Value, sent: Option<oneshot::Sender<Result<(), RpcError>>>) -> Result<(), RpcError> {
-        self.notices.try_send(Notice { message, sent }).map_err(|_| RpcError::Transport("notification queue is full or closed".to_owned(), None))
+        let mut queued = self.notice_queued.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = *queued + 1;
+        self.notices
+            .try_send(Notice { seq, message, sent })
+            .map_err(|_| RpcError::Transport("notification queue is full or closed".to_owned(), None))?;
+        *queued = seq;
+        Ok(())
     }
 
     /// Queues a notification for the writer task and returns; it is never awaited.
@@ -307,13 +321,34 @@ impl RpcClient {
         options: RequestOptions<'_>,
     ) -> Result<Value, RpcError> {
         let idle_for = options.idle_timeout.unwrap_or(FOREVER);
-        let send = self.transport.send(message, CALL);
-        tokio::pin!(send);
-        let mut sent = false;
         let idle = mixdog_rt::time::sleep(idle_for);
         tokio::pin!(idle);
         let total = mixdog_rt::time::sleep(options.max_total.unwrap_or(FOREVER));
         tokio::pin!(total);
+
+        let target = *self.notice_queued.lock().unwrap_or_else(|e| e.into_inner());
+        if *self.notice_done.borrow() < target {
+            let mut done = self.notice_done.subscribe();
+            while *done.borrow_and_update() < target {
+                tokio::select! {
+                    changed = done.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                    result = &mut *rx => {
+                        return result.unwrap_or_else(|_| Err(RpcError::Closed(String::new())));
+                    }
+                    () = cancelled(options.cancel) => return Err(RpcError::Cancelled),
+                    () = &mut idle => return Err(RpcError::IdleTimeout),
+                    () = &mut total => return Err(RpcError::TotalTimeout),
+                }
+            }
+        }
+
+        let send = self.transport.send(message, CALL);
+        tokio::pin!(send);
+        let mut sent = false;
         loop {
             tokio::select! {
                 result = &mut send, if !sent => {
@@ -417,5 +452,42 @@ mod tests {
         // Nothing drains while the caller runs, so the bounded queue fills.
         let refused = (0..NOTICE_QUEUE + 2).map(|_| client.notify("notifications/cancelled", json!({"requestId": 1}))).filter(Result::is_err).count();
         assert_eq!(refused, 2, "the queue holds NOTICE_QUEUE and refuses the rest");
+    }
+
+    struct Recording {
+        sent: Mutex<Vec<String>>,
+        incoming: crate::transport::IncomingTx,
+    }
+
+    #[async_trait]
+    impl Transport for Recording {
+        async fn send(&self, message: Value, _liveness: Liveness) -> Result<(), TransportError> {
+            let method = message["method"].as_str().unwrap_or_default().to_owned();
+            self.sent.lock().unwrap().push(method.clone());
+            if method == "tools/call" && message["params"]["name"] == "second" {
+                let _ = self.incoming.send(Incoming::Message(json!({"jsonrpc": "2.0", "id": message["id"], "result": {"ok": true}})));
+            }
+            Ok(())
+        }
+
+        async fn close(&self) {}
+    }
+
+    #[tokio::test]
+    async fn a_request_after_a_cancel_waits_for_the_cancel_to_reach_the_wire() {
+        let _runtime = mixdog_rt::testing::tokens();
+        let (incoming_tx, incoming) = tokio::sync::mpsc::unbounded_channel();
+        let wire = Arc::new(Recording { sent: Mutex::new(Vec::new()), incoming: incoming_tx });
+        let client = RpcClient::start(wire.clone(), incoming);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let options = RequestOptions { cancel: Some(&cancel), ..RequestOptions::default() };
+        assert_eq!(client.request("tools/call", json!({"name": "first"}), options).await, Err(RpcError::Cancelled));
+        // Issued immediately after the cancel returns, before the notice writer task has been polled.
+        assert_eq!(client.request("tools/call", json!({"name": "second"}), RequestOptions::default()).await, Ok(json!({"ok": true})));
+        let sent = wire.sent.lock().unwrap();
+        let cancel_at = sent.iter().position(|m| m == "notifications/cancelled").expect("cancel reached the wire");
+        let second_at = sent.iter().rposition(|m| m == "tools/call").expect("second request reached the wire");
+        assert!(cancel_at < second_at, "later request overtook cancel on the wire: {sent:?}");
     }
 }
