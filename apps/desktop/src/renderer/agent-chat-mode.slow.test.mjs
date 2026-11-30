@@ -2452,13 +2452,13 @@ test('work handed to a session: a wait with no hand-off line stays in place and 
   assert.equal(transcriptRowVariant(older, 2, new Set()), '');
   await waiting([TASK]);
   assert.deepEqual(lines(), ['Fence fix · Approval needed·Open']);
-  // A later wait report does not drop the earlier visible wait.
+  // A later wait report does not drop the earlier visible wait and does not open a second wait row.
   const withSecond = [...older, handedTaskWait('w2')];
   await show(withSecond);
-  assert.equal(lines().length, 2, 'earlier wait row stays mounted');
-  // A terminal report updates wait rows in place instead of dropping them.
+  assert.equal(lines().length, 1, 'one wait per session: earlier wait row stays mounted, second stays hidden');
+  // A terminal report updates the visible wait row in place instead of dropping it.
   await show([...withSecond, handedTaskEnded('done', 'completed')]);
-  assert.deepEqual(lines(), ['Fence fix · Completed·Open', 'Fence fix · Completed·Open']);
+  assert.deepEqual(lines(), ['Fence fix · Completed·Open']);
   assert.notEqual(await nodeOf(older, 2), null);
 });
 

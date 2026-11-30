@@ -22,6 +22,7 @@ import {
   routineReplyIsQuiet,
   taskReportHidden,
   taskWaitEndedAt,
+  taskWaitPromptAt,
 } from './agent-chat-place';
 import {
   AgentBotFolded,
@@ -35,7 +36,7 @@ import {
   AgentHandoffBlock,
   HandoffQuestionsContext,
   RoomHandoffQuestions,
-  TaskWaitEndedContext,
+  TaskWaitStateContext,
 } from './agent-task-line';
 import { useSessionAttentionIndex } from './session-attention-index';
 import { askUserCardKey, questionCardCallId, splitAskUser } from './ask-user-record';
@@ -506,10 +507,19 @@ export function useConversationRowRenderer({
       });
       const seat: TurnCardsSeat = { cards, placed: false, visualized, revealed, previewContext };
       const waitEnded = taskWaitEndedAt(rows, index);
+      const waitPrompt = taskWaitPromptAt(rows, index);
       const renderedNode = renderRow(row, index, rows, seat);
-      const node = waitEnded
-        ? createElement(TaskWaitEndedContext.Provider, { value: waitEnded }, renderedNode)
-        : renderedNode;
+      const isTaskWaitRow =
+        row._tag === 'AssistantPart' &&
+        row.item.kind === 'notice' &&
+        row.item.routine &&
+        typeof row.item.routine === 'object' &&
+        (row.item.routine as { kind?: unknown; status?: unknown }).kind === 'task' &&
+        (row.item.routine as { kind?: unknown; status?: unknown }).status === 'blocked';
+      const node =
+        renderedNode != null && isTaskWaitRow && (waitEnded !== undefined || !waitPrompt)
+          ? createElement(TaskWaitStateContext.Provider, { value: { ended: waitEnded, prompt: waitPrompt } }, renderedNode)
+          : renderedNode;
       const carded = cards && !seat.placed ? createElement(Fragment, null, node, cards) : node;
       // A room member's handed-off questions, under its newest words.
       const seated = roomQuestionSeatsAt(rows, index, currentAsking);

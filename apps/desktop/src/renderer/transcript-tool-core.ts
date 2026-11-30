@@ -102,20 +102,6 @@ export function toolOutputBasicsOf(item: TranscriptItem): ToolOutputBasics {
   };
 }
 
-export function shouldSuppressFullyFailedToolItem(item: TranscriptItem) {
-  const args = asRecord(item.args);
-  const status = String(args?.status || '').toLowerCase();
-  if ((args?.task_id || args?.taskId) && /^(failed|error|timeout|cancelled|canceled|killed)$/.test(status))
-    return false;
-  const count = Math.max(1, Number(item.count || 1));
-  const completed = Math.max(0, Math.min(count, Number(item.completedCount || (item.result == null ? 0 : count))));
-  const explicit = Number(item.errorCount);
-  let errors = 0;
-  if (Number.isFinite(explicit)) errors = Math.max(0, Math.min(count, Math.floor(explicit)));
-  else if (item.isError) errors = count;
-  return completed >= count && errors >= count && !isHookApprovalDenialToolItem(item) && !toolResultText(item);
-}
-
 /** The diff a phone's copy of a call carries instead of its text: one digest
  *  per file section, computed by the host with `patchSectionDigests`
  *  (`remote-transcript.ts`). Null on a row that holds its diff, or has none. */

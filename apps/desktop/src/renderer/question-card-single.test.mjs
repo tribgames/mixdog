@@ -325,3 +325,80 @@ test('answered ask_user transitions directly into AskUserRecord without collapsi
     await ui.done();
   }
 });
+
+test('ask_user answered on another device or phone holds its slot until the tool result lands', async () => {
+  decisions.length = 0;
+  const approval = { id: 'ap-remote', kind: 'question', toolCallId: 'c-remote', args: { questions } };
+  const base = { sessionId: 's-remote', busy: true };
+  const ui = await mountRows({ ...base, items: [askUser('c-remote', null)], toolApproval: approval });
+  const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
+  try {
+    assert.equal(ui.doc.querySelectorAll('.question-card').length, 1);
+    assert.equal(surfaceCount(), 1);
+
+    // Phone answers: toolApproval clears with toolApprovalResult before ask_user tool result arrives.
+    await ui.show({
+      ...base,
+      items: [askUser('c-remote', null)],
+      toolApproval: null,
+      toolApprovalResult: { id: 'ap-remote', approved: true, device: 'Pixel 9' },
+    });
+    assert.equal(ui.doc.querySelectorAll('.question-card').length, 0);
+    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1, 'slot held as AskUserRecord immediately');
+    assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, 'no raw tool row flash');
+    assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Resolved on another device · from Pixel 9/);
+    assert.equal(surfaceCount(), 1);
+
+    // Tool result finally lands with the phone's actual answer.
+    await ui.show({
+      ...base,
+      items: [askUser('c-remote', 'User has answered your questions: "Which?"="B". You can now continue with these answers in mind.')],
+      toolApproval: null,
+      toolApprovalResult: { id: 'ap-remote', approved: true, device: 'Pixel 9' },
+    });
+    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1);
+    assert.match(ui.doc.querySelector('.ask-user-record').textContent, /\bB\b/);
+    assert.equal(surfaceCount(), 1);
+  } finally {
+    await ui.done();
+  }
+});
+
+test('ask_user ended by Stop holds its slot instead of collapsing before or without a tool result', async () => {
+  decisions.length = 0;
+  const approval = { id: 'ap-stop', kind: 'question', toolCallId: 'c-stop', args: { questions } };
+  const base = { sessionId: 's-stop', busy: true };
+  const ui = await mountRows({ ...base, items: [askUser('c-stop', null)], toolApproval: approval });
+  const surfaceCount = () => ui.doc.querySelectorAll('.question-card, .ask-user-record').length;
+  try {
+    assert.equal(ui.doc.querySelectorAll('.question-card').length, 1);
+    assert.equal(surfaceCount(), 1);
+
+    // User clicks Stop: approval clears and busy drops before any tool result is written.
+    await ui.show({
+      sessionId: 's-stop',
+      busy: false,
+      items: [askUser('c-stop', null)],
+      toolApproval: null,
+      toolApprovalResult: null,
+    });
+    assert.equal(ui.doc.querySelectorAll('.question-card').length, 0);
+    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1, 'slot held on Stop without collapse');
+    assert.equal(ui.doc.querySelectorAll('.tool-activity').length, 0, 'no raw tool row flash on Stop');
+    assert.match(ui.doc.querySelector('.ask-user-record').textContent, /Cancelled/);
+    assert.equal(surfaceCount(), 1);
+
+    // Interruption tool result later arrives: record stays mounted with no dip.
+    await ui.show({
+      sessionId: 's-stop',
+      busy: false,
+      items: [askUser('c-stop', 'User dismissed the question without answering.')],
+      toolApproval: null,
+      toolApprovalResult: null,
+    });
+    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1);
+    assert.equal(surfaceCount(), 1);
+  } finally {
+    await ui.done();
+  }
+});

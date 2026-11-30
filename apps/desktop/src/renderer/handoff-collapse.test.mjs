@@ -21,8 +21,11 @@ window.HTMLElement.prototype.scrollIntoView = () => {};
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { handoffLinesAt } = await import('./agent-chat-place.ts');
-const { AgentHandoffBlock, HandoffQuestionsContext } = await import('./agent-task-line.tsx');
+const { handoffLinesAt, taskReportHidden, taskWaitPromptAt } = await import('./agent-chat-place.ts');
+const { AgentHandoffBlock, AgentTaskLine, HandoffQuestionsContext, TaskWaitStateContext } = await import(
+  './agent-task-line.tsx'
+);
+const { useTranscriptRows } = await import('./use-conversation-rows.ts');
 
 const DAY = new Date(2026, 9, 27, 10, 10).getTime();
 const A = 'sess_daemon_a';
@@ -138,4 +141,168 @@ test('sends to different sessions paint separately', () => {
   const { lines } = paint([round('r1', send('c1', A, 's1')), round('r2', send('c2', B, 's2')), reply]);
   assert.equal(lines.length, 2);
   assert.ok(lines.every((line) => !/×/.test(line)));
+});
+
+const blockedReport = (id, sessionId, name = 'Task work') => ({
+  _tag: 'AssistantPart',
+  key: id,
+  turnKey: `t-${id}`,
+  item: {
+    kind: 'notice',
+    id,
+    routine: { kind: 'task', sessionId, name, status: 'blocked', summary: '' },
+    at: DAY,
+  },
+});
+
+test('without a hand-off line, only one wait and one HandoffQuestion show per session across multiple blocked reports', async () => {
+  const S = 'sess_wait_multi';
+  const pending = {
+    id: 'q-wait-1',
+    name: 'ask_user',
+    kind: 'question',
+    args: { questions: [{ question: 'Proceed?', options: [{ label: 'Yes' }] }] },
+    sessionId: S,
+  };
+
+  // Cold load with two blocked reports: only one wait line and one HandoffQuestion render.
+  const cold = [reply, blockedReport('w-cold-1', S), blockedReport('w-cold-2', S)];
+  assert.equal(taskReportHidden(cold, 1), true, 'older blocked report hidden when loaded together');
+  assert.equal(taskReportHidden(cold, 2), false, 'latest blocked report shown');
+
+  // Sequential live arrival: first wait stays visible, second stays hidden, always 1 HandoffQuestion.
+  const S2 = 'sess_wait_seq';
+  const pending2 = { ...pending, id: 'q-wait-2', sessionId: S2 };
+  const w1 = blockedReport('w-seq-1', S2);
+  const w2 = blockedReport('w-seq-2', S2);
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const renderSeq = (rows) =>
+    React.createElement(
+      HandoffQuestionsContext.Provider,
+      { value: { chatSessionId: 'sess_home_bot', questions: [pending2], agentMode: true } },
+      rows.map((row, index) => {
+        if (row._tag !== 'AssistantPart' || !row.item.routine || taskReportHidden(rows, index)) return null;
+        return React.createElement(
+          TaskWaitStateContext.Provider,
+          { key: row.key, value: { prompt: taskWaitPromptAt(rows, index) } },
+          React.createElement(AgentTaskLine, { routine: row.item.routine })
+        );
+      })
+    );
+  try {
+    await act(async () => root.render(renderSeq([reply, w1])));
+    const firstLine = host.querySelector('.mx-handoff-line');
+    assert.equal(host.querySelectorAll('.mx-handoff-line').length, 1);
+    assert.equal(host.querySelectorAll('.question-card').length, 1);
+
+    await act(async () => root.render(renderSeq([reply, w1, w2])));
+    assert.equal(host.querySelectorAll('.mx-handoff-line').length, 1, 'second wait does not add a second line');
+    assert.equal(host.querySelector('.mx-handoff-line'), firstLine, 'first wait line stays mounted');
+    assert.equal(host.querySelectorAll('.question-card').length, 1, 'still only one HandoffQuestion');
+    assert.equal(taskReportHidden([reply, w1, w2], 1), false);
+    assert.equal(taskReportHidden([reply, w1, w2], 2), true);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('loading an older page with the hand-off line never hides an already-visible wait row or duplicates HandoffQuestion', async () => {
+  const S = 'sess_wait_paged';
+  const pending = {
+    id: 'q-paged-1',
+    name: 'ask_user',
+    kind: 'question',
+    args: { questions: [{ question: 'Ship?', options: [{ label: 'Yes' }] }] },
+    sessionId: S,
+  };
+  const waitItem = () => ({
+    kind: 'notice',
+    id: 'w-paged-2',
+    routine: { kind: 'task', sessionId: S, name: 'Paged task', status: 'blocked', summary: '' },
+    at: DAY + 20,
+  });
+  const olderWaitItem = () => ({
+    kind: 'notice',
+    id: 'w-paged-1',
+    routine: { kind: 'task', sessionId: S, name: 'Paged task', status: 'blocked', summary: '' },
+    at: DAY + 10,
+  });
+  const olderReply = () => ({ kind: 'assistant', id: 'a-old', text: 'Handed off', at: DAY + 5 });
+  const tailReply = () => ({ kind: 'assistant', id: 'a-tail', text: 'Waiting', at: DAY + 15 });
+  const handoffCall = () => send('c-old', S, 's-old');
+
+  let latestRows = [];
+  function Harness({ items }) {
+    const { transcriptRows } = useTranscriptRows({
+      identity: 'sess_paged_wait_test',
+      sessionKey: 'sess_paged_wait_test',
+      settledItems: items,
+      settledRowItems: items,
+      failedTurnKeys: [],
+      precomputedTurnKeys: null,
+      pendingItems: [],
+      liveItem: null,
+      busy: false,
+      commandBusy: false,
+      commandActivityVisible: false,
+      optimisticActivityStartedAt: 0,
+    });
+    latestRows = transcriptRows;
+    return React.createElement(
+      HandoffQuestionsContext.Provider,
+      { value: { chatSessionId: 'sess_paged_wait_test', questions: [pending], agentMode: true } },
+      transcriptRows.map((row, index) => {
+        const block = handoffLinesAt(transcriptRows, index);
+        const waitHidden = taskReportHidden(transcriptRows, index);
+        const routine = row._tag === 'AssistantPart' ? row.item.routine : null;
+        return React.createElement(
+          React.Fragment,
+          { key: row.key },
+          routine && !waitHidden
+            ? React.createElement(
+                TaskWaitStateContext.Provider,
+                { value: { prompt: taskWaitPromptAt(transcriptRows, index) } },
+                React.createElement(AgentTaskLine, { routine })
+              )
+            : null,
+          block.length ? React.createElement(AgentHandoffBlock, { handoffs: block }) : null
+        );
+      })
+    );
+  }
+
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    // 1. Initial tail page: hand-off line is not loaded yet, so w-paged-2 shows.
+    await act(async () => root.render(React.createElement(Harness, { items: [tailReply(), waitItem()] })));
+    const waitIndexBefore = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'w-paged-2');
+    assert.equal(taskReportHidden(latestRows, waitIndexBefore), false, 'wait shows on tail page');
+    assert.equal(host.querySelectorAll('.question-card').length, 1);
+
+    // 2. Older page loads as a fresh snapshot (cloned items) prepending hand-off + earlier blocked wait.
+    await act(async () =>
+      root.render(
+        React.createElement(Harness, {
+          items: [handoffCall(), olderReply(), olderWaitItem(), tailReply(), waitItem()],
+        })
+      )
+    );
+    const waitIndexAfter = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'w-paged-2');
+    const olderWaitIndex = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'w-paged-1');
+    assert.equal(taskReportHidden(latestRows, waitIndexAfter), false, 'already-visible wait does not hide on page load');
+    assert.equal(taskReportHidden(latestRows, olderWaitIndex), true, 'older unloaded wait stays hidden');
+    assert.equal(
+      host.querySelectorAll('.question-card').length,
+      1,
+      'older hand-off line does not render a duplicate HandoffQuestion'
+    );
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });

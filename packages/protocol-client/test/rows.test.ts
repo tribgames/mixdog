@@ -118,6 +118,60 @@ test('an imported Skill run, finished and counted with no result body, stays sho
   );
 });
 
+test('provisional live tool calls take no merged row or aggregate card until committed, so withdrawal drops no row', () => {
+  const liveCall = (id: string, name: string, input: Obj, provisional: boolean, status = 'inProgress'): Obj => ({
+    type: 'toolCall',
+    id,
+    name,
+    input,
+    meta: { status, at: 1, ...(provisional ? { ext: { provisional: true } } : {}) },
+    run: { live: true, callId: id },
+  });
+  const prompt: Obj = { type: 'userMessage', id: 'u1', content: [{ type: 'text', text: 'check' }], meta: { at: 1 } };
+  const provRead = liveCall('c-read', 'read', { file_path: 'a.ts' }, true);
+  const provEdit = liveCall('c-edit', 'edit', { file_path: 'a.ts' }, true);
+  const provShell = liveCall('c-shell', 'shell', { command: 'pwd' }, true);
+  const provAgent = liveCall('c-agent', 'agent', { prompt: 'sub' }, true);
+
+  // Through the real rowsOf -> mergeToolRows path, provisional bucketed and standalone calls add no card.
+  const merged = mergeToolRows([prompt, provRead, provEdit, provShell, provAgent].flatMap(rowsOf));
+  assert.deepEqual(
+    merged.map((row) => row.id),
+    ['u1'],
+    'provisional read/edit/shell/agent calls never form an __aggregate__ or standalone card'
+  );
+
+  // Through sessionReducer + desktopSessionState: starting provisional calls, withdrawing them, and turn/completed never dip row count.
+  let fold = sessionReducer.initial({ thread: { id: 't-prov' }, state: {}, items: [prompt] });
+  assert.equal((desktopSessionState(fold, []).items as Obj[]).length, 1);
+  fold = sessionReducer.apply(fold, { method: 'item/started', params: { turnId: 't1', item: provRead } });
+  fold = sessionReducer.apply(fold, { method: 'item/started', params: { turnId: 't1', item: provShell } });
+  assert.deepEqual(
+    (desktopSessionState(fold, []).items as Obj[]).map((row) => row.id),
+    ['u1'],
+    'provisional live calls are absent from desktopSessionState'
+  );
+  fold = sessionReducer.apply(fold, {
+    method: 'item/completed',
+    params: {
+      turnId: 't1',
+      item: { ...provRead, meta: { status: 'interrupted', at: 2, ext: { withdrawn: true } } },
+    },
+  });
+  fold = sessionReducer.apply(fold, { method: 'turn/completed', params: { turnId: 't1' } });
+  assert.deepEqual(
+    (desktopSessionState(fold, []).items as Obj[]).map((row) => row.id),
+    ['u1'],
+    'withdrawing provisional calls drops no row'
+  );
+
+  // Once committed (no provisional flag), rowsOf -> mergeToolRows emits the live card.
+  const committed = mergeToolRows([prompt, liveCall('c-read', 'read', { file_path: 'a.ts' }, false)].flatMap(rowsOf));
+  assert.equal(committed.length, 2);
+  assert.equal(committed[1]?.kind, 'tool');
+  assert.equal(committed[1]?.name, '__aggregate__');
+});
+
 test('a run notice or compaction marker inside a run of calls stays in chronological emission order', () => {
   const notice = {
     type: 'statusRow',

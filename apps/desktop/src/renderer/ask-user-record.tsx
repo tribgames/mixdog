@@ -184,7 +184,16 @@ function LoginRecord({ url, done }: { url: string; done: boolean }) {
 }
 
 /** An answered ask_user call, kept in the transcript as the card it was, picks marked. */
-export function AskUserRecord({ item }: { item: TranscriptItem }) {
+export function AskUserRecord({
+  item,
+  pendingNote,
+  pendingTone,
+}: {
+  item: TranscriptItem;
+  /** Optimistic settlement note while the tool result is still in flight (e.g. answered on another device or cancelled). */
+  pendingNote?: string;
+  pendingTone?: 'done';
+}) {
   const result = String(toolActivityResultValue(item) ?? '');
   const args = askUserArgs(item);
   const handoff = asRecord(args?.handoff);
@@ -193,7 +202,7 @@ export function AskUserRecord({ item }: { item: TranscriptItem }) {
     .map((entry) => asRecord(entry))
     .filter((entry): entry is Record<string, unknown> => Boolean(entry));
   const { reply } = askUserChatReply(result);
-  const note = closedNote(result);
+  const note = pendingNote ?? closedNote(result);
   const parsed = askUserAnswers(result);
   const rows = questions.map((question) => {
     const text = String(question.question ?? '');
@@ -207,13 +216,14 @@ export function AskUserRecord({ item }: { item: TranscriptItem }) {
   const single = rows.length === 1;
   let title = note ? t('Agent question') : t('{{count}} questions answered', { count: rows.length });
   if (single) title = rows[0].text;
-  // A chat reply stands for the unpicked questions: only picks are listed.
-  const shown = reply ? rows.filter((row) => row.answers.length > 0) : rows;
+  // A chat reply stands for the unpicked questions; a pending remote/cancelled hold waits for the tool result's answers.
+  const shown = pendingNote ? [] : reply ? rows.filter((row) => row.answers.length > 0) : rows;
+  const doneTone = pendingNote ? pendingTone === 'done' : !note;
   return (
     <section className="ask-user-record" aria-label={t('Agent question')}>
       <div className="question-head">
-        <span className="question-icon" data-tone={note ? undefined : 'done'} aria-hidden="true">
-          {note ? '?' : '✓'}
+        <span className="question-icon" data-tone={doneTone ? 'done' : undefined} aria-hidden="true">
+          {doneTone ? '✓' : '?'}
         </span>
         <span className="question-title">
           <strong className="ask-user-record-title">{title}</strong>

@@ -153,6 +153,26 @@ export function useConversationApprovals(
     args: unknown;
     result: string;
   } | null>(null);
+  // The last live pending question in this session, and a synchronous hold for any non-local end (answered on another
+  // device/phone, timed out, or ended by Stop) so the slot never collapses for a frame while waiting on the tool result.
+  const lastLiveQuestion = useRef<{
+    sessionId: string;
+    approvalId: string;
+    callId: string;
+    args: unknown;
+  } | null>(null);
+  const heldEndedQuestion = useRef<{
+    sessionId: string;
+    approvalId: string;
+    callId: string;
+    args: unknown;
+  } | null>(null);
+  if (lastLiveQuestion.current && lastLiveQuestion.current.sessionId !== decidedSessionId) {
+    lastLiveQuestion.current = null;
+  }
+  if (heldEndedQuestion.current && heldEndedQuestion.current.sessionId !== decidedSessionId) {
+    heldEndedQuestion.current = null;
+  }
   useEffect(() => {
     if (!localAnsweredQuestion) return;
     if (
@@ -162,11 +182,6 @@ export function useConversationApprovals(
       setLocalAnsweredQuestion(null);
     }
   }, [localAnsweredQuestion, decidedSessionId, items]);
-  useEffect(() => {
-    if (!localAnsweredQuestion) return;
-    const timer = window.setTimeout(() => setLocalAnsweredQuestion(null), RETIRED_APPROVAL_MS);
-    return () => window.clearTimeout(timer);
-  }, [localAnsweredQuestion]);
   // The drafts belong to one approval: a new one starts empty.
   const draftsApprovalId = useRef('');
   if (draftsApprovalId.current !== String(pendingApproval?.id ?? '')) {
@@ -243,6 +258,13 @@ export function useConversationApprovals(
       // second answer, and the picks are spent.
       questionDrafts.current = [];
     } else if (questions) {
+      lastLiveQuestion.current = {
+        sessionId: decidedSessionId,
+        approvalId: String(pendingApproval.id ?? ''),
+        callId: askUserCardKey(items, String(pendingApproval.toolCallId ?? '')) ?? '',
+        args: pendingApproval.args,
+      };
+      heldEndedQuestion.current = null;
       questionCard = (
         <QuestionCard
           key={approvalInstanceKey(pendingApproval.id)}
@@ -286,6 +308,8 @@ export function useConversationApprovals(
     localAnsweredQuestion.sessionId === decidedSessionId &&
     hasWaitingAskUser(items, localAnsweredQuestion.callId)
   ) {
+    lastLiveQuestion.current = null;
+    heldEndedQuestion.current = null;
     questionCard = (
       <AskUserRecord
         item={{
@@ -299,6 +323,42 @@ export function useConversationApprovals(
         }}
       />
     );
+  }
+  if (!questionCard) {
+    const candidate = heldEndedQuestion.current ?? lastLiveQuestion.current;
+    if (candidate && candidate.sessionId === decidedSessionId && hasWaitingAskUser(items, candidate.callId)) {
+      heldEndedQuestion.current = candidate;
+      lastLiveQuestion.current = null;
+      const resolved =
+        snapshot.toolApprovalResult && String(snapshot.toolApprovalResult.id ?? '') === candidate.approvalId
+          ? snapshot.toolApprovalResult
+          : null;
+      const elsewhere = answeredElsewhere?.id === candidate.approvalId ? answeredElsewhere : null;
+      const item: TranscriptItem = {
+        kind: 'tool',
+        id: candidate.approvalId,
+        callId: candidate.callId || undefined,
+        name: 'ask_user',
+        args: candidate.args,
+        result: resolved?.expired === true ? 'User did not answer in time.' : '',
+        status: 'done',
+      };
+      if (resolved?.approved === true || elsewhere) {
+        const device = resolved?.device || elsewhere?.device || '';
+        const pendingNote =
+          device && isOtherDevice(device, viewerDevice)
+            ? `${t('Resolved on another device')} · ${t('from {{device}}', { device })}`
+            : t('Resolved on another device');
+        questionCard = <AskUserRecord item={item} pendingNote={pendingNote} pendingTone="done" />;
+      } else if (resolved?.expired === true) {
+        questionCard = <AskUserRecord item={item} />;
+      } else {
+        questionCard = <AskUserRecord item={item} pendingNote={!snapshot.busy ? t('Cancelled') : undefined} />;
+      }
+    } else {
+      heldEndedQuestion.current = null;
+      lastLiveQuestion.current = null;
+    }
   }
   const { answerHint, relay, wrapSubmit } = useRelayedQuestion(snapshot, Boolean(pendingApproval), routeSessionIdRef, {
     dismiss: dismissQuestion,

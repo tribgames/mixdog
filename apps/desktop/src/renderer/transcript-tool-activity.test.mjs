@@ -2389,48 +2389,49 @@ test('a live tool call that fails with empty output stays visible instead of van
   assert.equal(storedRows.length, liveRows.length);
 });
 
-test('uncommitted provisional tool calls add no row until committed so withdrawal at turn end drops no row', async () => {
+test('uncommitted provisional tool calls add no row through rowsOf + mergeToolRows until committed so withdrawal drops no row', async () => {
+  const { rowsOf, mergeToolRows } = await import('../../../../packages/protocol-client/src/rows.ts');
   const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
-  const prompt = { kind: 'user', id: 'u-prov', text: 'check files' };
-  const provisional = {
-    kind: 'tool',
-    id: 'call:prov-1',
+  const promptItem = { type: 'userMessage', id: 'u-prov', content: [{ type: 'text', text: 'check files' }], meta: { at: 1 } };
+  const provisionalRead = {
+    type: 'toolCall',
+    id: 'call:prov-read',
     name: 'read',
-    args: { file_path: 'a.ts' },
-    provisional: true,
+    input: { file_path: 'a.ts' },
+    meta: { status: 'inProgress', at: 2, ext: { provisional: true } },
+    run: { live: true, callId: 'call:prov-read' },
   };
-  const committed = {
-    kind: 'tool',
-    id: 'call:prov-1',
+  const provisionalShell = {
+    type: 'toolCall',
+    id: 'call:prov-shell',
+    name: 'shell',
+    input: { command: 'ls' },
+    meta: { status: 'inProgress', at: 3, ext: { provisional: true } },
+    run: { live: true, callId: 'call:prov-shell' },
+  };
+  const committedRead = {
+    type: 'toolCall',
+    id: 'call:prov-read',
     name: 'read',
-    args: { file_path: 'a.ts' },
+    input: { file_path: 'a.ts' },
+    meta: { status: 'inProgress', at: 2 },
+    run: { live: true, callId: 'call:prov-read' },
   };
-  const before = projectSettledTranscriptRows({
-    sessionKey: 's-prov',
-    items: [prompt],
-    turnKeys: ['t1'],
-    failedTurns: new Set(),
-  }).rows;
-  const streaming = projectSettledTranscriptRows({
-    sessionKey: 's-prov',
-    items: [prompt, provisional],
-    turnKeys: ['t1', 't1'],
-    failedTurns: new Set(),
-  }).rows;
-  const withdrawn = projectSettledTranscriptRows({
-    sessionKey: 's-prov',
-    items: [prompt],
-    turnKeys: ['t1'],
-    failedTurns: new Set(),
-  }).rows;
-  assert.equal(streaming.length, before.length, 'provisional tool call takes no row');
-  assert.equal(withdrawn.length, streaming.length, 'withdrawing provisional tool call drops no row');
+  const project = (coreItems) => {
+    const merged = mergeToolRows(coreItems.flatMap((entry) => rowsOf(entry)));
+    return projectSettledTranscriptRows({
+      sessionKey: 's-prov',
+      items: merged,
+      turnKeys: merged.map(() => 't1'),
+      failedTurns: new Set(),
+    }).rows;
+  };
+  const before = project([promptItem]);
+  const streaming = project([promptItem, provisionalRead, provisionalShell]);
+  const withdrawn = project([promptItem]);
+  assert.equal(streaming.length, before.length, 'provisional live tool calls take no merged or projected row');
+  assert.equal(withdrawn.length, streaming.length, 'withdrawing provisional tool calls drops no row');
 
-  const settled = projectSettledTranscriptRows({
-    sessionKey: 's-prov',
-    items: [prompt, committed],
-    turnKeys: ['t1', 't1'],
-    failedTurns: new Set(),
-  }).rows;
+  const settled = project([promptItem, committedRead]);
   assert.equal(settled.filter((row) => row._tag === 'ToolActivity').length, 1, 'committed tool call renders once');
 });

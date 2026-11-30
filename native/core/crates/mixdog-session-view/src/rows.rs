@@ -673,7 +673,10 @@ pub fn merge_tool_rows_steps(rows: &[RowRef<'_>], mut yield_point: impl FnMut())
             yield_point();
         }
         let value = item.value;
-        if text(fld(Some(value), "kind")) == "tool" && is_transcript_hidden_tool_item(value) {
+        if text(fld(Some(value), "kind")) == "tool"
+            && (fld(Some(value), "provisional") == Some(&Value::Bool(true))
+                || (fld(Some(value), "imported") != Some(&Value::Bool(true)) && is_transcript_hidden_tool_item(value)))
+        {
             continue;
         }
         let live = item.live;
@@ -1817,5 +1820,54 @@ mod tests {
     fn hidden_control_tools_and_task_waits_give_no_row() {
         assert!(row_of(&json!({ "type": "toolCall", "id": "t", "name": "todo", "input": {}, "meta": { "status": "completed" } })).is_none());
         assert!(row_of(&json!({ "type": "toolCall", "id": "t", "name": "task", "input": { "action": "wait" }, "meta": { "status": "completed" } })).is_none());
+    }
+
+    #[test]
+    fn pending_and_builtin_skill_calls_and_provisional_tools_hide_in_merge_while_user_and_imported_skills_show() {
+        let skill = |id: &str, status: &str, output: Option<&str>, live: bool| {
+            let mut item = json!({
+                "type": "toolCall",
+                "id": id,
+                "name": "Skill",
+                "input": { "name": "pdf" },
+                "meta": { "status": status, "at": 1 },
+                "run": { "live": live, "callId": id },
+            });
+            if let Some(out) = output {
+                item["output"] = json!(out);
+            }
+            item
+        };
+        assert!(merged(&[skill("s-pend", "inProgress", None, true)]).is_empty());
+        assert!(merged(&[skill("s-bi", "completed", Some("Loaded built-in skill: pdf"), true)]).is_empty());
+        assert!(merged(&[skill("s-int", "interrupted", None, false)]).is_empty());
+        let user_skill = merged(&[skill("s-user", "completed", Some("Loaded skill: mine"), true)]);
+        assert_eq!(user_skill.len(), 1);
+        let failed_skill = merged(&[skill("s-fail", "failed", Some("Error: unknown skill"), true)]);
+        assert_eq!(failed_skill.len(), 1);
+
+        let marker = "[ran tools: Skill ×1]";
+        let imported = json!({
+            "type": "agentMessage",
+            "id": "imp-skill",
+            "text": marker,
+            "importedToolRuns": [{ "start": 0, "end": marker.len(), "tools": [{ "name": "Skill", "count": 1 }] }],
+            "meta": { "at": 1 },
+        });
+        let imported_rows = rows_of(&imported);
+        let imported_refs: Vec<RowRef<'_>> = imported_rows.iter().map(Row::as_ref).collect();
+        let imported_merged = merge_tool_rows(&imported_refs);
+        assert_eq!(imported_merged.len(), 1);
+        assert_eq!(imported_merged[0]["name"], "Skill");
+
+        let provisional_read = json!({
+            "type": "toolCall",
+            "id": "p-read",
+            "name": "read",
+            "input": { "file_path": "a.ts" },
+            "meta": { "status": "inProgress", "at": 1, "ext": { "provisional": true } },
+            "run": { "live": true, "callId": "p-read" },
+        });
+        assert!(merged(&[provisional_read]).is_empty());
     }
 }

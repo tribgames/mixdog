@@ -456,8 +456,9 @@ function toolMetaField(value: unknown): Obj {
   };
 }
 
-/** A tool row the transcript does not show: a control tool, a task wait, a pending/unanswered skill call or a built-in skill
- * load, a `call_tool` bridge request judged as the tool it runs. Imported runs carry counts only (never results) and stay shown. */
+/** A tool row the transcript does not show: an uncommitted provisional call, a control tool, a task wait, a pending/unanswered
+ * skill call or a built-in skill load, a `call_tool` bridge request judged as the tool it runs. Imported runs carry counts only
+ * (never results) and stay shown. */
 export function isTranscriptHiddenToolRow(row: {
   name?: unknown;
   args?: unknown;
@@ -465,7 +466,9 @@ export function isTranscriptHiddenToolRow(row: {
   count?: unknown;
   completedCount?: unknown;
   imported?: unknown;
+  provisional?: unknown;
 }): boolean {
+  if (row.provisional === true) return true;
   const target = node.toolCallDisplayIdentity(row.name, row.args);
   if (
     node.isTranscriptHiddenControlToolName(target.name) ||

@@ -128,8 +128,8 @@ export function useHandoffTarget(sessionId: string, agentId: string, fallback: s
   return { member, name: member?.name ?? title, waiting, asking };
 }
 
-/** Terminal status for a visible task-wait row whose session later ended. */
-export const TaskWaitEndedContext = createContext<TerminalTaskStatus | undefined>(undefined);
+/** State for a visible task-wait row: terminal status once ended, and whether it carries the session's question card. */
+export const TaskWaitStateContext = createContext<{ ended?: TerminalTaskStatus; prompt: boolean }>({ prompt: true });
 
 /** One faint line: the dot (accent while the session works, amber while it
  *  waits for approval, steady once ended), the target and what it was handed,
@@ -235,7 +235,7 @@ function AgentTaskWait({ routine }: { routine: Record<string, unknown> }) {
   const sessionId = String(routine.sessionId || '');
   const agentId = typeof routine.agentId === 'string' ? routine.agentId : '';
   const { member, name, waiting, asking } = useHandoffTarget(sessionId, agentId, String(routine.name || ''));
-  const ended = useContext(TaskWaitEndedContext);
+  const { ended, prompt } = useContext(TaskWaitStateContext);
   return (
     <>
       <HandoffLineView
@@ -246,7 +246,7 @@ function AgentTaskWait({ routine }: { routine: Record<string, unknown> }) {
         asking={asking}
         ended={ended}
       />
-      <HandoffQuestion sessionId={sessionId} />
+      {prompt && <HandoffQuestion sessionId={sessionId} />}
     </>
   );
 }

@@ -54,9 +54,9 @@ pub fn is_transcript_skill_tool_name(name: &str) -> bool {
     matches!(normalize_transcript_tool_name(name).as_str(), "skill" | "skill_view" | "use_skill" | "skill_execute")
 }
 
-/// `isTranscriptHiddenToolItem`: a settled tool item (name and result) the transcript must not show. Skill loads are visible
-/// cards EXCEPT for built-in skills: those ride a built-in feature whose own card (Browser Use, Document work, ...) follows
-/// immediately, so the skill card would only repeat it.
+/// `isTranscriptHiddenToolItem`: a tool item (name and result) the transcript must not show. Control tools hide by name;
+/// skill calls stay hidden until a non-empty, non-built-in result is known (a user skill or failure), so pending and
+/// unanswered calls never flash before a built-in load (`Loaded built-in skill: …`) settles.
 pub fn is_transcript_hidden_tool_item(item: &Value) -> bool {
     if !truthy(Some(item)) {
         return false;
@@ -65,7 +65,12 @@ pub fn is_transcript_hidden_tool_item(item: &Value) -> bool {
     if is_transcript_hidden_control_tool_name(&name) {
         return true;
     }
-    is_transcript_skill_tool_name(&name) && BUILTIN_SKILL_RESULT.is_match(js_trim(&text_of(field(item, "result"))))
+    if !is_transcript_skill_tool_name(&name) {
+        return false;
+    }
+    let result = text_of(field(item, "result"));
+    let trimmed = js_trim(&result);
+    trimmed.is_empty() || BUILTIN_SKILL_RESULT.is_match(trimmed)
 }
 
 /// `CONTROL_MARKER_RE.test(text)`.
@@ -95,10 +100,14 @@ mod tests {
 
     #[test]
     fn a_builtin_skill_load_is_hidden_but_a_user_skill_is_not() {
+        assert!(is_transcript_hidden_tool_item(&json!({ "name": "skill" })));
+        assert!(is_transcript_hidden_tool_item(&json!({ "name": "Skill", "result": "   \n\t " })));
         assert!(is_transcript_hidden_tool_item(&json!({ "name": "skill", "result": "Loaded built-in skill: browser" })));
         assert!(!is_transcript_hidden_tool_item(&json!({ "name": "skill", "result": "Loaded skill: mine" })));
+        assert!(!is_transcript_hidden_tool_item(&json!({ "name": "skill_view", "result": "Error: unknown skill" })));
         assert!(is_transcript_hidden_tool_item(&json!({ "name": "react" })));
         assert!(!is_transcript_hidden_tool_item(&json!(null)));
+        assert!(!is_transcript_hidden_tool_item(&json!({ "name": "read" })));
         assert!(!is_transcript_hidden_tool_item(&json!({ "name": "read", "result": "Loaded built-in skill: x" })));
     }
 
