@@ -3082,10 +3082,13 @@ async fn a_blob_whose_frame_was_rolled_back_stays_published() {
 async fn open_reads_a_bounded_tail_and_rotation_starts_with_a_checkpoint() {
     use crate::schema::frame::*;
     let env = Env::new();
+    let rotate_at = REVERSE_SCAN_MAX + 2 * CHECKPOINT_EVERY;
     let mut w = env.create("s1", None).await;
-    // ~70 MiB of history in ~2 MiB batches: checkpoints every 1 MiB and one rotation.
+    w.set_rotate_at(rotate_at);
+    // Write past REVERSE_SCAN_MAX in ~2 MiB batches so log.000000 exceeds the read bound before rotating.
     let (mut n, mut built, mut committed) = (0, std::time::Duration::ZERO, std::time::Duration::ZERO);
-    while env.dir("s1").join(log_name(1)).metadata().is_err() || n < 340 {
+    let mut before_rotation_read = None;
+    while env.dir("s1").join(log_name(1)).metadata().is_err() {
         let at = std::time::Instant::now();
         let batch = (0..10).map(|i| big_item(&format!("i{}", n + i))).collect();
         built += at.elapsed();
@@ -3093,12 +3096,22 @@ async fn open_reads_a_bounded_tail_and_rotation_starts_with_a_checkpoint() {
         let at = std::time::Instant::now();
         w = env.commit(w, batch).await.0;
         committed += at.elapsed();
+        if env.dir("s1").join(log_name(1)).metadata().is_err()
+            && std::fs::metadata(env.dir("s1").join(log_name(0))).unwrap().len() > REVERSE_SCAN_MAX + MAX_FRAME_LEN as u64 + 1
+        {
+            before_rotation_read = Some((n, env.reopen("s1").await));
+        }
     }
     eprintln!("{n} items: built in {built:?}, committed in {committed:?}");
     drop(w);
+    let (before_n, before) = before_rotation_read.expect("log.000000 exceeded REVERSE_SCAN_MAX before rotating");
+    assert_eq!((before.status, before.fold.rows), (LogStatus::Clean, before_n as u64));
+    assert!(before.bytes_read <= REVERSE_SCAN_MAX + MAX_FRAME_LEN as u64 + 1, "{}", before.bytes_read);
+    assert!(before.bytes_read <= 5 * 1024 * 1024 + MAX_FRAME_LEN as u64, "SM §11.8: ≤ 5 MiB + state");
+
     let files = list_logs(&env.dir("s1")).unwrap();
     assert_eq!(files, [0, 1]);
-    assert!(std::fs::metadata(env.dir("s1").join(log_name(0))).unwrap().len() <= ROTATE_AT);
+    assert!(std::fs::metadata(env.dir("s1").join(log_name(0))).unwrap().len() <= rotate_at);
     // The rotated file starts with a checkpoint frame (its header names the ordinal).
     let bytes = std::fs::read(env.dir("s1").join(log_name(1))).unwrap();
     let ordinal = u64::from_str_radix(std::str::from_utf8(&bytes[..ORDINAL_DIGITS]).unwrap(), 16).unwrap();

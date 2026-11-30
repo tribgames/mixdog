@@ -1048,6 +1048,7 @@ pub struct LogWriter {
     /// The current file is a group file (FORMAT.md §1): nothing is appended to it; the next batch
     /// starts the next file.
     sealed: bool,
+    rotate_at: u64,
 }
 
 impl std::fmt::Debug for LogWriter {
@@ -1094,6 +1095,7 @@ impl LogWriter {
             since_anchor: buf.len() as u64,
             last_is_anchor: true,
             sealed: false,
+            rotate_at: ROTATE_AT,
         };
         Ok((writer, BatchAck { positions: vec![pos], projection }))
     }
@@ -1128,7 +1130,13 @@ impl LogWriter {
             since_anchor: opened.committed_end - opened.anchor_offset,
             sealed: opened.group_file,
             last_is_anchor: opened.last_is_anchor,
+            rotate_at: ROTATE_AT,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rotate_at(&mut self, bytes: u64) {
+        self.rotate_at = bytes;
     }
 
     pub fn state(&self) -> &WriterState {
@@ -1274,9 +1282,9 @@ impl LogWriter {
         // is ever appended to a group file: the batch after it starts the next file.
         let group_file = batch.len() > 1 && batch_len > GROUP_IN_PLACE_MAX;
         let due = force_checkpoint || group_file || self.sealed || self.since_anchor >= CHECKPOINT_EVERY;
-        let mut checkpoint = if due || end + batch_len > ROTATE_AT { Some(self.encode_checkpoint()?) } else { None };
+        let mut checkpoint = if due || end + batch_len > self.rotate_at { Some(self.encode_checkpoint()?) } else { None };
         let cp_len = checkpoint.as_ref().map_or(0, |c| c.frame_len() as u64);
-        let rotate = group_file || self.sealed || end + cp_len + batch_len > ROTATE_AT;
+        let rotate = group_file || self.sealed || end + cp_len + batch_len > self.rotate_at;
         if !rotate && !due {
             checkpoint = None;
         }

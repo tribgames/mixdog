@@ -83,6 +83,7 @@ fn any_current_family_evidence_wins_without_union_or_stale_backup_import() {
 
 #[test]
 fn every_adoption_fault_resumes_without_losing_either_family() {
+    mixdog_store::fsio::elide_syncs();
     let baseline = tempfile::tempdir().unwrap();
     seed(baseline.path());
     put(baseline.path(), "userdata", "ssh-hosts.json", b"current opaque bytes");
