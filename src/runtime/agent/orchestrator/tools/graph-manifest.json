@@ -1,30 +1,30 @@
 {
-  "version": "0.1.36",
+  "version": "0.1.37",
   "_comment": "Synced from immutable graph-v release assets.",
   "assets": {
     "darwin-arm64": {
-      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.36/mixdog-graph-darwin-arm64",
-      "sha256": "7df7635f0cec7b6c9c3a517fdb7019b124afa1e5285a91ecbcadac7fd1fcab42"
+      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.37/mixdog-graph-darwin-arm64",
+      "sha256": "00dfb8c860bd737a8e46e4fb0414d87f48e0c7fffa21aee75b9d7e4709e5ef40"
     },
     "darwin-x64": {
-      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.36/mixdog-graph-darwin-x64",
-      "sha256": "7b32cab3bd57875b78334175c424d610ab25022e8c8d0a86ef92b8797c0eafe7"
+      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.37/mixdog-graph-darwin-x64",
+      "sha256": "de65ad678350c1816513a8ec37f84f0dc63a651020fda798638a0a967e160d58"
     },
     "linux-arm64": {
-      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.36/mixdog-graph-linux-arm64",
-      "sha256": "b5533ad49e766752964b9b7087287c76e9e20c2749ddfe41169428eea5bda7ea"
+      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.37/mixdog-graph-linux-arm64",
+      "sha256": "7403f656e7cd9f0165914f087067df61f78bb48412c7c5bb9f4ca624b0bd14a6"
     },
     "linux-x64": {
-      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.36/mixdog-graph-linux-x64",
-      "sha256": "04d656e6bac7485c917b68bb1f8157d23f549174abcfe7c16db7a41032d9cfd9"
+      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.37/mixdog-graph-linux-x64",
+      "sha256": "a04bbcfc2a266fe4bc64d7af54fb84000611a9343a785d01e242a4fe20182140"
     },
     "win32-arm64": {
-      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.36/mixdog-graph-win32-arm64.exe",
-      "sha256": "c2d8ab0b19e5b09e9952aa01acfc6b72dd306d446198b7f3ab94b625fede83ea"
+      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.37/mixdog-graph-win32-arm64.exe",
+      "sha256": "29fd70ca4aff983adebeeac2ab7873049da629efde53853bbfc688b18ad37977"
     },
     "win32-x64": {
-      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.36/mixdog-graph-win32-x64.exe",
-      "sha256": "2621866ffb87457ba3861ae9082af5ae370b58e2cc64e1fa9706f4c9d92452ec"
+      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.37/mixdog-graph-win32-x64.exe",
+      "sha256": "3e97020e514e44859519fe73ade228be88a1c8955d0b1e426f9308bd694d59d9"
     }
   }
 }
