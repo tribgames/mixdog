@@ -62,12 +62,12 @@ export const SYSTEMS = [
     maxLegs: 3,
   },
   // The Windows archive is built on the project's own PC (twenty cores; the hosted runner's four took 24-29 minutes), at
-  // D:\a\mixdog\mixdog, the hosted runner's own checkout path. Its tests stay on hosted runners, six legs side by side:
-  // one leg on the PC after the build took 13 minutes (run 46485022716), and hosted Windows runners are to be had.
+  // D:\a\mixdog\mixdog, the hosted runner's own checkout path.
   {
     os: 'windows',
     runner: 'windows-2022',
     buildRunner: 'mixdog-pc',
+    testsOnBuildRunner: true,
     nextest: 'windows-tar',
     exe: '.exe',
     maxLegs: 6,
