@@ -172,7 +172,7 @@ type ScrollVerdict = 'pin' | 'unpin' | 'restore' | 'none';
  * What one scroll observation means for follow.
  *
  * Only the reader leaves the end: a pinned viewport that moved up past the end tolerance is a leave when an upward
- * input of theirs is behind the move (a wheel notch, a key, a travelled finger or its fling, a dragged thumb, a
+ * input of theirs has carried it more than the tolerance from where follow last held it (a wheel notch, a key, a travelled finger or its fling, a dragged thumb, a
  * selection dragged above the view). An upward move nothing of theirs explains (a clamp to a shrunken extent, a
  * zoom's rounding) is never theirs: it is put back. A move down onto the end tolerance that the timeline did not
  * write, with no input of theirs in flight, is the reader coming back.
@@ -183,6 +183,9 @@ export function judgeScrollEvent(input: {
   top: number;
   /** Distance from the end after this move. */
   distance: number;
+  /** How far above the offset follow last held the view is now. A followed view can rest a pixel or two short of the
+   *  end, so the distance from the end overstates what the reader moved; absent, the distance stands for it. */
+  leftBy?: number;
   /** The last move that changed the offset was the reader's way back to the end (`moveArrivesNearEnd`). */
   arrived: boolean;
   /** Bottom arrival was recorded while holding a drag/touch gesture before streaming grew the extent. */
@@ -205,7 +208,7 @@ export function judgeScrollEvent(input: {
     return 'pin';
   }
   if (!input.pinned || !(input.top < input.previousTop) || input.distance <= END_TOLERANCE_PX) return 'none';
-  return input.upward ? 'unpin' : 'restore';
+  return input.upward && (input.leftBy ?? input.distance) > END_TOLERANCE_PX ? 'unpin' : 'restore';
 }
 
 /** Does a finger lift need its own judgement of the scroll it ended? Only a

@@ -136,7 +136,7 @@ export function useTranscriptFollow({
   const wheelMotionAt = useRef(0);
   // The run of notches a wheel is turning: its last notch and the scroller its first one reached.
   const wheelRun = useRef<{ at: number; scroller: GestureScroller }>({ at: 0, scroller: null });
-  const { lastTop, lastNativeTop, lastExtent, reseedBaselines } = useScrollBaselines();
+  const { lastTop, lastNativeTop, lastExtent, keptTop, reseedBaselines } = useScrollBaselines();
   const { markProgrammaticScroll, attributeScroll, settleWrites, lastWriteAt, forgetWrites } = useProgrammaticWrites();
   const { signals, reset: resetSignals } = useFollowSignals(viewport);
   const sessionKeyRef = useRef(sessionKey);
@@ -351,6 +351,7 @@ export function useTranscriptFollow({
     reseedBaselines(viewport.current);
   }, [cancelJumpPin, clearReaderGesture, forgetWrites, reseedBaselines, sessionKey, viewport]);
   const judge = useFollowScrollJudge({
+    keptTop,
     viewport,
     followingRef,
     signals,

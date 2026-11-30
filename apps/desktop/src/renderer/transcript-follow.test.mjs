@@ -1111,6 +1111,27 @@ async function tailHarness(sessionKey) {
   };
 }
 
+test('a one-pixel wheel tick keeps a followed view that rests two pixels short of the end, and ticks that add up leave it', async () => {
+  const harness = await tailHarness('resting-gap');
+  const { state } = harness;
+  try {
+    // The followed view rests 2px short of the end, as a zoomed or freshly grown list leaves it.
+    state.content = 2402;
+    await harness.scroll(2000);
+    assert.equal(state.hook.followingRef.current, true);
+    harness.wheel({ deltaY: -1 });
+    await harness.scroll(1999);
+    assert.equal(state.hook.followingRef.current, true, 'one pixel from where follow held the view is not a leave');
+    harness.wheel({ deltaY: -1 });
+    await harness.scroll(1998);
+    harness.wheel({ deltaY: -1 });
+    await harness.scroll(1997);
+    assert.equal(state.hook.followingRef.current, false, 'three pixels of the reader\'s own scrolling are');
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test('a wheel releases follow only through the scroll its vertical upward notch makes the transcript itself take, not one a scroller inside it with room takes', async () => {
   const harness = await tailHarness('wheel-intent');
   const { state } = harness;
