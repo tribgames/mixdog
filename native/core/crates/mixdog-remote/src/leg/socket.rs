@@ -473,7 +473,7 @@ mod tests {
     }
 
     /// An outgoing write that stalls on a half-dead socket cannot block the heartbeat from cutting the leg.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stuck_outgoing_write_does_not_block_the_heartbeat() {
         let Pipe { relay: _relay, outgoing, leg } = open_leg_with_heartbeat(Duration::from_millis(40)).await;
         outgoing.send(Outgoing::Binary(vec![0; PIPE_ROOM * 4])).await.unwrap();
@@ -484,7 +484,7 @@ mod tests {
     }
 
     /// A protocol ping that stalls on a half-dead socket cannot block the next heartbeat tick from cutting the leg.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stuck_ping_write_does_not_block_the_heartbeat() {
         let desktop = WebSocketStream::from_raw_socket(BlackholeIo, Role::Client, None).await;
         let (events, mut opened) = mpsc::channel(1);

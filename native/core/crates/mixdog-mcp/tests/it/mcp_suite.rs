@@ -145,9 +145,11 @@ async fn progress_resets_the_idle_timeout_and_silence_cancels_the_request() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_total_cap_ends_a_progressing_call_with_the_timeout_text() {
     let dir = tempfile::tempdir().unwrap();
-    let server = ready(json!({"timeoutMs": 300, "maxTotalTimeoutMs": 400}), dir.path()).await;
-    match call(&server, "slow", json!({})).await {
-        Err(CallError::TimedOut(text)) => assert_eq!(text, "MCP tool call timed out after 300ms without progress (server=\"mock\", tool=\"slow\")"),
+    let server = ready(json!({"timeoutMs": 300, "maxTotalTimeoutMs": 400, "env": {"MOCK_TOOLS": "[\"progress\"]"}}), dir.path()).await;
+    let outcome =
+        mixdog_rt::time::timeout(Duration::from_secs(5), call(&server, "progress", json!({}))).await.expect("maxTotalTimeoutMs ends the progressing call");
+    match outcome {
+        Err(CallError::TimedOut(text)) => assert_eq!(text, "MCP tool call timed out after 300ms without progress (server=\"mock\", tool=\"progress\")"),
         other => panic!("{other:?}"),
     }
     server.close().await;
@@ -199,7 +201,9 @@ async fn a_call_cut_by_an_explicit_reconnect_says_the_server_was_restarted() {
         let server = Arc::clone(&server);
         tokio::spawn(async move { call(&server, "hang", json!({})).await })
     };
-    mixdog_rt::time::sleep(Duration::from_millis(200)).await;
+    while server.gate().active() < 1 {
+        tokio::task::yield_now().await;
+    }
     server.reconnect().await.unwrap();
     match hung.await.unwrap() {
         Err(CallError::Recovery { message, .. }) => {

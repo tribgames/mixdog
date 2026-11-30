@@ -24,6 +24,7 @@ use bytes::BytesMut;
 use rtc::shared::turn_framing::TurnStreamDecoder;
 use rtc::stun::attributes::ATTR_NONCE;
 use rtc::stun::attributes::ATTR_REALM;
+use rtc::stun::error_code::CODE_ALLOC_MISMATCH;
 use rtc::stun::error_code::CODE_FORBIDDEN;
 use rtc::stun::error_code::CODE_STALE_NONCE;
 use rtc::stun::error_code::CODE_UNAUTHORIZED;
@@ -167,6 +168,10 @@ struct Stats {
     bad_requests: AtomicUsize,
     /// The peer of every CreatePermission, in arrival order.
     permission_peers: Mutex<Vec<SocketAddr>>,
+    /// Instant when the first Allocate success was sent by the server.
+    allocate_sent_at: Mutex<Option<std::time::Instant>>,
+    /// Instant when the first stream ended on the server.
+    stream_closed_at: Mutex<Option<std::time::Instant>>,
     /// Relayed data that reached the server on a session after its release.
     after_release: AtomicUsize,
     /// Told on every change a test waits for that no peer event follows.
@@ -241,6 +246,8 @@ struct Allocation {
     routes: Arc<Mutex<Routes>>,
     pump: tokio::task::JoinHandle<()>,
     stats: Arc<Stats>,
+    transaction_id: TransactionId,
+    allocate_response: Vec<u8>,
 }
 
 impl Drop for Allocation {
@@ -341,6 +348,14 @@ impl Session {
             return;
         }
         if method == METHOD_ALLOCATE {
+            if let Some(allocation) = &self.allocation {
+                if allocation.transaction_id == request.transaction_id {
+                    self.reply.send(allocation.allocate_response.clone());
+                } else {
+                    self.error(&request, METHOD_ALLOCATE, CODE_ALLOC_MISMATCH);
+                }
+                return;
+            }
             let mut transport = RequestedTransport::default();
             if transport.get_from(&request).is_err() || transport.protocol != PROTO_UDP {
                 bump(&self.stats.bad_requests);
@@ -356,15 +371,24 @@ impl Session {
             let relayed = relay.local_addr().expect("the relayed address");
             let routes = Arc::new(Mutex::new(Routes::default()));
             let pump = tokio::spawn(relay_to_client(Arc::clone(&relay), Arc::clone(&routes), self.reply.clone(), Arc::clone(&self.stats)));
-            self.allocation = Some(Allocation { relay, routes, pump, stats: Arc::clone(&self.stats) });
-            bump(&self.stats.held);
-            self.stats.tell(&self.stats.allocations);
-            self.reply.send(stun(vec![
+            let allocate_response = stun(vec![
                 Box::new(request.transaction_id),
                 Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_SUCCESS_RESPONSE)),
                 Box::new(RelayedAddress { ip: relayed.ip(), port: relayed.port() }),
                 Box::new(Lifetime(self.script.lifetime)),
-            ]));
+            ]);
+            self.allocation = Some(Allocation {
+                relay,
+                routes,
+                pump,
+                stats: Arc::clone(&self.stats),
+                transaction_id: request.transaction_id,
+                allocate_response: allocate_response.clone(),
+            });
+            bump(&self.stats.held);
+            self.stats.tell(&self.stats.allocations);
+            self.stats.allocate_sent_at.lock().unwrap().get_or_insert_with(std::time::Instant::now);
+            self.reply.send(allocate_response);
         } else if method == METHOD_REFRESH {
             let mut lifetime = Lifetime::default();
             let release = lifetime.get_from(&request).is_ok() && lifetime.0.is_zero();
@@ -581,6 +605,7 @@ async fn serve_stream(
     writing.abort();
     // The session, and the allocation it holds, ends with its stream.
     drop(session);
+    server.stats.stream_closed_at.lock().unwrap().get_or_insert_with(std::time::Instant::now);
     server.stats.tell(&server.stats.streams_closed);
 }
 
@@ -725,6 +750,8 @@ struct Seen {
     relay_lines: Vec<String>,
     other_candidates: usize,
     end_of_candidates: bool,
+    connected: bool,
+    carrier_ended: bool,
     /// The pair selected at open; the outer `None` is not open yet.
     open: Option<Option<CandidatePair>>,
     open_at_end_of_candidates: bool,
@@ -745,6 +772,10 @@ impl Seen {
 
     fn selected(&self) -> CandidatePair {
         self.open.expect("the carrier opened").expect("the stats named the selected pair")
+    }
+
+    fn failure_state(&self) -> String {
+        format!("connected={}, carrier_ended={}, {self:?}", self.connected, self.carrier_ended)
     }
 }
 
@@ -787,7 +818,10 @@ impl Rig {
     async fn handle(&mut self, incoming: Incoming) {
         match incoming {
             Incoming::Carrier(Some(event)) => self.on_carrier(event).await,
-            Incoming::Carrier(None) => self.ended = true,
+            Incoming::Carrier(None) => {
+                self.ended = true;
+                self.seen.carrier_ended = true;
+            }
             Incoming::Phone(event) => self.on_phone(event).await,
             Incoming::AtPhone(data) => self.seen.at_phone.push(data),
         }
@@ -818,7 +852,7 @@ impl Rig {
             }
         })
         .await;
-        assert!(reached.is_ok(), "{what}: {:?}, permissions asked of the server: {:?}", self.seen, stats.permission_peers.lock().unwrap());
+        assert!(reached.is_ok(), "{what}: {}, permissions asked of the server: {:?}", self.seen.failure_state(), stats.permission_peers.lock().unwrap());
     }
 
     async fn on_carrier(&mut self, event: CarrierEvent) {
@@ -844,7 +878,8 @@ impl Rig {
             CarrierEvent::Open { pair, .. } => self.seen.open = Some(pair),
             CarrierEvent::Message { data, .. } => self.seen.at_desktop.push(data.to_vec()),
             CarrierEvent::Failed(fault) => self.seen.failed = Some(fault.to_string()),
-            CarrierEvent::Connected { .. } | CarrierEvent::Sent { .. } | CarrierEvent::Buffered { .. } => {}
+            CarrierEvent::Connected { .. } => self.seen.connected = true,
+            CarrierEvent::Sent { .. } | CarrierEvent::Buffered { .. } => {}
         }
     }
 
@@ -877,7 +912,7 @@ impl Rig {
             }
         })
         .await;
-        assert!(reached.is_ok(), "{what}: {:?}", self.seen);
+        assert!(reached.is_ok(), "{what}: {}", self.seen.failure_state());
     }
 
     /// Runs both peers for `time`.
@@ -1210,12 +1245,16 @@ async fn a_close_with_data_still_queued_releases_on_each_connection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connection_lost_under_the_selected_pair_fails_the_path_at_once() {
     let server = TurnServer::start(Script::default()).await;
-    let mut rig = Rig::start(server.desktop(&[&server.tcp_url])).await;
+    let mut config = server.desktop(&[&server.tcp_url]);
+    // Disable ICE's own disconnect/fail timers (Duration::ZERO in rtc-ice; None uses the 5 s/25 s
+    // defaults) so only retiring the lost relay candidate can fail the path.
+    config.hooks.ice_timeouts = Some((Some(Duration::ZERO), Some(Duration::ZERO), None));
+    let mut rig = Rig::start(config).await;
     rig.opened().await;
     rig.until("the gathering ends", BOUND, |seen| seen.end_of_candidates).await;
     rig.exchange(1).await;
     server.server.drop_streams();
-    rig.until("the path fails without waiting for consent to run out", Duration::from_secs(3), |seen| seen.failed.is_some()).await;
+    rig.until("the path fails without waiting for consent to run out", BOUND, |seen| seen.failed.is_some()).await;
     assert_eq!(rig.seen.failed.as_deref(), Some(PeerFailure::IceFailed.wire_name()));
 }
 
@@ -1227,12 +1266,16 @@ async fn a_connection_lost_under_the_selected_pair_fails_the_path_at_once() {
 async fn a_request_never_answered_is_sent_once_and_ends_its_connection_when_it_runs_out() {
     let server = TurnServer::start(Script { mute_after_allocate: true, ..Script::default() }).await;
     let mut config = server.desktop(&[&server.tcp_url]);
-    config.hooks.turn_reliable_timeout = Some(Duration::from_millis(400));
+    let timeout = Duration::from_millis(400);
+    config.hooks.turn_reliable_timeout = Some(timeout);
     let mut rig = Rig::start(config).await;
     let stats = server.stats();
     rig.until_server("a permission is asked for", BOUND, stats, || !stats.permission_peers.lock().unwrap().is_empty()).await;
-    assert_eq!(count(&stats.streams_closed), 0);
     rig.until_server("the connection ends when the request runs out", BOUND, stats, || count(&stats.streams_closed) == 1).await;
+    let allocated_at = stats.allocate_sent_at.lock().unwrap().expect("the server sent an Allocate success");
+    let closed_at = stats.stream_closed_at.lock().unwrap().expect("the stream ended");
+    let elapsed = closed_at.saturating_duration_since(allocated_at);
+    assert!(elapsed >= timeout, "the connection ended before its transaction timeout ({elapsed:?} < {timeout:?})");
     let asked = stats.permission_peers.lock().unwrap().clone();
     let peers: HashSet<SocketAddr> = asked.iter().copied().collect();
     assert_eq!(asked.len(), peers.len(), "no permission was asked for twice: {asked:?}");

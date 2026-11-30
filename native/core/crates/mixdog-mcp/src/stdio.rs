@@ -976,19 +976,14 @@ mod tests {
     /// A server running `script` in `sh`, its stderr kept in the tail, stopped with the configured grace.
     #[cfg(unix)]
     async fn sh_server(script: &str) -> (StdioTransport, IncomingRx) {
+        sh_server_with_grace(script, crate::config::DEFAULT_SHUTDOWN_GRACE).await
+    }
+
+    #[cfg(unix)]
+    async fn sh_server_with_grace(script: &str, shutdown_grace: Duration) -> (StdioTransport, IncomingRx) {
         let args = ["-c".to_owned(), script.to_owned()];
         let env: BTreeMap<String, String> = std::env::vars().collect();
-        let spec = StdioSpec {
-            command: "sh",
-            args: &args,
-            env: &env,
-            cwd: None,
-            shutdown_grace: crate::config::DEFAULT_SHUTDOWN_GRACE,
-            name: "stop",
-            secrets: &[],
-            stderr: "pipe",
-            log: None,
-        };
+        let spec = StdioSpec { command: "sh", args: &args, env: &env, cwd: None, shutdown_grace, name: "stop", secrets: &[], stderr: "pipe", log: None };
         StdioTransport::spawn(mixdog_rt::testing::tokens().spawn_io, spec).await.expect("the server starts")
     }
 
@@ -1022,11 +1017,15 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_that_exits_on_stdin_close_is_not_signalled_and_what_it_left_gets_sigterm() {
-        let (transport, mut incoming) = sh_server(concat!(
-            "trap 'echo server-term >&2' TERM; ",
-            "sh -c 'trap \"echo child-term >&2; exit 0\" TERM; echo child-ready >&2; sleep 100 & wait' & ",
-            "cat >/dev/null"
-        ))
+        let grace = Duration::from_secs(10);
+        let (transport, mut incoming) = sh_server_with_grace(
+            concat!(
+                "trap 'echo server-term >&2' TERM; ",
+                "sh -c 'trap \"echo child-term >&2; exit 0\" TERM; echo child-ready >&2; sleep 100 & wait' & ",
+                "cat >/dev/null"
+            ),
+            grace,
+        )
         .await;
         says(&transport, "child-ready").await;
         let began = std::time::Instant::now();
@@ -1034,7 +1033,7 @@ mod tests {
         assert_eq!(cause.reason, "process exited: exit status: 0", "the server did not end on its own: {}", cause.stderr_tail);
         assert!(!cause.stderr_tail.contains("server-term"), "the server was sent SIGTERM: {}", cause.stderr_tail);
         assert!(cause.stderr_tail.contains("child-term"), "what the server left got no SIGTERM: {}", cause.stderr_tail);
-        assert!(began.elapsed() < crate::config::DEFAULT_SHUTDOWN_GRACE, "the stop outlasted what it waited for: {:?}", began.elapsed());
+        assert!(began.elapsed() < grace, "the stop outlasted what it waited for: {:?}", began.elapsed());
     }
 
     /// The defect this catches: a server that does not end when its stdin closes was killed outright, never sent the SIGTERM
