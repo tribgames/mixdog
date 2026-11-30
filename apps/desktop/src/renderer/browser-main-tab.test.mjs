@@ -432,8 +432,11 @@ test('loading placeholder covers the surface until the first paint, then gives w
   }
 });
 
-test('the loading placeholder never outlasts a slow first byte', async () => {
+test('the loading placeholder never outlasts a slow first byte', async (t) => {
   setUserAgent('Mozilla/5.0 Electron/30');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   const pageFrame = { current: null, waiters: [] };
   const view = await mountPane(
     { sessionId: 'main-browser-slow', mode: 'main', initialUrl: 'https://slow.test/' },
@@ -441,7 +444,7 @@ test('the loading placeholder never outlasts a slow first byte', async () => {
   );
   try {
     assert.ok(view.host.querySelector('.browser-pane-loading'), 'shown while nothing has arrived');
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
+    await act(async () => void t.mock.timers.tick(1100));
     assert.equal(view.host.querySelector('.browser-pane-loading'), null, 'gives way after the fallback beat');
   } finally {
     await view.unmount();

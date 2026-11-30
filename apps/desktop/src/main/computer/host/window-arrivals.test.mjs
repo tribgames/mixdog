@@ -408,11 +408,10 @@ test('a popup that opens after the reply and closes before the next command is s
   };
   const send = lifecycleFixture(t, screen, async (command) => reply(command.action));
   await send({ action: 'capture', window_id: CONSOLE.id });
-  const startedAt = performance.now();
   await send({ action: 'sequence', window_id: CONSOLE.id });
   const repliedAt = performance.now();
   const commandReads = peeks.length;
-  assert.ok(repliedAt - startedAt < ARRIVALS_WATCH_INTERVAL_MS, 'the watch adds nothing to the reply');
+  assert.equal(commandReads, 2, 'only the two command reads ran before the reply; no watch look');
   setTimeout(() => screen.windows.push(POPUP), 500);
   setTimeout(() => screen.windows.splice(screen.windows.indexOf(POPUP), 1), 750);
   await sleep(ARRIVALS_WATCH_SPAN_MS + 200);

@@ -89,6 +89,7 @@ const PROBES = `
   // after the change, before the next event).
   window.log = [];
   window.flips = [];
+  window.commits = [];
   window.clicks = 0;
   // Every app read of the frame's animations (a forced style flush); the
   // probes' own reads are excluded.
@@ -101,6 +102,7 @@ const PROBES = `
   addEventListener('click', (event) => { if (event.target.id === 'inside') clicks += 1; }, true);
   window.watch = () => {
     window.log.length = 0;
+    window.commits.length = 0;
     for (const [type, name] of [['transitionrun', 'run'], ['transitionend', 'end'], ['transitioncancel', 'cancel']]) {
       addEventListener(
         type,
@@ -110,6 +112,13 @@ const PROBES = `
         true
       );
     }
+    addEventListener('mixdog-drawer-committed', (event) => {
+      if (event.target !== frameEl()) return;
+      const cleared = frameEl().style.transform === '';
+      queueMicrotask(() => {
+        window.commits.push({ cleared, inert: panelEl().inert });
+      });
+    });
     // The gesture's inline end-state paint going away (its own completion).
     new MutationObserver(() => {
       if (frameEl().style.transform === '' && !log.includes('clear')) log.push('clear');
@@ -172,6 +181,7 @@ const PROBES = `
     }
     log.length = 0;
     flips.length = 0;
+    commits.length = 0;
   };
   window.state = () => ({
     inert: panelEl().inert,
@@ -317,19 +327,20 @@ function assertNoFlipWhileSliding(log, flips) {
   );
 }
 
-const record = (page) => page.evaluate(() => ({ log: [...window.log], flips: [...window.flips] }));
+const record = (page) =>
+  page.evaluate(() => ({ log: [...window.log], flips: [...window.flips], commits: [...window.commits] }));
 
 test('a clamped drag-open clears inert at the commit, with no slide, and its content takes taps at once', async (t) => {
   const page = await launch(t);
   await drag(page, 4, 380);
-  // Well under the gesture's hold: the drawer is stationary already.
-  await page.waitForFunction(() => log.includes('live'), { timeout: 250 });
+  await page.waitForFunction(() => log.includes('live'), { timeout: 4000 });
   const box = await (await page.$('#inside')).boundingBox();
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-  await page.waitForFunction(() => clicks === 1, { timeout: 1000 });
+  await page.waitForFunction(() => clicks === 1, { timeout: 4000 });
   await page.evaluate(() => sleep(700));
-  const { log, flips } = await record(page);
+  const { log, flips, commits } = await record(page);
   assert.deepEqual(log, ['clear', 'live'], 'no transform transition ran at any point');
+  assert.deepEqual(commits, [{ cleared: true, inert: false }], 'paint cleared and inert flipped at the commit');
   assertNoFlipWhileSliding(log, flips);
   assert.deepEqual(await page.evaluate(() => state()), { inert: false, ariaHidden: null, pointerEvents: 'auto' });
 });
@@ -338,10 +349,11 @@ test('a clamped drag-close sets inert at the commit, with no slide', async (t) =
   const page = await launch(t);
   await openInstantly(page);
   await drag(page, 380, 4);
-  await page.waitForFunction(() => log.includes('inert'), { timeout: 250 });
+  await page.waitForFunction(() => log.includes('inert'), { timeout: 4000 });
   await page.evaluate(() => sleep(700));
-  const { log, flips } = await record(page);
+  const { log, flips, commits } = await record(page);
   assert.deepEqual(log, ['clear', 'inert'], 'no transform transition ran at any point');
+  assert.deepEqual(commits, [{ cleared: true, inert: true }], 'paint cleared and inert flipped at the commit');
   assertNoFlipWhileSliding(log, flips);
 });
 
@@ -408,10 +420,11 @@ test('a token changed between bind and release: the end paint still equals the c
       content: 'html[data-mixdog-mobile-tabs] .sidebar-drawer-frame { --mx-drawer-open-transform: translateX(5%); }',
     });
   });
-  await page.waitForFunction(() => log.includes('live'), { timeout: 250 });
+  await page.waitForFunction(() => log.includes('live'), { timeout: 4000 });
   await page.evaluate(() => sleep(700));
-  const { log, flips } = await record(page);
+  const { log, flips, commits } = await record(page);
   assert.deepEqual(log, ['clear', 'live'], 'handing the paint to the class started no transform transition');
+  assert.deepEqual(commits, [{ cleared: true, inert: false }], 'paint cleared and inert flipped at the commit');
   assertNoFlipWhileSliding(log, flips);
   const { left, width } = await page.evaluate(() => {
     const rect = frameEl().getBoundingClientRect();

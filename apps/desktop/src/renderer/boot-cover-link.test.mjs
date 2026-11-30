@@ -8,6 +8,9 @@ import { installTestDom } from './test-support/test-dom.mjs';
 // takes the hand-off back; and a core that ends at boot the same way each time is a card with a way to try again, not a mark forever.
 test("the boot cover stays until the window's core link is open, however the boot reports go", async (t) => {
   const { root, document } = installTestDom(t, { rootId: 'root', globals: {} });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   let report;
   window.mixdogCorePort = {
     open: async () => ({ generation: 1 }),
@@ -19,7 +22,7 @@ test("the boot cover stays until the window's core link is open, however the boo
   window.__mixdogWindowShown = true;
   const { DesktopBootGate } = await import('./PaneSurfaceGate.tsx');
   const { watchLocalCoreLink } = await import('./local-core-link.ts');
-  const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+  const wait = (ms) => act(async () => void t.mock.timers.tick(ms));
   const gate = () => document.querySelector('.desktop-boot-gate');
   const cover = () => document.querySelector('.desktop-boot-cover');
   await act(async () =>

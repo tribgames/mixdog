@@ -483,11 +483,12 @@ test('the viewer frame is sandboxed to scripts only, hands the document over on 
   assert.equal(document.querySelector('iframe'), null);
 });
 
-test('the viewer falls back to srcdoc when the frame route never answers', async () => {
+test('the viewer falls back to srcdoc when the frame route never answers', (t) => {
   globalThis.window = dom.window;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const close = openSandboxedPagePreview('<p>y</p>', 'index.html');
   const frame = document.querySelector('iframe');
-  await new Promise((resolve) => setTimeout(resolve, 3100));
+  t.mock.timers.tick(3100);
   assert.equal(frame.getAttribute('src'), null);
   assert.equal(frame.srcdoc, sandboxedPageDocument('<p>y</p>'));
   assert.ok(frame.srcdoc.endsWith('<p>y</p>'));

@@ -274,6 +274,7 @@ test('the catalog first renders as ready with the host list, also when a push al
 });
 
 test('a first page closes no tab and does not ready the catalog; a walk that failed behind it is read again and readies it once whole', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   let reads = 0;
   const f = await fixture(t, {
     cached: ['a', 'b'],
@@ -285,11 +286,14 @@ test('a first page closes no tab and does not ready the catalog; a walk that fai
       return ['a', 'b'].map(session);
     },
   });
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  await act(async () => new Promise((resolve) => setImmediate(resolve)));
   assert.deepEqual(keys(f), ['session:a', 'session:b'], 'the session on a later page keeps its tab');
   assert.deepEqual(f.closedPaneKeys, []);
   assert.deepEqual(f.readyCalls, [], 'a first page is not the catalog');
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 1_200)));
+  await act(async () => {
+    t.mock.timers.tick(1_200);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
   assert.deepEqual(f.readyCalls, [true], 'ready once the whole list arrived');
   assert.deepEqual(keys(f), ['session:a', 'session:b']);
 });

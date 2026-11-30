@@ -54,7 +54,13 @@ const shape = (node) =>
     ? node.tabs.map((tab) => navigationKey(tab))
     : [node.direction, shape(node.first), shape(node.second)];
 
-const pause = (ms = 0) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+const pause = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
+function fakeTimers(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(testWindow, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(testWindow, 'clearTimeout', (id) => globalThis.clearTimeout(id));
+  return (ms) => act(async () => void t.mock.timers.tick(ms));
+}
 
 /** A desktop bridge: the file copy, the catalog, and what the renderer reported. */
 function bridge({ file = null, catalog = SESSIONS, sections = false, pool } = {}) {
@@ -231,6 +237,7 @@ test('a valid localStorage layout is the first-paint source: the file is not rea
 });
 
 test('a persisted change reaches the profile file once, on the renderer debounce and the page-hide flush', async (t) => {
+  const advance = fakeTimers(t);
   const { api, calls } = bridge({ file: STORED_TEXT });
   const { current, pageHide } = await mount(t, { desktop: api });
   await pageHide();
@@ -245,7 +252,7 @@ test('a persisted change reaches the profile file once, on the renderer debounce
     }))
   );
   assert.equal(calls.fileWrites.length, 1, 'the change waits for the debounce');
-  await pause(300);
+  await advance(300);
   assert.equal(calls.fileWrites.length, 2);
   assert.equal(calls.fileWrites[1], JSON.stringify(current().state));
   assert.equal(testWindow.localStorage.getItem(PANE_LAYOUT_KEY), calls.fileWrites[1], 'the same JSON as localStorage');
@@ -285,11 +292,12 @@ const editLeft = (current) =>
   );
 
 test('edits made before a late pool survive it, and both stored copies hold the live layout', async (t) => {
+  const advance = fakeTimers(t);
   const { api, calls } = bridge({ catalog: LEAD, sections: true });
   const { current } = await mount(t, { desktop: api, local: workerStored(session('w1'), session('gone')) });
   assert.equal(current().restorePending, false);
   await editLeft(current);
-  await pause(300);
+  await advance(300);
   assert.equal(persisted(), JSON.stringify(current().state), 'persisted while the pool is unknown');
 
   await api.publishPool(WORKER_POOL);
@@ -297,7 +305,7 @@ test('edits made before a late pool survive it, and both stored copies hold the 
   assert.equal(current().state.layout.ratio, 0.3);
   assert.equal(current().state.layout.first.activeKey, navigationKey(fileB));
   assert.equal(current().state.focusedLeafId, 'left');
-  await pause(300);
+  await advance(300);
   assert.equal(persisted(), JSON.stringify(current().state));
   assert.equal(calls.fileWrites.at(-1), JSON.stringify(current().state));
   assert.deepEqual([calls.sessionReads, calls.poolReads], [1, 0]);
@@ -379,13 +387,14 @@ const addToLeft = (current, ...tabs) =>
   );
 
 test('a home cleared after start stays open and persisted; an explicit bot deletion still closes it', async (t) => {
+  const advance = fakeTimers(t);
   const { api, calls } = bridge({ catalog: [{ id: 's1' }, { id: HOME }], sections: true, pool: [] });
   const { current } = await mount(t, { desktop: api, local: workerStored(session(HOME)), lifecycle: true });
   assert.deepEqual(leafTabs(current, 'right'), [`session:${HOME}`]);
   // `/clear` empties the home: the catalog leaves it out.
   api.catalog = [{ id: 's1' }];
   await api.pushSessions();
-  await pause(300);
+  await advance(300);
   assert.deepEqual(leafTabs(current, 'right'), [`session:${HOME}`], 'the cleared home stays open');
   assert.equal(persisted(), JSON.stringify(current().state));
   await act(async () =>
@@ -404,6 +413,7 @@ test('a home absent from the first catalog and a published empty pool survives b
 });
 
 test('a pool whose first publication excludes a restored worker removes that worker alone', async (t) => {
+  const advance = fakeTimers(t);
   const { api, calls } = bridge({ catalog: LEAD, sections: true });
   const { current } = await mount(t, { desktop: api, local: workerStored(session('w1'), session('w2')) });
   // Edits while the pool is unknown; focus stays on the right leaf.
@@ -426,16 +436,17 @@ test('a pool whose first publication excludes a restored worker removes that wor
     'the removed tab’s selection moves to what remains'
   );
   assert.equal(current().state.focusedLeafId, 'right');
-  await pause(300);
+  await advance(300);
   assert.equal(persisted(), JSON.stringify(current().state));
   assert.deepEqual([calls.sessionReads, calls.poolReads], [1, 0]);
 });
 
 test('a worker validated at bootstrap and excluded by a later pool is left alone by the restore', async (t) => {
+  const advance = fakeTimers(t);
   const { api, calls } = bridge({ catalog: LEAD, sections: true, pool: WORKER_POOL });
   const { current } = await mount(t, { desktop: api, local: workerStored(session('w1')) });
   await api.publishPool([]);
-  await pause(300);
+  await advance(300);
   assert.deepEqual(leafTabs(current, 'right'), ['session:w1']);
   assert.equal(persisted(), JSON.stringify(current().state));
   assert.deepEqual([calls.sessionReads, calls.poolReads], [1, 0]);
@@ -482,13 +493,14 @@ test('a restored tab closed and reopened under the same id before the facts arri
 });
 
 test('the phone surface keeps its behaviour: no file is read, none is written, tabs are not restored', async (t) => {
+  const advance = fakeTimers(t);
   const { api, calls } = bridge({ file: STORED_TEXT });
   const { current, pageHide, unmount } = await mount(t, { ua: PHONE_UA, desktop: api, local: STORED_TEXT });
   assert.equal(calls.fileReads, 0);
   assert.equal(current().state.layout.tabs[0].kind, 'new');
   assert.equal(current().restoredFromStorage, false);
   await pageHide();
-  await pause(300);
+  await advance(300);
   assert.deepEqual(calls.fileWrites, []);
   // localStorage still follows the live phone tree, as before.
   assert.equal(JSON.parse(testWindow.localStorage.getItem(PANE_LAYOUT_KEY)).layout.tabs[0].kind, 'new');

@@ -78,7 +78,8 @@ test('a row remembers its own height, and one row is one shape sample', () => {
   assert.equal(store.estimate(reply(2, report(2)), 411), 100);
 });
 
-test('heights survive a reload through storage; positional keys do not', () => {
+test('heights survive a reload through storage; positional keys do not', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const storage = memoryStorage();
   const first = createTranscriptRowHeightStore(storage);
   first.record(reply(7, report(1)), 411, 264);
@@ -89,16 +90,15 @@ test('heights survive a reload through storage; positional keys do not', () => {
     item: { kind: 'assistant', text: 'x' },
   };
   first.record(positional, 411, 500);
-  return new Promise((resolve) => setTimeout(resolve, 2_100)).then(() => {
-    const second = createTranscriptRowHeightStore(storage);
-    assert.equal(second.estimate(reply(7, report(1)), 411), 264);
-    assert.equal(second.estimate(reply(8, report(2)), 411), 264, 'learned shape restored too');
-    const stored = JSON.parse(storage.data.get('mixdog.transcript-row-heights.v2'));
-    assert.equal(
-      stored.keys.some(([key]) => key.endsWith('s:assistant-3')),
-      false
-    );
-  });
+  t.mock.timers.tick(2_100);
+  const second = createTranscriptRowHeightStore(storage);
+  assert.equal(second.estimate(reply(7, report(1)), 411), 264);
+  assert.equal(second.estimate(reply(8, report(2)), 411), 264, 'learned shape restored too');
+  const stored = JSON.parse(storage.data.get('mixdog.transcript-row-heights.v2'));
+  assert.equal(
+    stored.keys.some(([key]) => key.endsWith('s:assistant-3')),
+    false
+  );
 });
 
 test('an agent chat learns its hidden tool rounds as 0px; coding estimates stay its own', () => {

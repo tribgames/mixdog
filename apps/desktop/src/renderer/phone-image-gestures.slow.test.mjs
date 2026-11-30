@@ -54,6 +54,7 @@ test('phone Visualize sheet: a tall picture clears the zoom pill and follows the
   // Fit: the whole picture shows, its bottom above the pill.
   const pill = await box(page, '.browser-zoom-pill');
   let picture = await box(page, img);
+  const fitWidth = picture.width;
   assert.ok(picture.height > 600, `the picture fills the sheet's height (${picture.height}px)`);
   assert.ok(picture.bottom <= pill.top, `the fitted picture ends (${picture.bottom}) above the pill (${pill.top})`);
 
@@ -102,14 +103,29 @@ test('phone Visualize sheet: a tall picture clears the zoom pill and follows the
   // A double tap goes back to fit, another to the picture's own pixels.
   await tap(195, 400);
   await tap(195, 400);
-  await wait(100);
+  await page.waitForFunction(
+    (sel) => document.querySelector(sel)?.textContent === '100%',
+    {},
+    '.browser-zoom-percent span'
+  );
   assert.equal(await percent(), '100%');
-  await wait(400);
+  await page.waitForFunction(
+    (sel, target) => Math.abs(document.querySelector(sel).getBoundingClientRect().width - target) < 1,
+    {},
+    img,
+    fitWidth
+  );
   const fitted = await page.$eval(img, (element) => element.getBoundingClientRect().width);
   await tap(195, 400);
   await tap(195, 400);
-  await wait(100);
-  assert.equal(await percent(), `${Math.round((IMAGE.width / fitted) * 100)}%`);
+  const expectedFull = `${Math.round((IMAGE.width / fitted) * 100)}%`;
+  await page.waitForFunction(
+    (sel, expected) => document.querySelector(sel)?.textContent === expected,
+    {},
+    '.browser-zoom-percent span',
+    expectedFull
+  );
+  assert.equal(await percent(), expectedFull);
 });
 
 test('phone chat image viewer: pinch between fit and full resolution, pan, double tap, Escape closes', async (t) => {
@@ -129,7 +145,13 @@ test('phone chat image viewer: pinch between fit and full resolution, pan, doubl
   const point = await onImage(page, img, ...at);
   await tap(...at);
   await tap(...at);
-  await wait(100);
+  await page.waitForFunction(
+    (sel, fitWidth, target) => Math.abs(document.querySelector(sel).getBoundingClientRect().width / fitWidth - target) < 0.01,
+    {},
+    img,
+    fit.width,
+    full
+  );
   assert.ok(Math.abs((await scale()) - full) < 0.01, 'zoomed to the original resolution');
   const kept = await onImage(page, img, ...at);
   assert.ok(Math.hypot(kept.x - point.x, kept.y - point.y) < 2, 'the tapped point stays under the finger');
@@ -214,12 +236,23 @@ test('phone chat image viewer: a picture over 16× its fitted size still reaches
 
   await tap(x, y);
   await tap(x, y);
-  await wait(100);
+  await page.waitForFunction(
+    (sel, fitWidth, target) => Math.abs(document.querySelector(sel).getBoundingClientRect().width / fitWidth - target) < 0.05,
+    {},
+    img,
+    fit.width,
+    full
+  );
   assert.ok(Math.abs((await scale()) - full) < 0.05, `double tap: ${await scale()}× of ${full}×`);
 
   await tap(x, y);
   await tap(x, y);
-  await wait(400);
+  await page.waitForFunction(
+    (sel, fitWidth) => Math.abs(document.querySelector(sel).getBoundingClientRect().width / fitWidth - 1) < 0.05,
+    {},
+    img,
+    fit.width
+  );
   // Pinch out far past the original: it stops there.
   for (let round = 0; round < 3; round += 1) {
     await touch('touchStart', [

@@ -1775,7 +1775,10 @@ test('Code Tidy card renders engine list, install progress, and failed engine ro
   }
 });
 
-async function renderTidyWithPendingProbe(settledPsEngine) {
+async function renderTidyWithPendingProbe(t, settledPsEngine) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   const engine = (id, title, extra = {}) => ({
     id,
     title,
@@ -1822,14 +1825,15 @@ async function renderTidyWithPendingProbe(settledPsEngine) {
       probing: false,
     };
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      t.mock.timers.tick(1500);
+      await new Promise((resolve) => setImmediate(resolve));
     });
   };
   return { rendered, listTag, settle };
 }
 
-test('Code Tidy reports a pending host-module probe as pending, then shows the host engine once it answers', async () => {
-  const { rendered, listTag, settle } = await renderTidyWithPendingProbe({ source: 'host', version: '1.25.0' });
+test('Code Tidy reports a pending host-module probe as pending, then shows the host engine once it answers', async (t) => {
+  const { rendered, listTag, settle } = await renderTidyWithPendingProbe(t, { source: 'host', version: '1.25.0' });
   try {
     assert.equal(listTag(), null, 'a pending probe is not "Setup needed"');
     await act(async () => {
@@ -1846,8 +1850,8 @@ test('Code Tidy reports a pending host-module probe as pending, then shows the h
   }
 });
 
-test('Code Tidy shows a host-module engine as missing once its probe answers that it is absent', async () => {
-  const { rendered, listTag, settle } = await renderTidyWithPendingProbe({ source: 'missing', installable: true });
+test('Code Tidy shows a host-module engine as missing once its probe answers that it is absent', async (t) => {
+  const { rendered, listTag, settle } = await renderTidyWithPendingProbe(t, { source: 'missing', installable: true });
   try {
     assert.equal(listTag(), null);
     await act(async () => {

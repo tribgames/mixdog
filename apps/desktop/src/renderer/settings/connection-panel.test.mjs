@@ -633,18 +633,23 @@ test('Connect a device: browser view has the full-width address with copy plus t
 
 test('an open view takes its hold once and asks nothing more until it closes', async (t) => {
   const asks = [];
-  const { document } = await mount(t, {
+  const { document, window } = await mount(t, {
     pairCode: (action) => {
       asks.push(action);
       return Promise.resolve(null);
     },
   });
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
+  t.mock.method(window, 'setInterval', (...args) => globalThis.setInterval(...args));
+  t.mock.method(window, 'clearInterval', (id) => globalThis.clearInterval(id));
   await click(buttonNamed(document, 'Connect a device'));
-  await act(async () => new Promise((done) => setTimeout(done, 2_300)));
+  await act(async () => void t.mock.timers.tick(2_300));
   assert.deepEqual(asks, ['ensure'], 'no heartbeat: the hold is taken once, whether or not a code has landed');
   await click(buttonNamed(document, 'Close'));
   assert.deepEqual(asks, ['ensure', 'release']);
-  await act(async () => new Promise((done) => setTimeout(done, 2_300)));
+  await act(async () => void t.mock.timers.tick(2_300));
   assert.deepEqual(asks, ['ensure', 'release'], 'a closed view asks no more');
 });
 
