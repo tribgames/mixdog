@@ -132,6 +132,24 @@ async function paste(clipboard) {
 const image = (name) => new File(['png'], name, { type: 'image/png' });
 const attachImage = (name) => paste(clipboardOf({ files: [image(name)] }));
 
+test('removing a folded paste preserves the draft whitespace', async (t) => {
+  const mounted = mountComposer('remove-folded-paste');
+  t.after(mounted.cleanup);
+  await mounted.start();
+  const draft = 'if ready:\n    print("a  b")';
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(input(), draft);
+    input().dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  await paste(clipboardOf({ text: 'x'.repeat(1001) }));
+  assert.equal(chipCount(), 1);
+  assert.equal(input().value, draft);
+
+  await act(async () => document.querySelector('.attachment-card-remove').click());
+  assert.equal(chipCount(), 0);
+  assert.equal(input().value, draft);
+});
+
 test('#135 text copied from Word/Excel/browsers (text + html + rendered image) pastes as text, not an image', async () => {
   const mounted = mountComposer('paste-rich');
   try {

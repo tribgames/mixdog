@@ -47,7 +47,7 @@ function mountHarness(Component, props) {
 test('attachment hook keeps state, refs, draft tokens, and reset in sync', async () => {
   let current;
   function Harness() {
-    const [draft, setDraft] = useState('[File #1]');
+    const [draft, setDraft] = useState('files  below:\n    [File #1]  next');
     const draftRef = useRef(draft);
     draftRef.current = draft;
     const textarea = useRef(null);
@@ -99,7 +99,7 @@ test('attachment hook keeps state, refs, draft tokens, and reset in sync', async
     await act(async () => current.removeAttachment(attachment));
     assert.equal(current.attachments.length, 0);
     assert.equal(current.attachmentsRef.current.length, 0);
-    assert.equal(current.draft, '');
+    assert.equal(current.draft, 'files  below:\n      next');
 
     await act(async () => current.setDraggingFiles(true));
     assert.equal(current.draggingFiles, true);
