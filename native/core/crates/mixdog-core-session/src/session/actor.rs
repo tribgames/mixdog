@@ -4102,6 +4102,9 @@ impl SessionActor {
 
     /// The control cell follows the projected state.
     fn publish_cell(&self) {
+        // A test reads the queue with the unacknowledged count: the count it finds is never older than the queue beside it.
+        #[cfg(any(test, feature = "test-support"))]
+        self.cell.unacked.store(self.outbox.unacked(), SeqCst);
         let queued: std::collections::HashSet<String> = self.projected.queue.iter().map(|q| q.qid.clone()).collect();
         if **self.cell.queued.load() != queued {
             self.cell.queued.store(Arc::new(queued));

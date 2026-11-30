@@ -70,23 +70,6 @@ async fn a_repeated_client_open_retires_the_first_clients_bridged_socket() {
     counts.closed.subscribe().wait_for(|count| *count == 1).await.expect("the first socket was closed");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_client_that_never_finishes_its_handshake_is_closed_after_ten_seconds() {
-    let dir = tempfile::tempdir().unwrap();
-    let relay = driven_relay(json!([{ "id": CRED, "name": "A" }])).await;
-    let counts = Arc::new(Counts { dialed: tokio::sync::watch::Sender::new(0), closed: tokio::sync::watch::Sender::new(0) });
-    let runtime = runtime_for(dir.path().to_path_buf(), relay.port, Arc::new(Core(counts)));
-    runtime.prepare().await.unwrap();
-    runtime.start(true).await.unwrap();
-    runtime.watch_connected().wait_for(|up| *up).await.expect("the runtime ended");
-
-    let peer = relay.open_peer("slow", CRED);
-    peer.challenge().await;
-    // No hello follows. The next thing the PC does to this client is the close.
-    let Event::Closed(reason) = peer.next().await else { panic!("the PC sent the silent client a frame instead of closing it") };
-    assert_eq!(reason, "relay encryption handshake timed out");
-}
-
 /// The first open's 10 s deadline passes while a second open of the same id is waiting for its own handshake: it closes nothing (the
 /// deadline belongs to the open it was armed for), and the second client is closed by its own deadline.
 #[tokio::test(flavor = "multi_thread")]

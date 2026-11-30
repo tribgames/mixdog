@@ -217,10 +217,16 @@ async function phoneThread(t, items, { hold = null, pageItems } = {}) {
     stop();
     await client.close();
   });
-  const pages = { hold, waiting: [], release: async () => {} };
+  const pages = { hold, waiting: [], asked: new Set(), release: async () => {} };
   dom.window.mixdogDesktop = {
     prefetchSession: (sessionId, limit) => {
-      const ask = () => adapter.calls.prefetchSession([sessionId, limit], host);
+      const ask = () => {
+        const answer = adapter.calls.prefetchSession([sessionId, limit], host);
+        const answered = () => pages.asked.delete(answer);
+        pages.asked.add(answer);
+        answer.then(answered, answered);
+        return answer;
+      };
       if (!pages.hold) return ask();
       const answer = pages.hold === 'ack' ? ask() : null;
       answer?.catch(() => {});
@@ -229,16 +235,17 @@ async function phoneThread(t, items, { hold = null, pageItems } = {}) {
     readTranscriptHistory: (sessionId, request) => adapter.calls.readTranscriptHistory([sessionId, request], host),
     invokeCapability: ISLAND_READ,
   };
+  const round = async () => {
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    await act(async () => {
+      for (const [id, callback] of [...pane.frames]) {
+        pane.frames.delete(id);
+        callback(performance.now());
+      }
+    });
+  };
   const settle = async (rounds) => {
-    for (let round = 0; round < rounds; round += 1) {
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-      await act(async () => {
-        for (const [id, callback] of [...pane.frames]) {
-          pane.frames.delete(id);
-          callback(performance.now());
-        }
-      });
-    }
+    for (let count = 0; count < rounds; count += 1) await round();
   };
   /** The phone's view opens the pane's thread (phone-view.ts VIEW_WINDOW), and the pane shows it. */
   const open = async () => {
@@ -263,6 +270,13 @@ async function phoneThread(t, items, { hold = null, pageItems } = {}) {
         element.dispatchEvent(new pane.dom.window.Event('scroll'));
       });
       await settle(4);
+      // The page this scroll asked for is drawn a round after the core answers it, however long the answer takes.
+      while (pages.asked.size > 0) {
+        await act(async () => {
+          await Promise.allSettled([...pages.asked]);
+        });
+        await round();
+      }
     }
   };
   /** The pane closes and the view lets the thread go; `open` shows it again. */

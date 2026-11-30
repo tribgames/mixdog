@@ -579,6 +579,8 @@ async fn nodes_waits_answer_warming_timeout_busy_and_end_the_worker_on_the_judge
     assert_eq!(poll_once(&mut cold), Some(TurnVerdict::Skipped("warming".into())));
     rig.finish_load(Ok(()));
     rig.until("the model is ready", EffortJudgeModel::is_ready).await;
+    // The load holds the queue until it returns, after the model shows ready: `sent` is polled once and must find it free.
+    drop(mixdog_rt::time::timeout(HANG, judge.hold_turn()).await.expect("the load left the queue"));
 
     let mut sent = Box::pin(judge.judge_turn(turn("hold t1"), node));
     assert!(poll_once(&mut sent).is_none());

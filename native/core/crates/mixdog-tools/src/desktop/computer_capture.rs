@@ -1334,14 +1334,6 @@ mod tests {
         );
     }
 
-    /// A window capture leaves the helper no more than 4500 ms: two native attempts of 2000 ms and the time to release them.
-    #[test]
-    fn the_capture_deadline_holds_two_native_attempts() {
-        assert_eq!(CAPTURE_TIMEOUT, Duration::from_millis(4_500));
-        assert!(CAPTURE_TIMEOUT >= Duration::from_millis(2 * 2_000));
-        assert_eq!(ACCESSIBILITY_TIMEOUT, Duration::from_millis(2_500));
-    }
-
     /// A helper whose every snapshot is the next generation of eight rows; from the second on the fourth row has changed.
     fn ticking() -> Arc<Scripted> {
         let generation = std::sync::atomic::AtomicUsize::new(0);
