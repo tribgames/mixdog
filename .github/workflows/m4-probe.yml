@@ -22,39 +22,26 @@ jobs:
       GIT_COMMITTER_EMAIL: mixdog-test@example.invalid
       MIXDOG_SKIP_USER_DATA_BACKUP: "1"
     steps:
-      - name: The machine
+      - name: LibreOffice by itself
         run: |
-          cd /Users/Shared/mixdog-ci/mixdog/mixdog
-          sw_vers; sysctl -n hw.ncpu hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu hw.memsize
-          id -un; echo "TMPDIR=$TMPDIR"; echo "HOME=$HOME"
-          ps -o pid,ppid,nice,pri,stat,command -p $$ -p $PPID || true
-          csrutil status || true
-          ls -d /Applications/LibreOffice.app 2>/dev/null; command -v soffice || true
-          ls -la "$HOME/.mixdog" 2>/dev/null | head -20 || true
-          echo "--- a copy of /bin/sleep"; cp /bin/sleep "${TMPDIR}probe-sleep"; "${TMPDIR}probe-sleep" 1 && echo "exit=0" || echo "exit=$?"
-          ( perl -e 'setpriority(0,0,10); exec @ARGV' "${TMPDIR}probe-sleep" 3 & sleep 1; ps -o pid,nice,pri,stat,command -p $! || echo "gone"; wait ) || true
-          ( perl -e 'setpriority(0,0,10); exec @ARGV' /bin/sleep 3 & sleep 1; ps -o pid,nice,pri,stat,command -p $! || echo "gone"; wait ) || true
-          rm -f "${TMPDIR}probe-sleep"
-          echo "--- soffice processes"; pgrep -lf soffice || true
-          ls -la core-tests.tar.zst core-tests.run || true
-      - name: The four tests, one at a time
+          cd "$RUNNER_TEMP"; rm -rf lo-probe; mkdir lo-probe; cd lo-probe; echo hello > a.txt
+          t() { local s=$(date +%s); "$@" > out.log 2>&1; echo "exit=$? $(( $(date +%s) - s ))s: $*"; tail -3 out.log; }
+          t /opt/homebrew/bin/soffice --version
+          t /Applications/LibreOffice.app/Contents/MacOS/soffice --version
+          t /Applications/LibreOffice.app/Contents/MacOS/soffice --headless "-env:UserInstallation=file://$PWD/p1" --convert-to pdf --outdir out1 a.txt
+          t /Applications/LibreOffice.app/Contents/MacOS/soffice --headless "-env:UserInstallation=file://$PWD/p1" --convert-to pdf --outdir out2 a.txt
+          t /Applications/LibreOffice.app/Contents/MacOS/soffice --headless "-env:UserInstallation=file://$PWD/p2" --convert-to pdf --outdir out3 a.txt
+          spctl -a -vv /Applications/LibreOffice.app 2>&1 | head -5 || true
+          xattr /Applications/LibreOffice.app | head -5 || true
+      - name: The Office run tests one at a time
         if: always()
         run: |
           cd /Users/Shared/mixdog-ci/mixdog/mixdog
           export PATH="$HOME/.cargo/bin:$PATH" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
           export HOME="$RUNNER_TEMP/probe-home"; mkdir -p "$HOME"
-          cargo nextest run --archive-file core-tests.tar.zst --workspace-remap native/core \
-            --config-file native/core/.config/nextest.toml --profile ci -j 1 --no-fail-fast --no-capture \
-            -E 'test(pg_ctl_start_is_spawned_below_normal_priority) | test(writes_to_one_path_wait_for_its_path_lock) | test(a_connection_lost_under_the_selected_pair_fails_the_path_at_once) | test(a_primary_unavailable_at_preflight_runs_the_turn_on_the_fallback_and_the_next_turn_returns) | test(a_small_csv_snapshot_fits_the_smallest_budget)' 2>&1 | tail -150
-      - name: The Office run tests together
-        if: always()
-        run: |
-          cd /Users/Shared/mixdog-ci/mixdog/mixdog
-          export PATH="$HOME/.cargo/bin:$PATH" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
-          export HOME="$RUNNER_TEMP/probe-home"; mkdir -p "$HOME"
-          ( while sleep 10; do echo "[watch] $(date +%T) soffice=$(pgrep -f soffice | wc -l | tr -d ' ') workers=$(pgrep -f mixdog-exthost-worker | wc -l | tr -d ' ') load=$(sysctl -n vm.loadavg)"; done ) &
+          ( while sleep 5; do echo "[watch] $(date +%T) $(pgrep -lf 'soffice' | head -3 | tr '\n' ' ' | cut -c1-200)"; done ) &
           watch=$!
           cargo nextest run --archive-file core-tests.tar.zst --workspace-remap native/core \
-            --config-file native/core/.config/nextest.toml --profile ci --no-fail-fast \
-            -E 'test(/^office_run::/)' 2>&1 | tail -80
+            --config-file native/core/.config/nextest.toml --profile ci -j 1 --no-fail-fast --status-level all \
+            -E 'test(/^office_run::/) | test(writes_to_one_path_wait_for_its_path_lock) | test(/path_lock/)' 2>&1 | grep -E 'PASS|FAIL|TIMEOUT|SLOW|Summary|panicked|watch' | cut -c1-220
           kill $watch
