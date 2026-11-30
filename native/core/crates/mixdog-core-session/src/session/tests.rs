@@ -10812,12 +10812,12 @@ async fn consume_steers_commits_dequeue_and_transcript_row_atomically() {
         .expect("queued ok steer");
     eventually_on!(&[&ok_thread.cell.stepped], || (ok_thread.cell.queue.load().len() == 1).then_some(())).await;
 
-    let batches_before = lock(&rig.store.batches).len();
+    let batches_before = rig.store.batches_of(&ok_thread.id).len();
     let records_before = rig.store.records(&ok_thread.id).len();
     ready.notify_one();
     consumed.notified().await;
 
-    let new_batches = lock(&rig.store.batches)[batches_before..].to_vec();
+    let new_batches = rig.store.batches_of(&ok_thread.id)[batches_before..].to_vec();
     let new_records = rig.store.records(&ok_thread.id)[records_before..].to_vec();
     assert_eq!(new_batches, vec![2], "dequeue and transcript row must commit in one single 2-record batch: {new_batches:?}");
     assert_eq!(new_records.len(), 2, "expected dequeue + item records: {new_records:?}");

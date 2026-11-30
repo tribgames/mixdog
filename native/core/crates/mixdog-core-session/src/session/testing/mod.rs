@@ -436,6 +436,8 @@ pub struct MemStore {
     pub drafts: Mutex<std::collections::BTreeMap<(String, String), Vec<Value>>>,
     /// The record count of every batch that landed, in order: which records one group commit held.
     pub batches: Arc<Mutex<Vec<usize>>>,
+    /// The same, with the thread each batch was of: another thread's writes are not among one thread's.
+    pub thread_batches: Arc<Mutex<Vec<(ThreadId, usize)>>>,
 }
 
 impl MemStore {
@@ -470,6 +472,11 @@ impl MemStore {
     /// The model context `id`'s stored records give, as a context read returns it.
     pub fn model_context(&self, id: &ThreadId) -> Vec<(ItemId, Value)> {
         model_rows(self.records(id))
+    }
+
+    /// The record count of every batch that landed in `id`'s log, in order.
+    pub fn batches_of(&self, id: &ThreadId) -> Vec<usize> {
+        lock(&self.thread_batches).iter().filter(|(thread, _)| thread == id).map(|(_, len)| *len).collect()
     }
 
     pub fn records(&self, id: &ThreadId) -> Vec<(u64, Record)> {
@@ -590,6 +597,8 @@ struct MemLog {
     record_gate: RecordGate,
     committed: Arc<tokio::sync::Notify>,
     batches: Arc<Mutex<Vec<usize>>>,
+    id: ThreadId,
+    thread_batches: Arc<Mutex<Vec<(ThreadId, usize)>>>,
 }
 
 impl SessionLog for MemLog {
@@ -659,6 +668,7 @@ impl SessionLog for MemLog {
         }
         drop(log);
         lock(&self.batches).push(batch.len());
+        lock(&self.thread_batches).push((self.id.clone(), batch.len()));
         self.committed.notify_waiters();
         if self.fail_after_write.swap(false, Ordering::SeqCst) {
             return Err(BarrierError::failed("test"));
@@ -914,6 +924,8 @@ impl ThreadStore for MemStore {
             record_gate: self.record_gate.clone(),
             committed: self.committed.clone(),
             batches: self.batches.clone(),
+            id: id.clone(),
+            thread_batches: self.thread_batches.clone(),
         }))
     }
 
@@ -938,6 +950,8 @@ impl ThreadStore for MemStore {
             record_gate: self.record_gate.clone(),
             committed: self.committed.clone(),
             batches: self.batches.clone(),
+            id: id.clone(),
+            thread_batches: self.thread_batches.clone(),
         };
         let ordinal = log.commit(lane, std::slice::from_ref(session))?[0];
         Ok((Box::new(log), ordinal))
