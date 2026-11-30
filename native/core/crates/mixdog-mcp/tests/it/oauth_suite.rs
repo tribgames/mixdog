@@ -1728,6 +1728,7 @@ async fn sign_in_and_refresh_for_a_path_url_with_root_only_authorization_metadat
         challenge: Option<String>,
         grants: Vec<String>,
         metadata_paths: Vec<String>,
+        registered_scope: Option<String>,
     }
     let state = Arc::new(Mutex::new(RootOnly::default()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1773,7 +1774,10 @@ async fn sign_in_and_refresh_for_a_path_url_with_root_only_authorization_metadat
                             respond(&mut stream, "200 OK", &json_header, &doc.to_string()).await;
                         }
                         ("POST", "/oauth/register") => {
-                            respond(&mut stream, "201 Created", &json_header, &json!({"client_id": "cid"}).to_string()).await;
+                            // As a server that holds a client to its registration does: the scope asked for is the scope held.
+                            let asked: Value = serde_json::from_str(&body).unwrap();
+                            state.lock().unwrap().registered_scope = asked["scope"].as_str().map(str::to_owned);
+                            respond(&mut stream, "201 Created", &json_header, &json!({"client_id": "cid", "scope": asked["scope"]}).to_string()).await;
                         }
                         ("POST", "/oauth/token") => {
                             let fields = form(&body);
@@ -1836,6 +1840,8 @@ async fn sign_in_and_refresh_for_a_path_url_with_root_only_authorization_metadat
     assert!(!query.contains_key("resource"), "no resource indicator without RFC 9728 metadata: {authorize}");
     assert_eq!(query.get("scope").map(String::as_str), Some("read offline_access"));
     assert_eq!(query.get("prompt").map(String::as_str), Some("consent"));
+    // Issue #444: the client is registered for what the sign-in asks for, or the server refuses it as `invalid_scope`.
+    assert_eq!(state.lock().unwrap().registered_scope.as_deref(), Some("read offline_access"));
 
     state.lock().unwrap().challenge = Some(query["code_challenge"].clone());
     let callback = Url::parse(&format!("{}?code=the-code&state={}", query["redirect_uri"], query["state"])).unwrap();

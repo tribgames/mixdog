@@ -518,7 +518,20 @@ impl Run<'_> {
 
     /// The authorization request for a new browser sign-in: the PKCE challenge, the scope and resource, the configured client's own
     /// parameters, and the account-mode parameters.
-    fn authorization_url(&self, endpoint: Url, challenge: &str, client_id: &str, scope: Option<&str>, discovery: &Discovery, server: &Url) -> Url {
+    ///
+    /// `renewable`: `scope` carries the `offline_access` this login added to it, which the server grants only to a user who is
+    /// asked again.
+    #[allow(clippy::too_many_arguments, reason = "one authorization request's own facts")]
+    fn authorization_url(
+        &self,
+        endpoint: Url,
+        challenge: &str,
+        client_id: &str,
+        scope: Option<&str>,
+        renewable: bool,
+        discovery: &Discovery,
+        server: &Url,
+    ) -> Url {
         let static_client = self.oauth.binding.client.as_ref();
         let mut url = endpoint;
         {
@@ -543,12 +556,7 @@ impl Run<'_> {
             for (key, value) in &client.auth_params {
                 set_query(&mut url, key, value);
             }
-        } else if let Some(scope) = scope
-            && discovery.offers_scope("offline_access")
-            && !scope.split(' ').any(|s| s == "offline_access")
-        {
-            // Without `offline_access` such a server issues no refresh token.
-            set_query(&mut url, "scope", &format!("{scope} offline_access"));
+        } else if renewable {
             url.query_pairs_mut().append_pair("prompt", "consent");
         }
         with_account_params(&url, self.mode)
@@ -570,7 +578,22 @@ impl Run<'_> {
             .or_else(|| static_client.as_ref().filter(|c| !c.scopes.is_empty()).map(|c| c.scopes.join(" ")))
             .or_else(|| discovery.resource_scopes());
 
-        let (info, unstamped) = self.client_info(cache, &discovery, &issuer, scope.as_deref(), code.is_some()).await?;
+        // A registered client asks for `offline_access` too where the server offers it: without it such a server issues no
+        // refresh token. The registration names it, because a server holds a client to the scopes it registered with (issue
+        // #444: registered without it and asking for it, the sign-in was refused as `invalid_scope`).
+        let renewable = scope
+            .as_deref()
+            .filter(|scope| static_client.is_none() && discovery.offers_scope("offline_access") && !scope.split(' ').any(|s| s == "offline_access"));
+        let wanted = renewable.map(|scope| format!("{scope} offline_access")).or_else(|| scope.clone());
+        // A registration that does not cover what this sign-in asks for is made again when the browser is the way on anyway:
+        // a stored refresh token belongs to the client that got it.
+        let signing_in = code.is_none() && self.creds.tokens.as_ref().is_none_or(|tokens| tokens.get("refresh_token").is_none_or(Value::is_null));
+        let (info, unstamped) = self.client_info(cache, &discovery, &issuer, wanted.as_deref(), code.is_some(), signing_in).await?;
+        // What the registration answered it holds the client to decides: a server may register less than it was asked.
+        let (scope, renewable) = match wanted {
+            Some(wanted) if registration_covers(&info, &wanted) => (Some(wanted), renewable.is_some()),
+            _ => (scope, false),
+        };
         let credentials = ClientCredentials::from_info(&info).ok_or(OAuthError::LoginFailed)?;
 
         if let Some(code) = code {
@@ -596,7 +619,7 @@ impl Run<'_> {
             return Err(OAuthError::LoginFailed.into());
         }
         let pair = pkce();
-        let url = self.authorization_url(authorization_endpoint, &pair.challenge, &credentials.client_id, scope.as_deref(), &discovery, &server);
+        let url = self.authorization_url(authorization_endpoint, &pair.challenge, &credentials.client_id, scope.as_deref(), renewable, &discovery, &server);
         self.verifier = Some(pair.verifier);
         if self.browser_opened {
             return Err(OAuthError::ReauthenticationRequired.into());
@@ -652,8 +675,11 @@ impl Run<'_> {
         issuer: &str,
         scope: Option<&str>,
         exchanging_code: bool,
+        signing_in: bool,
     ) -> Result<(Value, Option<Value>), AuthError> {
-        let info = discard_if_other_issuer(self.client_information().await?, issuer);
+        let registers = self.oauth.binding.client.is_none();
+        let info = discard_if_other_issuer(self.client_information().await?, issuer)
+            .filter(|info| !(registers && signing_in) || scope.is_none_or(|scope| registration_covers(info, scope)));
         let unstamped = info.clone().filter(|i| i.get("issuer").is_none_or(Value::is_null));
         if let Some(info) = info {
             return Ok((info, unstamped));
@@ -764,6 +790,13 @@ impl Run<'_> {
 
 fn same_issuer(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+/// Whether a client registration lets the client ask for every scope of `scope`: one that names its scopes holds the client to
+/// them, one that names none holds it to nothing.
+fn registration_covers(registration: &Value, scope: &str) -> bool {
+    let Some(registered) = registration.get("scope").and_then(Value::as_str) else { return true };
+    scope.split(' ').all(|wanted| registered.split(' ').any(|held| held == wanted))
 }
 
 /// The SDK's `discardIfIssuerMismatch`: a value stamped for another authorization server reads back as nothing.
