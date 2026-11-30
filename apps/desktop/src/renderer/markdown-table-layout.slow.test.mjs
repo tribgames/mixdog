@@ -227,16 +227,38 @@ test('a few-column table with a long token scrolls sideways inside its frame on 
 
     // An upward swipe that starts on the table scrolls the transcript, not the table.
     await rewind();
+    // What the page saw of the swipe, for a failure's message.
+    await page.evaluate(() => {
+      const seen = (window.swipeSeen = []);
+      for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'scroll', 'contextmenu']) {
+        document.addEventListener(
+          type,
+          (event) => seen.push(`${type}@${event.target.id || event.target.className || event.target.nodeName}`),
+          { capture: true, passive: true }
+        );
+      }
+    });
     await page.touchscreen.touchStart(box.x, box.y + 20);
     for (let step = 1; step <= 6; step += 1) await page.touchscreen.touchMove(box.x, box.y + 20 - step * 20);
     await page.touchscreen.touchEnd();
     // The swipe's scroll lands on the compositor's time, not after a number of frames: a swipe that never lands fails below.
-    await page.waitForFunction(() => document.getElementById('viewport').scrollTop > 0).catch(() => {});
+    await page
+      .waitForFunction(() => document.getElementById('viewport').scrollTop > 0, { timeout: 10_000 })
+      .catch(() => {});
     const vertical = await page.evaluate(() => ({
       transcript: document.getElementById('viewport').scrollTop,
       table: document.querySelector('.markdown-table').scrollLeft,
     }));
-    assert.ok(vertical.transcript > 0 && vertical.table === 0, `${width}px: ${JSON.stringify(vertical)}`);
+    const seen = await page.evaluate(() => ({
+      events: window.swipeSeen,
+      page: [window.scrollY, window.visualViewport.scale, window.visualViewport.offsetTop],
+      visible: document.visibilityState,
+      focused: document.hasFocus(),
+    }));
+    assert.ok(
+      vertical.transcript > 0 && vertical.table === 0,
+      `${width}px: ${JSON.stringify(vertical)} ${JSON.stringify(seen)}`
+    );
   }
 });
 
