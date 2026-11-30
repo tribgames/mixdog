@@ -4204,8 +4204,19 @@ mod tests {
         assert_eq!(read.load(Ordering::SeqCst), at_close, "nothing is read after close returns");
         assert!(at_close < GIB);
 
+        // The file's first read returns once the deadline has passed, so the deadline arrives mid-file however slowly the
+        // search started.
+        struct Held(Box<dyn Read + Send>, Instant);
+        impl Read for Held {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                std::thread::sleep(self.1.saturating_duration_since(Instant::now()));
+                self.0.read(buf)
+            }
+        }
         let (listing, open, read) = one_gib_file(&root);
-        let mut stream = search_over(&PRODUCERS, &needle_request(&root, Some(Instant::now() + Duration::from_millis(100))), listing, open);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let open: Opener = Box::new(move |path| Ok(Box::new(Held(open(path)?, deadline)) as Box<dyn Read + Send>));
+        let mut stream = search_over(&PRODUCERS, &needle_request(&root, Some(deadline)), listing, open);
         let err = stream.next().await.unwrap().unwrap_err();
         assert!(matches!(err.kind, FsErrorKind::TimedOut), "{err:?}");
         assert_eq!(err.path.map(|p| p.as_path().to_path_buf()), Some(root.join("big.txt").as_path().to_path_buf()), "the cut file is named");
