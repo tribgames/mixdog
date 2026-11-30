@@ -32,7 +32,8 @@ pub struct KeepaliveSchedule {
     pub h2: PingKeepalive,
     pub ws: PingKeepalive,
     /// A pooled WebSocket is not reused for a new response once its age
-    /// reaches the provider's documented connection limit.
+    /// reaches this: the provider's documented connection limit, less the
+    /// time a response started on it is left to end.
     pub ws_max_age: Option<Duration>,
 }
 
