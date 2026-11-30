@@ -933,12 +933,24 @@ async fn pg_ctl_start_is_spawned_below_normal_priority() {
     let runtime = PgRuntime::new(dir.path());
     let image = runtime.bin("pg_ctl");
     std::fs::create_dir_all(image.parent().unwrap()).unwrap();
-    let (source, args): (&str, &[&str]) = if cfg!(windows) { (r"C:\Windows\System32\PING.EXE", &["-n", "3", "127.0.0.1"]) } else { ("/bin/sleep", &["2"]) };
-    std::fs::copy(source, &image).unwrap();
+    // The stand-in. Elsewhere than Windows a script that becomes the system's `sleep`: macOS ends a copy of a system program
+    // the moment it starts (a system program runs only from where the system put it).
+    #[cfg(windows)]
+    let args = {
+        std::fs::copy(r"C:\Windows\System32\PING.EXE", &image).unwrap();
+        ["-n", "3", "127.0.0.1"]
+    };
+    #[cfg(unix)]
+    let args = {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(&image, "#!/bin/sh\nexec /bin/sleep \"$@\"\n").unwrap();
+        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ["2"]
+    };
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
     let (run, _output) = spawn_start(&runtime, dir.path(), &args).unwrap();
     let pid = SPAWNED_START.with(std::cell::Cell::get).expect("pg_ctl was spawned");
-    assert!(crate::memory::tests::fakes::below_normal(pid));
+    assert!(crate::memory::tests::fakes::below_normal(pid), "{}", crate::memory::tests::fakes::priority_report(pid));
     awaiting_for(Duration::from_secs(30), "the stand-in pg_ctl to end", run).await.unwrap().unwrap();
 }
 
