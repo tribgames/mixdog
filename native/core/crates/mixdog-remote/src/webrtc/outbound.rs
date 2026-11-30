@@ -198,7 +198,11 @@ mod tests {
         outbound.push(frame(5)).unwrap();
         outbound.push(frame(5)).unwrap();
         assert_eq!(mixdog_rt::time::timeout(WAIT, reports.recv()).await.expect("failure reported").as_deref(), Some("channel closed"));
-        assert_eq!(mixdog_rt::time::timeout(WAIT, reports.recv()).await.expect("report channel closed"), None, "reported once; the writer's end closes the report");
+        assert_eq!(
+            mixdog_rt::time::timeout(WAIT, reports.recv()).await.expect("report channel closed"),
+            None,
+            "reported once; the writer's end closes the report"
+        );
         assert_eq!(outbound.buffered().await, 5, "the unwritten second frame is still counted");
     }
 
@@ -239,9 +243,6 @@ mod tests {
         mixdog_rt::time::timeout(WAIT, entered.notified()).await.expect("writer entered the stuck write");
         assert!(!*released_rx.borrow());
         drop(outbound);
-        mixdog_rt::time::timeout(WAIT, released_rx.wait_for(|done| *done))
-            .await
-            .expect("the stuck write was dropped")
-            .unwrap();
+        mixdog_rt::time::timeout(WAIT, released_rx.wait_for(|done| *done)).await.expect("the stuck write was dropped").unwrap();
     }
 }

@@ -90,19 +90,13 @@ async fn an_old_handshake_deadline_never_closes_the_client_that_replaced_it() {
     let second_opened = tokio::time::Instant::now();
     let second = relay.open_peer("again", CRED);
     second.challenge().await;
-    let Event::Closed(reason) = mixdog_rt::time::timeout(std::time::Duration::from_secs(10), second.next())
-        .await
-        .expect("the second client is closed within the test bound")
+    let Event::Closed(reason) =
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(10), second.next()).await.expect("the second client is closed within the test bound")
     else {
         panic!("the second client is closed by its own deadline");
     };
     assert_eq!(reason, "relay encryption handshake timed out");
-    assert!(
-        second_opened.elapsed() >= deadline,
-        "the replaced open's deadline closed the replacement early ({:?} < {:?})",
-        second_opened.elapsed(),
-        deadline,
-    );
+    assert!(second_opened.elapsed() >= deadline, "the replaced open's deadline closed the replacement early ({:?} < {:?})", second_opened.elapsed(), deadline,);
 }
 
 /// A frame of an old open of an id, delivered after a replacement of the id has authenticated, is never sealed for the replacement: the

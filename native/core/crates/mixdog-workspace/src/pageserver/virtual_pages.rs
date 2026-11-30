@@ -266,14 +266,8 @@ mod tests {
     async fn a_lease_expires_after_its_ttl() {
         let dir = tempfile::tempdir().unwrap();
         let clock = crate::pageserver::serve::ManualClock::new();
-        let server = PageServer::with_manual_clock(
-            dir.path().join("page.port"),
-            Arc::new(Mock::default()),
-            lanes(),
-            Duration::from_secs(10),
-            clock.clone(),
-            None,
-        );
+        let server =
+            PageServer::with_manual_clock(dir.path().join("page.port"), Arc::new(Mock::default()), lanes(), Duration::from_secs(10), clock.clone(), None);
         let port: u16 = server.origin().await.unwrap().rsplit(':').next().unwrap().parse().unwrap();
         let url = server.lease_virtual(page_files(), None).await.unwrap();
         let path = url.strip_prefix(&format!("http://127.0.0.1:{port}")).unwrap().to_string();

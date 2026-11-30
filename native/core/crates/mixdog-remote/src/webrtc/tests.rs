@@ -719,9 +719,7 @@ async fn two_viewers_of_one_source_each_get_their_own_rate() {
     let start = std::time::Instant::now();
     feed(&mut sink, 90).await;
     let seconds = start.elapsed().as_secs_f64();
-    let (s, f) = mixdog_rt::time::timeout(BOUND, async { tokio::join!(slow.wait_settled(), fast.wait_settled()) })
-        .await
-        .expect("both viewers settle");
+    let (s, f) = mixdog_rt::time::timeout(BOUND, async { tokio::join!(slow.wait_settled(), fast.wait_settled()) }).await.expect("both viewers settle");
     assert!(s.frames_encoded as f64 <= seconds * 5.0 + 2.0, "slow viewer capped at 5 fps: {s:?}");
     assert!(f.frames_encoded > s.frames_encoded * 2, "the other viewer is not held to that cap: {f:?} vs {s:?}");
     assert_eq!((s.bitrate_bps, f.bitrate_bps), (150_000, 900_000));

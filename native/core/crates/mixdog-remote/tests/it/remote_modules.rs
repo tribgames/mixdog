@@ -784,10 +784,7 @@ fn remote_section_publishes_the_whole_value_at_start_and_on_every_change() {
     assert_eq!(log[3].2["pairCode"], serde_json::Value::Null);
 }
 async fn next_event<T>(what: &str, rx: &mut mpsc::UnboundedReceiver<T>) -> T {
-    mixdog_rt::time::timeout(Duration::from_secs(5), rx.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{what}"))
-        .unwrap_or_else(|| panic!("{what}: channel closed"))
+    mixdog_rt::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap_or_else(|_| panic!("{what}")).unwrap_or_else(|| panic!("{what}: channel closed"))
 }
 #[tokio::test(start_paused = true)]
 async fn bridge_is_byte_transparent_and_forwards_core_close() {
@@ -804,7 +801,10 @@ async fn bridge_is_byte_transparent_and_forwards_core_close() {
         assert_eq!(next_event("phone received frame", &mut phone).await, ToPhone::Frame { peer_id: "p1".into(), generation: 0, frame: frame.clone() });
     }
     core_tx.send(UpEvent::Closed { code: 4002, reason: "version".into() }).unwrap();
-    assert_eq!(next_event("phone received close", &mut phone).await, ToPhone::Close { peer_id: "p1".into(), generation: 0, code: 4002, reason: "version".into() });
+    assert_eq!(
+        next_event("phone received close", &mut phone).await,
+        ToPhone::Close { peer_id: "p1".into(), generation: 0, code: 4002, reason: "version".into() }
+    );
 }
 #[tokio::test(start_paused = true)]
 async fn bridge_closes_on_client_close_revoke_leg_loss_and_target_change() {
@@ -822,10 +822,7 @@ async fn bridge_closes_on_client_close_revoke_leg_loss_and_target_change() {
     assert_eq!(closed_peer, "a");
     assert_eq!(bridge.peer_count(), 2);
     bridge.close_all();
-    let mut remaining = [
-        next_event("remaining peer 1 closed", &mut dialer.closed).await.0,
-        next_event("remaining peer 2 closed", &mut dialer.closed).await.0,
-    ];
+    let mut remaining = [next_event("remaining peer 1 closed", &mut dialer.closed).await.0, next_event("remaining peer 2 closed", &mut dialer.closed).await.0];
     remaining.sort();
     assert_eq!(remaining, ["b", "c"]);
     assert_eq!(bridge.peer_count(), 0);

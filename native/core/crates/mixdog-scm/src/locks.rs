@@ -169,9 +169,7 @@ mod tests {
             let cancel = cancel.clone();
             tokio::spawn(async move { locks.acquire(Path::new("/r/.git"), None, &cancel).await })
         };
-        mixdog_rt::time::timeout(Duration::from_secs(1), locks.wait_until_queued(repo, 1))
-            .await
-            .expect("a whole-repository write waits for both");
+        mixdog_rt::time::timeout(Duration::from_secs(1), locks.wait_until_queued(repo, 1)).await.expect("a whole-repository write waits for both");
         assert!(!whole.is_finished(), "a whole-repository write waits for both");
         drop(a);
         tokio::task::yield_now().await;
@@ -191,9 +189,7 @@ mod tests {
             let cancel = cancel.clone();
             tokio::spawn(async move { locks.acquire(Path::new("/r/.git"), None, &cancel).await })
         };
-        mixdog_rt::time::timeout(Duration::from_secs(1), locks.wait_until_queued(repo, 1))
-            .await
-            .expect("the whole-repository write queues behind the first");
+        mixdog_rt::time::timeout(Duration::from_secs(1), locks.wait_until_queued(repo, 1)).await.expect("the whole-repository write queues behind the first");
         // Conflicts with nothing running, but the whole-repo write ahead of it does conflict.
         let later = {
             let locks = locks.clone();
@@ -232,9 +228,7 @@ mod tests {
             let token = waiter_cancel.clone();
             tokio::spawn(async move { locks.acquire(Path::new("/r/.git"), None, &token).await })
         };
-        mixdog_rt::time::timeout(Duration::from_secs(1), locks.wait_until_queued(repo, 1))
-            .await
-            .expect("the waiter queues behind the held lock");
+        mixdog_rt::time::timeout(Duration::from_secs(1), locks.wait_until_queued(repo, 1)).await.expect("the waiter queues behind the held lock");
         waiter_cancel.cancel();
         assert_eq!(waiter.await.unwrap().err(), Some(ScmFailure::Cancelled));
         drop(held);

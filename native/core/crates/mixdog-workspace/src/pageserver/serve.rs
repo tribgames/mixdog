@@ -1078,10 +1078,8 @@ impl PageServer {
         self.check_scope(&scope, Path::new(INDEX)).await?;
         let origin = self.origin().await?;
         let now = self.now();
-        let token = self.leases.insert_at(
-            Lease { root: PathBuf::new(), page: PathBuf::from(INDEX), scope, owner_id, expires_at: now + self.ttl, pin: None },
-            now,
-        );
+        let token =
+            self.leases.insert_at(Lease { root: PathBuf::new(), page: PathBuf::from(INDEX), scope, owner_id, expires_at: now + self.ttl, pin: None }, now);
         Ok(format!("{origin}/{token}/{INDEX}"))
     }
 

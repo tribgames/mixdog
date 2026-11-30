@@ -1765,9 +1765,6 @@ mod allocate {
         assert_eq!(span(0, None, TransportProtocol::TCP), (Duration::from_millis(39_500), Duration::from_millis(39_500)));
         // Custom overrides take effect on both transports.
         assert_eq!(span(10, None, TransportProtocol::UDP), (Duration::from_millis(10), Duration::from_millis(1_270)));
-        assert_eq!(
-            span(0, Some(Duration::from_millis(250)), TransportProtocol::TCP),
-            (Duration::from_millis(250), Duration::from_millis(250))
-        );
+        assert_eq!(span(0, Some(Duration::from_millis(250)), TransportProtocol::TCP), (Duration::from_millis(250), Duration::from_millis(250)));
     }
 }
