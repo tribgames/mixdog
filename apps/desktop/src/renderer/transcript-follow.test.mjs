@@ -290,10 +290,10 @@ test('a held touch correction growing between scroll events is not read as a ret
     });
     mount.follow.handleTouchStart(touch(100));
     await React.act(async () => mount.follow.handleTouchMove(touch(140)));
-    native = 1990;
+    native = 1960;
     await React.act(async () => mount.follow.handleScroll());
     assert.equal(mount.follow.followingRef.current, false, 'the upward drag releases follow');
-    native = 1980;
+    native = 1950;
     held = 400;
     content = 2800;
     await React.act(async () => mount.follow.handleScroll());
@@ -1111,7 +1111,7 @@ async function tailHarness(sessionKey) {
   };
 }
 
-test('a one-pixel wheel tick keeps a followed view that rests two pixels short of the end, and ticks that add up leave it', async () => {
+test('small upward moves of the reader keep a followed view, and scrolling on past a line of text leaves it', async () => {
   const harness = await tailHarness('resting-gap');
   const { state } = harness;
   try {
@@ -1122,11 +1122,20 @@ test('a one-pixel wheel tick keeps a followed view that rests two pixels short o
     harness.wheel({ deltaY: -1 });
     await harness.scroll(1999);
     assert.equal(state.hook.followingRef.current, true, 'one pixel from where follow held the view is not a leave');
-    harness.wheel({ deltaY: -1 });
-    await harness.scroll(1998);
-    harness.wheel({ deltaY: -1 });
-    await harness.scroll(1997);
-    assert.equal(state.hook.followingRef.current, false, 'three pixels of the reader\'s own scrolling are');
+    harness.wheel({ deltaY: -10 });
+    await harness.scroll(1989);
+    assert.equal(state.hook.followingRef.current, true, 'nor is a nudge shorter than a line of text');
+    harness.wheel({ deltaY: -20 });
+    await harness.scroll(1969);
+    assert.equal(state.hook.followingRef.current, false, 'scrolling on past a line of text is');
+    // The reply grows and follow pins the new end; the reader's notch lands before the pin's scroll event.
+    await harness.rearm();
+    await harness.scroll(2000);
+    state.content = 2500;
+    await harness.act(async () => state.hook.markProgrammaticScroll(2100, 2100));
+    harness.wheel({ deltaY: -100 });
+    await harness.scroll(1999);
+    assert.equal(state.hook.followingRef.current, false, 'a notch that undid a pin is still a notch');
   } finally {
     await harness.dispose();
   }
@@ -1366,7 +1375,7 @@ test('an up key opens a window: the scroll it causes leaves, a key that scrolls 
     harness.key({ key: 'ArrowUp', target: field });
     assert.equal(state.hook.hasScrollGesture(), false, 'a shortcut and a field caret open no window');
     // The timeline just wrote: without a vouching key the move is its own.
-    state.hook.markProgrammaticScroll(1500);
+    state.hook.markProgrammaticScroll(2000);
     state.now += 50;
     await harness.scroll(1900);
     assert.equal(state.hook.followingRef.current, true, 'inside the write window an unvouched move is put back');
@@ -1374,7 +1383,7 @@ test('an up key opens a window: the scroll it causes leaves, a key that scrolls 
     harness.key({ key: 'ArrowUp', target: row });
     assert.equal(state.hook.followingRef.current, true, 'the key alone does not leave');
     assert.equal(state.hook.hasScrollGesture(), true, 'but it keeps the end pin off while the scroll lands');
-    state.hook.markProgrammaticScroll(1500);
+    state.hook.markProgrammaticScroll(2000);
     state.now += 50;
     await harness.scroll(1800);
     assert.equal(state.hook.followingRef.current, false, 'the scroll it caused leaves, write window or not');
@@ -1382,7 +1391,7 @@ test('an up key opens a window: the scroll it causes leaves, a key that scrolls 
     harness.key({ key: ' ', shiftKey: true, target: row });
     state.now += 1_100;
     assert.equal(state.hook.hasScrollGesture(), false, 'the window passes');
-    state.hook.markProgrammaticScroll(1500);
+    state.hook.markProgrammaticScroll(2000);
     state.now += 50;
     await harness.scroll(1700);
     assert.equal(state.hook.followingRef.current, true, 'a Shift+Space that scrolled nothing never left');
@@ -1417,7 +1426,7 @@ test('a delayed upward event on the exact written offset stays pinned', async ()
   const harness = await tailHarness('exact-write-unpin');
   const { state } = harness;
   try {
-    state.hook.markProgrammaticScroll(1500);
+    state.hook.markProgrammaticScroll(2000);
     state.now += 5_000;
     await harness.scroll(1500);
     assert.equal(state.hook.followingRef.current, true, "no reader input: the timeline's own landing");
@@ -1554,14 +1563,14 @@ test('a stationary press on prose does not vouch for a streaming correction; scr
   const { state, row } = harness;
   try {
     await harness.pointerDown(row);
-    state.hook.markProgrammaticScroll(1500);
+    state.hook.markProgrammaticScroll(2000);
     state.now += 50;
     await harness.scroll(1900);
     assert.equal(state.hook.followingRef.current, true, 'a click on prose keeps follow through a correction');
     await harness.rearm();
     await harness.pointerDown(row);
     await harness.act(async () => state.hook.handleSelectionAutoScroll(-8));
-    state.hook.markProgrammaticScroll(1500);
+    state.hook.markProgrammaticScroll(2000);
     state.now += 50;
     await harness.scroll(1800);
     assert.equal(state.hook.followingRef.current, false, 'a selection drag that autoscrolls up leaves');
@@ -1573,7 +1582,7 @@ test('a stationary press on prose does not vouch for a streaming correction; scr
     await harness.act(async () => state.hook.handlePointerUp());
     await harness.rearm();
     await harness.pressBar();
-    state.hook.markProgrammaticScroll(1500);
+    state.hook.markProgrammaticScroll(2000);
     state.now += 50;
     await harness.scroll(1700);
     assert.equal(state.hook.followingRef.current, false, 'a scrollbar press leaves');
@@ -1606,7 +1615,7 @@ test('a move off the offset the timeline wrote is put back; its landing at the e
   const harness = await tailHarness('write-window');
   const { state } = harness;
   try {
-    state.hook.markProgrammaticScroll(1500);
+    state.hook.markProgrammaticScroll(2000);
     state.now += 100;
     await harness.scroll(1700);
     assert.equal(state.hook.followingRef.current, true, 'a move after the write keeps follow');
@@ -1653,13 +1662,13 @@ test('a held press, a lift from above the end, and a finger down each vouch for 
     Object.defineProperty(block, 'scrollHeight', { value: 900 });
     Object.defineProperty(block, 'clientHeight', { value: 300 });
     viewport.appendChild(block);
-    state.hook.markProgrammaticScroll(1500);
+    state.hook.markProgrammaticScroll(2000);
     await harness.pointerDown(block);
     state.now += 50;
     await harness.scroll(1700);
     assert.equal(state.hook.followingRef.current, true, 'inside the write window the move is put back');
     await harness.rearm();
-    state.hook.markProgrammaticScroll(1500);
+    state.hook.markProgrammaticScroll(2000);
     await harness.pressBar();
     state.now += 50;
     await harness.scroll(1600);

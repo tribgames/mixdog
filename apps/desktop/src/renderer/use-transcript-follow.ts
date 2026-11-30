@@ -22,6 +22,7 @@ import {
   normalizeWheelDelta,
   scrollMetrics,
   distanceFromBottom,
+  transcriptScrollDeviation,
 } from './transcript-follow-rules';
 import { usePaneKey } from './pane-key-context';
 import { useSurfaceActive } from './surface-activity';
@@ -137,7 +138,19 @@ export function useTranscriptFollow({
   // The run of notches a wheel is turning: its last notch and the scroller its first one reached.
   const wheelRun = useRef<{ at: number; scroller: GestureScroller }>({ at: 0, scroller: null });
   const { lastTop, lastNativeTop, lastExtent, keptTop, reseedBaselines } = useScrollBaselines();
-  const { markProgrammaticScroll, attributeScroll, settleWrites, lastWriteAt, forgetWrites } = useProgrammaticWrites();
+  const { markProgrammaticScroll: markWrite, attributeScroll, settleWrites, lastWriteAt, forgetWrites } =
+    useProgrammaticWrites();
+  // A write while following is where follow holds the view from now on, whatever the reader moves before its event.
+  const markProgrammaticScroll = useCallback(
+    (top: number, intended?: number) => {
+      markWrite(top, intended);
+      if (followingRef.current) {
+        const element = viewport.current;
+        keptTop.current = top + (element ? transcriptScrollDeviation(element) : 0);
+      }
+    },
+    [keptTop, markWrite, viewport]
+  );
   const { signals, reset: resetSignals } = useFollowSignals(viewport);
   const sessionKeyRef = useRef(sessionKey);
   sessionKeyRef.current = sessionKey;

@@ -14,6 +14,10 @@ export const TRANSCRIPT_OVERFLOW_ANCHOR = 'none';
 // A view this close is at the end: it follows, and past it the end is not kept
 // and the jump control says so.
 export const END_TOLERANCE_PX = 2;
+// The reader has left the end once their own scrolling carried the view further than this from where follow held it:
+// about a line of text, which a wheel notch, a scroll key or a dragged finger passes at once and a hand resting on
+// the wheel or the trackpad does not.
+export const FOLLOW_LEAVE_PX = 24;
 // A wheel notch toward older rows vouches for the scrolls that follow it.
 const WHEEL_UP_WINDOW_MS = 200;
 // A key that scrolls up vouches for the scroll it causes, and keeps the end
@@ -172,9 +176,9 @@ type ScrollVerdict = 'pin' | 'unpin' | 'restore' | 'none';
  * What one scroll observation means for follow.
  *
  * Only the reader leaves the end: a pinned viewport that moved up past the end tolerance is a leave when an upward
- * input of theirs has carried it more than the tolerance from where follow last held it (a wheel notch, a key, a travelled finger or its fling, a dragged thumb, a
- * selection dragged above the view). An upward move nothing of theirs explains (a clamp to a shrunken extent, a
- * zoom's rounding) is never theirs: it is put back. A move down onto the end tolerance that the timeline did not
+ * input of theirs (a wheel notch, a key, a travelled finger or its fling, a dragged thumb, a selection dragged above
+ * the view) has carried it more than `FOLLOW_LEAVE_PX` from where follow last held it. A shorter move of theirs, and
+ * an upward move nothing of theirs explains (a clamp to a shrunken extent, a zoom's rounding), is put back. A move down onto the end tolerance that the timeline did not
  * write, with no input of theirs in flight, is the reader coming back.
  */
 export function judgeScrollEvent(input: {
@@ -208,7 +212,7 @@ export function judgeScrollEvent(input: {
     return 'pin';
   }
   if (!input.pinned || !(input.top < input.previousTop) || input.distance <= END_TOLERANCE_PX) return 'none';
-  return input.upward && (input.leftBy ?? input.distance) > END_TOLERANCE_PX ? 'unpin' : 'restore';
+  return input.upward && (input.leftBy ?? input.distance) > FOLLOW_LEAVE_PX ? 'unpin' : 'restore';
 }
 
 /** Does a finger lift need its own judgement of the scroll it ended? Only a

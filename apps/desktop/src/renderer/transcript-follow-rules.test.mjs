@@ -106,13 +106,19 @@ test("an upward move leaves only with the reader's upward input behind it; anyth
   );
 });
 
-test('a clamp or move within two pixels of the end is never a leave; slow upward drag releases and 3-4px non-upward drift restores', () => {
+test('a clamp or move within two pixels of the end is never a leave; the reader leaves past a line of text and shorter moves are put back', () => {
   assert.equal(judge({ upward: true, distance: 2 }), 'none');
-  assert.equal(judge({ upward: true, distance: 3 }), 'unpin');
+  assert.equal(judge({ upward: true, distance: 24 }), 'restore', 'a nudge shorter than a line of text is put back');
+  assert.equal(judge({ upward: true, distance: 25 }), 'unpin');
   assert.equal(
-    judge({ upward: true, previousTop: 2_000, top: 1_999, distance: 3 }),
+    judge({ upward: true, distance: 3, leftBy: 25 }),
     'unpin',
-    'genuine slow upward drag stepping 1px past end tolerance releases cleanly'
+    'what the reader moved counts, not how far the end is'
+  );
+  assert.equal(
+    judge({ upward: true, distance: 40, leftBy: 1 }),
+    'restore',
+    'a tick from a view the end already ran ahead of is not a leave'
   );
   assert.equal(
     judge({ upward: false, previousTop: 2_000, top: 1_999, distance: 3 }),
