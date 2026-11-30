@@ -290,8 +290,9 @@ impl Login {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UsageReport {
     /// The CLI's own report: run to its exit with `args`, it prints one JSON object whose `command.data.groups` hold the
-    /// quota's buckets (each with an `id`, a `window`, a `remaining_fraction` and a `reset_time`).
-    Command { args: Vec<String> },
+    /// quota's buckets (each with an `id`, a `window`, a `remaining_fraction` and a `reset_time`). Nobody asked for
+    /// this run, so it is given `env` and runs without `env_remove`: what keeps the CLI from opening a sign-in page.
+    Command { args: Vec<String>, env: Vec<(String, String)>, env_remove: Vec<String> },
     /// Another preset's report: reads the shared account's quota through the preset whose id is `preset_id`.
     FromPreset { preset_id: String },
 }
@@ -592,8 +593,14 @@ pub fn builtin() -> Vec<AgentPreset> {
             env_remove: vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()],
             opens_browser: cfg!(windows) || cfg!(target_os = "macos"),
         }),
-        // The `/usage` command in print mode: the account's quota as data, with no turn.
-        usage: Some(UsageReport::Command { args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()] }),
+        // The `/usage` command in print mode: the account's quota as data, with no turn. A CLI that could not renew
+        // its token (no network yet after a wake) opens its sign-in page in the browser; it opens none where it finds
+        // an SSH session or, on Linux, no display, and reports the failure instead.
+        usage: Some(UsageReport::Command {
+            args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()],
+            env: vec![("SSH_CONNECTION".into(), "127.0.0.1 0 127.0.0.1 22".into())],
+            env_remove: vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()],
+        }),
         same_quota_as: Some("antigravity-oauth".into()),
         // Below it the CLI lists only Gemini models to a client that is not an allowed editor.
         minimum_version: Version::new(1, 5, 1),
@@ -634,7 +641,7 @@ mod tests {
         assert_eq!((official.quirks.runs_default, cli.quirks.runs_default), (true, false));
         assert_eq!([&official, &cli].map(|preset| preset.same_quota_as.as_deref()), [Some("antigravity-oauth"); 2]);
         assert_eq!(official.usage, Some(UsageReport::FromPreset { preset_id: "antigravity-cli".into() }));
-        assert_eq!(cli.usage, Some(UsageReport::Command { args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()] }));
+        assert!(matches!(&cli.usage, Some(UsageReport::Command { args, .. }) if args == &["--print", "/usage", "--output-format", "json"]));
         assert!(matches!(official.distribution, Distribution::Registry { .. }) && official.version_args.is_empty());
         assert!(matches!(cli.distribution, Distribution::Cli { .. }));
     }

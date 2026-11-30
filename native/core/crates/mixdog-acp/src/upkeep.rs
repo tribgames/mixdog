@@ -1194,14 +1194,14 @@ impl Agents {
         }
     }
 
-    /// The preset whose CLI runs the quota report for `preset`, and the arguments it runs with.
-    fn usage_command<'a>(&'a self, preset: &'a AgentPreset) -> Option<(&'a AgentPreset, &'a [String])> {
+    /// The preset whose CLI runs the quota report for `preset`, and that report (a `UsageReport::Command`).
+    fn usage_command<'a>(&'a self, preset: &'a AgentPreset) -> Option<(&'a AgentPreset, &'a UsageReport)> {
         match preset.usage.as_ref()? {
-            UsageReport::Command { args } => Some((preset, args.as_slice())),
+            report @ UsageReport::Command { .. } => Some((preset, report)),
             UsageReport::FromPreset { preset_id } => {
                 let source = self.parts.presets.iter().find(|other| other.id == *preset_id)?;
                 match source.usage.as_ref()? {
-                    UsageReport::Command { args } => Some((source, args.as_slice())),
+                    report @ UsageReport::Command { .. } => Some((source, report)),
                     UsageReport::FromPreset { .. } => None,
                 }
             }
@@ -1232,7 +1232,9 @@ impl Agents {
 
     /// [`Self::usage`], ended by `stop` (`None`) and by the time a provider's own usage request is given (`Some(Err)`).
     pub async fn usage_until(self: &Arc<Self>, preset: &AgentPreset, stop: &CancellationToken) -> Option<Result<Value, String>> {
-        let (source, args) = self.usage_command(preset)?;
+        let (source, UsageReport::Command { args, env, env_remove }) = self.usage_command(preset)? else {
+            return None;
+        };
         if !self.enabled() {
             return None;
         }
@@ -1259,7 +1261,8 @@ impl Agents {
             }
             (program, starting)
         };
-        let launch = Launch { program, args: args.to_vec(), env: source.env.clone(), env_remove: Vec::new(), cwd };
+        let env = source.env.iter().chain(env).cloned().collect();
+        let launch = Launch { program, args: args.clone(), env, env_remove: env_remove.clone(), cwd };
         let asked = async { command_report(run_to_exit(&self.parts.processes, launch).await) };
         // An ended read drops the run, which ends the CLI's process.
         let answered = tokio::select! {
@@ -1599,6 +1602,7 @@ mod tests {
         assert_eq!(spawns.len(), 1, "{spawns:?}");
         assert_eq!(spawns[0].0, ["--print", "/usage", "--output-format", "json"]);
         assert!(spawns[0].1.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"));
+        assert!(spawns[0].1.iter().any(|(k, _)| k == "SSH_CONNECTION"), "a report nobody asked for opens no sign-in page");
     }
 
     /// The agents' CLI is the user's own program. Under a profile that never turned the agents on in Providers, the
