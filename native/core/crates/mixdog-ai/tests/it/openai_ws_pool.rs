@@ -606,7 +606,16 @@ async fn a_socket_close_to_the_providers_connection_limit_starts_no_new_response
     drain(&adapter, request(vec![say(Role::User, "hi")])).await.unwrap();
     link.set_age(Duration::from_secs(59 * 60 + 43));
     let history = vec![say(Role::User, "hi"), say(Role::Assistant, "first"), say(Role::User, "more")];
-    drain(&adapter, request(history)).await.expect("the turn runs whole on a new socket");
+    let mut stream = adapter.attempt(request(history)).await.unwrap();
+    let (mut text, mut completed) = (String::new(), 0);
+    while let Some(event) = stream.next().await {
+        match event.expect("the turn runs whole on a new socket") {
+            StreamEvent::TextDelta(delta) => text.push_str(&delta),
+            StreamEvent::Completed { .. } => completed += 1,
+            _ => {}
+        }
+    }
+    assert_eq!((text.as_str(), completed), ("second", 1), "the answer is the new socket's, whole, with nothing of the cut one");
 
     assert_eq!(*dial.dials.lock().unwrap(), 2, "the old socket is not reused");
     let sent = frames(&dial);
