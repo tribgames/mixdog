@@ -1,7 +1,7 @@
 // What the real core needs around it, staged inside one run's explicit `paths` (env.mjs isolatedPaths) -- the same object the daemon's
 // environment is built from: the bundled PostgreSQL published where a finished install would have put it (<dataDir>/runtime/runtime-<key>,
 // `.version-sha256`, `active-version`), because the daemon downloads from GitHub when they do not match, and a fresh private pgdata made by
-// initdb with the repository's own CLUSTER_CONF. Nothing is shared between runs and nothing is read from or written outside `paths`.
+// initdb with the repository's own fresh_cluster_conf_append(false). Nothing is shared between runs and nothing is read from or written outside `paths`.
 //
 // The runtime is MIXDOG_PG_RUNTIME_ARCHIVE: the win32-x64 tar.gz of src/runtime/memory/data/runtime-manifest.json. Its bytes must hash to the
 // manifest's sha256 before anything is extracted; the stamp is written here from that verified digest, never copied from a tree.
@@ -29,6 +29,25 @@ function run(command, args, paths, cwd) {
   return out.stdout;
 }
 
+function freshClusterConf(source) {
+  const text = source.replaceAll('\r\n', '\n');
+  const rustConst = (name) => {
+    const match = new RegExp(`const ${name}: &str = "([\\s\\S]*?)";`).exec(text);
+    if (!match) throw new Error(`${name} not found in ${CLUSTER_RS.pathname}`);
+    return match[1];
+  };
+  const v2Match = /fn build_v2_block\([\s\S]*?format!\(\s*"((?:[^"\\]|\\.)*)"\s*,?\s*\)/.exec(text);
+  if (!v2Match) throw new Error(`build_v2_block format string not found in ${CLUSTER_RS.pathname}`);
+  const v2 = JSON.parse(`"${v2Match[1]}"`).replaceAll('{CONF_V2_MARKER}', rustConst('CONF_V2_MARKER'));
+  return (
+    rustConst('FRESH_CLUSTER_CONF_BASE') +
+    v2 +
+    rustConst('CONF_V3_BLOCK') +
+    rustConst('CONF_V4_BLOCK') +
+    rustConst('SCRUB_CONF')
+  );
+}
+
 /** Stages the verified runtime and a fresh cluster under `paths.dataDir`; returns the runtime key. */
 export function seedPgRuntime(paths, archive = process.env.MIXDOG_PG_RUNTIME_ARCHIVE) {
   if (!archive || !existsSync(archive))
@@ -45,8 +64,7 @@ export function seedPgRuntime(paths, archive = process.env.MIXDOG_PG_RUNTIME_ARC
   const pkg = JSON.parse(readFileSync(new URL('./pg-version.json', import.meta.url), 'utf8'));
   if (pkg.version !== `pg${manifest.pg.major}.${manifest.pg.minor}+pgvector-${manifest.pgvector.version}`)
     throw new Error('pg-version.json does not match runtime-manifest.json');
-  const conf = /const CLUSTER_CONF: &str = "([\s\S]*?)";/.exec(readFileSync(CLUSTER_RS, 'utf8'))?.[1];
-  if (conf === undefined) throw new Error(`CLUSTER_CONF not found in ${CLUSTER_RS.pathname}`);
+  const conf = freshClusterConf(readFileSync(CLUSTER_RS, 'utf8'));
 
   const key = `${pkg.version}-${asset.sha256.slice(0, 12)}`;
   const base = join(paths.dataDir, 'runtime');
