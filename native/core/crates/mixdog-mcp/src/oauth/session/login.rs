@@ -607,8 +607,10 @@ impl Run<'_> {
         }
 
         self.abort.check()?;
-        // The browser is the way on: a registration this sign-in's scope was never asked of is made again for it.
-        let (info, _) = self.client_info(cache, &discovery, &issuer, wanted.as_deref(), false, true).await?;
+        // The browser is the way on: a registration this sign-in's scope was never asked of is made again for it, unless a
+        // refresh token is still held, which belongs to the client that got it (its renewal may only have failed for now).
+        let tokenless = self.creds.tokens.as_ref().is_none_or(|tokens| tokens.get("refresh_token").is_none_or(Value::is_null));
+        let (info, _) = self.client_info(cache, &discovery, &issuer, wanted.as_deref(), false, tokenless).await?;
         let credentials = ClientCredentials::from_info(&info).ok_or(OAuthError::LoginFailed)?;
         // The registration was asked for all of it. What a server answers it registered is no measure of what it grants: one
         // leaves `offline_access` out of the scopes it names and grants it by the client's grant types.
