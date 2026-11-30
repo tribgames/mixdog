@@ -23,21 +23,24 @@ export const listReleases = (repo) =>
 /**
  * The hidden draft to fill for a tag at a commit: one existing release is resumed only if it names this commit, and none is
  * created. A public one is a re-run after publication, which release-assets.mjs lets through only where it holds exactly the
- * run's assets, and never changes. The release is then bound by its id (every later job reads it by id).
- * @returns {{action: 'create'|'resume', id?: number}}
+ * run's assets, and never changes. A draft of another commit is what a deploy that did not publish left (a deploy makes its own
+ * release commit, and one runs at a time: deploy.yml's concurrency group): nobody saw it, so it is replaced, and that deploy
+ * does not stop the next. The release is then bound by its id (every later job reads it by id).
+ * @returns {{action: 'create'|'resume'|'replace', id?: number}}
  */
 export function stageDraft(releases, tag, ref) {
   const { state, release } = releaseState(releases, tag);
   if (state === 'none') return { action: 'create' };
-  if (release.target_commitish !== ref)
-    throw new Error(
-      `the ${state} release ${release.id} of ${tag} targets ${release.target_commitish}, not ${ref}: it is not resumed`
-    );
-  return { action: 'resume', id: release.id };
+  if (release.target_commitish === ref) return { action: 'resume', id: release.id };
+  if (state === 'draft') return { action: 'replace', id: release.id };
+  throw new Error(
+    `the public release ${release.id} of ${tag} targets ${release.target_commitish}, not ${ref}: it is not resumed`
+  );
 }
 
 export function ensureDraft(repo, tag, ref, releases = listReleases(repo)) {
   const decision = stageDraft(releases, tag, ref);
+  if (decision.action === 'replace') gh(['api', '--method', 'DELETE', `repos/${repo}/releases/${decision.id}`]);
   return decision.action === 'resume'
     ? decision.id
     : JSON.parse(

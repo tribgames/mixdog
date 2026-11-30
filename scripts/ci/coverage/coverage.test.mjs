@@ -2465,7 +2465,8 @@ test('a draft release is staged by its listing: a release of another commit is n
     action: 'create',
   });
   assert.deepEqual(stageDraft([draft], 'v1.2.3', draft.target_commitish), { action: 'resume', id: 7 });
-  assert.throws(() => stageDraft([draft], 'v1.2.3', 'b'.repeat(40)), /not resumed/);
+  // what a deploy that did not publish left does not stop the next one
+  assert.deepEqual(stageDraft([draft], 'v1.2.3', 'b'.repeat(40)), { action: 'replace', id: 7 });
   assert.deepEqual(stageDraft([{ ...draft, draft: false }], 'v1.2.3', draft.target_commitish), { action: 'resume', id: 7 });
   assert.throws(() => stageDraft([{ ...draft, draft: false }], 'v1.2.3', 'b'.repeat(40)), /public release 7 .* not resumed/);
 });
