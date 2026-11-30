@@ -11,6 +11,7 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 - Se mejoraron la eficiencia y la tasa de errores de las herramientas integradas en general.
 - Búsqueda de archivos y consultas de estructura de código más rápidas en carpetas grandes.
 - Se añadió la opción «Mostrar porcentaje en la barra» al menú Uso; al activarla, el porcentaje de uso del periodo más largo se muestra como número debajo de cada barra de proveedor (#441).
+- Se ajustaron los encabezados de las respuestas para que sean más pequeños y ligeros, de modo que los títulos de sección ya no destaquen por encima del texto que los rodea.
 
 ### Correcciones de errores
 
@@ -48,6 +49,12 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 - Se corrigió que un agente detenido con «Compact failed.» volviera a fallar cada vez que se iniciaba con la misma etiqueta; ahora se inicia en una sesión nueva y el fallo indica su causa (#435).
 - Se corrigió que las programaciones no se ejecutaran a la hora prevista y se omitieran en silencio después de que el reloj del PC se ajustara automáticamente; ahora las ejecuciones omitidas quedan registradas.
 - Se corrigió que un ligero toque en la rueda del ratón o en el trackpad hiciera que la conversación dejara de seguir una respuesta en curso; ahora solo deja de seguirla al desplazarse hacia arriba.
+- Se corrigió que se abriera sola una página de inicio de sesión de Google en el navegador durante las actualizaciones de uso de Antigravity, por ejemplo después de que el PC saliera de la suspensión (#442).
+- Se corrigió que el inicio de sesión de Antigravity se quedara en «Esperando…» sin enlace ni página del navegador en algunos PC con Windows; ahora muestra el paso actual y el motivo del fallo (#440).
+- Se corrigió que Computer Use hiciera clic en el lugar equivocado con modelos de Gemini.
+- Se corrigió que las sesiones de Antigravity volvieran a resumir la conversación en el siguiente turno justo después de compactarla, y que la velocidad de tokens mostrara cifras imposibles.
+- Se corrigió que las filas de la conversación parpadearan o se desplazaran mientras trabaja un agente: tarjetas de herramientas que destellaban, tarjetas de preguntas que saltaban al responderlas (incluso desde otro dispositivo) y líneas de espera duplicadas.
+- Se corrigió que un turno que esperaba un comando de shell o una tarea no detectara que otro agente había terminado; ahora la espera termina cuando llega el resultado, como en 1.4.5.
 
 
 ## v1.5.0 - 2026-11-28

@@ -10,6 +10,7 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 - Migliorate nel complesso l'efficienza e la frequenza di errore degli strumenti integrati.
 - Ricerca di file e consultazione della struttura del codice più rapide nelle cartelle grandi.
 - Aggiunta l'opzione «Mostra percentuale nella barra» nel menu Utilizzo; quando è attiva, la percentuale di utilizzo del periodo più lungo viene mostrata come numero sotto l'indicatore di ciascun provider nella barra (#441).
+- Regolate le intestazioni nelle risposte perché siano più piccole e leggere, così che i titoli di sezione non sovrastino più il testo circostante.
 
 ### Correzioni di bug
 
@@ -47,6 +48,12 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 - Risolto il problema per cui un agente arrestato con «Compact failed.» continuava a fallire ogni volta che veniva avviato con lo stesso tag; ora si avvia in una nuova sessione e l'errore ne indica la causa (#435).
 - Risolto il problema per cui le pianificazioni non venivano eseguite all'orario previsto e venivano saltate silenziosamente dopo una regolazione automatica dell'orologio del PC; ora le esecuzioni saltate vengono registrate.
 - Risolto il problema per cui la conversazione smetteva di seguire una risposta in corso al minimo tocco della rotellina del mouse o del trackpad; ora smette di seguirla solo quando si scorre verso l'alto.
+- Risolto il problema per cui si apriva da sola una pagina di accesso Google nel browser durante gli aggiornamenti dell'utilizzo di Antigravity, ad esempio dopo il risveglio del PC dalla sospensione (#442).
+- Risolto il problema per cui l'accesso ad Antigravity restava fermo su «In attesa…» senza link né pagina del browser su alcuni PC Windows; ora mostra il passaggio corrente e il motivo dell'errore (#440).
+- Risolto il problema per cui Computer Use faceva clic nel punto sbagliato con i modelli Gemini.
+- Risolto il problema per cui le sessioni Antigravity riepilogavano di nuovo la conversazione al turno successivo a una compattazione e la velocità dei token mostrava valori impossibili.
+- Risolto il problema per cui le righe della conversazione sfarfallavano o si spostavano mentre un agente è al lavoro: schede degli strumenti che lampeggiavano, schede di domanda che saltavano dopo la risposta (anche da un altro dispositivo) e righe di attesa duplicate.
+- Risolto il problema per cui un turno in attesa di un comando della shell o di un'attività non si accorgeva che un altro agente aveva terminato; ora l'attesa termina all'arrivo del risultato, come nella 1.4.5.
 
 
 ## v1.5.0 - 2026-11-28

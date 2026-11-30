@@ -10,6 +10,7 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 - Cải thiện tổng thể hiệu quả và giảm tỷ lệ lỗi của các công cụ tích hợp sẵn.
 - Tìm kiếm tệp và tra cứu cấu trúc mã nguồn nhanh hơn trong các thư mục lớn.
 - Thêm tùy chọn "Hiện phần trăm trên thanh" trong menu Mức dùng; khi bật, phần trăm mức dùng của khoảng thời gian dài nhất được hiển thị bằng số bên dưới vạch của từng nhà cung cấp trên thanh (#441).
+- Điều chỉnh các tiêu đề trong câu trả lời nhỏ và nhẹ hơn để tiêu đề mục không còn lấn át phần văn bản xung quanh.
 
 ### Sửa lỗi
 
@@ -47,6 +48,12 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 - Sửa lỗi một agent dừng với thông báo "Compact failed." lại tiếp tục thất bại mỗi khi khởi chạy lại dưới cùng một thẻ; giờ đây agent bắt đầu trong một phiên mới và thông báo lỗi nêu rõ nguyên nhân (#435).
 - Sửa lỗi lịch trình không chạy vào giờ đã hẹn mà bị bỏ qua âm thầm sau khi đồng hồ PC tự động điều chỉnh; giờ đây các lần bị bỏ qua đều được ghi lại.
 - Sửa lỗi cuộc trò chuyện ngừng cuộn theo câu trả lời đang được viết chỉ sau một chạm nhẹ vào con lăn chuột hoặc bàn di chuột; giờ đây việc cuộn theo chỉ dừng lại khi bạn cuộn lên trên.
+- Sửa lỗi trang đăng nhập Google tự mở trong trình duyệt khi làm mới mức dùng Antigravity, chẳng hạn sau khi PC thoát chế độ ngủ (#442).
+- Sửa lỗi quá trình đăng nhập Antigravity bị kẹt ở trạng thái "Đang chờ…" mà không có liên kết hay trang trình duyệt trên một số PC Windows; giờ đây cửa sổ hiển thị bước hiện tại và lý do thất bại (#440).
+- Sửa lỗi Computer Use nhấp sai vị trí khi dùng các mô hình Gemini.
+- Sửa lỗi các phiên Antigravity tóm tắt lại cuộc trò chuyện thêm một lần nữa ở lượt ngay sau khi nén, và tốc độ token hiển thị các con số cao bất thường.
+- Sửa lỗi các dòng trong cuộc trò chuyện bị nhấp nháy hoặc xê dịch khi một agent đang làm việc: thẻ công cụ chớp tắt, thẻ câu hỏi bị nhảy sau khi trả lời (kể cả từ thiết bị khác) và các dòng chờ bị nhân đôi.
+- Sửa lỗi lượt đang chờ lệnh shell hoặc tác vụ không nhận ra khi một agent khác đã hoàn tất; giờ đây quá trình chờ kết thúc ngay khi có kết quả, giống như ở bản 1.4.5.
 
 
 ## v1.5.0 - 2026-11-28

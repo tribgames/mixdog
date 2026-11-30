@@ -10,6 +10,7 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 - Melhoria geral na eficiência e na taxa de erros das ferramentas integradas.
 - Busca de arquivos e consultas à estrutura do código mais rápidas em pastas grandes.
 - Adicionada a opção "Mostrar porcentagem na barra" no menu Uso; quando ativada, a porcentagem de uso do período mais longo aparece como número abaixo do indicador de cada provedor na barra (#441).
+- Ajustados os títulos nas respostas para ficarem menores e mais leves, de modo que os títulos de seção não se destaquem mais do que o texto ao redor.
 
 ### Correções de bugs
 
@@ -47,6 +48,12 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 - Corrigido o problema em que um agente interrompido com "Compact failed." voltava a falhar sempre que era iniciado com a mesma tag; agora ele inicia em uma nova sessão e a falha informa a causa (#435).
 - Corrigido o problema em que agendamentos não eram executados no horário marcado e eram ignorados silenciosamente após o ajuste automático do relógio do PC; agora as execuções ignoradas ficam registradas.
 - Corrigido o problema em que um leve toque na roda do mouse ou no trackpad fazia a conversa parar de acompanhar uma resposta em andamento; agora ela só para de acompanhar quando você rola para cima.
+- Corrigido o problema em que uma página de login do Google abria sozinha no navegador durante atualizações de uso do Antigravity, como depois de o PC acordar da suspensão (#442).
+- Corrigido o problema em que o login do Antigravity ficava parado em "Aguardando…" sem link nem página no navegador em alguns PCs com Windows; agora ele mostra a etapa atual e o motivo da falha (#440).
+- Corrigido o problema em que o Computer Use clicava no lugar errado com modelos Gemini.
+- Corrigido o problema em que sessões do Antigravity resumiam a conversa novamente no turno seguinte após a compactação e a velocidade de tokens exibia números impossíveis.
+- Corrigido o problema em que linhas da conversa piscavam ou mudavam de posição enquanto um agente trabalha: cartões de ferramentas piscando, cartões de pergunta pulando após serem respondidos (inclusive de outro dispositivo) e linhas de espera duplicadas.
+- Corrigido o problema em que um turno aguardando um comando do shell ou uma tarefa não percebia quando outro agente terminava; a espera agora termina quando o resultado chega, como na 1.4.5.
 
 
 ## v1.5.0 - 2026-11-28

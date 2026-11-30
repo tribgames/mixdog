@@ -11,6 +11,7 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 - Amélioration globale de l'efficacité et du taux d'erreur des outils intégrés.
 - Recherche de fichiers et consultation de la structure du code plus rapides dans les dossiers volumineux.
 - Ajout de l'option « Afficher le pourcentage dans la barre » dans le menu Utilisation ; lorsqu'elle est activée, le pourcentage d'utilisation de la période la plus longue s'affiche en chiffres sous la jauge de chaque fournisseur dans la barre (#441).
+- Ajustement des titres dans les réponses pour les rendre plus petits et plus légers, afin que les titres de section ne dominent plus le texte environnant.
 
 ### Corrections de bugs
 
@@ -48,6 +49,12 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 - Correction d'un agent arrêté avec « Compact failed. » qui échouait de nouveau à chaque démarrage sous le même tag ; il démarre désormais dans une nouvelle session et l'échec indique sa cause (#435).
 - Correction des planifications qui ne s'exécutaient pas à l'heure prévue et étaient ignorées silencieusement après un ajustement automatique de l'horloge du PC ; les exécutions ignorées sont désormais consignées.
 - Correction de la conversation qui cessait de suivre une réponse en cours au moindre effleurement de la molette de la souris ou du pavé tactile ; le suivi ne s'arrête désormais que lorsque vous faites défiler vers le haut.
+- Correction d'une page de connexion Google qui s'ouvrait toute seule dans le navigateur lors des actualisations de l'utilisation d'Antigravity, par exemple après la sortie de veille du PC (#442).
+- Correction de la connexion à Antigravity qui restait bloquée sur « En attente… » sans lien ni page de navigateur sur certains PC Windows ; elle indique désormais l'étape en cours et la raison de l'échec (#440).
+- Correction de Computer Use qui cliquait au mauvais endroit avec les modèles Gemini.
+- Correction des sessions Antigravity qui résumaient de nouveau la conversation au tour suivant un compactage, et de la vitesse des jetons qui affichait des valeurs impossibles.
+- Correction des lignes de la conversation qui scintillaient ou se décalaient pendant qu'un agent travaille : cartes d'outils qui clignotaient, cartes de questions qui sautaient après une réponse (même depuis un autre appareil) et lignes d'attente en double.
+- Correction d'un tour en attente d'une commande shell ou d'une tâche qui ne remarquait pas qu'un autre agent avait terminé ; l'attente se termine désormais dès l'arrivée du résultat, comme dans 1.4.5.
 
 
 ## v1.5.0 - 2026-11-28

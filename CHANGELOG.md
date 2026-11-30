@@ -11,6 +11,7 @@ the Unreleased section is empty, and stamps it with the released version.
 - Improved the efficiency and error rate of the built-in tools overall.
 - Faster file search and code structure lookups in large folders.
 - Added a "Show percentage on rail" option to the Usage menu; when enabled, the usage percentage for the longest period is shown as a number below each provider bar on the rail (#441).
+- Adjusted headings in replies to be smaller and lighter, so section titles no longer overpower the surrounding text.
 
 ### Bug fixes
 
@@ -48,6 +49,12 @@ the Unreleased section is empty, and stamps it with the released version.
 - Fixed an agent that stopped with "Compact failed." failing again each time it was started under the same tag; it now starts in a fresh session, and the failure states its cause (#435).
 - Fixed schedules being silently skipped instead of running at their scheduled time after the PC's clock was automatically adjusted; skipped runs are now recorded.
 - Fixed a slight touch on the mouse wheel or trackpad causing the conversation to stop following a reply in progress; it now stops following only when you scroll up.
+- Fixed a Google sign-in page opening on its own in the browser during Antigravity usage refreshes, such as after the PC wakes from sleep (#442).
+- Fixed Antigravity sign-in staying on "Waiting…" with no link or browser page on some Windows PCs; it now shows the current step and failure reason (#440).
+- Fixed Computer Use clicking the wrong place with Gemini models.
+- Fixed Antigravity sessions summarizing the conversation again on the next turn after compacting, and token speed showing impossibly high numbers.
+- Fixed conversation rows flickering or shifting while an agent works: flashing tool cards, question cards jumping when answered (even from another device), and duplicate waiting lines.
+- Fixed a turn waiting on a shell command or task not noticing another agent finishing; the wait now ends when the result arrives, as in 1.4.5.
 
 
 ## v1.5.0 - 2026-11-28

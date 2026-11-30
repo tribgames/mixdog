@@ -10,6 +10,7 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 - Effizienz und Fehlerrate der integrierten Werkzeuge insgesamt verbessert.
 - Schnellere Dateisuche und Codestruktur-Abfragen in großen Ordnern.
 - Option „Prozentwert in der Leiste anzeigen“ im Menü „Nutzung“ hinzugefügt; wenn aktiviert, wird die Nutzung für den längsten Zeitraum als Prozentzahl unter dem jeweiligen Anbieter-Balken in der Leiste angezeigt (#441).
+- Überschriften in Antworten kleiner und leichter gestaltet, sodass Abschnittstitel den umgebenden Text nicht mehr dominieren.
 
 ### Fehlerbehebungen
 
@@ -47,6 +48,12 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 - Behoben, dass ein Agent, der mit „Compact failed.“ gestoppt hatte, bei jedem erneuten Start unter demselben Tag wieder fehlschlug; er startet nun in einer neuen Sitzung, und der Fehler nennt die Ursache (#435).
 - Behoben, dass Zeitpläne nach einer automatischen Anpassung der PC-Uhr zur vorgesehenen Zeit nicht ausgeführt, sondern stillschweigend übersprungen wurden; übersprungene Ausführungen werden nun protokolliert.
 - Behoben, dass die Unterhaltung einer laufenden Antwort schon bei einer leichten Berührung des Mausrads oder Trackpads nicht mehr folgte; das Mitscrollen stoppt nun erst, wenn Sie nach oben scrollen.
+- Behoben, dass sich während der Aktualisierung der Antigravity-Nutzung – etwa nachdem der PC aus dem Ruhezustand aufgewacht ist – von selbst eine Google-Anmeldeseite im Browser öffnete (#442).
+- Behoben, dass die Antigravity-Anmeldung auf einigen Windows-PCs ohne Link und ohne Browserseite bei „Warten…“ stehen blieb; sie zeigt nun den aktuellen Schritt und den Grund für ein Fehlschlagen an (#440).
+- Behoben, dass Computer Use bei Gemini-Modellen an die falsche Stelle klickte.
+- Behoben, dass Antigravity-Sitzungen die Unterhaltung direkt im nächsten Schritt nach dem Komprimieren erneut zusammenfassten und die Token-Geschwindigkeit unmöglich hohe Werte anzeigte.
+- Behoben, dass Zeilen in der Unterhaltung flackerten oder sprangen, während ein Agent arbeitet: blinkende Werkzeugkarten, nach dem Beantworten springende Fragekarten (auch von einem anderen Gerät aus) und doppelte Wartezeilen.
+- Behoben, dass ein Durchlauf, der auf einen Shell-Befehl oder eine Aufgabe wartete, nicht bemerkte, wenn ein anderer Agent fertig war; das Warten endet nun wie in 1.4.5, sobald das Ergebnis eintrifft.
 
 
 ## v1.5.0 - 2026-11-28
