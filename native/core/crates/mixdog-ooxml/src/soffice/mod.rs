@@ -394,17 +394,22 @@ impl Soffice {
     ///
     /// `Err` when `cancel` was set while the search waited for the turn: the caller gave up, and nothing was searched.
     fn program<P: WriteProof>(&self, proof: &P, cancel: Option<&AtomicBool>) -> Result<Option<String>, Cancelled> {
-        let mut known = lock(&self.program);
-        if known.is_empty() {
-            let machine = self.machine_turn(proof, cancel);
-            if matches!(machine, Ok(None)) {
-                return Err(Cancelled);
-            }
-            if let Ok(found) = block_on(self.find_program()) {
-                *known = found;
-            }
+        let found = |known: &str| Some(known.to_owned()).filter(|program| !program.is_empty());
+        if let Some(program) = found(&lock(&self.program)) {
+            return Ok(Some(program));
         }
-        Ok(Some(known.clone()).filter(|program| !program.is_empty()))
+        // The turn before the answer's own lock: a second caller of this process then waits here, where its cancel is seen.
+        let machine = self.machine_turn(proof, cancel);
+        if matches!(machine, Ok(None)) {
+            return Err(Cancelled);
+        }
+        let mut known = lock(&self.program);
+        if known.is_empty()
+            && let Ok(program) = block_on(self.find_program())
+        {
+            *known = program;
+        }
+        Ok(found(&known))
     }
 
     /// `libreOfficeAvailable()`: whether a LibreOffice front-end answers on this machine; portable rendering and recalculation need it.

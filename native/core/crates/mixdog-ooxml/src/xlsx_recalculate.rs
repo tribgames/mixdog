@@ -411,8 +411,8 @@ pub fn recalculate_portable_workbook<P: WriteProof>(
     if !flag("needed") || flag("recalculated") {
         return Ok(libre_office);
     }
-    // LibreOffice answered and failed for its own reason; that answer stands.
-    if soffice.available(proof) {
+    // A cancelled recalculation, or one LibreOffice answered and failed for its own reason: that answer stands.
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) || soffice.available(proof) {
         return Ok(libre_office);
     }
     if path.extension().map(|extension| extension.to_string_lossy().to_lowercase()).as_deref() != Some("xlsx") {
