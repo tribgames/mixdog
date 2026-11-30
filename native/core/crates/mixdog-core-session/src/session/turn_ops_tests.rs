@@ -2537,11 +2537,18 @@ fn refused(turn: &str, queued: &str, reason: &str, message: &str) -> Value {
 
 /// Every run notes its prompt as it starts, then ends when it is cancelled (interrupted) or when `finish` is notified (completed).
 fn working(rig: &Rig) -> (Arc<std::sync::Mutex<Vec<String>>>, Arc<tokio::sync::Notify>) {
+    let (seen, finish, _) = working_noting(rig);
+    (seen, finish)
+}
+
+/// `working`, with the signal of each note: the run notes its prompt in its own task, after the session's task stepped, so on
+/// a runtime of several threads a wait for the note wakes on this signal (the session's `stepped` may have fired before it).
+fn working_noting(rig: &Rig) -> (Arc<std::sync::Mutex<Vec<String>>>, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
     use mixdog_protocol::PromptContent;
-    let (seen, finish): (Arc<std::sync::Mutex<Vec<String>>>, Arc<tokio::sync::Notify>) = Default::default();
-    let (noted, done) = (seen.clone(), finish.clone());
+    let (seen, finish, wrote): (Arc<std::sync::Mutex<Vec<String>>>, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) = Default::default();
+    let (noted, done, written) = (seen.clone(), finish.clone(), wrote.clone());
     rig.set_script(Arc::new(move |run| {
-        let (noted, done) = (noted.clone(), done.clone());
+        let (noted, done, written) = (noted.clone(), done.clone(), written.clone());
         Box::pin(async move {
             if run.port.input_durable().await.is_err() {
                 return RunOutcome::Interrupted;
@@ -2551,13 +2558,14 @@ fn working(rig: &Rig) -> (Arc<std::sync::Mutex<Vec<String>>>, Arc<tokio::sync::N
                 other => format!("{other:?}"),
             };
             super::testing::lock(&noted).push(text);
+            written.notify_waiters();
             tokio::select! {
                 () = run.cancel.cancelled() => RunOutcome::Interrupted,
                 () = done.notified() => RunOutcome::Completed(Default::default()),
             }
         })
     }));
-    (seen, finish)
+    (seen, finish, wrote)
 }
 
 /// The `work_stop{stopped}` bodies the store holds for the thread.
@@ -3093,7 +3101,7 @@ async fn a_repeat_of_a_takeover_after_a_restart_on_the_real_store_is_answered_it
     let data = tempfile::tempdir().expect("data dir");
     let store = super::tests::real_store(data.path()).await;
     let rig = Rig::new();
-    let (seen, finish) = working(&rig);
+    let (seen, finish, noted) = working_noting(&rig);
     let directory = SessionDirectory::new(rig.deps_on(store.clone()));
     let handle = start_thread(&directory).await;
     turn(&handle, "work", "op-1").await;
@@ -3104,7 +3112,7 @@ async fn a_repeat_of_a_takeover_after_a_restart_on_the_real_store_is_answered_it
     let accepted = take_over(&handle, running.as_str(), &queued, "press-2").await;
     assert_eq!(accepted["kind"], json!("accepted"));
     assert_eq!(accepted["message"], json!("successor"));
-    eventually_on!(&[&handle.cell.stepped], || (*super::testing::lock(&seen) == ["work", "next"]).then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped, &noted], || (*super::testing::lock(&seen) == ["work", "next"]).then_some(())).await;
     finish.notify_one();
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.cell.busy.load(SeqCst) && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
 
@@ -3112,7 +3120,7 @@ async fn a_repeat_of_a_takeover_after_a_restart_on_the_real_store_is_answered_it
     let reopened = restarted.open_handle(&handle.id, &CallContext::internal("test")).await.expect("the thread reopens");
     turn(&reopened, "later", "op-3").await;
     let later = eventually_on!(&[&reopened.cell.stepped], || reopened.cell.run.load_full()).await;
-    eventually_on!(&[&reopened.cell.stepped], || (*super::testing::lock(&seen) == ["work", "next", "later"]).then_some(())).await;
+    eventually_on!(&[&reopened.cell.stepped, &noted], || (*super::testing::lock(&seen) == ["work", "next", "later"]).then_some(())).await;
     assert_eq!(take_over(&reopened, running.as_str(), &queued, "press-2").await, accepted, "the accepted press reads accepted");
     assert_eq!(take_over(&reopened, "turn-before", &queued, "press-1").await, refusal, "the refused press reads refused");
     let other = call(&reopened, "turn/takeover", json!({ "turnId": running, "queuedId": "another" }), "press-2").await;
@@ -3145,7 +3153,7 @@ async fn a_takeover_whose_receipt_the_index_may_lack_is_answered_an_error_and_de
     let ownership = Arc::new(MockOwnership::default());
     let store = Arc::new(super::StoreThreads::over_data_dir(data.path(), index, ownership, tokens.maintenance_io).await.expect("the thread store"));
     let rig = Rig::new();
-    let (seen, finish) = working(&rig);
+    let (seen, finish, noted) = working_noting(&rig);
     let directory = SessionDirectory::new(rig.deps_on(store.clone()));
     let handle = start_thread(&directory).await;
     turn(&handle, "work", "op-1").await;
@@ -3153,7 +3161,7 @@ async fn a_takeover_whose_receipt_the_index_may_lack_is_answered_an_error_and_de
     let queued = queued_id(&turn(&handle, "next", "op-2").await);
     let accepted = take_over(&handle, running.as_str(), &queued, "press-1").await;
     assert_eq!(accepted["kind"], json!("accepted"));
-    eventually_on!(&[&handle.cell.stepped], || (*super::testing::lock(&seen) == ["work", "next"]).then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped, &noted], || (*super::testing::lock(&seen) == ["work", "next"]).then_some(())).await;
     finish.notify_one();
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.cell.busy.load(SeqCst) && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
 
@@ -3170,9 +3178,10 @@ async fn a_takeover_whose_receipt_the_index_may_lack_is_answered_an_error_and_de
     assert!(matches!(unknown, Err(CoreError::Internal { .. })), "no row is not no such operation: {unknown:?}");
     assert!(!later.cancel.is_aborted(), "nothing was decided: the running turn is not stopped");
     assert!(reopened.cell.stop_latches.takeover(&reopened.id).is_none_or(|record| record.op != "press-2"), "and no takeover was recorded for the press");
+    eventually_on!(&[&reopened.cell.stepped, &noted], || (super::testing::lock(&seen).len() == 3).then_some(())).await;
     assert_eq!(*super::testing::lock(&seen), ["work", "next", "later"], "nor anything delivered");
     finish.notify_one();
-    eventually_on!(&[&reopened.cell.stepped], || (*super::testing::lock(&seen) == ["work", "next", "later", "waiting"]).then_some(())).await;
+    eventually_on!(&[&reopened.cell.stepped, &noted], || (*super::testing::lock(&seen) == ["work", "next", "later", "waiting"]).then_some(())).await;
     finish.notify_one();
     eventually_on!(&[&reopened.cell.stepped], || idle(&reopened).then_some(())).await;
 }
