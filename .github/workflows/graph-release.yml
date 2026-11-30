@@ -53,7 +53,7 @@ jobs:
 
       # The tag is made here and never moved: an existing tag
       # must already name this commit (a re-run of the same deploy), or nothing is built or published under it.
-      - name: Create the tag at the gated commit, or require it to name it
+      - name: Create the tag at the deploy's commit, or require it to name it
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.resolve.outputs.tag }}
