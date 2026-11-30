@@ -158,6 +158,8 @@ pub(super) struct Soffice {
     platform: Platform,
     candidates: Box<dyn Fn() -> Vec<String> + Send + Sync>,
     runner: Arc<dyn Runner>,
+    /// Whether a probe waits for the machine's turn: this machine's probe does, a scripted one starts nothing.
+    takes_turn: bool,
     state: Mutex<State>,
 }
 
@@ -475,17 +477,21 @@ impl Soffice {
     /// The probe of this machine: its platform's candidates, its processes.
     pub(super) fn for_platform() -> Self {
         let platform = Platform::current();
-        Self::with(platform, Box::new(move || candidates(platform, &|name| std::env::var(name).ok(), &home_dir())), Arc::new(ChildRunner))
+        let mut soffice = Self::with(platform, Box::new(move || candidates(platform, &|name| std::env::var(name).ok(), &home_dir())), Arc::new(ChildRunner));
+        soffice.takes_turn = true;
+        soffice
     }
 
     pub(super) fn with(platform: Platform, candidates: Box<dyn Fn() -> Vec<String> + Send + Sync>, runner: Arc<dyn Runner>) -> Self {
-        Self { platform, candidates, runner, state: Mutex::new(State::default()) }
+        Self { platform, candidates, runner, takes_turn: false, state: Mutex::new(State::default()) }
     }
 
     async fn resolve(&self, refresh: bool) -> Option<Found> {
         if !refresh && let Some(cached) = self.state.lock().unwrap_or_else(PoisonError::into_inner).cached.clone() {
             return cached;
         }
+        // The probes start LibreOffice: behind whatever else of this user is starting it (`mixdog_ooxml::soffice::Soffice::turn`).
+        let _turn = if self.takes_turn { mixdog_ooxml::soffice::Soffice::process().turn().await } else { None };
         let mut found = None;
         for candidate in (self.candidates)() {
             if candidate.contains(['\\', '/']) && !mixdog_fsio::exists(&mixdog_fsio::Unlaned, &candidate).unwrap_or(false) {

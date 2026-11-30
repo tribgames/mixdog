@@ -58,7 +58,8 @@ import {
 } from './session-sidebar-sections';
 import { withOpen, type OpenMap } from './sidebar-open-state';
 import { groupForkRows, type ForkRowRole } from './session-fork-groups';
-import { usePersistedListOrder } from './use-persisted-list-order';
+import { SIDEBAR_PROJECT_PREFIX, SIDEBAR_SECTION_PREFIX } from './bot-order-store';
+import { useSharedSidebarOrder } from './use-shared-sidebar-order';
 import {
   applySessionOrder,
   readCustomOrders,
@@ -470,9 +471,12 @@ function useProjectGroups({
     [allRows, projects]
   );
   const activityProjectKeys = useMemo(() => activityProjectGroups.map((group) => group.key), [activityProjectGroups]);
-  const projectOrder = usePersistedListOrder('mixdog:session-sidebar-project-order', activityProjectKeys, {
-    dropAnchor: ':scope > .project-folder',
-  });
+  const projectOrder = useSharedSidebarOrder(
+    SIDEBAR_PROJECT_PREFIX,
+    'mixdog:session-sidebar-project-order',
+    activityProjectKeys,
+    { dropAnchor: ':scope > .project-folder' }
+  );
   const projectOrders = useMemo(() => {
     const orders = new Map<string, DesktopSessionSummary[]>();
     for (const group of activityProjectGroups) {
@@ -906,10 +910,12 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const needsRows = useMemo(() => statusRows(statusPlacement.needs), [statusRows, statusPlacement.needs]);
   const workingRows = useMemo(() => statusRows(statusPlacement.working), [statusRows, statusPlacement.working]);
   const [recentRowLimit, setRecentRowLimit] = useState(RECENT_SESSION_INITIAL_ROWS);
-  const sectionOrder = usePersistedListOrder('mixdog:session-sidebar-section-order', SIDEBAR_SECTIONS, {
-    dropAnchor: ':scope > .sidebar-category-header',
-    placeNewAtDefault: true,
-  });
+  const sectionOrder = useSharedSidebarOrder(
+    SIDEBAR_SECTION_PREFIX,
+    'mixdog:session-sidebar-section-order',
+    SIDEBAR_SECTIONS,
+    { dropAnchor: ':scope > .sidebar-category-header', placeNewAtDefault: true }
+  );
   const folders = useProjectFolderState();
   const { activityProjectGroups, projectOrder, projectGroups, projectOrders } = useProjectGroups({
     allRows,

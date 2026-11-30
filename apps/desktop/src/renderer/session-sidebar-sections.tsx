@@ -640,6 +640,10 @@ interface ProjectsSectionProps {
   onShowMore(key: string): void;
   onNewTask(projectPath: string): void;
   folderReorderProps(key: string): ReorderProps;
+  /** The projects' place among the sidebar's sections. The projects have no
+   *  heading of their own to drag, but another section's heading drops before
+   *  or after them on any folder. */
+  sectionReorder?: ReorderProps;
   /** The strongest status of one session; a collapsed folder shows its
    *  sessions' strongest. */
   attentionOf(sessionId: string): SessionAttention | '';
@@ -720,15 +724,20 @@ function projectFolderGroup(
     onNewTask,
     onToggleProject,
     folderReorderProps,
+    sectionReorder,
     attentionOf,
     renderRows,
     onFolderMenu,
     rename,
     sessionDrop,
-  }: ProjectsSectionProps
+  }: ProjectsSectionProps,
+  edge: { first: boolean; last: boolean }
 ) {
   const expanded = isOpen(projectOpen, group.key);
   const reorder = folderReorderProps(group.key);
+  // A section heading dropped on the projects lands before the first folder or after the last: its line shows there.
+  const sectionDrop = sectionReorder?.['data-drop-position'];
+  const sectionLine = (sectionDrop === 'before' && edge.first) || (sectionDrop === 'after' && edge.last);
   const limit = rowLimits.get(group.key) ?? PROJECT_SESSION_PAGE_ROWS;
   // A collapsed folder speaks for its hidden sessions with their strongest status.
   const attention = groupSessionAttention(
@@ -746,12 +755,18 @@ function projectFolderGroup(
       data-session-drop={sessionDrop?.activeKey === group.key ? 'true' : undefined}
       data-session-drop-zone={sessionDrop ? group.key : undefined}
       {...reorderTarget(reorder)}
+      data-drop-position={reorder['data-drop-position'] ?? (sectionLine ? sectionDrop : undefined)}
+      // Each order answers only the drag it began: a folder's, or a section heading's.
       onDragOver={(event) => {
-        if (!sessionDrop?.onDragOver(group, event)) reorder.onDragOver?.(event);
+        if (sessionDrop?.onDragOver(group, event)) return;
+        reorder.onDragOver?.(event);
+        sectionReorder?.onDragOver(event);
       }}
       onDragLeave={sessionDrop ? (event) => sessionDrop.onDragLeave(group, event) : undefined}
       onDrop={(event) => {
-        if (!sessionDrop?.onDrop(group, event)) reorder.onDrop?.(event);
+        if (sessionDrop?.onDrop(group, event)) return;
+        reorder.onDrop?.(event);
+        sectionReorder?.onDrop(event);
       }}
     >
       {/* biome-ignore lint/a11y/noStaticElementInteractions: right-click is a pointer shortcut; the folder button inside opens the same menu from the keyboard (Menu / Shift+F10). */}
@@ -853,7 +868,13 @@ export function projectsSection(props: ProjectsSectionProps) {
   const groups = props.sessionDrop?.dragging
     ? props.groups
     : props.groups.filter((group) => group.rows.length > 0 || group.shownElsewhere);
-  return <>{groups.map((group) => projectFolderGroup(group, props))}</>;
+  return (
+    <>
+      {groups.map((group, index) =>
+        projectFolderGroup(group, props, { first: index === 0, last: index === groups.length - 1 })
+      )}
+    </>
+  );
 }
 
 /** Archived section: restore and permanent-delete of parked sessions, kept

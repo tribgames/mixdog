@@ -518,7 +518,20 @@ impl Run<'_> {
 
     /// The authorization request for a new browser sign-in: the PKCE challenge, the scope and resource, the configured client's own
     /// parameters, and the account-mode parameters.
-    fn authorization_url(&self, endpoint: Url, challenge: &str, client_id: &str, scope: Option<&str>, discovery: &Discovery, server: &Url) -> Url {
+    ///
+    /// `renewable`: `scope` carries the `offline_access` this login added to it, which the server grants only to a user who is
+    /// asked again.
+    #[allow(clippy::too_many_arguments, reason = "one authorization request's own facts")]
+    fn authorization_url(
+        &self,
+        endpoint: Url,
+        challenge: &str,
+        client_id: &str,
+        scope: Option<&str>,
+        renewable: bool,
+        discovery: &Discovery,
+        server: &Url,
+    ) -> Url {
         let static_client = self.oauth.binding.client.as_ref();
         let mut url = endpoint;
         {
@@ -543,12 +556,7 @@ impl Run<'_> {
             for (key, value) in &client.auth_params {
                 set_query(&mut url, key, value);
             }
-        } else if let Some(scope) = scope
-            && discovery.offers_scope("offline_access")
-            && !scope.split(' ').any(|s| s == "offline_access")
-        {
-            // Without `offline_access` such a server issues no refresh token.
-            set_query(&mut url, "scope", &format!("{scope} offline_access"));
+        } else if renewable {
             url.query_pairs_mut().append_pair("prompt", "consent");
         }
         with_account_params(&url, self.mode)
@@ -570,7 +578,14 @@ impl Run<'_> {
             .or_else(|| static_client.as_ref().filter(|c| !c.scopes.is_empty()).map(|c| c.scopes.join(" ")))
             .or_else(|| discovery.resource_scopes());
 
-        let (info, unstamped) = self.client_info(cache, &discovery, &issuer, scope.as_deref(), code.is_some()).await?;
+        // A registered client asks for `offline_access` too where the server offers it: without it such a server issues no
+        // refresh token. The registration names it, because a server holds a client to the scopes it registered with (issue
+        // #444: registered without it and asking for it, the sign-in was refused as `invalid_scope`).
+        let renewable = scope
+            .as_deref()
+            .filter(|scope| static_client.is_none() && discovery.offers_scope("offline_access") && !scope.split(' ').any(|s| s == "offline_access"));
+        let wanted = renewable.map(|scope| format!("{scope} offline_access")).or_else(|| scope.clone());
+        let (info, unstamped) = self.client_info(cache, &discovery, &issuer, wanted.as_deref(), code.is_some()).await?;
         let credentials = ClientCredentials::from_info(&info).ok_or(OAuthError::LoginFailed)?;
 
         if let Some(code) = code {
@@ -591,12 +606,15 @@ impl Run<'_> {
         }
 
         self.abort.check()?;
+        // What a server answers it registered is no measure of what it grants: one leaves `offline_access` out of the scopes
+        // it names and grants it by the client's grant types.
+        let (scope, renewable) = (wanted, renewable.is_some());
         let authorization_endpoint = discovery.authorization_endpoint().ok_or(OAuthError::LoginFailed)?;
         if !discovery.supports_s256() {
             return Err(OAuthError::LoginFailed.into());
         }
         let pair = pkce();
-        let url = self.authorization_url(authorization_endpoint, &pair.challenge, &credentials.client_id, scope.as_deref(), &discovery, &server);
+        let url = self.authorization_url(authorization_endpoint, &pair.challenge, &credentials.client_id, scope.as_deref(), renewable, &discovery, &server);
         self.verifier = Some(pair.verifier);
         if self.browser_opened {
             return Err(OAuthError::ReauthenticationRequired.into());

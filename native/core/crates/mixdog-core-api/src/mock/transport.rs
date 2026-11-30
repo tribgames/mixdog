@@ -45,6 +45,8 @@ struct Shared {
     /// Counts every frame that reaches the connection's queues (control, lane push, filled snapshot
     /// slot): what a test waits on instead of sleeping for the server to write.
     received: tokio::sync::watch::Sender<u64>,
+    /// Where the binary frames of this connection go, once the server accepted them ([`ConnectionSink::accept_host_media`]).
+    media: std::sync::OnceLock<Arc<dyn crate::HostMediaSink>>,
 }
 
 struct EventBudget {
@@ -150,8 +152,15 @@ impl MockConnection {
                 budget: Arc::new(EventBudget { free: AtomicUsize::new(limits.event_budget_bytes()) }),
                 state: Mutex::new(State::default()),
                 received: tokio::sync::watch::Sender::new(0),
+                media: std::sync::OnceLock::new(),
             }),
         }
+    }
+
+    /// A binary frame arriving from the peer, as the transport takes it: handed on when the server accepted this connection's
+    /// media, and `false` (the transport's close) when it did not.
+    pub fn binary_frame(&self, frame: Bytes) -> bool {
+        self.shared.media.get().map(|media| media.frame(self.shared.id, frame)).is_some()
     }
 
     /// Free bytes of the event budget.
@@ -271,6 +280,10 @@ impl MockConnection {
 impl ConnectionSink for MockConnection {
     fn id(&self) -> ConnectionId {
         self.shared.id
+    }
+
+    fn accept_host_media(&self, media: Arc<dyn crate::HostMediaSink>) {
+        let _ = self.shared.media.set(media);
     }
 
     fn send_control(&self, frame: Bytes) -> Result<(), SinkClosed> {

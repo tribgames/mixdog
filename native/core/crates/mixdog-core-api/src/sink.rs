@@ -76,6 +76,11 @@ pub trait ConnectionSink: Send + Sync {
     /// The peer announced `toolOutput` at initialize: the notification frames written to it carry each tool output cut to `chars`
     /// characters and `lines` lines. A sink that does not cut ignores it.
     fn cut_tool_output(&self, _chars: usize, _lines: usize) {}
+
+    /// The peer announced `host.media` at initialize: the binary frames it sends from here on (X17, the pictures of a browser
+    /// view) are handed to `media`. A connection that was not given one is closed by its first binary frame. A sink that reads
+    /// no binary frame ignores it.
+    fn accept_host_media(&self, _media: Arc<dyn crate::HostMediaSink>) {}
 }
 
 /// One subscription's ordered lane inside a connection.

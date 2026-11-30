@@ -328,6 +328,9 @@ fn seconds(timeout: Duration) -> u64 {
     timeout.as_secs()
 }
 
+/// A caller's cancel, seen while the search for LibreOffice waited its turn.
+struct Cancelled;
+
 /// The driver: where LibreOffice is, its private profile and the queue conversions wait in.
 pub struct Soffice {
     host: Host,
@@ -388,20 +391,43 @@ impl Soffice {
     /// together on a Mac answer neither until one is killed, and the machine stands still meanwhile (two processes that
     /// each asked for the version: 20 s a candidate, and every other process waited with them). Without the turn's file
     /// the search goes on alone: the conversion after it says what is wrong with the file.
-    pub fn program<P: WriteProof>(&self, proof: &P) -> Option<String> {
-        let mut known = lock(&self.program);
-        if known.is_empty() {
-            let _machine = self.machine_turn(proof, None);
-            if let Ok(found) = block_on(self.find_program()) {
-                *known = found;
-            }
+    ///
+    /// `Err` when `cancel` was set while the search waited for the turn: the caller gave up, and nothing was searched.
+    fn program<P: WriteProof>(&self, proof: &P, cancel: Option<&AtomicBool>) -> Result<Option<String>, Cancelled> {
+        let found = |known: &str| Some(known.to_owned()).filter(|program| !program.is_empty());
+        if let Some(program) = found(&lock(&self.program)) {
+            return Ok(Some(program));
         }
-        Some(known.clone()).filter(|program| !program.is_empty())
+        // The turn before the answer's own lock: a second caller of this process then waits here, where its cancel is seen.
+        let machine = self.machine_turn(proof, cancel);
+        if matches!(machine, Ok(None)) {
+            return Err(Cancelled);
+        }
+        let mut known = lock(&self.program);
+        if known.is_empty()
+            && let Ok(program) = block_on(self.find_program())
+        {
+            *known = program;
+        }
+        Ok(found(&known))
     }
 
     /// `libreOfficeAvailable()`: whether a LibreOffice front-end answers on this machine; portable rendering and recalculation need it.
     pub fn available<P: WriteProof>(&self, proof: &P) -> bool {
-        self.program(proof).is_some()
+        matches!(self.program(proof, None), Ok(Some(_)))
+    }
+
+    /// The machine's turn for a caller outside a lane that starts LibreOffice itself (the settings' own search for it), waited
+    /// for without holding a thread. `None` when the turn's file cannot be had.
+    pub async fn turn(&self) -> Option<mixdog_fsio::File> {
+        let (file, _) = self.open_machine_turn(&mixdog_fsio::Unlaned).ok()?;
+        loop {
+            match file.try_lock(&mixdog_fsio::Unlaned) {
+                Ok(()) => return Some(file),
+                Err(std::fs::TryLockError::Error(_)) => return None,
+                Err(std::fs::TryLockError::WouldBlock) => mixdog_rt::time::sleep(run::POLL).await,
+            }
+        }
     }
 
     /// Headless LibreOffice on macOS finds fonts through its bundled fontconfig, which names none of the Mac's font folders.
@@ -561,8 +587,10 @@ impl Soffice {
         if let Some(reason) = recalculation_blocker(path, &zip) {
             return Ok(unavailable(false, reason.to_owned()));
         }
-        let Some(program) = self.program(proof) else {
-            return Ok(unavailable(false, "LibreOffice is unavailable for portable XLSX recalculation.".to_owned()));
+        let program = match self.program(proof, cancel) {
+            Ok(Some(program)) => program,
+            Ok(None) => return Ok(unavailable(false, "LibreOffice is unavailable for portable XLSX recalculation.".to_owned())),
+            Err(Cancelled) => return Ok(unavailable(true, "Portable XLSX recalculation was cancelled".to_owned())),
         };
         let handed = if stale || force { without_formula_cache(source)? } else { source };
         let recalculated = match self.convert_workbook(proof, &program, path, &handed, cancel)? {
@@ -601,8 +629,12 @@ impl Soffice {
 
     /// `validateLibreOfficeReopen(path, { signal })`: whether LibreOffice opens the file (it is converted to a PDF in a scratch folder).
     pub fn validate_reopen<P: WriteProof>(&self, proof: &P, path: &Path, cancel: Option<&AtomicBool>) -> Result<Value, String> {
-        let Some(program) = self.program(proof) else {
-            return Ok(json!({ "available": false, "opened": false, "backend": "libreoffice" }));
+        let program = match self.program(proof, cancel) {
+            Ok(Some(program)) => program,
+            Ok(None) => return Ok(json!({ "available": false, "opened": false, "backend": "libreoffice" })),
+            Err(Cancelled) => {
+                return Ok(json!({ "available": true, "opened": false, "backend": "libreoffice", "error": "LibreOffice reopen was cancelled" }));
+            }
         };
         let output_dir =
             make_temp_dir(proof, &self.host.temp_dir, "mixdog-office-libreoffice-").map_err(|error| os_message(&error, "mkdtemp", &self.host.temp_dir))?;
@@ -639,12 +671,16 @@ impl Soffice {
         cancel: Option<&AtomicBool>,
         hooks: &ScratchHooks<'_>,
     ) -> Result<PathBuf, ConvertError> {
-        let Some(program) = self.program(proof) else {
-            return Err(ConvertError::Failed(format!(
-                "{} is a legacy binary file, not an Office package, and converting it needs LibreOffice. Install the Office feature in Mixdog settings (it installs LibreOffice), or open it in Microsoft Office and save it as {}.",
-                path.display(),
-                output.display()
-            )));
+        let program = match self.program(proof, cancel) {
+            Ok(Some(program)) => program,
+            Err(Cancelled) => return Err(ConvertError::Aborted("LibreOffice conversion was cancelled".to_owned())),
+            Ok(None) => {
+                return Err(ConvertError::Failed(format!(
+                    "{} is a legacy binary file, not an Office package, and converting it needs LibreOffice. Install the Office feature in Mixdog settings (it installs LibreOffice), or open it in Microsoft Office and save it as {}.",
+                    path.display(),
+                    output.display()
+                )));
+            }
         };
         let extension = output.extension().map(|extension| extension.to_string_lossy().to_lowercase()).unwrap_or_default();
         let output_dir = make_temp_dir(proof, &self.host.temp_dir, "mixdog-office-legacy-")
@@ -703,8 +739,10 @@ impl Soffice {
 
     /// `renderPortableOoxml(path, output, { signal })`: renders the document to a PDF (or its first page to a PNG) at `output`.
     pub fn render<P: WriteProof>(&self, proof: &P, path: &Path, output: &Path, format: RenderFormat, cancel: Option<&AtomicBool>) -> Result<PathBuf, String> {
-        let Some(program) = self.program(proof) else {
-            return Err("Portable Office rendering requires LibreOffice; install LibreOffice or open the document in background mode to render through Microsoft Office".to_owned());
+        let program = match self.program(proof, cancel) {
+            Ok(Some(program)) => program,
+            Ok(None) => return Err("Portable Office rendering requires LibreOffice; install LibreOffice or open the document in background mode to render through Microsoft Office".to_owned()),
+            Err(Cancelled) => return Err("Office rendering was cancelled".to_owned()),
         };
         let output_dir = output.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let extension = format.extension();
@@ -869,6 +907,19 @@ mod tests {
         assert!(matches!(asked.try_lock(&mixdog_fsio::Unlaned), Err(std::fs::TryLockError::WouldBlock)), "the turn is held");
         drop((asked, held));
         assert!(second.machine_turn(&mixdog_fsio::Unlaned, None).expect("the turn's file").is_some(), "the first gave the turn up");
+    }
+
+    /// The search for LibreOffice starts it, so it waits for the turn another process holds, and ends at its caller's cancel
+    /// without having searched.
+    #[test]
+    fn the_search_for_libreoffice_waits_for_the_turn_and_ends_at_a_cancel() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let host = || Host::new(Os::Linux, temp.path(), temp.path(), &[]);
+        let (first, second) = (Soffice::new(host()), Soffice::new(host()));
+        let _held = first.machine_turn(&mixdog_fsio::Unlaned, None).expect("the turn's file").expect("the first takes the turn");
+        let cancelled = AtomicBool::new(true);
+        assert!(second.program(&mixdog_fsio::Unlaned, Some(&cancelled)).is_err(), "the search went on beside the holder of the turn");
+        assert!(lock(&second.program).is_empty(), "nothing was searched");
     }
 
     /// A conversion whose caller gave up takes no turn, a free one included: it must not start LibreOffice.

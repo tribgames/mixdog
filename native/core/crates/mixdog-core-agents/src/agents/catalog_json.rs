@@ -47,6 +47,19 @@ fn definition_value(definition: &AgentDefinition) -> Value {
     })
 }
 
+/// `catalog` as a list shows it: each row without its definition's instructions (`body`, `frontmatter`, `persona`), which
+/// are read per agent (`getAgentDefinition`) and would otherwise make the list as large as every instruction together.
+pub fn listing(mut catalog: Value) -> Value {
+    for row in catalog.as_array_mut().into_iter().flatten() {
+        if let Some(definition) = row.get_mut("definition").and_then(Value::as_object_mut) {
+            for field in ["body", "frontmatter", "persona"] {
+                definition.shift_remove(field);
+            }
+        }
+    }
+    catalog
+}
+
 impl AgentDefinitions {
     /// `listAgents()`: the fixed services, then every custom agent, as Node prints them.
     pub async fn catalog(&self) -> Result<Value, AgentsError> {

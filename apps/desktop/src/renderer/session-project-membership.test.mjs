@@ -68,8 +68,9 @@ test('a legacy stored sidebar assignment is ignored: membership follows the work
   assert.deepEqual(membership(groups), { Alpha: ['moved', 'removed'], Beta: [] });
 });
 
-async function mount(t, sessions, handlers = {}) {
+async function mount(t, sessions, handlers = {}, prepare = () => {}) {
   const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement', 'CustomEvent'] });
+  prepare(window);
   const { SessionSidebar } = await import('./session-sidebar.tsx');
   const moves = [];
   await act(async () =>
@@ -153,6 +154,106 @@ test('reordering folders shows the insertion state, never the session outline', 
   await act(async () => void fire(window, alpha, 'dragover', { clientY: 2 }));
   assert.equal(alpha.dataset.dropPosition, 'before');
   assert.equal(alpha.dataset.sessionDrop, undefined);
+});
+
+// The host's stored list, as the desktop bridge serves it (getBotOrder / setBotOrder).
+const hostOrder = (window, stored) => {
+  const writes = [];
+  window.mixdogDesktop = {
+    async invokeCapability({ capability, args }) {
+      if (capability === 'setBotOrder') writes.push(args[0]);
+      return { value: { order: writes.at(-1) ?? stored } };
+    },
+  };
+  return writes;
+};
+const recentSection = (document) => document.querySelector('.recent-session-list').closest('section');
+const follows = (window, later, earlier) =>
+  Boolean(earlier.compareDocumentPosition(later) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+
+test('a section heading drops after the projects, which have no heading of their own, and the order goes to the host (issue 426)', async (t) => {
+  let writes;
+  const { document, window } = await mount(
+    t,
+    [row('free'), row('inA', { cwd: 'C:\\Work\\Alpha' })],
+    {},
+    (win) => (writes = hostOrder(win, []))
+  );
+  const { resetBotOrder } = await import('./bot-order-store.ts');
+  t.after(resetBotOrder);
+  const alpha = group(document, 'Alpha');
+  assert.ok(follows(window, alpha, recentSection(document)), 'Recent stands above the projects by default');
+
+  await act(async () => void fire(window, recentSection(document).querySelector('.sidebar-category-header'), 'dragstart'));
+  alpha.querySelector('.project-folder').getBoundingClientRect = () => ({ top: 0, height: 20, bottom: 20 });
+  await act(async () => void fire(window, alpha, 'dragover', { clientY: 30 }));
+  assert.equal(alpha.dataset.dropPosition, 'after', 'the line shows below the last folder');
+  await act(async () => void fire(window, alpha, 'drop'));
+
+  assert.ok(follows(window, recentSection(document), group(document, 'Alpha')), 'Recent moved below the projects');
+  const sections = writes.at(-1).filter((entry) => entry.startsWith('sidebar-section:'));
+  assert.ok(sections.includes('sidebar-section:projects'), `${sections}`);
+  assert.ok(sections.indexOf('sidebar-section:projects') < sections.indexOf('sidebar-section:recent'), `${sections}`);
+});
+
+test("the sidebar shows the order the host holds, whatever this device kept (a phone follows the desktop's order)", async (t) => {
+  const { document, window } = await mount(
+    t,
+    [row('free'), row('inA', { cwd: 'C:\\Work\\Alpha' }), row('inB', { cwd: 'C:\\Work\\Beta' })],
+    {},
+    (win) =>
+      hostOrder(win, [
+        'sidebar-section:projects',
+        'sidebar-section:recent',
+        `sidebar-project:${B.path.toLowerCase().replaceAll('\\', '/')}`,
+        `sidebar-project:${A.path.toLowerCase().replaceAll('\\', '/')}`,
+      ])
+  );
+  const { resetBotOrder } = await import('./bot-order-store.ts');
+  t.after(resetBotOrder);
+  await act(async () => {});
+  assert.ok(follows(window, recentSection(document), group(document, 'Alpha')), 'the projects stand above Recent');
+  assert.ok(follows(window, group(document, 'Alpha'), group(document, 'Beta')), 'Beta stands above Alpha');
+});
+
+test("a drop made before the host's list is read keeps the bot order that list holds", async (t) => {
+  const writes = [];
+  let answer;
+  const { document, window } = await mount(t, [row('free'), row('inA', { cwd: 'C:\\Work\\Alpha' })], {}, (win) => {
+    win.mixdogDesktop = {
+      invokeCapability({ capability, args }) {
+        if (capability === 'setBotOrder') return Promise.resolve(void writes.push(args[0]));
+        return new Promise((resolve) => (answer = () => resolve({ value: { order: ['bot-a', 'bot-b'] } })));
+      },
+    };
+  });
+  const { resetBotOrder } = await import('./bot-order-store.ts');
+  t.after(resetBotOrder);
+  const alpha = group(document, 'Alpha');
+  await act(async () => void fire(window, recentSection(document).querySelector('.sidebar-category-header'), 'dragstart'));
+  alpha.querySelector('.project-folder').getBoundingClientRect = () => ({ top: 0, height: 20, bottom: 20 });
+  await act(async () => void fire(window, alpha, 'dragover', { clientY: 30 }));
+  await act(async () => void fire(window, alpha, 'drop'));
+  assert.deepEqual(writes, [], 'nothing is written over a list not yet read');
+  await act(async () => answer());
+
+  assert.deepEqual(writes.at(-1).slice(0, 2), ['bot-a', 'bot-b']);
+  assert.ok(follows(window, recentSection(document), group(document, 'Alpha')), 'Recent moved below the projects');
+});
+
+test('the order a desktop kept for itself reaches the host that holds none, so its phones follow it', async (t) => {
+  let writes;
+  const { document, window } = await mount(t, [row('free'), row('inA', { cwd: 'C:\\Work\\Alpha' })], {}, (win) => {
+    win.localStorage.setItem('mixdog:session-sidebar-section-order', JSON.stringify(['projects', 'recent']));
+    writes = hostOrder(win, []);
+  });
+  const { resetBotOrder } = await import('./bot-order-store.ts');
+  t.after(resetBotOrder);
+  await act(async () => {});
+  assert.ok(follows(window, recentSection(document), group(document, 'Alpha')), 'the order this desktop kept');
+  const sections = writes.at(-1).filter((entry) => entry.startsWith('sidebar-section:'));
+  assert.ok(sections.indexOf('sidebar-section:projects') < sections.indexOf('sidebar-section:recent'), `${sections}`);
+  assert.ok(sections.includes('sidebar-section:projects'), `${sections}`);
 });
 
 test('the session menu moves to another project (excluding the current one) and removes from a project', async (t) => {

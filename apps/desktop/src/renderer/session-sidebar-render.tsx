@@ -558,6 +558,7 @@ function renderSidebarSection(section: string, ctx: SidebarSectionContext): Reac
           onShowMore: folders.showMoreProjectRows,
           onNewTask: (projectPath) => (onNewProjectTask ? onNewProjectTask(projectPath) : onNewTask()),
           folderReorderProps: ctx.projectOrder.getReorderProps,
+          sectionReorder: headerProps,
           attentionOf: ctx.attentionOf,
           renderRows: (list, limit, groupKey) => renderForkRows(ctx, list, limit, `project:${groupKey}`),
           onFolderMenu: ctx.openProjectMenu,

@@ -127,12 +127,31 @@ async fn bad_frames_end_the_connection() {
 async fn binary_frames_need_the_host_media_role() {
     let rig = Rig::new();
     let plain = rig.ready(1, json!({}));
-    assert_eq!(plain.handle.on_binary(Bytes::from_static(b"frame")), Err(CloseCode::UnsupportedData));
+    assert!(!plain.wire.binary_frame(Bytes::from_static(b"frame")), "a connection that declared no media sent a binary frame");
+    // The transport hands a declared host's frames on by what `initialize` gave the connection (issue #445: nothing gave
+    // it, so the first picture of a phone's browser view closed the desktop's connection with 1003).
     let host = rig.ready(2, json!({ "host": { "media": true } }));
-    assert_eq!(host.handle.on_binary(Bytes::from_static(b"frame")), Ok(()));
+    assert!(host.wire.binary_frame(Bytes::from_static(b"frame")), "a host that declared media was not given its sink");
     let frames = rig.core.mock.media().frames();
     assert_eq!(frames, vec![(ConnectionId(2), Bytes::from_static(b"frame"))]);
     let _: &dyn HostMediaSink = rig.core.mock.media();
+}
+
+/// Issue #445, over the socket: the desktop declares `host.media` and sends a browser view's picture as a binary frame. The
+/// connection stays open (it answers the request behind the picture) and the core gets the picture.
+#[tokio::test]
+async fn a_host_that_declared_media_sends_its_pictures_over_the_socket() {
+    let rig = Rig::new();
+    let core = rig.core.clone();
+    let wire = super::wire::Wire::serve(rig).await;
+    let mut host = wire.client_with("PC", "desktop", json!({ "host": { "media": true } })).await;
+    let mut picture = vec![1, 0, 0, 0, 0, 7, 2, 128, 1, 224, 1, 0, 0, 0, 0, 0];
+    picture.extend_from_slice(b"jpeg");
+    host.binary(picture.clone()).await;
+    let answer = host.call(1, "thread/read", json!({ "threadId": "sess_none" })).await;
+    assert!(answer.get("error").is_some(), "the request behind the picture is answered: {answer}");
+    let got: Vec<Bytes> = core.mock.media().frames().into_iter().map(|(_, frame)| frame).collect();
+    assert_eq!(got, vec![Bytes::from(picture)]);
 }
 
 #[tokio::test]
