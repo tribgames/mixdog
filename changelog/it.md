@@ -4,6 +4,8 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+## v1.5.1 - 2026-11-30
+
 ### Modifiche
 
 - Gli errori ora mostrano un titolo breve e il passo successivo, con il testo originale in «Mostra dettagli»; gli stati transitori non vengono più mostrati come errori.

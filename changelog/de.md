@@ -4,6 +4,8 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+## v1.5.1 - 2026-11-30
+
 ### Änderungen
 
 - Fehler zeigen nun eine kurze Überschrift und den nächsten Schritt an, während der Originaltext unter „Details anzeigen“ liegt; vorübergehende Zustände werden nicht mehr als Fehler angezeigt.

@@ -4,6 +4,8 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+## v1.5.1 - 2026-11-30
+
 ### Thay đổi
 
 - Lỗi giờ đây hiển thị tiêu đề ngắn gọn cùng bước tiếp theo, còn nội dung gốc nằm trong "Hiện chi tiết"; các trạng thái tạm thời không còn hiển thị như lỗi nữa.
