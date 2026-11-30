@@ -65,6 +65,14 @@ jobs:
           toolchain: ${{ steps.rust-pin.outputs.version }}
 
       # The entry the release gate's desktop jobs save: the same key.
+      - name: Resolve the version-neutral main-native Cargo key
+        id: main-native-key
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-main-native/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
       - name: Restore the compiled main native module
         id: main-native
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -73,8 +81,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/mixdog-main-native/target
-          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('native/mixdog-main-native/Cargo.lock', 'native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**', 'native/core/Cargo.toml') }}
-          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('native/mixdog-main-native/Cargo.lock', 'native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
+          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
+          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
 
       - name: Build the main native module
         run: node apps/desktop/scripts/build-test-native.mjs

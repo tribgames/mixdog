@@ -730,16 +730,25 @@
   ],
   "joinLegs": [
     {
+      "id": "windows/desktop-prepare/1of1",
+      "os": "windows",
+      "workflow": "desktop-package.yml",
+      "job": "prepare",
+      "caller": "release.yml#desktop-windows-prepare",
+      "slots": [
+        {
+          "id": "windows-runtime",
+          "producer": "node"
+        }
+      ]
+    },
+    {
       "id": "windows/desktop-package/1of1",
       "os": "windows",
       "workflow": "desktop-package.yml",
       "job": "package",
       "caller": "release.yml#desktop-windows",
       "slots": [
-        {
-          "id": "windows-runtime",
-          "producer": "node"
-        },
         {
           "id": "packaged-artifact",
           "producer": "node"
@@ -2106,6 +2115,36 @@
       "workflow": "release.yml",
       "job": "server-cores",
       "reason": "calls a build workflow that makes run artifacts; no release-visible effect",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "desktop-windows-prepare",
+      "reason": "prepares and verifies the Windows runtime and its join receipt into run artifacts with read access only; desktop-windows packages and signs it",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "desktop-darwin-arm64-prepare",
+      "reason": "prepares the macOS arm64 runtime into a run artifact with read access only and no signing secrets; desktop-darwin-arm64 packages and signs it",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "desktop-darwin-x64-prepare",
+      "reason": "prepares the macOS x64 runtime into a run artifact with read access only and no signing secrets; desktop-darwin-x64 packages and signs it",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "desktop-linux-x64-prepare",
+      "reason": "prepares the Linux x64 runtime into a run artifact with read access only; desktop-linux-x64 packages it",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "desktop-linux-arm64-prepare",
+      "reason": "prepares the Linux arm64 runtime into a run artifact with read access only; desktop-linux-arm64 packages it",
       "owner": "release-engineering"
     }
   ]

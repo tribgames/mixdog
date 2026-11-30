@@ -57,14 +57,13 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
       # The pinned Node tarballs are verified against node-pin.json on every use, so a stale cache cannot ship.
+      # Only the verified .tar.gz archives are cached: fetchPinnedNode removes and re-extracts the unpacked directories.
       - name: Restore the pinned Node downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: apps/desktop/.runtime/node-cache
-          key: server-node-${{ hashFiles('apps/desktop/scripts/node-pin.json') }}
+          path: apps/desktop/.runtime/node-cache/*.tar.gz
+          key: server-node-v2-${{ hashFiles('apps/desktop/scripts/node-pin.json') }}
       # Server cores are Linux and macOS only, so the Windows build is not waited for. The job starts with the
       # release and waits here for the four Unix builds (a failed one fails this at once).
       - name: Wait for the Unix mixdogd builds
@@ -81,11 +80,30 @@ jobs:
       - name: Build the server bundles
         run: node apps/desktop/scripts/stage-core.mjs --servers-only
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !inputs.sign_darwin }}
         with:
-          name: ${{ inputs.sign_darwin && 'server-cores-unsigned' || 'server-cores' }}
+          name: server-cores
           path: apps/desktop/.runtime/server-cores
           if-no-files-found: error
           # github.event is the dispatch of a calling Deploy: a release rehearsal's artifacts (unmerged code) live one day.
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
+      # When signing macOS bundles, split the set so only the darwin bundles and manifest cross to our macOS signing runner;
+      # assemble-server-cores merges the untouched Linux bundles back with the signed darwin ones into one server-cores set.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ inputs.sign_darwin }}
+        with:
+          name: server-cores-linux
+          path: apps/desktop/.runtime/server-cores/mixdog-server-linux-*.tgz
+          if-no-files-found: error
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ inputs.sign_darwin }}
+        with:
+          name: server-cores-darwin-unsigned
+          path: |
+            apps/desktop/.runtime/server-cores/servers.json
+            apps/desktop/.runtime/server-cores/mixdog-server-darwin-*.tgz
+          if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
   # The Developer ID signs on our own macOS signing runner (`mixdog-m4-gate`, the single runner shared by signing
@@ -125,7 +143,7 @@ jobs:
           node-version: "22"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: server-cores-unsigned
+          name: server-cores-darwin-unsigned
           path: server-cores-in
       # GNU tar unpacks and packs the bundles, as on the Linux producer: macOS tar would also archive the files'
       # extended attributes. Homebrew on Apple Silicon lives under /opt/homebrew/bin and needs no sudo.
@@ -250,7 +268,57 @@ jobs:
             node apps/desktop/scripts/sign-server-cores.mjs --start --server-cores=server-cores-signed
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: server-cores
+          name: server-cores-darwin-signed
           path: ${{ steps.certificate.outputs.signed == 'true' && 'server-cores-signed' || 'server-cores-in' }}
+          if-no-files-found: error
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
+
+  assemble-server-cores:
+    name: assemble-server-cores
+    needs: [server-cores, sign-darwin]
+    if: inputs.sign_darwin
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: server-cores-linux
+          path: server-cores
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: server-cores-darwin-signed
+          path: server-cores
+      - name: Verify the assembled server set matches servers.json
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFile } from 'node:fs/promises';
+          import { join } from 'node:path';
+
+          const dir = 'server-cores';
+          const manifest = JSON.parse(await readFile(join(dir, 'servers.json'), 'utf8'));
+          const keys = Object.keys(manifest.binaries ?? {});
+          if (keys.length !== 4) throw new Error(`expected 4 server platforms in servers.json, got ${keys.join(', ')}`);
+          for (const [key, entry] of Object.entries(manifest.binaries)) {
+            const bytes = await readFile(join(dir, entry.bundle.asset));
+            if (bytes.length !== entry.bundle.size) {
+              throw new Error(`${key}: ${entry.bundle.asset} is ${bytes.length} bytes, manifest says ${entry.bundle.size}`);
+            }
+            const sha = createHash('sha256').update(bytes).digest('hex');
+            if (sha !== entry.bundle.sha256) {
+              throw new Error(`${key}: ${entry.bundle.asset} sha256 mismatch`);
+            }
+          }
+          console.log(`assembled ${keys.length} verified server bundles (${manifest.version} build ${manifest.build})`);
+          NODE
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: server-cores
+          path: server-cores
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}

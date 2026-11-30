@@ -324,9 +324,8 @@ jobs:
   # main/preload/renderer output is platform-neutral. Build it once, cache it
   # by the exact desktop/shared source inputs, then feed the same verified
   # artifact to every native packager instead of running Vite four times.
-  # The packagers `need` this job (and server-cores, the Windows one mixdogd) instead of
-  # polling for their artifacts on a macOS or Windows runner that bills while it
-  # idles; publish and stage-relay need it directly too.
+  # The packagers `need` this job (alongside their prepare job and server-cores,
+  # plus mixdogd on Windows); publish and stage-relay need this job directly too.
   desktop-build:
     name: build-desktop-once
     runs-on: ubuntu-22.04
@@ -654,18 +653,34 @@ jobs:
   # Desktop update feed. electron-updater reads latest.yml from the LATEST
   # GitHub release, so a tag without these assets leaves every installed app
   # stranded on its current version ("no update available" forever).
-  # Each packager starts once the common desktop output, the mixdogd builds it
-  # stages and the server set whose manifest it stages exist. The Windows one
-  # takes the Windows build (`mixdogd`, every leg); a Unix one takes only the
-  # four Unix builds, which server-cores waited for and bundled, so it does not
-  # wait for the Windows leg (desktop-package.yml downloads just those).
+  # Each lane splits into a prepare job (needs only what it uses, so runtime
+  # preparation and the Windows join suite run beside mixdogd and server-cores)
+  # and a package job (needs its prepare job, prepare-github-release,
+  # desktop-build, server-cores, and on Windows mixdogd). Prepare hands its
+  # prepared runtime (and Windows join receipt) to package by artifact ID with
+  # digest verification. Calling desktop-package.yml asks statically for
+  # contents: write because its `package` job declares it, while `prepare`
+  # narrows its own token to contents: read and receives no signing secrets.
+  desktop-windows-prepare:
+    needs: [identity]
+    uses: ./.github/workflows/desktop-package.yml
+    permissions:
+      contents: write
+    with:
+      phase: prepare
+      ref: ${{ inputs.ref }}
+      runner: windows-2022
+      platform: win32
+      arch: x64
+
   desktop-windows:
-    needs: [prepare-github-release, desktop-build, mixdogd, server-cores]
+    needs: [prepare-github-release, desktop-build, mixdogd, server-cores, desktop-windows-prepare]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
       actions: read
     with:
+      phase: package
       ref: ${{ inputs.ref }}
       tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
@@ -674,18 +689,33 @@ jobs:
       arch: x64
       artifact_arch: x64
       target: win
+      prepared_runtime_id: ${{ needs.desktop-windows-prepare.outputs.prepared_runtime_id }}
+      windows_runtime_receipt_id: ${{ needs.desktop-windows-prepare.outputs.windows_runtime_receipt_id }}
     secrets:
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
 
+  desktop-darwin-arm64-prepare:
+    needs: [identity]
+    uses: ./.github/workflows/desktop-package.yml
+    permissions:
+      contents: write
+    with:
+      phase: prepare
+      ref: ${{ inputs.ref }}
+      runner: mixdog-m4-gate
+      platform: darwin
+      arch: arm64
+
   desktop-darwin-arm64:
-    needs: [prepare-github-release, desktop-build, server-cores]
+    needs: [prepare-github-release, desktop-build, server-cores, desktop-darwin-arm64-prepare]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
       actions: read
     with:
+      phase: package
       ref: ${{ inputs.ref }}
       tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
@@ -694,6 +724,7 @@ jobs:
       arch: arm64
       artifact_arch: arm64
       target: mac
+      prepared_runtime_id: ${{ needs.desktop-darwin-arm64-prepare.outputs.prepared_runtime_id }}
     secrets:
       MAC_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
       MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
@@ -701,13 +732,26 @@ jobs:
       APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
 
+  desktop-darwin-x64-prepare:
+    needs: [identity]
+    uses: ./.github/workflows/desktop-package.yml
+    permissions:
+      contents: write
+    with:
+      phase: prepare
+      ref: ${{ inputs.ref }}
+      runner: mixdog-m4-gate
+      platform: darwin
+      arch: x64
+
   desktop-darwin-x64:
-    needs: [prepare-github-release, desktop-build, server-cores]
+    needs: [prepare-github-release, desktop-build, server-cores, desktop-darwin-x64-prepare]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
       actions: read
     with:
+      phase: package
       ref: ${{ inputs.ref }}
       tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
@@ -716,6 +760,7 @@ jobs:
       arch: x64
       artifact_arch: x64
       target: mac
+      prepared_runtime_id: ${{ needs.desktop-darwin-x64-prepare.outputs.prepared_runtime_id }}
     secrets:
       MAC_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
       MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
@@ -737,13 +782,26 @@ jobs:
     with:
       ref: ${{ inputs.ref }}
 
+  desktop-linux-x64-prepare:
+    needs: [identity, linux-native-tools]
+    uses: ./.github/workflows/desktop-package.yml
+    permissions:
+      contents: write
+    with:
+      phase: prepare
+      ref: ${{ inputs.ref }}
+      runner: ubuntu-22.04
+      platform: linux
+      arch: x64
+
   desktop-linux-x64:
-    needs: [prepare-github-release, linux-native-tools, desktop-build, server-cores]
+    needs: [prepare-github-release, linux-native-tools, desktop-build, server-cores, desktop-linux-x64-prepare]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
       actions: read
     with:
+      phase: package
       ref: ${{ inputs.ref }}
       tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
@@ -752,14 +810,28 @@ jobs:
       arch: x64
       artifact_arch: x86_64
       target: linux
+      prepared_runtime_id: ${{ needs.desktop-linux-x64-prepare.outputs.prepared_runtime_id }}
+
+  desktop-linux-arm64-prepare:
+    needs: [identity, linux-native-tools]
+    uses: ./.github/workflows/desktop-package.yml
+    permissions:
+      contents: write
+    with:
+      phase: prepare
+      ref: ${{ inputs.ref }}
+      runner: ubuntu-22.04-arm
+      platform: linux
+      arch: arm64
 
   desktop-linux-arm64:
-    needs: [prepare-github-release, linux-native-tools, desktop-build, server-cores]
+    needs: [prepare-github-release, linux-native-tools, desktop-build, server-cores, desktop-linux-arm64-prepare]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
       actions: read
     with:
+      phase: package
       ref: ${{ inputs.ref }}
       tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
@@ -768,13 +840,16 @@ jobs:
       arch: arm64
       artifact_arch: arm64
       target: linux
+      prepared_runtime_id: ${{ needs.desktop-linux-arm64-prepare.outputs.prepared_runtime_id }}
 
   # All full Linux checks use the immutable artifacts of the two packagers.
   # Their byte records, not merely the shared source SHA, also gate publication.
   # The x64 root and desktop suites are not repeated here (arm64_tests_only): the
   # gate ran them on this source, and only arm64 is exercised nowhere else.
+  # server-cores already waited for the four Unix mixdogd builds, so this never
+  # waits for the Windows mixdogd leg.
   linux-verify-full:
-    needs: [identity, linux-native-tools, mixdogd, server-cores, desktop-linux-x64, desktop-linux-arm64]
+    needs: [identity, linux-native-tools, server-cores, desktop-linux-x64, desktop-linux-arm64]
     uses: ./.github/workflows/linux-desktop-verify.yml
     permissions:
       contents: read

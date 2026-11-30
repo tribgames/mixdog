@@ -315,15 +315,76 @@ test('a release builds server bundles once and verifies its actual Linux package
     'desktop-linux-x64',
     'desktop-linux-arm64',
   ]) {
-    for (const dep of ['server-cores', 'desktop-build'])
-      assert.ok(needsOf(release.jobs[name]).includes(dep), `${name} starts once ${dep} is done`);
-    // A Unix package stages the four Unix cores server-cores waited for; only Windows waits for the Windows leg.
-    assert.equal(needsOf(release.jobs[name]).includes('mixdogd'), name === 'desktop-windows', `${name} and the mixdogd job`);
+    const prepareName = `${name}-prepare`;
+    const prepareJob = release.jobs[prepareName];
+    const packageJob = release.jobs[name];
+    assert.equal(prepareJob.uses, './.github/workflows/desktop-package.yml', prepareName);
+    assert.equal(prepareJob.with.phase, 'prepare', prepareName);
+    assert.equal(prepareJob.secrets, undefined, `${prepareName} receives no signing secrets`);
+    assert.ok(needsOf(prepareJob).includes('identity'), `${prepareName} starts after identity`);
+    assert.ok(!needsOf(prepareJob).includes('server-cores'), `${prepareName} does not wait on server-cores`);
+    assert.ok(!needsOf(prepareJob).includes('mixdogd'), `${prepareName} does not wait on mixdogd`);
+    if (name.startsWith('desktop-linux-'))
+      assert.ok(needsOf(prepareJob).includes('linux-native-tools'), `${prepareName} waits for glibc 2.28 native tools`);
+    for (const dep of ['prepare-github-release', 'desktop-build', 'server-cores', prepareName])
+      assert.ok(needsOf(packageJob).includes(dep), `${name} waits for ${dep}`);
+    assert.equal(packageJob.with.phase, 'package', name);
+    assert.equal(packageJob.with.prepared_runtime_id, `\${{ needs.${prepareName}.outputs.prepared_runtime_id }}`, name);
+    if (name === 'desktop-windows') {
+      assert.ok(needsOf(packageJob).includes('mixdogd'), 'Windows package waits for Windows mixdogd');
+      assert.equal(
+        packageJob.with.windows_runtime_receipt_id,
+        `\${{ needs.${prepareName}.outputs.windows_runtime_receipt_id }}`
+      );
+    } else {
+      assert.ok(!needsOf(packageJob).includes('mixdogd'), `${name} does not wait on Windows mixdogd`);
+    }
   }
+  assert.ok(needsOf(release.jobs['linux-verify-full']).includes('server-cores'));
+  assert.ok(!needsOf(release.jobs['linux-verify-full']).includes('mixdogd'), 'linux-verify-full never waits for Windows mixdogd');
   // The four Unix legs upload their process-tree helper before the mixdogd server-cores waits for.
   const uploads = load('mixdogd-build.yml').jobs.build.steps.map((step) => step.with?.name);
   assert.ok(uploads.indexOf('treerun-${{ matrix.target }}') < uploads.indexOf('mixdogd-${{ matrix.target }}'));
-  const stage = load('desktop-package.yml').jobs.package.steps.find((step) => step.uses === './.github/actions/stage-mixdogd');
+  const desktopPkg = load('desktop-package.yml');
+  assert.equal(desktopPkg.jobs['wait-builds'], undefined, 'no polling wait-builds job');
+  assert.equal(desktopPkg.jobs.prepare.if, "inputs.phase == 'prepare'");
+  assert.equal(desktopPkg.jobs.package.if, "inputs.phase == 'package'");
+  assert.deepEqual(needsOf(desktopPkg.jobs.prepare), []);
+  assert.deepEqual(needsOf(desktopPkg.jobs.package), []);
+  assert.deepEqual(desktopPkg.jobs.prepare.permissions, { contents: 'read' });
+  const prepareText = JSON.stringify(desktopPkg.jobs.prepare.steps);
+  assert.doesNotMatch(prepareText, /secrets\.|security (?:delete|list)-keychain/, 'prepare holds no secrets or keychains');
+  // Prepared runtime is prepared fresh each release (no prepared-runtime cache or manifest refresh) and handed to package by artifact ID with digest verification.
+  for (const jobName of ['prepare', 'package']) {
+    const steps = desktopPkg.jobs[jobName].steps;
+    assert.equal(steps.find((step) => step.id === 'prepared-runtime'), undefined, `${jobName}: no cross-release prepared-runtime cache`);
+    assert.equal(
+      steps.find((step) => /Refresh runtime package manifest/.test(step.name ?? '')),
+      undefined,
+      `${jobName}: no manifest refresh`
+    );
+  }
+  const prepareUpload = desktopPkg.jobs.prepare.steps.find((step) => step.id === 'prepared-runtime-artifact');
+  assert.match(prepareUpload.uses, /^actions\/upload-artifact@/);
+  assert.equal(desktopPkg.jobs.prepare.outputs.prepared_runtime_id, '${{ steps.prepared-runtime-artifact.outputs.artifact-id }}');
+  const receiptUpload = desktopPkg.jobs.prepare.steps.find((step) => step.id === 'windows-runtime-receipt');
+  assert.match(receiptUpload.uses, /^actions\/upload-artifact@/);
+  assert.equal(desktopPkg.jobs.prepare.outputs.windows_runtime_receipt_id, '${{ steps.windows-runtime-receipt.outputs.artifact-id }}');
+  const pkgRuntimeDownload = desktopPkg.jobs.package.steps.find((step) => step.name === 'Download the prepared runtime');
+  assert.equal(pkgRuntimeDownload.with['artifact-ids'], '${{ inputs.prepared_runtime_id }}');
+  assert.equal(pkgRuntimeDownload.with['digest-mismatch'], 'error');
+  const pkgReceiptDownload = desktopPkg.jobs.package.steps.find((step) => step.name === 'Download the prepared Windows runtime join receipt');
+  assert.equal(pkgReceiptDownload.with['artifact-ids'], '${{ inputs.windows_runtime_receipt_id }}');
+  assert.equal(pkgReceiptDownload.with['digest-mismatch'], 'error');
+  const packageText = JSON.stringify(desktopPkg.jobs.package.steps);
+  assert.doesNotMatch(packageText, /prepare:runtime|computer-native-package/, 'package never rebuilds or re-tests the prepared runtime');
+  // macOS prepare puts rustup shims ahead of /opt/homebrew/bin so cargo resolves rustup's pinned toolchain (with x86_64-apple-darwin) rather than Homebrew rust.
+  const prepSteps = desktopPkg.jobs.prepare.steps;
+  const macPathIdx = prepSteps.findIndex((step) => step.name === 'Prepare macOS PATH');
+  const rustupPathIdx = prepSteps.findIndex((step) => /rustup/i.test(step.name ?? '') && /GITHUB_PATH/.test(step.run ?? ''));
+  const rustInstallIdx = prepSteps.findIndex((step) => /^dtolnay\/rust-toolchain@/.test(step.uses ?? ''));
+  assert.ok(macPathIdx >= 0 && rustupPathIdx > macPathIdx && rustupPathIdx < rustInstallIdx, 'rustup shims precede Homebrew on PATH before Rust setup');
+  const stage = desktopPkg.jobs.package.steps.find((step) => step.uses === './.github/actions/stage-mixdogd');
   assert.equal(stage.with.pattern, "${{ inputs.platform == 'win32' && 'mixdogd-*' || 'mixdogd-*-{linux-gnu,apple-darwin}' }}");
   assert.equal(release.jobs['linux-verify-full'].with.server_cores_prebuilt, true);
   assert.equal(release.jobs['linux-verify-full'].with.packages_prebuilt, true);

@@ -266,6 +266,9 @@ export const JOIN_EVIDENCE = 'join-evidence-release-${{ inputs.ref }}-windows-de
 /** The release's own build of mixdogd (release.yml `mixdogd`), which core-real boots on the release's call instead of building it again. */
 export const SHIPPED_MIXDOGD = 'mixdogd-${{ matrix.target }}';
 
+/** The release's own build of mixdog-relay (release.yml `mixdogd`), which relay-rust runs on the release's call instead of building it again. */
+export const SHIPPED_RELAY = 'mixdog-relay-x86_64-unknown-linux-gnu';
+
 function artifactProblems(workflows, fail) {
   for (const [file, workflow] of Object.entries(workflows)) {
     for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
@@ -280,7 +283,10 @@ function artifactProblems(workflows, fail) {
             (upload ? step.with?.overwrite !== true : step.with?.overwrite !== undefined)
           )
             fail(`${where}: only producers replace their run-scoped artifact; downloads never merge`);
-          const shipped = !upload && name === 'core-real' && given === SHIPPED_MIXDOGD;
+          const shipped =
+            !upload &&
+            ((name === 'core-real' && given === SHIPPED_MIXDOGD) ||
+              (name === 'relay-rust' && given === SHIPPED_RELAY));
           if (!shipped && !KINDS.some((kind) => given.startsWith(artifactTemplate(kind))))
             fail(`${where}: the artifact ${JSON.stringify(given)} is not named by kind, gate and SHA (artifacts.mjs)`);
         } else if (String(given).startsWith('join-evidence') && given !== JOIN_EVIDENCE)

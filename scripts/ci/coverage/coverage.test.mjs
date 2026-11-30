@@ -2917,6 +2917,98 @@ test('a join with no receipt for its declared slot is missing', () => {
   );
 });
 
+test('split join legs accept reused attempt-1 prepare evidence beside attempt-2 package evidence, and require both receipts', () => {
+  const packagedFile = 'apps/p/artifact.live.test.mjs';
+  const plan = makePlan({
+    joinLegs: [
+      {
+        id: 'windows/desktop-prepare/1of1',
+        os: 'windows',
+        workflow: 'desktop-package.yml',
+        job: 'prepare',
+        caller: 'release.yml#desktop-windows-prepare',
+        slots: [slot('windows-runtime')],
+      },
+      {
+        id: 'windows/desktop-package/1of1',
+        os: 'windows',
+        workflow: 'desktop-package.yml',
+        job: 'package',
+        caller: 'release.yml#desktop-windows',
+        slots: [slot('packaged-artifact')],
+      },
+    ],
+    classes: [
+      {
+        glob: packagedFile,
+        class: 'runs-after-packaging',
+        joinSlot: 'windows/desktop-package/1of1#packaged-artifact',
+        reason: 'checks the package',
+        owner: OWNER,
+      },
+    ],
+  });
+  const w = world({ 'src/a.test.mjs': NODE_FILE, [packagedFile]: NODE_FILE }, plan);
+  assert.deepEqual(w.errors, []);
+  const top = NODE_PASSES()[2];
+  const exceptions = {
+    v: 1,
+    exceptions: [
+      {
+        id: top.id,
+        platform: 'linux',
+        kind: 'skip',
+        reasonCode: 'uncoded',
+        reasonText: 'no runtime',
+        owner: OWNER,
+        reason: 'runs on Windows prepare',
+        replacement: { kind: 'runs', in: ['windows/desktop-prepare/1of1#windows-runtime'] },
+      },
+    ],
+  };
+  const attempt1 = { ...RUN, attempt: '1' };
+  const attempt2 = { ...RUN, attempt: '2' };
+  const prepareReceipt = receiptOf(w.plan, 'windows/desktop-prepare/1of1', 'windows-runtime', [top], {
+    run: attempt1,
+  });
+  const packageReceipt = receiptOf(
+    w.plan,
+    'windows/desktop-package/1of1',
+    'packaged-artifact',
+    [pass(node(packagedFile, 'layout'))],
+    { run: attempt2 }
+  );
+  const joinContext = { ...attempt2, allowReused: true };
+  assert.deepEqual(
+    reconcileJoin({
+      manifest: w.manifest,
+      plan: w.plan,
+      exceptions,
+      receipts: [prepareReceipt, packageReceipt],
+      context: joinContext,
+    }),
+    []
+  );
+  assert.ok(
+    reconcileJoin({
+      manifest: w.manifest,
+      plan: w.plan,
+      exceptions,
+      receipts: [packageReceipt],
+      context: joinContext,
+    }).some((text) => text.startsWith('missing: no receipt for leg windows/desktop-prepare/1of1 slot windows-runtime'))
+  );
+  assert.ok(
+    reconcileJoin({
+      manifest: w.manifest,
+      plan: w.plan,
+      exceptions,
+      receipts: [prepareReceipt],
+      context: joinContext,
+    }).some((text) => text.startsWith('missing: no receipt for leg windows/desktop-package/1of1 slot packaged-artifact'))
+  );
+});
+
 test('a join leg is never where a test is routed', () => {
   assert.match(
     planProblems(

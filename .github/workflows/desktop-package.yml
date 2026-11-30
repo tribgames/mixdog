@@ -3,15 +3,20 @@ name: desktop-package
 on:
   workflow_call:
     inputs:
+      phase:
+        required: true
+        type: string
       ref:
         required: true
         type: string
       tag:
-        required: true
+        required: false
         type: string
+        default: ""
       release_id:
-        required: true
+        required: false
         type: string
+        default: ""
       runner:
         required: true
         type: string
@@ -22,12 +27,26 @@ on:
         required: true
         type: string
       artifact_arch:
-        required: true
+        required: false
         type: string
+        default: ""
       target:
-        required: true
+        required: false
         type: string
+        default: ""
+      prepared_runtime_id:
+        required: false
+        type: string
+        default: ""
+      windows_runtime_receipt_id:
+        required: false
+        type: string
+        default: ""
     outputs:
+      prepared_runtime_id:
+        value: ${{ jobs.prepare.outputs.prepared_runtime_id }}
+      windows_runtime_receipt_id:
+        value: ${{ jobs.prepare.outputs.windows_runtime_receipt_id }}
       assets:
         value: ${{ jobs.package.outputs.assets }}
       mac_feed_id:
@@ -59,22 +78,28 @@ on:
 permissions:
   contents: read
 
+env:
+  ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+  # Outside the checkout: electron-builder runs CommonJS helpers (icon-tool.js)
+  # from this cache, and the repo's "type": "module" would load them as ESM.
+  ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/../electron-builder-cache
+
 jobs:
-  package:
-    name: desktop-${{ inputs.platform }}-${{ inputs.arch }}
+  # Prepares the platform runtime fresh for this release (in parallel with
+  # mixdogd and server-cores) and hands it — plus the Windows join receipt — to
+  # `package` as same-run artifacts. Holds no signing secrets and touches no
+  # macOS keychains: every signing step and its cleanup stays inside `package`.
+  prepare:
+    name: prepare-${{ inputs.platform }}-${{ inputs.arch }}
+    if: inputs.phase == 'prepare'
     runs-on: ${{ inputs.runner }}
     outputs:
-      assets: ${{ steps.windows-assets.outputs.assets || steps.mac-assets.outputs.assets || steps.linux-subject.outputs.assets }}
-      mac_feed_id: ${{ steps.mac-feed.outputs.artifact-id }}
-      linux_package_id: ${{ steps.linux-package.outputs.artifact-id }}
-    timeout-minutes: 60
+      prepared_runtime_id: ${{ steps.prepared-runtime-artifact.outputs.artifact-id }}
+      windows_runtime_receipt_id: ${{ steps.windows-runtime-receipt.outputs.artifact-id }}
+    timeout-minutes: 45
     permissions:
-      contents: write # upload assets to the hidden draft release
+      contents: read
     env:
-      ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
-      # Outside the checkout: electron-builder runs CommonJS helpers (icon-tool.js)
-      # from this cache, and the repo's "type": "module" would load them as ESM.
-      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/../electron-builder-cache
       # The toolchain installed for the macOS native builds.
       RUST_TOOLCHAIN: "1.99.1"
       # The release signer the Windows secure-desktop helper pins at build time
@@ -90,6 +115,287 @@ jobs:
       # unpinned and its install is refused.
       MIXDOG_SECURE_DESKTOP_SIGNER_SUBJECT: 'CN=TRIBGAMES, O=TRIBGAMES, L="Suji-gu, Yongin-si", S=Gyeonggi, C=KR'
       MIXDOG_SECURE_DESKTOP_SIGNER_EKU: "1.3.6.1.4.1.311.97.242221699.625311035.127201735.767223184"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Prepare macOS PATH
+        if: inputs.platform == 'darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Added before rustup and setup-node so rustup's shims stay ahead of Homebrew's
+          # standalone rust formula and setup-node's architecture-matched Node stays ahead of Homebrew's arm64 node.
+          if [ -d /opt/homebrew/bin ]; then
+            echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Put rustup shims ahead of Homebrew on PATH
+        if: inputs.platform == 'darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          if [ -d "$cargo_bin" ]; then
+            echo "$cargo_bin" >> "$GITHUB_PATH"
+          elif rustup_path="$(command -v rustup 2>/dev/null)"; then
+            echo "$(dirname "$rustup_path")" >> "$GITHUB_PATH"
+          fi
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+          architecture: ${{ inputs.arch }}
+      - name: Resolve package and native build cache keys
+        id: runtime-dependencies
+        shell: bash
+        run: |
+          npm_key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json)
+          echo "npm_key=$npm_key" >> "$GITHUB_OUTPUT"
+          # The workspace version Deploy rewrites is left out of the main-process module's key (its sources, patches and
+          # dependencies are all in it): prepare-runtime's own marker is version-neutral the same way.
+          echo "main_native_cargo=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-main-native/Cargo.lock)" >> "$GITHUB_OUTPUT"
+          echo "npm_cache=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+          # The pin is compiled into the helper, so it keys the helper's build
+          # cache (a cache key cannot hold the DN's commas).
+          echo "signer_pin=$(node -e "process.stdout.write(require('node:crypto').createHash('sha256').update(process.env.MIXDOG_SECURE_DESKTOP_SIGNER_SUBJECT + '\n' + process.env.MIXDOG_SECURE_DESKTOP_SIGNER_EKU).digest('hex').slice(0, 16))")" >> "$GITHUB_OUTPUT"
+      - name: Download glibc 2.28 Linux native tools
+        if: inputs.platform == 'linux'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-tools-glibc228-${{ inputs.arch }}
+          path: native-out
+      - name: Restore desktop node_modules
+        id: desktop-node-modules
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/node_modules
+          key: &desktop-node-modules-key desktop-node-modules-v1-${{ inputs.runner }}-${{ inputs.platform }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
+      # Restore-only: `package` runs electron-builder and owns saving ELECTRON_BUILDER_CACHE.
+      - name: Restore Electron downloads
+        if: steps.desktop-node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.ELECTRON_CACHE }}
+            ${{ env.ELECTRON_BUILDER_CACHE }}
+          key: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
+          restore-keys: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-
+      # Skipped on darwin-x64: there the restore (~33s) and post-job save (~41s)
+      # cost more than the install it would speed up.
+      - name: Restore stable desktop npm downloads
+        if: inputs.platform != 'darwin' || inputs.arch != 'x64'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.runtime-dependencies.outputs.npm_cache }}
+          key: desktop-npm-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
+      # The Windows runtime bundles the Chrome password importer, which
+      # prepare-runtime builds from the pinned upstream Rust source: a sparse
+      # clone plus two release cargo builds, ~230s of the ~280s Windows
+      # preparation, repeated on every release because nothing restored its
+      # output. prepare-runtime keeps a source-hash marker beside the built
+      # files and skips the build when it matches, so restoring that directory
+      # under the same hash makes the step free.
+      - name: Restore built browser importer
+        id: browser-import
+        if: inputs.platform == 'win32'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/.cache/browser-import
+          key: desktop-browser-import-v1-${{ inputs.arch }}-${{ inputs.runner }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-browser-import/**', '!native/mixdog-browser-import/dist/**', '!native/mixdog-browser-import/target/**') }}
+      # The Windows secure-desktop helper (in-repo Rust, shipped in
+      # native-tools and installed as a service only on the phone's request)
+      # follows the same source-hash marker pattern.
+      - name: Restore built secure-desktop helper
+        id: secure-desktop
+        if: inputs.platform == 'win32'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/.cache/secure-desktop
+          key: desktop-secure-desktop-v1-${{ inputs.arch }}-${{ inputs.runner }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-secure-desktop/**', '!native/mixdog-secure-desktop/dist/**', '!native/mixdog-secure-desktop/target/**') }}-signer-${{ steps.runtime-dependencies.outputs.signer_pin }}
+      # The Mica window library (in-repo Rust, loaded by the main process)
+      # follows the same source-hash marker pattern.
+      - name: Restore built window library
+        id: window-library
+        if: inputs.platform == 'win32'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/.cache/window-library
+          key: desktop-window-library-v2-${{ inputs.arch }}-${{ inputs.runner }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-window/**', '!native/mixdog-window/dist/**', '!native/mixdog-window/target/**') }}
+      # The main-process Node-API module (native/mixdog-main-native: the Browser
+      # Use URL and redaction rules) is built by prepare-runtime on macOS and
+      # Windows for the target, with the same source-hash marker; Linux takes
+      # the glibc 2.28 build from native-out below. Every package carries it:
+      # the packaging-artifact check fails the build when it is missing.
+      - name: Restore built main-process native module
+        id: main-native
+        if: inputs.platform == 'darwin' || inputs.platform == 'win32'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/.cache/main-native
+          key: desktop-main-native-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ inputs.runner }}-rust${{ env.RUST_TOOLCHAIN }}-${{ steps.runtime-dependencies.outputs.main_native_cargo }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-main-native/**', '!native/mixdog-main-native/target/**', '!native/mixdog-main-native/Cargo.lock', 'native/core/crates/mixdog-browser-rules/**','native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
+      # macOS and Windows bundle the native Computer Use helper, which
+      # prepare-runtime builds from native/mixdog-computer for the target
+      # (Windows with the runner's cargo, like the other in-repo helpers).
+      # Linux packages the glibc 2.28 build instead (MIXDOG_COMPUTER_NATIVE_BIN
+      # below), and prepare-runtime returns before any cargo call when that is
+      # set, so Linux needs no toolchain.
+      # prepare-runtime keeps a source-hash marker beside the built binary and
+      # skips the build when it matches, as with the Windows browser importer;
+      # the restored binary is still checked for the target architecture before
+      # it is packaged and signed.
+      - name: Restore built Computer Use backend
+        id: computer-native
+        if: inputs.platform == 'darwin' || inputs.platform == 'win32'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/.cache/computer-native
+          key: desktop-computer-native-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ inputs.runner }}-rust${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-computer/**', '!native/mixdog-computer/target/**') }}
+      # An exact backend hit means prepare-runtime's marker matches and it never
+      # calls rustc or cargo, so the toolchain installs only on a miss.
+      - name: Install Rust for the Computer Use backend
+        if: >-
+          inputs.platform == 'darwin'
+          && (steps.computer-native.outputs.cache-hit != 'true' || steps.main-native.outputs.cache-hit != 'true')
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ inputs.arch == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
+      # Retried for a transient registry failure; a deterministic one fails
+      # all three attempts.
+      - name: Install desktop dependencies
+        if: steps.desktop-node-modules.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            npm ci --prefer-offline --no-audit --no-fund && exit 0
+            echo "npm ci failed (attempt ${attempt}/3)" >&2
+            sleep $((attempt * 10))
+          done
+          exit 1
+        working-directory: apps/desktop
+      - name: Save desktop node_modules
+        if: steps.desktop-node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/node_modules
+          key: ${{ steps.desktop-node-modules.outputs.cache-primary-key }}
+      # Linux ships mixdog-computer/-graph (and mixdog_main_native.node) built in manylinux_2_28
+      # (native tools glibc 2.28; the package floor is 2.31 because of the
+      # runtime); graph must come from there, never from the pinned release
+      # download, which is built against a newer glibc. (The patch engine and
+      # the process manager are libraries of the core: no standalone binary of
+      # either is packaged.)
+      - name: Select glibc 2.28 native tools for packaging
+        if: inputs.platform == 'linux'
+        shell: bash
+        run: |
+          chmod +x native-out/mixdog-*
+          echo "MIXDOG_COMPUTER_NATIVE_BIN=$PWD/native-out/mixdog-computer" >> "$GITHUB_ENV"
+          echo "MIXDOG_NATIVE_TOOLS_OVERRIDE_DIR=$PWD/native-out" >> "$GITHUB_ENV"
+          echo "MIXDOG_NATIVE_TOOLS_REQUIRE_OVERRIDE=graph" >> "$GITHUB_ENV"
+      # Prepared fresh on every release (runs beside mixdogd and server-cores).
+      # The network-bound parts (the trimmed npm ci of what the core and the
+      # script interpreter load, native tool and importer source downloads) are
+      # retried. A failed attempt removes its partial state; a deterministic
+      # failure fails all three attempts.
+      - name: Prepare platform runtime
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          for attempt in 1 2 3; do
+            MIXDOG_RUNTIME_NPM_CACHE="$(npm config get cache)" \
+            npm run prepare:runtime -- --platform=${{ inputs.platform }} --arch=${{ inputs.arch }} && exit 0
+            echo "prepare:runtime failed (attempt ${attempt}/3)" >&2
+            sleep $((attempt * 15))
+          done
+          exit 1
+      - name: Save built browser importer
+        if: inputs.platform == 'win32' && steps.browser-import.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/.cache/browser-import
+          key: ${{ steps.browser-import.outputs.cache-primary-key }}
+      - name: Save built secure-desktop helper
+        if: inputs.platform == 'win32' && steps.secure-desktop.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/.cache/secure-desktop
+          key: ${{ steps.secure-desktop.outputs.cache-primary-key }}
+      - name: Save built window library
+        if: inputs.platform == 'win32' && steps.window-library.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/.cache/window-library
+          key: ${{ steps.window-library.outputs.cache-primary-key }}
+      - name: Save built main-process native module
+        if: (inputs.platform == 'darwin' || inputs.platform == 'win32') && steps.main-native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/.cache/main-native
+          key: ${{ steps.main-native.outputs.cache-primary-key }}
+      - name: Save built Computer Use backend
+        if: (inputs.platform == 'darwin' || inputs.platform == 'win32') && steps.computer-native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/.cache/computer-native
+          key: ${{ steps.computer-native.outputs.cache-primary-key }}
+      - name: Verify packaged runtime dependency versions match the lockfile
+        shell: bash
+        run: node apps/desktop/scripts/verify-runtime-versions.mjs
+      # The one suite that reads the prepared runtime (apps/desktop/.runtime): the Windows helper it ships starts and answers
+      # --version. It skips unless a Windows runtime is prepared, so it can run only here, where one is (the release gate prepares
+      # none). Direct runner call: the package's `pretest` would build the main-process module this check does not read.
+      # Its receipt is the join leg windows/desktop-prepare/1of1 (handed to `package` by artifact ID and uploaded beside
+      # packaged-artifact.json of windows/desktop-package/1of1): release.yml's `prepared-runtime-join` requires its pass
+      # of the case the gate's Linux lanes skip before publish.
+      - name: The prepared Windows runtime ships a Computer Use helper that starts
+        if: inputs.platform == 'win32'
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          MIXDOG_RECEIPT: ${{ runner.temp }}/join-receipts/windows-runtime.json
+          MIXDOG_LEG: windows/desktop-prepare/1of1
+          MIXDOG_LEG_OS: windows
+          MIXDOG_SLOT: windows-runtime
+        run: |
+          node ../../scripts/test.mjs --import ./scripts/test-env.mjs --import ./scripts/test-tsx.mjs computer-native-package
+          # The receipt must exist, be complete and hold a test that ran; a skip here means the runtime this step exists to check was
+          # not prepared (the suite skips without one), which is not a pass: --strict accepts no skip, whatever the reviewed list holds.
+          node ../../scripts/ci/check-skips.mjs receipts --strict "$MIXDOG_RECEIPT"
+      # Packed as a tar stream so executable bits, symlinks and hidden files
+      # survive the artifact zip verbatim across macOS, Linux and Windows.
+      - name: Pack the prepared runtime
+        shell: bash
+        run: COPYFILE_DISABLE=1 tar -cf - -C apps/desktop .runtime > "$RUNNER_TEMP/prepared-runtime.tar"
+      - name: Upload the prepared runtime
+        id: prepared-runtime-artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-prepared-runtime-${{ inputs.platform }}-${{ inputs.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prepared-runtime.tar
+          if-no-files-found: error
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 7 }}
+      - name: Upload the prepared Windows runtime join receipt
+        id: windows-runtime-receipt
+        if: inputs.platform == 'win32'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-runtime-receipt-${{ inputs.ref }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/join-receipts/windows-runtime.json
+          if-no-files-found: error
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 7 }}
+
+  package:
+    name: desktop-${{ inputs.platform }}-${{ inputs.arch }}
+    if: inputs.phase == 'package'
+    runs-on: ${{ inputs.runner }}
+    outputs:
+      assets: ${{ steps.windows-assets.outputs.assets || steps.mac-assets.outputs.assets || steps.linux-subject.outputs.assets }}
+      mac_feed_id: ${{ steps.mac-feed.outputs.artifact-id }}
+      linux_package_id: ${{ steps.linux-package.outputs.artifact-id }}
+    timeout-minutes: 60
+    permissions:
+      contents: write # upload assets to the hidden draft release
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -127,59 +433,19 @@ jobs:
         with:
           node-version: "22"
           architecture: ${{ inputs.arch }}
-      - name: Resolve package and runtime cache keys
+      - name: Resolve desktop npm cache key
         id: runtime-dependencies
         shell: bash
         run: |
-          echo "key=$(node scripts/runtime-dependency-cache-key.mjs \
-            --platform=${{ inputs.platform }} --arch=${{ inputs.arch }})" >> "$GITHUB_OUTPUT"
           npm_key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json)
           echo "npm_key=$npm_key" >> "$GITHUB_OUTPUT"
-          echo "manifest_key=$(node scripts/manifest-cache-key.mjs apps/desktop/package-lock.json)" >> "$GITHUB_OUTPUT"
-          # The workspace version Deploy rewrites is left out of the main-process module's key (its sources, patches and
-          # dependencies are all in it): prepare-runtime's own marker is version-neutral the same way.
-          echo "main_native_cargo=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-main-native/Cargo.lock)" >> "$GITHUB_OUTPUT"
           echo "npm_cache=$(npm config get cache)" >> "$GITHUB_OUTPUT"
-          # The pin is compiled into the helper, so it keys every cache that
-          # holds a built helper (a cache key cannot hold the DN's commas).
-          echo "signer_pin=$(node -e "process.stdout.write(require('node:crypto').createHash('sha256').update(process.env.MIXDOG_SECURE_DESKTOP_SIGNER_SUBJECT + '\n' + process.env.MIXDOG_SECURE_DESKTOP_SIGNER_EKU).digest('hex').slice(0, 16))")" >> "$GITHUB_OUTPUT"
-      # Key the prepared Linux runtime on the native bytes it will actually ship,
-      # not on a second list of the producer's source and build-image inputs.
-      - name: Download glibc 2.28 Linux native tools
-        if: inputs.platform == 'linux'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: native-tools-glibc228-${{ inputs.arch }}
-          path: native-out
-      # Restore and save are split: actions/cache saves in its post step and
-      # skips it when the job fails, so a packaging or verification failure
-      # after a five-minute Windows runtime preparation threw that work away
-      # and the retry paid it again. The explicit save below runs the moment
-      # the runtime is prepared, before anything downstream can fail.
-      - name: Restore prepared runtime
-        id: prepared-runtime
+      - name: Restore desktop node_modules
+        id: desktop-node-modules
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: apps/desktop/.runtime
-          # Unlike the dependency cache, this tree ships the root package.json
-          # verbatim, including its version. Keep native inputs platform-local.
-          key: >-
-            desktop-prepared-runtime-v5-${{ steps.runtime-dependencies.outputs.key }}-${{ steps.runtime-dependencies.outputs.manifest_key }}-${{ hashFiles(
-              'package.json', '.npmignore', 'README.md', 'NOTICE.md', 'LICENSE', 'LICENSES/**', 'bin/**',
-              'scripts/**', '!scripts/*-test.mjs', '!scripts/**/*.test.mjs', '!scripts/*-bench.mjs',
-              'src/**', '!src/**/*.test.mjs', '!src/**/*.test.jsx',
-              'apps/desktop/scripts/prepare-runtime.mjs', 'apps/desktop/scripts/runtime-package-payload.mjs',
-              'apps/desktop/scripts/core-layout.mjs', 'apps/desktop/scripts/stage-js-bundle.mjs',
-              'apps/desktop/scripts/remote-js-roots.mjs', 'apps/desktop/scripts/cli-args.mjs'
-            ) }}${{ inputs.platform == 'linux' && format('-glibc228-{0}', hashFiles(
-              'native-out/mixdog-computer', 'native-out/mixdog-graph', 'native-out/mixdog_main_native.node'
-            )) || format('-{0}-rust{1}-{2}', inputs.runner, env.RUST_TOOLCHAIN, hashFiles(
-              'rust-toolchain.toml', 'native/mixdog-computer/**', 'native/mixdog-main-native/**',
-              'native/core/Cargo.toml', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**',
-              'native/core/vendor/icu_collator/**'
-            )) }}${{ inputs.platform == 'win32' && format('-win-{0}-signer-{1}', hashFiles(
-              'native/mixdog-browser-import/**', 'native/mixdog-secure-desktop/**', 'native/mixdog-window/**'
-            ), steps.runtime-dependencies.outputs.signer_pin) || '' }}
+          path: apps/desktop/node_modules
+          key: *desktop-node-modules-key
       - name: Restore Electron downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -188,102 +454,16 @@ jobs:
             ${{ env.ELECTRON_BUILDER_CACHE }}
           key: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
           restore-keys: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-
-      # Skipped on darwin-x64: there the restore (~33s) and post-job save (~41s)
-      # cost more than the install it would speed up.
       - name: Restore stable desktop npm downloads
-        if: inputs.platform != 'darwin' || inputs.arch != 'x64'
+        if: >-
+          (inputs.platform != 'darwin' || inputs.arch != 'x64')
+          && steps.desktop-node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.runtime-dependencies.outputs.npm_cache }}
           key: desktop-npm-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
-      # The Windows runtime bundles the Chrome password importer, which
-      # prepare-runtime builds from the pinned upstream Rust source: a sparse
-      # clone plus two release cargo builds, ~230s of the ~280s Windows
-      # preparation, repeated on every release because nothing restored its
-      # output. prepare-runtime keeps a source-hash marker beside the built
-      # files and skips the build when it matches, so restoring that directory
-      # under the same hash makes the step free.
-      - name: Restore built browser importer
-        id: browser-import
-        if: >-
-          inputs.platform == 'win32'
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.cache/browser-import
-          key: desktop-browser-import-v1-${{ inputs.arch }}-${{ inputs.runner }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-browser-import/**', '!native/mixdog-browser-import/dist/**', '!native/mixdog-browser-import/target/**') }}
-      # The Windows secure-desktop helper (in-repo Rust, shipped in
-      # native-tools and installed as a service only on the phone's request)
-      # follows the same source-hash marker pattern.
-      - name: Restore built secure-desktop helper
-        id: secure-desktop
-        if: >-
-          inputs.platform == 'win32'
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.cache/secure-desktop
-          key: desktop-secure-desktop-v1-${{ inputs.arch }}-${{ inputs.runner }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-secure-desktop/**', '!native/mixdog-secure-desktop/dist/**', '!native/mixdog-secure-desktop/target/**') }}-signer-${{ steps.runtime-dependencies.outputs.signer_pin }}
-      # The Mica window library (in-repo Rust, loaded by the main process)
-      # follows the same source-hash marker pattern.
-      - name: Restore built window library
-        id: window-library
-        if: >-
-          inputs.platform == 'win32'
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.cache/window-library
-          key: desktop-window-library-v2-${{ inputs.arch }}-${{ inputs.runner }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-window/**', '!native/mixdog-window/dist/**', '!native/mixdog-window/target/**') }}
-      # The main-process Node-API module (native/mixdog-main-native: the Browser
-      # Use URL and redaction rules) is built by prepare-runtime on macOS and
-      # Windows for the target, with the same source-hash marker; Linux takes
-      # the glibc 2.28 build from native-out below. Every package carries it:
-      # the packaging-artifact check fails the build when it is missing.
-      - name: Restore built main-process native module
-        id: main-native
-        if: >-
-          (inputs.platform == 'darwin' || inputs.platform == 'win32')
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.cache/main-native
-          key: desktop-main-native-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ inputs.runner }}-rust${{ env.RUST_TOOLCHAIN }}-${{ steps.runtime-dependencies.outputs.main_native_cargo }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-main-native/**', '!native/mixdog-main-native/target/**', '!native/mixdog-main-native/Cargo.lock', 'native/core/crates/mixdog-browser-rules/**','native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
-      # macOS and Windows bundle the native Computer Use helper, which
-      # prepare-runtime builds from native/mixdog-computer for the target
-      # (Windows with the runner's cargo, like the other in-repo helpers).
-      # Linux packages the glibc 2.28 build instead (MIXDOG_COMPUTER_NATIVE_BIN
-      # below), and prepare-runtime returns before any cargo call when that is
-      # set, so Linux needs no toolchain.
-      # Every source change misses the prepared-runtime key above, and the
-      # backend's release build then ran again although its own crate had not
-      # changed. prepare-runtime keeps a source-hash marker beside the built
-      # binary and skips the build when it matches, as with the Windows
-      # browser importer; the restored binary is still checked for the target
-      # architecture before it is packaged and signed.
-      - name: Restore built Computer Use backend
-        id: computer-native
-        if: >-
-          (inputs.platform == 'darwin' || inputs.platform == 'win32')
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.cache/computer-native
-          key: desktop-computer-native-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ inputs.runner }}-rust${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-computer/**', '!native/mixdog-computer/target/**') }}
-      # An exact backend hit means prepare-runtime's marker matches and it never
-      # calls rustc or cargo, so the toolchain installs only on a miss.
-      - name: Install Rust for the Computer Use backend
-        if: >-
-          inputs.platform == 'darwin'
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-          && (steps.computer-native.outputs.cache-hit != 'true' || steps.main-native.outputs.cache-hit != 'true')
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ inputs.arch == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
-      # Retried for a transient registry failure; a deterministic one fails
-      # all three attempts.
       - name: Install desktop dependencies
+        if: steps.desktop-node-modules.outputs.cache-hit != 'true'
         shell: bash
         run: |
           for attempt in 1 2 3; do
@@ -293,6 +473,47 @@ jobs:
           done
           exit 1
         working-directory: apps/desktop
+      - name: Save desktop node_modules
+        if: steps.desktop-node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/node_modules
+          key: ${{ steps.desktop-node-modules.outputs.cache-primary-key }}
+      - name: Require the prepared runtime artifact ID
+        env:
+          PREPARED_RUNTIME_ID: ${{ inputs.prepared_runtime_id }}
+          WINDOWS_RECEIPT_ID: ${{ inputs.windows_runtime_receipt_id }}
+        shell: bash
+        run: |
+          [[ "$PREPARED_RUNTIME_ID" =~ ^[0-9]+$ ]]
+          if [ "${{ inputs.platform }}" = "win32" ]; then
+            [[ "$WINDOWS_RECEIPT_ID" =~ ^[0-9]+$ ]]
+          fi
+      - name: Download the prepared runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ inputs.prepared_runtime_id }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/prepared-runtime
+      - name: Unpack the prepared runtime
+        shell: bash
+        run: |
+          rm -rf apps/desktop/.runtime
+          tar -xf - -C apps/desktop < "$RUNNER_TEMP/prepared-runtime/prepared-runtime.tar"
+      - name: Download the prepared Windows runtime join receipt
+        if: inputs.platform == 'win32'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ inputs.windows_runtime_receipt_id }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/join-receipts
+      # Needed by linux-verify-package.sh to verify packaged native-tool hashes.
+      - name: Download glibc 2.28 Linux native tools
+        if: inputs.platform == 'linux'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-tools-glibc228-${{ inputs.arch }}
+          path: native-out
       # What the packaged-core smoke needs (scripts/rust-core/smoke-mixdogd.mjs loads the pure-JS, dependency-free `ws`):
       # the copy the desktop install above already holds, where the script's own module resolution finds it, instead of a
       # second install of the whole root tree. The helper it starts every child through is built once per run
@@ -316,115 +537,9 @@ jobs:
           esac
           echo "target=$target" >> "$GITHUB_OUTPUT"
           echo "exe=$exe" >> "$GITHUB_OUTPUT"
-      # Linux ships mixdog-computer/-graph (and mixdog_main_native.node) built in manylinux_2_28
-      # (native tools glibc 2.28; the package floor is 2.31 because of the
-      # runtime); graph must come from there, never from the pinned release
-      # download, which is built against a newer glibc. (The patch engine and
-      # the process manager are libraries of the core: no standalone binary of
-      # either is packaged.)
-      - name: Select glibc 2.28 native tools for packaging
-        if: inputs.platform == 'linux'
-        shell: bash
-        run: |
-          chmod +x native-out/mixdog-*
-          echo "MIXDOG_COMPUTER_NATIVE_BIN=$PWD/native-out/mixdog-computer" >> "$GITHUB_ENV"
-          echo "MIXDOG_NATIVE_TOOLS_OVERRIDE_DIR=$PWD/native-out" >> "$GITHUB_ENV"
-          echo "MIXDOG_NATIVE_TOOLS_REQUIRE_OVERRIDE=graph" >> "$GITHUB_ENV"
-      # The network-bound parts (the trimmed npm ci of what the core and the
-      # script interpreter load, native tool and importer source downloads) are
-      # retried. A failed attempt removes its partial state; a deterministic
-      # failure fails all three attempts.
-      - name: Prepare platform runtime
-        if: steps.prepared-runtime.outputs.cache-hit != 'true'
-        shell: bash
-        working-directory: apps/desktop
-        run: |
-          for attempt in 1 2 3; do
-            MIXDOG_RUNTIME_NPM_CACHE="$(npm config get cache)" \
-            npm run prepare:runtime -- --platform=${{ inputs.platform }} --arch=${{ inputs.arch }} && exit 0
-            echo "prepare:runtime failed (attempt ${attempt}/3)" >&2
-            sleep $((attempt * 15))
-          done
-          exit 1
-      - name: Save prepared runtime
-        if: steps.prepared-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.runtime
-          key: ${{ steps.prepared-runtime.outputs.cache-primary-key }}
-      - name: Save built browser importer
-        if: >-
-          inputs.platform == 'win32'
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-          && steps.browser-import.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.cache/browser-import
-          key: ${{ steps.browser-import.outputs.cache-primary-key }}
-      - name: Save built secure-desktop helper
-        if: >-
-          inputs.platform == 'win32'
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-          && steps.secure-desktop.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.cache/secure-desktop
-          key: ${{ steps.secure-desktop.outputs.cache-primary-key }}
-      - name: Save built window library
-        if: >-
-          inputs.platform == 'win32'
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-          && steps.window-library.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.cache/window-library
-          key: ${{ steps.window-library.outputs.cache-primary-key }}
-      - name: Save built main-process native module
-        if: >-
-          (inputs.platform == 'darwin' || inputs.platform == 'win32')
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-          && steps.main-native.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.cache/main-native
-          key: ${{ steps.main-native.outputs.cache-primary-key }}
-      - name: Save built Computer Use backend
-        if: >-
-          (inputs.platform == 'darwin' || inputs.platform == 'win32')
-          && steps.prepared-runtime.outputs.cache-hit != 'true'
-          && steps.computer-native.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/.cache/computer-native
-          key: ${{ steps.computer-native.outputs.cache-primary-key }}
-      # Runs on a restored cache as well as a fresh preparation: it compares
-      # the versions in the prepared real-file runtime with the lockfile, so a
-      # stale cache or install cannot ship.
-      - name: Verify packaged runtime dependency versions match the lockfile
-        shell: bash
-        run: node apps/desktop/scripts/verify-runtime-versions.mjs
-      # The one suite that reads the prepared runtime (apps/desktop/.runtime): the Windows helper it ships starts and answers
-      # --version. It skips unless a Windows runtime is prepared, so it can run only here, where one is (the release gate prepares
-      # none). Direct runner call: the package's `pretest` would build the main-process module this check does not read.
-      # Its receipt is the join leg windows/desktop-package/1of1 of the coverage plan: release.yml's `prepared-runtime-join` requires
-      # its pass of the case the gate's Linux lanes skip (scripts/ci/coverage/exceptions.json, replacement `runs`) before publish.
-      - name: The prepared Windows runtime ships a Computer Use helper that starts
-        if: inputs.platform == 'win32'
-        shell: bash
-        working-directory: apps/desktop
-        env:
-          MIXDOG_RECEIPT: ${{ runner.temp }}/join-receipts/windows-runtime.json
-          MIXDOG_LEG: windows/desktop-package/1of1
-          MIXDOG_LEG_OS: windows
-          MIXDOG_SLOT: windows-runtime
-        run: |
-          node ../../scripts/test.mjs --import ./scripts/test-env.mjs --import ./scripts/test-tsx.mjs computer-native-package
-          # The receipt must exist, be complete and hold a test that ran; a skip here means the runtime this step exists to check was
-          # not prepared (the suite skips without one), which is not a pass: --strict accepts no skip, whatever the reviewed list holds.
-          node ../../scripts/ci/check-skips.mjs receipts --strict "$MIXDOG_RECEIPT"
-      # The caller runs this job after build-desktop-once and server-cores, which waited for the four Unix mixdogd builds
-      # (each uploads its process-tree helper before its mixdogd), and the Windows one after mixdogd too, so every artifact
-      # below exists.
+      # The caller runs this job after build-desktop-once, its prepare job, and server-cores (which waited for the four Unix
+      # mixdogd builds; each uploads its process-tree helper before its mixdogd), and the Windows one after mixdogd too, so
+      # every artifact below exists.
       - name: Download common desktop output
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:

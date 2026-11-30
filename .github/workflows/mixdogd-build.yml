@@ -231,12 +231,31 @@ jobs:
           CROSS: ${{ matrix.cross && runner.arch == 'X64' && matrix.cross || '' }}
         run: |
           IMAGE="${{ matrix.image }}"
+          TOOLCHAIN=$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)
+          test -n "$TOOLCHAIN"
           if [ -n "$CROSS" ]; then
-            # Built once per Dockerfile and kept by the machine; one of an older Dockerfile is removed.
-            IMAGE="mixdog-cross:$(sha256sum "$CROSS" | cut -c1-16)"
+            # Built once per Dockerfile and Rust toolchain and kept by the machine; older images are removed.
+            IMAGE="mixdog-cross:$( (cat "$CROSS"; printf '\nRUST_TOOLCHAIN=%s\n' "$TOOLCHAIN") | sha256sum | cut -c1-16 )"
             if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-              docker images -q mixdog-cross | xargs -r docker rmi
-              docker build -t "$IMAGE" - < "$CROSS"
+              docker build --no-cache --build-arg "RUST_TOOLCHAIN=$TOOLCHAIN" -t "$IMAGE" - < "$CROSS"
+              docker images --format '{{.Repository}}:{{.Tag}}' mixdog-cross | grep -vxF "$IMAGE" | xargs -r docker rmi || true
+            fi
+          elif [ "$OWN_MACHINE" = true ]; then
+            # Built once per base image digest, Rust toolchain, and provisioning commands and kept by the machine.
+            DOCKERFILE=$(printf '%s\n' \
+              "FROM $IMAGE" \
+              'RUN dnf install -y cmake pkgconf-pkg-config && dnf clean all \' \
+              '  && curl -fsSL -o /tmp/rustup-init.sh https://sh.rustup.rs \' \
+              "  && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain $TOOLCHAIN \\" \
+              '  && rm -f /tmp/rustup-init.sh \' \
+              "  && test \"\$(/root/.cargo/bin/rustc --version | awk '{print \$2}')\" = \"$TOOLCHAIN\"" \
+              'ENV PATH="/root/.cargo/bin:${PATH}" \' \
+              "  MIXDOG_PREPARED_TOOLCHAIN=\"$TOOLCHAIN\""
+            )
+            IMAGE="mixdog-build-${{ matrix.target }}:$(printf '%s\n' "$DOCKERFILE" | sha256sum | cut -c1-16)"
+            if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+              printf '%s\n' "$DOCKERFILE" | docker build --no-cache -t "$IMAGE" -
+              docker images --format '{{.Repository}}:{{.Tag}}' "mixdog-build-${{ matrix.target }}" | grep -vxF "$IMAGE" | xargs -r docker rmi || true
             fi
           fi
           keep="$RUNNER_TEMP"

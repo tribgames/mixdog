@@ -869,7 +869,7 @@ jobs:
             node scripts/computer-backend-smoke.mjs native/mixdog-computer/target/release/mixdog-computer
           '
       - name: Save the compiled Computer Use backend
-        if: runner.environment == 'github-hosted' && github.event_name != 'pull_request' && steps.computer-cargo.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name != 'pull_request' && inputs.gate != 'release' && steps.computer-cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1114,6 +1114,13 @@ jobs:
           wait "$desktop_pid" || status=1
           wait "$root_pid" || status=1
           exit "$status"
+      - name: Resolve the version-neutral main-native Cargo key
+        id: main-native-key
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-main-native/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled main native module
         id: main-native
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1122,8 +1129,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/mixdog-main-native/target
-          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('native/mixdog-main-native/Cargo.lock', 'native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**', 'native/core/Cargo.toml') }}
-          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('native/mixdog-main-native/Cargo.lock', 'native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
+          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
+          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
       - name: Run the desktop fast lane (shard ${{ matrix.shard }}/3)
         shell: bash
         env:
@@ -1154,7 +1161,7 @@ jobs:
             ~/AppData/Local/electron/Cache
           key: ${{ steps.electron.outputs.cache-primary-key }}
       - name: Save the compiled main native module
-        if: github.event_name != 'pull_request' && steps.main-native.outputs.cache-hit != 'true' && matrix.shard == 1
+        if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.main-native.outputs.cache-hit != 'true' && matrix.shard == 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1252,6 +1259,13 @@ jobs:
             native/mixdog-computer/target
           key: computer-cargo-${{ runner.os }}-${{ hashFiles('native/mixdog-computer/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('native/mixdog-computer/src/**') }}
           restore-keys: computer-cargo-${{ runner.os }}-${{ hashFiles('native/mixdog-computer/Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: Resolve the version-neutral main-native Cargo key
+        id: main-native-key
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-main-native/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled main native module
         id: main-native
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1260,8 +1274,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/mixdog-main-native/target
-          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('native/mixdog-main-native/Cargo.lock', 'native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**', 'native/core/Cargo.toml') }}
-          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('native/mixdog-main-native/Cargo.lock', 'native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
+          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
+          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
       - name: Build the native Computer Use helper
         shell: bash
         run: cargo build --locked --manifest-path native/mixdog-computer/Cargo.toml --bin mixdog-computer --target-dir native/mixdog-computer/target
@@ -1316,7 +1330,7 @@ jobs:
           path: ~/AppData/Local/electron/Cache
           key: ${{ steps.electron.outputs.cache-primary-key }}
       - name: Save the compiled Computer Use backend
-        if: github.event_name != 'pull_request' && steps.computer-cargo.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.computer-cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1325,7 +1339,7 @@ jobs:
             native/mixdog-computer/target
           key: ${{ steps.computer-cargo.outputs.cache-primary-key }}
       - name: Save the compiled main native module
-        if: github.event_name != 'pull_request' && steps.main-native.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.main-native.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1412,6 +1426,13 @@ jobs:
       # suites resolve in native-tools/.
       - name: Stage the native tools
         run: node scripts/stage-native-tools.mjs
+      - name: Resolve the version-neutral main-native Cargo key
+        id: main-native-key
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-main-native/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled main native module
         id: main-native
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1420,8 +1441,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/mixdog-main-native/target
-          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('native/mixdog-main-native/Cargo.lock', 'native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**', 'native/core/Cargo.toml') }}
-          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('native/mixdog-main-native/Cargo.lock', 'native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
+          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
+          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
       - name: Run the desktop slow lane (shard ${{ matrix.shard }}/3)
         shell: bash
         env:
@@ -1454,7 +1475,7 @@ jobs:
         if: matrix.shard == 1
         run: npm run i18n:check --prefix apps/desktop
       - name: Save the compiled main native module
-        if: github.event_name != 'pull_request' && steps.main-native.outputs.cache-hit != 'true' && matrix.shard == 1
+        if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.main-native.outputs.cache-hit != 'true' && matrix.shard == 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1523,17 +1544,25 @@ jobs:
   # can show: the relay as it ships (its release-relay profile compiles), and the phone's
   # own suite and its relay e2e test, which start the relay binary built just before
   # and the Node relay. The release-profile build is for a push to main and a manual
-  # run (mixdogd-build.yml builds the same program at a release); a pull request builds
-  # the relay in the test profile from the dependency cache core-build keeps, which is
-  # what the phone's tests need (relay-process.ts takes the newest build of either profile).
+  # run (on a release's call, mixdogd-build.yml builds the shipping relay and this job takes
+  # that artifact instead of building it again); a pull request builds the relay in the test
+  # profile from the dependency cache core-build keeps, which is what the phone's tests need
+  # (relay-process.ts takes the newest build of either profile).
   relay-rust:
     needs: changes
     if: needs.changes.outputs.relay == 'true'
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.gate == 'release' && 120 || 45 }}
     runs-on: ubuntu-22.04
+    # actions: read for the release's call, which waits for the shipped relay of the same run (below).
+    permissions:
+      contents: read
+      actions: read
     env:
       MIXDOG_LEG: linux/mobile/1of1
       MIXDOG_LEG_OS: linux
+      # The release's call builds nothing here: release.yml `mixdogd` (mixdogd-build.yml) builds the shipping relay of this
+      # run for Linux x64, and the transport suite below runs against that build.
+      SHIPPED_BUILD: ${{ inputs.gate == 'release' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -1546,30 +1575,42 @@ jobs:
             packages/protocol-client/package-lock.json
       - name: Read the repository Rust toolchain
         id: rust-pin
+        if: env.SHIPPED_BUILD != 'true'
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        if: env.SHIPPED_BUILD != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # The relay of one set of inputs is the same program: the shipping build main keeps in a store keyed by those inputs
       # (core-select.mjs store_key_relay), built only when the store has no entry for the key; a pull request reads it too.
       - name: Take the relay of these inputs from the store
         id: store
+        if: env.SHIPPED_BUILD != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: relay-store
           key: relay-release-linux-${{ runner.arch }}-${{ needs.changes.outputs.store_key_relay }}
+      - name: Resolve the version-neutral Cargo cache key
+        id: cargo-key
+        if: env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled release dependencies
-        if: github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             native/core/target
+            scripts/rust-core/tree-helper/target
           # The key core-real (linux) writes for the shipping profile, the tree-helper lockfile included: the same formula; an
           # entry of another lockfile of the same segment is the fallback. The segment keeps the no-LTO entry out of the prefix.
-          key: core-release-linux-${{ runner.arch }}-shipping-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json', 'scripts/rust-core/tree-helper/Cargo.lock') }}
+          key: core-release-linux-${{ runner.arch }}-shipping-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json', 'scripts/rust-core/tree-helper/Cargo.lock') }}
           restore-keys: |
             core-release-linux-${{ runner.arch }}-shipping-
       # The key core-build (linux) writes: the same formula, so a pull request reads the entry main saved, exact or cold.
@@ -1581,7 +1622,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/core/target
-          key: core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
       # The phone's packages are the two the Android release (mobile-android.yml) installs, and no desktop or root packages: a phone
       # import that reaches the desktop UI (React) fails here as it fails the release.
       - name: Install phone verification and Node relay dependencies
@@ -1608,20 +1649,37 @@ jobs:
       # The relay's own profile, as linux-build-core-old-glibc.sh builds it for mixdogd-build.yml: it unwinds
       # (native/core/Cargo.toml `release-relay`).
       - name: Build the relay as it ships
-        if: github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
         run: |
           cd native/core && cargo build --profile release-relay --locked --manifest-path Cargo.toml -p mixdog-relay
           mkdir -p ../../relay-store && cp target/release-relay/mixdog-relay ../../relay-store/mixdog-relay
       - name: Keep the relay in the store
-        if: github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: relay-store
           key: ${{ steps.store.outputs.cache-primary-key }}
       # Stored or just built, the shipping relay is where relay-process.ts looks for a release build.
       - name: Place the stored relay
-        if: steps.store.outputs.cache-hit == 'true' || github.event_name != 'pull_request'
+        if: env.SHIPPED_BUILD != 'true' && (steps.store.outputs.cache-hit == 'true' || github.event_name != 'pull_request')
         run: mkdir -p native/core/target/release && cp relay-store/mixdog-relay native/core/target/release/mixdog-relay
+      - name: Wait for the shipped relay of this release (release.yml mixdogd)
+        if: env.SHIPPED_BUILD == 'true'
+        timeout-minutes: 105
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/wait-for-artifact.sh mixdog-relay-x86_64-unknown-linux-gnu mixdogd-x86_64-unknown-linux-gnu 100
+      - name: Take the shipped relay of this release
+        if: env.SHIPPED_BUILD == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mixdog-relay-x86_64-unknown-linux-gnu
+          path: native/core/target/release
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+      - name: Name the shipped relay executable
+        if: env.SHIPPED_BUILD == 'true'
+        run: chmod +x native/core/target/release/mixdog-relay && touch native/core/target/release/mixdog-relay
       - name: Build the relay in the test profile (pull request)
         if: github.event_name == 'pull_request' && steps.store.outputs.cache-hit != 'true'
         run: cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-relay
@@ -1802,7 +1860,7 @@ jobs:
       - name: Build the checked-out patch engine
         run: cargo build --locked --manifest-path native/mixdog-patch/Cargo.toml
       - name: Save the compiled patch engine
-        if: github.event_name != 'pull_request' && steps.patch-cargo.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.patch-cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1856,7 +1914,7 @@ jobs:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/graph.json
         run: node scripts/ci/check-skips.mjs receipts "$MIXDOG_RECEIPT"
       - name: Save the graph test build
-        if: github.event_name != 'pull_request' && steps.graph-cargo.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.graph-cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1948,7 +2006,7 @@ jobs:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/browser-import.json
         run: node scripts/ci/check-skips.mjs receipts "$MIXDOG_RECEIPT"
       - name: Save the compiled importer
-        if: github.event_name != 'pull_request' && steps.cargo.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -2008,7 +2066,7 @@ jobs:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/secure-desktop.json
         run: node scripts/ci/check-skips.mjs receipts "$MIXDOG_RECEIPT"
       - name: Save the compiled helper
-        if: github.event_name != 'pull_request' && steps.cargo.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -2068,7 +2126,7 @@ jobs:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/window.json
         run: node scripts/ci/check-skips.mjs receipts "$MIXDOG_RECEIPT"
       - name: Save the compiled window library
-        if: github.event_name != 'pull_request' && steps.cargo.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -2194,6 +2252,14 @@ jobs:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # A hosted runner's entry only: the project's own machine (the macOS archive) keeps its registry and compiles the
       # dependencies in less time than the entry takes to arrive, and an entry holds the home folder of the runner that wrote it.
+      - name: Resolve the version-neutral Cargo cache key
+        id: cargo-key
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled dependencies
         id: deps
         if: runner.environment == 'github-hosted'
@@ -2203,9 +2269,8 @@ jobs:
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
             native/core/target
-          key: core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
           restore-keys: |
-            core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
             core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       - uses: ./.github/actions/install-nextest
       # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
@@ -2286,10 +2351,10 @@ jobs:
       # Only a build of every crate writes the entry: a push's selection compiles the dependencies of its crates alone, and an
       # entry of those would be an exact hit that every later build compiles the rest after.
       - name: Keep only the third-party dependencies in the cache
-        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all'
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all'
         run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile debug --manifest-path native/core/Cargo.toml
       - name: Save the compiled dependencies
-        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all'
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -2393,6 +2458,14 @@ jobs:
       # A hosted runner's entry only: the project's own machine keeps its registry and build folder on disk. Uses its own
       # `mixdogd-deps-linux-*` key family (never restorable by `core-build` or `core-doctests`, which require full-workspace
       # `core-deps-*` entries) and falls back to `core-deps-linux-*` when no `mixdogd-deps-linux-*` entry exists.
+      - name: Resolve the version-neutral Cargo cache key
+        id: cargo-key
+        if: runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled dependencies
         id: deps
         if: runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true'
@@ -2402,10 +2475,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/core/target
-          key: mixdogd-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: mixdogd-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
           restore-keys: |
             mixdogd-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
-            core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+            core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
             core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       # Same stamp as core-build-steps, so core-build-linux and mixdogd-linux share the kept build folder on mixdog-pc-linux
       # and empty it only when the compiler changes.
@@ -2453,10 +2526,10 @@ jobs:
       # warm for GitHub-hosted runs (when core-build-linux runs on mixdog-pc-linux, on pull requests, or for other contributors)
       # without polluting `core-deps-linux-*`.
       - name: Keep only the third-party dependencies in the cache
-        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.store.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.store.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
         run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile debug --manifest-path native/core/Cargo.toml
       - name: Save the compiled dependencies
-        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.store.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.store.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -2516,6 +2589,14 @@ jobs:
       # A hosted runner's entry only: the project's own machine keeps its registry and build folder on disk. Uses its own
       # `mixdogd-deps-windows-*` key family (never restorable by `core-build` or `core-doctests`, which require full-workspace
       # `core-deps-*` entries) and falls back to `core-deps-windows-*` when no `mixdogd-deps-windows-*` entry exists.
+      - name: Resolve the version-neutral Cargo cache key
+        id: cargo-key
+        if: runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled dependencies
         id: deps
         if: runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true'
@@ -2525,10 +2606,10 @@ jobs:
             D:/.cargo/registry
             D:/.cargo/git
             native/core/target
-          key: mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
           restore-keys: |
             mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
-            core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+            core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
             core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       # Same stamp as core-build-steps, emptying a kept build folder only when the compiler changes.
       - name: Empty the kept build folder when the compiler changed (the project's own machine)
@@ -2577,10 +2658,10 @@ jobs:
       # `mixdogd-deps-windows-*` key keeps a usable Windows cache warm for GitHub-hosted runs (pull requests, other
       # contributors) without polluting `core-deps-windows-*`.
       - name: Keep only the third-party dependencies in the cache
-        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.store.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.store.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
         run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile debug --manifest-path native/core/Cargo.toml
       - name: Save the compiled dependencies
-        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.store.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.store.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -2961,6 +3042,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
+      - name: Resolve the version-neutral Cargo cache key
+        id: cargo-key
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled dependencies
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2968,7 +3056,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/core/target
-          key: core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
           restore-keys: |
             core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       - name: Run the doctests of mixdog-core-api
@@ -3311,6 +3399,14 @@ jobs:
           # shellcheck disable=SC2086
           cargo clean --locked $packages
       # A hosted runner's entry only: the project's own machine keeps its build folder.
+      - name: Resolve the version-neutral Cargo cache key
+        id: cargo-key
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the checked dependencies
         id: deps
         if: runner.environment == 'github-hosted'
@@ -3320,7 +3416,7 @@ jobs:
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
             native/core/target
-          key: core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
           restore-keys: |
             core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       # The drift check's script imports tomllib (Python 3.11+); the image's own python3 is 3.10.
@@ -3380,10 +3476,10 @@ jobs:
       # Also after a finding: the compile that found it is what the entry saves, so a failing clippy does not leave every
       # later run to compile the dependencies again (cargo writes CACHEDIR.TAG when it creates the target folder).
       - name: Keep only the third-party dependencies in the cache
-        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && hashFiles('native/core/target/CACHEDIR.TAG') != ''
+        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && hashFiles('native/core/target/CACHEDIR.TAG') != ''
         run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile debug --manifest-path native/core/Cargo.toml
       - name: Save the checked dependencies
-        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && hashFiles('native/core/target/CACHEDIR.TAG') != ''
+        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && hashFiles('native/core/target/CACHEDIR.TAG') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -3459,6 +3555,14 @@ jobs:
       # Two entries, each under a segment of its own so that neither is a prefix of the other: the shipping profile's
       # (`core-release-<os>-<arch>-shipping-...`, which relay-rust also reads) and the one of a run without a release build
       # (`core-release-<os>-<arch>-nolto-...`: the tree-helper's build). The release's call restores neither: it builds nothing here.
+      - name: Resolve the version-neutral Cargo cache key
+        id: cargo-key
+        if: runner.environment == 'github-hosted' && github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true'
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled release dependencies
         id: deps
         if: runner.environment == 'github-hosted' && github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true'
@@ -3469,7 +3573,7 @@ jobs:
             ~/.cargo/git
             native/core/target
             scripts/rust-core/tree-helper/target
-          key: core-release-${{ matrix.os }}-${{ runner.arch }}-${{ env.SHIPPING == 'true' && 'shipping' || 'nolto' }}-${{ hashFiles('rust-toolchain.toml', 'native/core/Cargo.lock', 'native/core/Cargo.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json', 'scripts/rust-core/tree-helper/Cargo.lock') }}
+          key: core-release-${{ matrix.os }}-${{ runner.arch }}-${{ env.SHIPPING == 'true' && 'shipping' || 'nolto' }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json', 'scripts/rust-core/tree-helper/Cargo.lock') }}
           restore-keys: |
             core-release-${{ matrix.os }}-${{ runner.arch }}-${{ env.SHIPPING == 'true' && 'shipping' || 'nolto' }}-
       # First, since it is this job's longest step (macOS 23-37 minutes) and the helper and harness suites below do not read it:

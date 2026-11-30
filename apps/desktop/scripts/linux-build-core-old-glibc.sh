@@ -16,14 +16,41 @@
 # with a glibc 2.28 sysroot; it sets CARGO_BUILD_TARGET and the target's compiler variables): the programs are the
 # target's, built at the speed of the machine that runs the container.
 set -euo pipefail
-if command -v dnf >/dev/null; then dnf install -y cmake pkgconf-pkg-config; fi
-curl -fsSL -o /tmp/rustup-init.sh https://sh.rustup.rs
-sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.99.1
+toolchain=$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' /w/rust-toolchain.toml | head -n 1)
+if [ -z "$toolchain" ]; then
+	echo "could not read toolchain channel from /w/rust-toolchain.toml" >&2
+	exit 1
+fi
 export PATH=$HOME/.cargo/bin:$PATH
+if [ -n "${MIXDOG_PREPARED_TOOLCHAIN:-}" ]; then
+	if [ "$MIXDOG_PREPARED_TOOLCHAIN" != "$toolchain" ]; then
+		echo "prepared image toolchain $MIXDOG_PREPARED_TOOLCHAIN does not match /w/rust-toolchain.toml ($toolchain)" >&2
+		exit 1
+	fi
+	if command -v dnf >/dev/null; then
+		command -v cmake >/dev/null
+		command -v pkg-config >/dev/null
+	fi
+else
+	if command -v dnf >/dev/null; then dnf install -y cmake pkgconf-pkg-config; fi
+	curl -fsSL -o /tmp/rustup-init.sh https://sh.rustup.rs
+	sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "$toolchain"
+	rm -f /tmp/rustup-init.sh
+fi
+actual_rustc=$(rustc --version | awk '{print $2}')
+if [ "$actual_rustc" != "$toolchain" ]; then
+	echo "container rustc is $actual_rustc, expected $toolchain" >&2
+	exit 1
+fi
 arch=$(uname -m)
 release=/tmp/target/release
 if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
-	rustup target add "$CARGO_BUILD_TARGET"
+	if [ -n "${MIXDOG_PREPARED_TOOLCHAIN:-}" ]; then
+		installed_targets=$(rustup target list --installed)
+		grep -Fxq "$CARGO_BUILD_TARGET" <<<"$installed_targets"
+	else
+		rustup target add "$CARGO_BUILD_TARGET"
+	fi
 	arch=${CARGO_BUILD_TARGET%%-*}
 	release=/tmp/target/$CARGO_BUILD_TARGET/release
 fi

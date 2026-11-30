@@ -18,7 +18,7 @@
       "reason": "needs a prepared Windows runtime (apps/desktop/.runtime) and a helper that runs on this machine; skips elsewhere",
       "replacement": {
         "kind": "runs",
-        "in": ["windows/desktop-package/1of1#windows-runtime"]
+        "in": ["windows/desktop-prepare/1of1#windows-runtime"]
       }
     },
     {
