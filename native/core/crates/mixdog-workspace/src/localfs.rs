@@ -4447,7 +4447,7 @@ mod tests {
         let refused = answer_or_give_up(streams).await;
         let stranded = producers.counts().stalled;
         assert_eq!(producers.counts(), ProducerCounts { stalled: stranded, ..Default::default() });
-        assert_eq!(reads.in_read.load(Ordering::SeqCst), stranded, "each given-up thread is in its read");
+        assert!(eventually(|| reads.in_read.load(Ordering::SeqCst) == stranded).await, "each given-up thread is in its read");
         assert!((MAX_STUCK_PER_VOLUME..=MAX_STUCK_PER_VOLUME - 1 + AT_ONCE).contains(&stranded), "{stranded} stranded");
         assert!(stranded <= config.max_stranded_per_volume());
         assert_eq!(refused, SEARCHES - stranded);
@@ -4485,7 +4485,8 @@ mod tests {
         until(&producers, "the nine given up", |c| c.live == 0).await;
         let stranded = producers.counts().stalled;
         assert_eq!(producers.counts(), ProducerCounts { stalled: stranded, ..Default::default() });
-        assert_eq!(reads.in_read.load(Ordering::SeqCst), stranded, "each given-up thread is in its read");
+        // A thread given up as it was admitted reaches its read a moment after it is counted.
+        assert!(eventually(|| reads.in_read.load(Ordering::SeqCst) == stranded).await, "each given-up thread is in its read");
         assert!((AT_ONCE..=MAX_STUCK_PER_VOLUME - 1 + AT_ONCE).contains(&stranded), "{stranded} stranded");
         assert!(stranded <= config.max_stranded_per_volume());
         assert_eq!(refused, QUEUED - (stranded - AT_ONCE));
