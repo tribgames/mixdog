@@ -1,0 +1,40 @@
+name: M4 probe
+
+# Temporary: removed before the branch is merged.
+on:
+  push:
+    branches: [ci/m4-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: mixdog-m4-gate
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: What LibreOffice is on this machine
+        run: |
+          set +e
+          app=/Applications/LibreOffice.app
+          ls -ld "$app"; stat -f '%Su %Sg %Sp' "$app"
+          echo "--- xattr"; xattr -l "$app" | cut -c1-200
+          echo "--- codesign"; codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | tail -8
+          echo "--- spctl"; spctl -a -vv "$app" 2>&1 | tail -5
+          echo "--- brew"; brew list --cask --versions 2>/dev/null | grep -i libre; ls -l /opt/homebrew/bin/soffice
+          echo "--- version"; /usr/bin/time -p /opt/homebrew/bin/soffice --version 2>&1 | tail -4
+          echo "--- one conversion"
+          work="$RUNNER_TEMP/lo-probe"; rm -rf "$work"; mkdir -p "$work/p1" "$work/out1"
+          printf 'a,b\n1,2\n' > "$work/in.csv"
+          /usr/bin/time -p /opt/homebrew/bin/soffice --headless "-env:UserInstallation=file://$work/p1" --convert-to xlsx --outdir "$work/out1" "$work/in.csv" 2>&1 | tail -5
+          echo "--- three conversions, one after another, each with a new profile"
+          for i in 2 3 4; do
+            mkdir -p "$work/p$i" "$work/out$i"
+            /usr/bin/time -p /opt/homebrew/bin/soffice --headless "-env:UserInstallation=file://$work/p$i" --convert-to xlsx --outdir "$work/out$i" "$work/in.csv" 2>&1 | grep -E '^real|rror'
+          done
+          echo "--- system log around LibreOffice in the last 3 minutes"
+          log show --last 3m --style compact --predicate 'process == "syspolicyd" OR process == "XprotectService" OR process == "amfid" OR eventMessage CONTAINS[c] "soffice" OR eventMessage CONTAINS[c] "LibreOffice"' 2>/dev/null | tail -40 | cut -c1-260
+          exit 0
