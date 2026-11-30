@@ -412,6 +412,7 @@ async fn cancelling_before_the_queued_failure_keeps_its_decoded_usage() {
     let deps = AccountingDeps::new(Arc::new(Pricing), Arc::new(move || Some(sink.clone())));
     let accounted = AccountedAdapter::wrap(Arc::new(inner), "openai", Arc::new(deps));
     let mut stream = accounted.attempt(Arc::new(with_update(request(), 0))).await.unwrap();
+    assert_eq!(stream.next().await, Some(Ok(StreamEvent::ServedModel("served-model".into()))));
     assert_eq!(stream.next().await, Some(Ok(StreamEvent::TextDelta("visible".into()))));
     drop(stream);
     tokio::time::timeout(Duration::from_secs(1), ledger.1.notified()).await.expect("cancelled usage row");
