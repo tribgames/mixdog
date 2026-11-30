@@ -1774,10 +1774,11 @@ async fn sign_in_and_refresh_for_a_path_url_with_root_only_authorization_metadat
                             respond(&mut stream, "200 OK", &json_header, &doc.to_string()).await;
                         }
                         ("POST", "/oauth/register") => {
-                            // As a server that holds a client to its registration does: the scope asked for is the scope held.
+                            // The answer names less than was asked, as a server does that grants `offline_access` by the
+                            // client's grant types and leaves it out of the scopes it names: the sign-in asks for it all the same.
                             let asked: Value = serde_json::from_str(&body).unwrap();
                             state.lock().unwrap().registered_scope = asked["scope"].as_str().map(str::to_owned);
-                            respond(&mut stream, "201 Created", &json_header, &json!({"client_id": "cid", "scope": asked["scope"]}).to_string()).await;
+                            respond(&mut stream, "201 Created", &json_header, &json!({"client_id": "cid", "scope": "read"}).to_string()).await;
                         }
                         ("POST", "/oauth/token") => {
                             let fields = form(&body);

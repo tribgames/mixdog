@@ -585,15 +585,8 @@ impl Run<'_> {
             .as_deref()
             .filter(|scope| static_client.is_none() && discovery.offers_scope("offline_access") && !scope.split(' ').any(|s| s == "offline_access"));
         let wanted = renewable.map(|scope| format!("{scope} offline_access")).or_else(|| scope.clone());
-        // A registration that does not cover what this sign-in asks for is made again when the browser is the way on anyway:
-        // a stored refresh token belongs to the client that got it.
-        let signing_in = code.is_none() && self.creds.tokens.as_ref().is_none_or(|tokens| tokens.get("refresh_token").is_none_or(Value::is_null));
-        let (info, unstamped) = self.client_info(cache, &discovery, &issuer, wanted.as_deref(), code.is_some(), signing_in).await?;
-        // What the registration answered it holds the client to decides: a server may register less than it was asked.
-        let (scope, renewable) = match wanted {
-            Some(wanted) if registration_covers(&info, &wanted) => (Some(wanted), renewable.is_some()),
-            _ => (scope, false),
-        };
+        // The stored client as it is: a code and a refresh token belong to the client that got them.
+        let (info, unstamped) = self.client_info(cache, &discovery, &issuer, wanted.as_deref(), code.is_some(), false).await?;
         let credentials = ClientCredentials::from_info(&info).ok_or(OAuthError::LoginFailed)?;
 
         if let Some(code) = code {
@@ -614,6 +607,12 @@ impl Run<'_> {
         }
 
         self.abort.check()?;
+        // The browser is the way on: a registration this sign-in's scope was never asked of is made again for it.
+        let (info, _) = self.client_info(cache, &discovery, &issuer, wanted.as_deref(), false, true).await?;
+        let credentials = ClientCredentials::from_info(&info).ok_or(OAuthError::LoginFailed)?;
+        // The registration was asked for all of it. What a server answers it registered is no measure of what it grants: one
+        // leaves `offline_access` out of the scopes it names and grants it by the client's grant types.
+        let (scope, renewable) = (wanted, renewable.is_some());
         let authorization_endpoint = discovery.authorization_endpoint().ok_or(OAuthError::LoginFailed)?;
         if !discovery.supports_s256() {
             return Err(OAuthError::LoginFailed.into());
@@ -678,8 +677,10 @@ impl Run<'_> {
         signing_in: bool,
     ) -> Result<(Value, Option<Value>), AuthError> {
         let registers = self.oauth.binding.client.is_none();
-        let info = discard_if_other_issuer(self.client_information().await?, issuer)
-            .filter(|info| !(registers && signing_in) || scope.is_none_or(|scope| registration_covers(info, scope)));
+        let info = discard_if_other_issuer(self.client_information().await?, issuer).filter(|info| {
+            !(registers && signing_in)
+                || scope.is_none_or(|scope| registration_covers(info, scope) || info.get(ASKED_SCOPE).and_then(Value::as_str) == Some(scope))
+        });
         let unstamped = info.clone().filter(|i| i.get("issuer").is_none_or(Value::is_null));
         if let Some(info) = info {
             return Ok((info, unstamped));
@@ -691,6 +692,9 @@ impl Run<'_> {
         let redirect = self.redirect_url.clone();
         let mut registered = self.abort.guard(oauth.protocol.register(discovery, &redirect, scope)).await?.map_err(|_| OAuthError::LoginFailed)?;
         registered["issuer"] = Value::String(issuer.to_owned());
+        if let Some(scope) = scope {
+            registered[ASKED_SCOPE] = Value::String(scope.to_owned());
+        }
         let stored = registered.clone();
         self.save(cache, false, |c| c.client_information = Some(stored)).await?;
         Ok((registered, unstamped))
@@ -791,6 +795,10 @@ impl Run<'_> {
 fn same_issuer(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
 }
+
+/// In a stored registration: the scope it was asked for, which a server may have answered with less. Such a registration is
+/// not made again for the same scope.
+const ASKED_SCOPE: &str = "mixdog_asked_scope";
 
 /// Whether a client registration lets the client ask for every scope of `scope`: one that names its scopes holds the client to
 /// them, one that names none holds it to nothing.
