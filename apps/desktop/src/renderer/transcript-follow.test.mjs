@@ -1426,7 +1426,7 @@ test('a delayed upward event on the exact written offset stays pinned', async ()
   const harness = await tailHarness('exact-write-unpin');
   const { state } = harness;
   try {
-    state.hook.markProgrammaticScroll(2000);
+    state.hook.markProgrammaticScroll(1500);
     state.now += 5_000;
     await harness.scroll(1500);
     assert.equal(state.hook.followingRef.current, true, "no reader input: the timeline's own landing");
