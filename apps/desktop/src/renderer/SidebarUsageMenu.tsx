@@ -46,6 +46,8 @@ export function SidebarUsageMenu({
   onAccountsExpandedChange,
   railSlots = '5',
   onRailSlotsChange,
+  railPercent = false,
+  onRailPercentChange,
 }: {
   pinned: boolean;
   onTogglePin(): void;
@@ -55,6 +57,8 @@ export function SidebarUsageMenu({
   onAccountsExpandedChange?(next: boolean): void;
   railSlots?: UsageRailSlots;
   onRailSlotsChange?(next: UsageRailSlots): void;
+  railPercent?: boolean;
+  onRailPercentChange?(next: boolean): void;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -176,6 +180,19 @@ export function SidebarUsageMenu({
                 {accountsExpanded && <Check size={14} />}
               </span>
               <span className="row-overflow-label">{t('Expand all accounts')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={railPercent}
+              disabled={!pinned}
+              data-usage-rail-percent
+              onClick={() => onRailPercentChange?.(!railPercent)}
+            >
+              <span className="row-overflow-check" aria-hidden="true">
+                {railPercent && <Check size={14} />}
+              </span>
+              <span className="row-overflow-label">{t('Show percentage on rail')}</span>
             </button>
             {/* biome-ignore lint/a11y/useSemanticElements: <hr> default border/margin would change the styling. */}
             <div className="usage-menu-separator" role="separator" />

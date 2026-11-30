@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { usagePinStackFits, usagePinStackHeight, usagePinVisibleCount } from './rail-usage-pin-room.ts';
+import {
+  usagePinRowHeight,
+  usagePinStackFits,
+  usagePinStackHeight,
+  usagePinVisibleCount,
+} from './rail-usage-pin-room.ts';
+
+test('a slot with its figure is taller, so fewer fit the same rail', () => {
+  const rail = { navHeight: 100, settingsHeight: 44, total: 5, limit: 5, railHeight: 100 + 44 + 220 };
+  assert.equal(usagePinVisibleCount({ ...rail, rowHeight: usagePinRowHeight(false, false) }), 5);
+  assert.equal(usagePinRowHeight(true, false), 55);
+  assert.equal(usagePinRowHeight(true, true), 59);
+  // 3 x 55 + 24 of chevrons fits 220; 4 x 55 does not.
+  assert.equal(usagePinVisibleCount({ ...rail, rowHeight: usagePinRowHeight(true, false) }), 3);
+});
 
 test('visible slots honour the limit, shrink on a short rail and reserve chevron room', () => {
   const base = { navHeight: 100, settingsHeight: 44, total: 8, limit: 5 };

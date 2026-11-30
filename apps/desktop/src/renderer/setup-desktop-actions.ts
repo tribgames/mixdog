@@ -195,6 +195,7 @@ const BOOLEAN_DESKTOP_SETTINGS = [
   'usagePinned',
   'usageRailShortLong',
   'usageAccountsExpanded',
+  'usageRailPercent',
   'usageRailSlotsThree',
   'usageRailSlotsAll',
   'computerObserveOnly',

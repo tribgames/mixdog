@@ -69,6 +69,34 @@
 .rail-usage-pin-fill.tone-danger {
   fill: var(--mx-danger);
 }
+/* The optional figure under the meter: the slot grows by its line (the heights
+   rail-usage-pin-room.ts budgets), a 2px gap under one bar or two. */
+.rail-usage-pin-stack[data-usage-figures="one"] .rail-usage-pin-brand {
+  height: 55px;
+}
+.rail-usage-pin-stack[data-usage-figures="two"] .rail-usage-pin-brand {
+  height: 59px;
+}
+.rail-usage-pin-figure {
+  position: absolute;
+  top: 42px;
+  left: 0;
+  width: 100%;
+  color: var(--mx-text-muted);
+  font-size: 10px;
+  line-height: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.rail-usage-pin-stack[data-usage-figures="two"] .rail-usage-pin-figure {
+  top: 46px;
+}
+.rail-usage-pin-figure.tone-warning {
+  color: var(--mx-warning);
+}
+.rail-usage-pin-figure.tone-danger {
+  color: var(--mx-danger);
+}
 /* Loading: a dashed line in the track's ink under a dimmed mark, never
    mistaken for the solid empty capsule of a 0% slot. */
 .rail-usage-pin-brand[aria-busy="true"] .rail-usage-pin-track {

@@ -239,6 +239,8 @@ export function SidebarUsage({
   onAccountsExpandedChange,
   railSlots = '5',
   onRailSlotsChange,
+  railPercent = false,
+  onRailPercentChange,
   onOpenStats,
   onAddProviders,
 }: {
@@ -257,6 +259,9 @@ export function SidebarUsage({
   /** Most slots the rail shows while accounts are expanded. */
   railSlots?: UsageRailSlots;
   onRailSlotsChange?(next: UsageRailSlots): void;
+  /** The pinned rail shows each slot's longest-period usage as a figure. */
+  railPercent?: boolean;
+  onRailPercentChange?(next: boolean): void;
   /** Opens the usage surface: this panel answers what is LEFT, that one how
    *  it was spent — in tokens, or on a subscription's own meter. */
   onOpenStats?(): void;
@@ -411,6 +416,8 @@ export function SidebarUsage({
               onAccountsExpandedChange={onAccountsExpandedChange}
               railSlots={railSlots}
               onRailSlotsChange={onRailSlotsChange}
+              railPercent={railPercent}
+              onRailPercentChange={onRailPercentChange}
             />
           )}
           <button

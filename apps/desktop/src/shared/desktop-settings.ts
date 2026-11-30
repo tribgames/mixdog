@@ -60,6 +60,7 @@ export function desktopSettingsFromConfig(value: unknown): DesktopSettings {
     usagePinned: desktop.usagePinned !== false,
     usageRailShortLong: desktop.usageRailShortLong === true,
     usageAccountsExpanded: desktop.usageAccountsExpanded === true,
+    usageRailPercent: desktop.usageRailPercent === true,
     usageRailSlotsThree: desktop.usageRailSlotsThree === true,
     usageRailSlotsAll: desktop.usageRailSlotsAll === true,
     computerControl: desktop.computerControl === true,

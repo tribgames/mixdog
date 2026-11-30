@@ -30,6 +30,7 @@ export function requiredDesktopSettingKey(value: unknown): DesktopSettingKey {
     value === 'usagePinned' ||
     value === 'usageRailShortLong' ||
     value === 'usageAccountsExpanded' ||
+    value === 'usageRailPercent' ||
     value === 'usageRailSlotsThree' ||
     value === 'usageRailSlotsAll' ||
     value === 'computerControl' ||

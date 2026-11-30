@@ -106,6 +106,7 @@ export type DesktopSettingKey =
   | 'usagePinned'
   | 'usageRailShortLong'
   | 'usageAccountsExpanded'
+  | 'usageRailPercent'
   | 'usageRailSlotsThree'
   | 'usageRailSlotsAll'
   | 'computerControl'
@@ -143,6 +144,8 @@ export interface DesktopSettings {
   usageRailShortLong: boolean;
   /** Usage panel and rail show every account of a multi-account provider. */
   usageAccountsExpanded: boolean;
+  /** Pinned rail shows the longest period's usage as a figure under each bar. */
+  usageRailPercent: boolean;
   /** Rail slot limit with expanded accounts: three on, else five; All overrides. */
   usageRailSlotsThree: boolean;
   usageRailSlotsAll: boolean;

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject }
 import type { DesktopSettingKey } from '../shared/contract-settings';
 import { beginBootSurface, reportBootSurfaceReady } from './boot-metrics';
 import { REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
-import { usagePinVisibleCount } from './rail-usage-pin-room';
+import { usagePinRowHeight, usagePinVisibleCount } from './rail-usage-pin-room';
 import { useUsageAccountPools } from './usage-account-pools';
 import type { UsageApi, UsageDashboardSnapshot } from './usage-dashboard-store';
 import {
@@ -24,7 +24,7 @@ const USAGE_RAIL_PREFS_KEY = 'mixdog.desktop.usage-rail-prefs.v2';
 // A stable empty list, so memoized rows do not change identity while unpinned.
 const NO_ENTRIES: ReturnType<typeof usagePinEntries> = [];
 
-type RailPrefs = { pinned: boolean; bars: UsageRailBars; expanded: boolean; slots: UsageRailSlots };
+type RailPrefs = { pinned: boolean; bars: UsageRailBars; expanded: boolean; slots: UsageRailSlots; percent: boolean };
 
 export function readRailPrefs(): RailPrefs {
   try {
@@ -34,9 +34,10 @@ export function readRailPrefs(): RailPrefs {
       bars: stored?.bars === 'short-long' ? 'short-long' : 'long',
       expanded: stored?.expanded === true,
       slots: stored?.slots === '3' || stored?.slots === 'all' ? stored.slots : '5',
+      percent: stored?.percent === true,
     };
   } catch {
-    return { pinned: true, bars: 'long', expanded: false, slots: '5' };
+    return { pinned: true, bars: 'long', expanded: false, slots: '5', percent: false };
   }
 }
 
@@ -120,9 +121,17 @@ function useRailPrefs(enabled: boolean) {
   const [railBars, setRailBarsState] = useState<UsageRailBars>(initialPrefs.bars);
   const [accountsExpanded, setAccountsExpandedState] = useState(initialPrefs.expanded);
   const [railSlots, setRailSlotsState] = useState<UsageRailSlots>(initialPrefs.slots);
+  const [railPercent, setRailPercentState] = useState(initialPrefs.percent);
   useEffect(
-    () => writeRailPrefs({ pinned: usagePinned, bars: railBars, expanded: accountsExpanded, slots: railSlots }),
-    [usagePinned, railBars, accountsExpanded, railSlots]
+    () =>
+      writeRailPrefs({
+        pinned: usagePinned,
+        bars: railBars,
+        expanded: accountsExpanded,
+        slots: railSlots,
+        percent: railPercent,
+      }),
+    [usagePinned, railBars, accountsExpanded, railSlots, railPercent]
   );
   const [settingsReady, setSettingsReady] = useState(false);
   const revision = useRef(0);
@@ -142,6 +151,7 @@ function useRailPrefs(enabled: boolean) {
           if (typeof settings?.usageAccountsExpanded === 'boolean') {
             setAccountsExpandedState(settings.usageAccountsExpanded);
           }
+          if (typeof settings?.usageRailPercent === 'boolean') setRailPercentState(settings.usageRailPercent);
           if (typeof settings?.usageRailSlotsAll === 'boolean' || typeof settings?.usageRailSlotsThree === 'boolean') {
             setRailSlotsState(railSlotsOf(settings));
           }
@@ -191,6 +201,12 @@ function useRailPrefs(enabled: boolean) {
     setAccountsExpandedState(next);
     saveSetting('usageAccountsExpanded', next);
   };
+  const setRailPercent = (next: boolean) => {
+    revision.current += 1;
+    setSettingsReady(true);
+    setRailPercentState(next);
+    saveSetting('usageRailPercent', next);
+  };
   // Stored as two flags: 3 and All; neither means the default 5.
   const setRailSlots = (next: UsageRailSlots) => {
     revision.current += 1;
@@ -212,6 +228,8 @@ function useRailPrefs(enabled: boolean) {
     setAccountsExpanded,
     railSlots,
     setRailSlots,
+    railPercent,
+    setRailPercent,
     settingsReady,
   };
 }
@@ -238,6 +256,8 @@ export function useUsageRailPin(
     setAccountsExpanded,
     railSlots,
     setRailSlots,
+    railPercent,
+    setRailPercent,
     settingsReady,
   } = useRailPrefs(enabled);
   const dashboardEntries = useMemo(() => usagePinEntries(snapshot.dashboard, railBars), [snapshot.dashboard, railBars]);
@@ -291,6 +311,7 @@ export function useUsageRailPin(
   const [pinRoom, setPinRoom] = useState(Number.POSITIVE_INFINITY);
   const [scrollStart, setScrollStart] = useState(0);
   const { rail, nav, settings } = refs;
+  const rowHeight = usagePinRowHeight(railPercent, railBars === 'short-long');
   useLayoutEffect(() => {
     const element = rail.current;
     if (!element || wanted.length === 0) return;
@@ -302,6 +323,7 @@ export function useUsageRailPin(
           settingsHeight: (settings.current?.offsetHeight ?? 0) + extraHeight,
           total: wanted.length,
           limit: slotLimit,
+          rowHeight,
         })
       );
     // Measure before paint, not after a provisional tall stack was visible.
@@ -309,7 +331,7 @@ export function useUsageRailPin(
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [nav, rail, settings, wanted.length, extraHeight, slotLimit]);
+  }, [nav, rail, settings, wanted.length, extraHeight, slotLimit, rowHeight]);
   // Without accounts expanded the stack is all or nothing, as before; with a
   // slot limit it shows a window of slots that the chevrons and wheel move.
   const room = Math.min(wanted.length, slotLimit, pinRoom);
@@ -342,6 +364,8 @@ export function useUsageRailPin(
     setAccountsExpanded,
     railSlots,
     setRailSlots,
+    railPercent,
+    setRailPercent,
     loading,
     usagePinRows: wanted.slice(start, start + visibleCount),
     usagePinScroll,

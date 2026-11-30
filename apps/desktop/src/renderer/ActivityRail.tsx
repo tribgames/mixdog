@@ -100,13 +100,25 @@ function UsagePinMeter({ entry }: { entry: UsagePinRow }) {
   );
 }
 
-function usagePinGlyph(rows: readonly UsagePinRow[], loading: boolean) {
+/** The slot's figure: the longest drawn window (the lower bar), in its bar's tone. */
+function UsagePinFigure({ entry }: { entry: UsagePinRow }) {
+  const long = entry.bars[entry.bars.length - 1];
+  const percent = long ? displayUsagePercent(long.percent) : null;
+  if (entry.pending || percent === null) return null;
+  return (
+    <span className={`rail-usage-pin-figure${usageToneClass(long.percent)}`} aria-hidden="true">
+      {percent}%
+    </span>
+  );
+}
+
+function usagePinGlyph(rows: readonly UsagePinRow[], loading: boolean, figures: '' | 'one' | 'two') {
   if (rows.length) {
     return (
-      <span className="rail-usage-pin-stack">
+      <span className="rail-usage-pin-stack" data-usage-figures={figures || undefined}>
         {rows.map((entry) => (
-          // No figure: the bar and its tone carry the reading; the exact
-          // values live in the tooltip, the button's description and the flyout.
+          // The bar and its tone carry the reading; the figure is the user's
+          // choice, and the exact values live in the tooltip and the flyout.
           <span
             className="rail-usage-pin-brand"
             key={entry.key}
@@ -121,6 +133,7 @@ function usagePinGlyph(rows: readonly UsagePinRow[], loading: boolean) {
               )}
             </span>
             <UsagePinMeter entry={entry} />
+            {figures && <UsagePinFigure entry={entry} />}
           </span>
         ))}
       </span>
@@ -322,6 +335,8 @@ export const ActivityRail = memo(function ActivityRail({
     setAccountsExpanded,
     railSlots,
     setRailSlots,
+    railPercent,
+    setRailPercent,
     usagePinRows,
     usagePinScroll,
     loading: usagePinLoading,
@@ -405,7 +420,7 @@ export const ActivityRail = memo(function ActivityRail({
           {/* Pie-slice glyph: the classic usage/quota mark — gauge, columns and
             gantt bars all read clipped or generic at 20px (user feedback).
             Pinned, the same button becomes the brand stack. */}
-          {usagePinGlyph(usagePinRows, usagePinLoading)}
+          {usagePinGlyph(usagePinRows, usagePinLoading, railPercent ? (railBars === 'short-long' ? 'two' : 'one') : '')}
         </button>
       )}
       {desktopFeatureEnabled('usage') && usagePinScroll.hasNext && (
@@ -470,6 +485,8 @@ export const ActivityRail = memo(function ActivityRail({
               onAccountsExpandedChange={setAccountsExpanded}
               railSlots={railSlots}
               onRailSlotsChange={setRailSlots}
+              railPercent={railPercent}
+              onRailPercentChange={setRailPercent}
             />
           ) : (
             <InitialSurface />

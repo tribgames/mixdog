@@ -581,6 +581,21 @@ test('rail: no room for even one slot falls back to the pie icon', async (t) => 
 
 // ── Menu ────────────────────────────────────────────────────────────────
 
+test('Show percentage on rail puts a figure under every loaded slot and is saved', async (t) => {
+  const settings = await mountRail(t);
+  await waitFor(() => pinKeys().length > 0);
+  assert.equal(document.querySelector('.rail-usage-pin-figure'), null, 'off by default');
+  await press(document.querySelector('.sidebar-usage-toggle'));
+  await waitFor(() => document.querySelector('.sidebar-usage-menu'));
+  await press(document.querySelector('.sidebar-usage-menu'));
+  await press(document.querySelector('[data-usage-rail-percent]'));
+  await waitFor(() => settings.usageRailPercent === true);
+  const figures = [...document.querySelectorAll('.rail-usage-pin-figure')];
+  assert.equal(figures.length, pinKeys().length);
+  assert.ok(figures.every((figure) => /^\d+(\.\d)?%$/.test(text(figure))), figures.map(text).join(' '));
+  assert.equal(document.querySelector('.rail-usage-pin-stack').getAttribute('data-usage-figures'), 'one');
+});
+
 test('the usage menu lists Expand all accounts under Pin to rail and persists it and the slot choice', async (t) => {
   const settings = await mountRail(t);
   await waitFor(() => pinKeys().length > 0);
@@ -588,7 +603,7 @@ test('the usage menu lists Expand all accounts under Pin to rail and persists it
   await waitFor(() => document.querySelector('.sidebar-usage-menu'));
   await press(document.querySelector('.sidebar-usage-menu'));
   const checkboxes = [...document.querySelectorAll('.usage-menu [role="menuitemcheckbox"]')];
-  assert.deepEqual(checkboxes.map(text), ['Pin to rail', 'Expand all accounts']);
+  assert.deepEqual(checkboxes.map(text), ['Pin to rail', 'Expand all accounts', 'Show percentage on rail']);
   assert.equal(checkboxes[1].getAttribute('aria-checked'), 'false');
   await press(checkboxes[1]);
   await waitFor(() => settings.usageAccountsExpanded === true);

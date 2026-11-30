@@ -5,9 +5,16 @@ const PIN_ROW_HEIGHT = 44;
 const PIN_ROW_GAP = 0;
 const PIN_STACK_PADDING = 0;
 
-export function usagePinStackHeight(rowCount: number): number {
+/** A slot's height: the 44px cell, or with the figure under the meter the cell
+ *  plus its line (55px under one bar, 59px under two; `data-usage-figures`). */
+export function usagePinRowHeight(figures: boolean, twoBars: boolean): number {
+  if (!figures) return PIN_ROW_HEIGHT;
+  return twoBars ? 59 : 55;
+}
+
+export function usagePinStackHeight(rowCount: number, rowHeight = PIN_ROW_HEIGHT): number {
   if (rowCount <= 0) return 0;
-  return PIN_STACK_PADDING + rowCount * PIN_ROW_HEIGHT + (rowCount - 1) * PIN_ROW_GAP;
+  return PIN_STACK_PADDING + rowCount * rowHeight + (rowCount - 1) * PIN_ROW_GAP;
 }
 
 /** Layout height of one scroll chevron above or below the slots. */
@@ -21,10 +28,15 @@ export function usagePinStackFits(input: {
   rowCount: number;
   /** Height of the scroll chevrons, when the stack scrolls. */
   chevronHeight?: number;
+  /** Height of one slot ([`usagePinRowHeight`]); the plain cell when absent. */
+  rowHeight?: number;
 }): boolean {
   if (input.rowCount <= 0) return true;
   const needed =
-    input.navHeight + usagePinStackHeight(input.rowCount) + (input.chevronHeight ?? 0) + input.settingsHeight;
+    input.navHeight +
+    usagePinStackHeight(input.rowCount, input.rowHeight) +
+    (input.chevronHeight ?? 0) +
+    input.settingsHeight;
   return input.railHeight >= needed;
 }
 

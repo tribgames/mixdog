@@ -20,6 +20,7 @@ export const DESKTOP_SETUP_SETTING_ACTIONS: Record<
   usagePinned: 'set_desktop_settings',
   usageRailShortLong: 'set_desktop_settings',
   usageAccountsExpanded: 'set_desktop_settings',
+  usageRailPercent: 'set_desktop_settings',
   usageRailSlotsThree: 'set_desktop_settings',
   usageRailSlotsAll: 'set_desktop_settings',
   computerObserveOnly: 'set_desktop_settings',

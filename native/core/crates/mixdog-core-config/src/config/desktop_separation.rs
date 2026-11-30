@@ -27,12 +27,13 @@ const MARKER: &str = "defaultsSeparationVersion";
 const VERSION: f64 = 1.0;
 /// `DESKTOP_FLAG_DEFAULTS`: the code defaults of the user-facing toggles; storage holds only a value that differs.
 /// The install markers are system state and have none.
-const FLAG_DEFAULTS: [(&str, bool); 13] = [
+const FLAG_DEFAULTS: [(&str, bool); 14] = [
     ("keepAwake", true),
     ("runInBackground", true),
     ("usagePinned", true),
     ("usageRailShortLong", false),
     ("usageAccountsExpanded", false),
+    ("usageRailPercent", false),
     ("usageRailSlotsThree", false),
     ("usageRailSlotsAll", false),
     ("computerControl", false),

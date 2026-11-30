@@ -1014,6 +1014,9 @@
           "usageAccountsExpanded": {
             "type": "boolean"
           },
+          "usageRailPercent": {
+            "type": "boolean"
+          },
           "usageRailSlotsThree": {
             "type": "boolean"
           },

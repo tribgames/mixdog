@@ -274,17 +274,17 @@ test('arrow keys rove through the enabled items', async (t) => {
   const keys = (key) =>
     act(async () => menu().dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true })));
   const items = [...document.querySelectorAll('[role^="menuitem"]')];
-  // Pin, Expand all accounts, two bar modes, three slot counts.
-  assert.equal(items.length, 7);
+  // Pin, Expand all accounts, Show percentage, two bar modes, three slot counts.
+  assert.equal(items.length, 8);
   assert.equal(document.activeElement, items[0]);
   await keys('ArrowDown');
   assert.equal(document.activeElement, items[1]);
   await keys('End');
-  assert.equal(document.activeElement, items[6]);
+  assert.equal(document.activeElement, items[7]);
   await keys('ArrowDown');
   assert.equal(document.activeElement, items[0]);
   await keys('ArrowUp');
-  assert.equal(document.activeElement, items[6]);
+  assert.equal(document.activeElement, items[7]);
   await keys('Home');
   assert.equal(document.activeElement, items[0]);
 });
