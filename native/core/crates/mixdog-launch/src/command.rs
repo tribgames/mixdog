@@ -38,8 +38,8 @@ pub const HELP_TEXT: &str = include_str!("help.txt");
 pub const REACT_REMOVED: &str = "mixdog: --react was removed; run `mixdog` for the canonical TUI.\n";
 
 /// The subcommands of the helper processes a core starts as its own program (`mixdog_cli::helpers::Helper`).
-pub const HELPER_SUBCOMMANDS: [&str; 8] =
-    ["embedding-host", "effort-judge-host", "ext-worker", "graph-worker", "search-worker", "office-com-host", "acp-mcp-bridge", "skill-run"];
+pub const HELPER_SUBCOMMANDS: [&str; 9] =
+    ["embedding-host", "effort-judge-host", "ext-worker", "graph-worker", "search-worker", "office-com-host", "acp-mcp-bridge", "acp-browser", "skill-run"];
 
 /// `roleKey(value) === 'exec'`.
 pub fn is_exec(value: &str) -> bool {

@@ -200,6 +200,20 @@ struct Turns {
     kept_images: Arc<Mutex<Vec<mixdog_acp::runs::ShownImage>>>,
     /// Mixdog's prompt as a summary the turn stores rebuilds it, which the next turn is asked with.
     rebuilt: Option<&'static str>,
+    /// The folder the turn is served in; `None` serves it in the world's.
+    cwd: Option<AbsPath>,
+    /// The session's folder as it stands now, which a workspace move during the turn changed.
+    live_cwd: Option<AbsPath>,
+    /// What storing a summary does besides: the fold of the prompt it takes.
+    on_summary: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Turns {
+    fn summarized(&self) {
+        if let Some(fold) = &self.on_summary {
+            fold();
+        }
+    }
 }
 
 #[async_trait]
@@ -211,6 +225,9 @@ impl Conversation for Turns {
         if let Some(stop) = &self.stops_summary {
             stop.cancel();
             std::future::pending::<()>().await;
+        }
+        if matches!(self.summary, Some(Ok(_))) {
+            self.summarized();
         }
         self.summary.map(|summary| summary.map(str::to_owned).map_err(str::to_owned)).transpose()
     }
@@ -238,11 +255,19 @@ impl Conversation for Turns {
             stop.cancel();
             std::future::pending::<()>().await;
         }
-        self.mid_turn_summary.or(self.summary).map(|summary| summary.map(str::to_owned).map_err(str::to_owned)).transpose()
+        let summary = self.mid_turn_summary.or(self.summary);
+        if matches!(summary, Some(Ok(_))) {
+            self.summarized();
+        }
+        summary.map(|summary| summary.map(str::to_owned).map_err(str::to_owned)).transpose()
     }
 
     fn rebuilt_prompt(&self) -> Option<Option<String>> {
         self.rebuilt.map(|rebuilt| Some(rebuilt.to_owned()))
+    }
+
+    fn live_cwd(&self) -> Option<AbsPath> {
+        self.live_cwd.clone()
     }
 }
 
@@ -258,6 +283,7 @@ impl Attachments for Turns {
         match reference {
             "stored" => Some(b"png".to_vec()),
             "note" => Some(b"# Notes\nplover".to_vec()),
+            "paste" => Some("padding ".repeat(400).into_bytes()),
             // No text: a PDF's bytes.
             "paper" => Some(b"%PDF-1.4\n\xff\xfe\x00".to_vec()),
             "stop" => {
@@ -320,6 +346,8 @@ struct Recorded {
     on_commit_steers: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// When set, `commit_steers` blocks prior to mutation until its `cancel` token fires (simulating a stalled actor).
     hold_commit_steers: AtomicBool,
+    /// The clock a commit and a text delta each move on: by `.1` and `.2` ms.
+    takes: Mutex<Option<(Arc<std::sync::atomic::AtomicI64>, i64, i64)>>,
     changed: Notify,
 }
 
@@ -328,6 +356,22 @@ struct Recorded {
 struct Surface(Arc<Recorded>, bool);
 
 impl Surface {
+    /// Each row the surface commits takes `commit_ms` of `clock`, and each text delta `delta_ms`.
+    fn takes(&self, clock: &Arc<std::sync::atomic::AtomicI64>, commit_ms: i64, delta_ms: i64) {
+        *self.0.takes.lock().unwrap() = Some((clock.clone(), commit_ms, delta_ms));
+    }
+
+    fn take(&self, of: impl Fn(&(Arc<std::sync::atomic::AtomicI64>, i64, i64)) -> i64) {
+        if let Some(takes) = self.0.takes.lock().unwrap().as_ref() {
+            takes.0.fetch_add(of(takes), Ordering::SeqCst);
+        }
+    }
+
+    /// The usage the turn reported.
+    fn usage(&self) -> TurnUsage {
+        self.events().into_iter().find_map(|event| if let Event::Usage(usage) = event { Some(usage) } else { None }).expect("the turn's usage")
+    }
+
     fn record(&self, event: Event) -> Result<(), RunError> {
         self.0.events.lock().unwrap().push(event);
         self.0.changed.notify_waiters();
@@ -411,6 +455,7 @@ impl TurnSurface for Surface {
     }
 
     async fn delta(&self, _item: ItemId, text: String) -> Result<(), RunError> {
+        self.take(|takes| takes.2);
         self.record(Event::Delta(text))
     }
 
@@ -443,6 +488,7 @@ impl TurnSurface for Surface {
             stop.cancel();
             return Err(RunError::Closed);
         }
+        self.take(|takes| takes.1);
         self.record(Event::Commit(item))
     }
 
@@ -1041,7 +1087,7 @@ impl World {
         let pictures = mixdog_acp::turn::Pictures { keep: turns.clone(), files: Arc::new(Files(self.opened.clone())), homes };
         let request = TurnRequest {
             thread: thread(),
-            cwd: self.cwd(),
+            cwd: turns.cwd.clone().unwrap_or_else(|| self.cwd()),
             stored,
             rules: rules.map(str::to_owned),
             input,
@@ -3157,6 +3203,11 @@ struct Tools {
     delivered: Arc<Delivered>,
     /// Lets a call of [`SLOW`] end.
     release: Arc<tokio::sync::Semaphore>,
+    /// The session's requests define [`DEFERRED_TOOL`] too, as once a fold of its prompt took the tool in.
+    lists_deferred: Arc<AtomicBool>,
+    /// The next reading of the session's tools never ends, and `listing_held` tells it began.
+    holds_listing: Arc<AtomicBool>,
+    listing_held: CancellationToken,
     /// Where the `task` tool's shell runtime keeps its logs.
     _logs: tempfile::TempDir,
 }
@@ -3175,7 +3226,19 @@ impl Tools {
         set.push(Arc::new(task_tool(logs.path(), &board)));
         set.push(Arc::new(LoadTool::new(pool.clone())));
         set.push(Arc::new(CallTool::new(pool.clone(), pool)));
-        Arc::new(Self { ran, seen: Seen::default(), set, processes, board, delivered, release, _logs: logs })
+        Arc::new(Self {
+            ran,
+            seen: Seen::default(),
+            set,
+            processes,
+            board,
+            delivered,
+            release,
+            lists_deferred: Arc::default(),
+            holds_listing: Arc::default(),
+            listing_held: CancellationToken::new(),
+            _logs: logs,
+        })
     }
 
     /// The calls of one turn whose approvals are asked on `surface`.
@@ -3237,7 +3300,12 @@ impl mixdog_agent::env::Clock for Zero {
 impl SessionTools for Tools {
     /// What a request of the bridge session sends: its directly defined tools, then `load_tool` and `call_tool`.
     async fn definitions(&self, _: &ThreadId) -> Result<Vec<ToolDefinition>, String> {
-        let sent = self.set.iter().map(|tool| tool.spec()).filter(|spec| spec.name != DEFERRED_TOOL);
+        if self.holds_listing.load(Ordering::SeqCst) {
+            self.listing_held.cancel();
+            std::future::pending::<()>().await;
+        }
+        let deferred = self.lists_deferred.load(Ordering::SeqCst);
+        let sent = self.set.iter().map(|tool| tool.spec()).filter(|spec| deferred || spec.name != DEFERRED_TOOL);
         Ok(sent
             .map(|spec| ToolDefinition {
                 name: spec.name.to_string(),
@@ -3294,6 +3362,87 @@ async fn the_agent_is_handed_the_sessions_tools_and_its_call_runs_in_the_session
     // The agent's system prompt ends with the word to prefer the session's tools.
     let end = within("the turn", world.prompt(&thread(), &Surface::default(), "whoami", None, CancellationToken::new())).await;
     assert!(completed_text(&end).contains(&format!("append=RULES\n\n{}", mixdog_acp::mcp::preference())), "{end:?}");
+}
+
+/// A turn of `text` on `world`'s agent, which runs the session's tools and reports its progress as the daemon's turns
+/// do, on `clock`: each row it commits takes 1 s of the clock and each piece of the agent's text 500 ms, and nothing
+/// else moves it but what the test does.
+async fn timed_turn(world: &World, tools: &Tools, surface: &Surface, clock: &Arc<std::sync::atomic::AtomicI64>, text: &str) -> TurnEnd {
+    surface.takes(clock, 1_000, 500);
+    let session = world.agents.session(&thread(), &world.preset, world.cwd(), None, Some("RULES".into())).await.expect("the agent starts");
+    let read = clock.clone();
+    let (progress, _) = tokio::sync::watch::channel(mixdog_core_run::run_host::progress::RunProgress::default());
+    let context = TurnContext {
+        now_ms: Arc::new(move || read.load(Ordering::SeqCst)),
+        calls: Some(tools.calls(surface)),
+        progress: Some(progress),
+        ..world.context(CancellationToken::new())
+    };
+    mixdog_acp::turn::run(&session, Arc::new(surface.clone()), Ask::Prompt(vec![json!({ "type": "text", "text": text })]), context).await
+}
+
+/// The time the pieces of the agent's text took on [`timed_turn`]'s clock.
+fn text_ms(surface: &Surface) -> u64 {
+    500 * surface.events().iter().filter(|event| matches!(event, Event::Delta(_))).count() as u64
+}
+
+/// The agent waits on a call of a Mixdog tool from its receipt to the send of its answer: the lookup of the tool and the
+/// commits of the call's row and of its result's are none of the agent's time. Here the agent calls at once, so its
+/// time is its text's after the answer.
+#[tokio::test]
+async fn a_call_of_a_mixdog_tool_is_out_of_the_agents_time_from_its_receipt() {
+    let (world, tools) = handing(&[]);
+    let (surface, clock) = (Surface::default(), Arc::new(std::sync::atomic::AtomicI64::new(0)));
+    let end = within("the turn", timed_turn(&world, &tools, &surface, &clock, r#"tool read {"path":"a.txt"}"#)).await;
+    assert!(completed_text(&end).starts_with("result:"), "{end:?}");
+    assert_eq!(surface.usage().request_ms, text_ms(&surface), "the agent had the turn for its text alone");
+}
+
+/// A plan the agent tells is no call it waits on: its time goes on through the plan's row and the plan's write into the
+/// session's step list, the turn's progress while that write runs included, to the call it makes 3 s after them. All
+/// the turn ran before that call is the agent's, and its text after the call's answer.
+#[tokio::test]
+async fn a_plan_the_agent_tells_leaves_its_time_running_to_its_next_call() {
+    let (world, tools) = handing(&[]);
+    let (surface, clock) = (Surface::default(), Arc::new(std::sync::atomic::AtomicI64::new(0)));
+    let running = timed_turn(&world, &tools, &surface, &clock, r#"plantool read {"path":"a.txt"}"#);
+    let works = async {
+        let planned = world.events.told("planned").await;
+        // The plan's write ended: its result's row is in.
+        surface.until(|events| events.iter().any(|event| matches!(event, Event::Commit(item) if item.role.as_deref() == Some("tool")))).await;
+        let called_at = clock.fetch_add(3_000, Ordering::SeqCst) + 3_000;
+        drop(planned);
+        called_at
+    };
+    let (end, called_at) = within("the turn", async { tokio::join!(running, works) }).await;
+    assert!(completed_text(&end).starts_with("result:"), "{end:?}");
+    assert_eq!(surface.usage().request_ms, called_at as u64 + text_ms(&surface), "the agent had the turn to its call, and for its text after it");
+}
+
+/// The same call made again of a Mixdog tool still running as a task is answered with that task, and the agent waits on
+/// that answer from the call's receipt as on any other: what the turn does before it sends it (the claim of the user's
+/// message it carries, 1 s here) is none of the agent's time, which goes on as the answer is sent.
+#[tokio::test]
+async fn a_call_made_again_of_a_tool_still_running_is_out_of_the_agents_time_until_its_answer_is_sent() {
+    let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
+    let call = format!(r#"tool {SLOW} {{"step":1}}"#);
+    let first = tools.prompt(&world, &Surface::default(), &call).await;
+    assert!(completed_text(&first).contains("task_id: "), "the call goes on as a task: {first:?}");
+
+    let (surface, clock) = (Surface::default(), Arc::new(std::sync::atomic::AtomicI64::new(0)));
+    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
+        queued_ids: vec![QueuedId::from("q-1")],
+        content: Content::Text("and the tests too".into()),
+        task_notification: false,
+    });
+    let claim = clock.clone();
+    *surface.0.on_commit_steers.lock().unwrap() = Some(Arc::new(move || {
+        claim.fetch_add(1_000, Ordering::SeqCst);
+    }));
+    let again = within("the call made again", timed_turn(&world, &tools, &surface, &clock, &call)).await;
+    let said = completed_text(&again);
+    assert!(said.contains("and the tests too"), "the answer carries the message: {said}");
+    assert_eq!(surface.usage().request_ms, text_ms(&surface), "the agent had the turn for its text alone");
 }
 
 #[tokio::test]
@@ -5867,7 +6016,7 @@ async fn a_failed_pasted_redirect_through_oauth_flows_cancels_the_login_and_rele
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a loopback listener");
     let port = listener.local_addr().expect("a port").port();
-    let page = format!("https://accounts.example/o/oauth2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Foauth2callback&state=st-1");
+    let page = format!("https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Foauth2callback&state=st-1");
     let world = World::official(&[("FAKE_AGENT_AUTH_PAGE", &page), ("FAKE_AGENT_AUTH_UNTIL", "signed-in-on-the-page")]);
     let flows = OAuthFlows::new(Duration::from_millis(DEFAULT_FLOW_TTL_MS), Arc::new(LoginFeeds::new(Arc::new(MockScopedFeeds::new(MockLimits::default())))));
 
@@ -6023,7 +6172,7 @@ async fn an_official_sign_in_runs_in_a_staging_home_and_its_success_replaces_the
 
     let login = within("the sign-in's start", world.agents.begin_login(&world.preset)).await.expect("the sign-in starts");
     let shown = login_state(login.as_ref(), |state| matches!(state, LoginState::Authorize { .. })).await;
-    assert_eq!(shown, LoginState::Authorize { url: "https://accounts.example/o/oauth2/auth?state=acp".into(), manual_url: None });
+    assert_eq!(shown, LoginState::Authorize { url: "https://accounts.google.com/o/oauth2/auth?state=acp".into(), manual_url: None });
     assert_eq!(login.provide(LoginInput::AuthorizationCode("a code".into())).await, Err(mixdog_core_api::domain::login::LoginError::InputNotExpected));
     assert!(!server.exited().is_cancelled() && credential_of(&world).as_deref() == Some("token"), "nothing changes before the sign-in succeeds");
     #[allow(clippy::disallowed_methods, reason = "the user signs in on the page")]
@@ -8621,53 +8770,209 @@ fn recorded(surface: &Surface) -> Stored {
 }
 
 /// A summary the turn stores (a compaction before the turn or in it, or the hand-over of the conversation to a new session)
-/// rebuilds Mixdog's prompt, and the next turn is asked with the rebuilt prompt: the session that goes on from the summary
-/// is opened under it, so the next turn goes on in that session, still running or reopened once its process is gone, and
+/// rebuilds Mixdog's prompt, and the next turn is asked with the rebuilt prompt, in the session's folder as it stands then,
+/// which a workspace move during the turn changed: the session that goes on from the summary is opened under that prompt
+/// in that folder, so the next turn goes on in that session, still running or reopened once its process is gone, and
 /// nothing is summarized again.
 #[tokio::test]
 async fn the_turn_after_a_summary_goes_on_in_the_session_opened_on_it() {
     const SUMMARY: &str = "EARLIER_SUMMARY";
     for case in ["before the turn", "mid-turn", "hand-over"] {
-        for released in [false, true] {
-            let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read")]));
-            let surface = Surface::default();
-            let end = match case {
-                "before the turn" => {
-                    let due = Some(mixdog_acp::runs::Due { used: 900, trigger: 800 });
-                    let turns = Turns { summary: Some(Ok(SUMMARY)), due, rebuilt: Some("REBUILT"), ..Turns::default() };
-                    let input = json!({ "role": "user", "content": "whoami" });
-                    within(case, world.serve_with(&surface, input, Some(held("sess-9")), Some("RULES"), "default", CancellationToken::new(), turns)).await
+        for moved in [false, true] {
+            for released in [false, true] {
+                let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read")]));
+                let worktree = world.dir.path().join("worktree");
+                #[allow(clippy::disallowed_methods, reason = "a test makes the folder the session moves to")]
+                std::fs::create_dir_all(&worktree).expect("the worktree");
+                let live_cwd = moved.then(|| AbsPath::new(&worktree).expect("an absolute worktree"));
+                let next_cwd = live_cwd.clone().unwrap_or_else(|| world.cwd());
+                let surface = Surface::default();
+                let end = match case {
+                    "before the turn" => {
+                        let due = Some(mixdog_acp::runs::Due { used: 900, trigger: 800 });
+                        let turns = Turns { summary: Some(Ok(SUMMARY)), due, rebuilt: Some("REBUILT"), live_cwd, ..Turns::default() };
+                        let input = json!({ "role": "user", "content": "whoami" });
+                        within(case, world.serve_with(&surface, input, Some(held("sess-9")), Some("RULES"), "default", CancellationToken::new(), turns)).await
+                    }
+                    "mid-turn" => {
+                        let turns = Turns {
+                            mid_turn_summary: Some(Ok(SUMMARY)),
+                            calls: Some(tools.calls(&surface)),
+                            auto_compact: true,
+                            rebuilt: Some("REBUILT"),
+                            live_cwd,
+                            ..Turns::default()
+                        };
+                        world.ask(&surface, "midcompact 260687 1048576 read shell", turns).await
+                    }
+                    _ => world.ask(&surface, "whoami", Turns { summary: Some(Ok(SUMMARY)), rebuilt: Some("REBUILT"), live_cwd, ..Turns::default() }).await,
+                };
+                let said = completed_text(&end);
+                let at = format!("{case}, moved={moved}, released={released}");
+                assert!(
+                    said.contains(SUMMARY) && said.contains("append=REBUILT"),
+                    "{at}: the session that goes on from the summary holds the rebuilt prompt: {said}"
+                );
+                assert_eq!(world.agents.running(&thread()).expect("the session's agent").cwd, next_cwd, "{at}: it is opened in the session's folder");
+                let stored = recorded(&surface);
+                let (opened, resumed) = (world.logged("session/new"), world.logged("session/resume"));
+                if released {
+                    world.agents.release(&thread());
                 }
-                "mid-turn" => {
-                    let turns = Turns {
-                        mid_turn_summary: Some(Ok(SUMMARY)),
-                        calls: Some(tools.calls(&surface)),
-                        auto_compact: true,
-                        rebuilt: Some("REBUILT"),
-                        ..Turns::default()
-                    };
-                    world.ask(&surface, "midcompact 260687 1048576 read shell", turns).await
-                }
-                _ => world.ask(&surface, "whoami", Turns { summary: Some(Ok(SUMMARY)), rebuilt: Some("REBUILT"), ..Turns::default() }).await,
-            };
-            let said = completed_text(&end);
-            assert!(said.contains(SUMMARY) && said.contains("append=REBUILT"), "{case}: the session that goes on from the summary holds the rebuilt prompt: {said}");
-            let stored = recorded(&surface);
-            let opened = world.logged("session/new");
-            if released {
-                world.agents.release(&thread());
-            }
 
-            let next = Surface::default();
-            let hand_overs = Arc::new(AtomicUsize::new(0));
-            let turns = Turns { summary: Some(Ok("SECOND_SUMMARY")), hand_over_calls: Some(hand_overs.clone()), ..Turns::default() };
-            let input = json!({ "role": "user", "content": "whoami" });
-            let end = within("the next turn", world.serve_with(&next, input, Some(stored.clone()), Some("REBUILT"), "default", CancellationToken::new(), turns)).await;
-            let said = completed_text(&end);
-            assert!(said.starts_with(&format!("session={} ", stored.session_id)), "{case}, released={released}: the next turn goes on in {stored:?}: {said}");
-            assert_eq!(world.logged("session/new"), opened, "{case}, released={released}: the next turn opens no session: {:?}", world.log());
-            assert_eq!(hand_overs.load(Ordering::SeqCst), 0, "{case}, released={released}: nothing is summarized again");
+                let next = Surface::default();
+                let hand_overs = Arc::new(AtomicUsize::new(0));
+                let turns = Turns { summary: Some(Ok("SECOND_SUMMARY")), hand_over_calls: Some(hand_overs.clone()), cwd: Some(next_cwd), ..Turns::default() };
+                let input = json!({ "role": "user", "content": "whoami" });
+                let end =
+                    within("the next turn", world.serve_with(&next, input, Some(stored.clone()), Some("REBUILT"), "default", CancellationToken::new(), turns))
+                        .await;
+                let said = completed_text(&end);
+                assert!(said.starts_with(&format!("session={} ", stored.session_id)), "{at}: the next turn goes on in {stored:?}: {said}");
+                assert_eq!(world.logged("session/new"), opened, "{at}: the next turn opens no session: {:?}", world.log());
+                if !released {
+                    assert_eq!(world.logged("session/resume"), resumed, "{at}: the next turn goes on in the running session: {:?}", world.log());
+                }
+                assert_eq!(hand_overs.load(Ordering::SeqCst), 0, "{at}: nothing is summarized again");
+            }
         }
+    }
+}
+
+/// A hand-over's summary whose fold moves the session's tools and not its prompt (a tool the session loaded joins the ones
+/// its requests define), for an agent that reads the tools once as its session opens: the session opened before it was
+/// listed the tools the fold replaced, so it is opened again and listed the folded ones, and the next turn goes on in it
+/// with nothing summarized again.
+#[tokio::test]
+async fn a_hand_over_whose_fold_moves_only_the_tools_leaves_the_session_the_next_turn_goes_on_in() {
+    let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_LISTS_AT_OPEN", "1")]));
+    let surface = Surface::default();
+    let folded = tools.lists_deferred.clone();
+    let on_summary: Arc<dyn Fn() + Send + Sync> = Arc::new(move || folded.store(true, Ordering::SeqCst));
+    let end = world.ask(&surface, "whoami", Turns { summary: Some(Ok("EARLIER_SUMMARY")), on_summary: Some(on_summary), ..Turns::default() }).await;
+    assert!(completed_text(&end).contains("EARLIER_SUMMARY"), "{end:?}");
+    let stored = recorded(&surface);
+    let opened = world.logged("session/new");
+
+    let next = Surface::default();
+    let hand_overs = Arc::new(AtomicUsize::new(0));
+    let turns = Turns { summary: Some(Ok("SECOND_SUMMARY")), hand_over_calls: Some(hand_overs.clone()), ..Turns::default() };
+    let input = json!({ "role": "user", "content": "whoami" });
+    let end = within("the next turn", world.serve_with(&next, input, Some(stored.clone()), Some("RULES"), "default", CancellationToken::new(), turns)).await;
+    let said = completed_text(&end);
+    assert!(said.starts_with(&format!("session={} ", stored.session_id)), "the next turn goes on in {stored:?}: {said}");
+    assert_eq!(world.logged("session/new"), opened, "the next turn opens no session: {:?}", world.log());
+    assert_eq!(hand_overs.load(Ordering::SeqCst), 0, "nothing is summarized again");
+}
+
+/// The session compacts before a turn as a provider's session does before a request: once the context the last turn left
+/// and what the turn's message adds reach the trigger, though the context alone is below it. The message adds what its
+/// prompt carries: a paste the session stored is sent as its text, and adds that. A message that leaves the context below
+/// the trigger is sent in the session as it is.
+#[tokio::test]
+async fn a_turn_whose_message_would_reach_the_trigger_compacts_before_it_is_sent() {
+    let long = json!(format!("whoami {}", "padding ".repeat(400)));
+    let pasted = json!([{ "type": "text", "attachmentRef": "paste", "filename": "paste.txt" }, { "type": "text", "text": "whoami" }]);
+    for (case, content, compacts) in [("a long message", long, true), ("a long paste", pasted, true), ("a short message", json!("whoami"), false)] {
+        let world = World::official(&[]);
+        let surface = Surface::default();
+        let turns =
+            Turns { summary: Some(Ok("EARLIER_SUMMARY")), auto_compact: true, last_context_tokens: Some(900), context_window: Some(1_000), ..Turns::default() };
+        let input = json!({ "role": "user", "content": content });
+        let end = within("the turn", world.serve_with(&surface, input, Some(held("sess-9")), Some("RULES"), "default", CancellationToken::new(), turns)).await;
+        let said = completed_text(&end);
+        assert_eq!(said.contains("EARLIER_SUMMARY"), compacts, "{case}: the turn's agent session starts on the summary only then: {said}");
+        assert_eq!(said.starts_with("session=sess-9 "), !compacts, "{case}: the stored session goes on only when nothing is compacted: {said}");
+    }
+}
+
+/// A stop pressed while the hand-over closes the session it replaces, and the agent never answers the close, ends the
+/// turn there: the session is not opened again, its process ends, and the conversation names no agent session.
+#[tokio::test]
+async fn a_stop_while_the_hand_over_closes_the_session_it_replaces_ends_the_turn_and_leaves_no_session() {
+    // The agent holds the close of the session opened under the prompt the hand-over replaces, and no other.
+    let world = World::new(&[("FAKE_AGENT_HOLDS_CLOSE", "RULES")]);
+    let surface = Surface::default();
+    let cancel = CancellationToken::new();
+    let turns = Turns { summary: Some(Ok("EARLIER_SUMMARY")), rebuilt: Some("REBUILT"), ..Turns::default() };
+    let input = json!({ "role": "user", "content": "whoami" });
+    let running = world.serve_with(&surface, input, None, Some("RULES"), "default", cancel.clone(), turns);
+    let stop = async {
+        world.logs("held session/close").await;
+        let handle = world.agents.running(&thread()).expect("the session being closed").connection.handle().clone();
+        cancel.cancel();
+        handle
+    };
+    let (end, handle) = within("the stop", async { tokio::join!(running, stop) }).await;
+    assert_eq!(end, TurnEnd::Interrupted);
+    world.exited(&handle).await;
+    assert!(world.agents.running(&thread()).is_none(), "no session is left open for the thread");
+    let recorded = surface.events().into_iter().any(|event| matches!(event, Event::Header(change) if change.set.contains_key(SESSION_KEY)));
+    assert!(!recorded, "the conversation names no agent session: {:?}", surface.events());
+}
+
+/// A stop pressed while the hand-over reads the session's tools, to tell whether the next turn goes on in the session, ends
+/// the turn there: the session is not opened again, its process ends, and the conversation names no agent session.
+#[tokio::test]
+async fn a_stop_while_the_hand_over_reads_the_sessions_tools_ends_the_turn_and_leaves_no_session() {
+    // The agent reads the tools as its session opens, so the hand-over compares them; the reading after the summary is
+    // stored never ends.
+    let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_LISTS_AT_OPEN", "1")]));
+    let surface = Surface::default();
+    let cancel = CancellationToken::new();
+    let holds = tools.holds_listing.clone();
+    let on_summary: Arc<dyn Fn() + Send + Sync> = Arc::new(move || holds.store(true, Ordering::SeqCst));
+    let turns = Turns { summary: Some(Ok("EARLIER_SUMMARY")), on_summary: Some(on_summary), ..Turns::default() };
+    let input = json!({ "role": "user", "content": "whoami" });
+    let running = world.serve_with(&surface, input, None, Some("RULES"), "default", cancel.clone(), turns);
+    let stop = async {
+        tools.listing_held.cancelled().await;
+        let handle = world.agents.running(&thread()).expect("the session being compared").connection.handle().clone();
+        cancel.cancel();
+        handle
+    };
+    let (end, handle) = within("the stop", async { tokio::join!(running, stop) }).await;
+    assert_eq!(end, TurnEnd::Interrupted);
+    world.exited(&handle).await;
+    assert!(world.agents.running(&thread()).is_none(), "no session is left open for the thread");
+    let recorded = surface.events().into_iter().any(|event| matches!(event, Event::Header(change) if change.set.contains_key(SESSION_KEY)));
+    assert!(!recorded, "the conversation names no agent session: {:?}", surface.events());
+}
+
+/// An agent that takes a changed prompt on a reopen (`Quirks::reopen_takes_prompt`) goes on in its session when Mixdog's
+/// prompt changed, running or reopened once its process is gone: the session is reopened under the new prompt and
+/// nothing is handed over. The shipped presets do not take one, and open a new session for it
+/// (`reused_session_with_changed_rules_digest_reopens_and_applies_new_rules`).
+#[tokio::test]
+async fn an_agent_that_takes_a_changed_prompt_on_a_reopen_goes_on_in_its_session_under_it() {
+    for released in [false, true] {
+        let world = World::build(&[], |preset, _| preset.quirks.reopen_takes_prompt = true);
+        let first = Surface::default();
+        let input = json!({ "role": "user", "content": "whoami" });
+        let end =
+            within("the first turn", world.serve_with(&first, input.clone(), None, Some("RULES-V1"), "default", CancellationToken::new(), Turns::default()))
+                .await;
+        assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+        let stored = recorded(&first);
+        let opened = world.logged("session/new");
+        if released {
+            world.agents.release(&thread());
+        }
+
+        let hand_overs = Arc::new(AtomicUsize::new(0));
+        let turns = Turns { summary: Some(Ok("SUMMARY")), hand_over_calls: Some(hand_overs.clone()), ..Turns::default() };
+        let next = Surface::default();
+        let end = within(
+            "the changed prompt's turn",
+            world.serve_with(&next, input, Some(stored.clone()), Some("RULES-V2"), "default", CancellationToken::new(), turns),
+        )
+        .await;
+        let said = completed_text(&end);
+        assert!(said.starts_with(&format!("session={} resumed=true ", stored.session_id)), "released={released}: the session goes on, reopened: {said}");
+        assert!(said.contains("append=RULES-V2"), "released={released}: under the new prompt: {said}");
+        assert_eq!(world.logged("session/new"), opened, "released={released}: no session is opened: {:?}", world.log());
+        assert_eq!(hand_overs.load(Ordering::SeqCst), 0, "released={released}: nothing is handed over");
+        assert_eq!(recorded(&next).prompt, Some(mixdog_acp::session::digest("RULES-V2")), "released={released}: the conversation records the new prompt");
     }
 }
 

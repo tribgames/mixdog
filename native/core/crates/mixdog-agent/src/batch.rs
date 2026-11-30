@@ -375,6 +375,12 @@ pub(crate) struct StepCalls {
     malformed: Vec<std::sync::OnceLock<bool>>,
 }
 
+impl StepCalls {
+    pub(crate) fn projected_name(&self, i: usize) -> Option<&str> {
+        self.calls.get(i).map(|call| call.name.as_str())
+    }
+}
+
 /// What the batch has made of a step's calls: the repeat guards hold the outcomes of the calls before `recorded`, and `runs`
 /// says of each call the batch has decided whether it runs. A step still streaming has neither.
 #[derive(Clone, Copy, Default)]
@@ -471,7 +477,9 @@ impl Run {
             answer_by: self.answer_by.clone(),
             native_pdf: self.provider.native_pdf(),
             sees_images: self.config.vision.as_ref().is_none_or(|vision| vision.sees_images(self.provider.id().as_str(), &self.model)),
-            computer_coordinate_space: self.computer_coordinate_space.unwrap_or_else(|| self.provider.computer_coordinate_space(&self.model)),
+            computer_coordinate_space: self
+                .computer_coordinate_space
+                .unwrap_or_else(|| self.provider.computer_coordinate_space(self.served_model.as_deref().unwrap_or(&self.model))),
         })
     }
 

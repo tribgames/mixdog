@@ -64,7 +64,7 @@ async fn capture(
         output: OutputMode::Separate,
         owner: ProcessOwner::Internal,
         time_limit: Some(PROBE_TIMEOUT),
-        active_process_limit: None,
+        no_child_processes: false,
     };
     processes.spawn(request).await.ok()?;
     let mut events = processes.subscribe_holding(&handle, None).ok()?;

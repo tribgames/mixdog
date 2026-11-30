@@ -270,11 +270,83 @@ impl Liveness {
     }
 }
 
+/// The session actor's single source of truth for pre-wait notification wakes of the running turn.
+/// `WakeHub` queries this through [`mixdog_tools::exec::QueuedWake`] rather than keeping a second copy of the queue.
+#[derive(Default)]
+pub(crate) struct SessionWake {
+    pub user_pending: bool,
+    /// Deliverable, durable completion notifications that the running turn will receive at its next
+    /// `PreSend` boundary (in queue order), as `(qid, task_id)`.
+    pub notifications: Vec<(String, Option<String>)>,
+    /// Queue ids of notifications that already released a wait (or whose task was acknowledged) during this turn.
+    pub consumed: HashSet<String>,
+    /// Queue ids of notifications the actor has already broadcast to active waits during this turn, tracked
+    /// separately from `consumed` so a sibling claiming a wake at wait entry cannot suppress broadcasting to
+    /// siblings that were already waiting.
+    pub broadcasted: HashSet<String>,
+    /// Task ids acknowledged via `task read`/`task wait` during this turn so their completion notice does not wake
+    /// another wait even if it lands slightly after acknowledgement.
+    pub acknowledged_tasks: HashSet<String>,
+}
+
+impl SessionWake {
+    pub fn reset(&mut self) {
+        self.user_pending = false;
+        self.notifications.clear();
+        self.consumed.clear();
+        self.broadcasted.clear();
+        self.acknowledged_tasks.clear();
+    }
+
+    pub fn take_queued(&mut self, waited_task_id: Option<&str>) -> Option<mixdog_tools::exec::WakeReason> {
+        if self.user_pending {
+            return Some(mixdog_tools::exec::WakeReason::UserInput);
+        }
+        let waited = waited_task_id.map(str::trim).filter(|id| !id.is_empty());
+        let found = self
+            .notifications
+            .iter()
+            .find(|(qid, task_id)| {
+                !self.consumed.contains(qid)
+                    && !task_id.as_deref().is_some_and(|id| self.acknowledged_tasks.contains(id))
+                    && (waited.is_none() || task_id.as_deref() != waited)
+            })
+            .cloned();
+        let (qid, task_id) = found?;
+        self.consumed.insert(qid);
+        Some(mixdog_tools::exec::WakeReason::Notification(task_id))
+    }
+
+    pub fn has_notification(&self) -> bool {
+        !self.user_pending
+            && self
+                .notifications
+                .iter()
+                .any(|(qid, task_id)| !self.consumed.contains(qid) && !task_id.as_deref().is_some_and(|id| self.acknowledged_tasks.contains(id)))
+    }
+
+    pub fn acknowledge(&mut self, task_id: &str) {
+        let id = task_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        self.acknowledged_tasks.insert(id.to_owned());
+        for (qid, tid) in &self.notifications {
+            if tid.as_deref() == Some(id) {
+                self.consumed.insert(qid.clone());
+                self.broadcasted.insert(qid.clone());
+            }
+        }
+    }
+}
+
 pub(crate) struct ControlCell {
     pub thread: ThreadId,
     /// The thread's [`Liveness`]: a control start's own when the thread was created from it. Every close below ends it.
     pub liveness: Arc<Liveness>,
     pub run: ArcSwapOption<ActiveRun>,
+    /// Pre-wait wake state owned by this session's actor and queried by `WakeHub`.
+    pub wake: Mutex<SessionWake>,
     /// Queue entries that exist (projected).
     pub queued: ArcSwap<HashSet<String>>,
     /// The same entries in queue order with their stored form (projected): what the pending

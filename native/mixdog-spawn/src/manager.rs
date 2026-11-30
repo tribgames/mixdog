@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::io::Read;
 use std::io::Write;
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::Mutex;
@@ -400,7 +399,6 @@ pub(crate) struct Proc {
     input: Option<Arc<InputQueue>>,
     life: Mutex<Life>,
     exit: OnceLock<ProcessExit>,
-    peak_active_processes: OnceLock<Option<NonZeroU32>>,
     done: watch::Sender<Option<bool>>,
     automatic_stop: Arc<Mutex<bool>>,
     exit_order: AtomicU64,
@@ -1176,7 +1174,6 @@ fn publish_exit(
         proc.feed.push_last_output(OutputStream::Pty, || hook(&exit));
     }
     proc.exit_order.store(inner.exit_counter.fetch_add(1, Ordering::AcqRel), Ordering::Release);
-    let _ = proc.peak_active_processes.set(proc.containment.peak_active_processes());
     let _ = proc.exit.set(exit);
     // The slot is free before the exit is announced, so a caller that saw the exit can spawn.
     inner.live.fetch_sub(1, Ordering::AcqRel);
@@ -1252,7 +1249,7 @@ fn launch_process(
     if !request.cwd.as_path().is_dir() {
         return Err(ProcessError::Io { os_code: Some(if cfg!(windows) { 3 } else { 2 }) });
     }
-    let containment = Containment::create(crate::contain::breakaway_ok(&request.owner), request.active_process_limit).map_err(|e| io_error(&e))?;
+    let containment = Containment::create(crate::contain::breakaway_ok(&request.owner), request.no_child_processes).map_err(|e| io_error(&e))?;
     let scope = match &request.owner {
         ProcessOwner::ComputerHelper { scope: Some(scope) } => Some(Arc::clone(&scope.0)),
         _ => None,
@@ -1291,7 +1288,6 @@ fn launch_process(
             finalized: false,
         }),
         exit: OnceLock::new(),
-        peak_active_processes: OnceLock::new(),
         done: watch::Sender::new(None),
         automatic_stop: Arc::clone(&inner.automatic_stop),
         exit_order: AtomicU64::new(0),
@@ -1977,10 +1973,6 @@ impl ProcessManager for LocalProcessManager {
     fn lower_priority(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
         self.inner.lookup(handle)?.lower_priority()
     }
-
-    fn peak_active_processes(&self, handle: &ProcessHandle) -> Option<NonZeroU32> {
-        self.inner.lookup(handle).ok()?.peak_active_processes.get().copied().flatten()
-    }
 }
 
 #[cfg(test)]
@@ -2166,7 +2158,7 @@ mod node_pty_exit {
                     output: OutputMode::Merged,
                     owner: ProcessOwner::Internal,
                     time_limit: None,
-                    active_process_limit: None,
+                    no_child_processes: false,
                 },
                 SpawnOptions {
                     on_exit: Some(Box::new(move |_| {
@@ -2312,7 +2304,7 @@ mod leftovers {
                 output: OutputMode::Merged,
                 owner: ProcessOwner::Internal,
                 time_limit: None,
-                active_process_limit: None,
+                no_child_processes: false,
             })
             .await
             .unwrap();
@@ -2378,7 +2370,7 @@ mod spawn_cancellable_tests {
             output: OutputMode::Separate,
             owner: ProcessOwner::Internal,
             time_limit: None,
-            active_process_limit: None,
+            no_child_processes: false,
         }
     }
 

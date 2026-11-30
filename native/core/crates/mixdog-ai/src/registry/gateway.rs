@@ -221,6 +221,12 @@ impl ProviderAdapter for ResponsesEngine {
     fn keepalive(&self) -> &KeepaliveSchedule {
         self.account.keepalive()
     }
+    fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
+        self.account.computer_coordinate_space(model)
+    }
+    fn served_model_may_change_coordinate_space(&self, model: &str) -> bool {
+        self.account.served_model_may_change_coordinate_space(model)
+    }
     /// `compatStreamRetryReporter` of the Responses send: `<name>:responses` (openai-compat-responses.mjs:319, :267;
     /// xAI's own send names the same, openai-compat-xai-send.mjs:154).
     fn retry_line(&self, _model: &str) -> Option<RetryLine> {
@@ -596,6 +602,9 @@ impl ProviderAdapter for GatewayAdapter {
     }
     fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
         self.account.computer_coordinate_space(model)
+    }
+    fn served_model_may_change_coordinate_space(&self, model: &str) -> bool {
+        self.account.served_model_may_change_coordinate_space(model)
     }
     /// The engine the model's route sends on declares what it takes: a Messages engine its own flags (OpenRouter takes
     /// a PDF there, DeepSeek no document at all), the Gemini engine a PDF, the Chat and Responses wires the provider's

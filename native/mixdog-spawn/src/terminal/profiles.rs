@@ -83,7 +83,7 @@ async fn wsl_distributions(manager: &LocalProcessManager, wsl: &Path, cwd: &Path
         output: OutputMode::Merged,
         owner: ProcessOwner::Internal,
         time_limit: Some(Duration::from_secs(3)),
-        active_process_limit: None,
+        no_child_processes: false,
     };
     if manager.spawn(request).await.is_err() {
         return Vec::new();

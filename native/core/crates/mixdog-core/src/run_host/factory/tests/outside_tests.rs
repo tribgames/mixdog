@@ -577,6 +577,31 @@ async fn an_agents_compaction_leaves_the_prompt_the_next_turn_is_asked_with() {
     assert_eq!(next.get("promptStable"), compacted.get("promptStable"), "the next turn is asked with the prompt the compaction left");
 }
 
+/// The fold a compaction of an agent's session takes can move the session's tools, which the agent's session that goes
+/// on from the summary is listed: the turn's calls run on the same tools, so a call of a tool the fold added runs in that
+/// turn, as one of the loop's request after its compaction would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_an_agents_compaction_folds_in_runs_in_the_same_turn() {
+    let call = ToolCall { id: "c1".into(), name: "list".into(), arguments: json!({ "path": "." }), native_type: None };
+    let agent = Arc::new(Agent { call: Some(call), ..Agent::default() });
+    let header = json!({ "provider": "outside", "model": "default", "promptIdentity": {}, "promptStable": "stable as written", "tools": [{ "name": "edit" }] });
+    let (world, id, handle) = on_agents_route(&agent, &[], header).await;
+    start_turn(&id, &handle, "go").await;
+    until(&world, &handle, "the first turn", || lock(&agent.results).len() == 1).await;
+    assert!(lock(&agent.results)[0].1, "a tool the session does not hold does not run: {:?}", lock(&agent.results));
+    *lock(&world.rebuilt_prompt) = Some("stable rebuilt".to_owned());
+    *lock(&world.folded_tools) = Some(json!([{ "name": "edit" }, { "name": "list" }]));
+    *lock(&world.rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "what was said before" })]);
+
+    let started =
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": "compact" } }), "op-2")).await.expect("turn/start");
+    assert!(matches!(started, Reply::Value(_)), "turn/start answers a value");
+    until(&world, &handle, "the compacting turn", || lock(&agent.results).len() == 2).await;
+    assert!(matches!(lock(&agent.compacted).as_slice(), [Ok(Some(_))]), "{:?}", lock(&agent.compacted));
+    let (text, failed) = lock(&agent.results)[1].clone();
+    assert!(!failed, "the call of the tool the fold added ran: {text}");
+}
+
 /// A turn on an agent's route whose agent cannot run now (signed out, not installed) is not the agent's: the route hops
 /// to its fallback before the turn's first request, as a route whose provider is not available does, with the agent's
 /// own refusal as the reason the hop records, and the turn runs on the fallback in the loop.

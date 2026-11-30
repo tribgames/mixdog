@@ -93,6 +93,7 @@ export function createCaptureEngine(host: CaptureEngineHost) {
   ): Promise<{
     payload: Record<string, unknown>;
     image?: { mimeType: string; data: string };
+    frame?: CaptureFrame;
   }> {
     const captureStartedAt = performance.now();
     const timings: Record<string, number> = {};

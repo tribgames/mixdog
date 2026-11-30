@@ -153,6 +153,61 @@ test('command: the text answer and an uploaded image come back as result and blo
   assert.equal(connection.requests[0][1].digest, result.imageBlob.digest);
 });
 
+test('command: structured frame metadata is forwarded with or without an uploaded image (file output)', async () => {
+  const connection = fakeConnection();
+  const windowFrame = {
+    id: 'frame-win-1',
+    width: 400,
+    height: 300,
+    kind: 'window',
+    sourceId: 'window:2',
+    windowId: 'hwnd:0x2',
+  };
+  const screenFrame = {
+    id: 'frame-scr-1',
+    width: 1200,
+    height: 800,
+    kind: 'screen',
+    sourceId: 'screen:0',
+    displayId: '0',
+  };
+  let nextAnswer = { ok: true, value: { text: 'window file frame', frame: windowFrame } };
+  const host = {
+    assertPublic() {},
+    answerBridgeCommand: async () => nextAnswer,
+  };
+  registerComputerCommand(connection, () => host, {
+    admit: () => ({ signal: new AbortController().signal, commit() {}, track() {}, trackUnfenced() {} }),
+  });
+
+  const fileWindow = await connection.serve('host/computer/command', {
+    sessionThreadId: 't',
+    command: { action: 'zoom', image_output: 'file' },
+  });
+  assert.equal(fileWindow.ok, true);
+  assert.equal(fileWindow.imageBlob, undefined);
+  assert.deepEqual(fileWindow.frame, windowFrame);
+  assert.equal(connection.requests.length, 0);
+
+  const bytes = Buffer.from('screen-bytes');
+  nextAnswer = {
+    ok: true,
+    value: {
+      text: 'screen inline frame',
+      image: { mimeType: 'image/jpeg', data: bytes.toString('base64') },
+      frame: screenFrame,
+    },
+  };
+  const inlineScreen = await connection.serve('host/computer/command', {
+    sessionThreadId: 't',
+    command: { action: 'screenshot', screen: 0 },
+  });
+  assert.equal(inlineScreen.ok, true);
+  assert.deepEqual(inlineScreen.frame, screenFrame);
+  assert.equal(inlineScreen.imageBlob.byteLength, bytes.length);
+  assert.equal(connection.requests.length, 1);
+});
+
 test('command: a failed answer is the result error; policy and a missing host refuse', async () => {
   const connection = fakeConnection();
   let host = commandHost({ ok: false, error: 'boom' }, { deny: (c) => c.session_id === 'internal' });

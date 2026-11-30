@@ -24,6 +24,10 @@ use super::computer_capture::read_command;
 use super::computer_command::text;
 use super::computer_frames::Frame;
 use super::computer_frames::FrameStore;
+use super::computer_frames::project_box_in_space;
+use super::computer_frames::project_point_in_space;
+use super::computer_frames::space_mismatch_message;
+use super::computer_frames::stale_frame_error;
 use super::computer_pixels::ComputerBlobs;
 use super::computer_pixels::DisplayOcr;
 use super::computer_pixels::check_shape;
@@ -58,9 +62,16 @@ fn integer(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 9e15).map(|f| f as i64))
 }
 
-/// `zoomRegionOf`: `[x0,y0,x1,y1]` in the frame's image coordinates.
-fn region_of(command: &Map<String, Value>) -> Result<[i64; 4], ComputerError> {
-    let invalid = || ComputerError::InvalidInput { reason: "zoom requires region [x0,y0,x1,y1] in frame_id image coordinates".into() };
+/// `zoomRegionOf`: `[x0,y0,x1,y1]` in the frame's declared coordinate space.
+fn region_of(command: &Map<String, Value>, space: CoordinateSpace) -> Result<[i64; 4], ComputerError> {
+    let invalid = || ComputerError::InvalidInput {
+        reason: match space {
+            CoordinateSpace::FramePixels => "zoom requires region [x0,y0,x1,y1] in frame_id image coordinates".into(),
+            CoordinateSpace::Normalized1000 => {
+                "zoom requires region [x0,y0,x1,y1] in normalized 0..999 coordinates (exclusive far edges x1,y1 up to 1000)".into()
+            }
+        },
+    };
     let items = command.get("region").and_then(Value::as_array).filter(|items| items.len() == 4).ok_or_else(invalid)?;
     let mut region = [0; 4];
     for (slot, item) in region.iter_mut().zip(items) {
@@ -98,10 +109,20 @@ fn physical_region_in_space(frame: &Frame, region: [i64; 4], space: CoordinateSp
             let fy0 = scaled(y0, frame.capture_height, 1000);
             let fx1 = scaled(x1, frame.capture_width, 1000);
             let fy1 = scaled(y1, frame.capture_height, 1000);
-            if x0 < 0 || y0 < 0 || x1 > 1000 || y1 > 1000 || fx1 - fx0 < MIN_REGION_EDGE || fy1 - fy0 < MIN_REGION_EDGE {
+            if x0 < 0
+                || y0 < 0
+                || x0 >= 1000
+                || y0 >= 1000
+                || x1 > 1000
+                || y1 > 1000
+                || x0 >= x1
+                || y0 >= y1
+                || fx1 - fx0 < MIN_REGION_EDGE
+                || fy1 - fy0 < MIN_REGION_EDGE
+            {
                 return Err(ComputerError::InvalidInput {
                     reason: format!(
-                        "zoom region [x0,y0,x1,y1] must be inside normalized 0..1000 space (at least 8x8 frame pixels); received [{x0},{y0},{x1},{y1}]"
+                        "zoom region [x0,y0,x1,y1] must use normalized 0..999 near edges with exclusive far edges up to 1000 (at least 8x8 frame pixels); received [{x0},{y0},{x1},{y1}]"
                     ),
                 });
             }
@@ -167,7 +188,7 @@ fn check_crop(result: &Map<String, Value>, region: Rect, image: (i64, i64)) -> R
 }
 
 /// `zoomFrame`: the crop's own frame, keeping the parent's window identity.
-fn zoom_frame(parent: &Frame, id: String, region: Rect, capture: (i64, i64)) -> Frame {
+fn zoom_frame(parent: &Frame, id: String, region: Rect, capture: (i64, i64), space: CoordinateSpace) -> Frame {
     Frame {
         id,
         window_id: parent.window_id.clone(),
@@ -178,13 +199,14 @@ fn zoom_frame(parent: &Frame, id: String, region: Rect, capture: (i64, i64)) -> 
         physical_height: region.height,
         capture_width: capture.0,
         capture_height: capture.1,
+        space,
         idle: parent.idle.clone(),
     }
 }
 
-/// `recognizeZoomText`: the crop's own text lines, whose boxes are already the zoom frame's pixels (the helper reports `ocr`).
+/// `recognizeZoomText`: the crop's own text lines, projected from the zoom frame's pixels into `space`.
 /// Unreadable text is a reason to keep the pixels, never to fail the crop.
-fn recognized_text(result: &Map<String, Value>) -> String {
+fn recognized_text(result: &Map<String, Value>, frame_size: (i64, i64), space: CoordinateSpace) -> String {
     let Some(ocr) = result.get("ocr").and_then(Value::as_object) else { return "\nOCR unavailable: recognition failed".into() };
     if let Some(error) = ocr.get("error").and_then(Value::as_str).filter(|error| !error.is_empty()) {
         return format!("\nOCR unavailable: {error}");
@@ -198,11 +220,30 @@ fn recognized_text(result: &Map<String, Value>) -> String {
         .iter()
         .map(|line| {
             let (x, y, width, height) = (number(line, "x"), number(line, "y"), number(line, "width"), number(line, "height"));
-            format!("[{x},{y} {width}x{height}] {}", line.get("text").and_then(Value::as_str).unwrap_or_default())
+            let text = line.get("text").and_then(Value::as_str).unwrap_or_default();
+            match space {
+                CoordinateSpace::FramePixels => format!("[{x},{y} {width}x{height}] {text}"),
+                CoordinateSpace::Normalized1000 => {
+                    if x.is_finite() && y.is_finite() && width.is_finite() && height.is_finite() {
+                        let [nx, ny, nw, nh] = project_box_in_space(x, y, width, height, 0, 0, frame_size.0, frame_size.1, frame_size.0, frame_size.1, space)
+                            .unwrap_or_else(|| {
+                                let (px, py) = project_point_in_space(x.round() as i64, y.round() as i64, frame_size.0, frame_size.1, space);
+                                [px, py, 1, 1]
+                            });
+                        format!("[{nx},{ny} {nw}x{nh}] {text}")
+                    } else {
+                        format!("[{x},{y} {width}x{height}] {text}")
+                    }
+                }
+            }
         })
         .collect();
     let language = ocr.get("language").and_then(Value::as_str).unwrap_or_default();
-    format!("\nOCR {} lines, language {language}; boxes are pixels in this frame:\n{}", rows.len(), rows.join("\n"))
+    let boxes_clause = match space {
+        CoordinateSpace::FramePixels => "boxes are pixels in this frame",
+        CoordinateSpace::Normalized1000 => "boxes are normalized 0..999 in this frame",
+    };
+    format!("\nOCR {} lines, language {language}; {boxes_clause}:\n{}", rows.len(), rows.join("\n"))
 }
 
 /// `captureZoom`: the region of a frame the backend holds, re-captured from the window's own surface and cut out; the crop is the
@@ -215,9 +256,12 @@ pub(super) async fn zoom(
 ) -> Result<Vec<ToolPart>, ComputerError> {
     let quality = bounded_integer(&command, "quality", DEFAULT_QUALITY, 0, 100, "quality")?;
     let max_width = bounded_integer(&command, "maxWidth", DEFAULT_MAX_WIDTH, MIN_MAX_WIDTH, MAX_MAX_WIDTH, "maxWidth")?;
-    let region = region_of(&command)?;
+    let region = region_of(&command, space)?;
     let frame_id = text(&command, "frame_id");
     let frame = backend.frames.lookup(Some(frame_id), Instant::now())?.ok_or_else(|| stale(&format!("unknown frame_id {frame_id} in this session")))?;
+    if frame.space != space {
+        return Err(stale_frame_error(space_mismatch_message(&frame.id, frame.space, space)));
+    }
     let physical = physical_region_in_space(&frame, region, space)?;
     let Some(window_id) = frame.window_id.as_deref() else {
         return Err(stale(&format!("exact capture source is unavailable ({})", frame.id)));
@@ -240,7 +284,7 @@ pub(super) async fn zoom(
     // The crop is the session's only frame from here (`framesBySession.clear()`, `rememberFrame`).
     let zoom_id = format!("frame-{}", uuid::Uuid::new_v4().simple());
     let [x0, y0, x1, y1] = region;
-    let recognized = if wants_ocr(&command) { recognized_text(&result) } else { String::new() };
+    let recognized = if wants_ocr(&command) { recognized_text(&result, size, space) } else { String::new() };
     let description = format!(
         "Zoom of {} region ({x0},{y0})-({x1},{y1}) ({}x{}, {bytes} bytes, {encoding}); frame_id={zoom_id}; {}{recognized}",
         frame.id,
@@ -250,16 +294,18 @@ pub(super) async fn zoom(
     );
     *ZOOM_BASE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((zoom_id.clone(), base));
     backend.frames.clear();
-    backend.frames.remember(zoom_frame(&frame, zoom_id, physical, size));
+    backend.frames.remember(zoom_frame(&frame, zoom_id, physical, size, space));
     parts[0] = ToolPart::Text(description);
     Ok(parts)
 }
 
-/// `recognizeZoomText`: the crop the desktop delivered is what the recognizer reads, so its boxes are the zoom frame's pixels.
+/// `recognizeZoomText`: the crop the desktop delivered is what the recognizer reads, so its boxes are projected from the zoom frame's pixels into `space`.
 async fn display_recognition(
     ocr: Option<&dyn DisplayOcr>,
     command: &Map<String, Value>,
     crop: &[u8],
+    frame_size: (i64, i64),
+    space: CoordinateSpace,
     cancel: &CancellationToken,
 ) -> Result<String, ComputerError> {
     if !wants_ocr(command) {
@@ -269,7 +315,7 @@ async fn display_recognition(
         return Ok("\nOCR unavailable: the display's pixels carry no text recognition".to_owned());
     }
     let language = command.get("ocr_language").and_then(Value::as_str);
-    Ok(recognized_text(&recognize(ocr, crop, language, DEFAULT_OCR_MAX_WORDS, cancel).await?))
+    Ok(recognized_text(&recognize(ocr, crop, language, DEFAULT_OCR_MAX_WORDS, cancel).await?, frame_size, space))
 }
 
 /// `captureZoom` over a display frame: the region of the display the frame was cut from, asked of the desktop at full resolution
@@ -300,9 +346,12 @@ pub(super) async fn zoom_display_in_space(
 ) -> Result<Vec<ToolPart>, ComputerError> {
     let quality = bounded_integer(&command, "quality", DEFAULT_QUALITY, 0, 100, "quality")?;
     let max_width = bounded_integer(&command, "maxWidth", DEFAULT_MAX_WIDTH, MIN_MAX_WIDTH, MAX_MAX_WIDTH, "maxWidth")?;
-    let region = region_of(&command)?;
+    let region = region_of(&command, space)?;
     let frame_id = text(&command, "frame_id");
     let frame = frames.lookup(Some(frame_id), Instant::now())?.ok_or_else(|| stale(&format!("unknown frame_id {frame_id} in this session")))?;
+    if frame.space != space {
+        return Err(stale_frame_error(space_mismatch_message(&frame.id, frame.space, space)));
+    }
     let source = frames.display_of(&frame.id).ok_or_else(|| stale(&format!("exact capture source is unavailable ({})", frame.id)))?;
     let physical = physical_region_in_space(&frame, region, space)?;
 
@@ -318,7 +367,7 @@ pub(super) async fn zoom_display_in_space(
     // The crop is the session's only frame from here (`framesBySession.clear()`, `rememberFrame`).
     let zoom_id = format!("frame-{}", uuid::Uuid::new_v4().simple());
     let [x0, y0, x1, y1] = region;
-    let recognized = display_recognition(ocr, &command, &pixels.bytes, cancel).await?;
+    let recognized = display_recognition(ocr, &command, &pixels.bytes, pixels.capture, space, cancel).await?;
     let encoding = if pixels.mime == "image/jpeg" { format!("JPEG quality {quality}") } else { "PNG".to_string() };
     let description = format!(
         "Zoom of {} region ({x0},{y0})-({x1},{y1}) ({}x{}, {} bytes, {encoding}); frame_id={zoom_id}; {}{recognized}",
@@ -334,7 +383,7 @@ pub(super) async fn zoom_display_in_space(
         width: u32::try_from(pixels.capture.0).ok(),
         height: u32::try_from(pixels.capture.1).ok(),
     };
-    frames.remember_display(zoom_frame(&frame, zoom_id, physical, pixels.capture), source);
+    frames.remember_display(zoom_frame(&frame, zoom_id, physical, pixels.capture, space), source);
     Ok(vec![ToolPart::Text(description), image])
 }
 
@@ -353,6 +402,7 @@ mod tests {
             physical_height: 200,
             capture_width: 200,
             capture_height: 100,
+            space: CoordinateSpace::FramePixels,
             idle: None,
         }
     }
@@ -382,9 +432,9 @@ mod tests {
             let message = reason(physical_region(&frame(), region).unwrap_err());
             assert!(message.starts_with("zoom region [x0,y0,x1,y1] must be at least 8x8 and inside frame 200x100; received ["), "{message}");
         }
-        assert!(region_of(&object(json!({"region":[0,0,10]}))).is_err());
-        assert!(region_of(&object(json!({"region":[0,0,10.5,10]}))).is_err());
-        assert_eq!(region_of(&object(json!({"region":[0,0,10.0,10]}))).unwrap(), [0, 0, 10, 10]);
+        assert!(region_of(&object(json!({"region":[0,0,10]})), CoordinateSpace::FramePixels).is_err());
+        assert!(region_of(&object(json!({"region":[0,0,10.5,10]})), CoordinateSpace::FramePixels).is_err());
+        assert_eq!(region_of(&object(json!({"region":[0,0,10.0,10]})), CoordinateSpace::FramePixels).unwrap(), [0, 0, 10, 10]);
     }
 
     #[test]
@@ -435,7 +485,7 @@ mod tests {
     #[test]
     fn the_crop_is_a_frame_of_its_own_in_the_parents_window() {
         let rect = Rect { x: -1905, y: 140, width: 62, height: 80 };
-        let zoom = zoom_frame(&frame(), "frame-z".into(), rect, (124, 160));
+        let zoom = zoom_frame(&frame(), "frame-z".into(), rect, (124, 160), CoordinateSpace::FramePixels);
         assert_eq!((zoom.window_id.as_deref(), zoom.origin_x, zoom.origin_y, zoom.physical_width, zoom.capture_width), (Some("hwnd:0x3"), -1905, 140, 62, 124));
         // A zoom of the zoom maps through the crop's own origin.
         let inner = physical_region(&zoom, [0, 0, 124, 160]).unwrap();
@@ -445,9 +495,12 @@ mod tests {
     #[test]
     fn recognized_lines_are_listed_in_the_frames_pixels() {
         let result = object(json!({"ocr":{"language":"en-US","lines":[{"x":1,"y":2,"width":30,"height":9,"text":"Save"}]}}));
-        assert_eq!(recognized_text(&result), "\nOCR 1 lines, language en-US; boxes are pixels in this frame:\n[1,2 30x9] Save");
-        assert_eq!(recognized_text(&object(json!({"ocr":{"lines":[]}}))), "\nOCR recognized no text in this region.");
-        assert_eq!(recognized_text(&object(json!({"ocr":{"error":"no engine"}}))), "\nOCR unavailable: no engine");
+        assert_eq!(
+            recognized_text(&result, (200, 100), CoordinateSpace::FramePixels),
+            "\nOCR 1 lines, language en-US; boxes are pixels in this frame:\n[1,2 30x9] Save"
+        );
+        assert_eq!(recognized_text(&object(json!({"ocr":{"lines":[]}})), (200, 100), CoordinateSpace::FramePixels), "\nOCR recognized no text in this region.");
+        assert_eq!(recognized_text(&object(json!({"ocr":{"error":"no engine"}})), (200, 100), CoordinateSpace::FramePixels), "\nOCR unavailable: no engine");
     }
 
     use super::super::computer_pixels::fakes::Blobs;
@@ -578,32 +631,66 @@ OCR 1 lines, language en-US; boxes are pixels in this frame:
 
     #[test]
     fn normalized_1000_zoom_maps_regions_states_convention_and_refuses_out_of_range() {
-        // Normalized [250, 500, 750, 1000] over physical 300x200 at (-1920, 100) maps to (-1845, 200, 150x100).
+        // Exclusive far edge 1000 is accepted: [250, 500, 750, 1000] over physical 300x200 at (-1920, 100) maps to (-1845, 200, 150x100).
         let rect = physical_region_in_space(&frame(), [250, 500, 750, 1000], CoordinateSpace::Normalized1000).unwrap();
         assert_eq!(rect, Rect { x: -1920 + 75, y: 100 + 100, width: 150, height: 100 });
+        let full = physical_region_in_space(&frame(), [0, 0, 1000, 1000], CoordinateSpace::Normalized1000).unwrap();
+        assert_eq!(full, Rect { x: -1920, y: 100, width: 300, height: 200 });
 
-        let bad = reason(physical_region_in_space(&frame(), [0, 0, 1050, 500], CoordinateSpace::Normalized1000).unwrap_err());
-        assert!(bad.contains("normalized 0..1000"), "{bad}");
+        // Refusal text agrees with the declared range: 0..999 near edges, exclusive far edges up to 1000.
+        for bad_region in [[0, 0, 1050, 500], [0, 0, 1001, 500], [1000, 0, 1000, 500]] {
+            let bad = reason(physical_region_in_space(&frame(), bad_region, CoordinateSpace::Normalized1000).unwrap_err());
+            assert!(bad.contains("0..999 near edges with exclusive far edges up to 1000"), "{bad}");
+        }
 
         let (desktop, blobs, frames) = display_world();
-        // Display frame physical 3000x1500 at (-3000, 0): region [100, 50, 300, 150] in frame pixels was (-2800, 100, 400x200).
-        // Normalized [67, 67, 200, 200] -> wait: match display_world's fixed mock reply (-2800, 100, 400x200):
-        // x0 = 200/3000 = 67 (67*3000/1000 = 201), better use an exact mock: (-3000 + 300, 0 + 150, 600x300) for [100, 100, 300, 300].
-        desktop.pixels.lock().unwrap().as_mut().unwrap()["source"] =
-            json!({"x": -2700, "y": 150, "width": 600, "height": 300, "scaleFactor": 2.0, "displayId": "7", "windowId": null});
-        desktop.pixels.lock().unwrap().as_mut().unwrap()["captureWidth"] = json!(600);
-        desktop.pixels.lock().unwrap().as_mut().unwrap()["captureHeight"] = json!(300);
-        let parts = run(zoom_display_in_space(
+        // Zooming a FramePixels display frame under Normalized1000 is refused as a space mismatch.
+        let mismatch = run(zoom_display_in_space(
             &desktop,
             &blobs,
             &frames,
             None,
-            object(json!({"frame_id":"frame-d","region":[100,100,300,300]})),
+            object(json!({"frame_id":"frame-d","region":[100,100,1000,1000]})),
+            CoordinateSpace::Normalized1000,
+            &CancellationToken::new(),
+        ))
+        .unwrap_err();
+        assert!(matches!(&mismatch, ComputerError::Failed { code, message } if code == "stale_frame" && message.contains("normalized_1000")), "{mismatch:?}");
+
+        // Re-issue the display frame in Normalized1000 so normalized zoom succeeds and binds the crop to Normalized1000.
+        let mut norm_shown = frames.lookup(Some("frame-d"), Instant::now()).unwrap().unwrap();
+        norm_shown.space = CoordinateSpace::Normalized1000;
+        let source = frames.display_of("frame-d").unwrap();
+        frames.remember_display(norm_shown, source);
+        // Display frame physical 3000x1500 at (-3000, 0): normalized [100, 100, 1000, 1000] -> (-2700, 150, 2700x1350).
+        desktop.pixels.lock().unwrap().as_mut().unwrap()["source"] =
+            json!({"x": -2700, "y": 150, "width": 2700, "height": 1350, "scaleFactor": 2.0, "displayId": "7", "windowId": null});
+        desktop.pixels.lock().unwrap().as_mut().unwrap()["captureWidth"] = json!(600);
+        desktop.pixels.lock().unwrap().as_mut().unwrap()["captureHeight"] = json!(300);
+        let reads = Reads(object(json!({
+            "language": "en-US",
+            "words": [],
+            "lines": [{"text": "Save", "x": 150, "y": 75, "width": 120, "height": 60}]
+        })));
+        let parts = run(zoom_display_in_space(
+            &desktop,
+            &blobs,
+            &frames,
+            Some(&reads),
+            object(json!({"frame_id":"frame-d","region":[100,100,1000,1000],"include_ocr":true})),
             CoordinateSpace::Normalized1000,
             &CancellationToken::new(),
         ))
         .unwrap();
         let ToolPart::Text(text) = &parts[0] else { panic!("text first") };
-        assert!(text.ends_with("; coordinates are normalized 0..999 in this frame (0,0 top-left to 999,999 bottom-right)"), "{text}");
+        assert!(text.contains(CoordinateSpace::Normalized1000.description_clause()), "{text}");
+        assert!(text.contains("OCR 1 lines, language en-US; boxes are normalized 0..999 in this frame:\n[250,250 200x200] Save"), "{text}");
+        assert!(!text.contains("boxes are pixels in this frame"), "{text}");
+
+        // The shown zoom OCR box centre (250+100=350, 250+100=350) maps to the exact same physical centre as frame pixel (210, 105) on 600x300.
+        let zoom_id = text.split("frame_id=").nth(1).unwrap().split(';').next().unwrap();
+        let mut click = object(json!({"action": "click", "x": 350, "y": 350, "frame_id": zoom_id}));
+        super::super::computer_frames::map_step_in_space(&frames, &mut click, CoordinateSpace::Normalized1000).unwrap();
+        assert_eq!((click["x"].as_i64().unwrap(), click["y"].as_i64().unwrap()), (-2700 + 945, 150 + 472));
     }
 }

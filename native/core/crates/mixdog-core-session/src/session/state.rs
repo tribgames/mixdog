@@ -311,16 +311,8 @@ mod tests {
         use mixdog_protocol::QuestionAnswer;
         use mixdog_protocol::ToolApprovalDecision;
 
-        let base_decision = ToolApprovalDecision {
-            approved: true,
-            reason: None,
-            answers: None,
-            reply: None,
-            response: None,
-            edited_args: None,
-            remember: None,
-            scope: None,
-        };
+        let base_decision =
+            ToolApprovalDecision { approved: true, reason: None, answers: None, reply: None, response: None, edited_args: None, remember: None, scope: None };
         let decided = |decision: ToolApprovalDecision| ApprovalResolution::Decided {
             decision,
             device: "Pixel 9".to_owned(),
@@ -329,11 +321,10 @@ mod tests {
         };
 
         // Reply-only answer.
-        let reply_only = approval_result("7", &decided(ToolApprovalDecision {
-            answers: Some(vec![None, None, None]),
-            reply: Some("ship it".to_owned()),
-            ..base_decision.clone()
-        }));
+        let reply_only = approval_result(
+            "7",
+            &decided(ToolApprovalDecision { answers: Some(vec![None, None, None]), reply: Some("ship it".to_owned()), ..base_decision.clone() }),
+        );
         assert_eq!(reply_only.id, crate::session::room_approval::card_id("7"));
         assert!(reply_only.approved);
         assert_eq!(reply_only.device, "Pixel 9");
@@ -343,19 +334,15 @@ mod tests {
 
         // Picks + reply answer.
         let pick = QuestionAnswer { selected: vec!["A".to_owned()], text: Some("custom".to_owned()) };
-        let both = approval_result("8", &decided(ToolApprovalDecision {
-            answers: Some(vec![Some(pick.clone()), None]),
-            reply: Some("note".to_owned()),
-            ..base_decision.clone()
-        }));
+        let both = approval_result(
+            "8",
+            &decided(ToolApprovalDecision { answers: Some(vec![Some(pick.clone()), None]), reply: Some("note".to_owned()), ..base_decision.clone() }),
+        );
         assert_eq!(both.answers, Some(vec![Some(pick.clone()), None]));
         assert_eq!(both.reply.as_deref(), Some("note"));
 
         // Picks-only answer omits reply on the wire.
-        let picks_only = approval_result("9", &decided(ToolApprovalDecision {
-            answers: Some(vec![Some(pick)]),
-            ..base_decision.clone()
-        }));
+        let picks_only = approval_result("9", &decided(ToolApprovalDecision { answers: Some(vec![Some(pick)]), ..base_decision.clone() }));
         let serialized = serde_json::to_value(&picks_only).unwrap();
         assert!(serialized.get("answers").is_some());
         assert!(serialized.get("reply").is_none());

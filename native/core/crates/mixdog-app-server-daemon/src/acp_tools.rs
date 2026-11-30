@@ -361,6 +361,10 @@ impl Conversation for Held {
     fn rebuilt_prompt(&self) -> Option<Option<String>> {
         self.0.rebuilt_prompt().map(|system| prompt_text(system.iter().map(mixdog_agent::message::AgentMessage::text)))
     }
+
+    fn live_cwd(&self) -> Option<mixdog_core_api::domain::common::AbsPath> {
+        self.0.live_cwd()
+    }
 }
 
 struct Stored {

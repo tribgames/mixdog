@@ -343,6 +343,10 @@ impl ProviderAdapter for HttpAdapter {
     fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
         mixdog_core_api::domain::computer::CoordinateSpace::for_model(model)
     }
+
+    fn served_model_may_change_coordinate_space(&self, _model: &str) -> bool {
+        true
+    }
 }
 
 /// A model endpoint on the test's clock, and the stall checks every lane that streams through the driver passes.

@@ -1162,6 +1162,64 @@ done
         assert!(!text.contains("captured again below"), "{text}");
     }
 
+    #[tokio::test]
+    async fn space_mismatch_on_frame_refuses_and_recaptures_window_in_current_space_while_allowing_ref() {
+        let manager = Arc::new(Answering::default());
+        let backend = ProcessComputerBackend::new(ComputerConfig::new("helper", "s1"), manager.clone());
+        let norm_frame = crate::desktop::computer_frames::Frame {
+            id: "frame-norm".into(),
+            window_id: Some("w1".into()),
+            related_window_ids: Some(vec!["w1".into()]),
+            origin_x: 0,
+            origin_y: 0,
+            physical_width: 1200,
+            physical_height: 800,
+            capture_width: 1200,
+            capture_height: 800,
+            space: CoordinateSpace::Normalized1000,
+            idle: None,
+        };
+        backend.frames.remember(norm_frame.clone());
+
+        // Switching to a pixel model and clicking x=750 on a Normalized1000 frame
+        // refuses with stale_frame and returns a fresh capture of w1 without sending any click to the helper.
+        let click = ComputerRequest {
+            action: ComputerAction::Act,
+            input: json!({ "window_id": "w1", "frame_id": "frame-norm", "actions": [{ "type": "click", "x": 750, "y": 200 }] }),
+        };
+        let parts = backend.run_in_space(click, CoordinateSpace::FramePixels, CancellationToken::new()).await.unwrap();
+        let ToolPart::Text(reply_text) = &parts[0] else { panic!("expected act JSON reply, got {parts:?}") };
+        let reply: Value = serde_json::from_str(reply_text).expect("act reply is JSON");
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(reply["stopped_reason"], "stale_frame", "{reply}");
+        assert_eq!(reply["code"], "stale_frame", "{reply}");
+        assert_eq!(reply["steps"][0]["code"], "stale_frame", "{reply}");
+        assert!(reply["steps"][0]["message"].as_str().unwrap_or_default().contains("normalized_1000"), "{reply}");
+        assert_eq!(reply["capture_after"]["ok"], true, "{reply}");
+        assert!(parts.iter().any(|p| matches!(p, ToolPart::Text(t) if t == "fresh")), "{parts:?}");
+        assert!(locked(&manager.lines).iter().all(|line| line["action"] != "sequence_step"), "{:?}", locked(&manager.lines));
+        assert!(locked(&manager.lines).iter().any(|line| line["action"] == "window_capture" && line["window_id"] == "w1"), "{:?}", locked(&manager.lines));
+
+        // Zoom against a frame from another space also refuses and recaptures w1.
+        backend.frames.remember(norm_frame.clone());
+        let zoom = ComputerRequest { action: ComputerAction::Capture, input: json!({ "mode": "zoom", "frame_id": "frame-norm", "region": [0, 0, 100, 100] }) };
+        let zoom_parts = backend.run_in_space(zoom, CoordinateSpace::FramePixels, CancellationToken::new()).await.unwrap();
+        let ToolPart::Text(zoom_refusal) = &zoom_parts[0] else { panic!("expected refusal text, got {zoom_parts:?}") };
+        assert!(zoom_refusal.starts_with("Error: stale_frame:") && zoom_refusal.contains("window w1 was captured again below"), "{zoom_refusal}");
+
+        // Element-ref action against the cross-space frame passes through to the helper with no refusal.
+        backend.frames.remember(norm_frame);
+        let by_ref = ComputerRequest {
+            action: ComputerAction::Act,
+            input: json!({ "window_id": "w1", "frame_id": "frame-norm", "actions": [{ "type": "click", "ref": "e1" }] }),
+        };
+        let by_ref_parts = backend.run_in_space(by_ref, CoordinateSpace::FramePixels, CancellationToken::new()).await.unwrap();
+        let ToolPart::Text(by_ref_text) = &by_ref_parts[0] else { panic!("expected act JSON reply, got {by_ref_parts:?}") };
+        let by_ref_reply: Value = serde_json::from_str(by_ref_text).expect("act reply is JSON");
+        assert_eq!(by_ref_reply["ok"], true, "{by_ref_reply}");
+        assert!(locked(&manager.lines).iter().any(|line| line["action"] == "sequence_step"), "{:?}", locked(&manager.lines));
+    }
+
     /// The readers of a helper with no desktop.
     fn readers(pending: &Pending) -> Readers {
         Readers {
@@ -1817,6 +1875,7 @@ done
             physical_height: 1080,
             capture_width: 960,
             capture_height: 540,
+            space: CoordinateSpace::FramePixels,
             idle: None,
         };
         backend.frames.remember_display(frame, DisplaySource { display_id: "12".into(), x: -1920, y: -200, width: 1920, height: 1080, scale_factor: 1.0 });
@@ -2345,7 +2404,7 @@ impl ProcessComputerBackend {
             // A cleanup run is bounded as Node's (`lifecycle-abort.ts` `ABORT_CLEANUP_TIMEOUT_MS`): a hung one is killed and
             // reads as unconfirmed, and never holds the turn or a sweep.
             time_limit: (!stdin_piped).then_some(ABORT_CLEANUP_TIME_LIMIT),
-            active_process_limit: None,
+            no_child_processes: false,
         })
     }
 
@@ -2774,7 +2833,13 @@ impl ProcessComputerBackend {
     }
 
     /// A single helper action: its result, settled against the windows it started from, shaped as the tool's reply.
-    async fn single(&self, action: &str, command: Map<String, Value>, space: CoordinateSpace, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+    async fn single(
+        &self,
+        action: &str,
+        command: Map<String, Value>,
+        space: CoordinateSpace,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ToolPart>, ComputerError> {
         let before = computer_settle::before(self, action, &command, cancel).await?;
         let asked = AUTO_CAPTURE_ACTIONS.contains(&action).then(|| command.clone());
         let mut result = self.call(command, cancel).await?;
@@ -2922,7 +2987,9 @@ impl ComputerBackend for ProcessComputerBackend {
         // A stale target or frame refused an input action on a window: the exact window is captured again (after the command's
         // admission slot and lane are given back) and returned with the refusal, so the next call acts on fresh refs.
         let Err(ComputerError::Failed { message, .. }) = &outcome else { return outcome };
-        let Some(window) = computer_recovery::recapture_window(request.action.wire_name(), &request.input, message) else { return outcome };
+        let window = computer_recovery::recapture_window(request.action.wire_name(), &request.input, message)
+            .or_else(|| self.stale_frame_recapture_window(&request, message));
+        let Some(window) = window else { return outcome };
         let capture = ComputerRequest { action: ComputerAction::Capture, input: json!({ "window_id": window }) };
         match self.run_admitted(capture, space, cancel).await {
             Ok(parts) => Ok(computer_recovery::refusal_with_capture(message, &window, parts)),
@@ -2958,6 +3025,29 @@ impl ComputerBackend for ProcessComputerBackend {
 }
 
 impl ProcessComputerBackend {
+    /// Window to recapture when a coordinate action (`act` or `capture mode="zoom"`) is refused as `stale_frame`
+    /// without naming `window_id` directly in the request input (e.g. a cross-space action citing only `frame_id`).
+    fn stale_frame_recapture_window(&self, request: &ComputerRequest, message: &str) -> Option<String> {
+        if computer_recovery::lead_code(message) != "stale_frame" {
+            return None;
+        }
+        let is_zoom = request.action == ComputerAction::Capture && request.input.get("mode").and_then(Value::as_str) == Some("zoom");
+        if request.action != ComputerAction::Act && !is_zoom {
+            return None;
+        }
+        if let Some(window) = request.input.get("window_id").and_then(Value::as_str).filter(|w| !w.is_empty()) {
+            return Some(window.to_owned());
+        }
+        let frame_id = request.input.get("frame_id").and_then(Value::as_str).filter(|id| !id.is_empty()).or_else(|| {
+            request
+                .input
+                .get("actions")
+                .and_then(Value::as_array)
+                .and_then(|actions| actions.iter().find_map(|step| step.get("frame_id").and_then(Value::as_str).filter(|id| !id.is_empty())))
+        })?;
+        self.frames.lookup(Some(frame_id), Instant::now()).ok().flatten().and_then(|frame| frame.window_id)
+    }
+
     /// One command from its admission to the helper's reply; `run` adds the recapture a stale refusal calls for.
     async fn run_admitted(&self, request: ComputerRequest, space: CoordinateSpace, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
         // Node's client reads the bridge's discovery file before it validates, probes or dispatches anything; the calls that
@@ -3050,13 +3140,13 @@ impl ProcessComputerBackend {
         computer_targets::resolve(self, &mut command, cancel).await?;
         // The person's pause parks a request outside the lane (`command-queue.ts`), so the other sessions are not queued behind it.
         let control = &self.shared.user_control;
-        if let Some(held) = control.park_before_lane(self, &command, cancel).await? {
+        if let Some(held) = control.park_before_lane_in_space(self, &command, space, cancel).await? {
             return Ok(held);
         }
         let kind = computer_lane::Kind::of(&command);
         let _lane = self.shared.lane.enter(kind, cancel).await?;
         // The person's hold on the desktop: a takeover refuses the command, a yield answers it, before anything is dispatched.
-        if let Some(held) = control.admit(self, &command, cancel).await? {
+        if let Some(held) = control.admit_in_space(self, &command, space, cancel).await? {
             return Ok(held);
         }
         let issued = command.clone();

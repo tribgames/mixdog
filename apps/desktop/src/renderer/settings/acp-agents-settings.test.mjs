@@ -815,6 +815,7 @@ test('cancelling or a failed step ends the sign-in at that step, the steps befor
   await act(async () => undefined);
   assert.deepEqual(signInStep(), ['Step 1 of 2', 'Google sign-in for Gemini models']);
   assert.equal(waitLine(), 'Failed');
+  assert.equal(signInDialog().querySelector('.error-notice-copy span')?.textContent, 'consent was denied');
   assert.equal(core.begun().length, 3);
   await act(async () => button(signInDialog(), 'Close').click());
   assert.equal(signInDialog(), null);
@@ -826,6 +827,128 @@ test('cancelling or a failed step ends the sign-in at that step, the steps befor
   assert.deepEqual(core.begun().at(-1), ['beginOAuthProviderLogin', ['acp-antigravity']]);
   assert.deepEqual(signInStep(), ['Step 1 of 2', 'Google sign-in for Gemini models']);
   assert.equal(fault(agentRow()), '');
+});
+
+test('a sign-in dialog distinguishes waiting for the sign-in page from finishing in the browser', async (t) => {
+  const core = signInCore();
+  await mount(t, acpAgents(true, official('signedOut', { canSignIn: true }), cli('signedOut', { canSignIn: true })), {
+    run: core.run,
+  });
+  await act(async () => button(agentRow(), 'Connect').click());
+  // Before the agent emits a sign-in URL, both dialog and row say we are starting the agent and waiting for its page.
+  assert.equal(waitLine(), 'Starting the agent and waiting for the sign-in page…');
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Starting the agent and waiting for the sign-in page…']);
+  assert.equal(signInDialog().querySelector('.settings-oauth-host'), null);
+
+  // Once the URL arrives, both switch to finishing sign-in in the browser alongside the host controls.
+  await act(async () => pushLogin('fs1', { flowId: 'fs1', state: 'pending', url: consentPage }));
+  assert.equal(waitLine(), 'Finish signing in in your browser.');
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Finish signing in in your browser.']);
+  assert.equal(signInDialog().querySelector('.settings-oauth-host')?.textContent, 'accounts.google.com');
+  await act(async () => button(signInDialog(), 'Cancel').click());
+});
+
+test('a sign-in whose agent process died keeps one short summary and puts stderr behind Show details', async (t) => {
+  const core = signInCore();
+  let beginError = null;
+  const run = async (capability, args) => {
+    if (capability === 'beginOAuthProviderLogin' && beginError) {
+      const error = beginError;
+      beginError = null;
+      throw error;
+    }
+    return core.run(capability, args);
+  };
+  await mount(t, acpAgents(true, official('signedOut', { canSignIn: true })), { run });
+  await act(async () => button(agentRow(), 'Connect').click());
+  const closedError = [
+    'the agent process ended: Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/v2/auth?client_id=c&state=st',
+    'Traceback (most recent call last):',
+    '  File "agy_acp_server.py", line 42',
+    'RuntimeError: unexpected stderr output',
+  ].join('\n');
+  await act(async () => pushLogin('fs1', { flowId: 'fs1', state: 'failed', error: closedError }));
+  assert.equal(waitLine(), 'Failed');
+  assert.equal(signInDialog().querySelector('.error-notice-copy span')?.textContent, 'the agent process ended');
+  const detailsButton = button(signInDialog(), 'Show details');
+  assert.ok(detailsButton, 'stderr output goes behind Show details');
+  assert.equal(signInDialog().querySelector('.error-notice-details'), null);
+  await act(async () => detailsButton.click());
+  assert.match(signInDialog().textContent, /RuntimeError: unexpected stderr output/);
+  await act(async () => button(signInDialog(), 'Close').click());
+  // Closing the dialog keeps only the same short summary on the row, never the agent's stderr.
+  assert.equal(fault(agentRow()), 'Sign-in failed: the agent process ended');
+  assert.doesNotMatch(agentRow().textContent, /Traceback|RuntimeError|agy_acp_server|accounts\.google\.com/);
+
+  // A start-time process failure thrown before a flow exists uses the same short summary on dialog and row.
+  beginError = new Error(closedError);
+  await act(async () => button(agentRow(), 'Retry').click());
+  assert.equal(signInDialog().querySelector('.error-notice-copy span')?.textContent, 'the agent process ended');
+  assert.equal(signInDialog().querySelector('.error-notice-details'), null);
+  const startDetails = button(signInDialog(), 'Show details');
+  assert.ok(startDetails, 'start failure stderr stays behind Show details');
+  await act(async () => startDetails.click());
+  assert.match(signInDialog().textContent, /RuntimeError: unexpected stderr output/);
+  await act(async () => button(signInDialog(), 'Close').click());
+  assert.equal(fault(agentRow()), 'Sign-in failed: the agent process ended');
+  assert.doesNotMatch(agentRow().textContent, /Traceback|RuntimeError|agy_acp_server|accounts\.google\.com/);
+
+  // Short single-line reason stays directly in the summary without a redundant Show details toggle.
+  await act(async () => button(agentRow(), 'Retry').click());
+  await act(async () => pushLogin('fs2', { flowId: 'fs2', state: 'failed', error: 'consent was denied' }));
+  assert.equal(signInDialog().querySelector('.error-notice-copy span')?.textContent, 'consent was denied');
+  assert.equal(button(signInDialog(), 'Show details'), undefined);
+  await act(async () => button(signInDialog(), 'Close').click());
+  assert.equal(fault(agentRow()), 'Sign-in failed: consent was denied');
+});
+
+test('after pasting the redirect address, the wait line does not keep asking to finish in the browser', async (t) => {
+  let completeAnswer = Promise.withResolvers();
+  const run = async (capability, args) => {
+    if (capability === 'beginOAuthProviderLogin') {
+      return { flowId: 'fp1', provider: args[0], url: consentPage, state: 'pending', manualCodeSupported: true };
+    }
+    if (capability === 'completeOAuthProviderLogin') return completeAnswer.promise;
+    return {};
+  };
+  await mount(t, acpAgents(true, official('signedOut', { canSignIn: true })), { run });
+  await act(async () => button(agentRow(), 'Connect').click());
+  assert.equal(waitLine(), 'Finish signing in in your browser.');
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Finish signing in in your browser.']);
+
+  // Submitting a pasted address switches both the dialog and row back to the pre-change generic wait while pending.
+  const form = signInDialog().querySelector('.settings-oauth-code');
+  form.querySelector('input[name="code"]').value = 'http://127.0.0.1:4321/callback?code=ok';
+  await act(async () => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  assert.equal(waitLine(), 'Waiting…');
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Waiting…']);
+
+  // Still pending after completeOAuthProviderLogin resolves: both stay on Waiting… until settling.
+  await act(async () => completeAnswer.resolve({ flowId: 'fp1', state: 'pending', manualCodeSupported: true }));
+  assert.equal(waitLine(), 'Waiting…');
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Waiting…']);
+
+  // Once settling starts, both switch to the settling label.
+  await act(async () => pushLogin('fp1', { flowId: 'fp1', state: 'pending', url: consentPage, settling: true }));
+  assert.equal(waitLine(), 'Signed in. Reading the models…');
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Signed in. Reading the models…']);
+
+  // If a pasted address is rejected, the error is shown and the browser prompt returns on both dialog and row.
+  await act(async () => button(signInDialog(), 'Close').click());
+  completeAnswer = Promise.withResolvers();
+  await act(async () => pushLogin('fp1', { flowId: 'fp1', state: 'cancelled' }));
+  await act(async () => button(agentRow(), 'Connect').click());
+  assert.equal(waitLine(), 'Finish signing in in your browser.');
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Finish signing in in your browser.']);
+  const retryForm = signInDialog().querySelector('.settings-oauth-code');
+  retryForm.querySelector('input[name="code"]').value = 'not-a-redirect';
+  await act(async () => retryForm.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  assert.equal(waitLine(), 'Waiting…');
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Waiting…']);
+  await act(async () => completeAnswer.reject(new Error('pasted sign-in url is invalid')));
+  assert.equal(waitLine(), 'Finish signing in in your browser.');
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Finish signing in in your browser.']);
+  await act(async () => button(signInDialog(), 'Cancel').click());
 });
 
 test('a sign-in done while the core reads its models says so, and closing it then goes on to the next step', async (t) => {
@@ -879,7 +1002,7 @@ test('Sign in opens the page the core hands over, takes the code, and can be can
   assert.deepEqual(words(agentRow()), ['Signed out', 'Sign in to use Antigravity here.']);
   await act(async () => button(agentRow(), 'Connect').click());
   assert.deepEqual(calls.at(-1), ['beginOAuthProviderLogin', ['acp-antigravity']]);
-  assert.deepEqual(words(agentRow()), ['Signing in…', 'Finish signing in in your browser.']);
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Starting the agent and waiting for the sign-in page…']);
   // No look again (which updates the CLI) while the CLI's own sign-in runs; the dialog names no OAuth.
   assert.equal(agentRow().querySelector('button'), null);
   const signIn = document.querySelector('.settings-oauth-dialog');
@@ -892,6 +1015,7 @@ test('Sign in opens the page the core hands over, takes the code, and can be can
   const before = opened.length;
   await act(async () => pushLogin('f1', { flowId: 'f1', state: 'pending', url: page, manualCodeSupported: true }));
   assert.deepEqual(opened.slice(before), [page]);
+  assert.deepEqual(words(agentRow()), ['Signing in…', 'Finish signing in in your browser.']);
 
   const form = document.querySelector('.settings-oauth-code');
   form.querySelector('input[name="code"]').value = 'ABCD-1234';

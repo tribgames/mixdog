@@ -165,6 +165,8 @@ pub struct ResponsesDecoder {
     compat: bool,
     /// `state.model`: the model the response named (`response.created`, a terminal frame).
     model: Option<String>,
+    /// Model last emitted through [`StreamEvent::ServedModel`], so early publication is not duplicated on completion.
+    served_emitted: Option<String>,
     /// The runtime label Node prefixes to a stream error (`errLabel`, `httpLabel`, the compatible route's
     /// `<provider>:responses`); empty: no prefix.
     label: String,
@@ -490,6 +492,7 @@ impl ResponsesDecoder {
             reasoning_ids: HashSet::new(),
             compat: false,
             model: None,
+            served_emitted: None,
             label: String::new(),
             content: String::new(),
             listed: Vec::new(),
@@ -686,6 +689,21 @@ impl ResponsesDecoder {
         }
     }
 
+    fn note_served_model(&mut self, model: &str, out: &mut Vec<StreamEvent>) {
+        if model.is_empty() {
+            return;
+        }
+        if self.model.is_none() {
+            self.model = Some(model.to_owned());
+        }
+        if let Some(current) = self.model.as_deref()
+            && self.served_emitted.as_deref() != Some(current)
+        {
+            self.served_emitted = Some(current.to_owned());
+            out.push(StreamEvent::ServedModel(current.to_owned()));
+        }
+    }
+
     // events
 
     fn handle(&mut self, event: &Value, out: &mut Vec<StreamEvent>) -> Result<(), ProviderError> {
@@ -699,7 +717,7 @@ impl ResponsesDecoder {
                     self.outcome.response_id = Some(id.to_owned());
                 }
                 if let Some(model) = event.get("response").map(|r| str_of(r, "model")).filter(|m| !m.is_empty()) {
-                    self.model = Some(model.to_owned());
+                    self.note_served_model(model, out);
                 }
             }
             "codex.rate_limits" => out.push(StreamEvent::ProviderKeepalive),
@@ -1146,6 +1164,7 @@ impl ResponsesDecoder {
 
     fn completed(&mut self, event: &Value, out: &mut Vec<StreamEvent>, report: bool) -> Result<(), ProviderError> {
         let response = event.get("response").unwrap_or(&Value::Null);
+        self.note_served_model(str_of(response, "model"), out);
         // The bundle's progress is reported once; a bundle that reported nothing is a `semantic` boundary.
         let mut reported = false;
         if let Some(output) = response.get("output").and_then(Value::as_array) {
@@ -1192,12 +1211,7 @@ impl ResponsesDecoder {
                 out.push(StreamEvent::FinalContent(output_text));
             }
         }
-        if self.model.is_none() {
-            self.model = Some(str_of(response, "model").to_owned()).filter(|m| !m.is_empty());
-        }
-        if let Some(model) = &self.model {
-            out.push(StreamEvent::ServedModel(model.clone()));
-        }
+        self.note_served_model(str_of(response, "model"), out);
         self.search_sources(response, out);
         let service_tier = self.reported_tier(response);
         if !self.outcome.output_items.is_empty() {
@@ -1631,5 +1645,39 @@ mod split_read_tests {
         ]);
         assert!(events.iter().any(|e| matches!(e, StreamEvent::ToolCallDone(c) if c.id == "call_1")), "{events:?}");
         assert!(error.exposure.tool_dispatched);
+    }
+
+    #[test]
+    fn served_model_is_published_before_first_dispatchable_tool_call() {
+        let call = json!({ "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "computer", "arguments": "{\"action\":\"capture\"}" });
+        // Case 1: response.created names the served model before output_item.done dispatches the call.
+        let frames_created = [
+            json!({ "type": "response.created", "response": { "id": "resp_1", "model": "google/gemini-2.5-pro" } }),
+            json!({ "type": "response.output_item.added", "output_index": 0, "item": call }),
+            json!({ "type": "response.output_item.done", "output_index": 0, "item": call }),
+            json!({ "type": "response.completed", "response": { "id": "resp_1", "model": "google/gemini-2.5-pro", "output": [call] } }),
+        ];
+        let text: String = frames_created.iter().map(frame).collect();
+        let (events, err) = read(&[text.as_bytes()]);
+        assert!(err.is_none(), "{err:?}");
+        let served: Vec<usize> =
+            events.iter().enumerate().filter_map(|(i, e)| matches!(e, StreamEvent::ServedModel(m) if m == "google/gemini-2.5-pro").then_some(i)).collect();
+        let tool_done = events.iter().position(|e| matches!(e, StreamEvent::ToolCallDone(c) if c.name == "computer")).expect("ToolCallDone");
+        assert_eq!(served.len(), 1, "ServedModel must be emitted once: {events:?}");
+        assert!(served[0] < tool_done, "ServedModel must precede ToolCallDone: {events:?}");
+
+        // Case 2: response.created omits model; response.completed carries both model and bundled function_call.
+        let frames_bundle = [
+            json!({ "type": "response.created", "response": { "id": "resp_2" } }),
+            json!({ "type": "response.completed", "response": { "id": "resp_2", "model": "google/gemini-2.5-pro", "output": [call] } }),
+        ];
+        let text2: String = frames_bundle.iter().map(frame).collect();
+        let (events2, err2) = read(&[text2.as_bytes()]);
+        assert!(err2.is_none(), "{err2:?}");
+        let served2: Vec<usize> =
+            events2.iter().enumerate().filter_map(|(i, e)| matches!(e, StreamEvent::ServedModel(m) if m == "google/gemini-2.5-pro").then_some(i)).collect();
+        let tool_done2 = events2.iter().position(|e| matches!(e, StreamEvent::ToolCallDone(c) if c.name == "computer")).expect("ToolCallDone");
+        assert_eq!(served2.len(), 1, "ServedModel must be emitted once: {events2:?}");
+        assert!(served2[0] < tool_done2, "ServedModel must precede bundled ToolCallDone: {events2:?}");
     }
 }

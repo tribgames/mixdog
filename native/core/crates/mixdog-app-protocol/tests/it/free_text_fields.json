@@ -2799,6 +2799,7 @@
     "answer host/computer/appInput /effect",
     "answer host/computer/appInput /evidence/focusedRole",
     "answer host/computer/appWindows /windows/*/kind",
+    "answer host/computer/command /frame/kind",
     "answer host/computer/cursorPrepare /state",
     "answer host/computer/foregroundLease /answer",
     "answer host/computer/foregroundLease /kind",
@@ -3830,6 +3831,10 @@
    "fields": [
     "answer host/computer/appWindows /windows/*/displayId",
     "answer host/computer/appWindows /windows/*/windowId",
+    "answer host/computer/command /frame/displayId",
+    "answer host/computer/command /frame/id",
+    "answer host/computer/command /frame/sourceId",
+    "answer host/computer/command /frame/windowId",
     "answer host/computer/command /imageBlob/digest",
     "answer host/computer/displays /*/id",
     "answer host/computer/internalWindows /windowIds/*",

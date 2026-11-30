@@ -119,6 +119,10 @@ impl ProviderAdapter for ResponsesAdapter {
         self.inner.computer_coordinate_space(model)
     }
 
+    fn served_model_may_change_coordinate_space(&self, _model: &str) -> bool {
+        true
+    }
+
     fn native_documents(&self) -> Option<bool> {
         self.inner.native_documents()
     }

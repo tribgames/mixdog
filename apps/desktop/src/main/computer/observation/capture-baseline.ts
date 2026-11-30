@@ -12,6 +12,10 @@ export interface CaptureBaseline {
 /** The read parameters two captures must share before one can stand as the
  *  other's baseline, for both the change summary and the observation delta. */
 export function captureBaselineKey(command: ComputerCommand, mode: CaptureMode, totalElementBudget: number): string {
+  const space =
+    typeof command.coordinate_space === 'string' && command.coordinate_space.length > 0
+      ? command.coordinate_space
+      : 'frame';
   return JSON.stringify({
     mode,
     query: command.query ?? null,
@@ -21,6 +25,7 @@ export function captureBaselineKey(command: ComputerCommand, mode: CaptureMode, 
     include_structure: command.include_structure ?? null,
     max_elements: totalElementBudget,
     continuation: command.continuation ?? null,
+    ...(space !== 'frame' ? { coordinate_space: space } : {}),
   });
 }
 

@@ -50,6 +50,10 @@ pub struct Quirks {
     /// The object path, under `agentCapabilities._meta` where the agent advertises it and under
     /// the new session's `_meta` where the client sends it, of a system prompt appendix.
     pub system_prompt_append: Option<Vec<String>>,
+    /// A reopen ([`Self::reopen`]) that sends a changed appendix ([`Self::system_prompt_append`]) has the agent run
+    /// under it in place of the one its session held: the session goes on through a change of Mixdog's prompt. Off,
+    /// a changed prompt opens a new session, which the conversation is handed over to.
+    pub reopen_takes_prompt: bool,
     /// A reply can start with no prompt open (a finished background command wakes the agent):
     /// such a reply gets a turn of its own, which ends at the reply's `usage_update`.
     pub replies_without_prompt: bool,
@@ -294,12 +298,13 @@ pub enum UsageReport {
     Command {
         args: Vec<String>,
         /// Variables the report runs without so a failed token refresh prints its link instead of opening a browser
-        /// (Linux: `DISPLAY` and `WAYLAND_DISPLAY`; macOS stays as it is).
+        /// (Linux: `DISPLAY` and `WAYLAND_DISPLAY`; macOS stays as it is because `agy`'s keychain read runs
+        /// `/usr/bin/security` as a child process).
         env_remove: Vec<String>,
-        /// Prevent the CLI itself from starting another process on Windows: upkeep caps the job at
-        /// the peak concurrent non-console-host process count observed during the CLI's `--version`
-        /// run (1 for a direct executable, N for a launcher that wraps the CLI, defaulting to 1 when
-        /// unobserved), preventing a failed refresh from launching a browser; macOS stays as it is.
+        /// Start the report as a single process that can start no other process on Windows: a job object
+        /// active-process limit of 1 (with known on-disk launchers such as Scoop `.shim` files resolved
+        /// to their real executable in upkeep), preventing a failed refresh from launching a browser.
+        /// macOS stays as it is because `agy`'s keychain read runs `/usr/bin/security` as a child process.
         no_child_processes: bool,
     },
     /// Another preset's report: reads the shared account's quota through the preset whose id is `preset_id`.
@@ -424,10 +429,17 @@ fn antigravity_installed_at() -> Vec<Location> {
     found
 }
 
-/// What a Python agent's `webbrowser` runs in place of a browser (`BROWSER`): it takes the page and exits 0, so no other
-/// browser is tried. The `%s` has it read as a command line.
-fn no_browser() -> String {
-    if cfg!(windows) { "cmd /d /c exit 0 %s" } else { "true %s" }.to_owned()
+/// Environment variables for Google's official ACP server: keep its sign-in in its own home file, and point Python's
+/// `webbrowser` (`BROWSER`) at Mixdog's own helper subcommand so no shell or system browser runs and the URL is written
+/// directly to stderr behind a marker. When this executable's path cannot be expressed for `webbrowser`, `BROWSER` is
+/// still set to a non-shell no-op executable so the agent never opens a system or console browser, while the agent's
+/// own link line stays the URL source.
+fn antigravity_env() -> Vec<(String, String)> {
+    let browser = crate::login::current_browser_env();
+    if let Some(reason) = browser.fallback_reason {
+        mixdog_rt::node_stderr!("[acp.login] preset=antigravity stage=browser_fallback reason={}", reason.as_str());
+    }
+    vec![("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()), ("BROWSER".into(), browser.value)]
 }
 
 /// The model ids of Google's own models in Antigravity's list: Google's official ACP server runs them, and offers no
@@ -442,6 +454,9 @@ fn antigravity_quirks() -> Quirks {
         // Its `session/load` replays past tool calls.
         reopen: Reopen::Resume,
         system_prompt_append: Some(vec!["antigravity".into(), "systemPrompt".into(), "append".into()]),
+        // agy 1.5.20 keeps the appendix its `session/new` was given and runs a resume's beside it (each resume's in
+        // place of the last resume's): reopened under a changed prompt, it would hold the old and the new one.
+        reopen_takes_prompt: false,
         replies_without_prompt: true,
         mcp_tool_name: Some("mcp_{server}_{tool}".into()),
         // 1.5.16 ends every call of a tool of a server `session/new` names after exactly 3 minutes ("timed out after
@@ -514,7 +529,7 @@ pub fn builtin() -> Vec<AgentPreset> {
         // Its sign-in is kept in a file of its home, not in the system's keychain entry every other client of Google shares.
         // It opens no browser: a check or a sign-out that meets a sign-in it asks for shows nothing, a terminal browser
         // never holds it, and the sign-in's page is opened by the window that asked for it, on whichever machine it is.
-        env: vec![("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()), ("BROWSER".into(), no_browser())],
+        env: antigravity_env(),
         // The build whose settings and answers this preset was measured on.
         minimum_version: Version::new(1, 5, 2),
         quirks: Quirks {
@@ -604,10 +619,10 @@ pub fn builtin() -> Vec<AgentPreset> {
         }),
         // The `/usage` command in print mode: the account's quota as data, with no turn.
         // On a failed token refresh (for example after wake before the network is back), `agy` tries to open a Google
-        // sign-in page: Windows caps the job at the active process count observed during the CLI's `--version` run
-        // (1 for a direct executable, or the launcher+CLI count for a Scoop shim / `.cmd` wrapper) so the CLI cannot
-        // launch a browser (`rundll32.exe`), Linux drops `DISPLAY` and `WAYLAND_DISPLAY` so `agy` prints its link only,
-        // and macOS stays as it is.
+        // sign-in page: Windows runs the real CLI executable in a job with an active-process limit of 1 (resolving
+        // Scoop shims on disk) so it cannot launch `rundll32.exe`, Linux drops `DISPLAY` and `WAYLAND_DISPLAY` so
+        // `agy` prints its link only, and macOS stays as it is because `agy`'s keychain read (`zalando/go-keyring`)
+        // runs `/usr/bin/security` as a child process.
         usage: Some(UsageReport::Command {
             args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()],
             env_remove: if cfg!(target_os = "linux") { vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()] } else { Vec::new() },

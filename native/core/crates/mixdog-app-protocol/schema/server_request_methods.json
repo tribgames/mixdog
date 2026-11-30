@@ -3455,6 +3455,16 @@
             "null"
           ]
         },
+        "frame": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HostComputerFrame"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "imageBlob": {
           "anyOf": [
             {
@@ -3700,6 +3710,60 @@
         "kind"
       ],
       "type": "object"
+    },
+    "HostComputerFrame": {
+      "description": "Structured frame geometry and source returned alongside a `host/computer/command` reply, including `image_output: \"file\"` replies that omit inline image bytes.",
+      "properties": {
+        "displayId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/HostComputerFrameKind"
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "windowId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "height",
+        "id",
+        "kind",
+        "width"
+      ],
+      "type": "object"
+    },
+    "HostComputerFrameKind": {
+      "description": "Whether a computer frame was captured from a window or a display.",
+      "enum": [
+        "window",
+        "screen"
+      ],
+      "type": "string"
     },
     "HostComputerImage": {
       "description": "The image of a computer host reply: its media type and base64 bytes.",

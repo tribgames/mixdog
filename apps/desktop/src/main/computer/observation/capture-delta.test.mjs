@@ -486,3 +486,35 @@ test('a dialog owned by the window forces the full list', async () => {
   });
   assert.equal(withDialog, undefined);
 });
+
+test('a change of coordinate_space forces a full observation instead of a stale-space delta', async () => {
+  const f = fixture(treeRows(12));
+  const captureAfterIn = (coordinate_space) =>
+    f.run(() =>
+      f.capture.captureAfterAction(
+        { action: 'click', ref: 'held', window_id: WINDOW, session_id: 'a', capture_after_mode: 'ax', coordinate_space },
+        WINDOW,
+        0,
+        0
+      )
+    );
+
+  const first = await captureAfterIn('normalized_1000');
+  assert.equal(first.metadata.elements.length, 12);
+  assert.equal(first.metadata.elements_delta, undefined);
+
+  // Staying in normalized_1000 still uses delta.
+  const sameSpace = await captureAfterIn('normalized_1000');
+  assert.equal(sameSpace.metadata.elements, undefined);
+  assert.deepEqual(sameSpace.metadata.elements_delta, { unchanged: ['s2:e0..e11=s4:e0..e11'] });
+
+  // Switching to frame pixels forces a full list so old normalized coordinates are not carried forward.
+  const switched = await captureAfterIn('frame');
+  assert.equal(switched.metadata.elements.length, 12);
+  assert.equal(switched.metadata.elements_delta, undefined);
+
+  // Subsequent observation staying in frame pixels uses delta again.
+  const steadyFrame = await captureAfterIn('frame');
+  assert.equal(steadyFrame.metadata.elements, undefined);
+  assert.deepEqual(steadyFrame.metadata.elements_delta, { unchanged: ['s6:e0..e11=s8:e0..e11'] });
+});

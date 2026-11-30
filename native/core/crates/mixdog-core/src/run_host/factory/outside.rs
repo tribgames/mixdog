@@ -352,6 +352,10 @@ pub struct History {
     fold: Arc<dyn mixdog_agent::env::McpCatalog>,
     /// The system messages of the session's prompt as the fold of the last summary this history stored left them.
     rebuilt: Mutex<Option<Vec<AgentMessage>>>,
+    /// The turn's calls, which take the tools a fold leaves.
+    calls: Arc<HandedCalls>,
+    /// The session's folder as it stands now.
+    live_cwd: Option<mixdog_agent::tools::LiveCwd>,
 }
 
 /// The reading and the trigger of a context that reached the session's compaction trigger: the pressure a provider's
@@ -600,6 +604,12 @@ impl History {
         lock(&self.rebuilt).clone()
     }
 
+    /// The session's folder as it stands now, which a workspace move during the turn changed; `None` where the turn
+    /// does not read it.
+    pub fn live_cwd(&self) -> Option<mixdog_core_api::domain::common::AbsPath> {
+        self.live_cwd.as_ref().and_then(|live| live())
+    }
+
     /// The agent's context reached the session's compaction trigger: the reading and the trigger.
     pub fn compaction_due(&self) -> Option<(u64, u64)> {
         self.due
@@ -763,7 +773,16 @@ impl History {
         // The write marked the prompt fold it owes. Taken now, the agent's session that goes on from the summary is
         // opened under the prompt the next turn is asked with; one that fails stays owed to the next turn start.
         match self.fold.fold_compacted().await {
-            Ok(Some(system)) => *lock(&self.rebuilt) = Some(system),
+            Ok(Some(system)) => {
+                *lock(&self.rebuilt) = Some(system);
+                // The fold may have moved the session's tools, which an agent's session opened from here is listed: the
+                // turn's calls run on the same tools, as a request of the loop's takes the tools of its header.
+                match self.fold.tools().await {
+                    Ok(Some(tools)) => self.calls.adopt_tools(tools),
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!("[session] the tools a compaction's fold left could not be read: {error}"),
+                }
+            }
             Ok(None) => {}
             Err(error) => tracing::warn!("[session] the prompt a compaction owes could not be rebuilt: {error}"),
         }
@@ -1158,7 +1177,7 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
             clock: clock.clone(),
             observer,
             mcp: Some(thread_mcp.clone()),
-            live_cwd,
+            live_cwd: live_cwd.clone(),
             artifacts,
             images,
             failures: failures.clone(),
@@ -1215,6 +1234,8 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
         due: due(compact.as_ref(), context_tokens),
         fold: thread_mcp.clone(),
         rebuilt: Mutex::default(),
+        calls: calls.clone(),
+        live_cwd: live_cwd.clone(),
     });
     let mut round_header = header.clone();
     let mut current_input = initial_outgoing_input;
@@ -1255,6 +1276,8 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                     due: due(round_policy.as_ref(), round_context_tokens),
                     fold: thread_mcp.clone(),
                     rebuilt: Mutex::default(),
+                    calls: calls.clone(),
+                    live_cwd: live_cwd.clone(),
                 }
             }
         };

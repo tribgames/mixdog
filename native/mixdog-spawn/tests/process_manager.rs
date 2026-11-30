@@ -966,19 +966,7 @@ async fn default_process_config_is_uncapped() {
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_child_processes_prevents_spawning_a_child_on_windows() {
-    use std::num::NonZeroU32;
-
     let m = manager();
-    let direct_h = handle("direct-observe");
-    m.spawn(request(&direct_h, CommandSpec::Shell { script: "echo direct-ok".into(), shell: Some("cmd".into()) })).await.unwrap();
-    let (out, exit) = tokio::time::timeout(WAIT, collect(&m, &direct_h)).await.unwrap();
-    assert_eq!(exit.status, ExitStatus::Code(0), "direct output: {:?}", text(&out));
-    assert_eq!(
-        m.peak_active_processes(&direct_h),
-        NonZeroU32::new(1),
-        "a direct console executable must observe peak 1 (excluding conhost.exe)"
-    );
-
     let cmd = || CommandSpec::Shell { script: "echo parent-ran & cmd.exe /d /c echo child-ran".into(), shell: Some("cmd".into()) };
 
     let allowed = handle("allow-children");
@@ -991,7 +979,7 @@ async fn no_child_processes_prevents_spawning_a_child_on_windows() {
 
     let restricted = handle("no-children");
     let mut req = request(&restricted, cmd());
-    req.active_process_limit = NonZeroU32::new(1);
+    req.no_child_processes = true;
     m.spawn(req).await.unwrap();
     let (out, exit) = tokio::time::timeout(WAIT, collect(&m, &restricted)).await.unwrap();
     let out = text(&out);
@@ -1004,11 +992,10 @@ async fn no_child_processes_prevents_spawning_a_child_on_windows() {
 
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn launcher_observed_limit_allows_wrapped_child_and_refuses_grandchild_on_windows() {
-    use std::num::NonZeroU32;
+async fn unresolved_launcher_child_is_refused_with_no_child_processes_on_windows() {
     use mixdog_core_api::domain::command::spawn_form;
 
-    let dir = std::env::temp_dir().join(format!("mixdog-launcher-limit-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mixdog-launcher-refused-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
@@ -1019,64 +1006,34 @@ async fn launcher_observed_limit_allows_wrapped_child_and_refuses_grandchild_on_
     }
     let _cleanup = Cleanup(dir.clone());
 
-    // Simulate a launcher (`.cmd` wrapper / Scoop shim) that starts a child program:
-    // - `--version` runs the wrapped child and exits 0.
-    // - `--usage` runs the wrapped child, which prints `wrapped-ran` and attempts to spawn a grandchild.
     let child_cmd = dir.join("real-cli.cmd");
-    std::fs::write(
-        &child_cmd,
-        "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo 1.5.20\r\n  exit /b 0\r\n)\r\necho wrapped-ran\r\ncmd.exe /d /c echo grandchild-ran\r\n",
-    )
-    .unwrap();
+    std::fs::write(&child_cmd, "@echo off\r\necho wrapped-ran\r\n").unwrap();
     let wrapper_cmd = dir.join("agy.cmd");
     std::fs::write(&wrapper_cmd, "@echo off\r\n\"%ComSpec%\" /d /s /c \"\"%~dp0real-cli.cmd\" %*\"\r\n").unwrap();
 
     let wrapper = wrapper_cmd.to_string_lossy().into_owned();
-    let invoke = |arg: &str| {
-        let (program, args) = spawn_form(&wrapper, &[arg.to_owned()]);
+    let invoke = || {
+        let (program, args) = spawn_form(&wrapper, &[]);
         CommandSpec::Argv { program, args }
     };
 
     let m = manager();
 
-    // Unrestricted version run observes the wrapper + wrapped child = 2 active processes (excluding conhost.exe).
-    let ver_h = handle("launcher-version");
-    m.spawn(request(&ver_h, invoke("--version"))).await.unwrap();
-    let (out, exit) = tokio::time::timeout(WAIT, collect(&m, &ver_h)).await.unwrap();
-    let out = text(&out);
-    assert_eq!(exit.status, ExitStatus::Code(0), "wrapper --version output: {out:?}");
-    assert!(out.contains("1.5.20"), "wrapper --version did not reach child: {out:?}");
-    let observed = m.peak_active_processes(&ver_h).expect("observed launcher peak");
-    assert_eq!(observed, NonZeroU32::new(2).unwrap(), "wrapper + child must observe peak 2");
-
-    // Baseline unrestricted usage run confirms the wrapped child can spawn a grandchild when uncapped.
     let uncapped_h = handle("launcher-uncapped");
-    m.spawn(request(&uncapped_h, invoke("--usage"))).await.unwrap();
+    m.spawn(request(&uncapped_h, invoke())).await.unwrap();
     let (out, exit) = tokio::time::timeout(WAIT, collect(&m, &uncapped_h)).await.unwrap();
     let out = text(&out);
     assert_eq!(exit.status, ExitStatus::Code(0), "uncapped output: {out:?}");
-    assert!(out.contains("wrapped-ran") && out.contains("grandchild-ran"), "uncapped run must execute grandchild: {out:?}");
+    assert!(out.contains("wrapped-ran"), "uncapped launcher must reach its child: {out:?}");
 
-    // Cap of 1 blocks even the wrapper's child (the regression fixed for #442 launchers).
-    let too_tight_h = handle("launcher-limit-1");
-    let mut tight = request(&too_tight_h, invoke("--usage"));
-    tight.active_process_limit = NonZeroU32::new(1);
-    m.spawn(tight).await.unwrap();
-    let (out, exit) = tokio::time::timeout(WAIT, collect(&m, &too_tight_h)).await.unwrap();
+    let restricted_h = handle("launcher-restricted");
+    let mut req = request(&restricted_h, invoke());
+    req.no_child_processes = true;
+    m.spawn(req).await.unwrap();
+    let (out, exit) = tokio::time::timeout(WAIT, collect(&m, &restricted_h)).await.unwrap();
     let out = text(&out);
-    assert!(!out.contains("wrapped-ran"), "limit=1 must block wrapper's child: {out:?}");
-    assert_ne!(exit.status, ExitStatus::Code(0), "limit=1 must exit non-zero: {out:?}");
-
-    // Cap from the observed version run (2) lets the wrapped child run, and refuses its grandchild attempt.
-    let capped_h = handle("launcher-observed");
-    let mut capped = request(&capped_h, invoke("--usage"));
-    capped.active_process_limit = Some(observed);
-    m.spawn(capped).await.unwrap();
-    let (out, exit) = tokio::time::timeout(WAIT, collect(&m, &capped_h)).await.unwrap();
-    let out = text(&out);
-    assert!(out.contains("wrapped-ran"), "observed limit must allow the wrapped program to run: {out:?}");
-    assert!(!out.contains("grandchild-ran"), "wrapped program must not be able to start another process: {out:?}");
-    assert_ne!(exit.status, ExitStatus::Code(0), "refused grandchild must exit non-zero: {out:?}");
+    assert!(!out.contains("wrapped-ran"), "unresolved launcher's child must be refused: {out:?}");
+    assert_ne!(exit.status, ExitStatus::Code(0), "refused launcher child must exit non-zero: {out:?}");
 
     assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
 }

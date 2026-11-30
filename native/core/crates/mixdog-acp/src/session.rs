@@ -429,7 +429,7 @@ pub fn launch(preset: &AgentPreset, program: &Program, cwd: AbsPath) -> Launch {
         env: preset.env.iter().chain(&program.env).cloned().collect(),
         env_remove: Vec::new(),
         cwd,
-        active_process_limit: None,
+        no_child_processes: false,
     }
 }
 
@@ -706,7 +706,7 @@ impl AgentSession {
         let remote_open = async {
             let mut restarted = false;
             let mut opened = None;
-            let rules_changed = prompt != open.held;
+            let rules_changed = prompt != open.held && !(appended.is_some() && quirks.reopen_takes_prompt);
             if let Some(stored) = open.stored.as_ref().filter(|_| !rules_changed) {
                 if shared_host.as_ref().is_some_and(|shared| shared.is_unclosed(stored)) {
                     tracing::warn!(
@@ -1695,10 +1695,12 @@ mod tests {
         let _ = mixdog_rt::testing::tokens();
         let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let processes: Arc<dyn ProcessManager> = Arc::new(StalledProcesses { writes: writes.clone() });
-        let (connection, _incoming) =
-            Connection::start(processes, Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), active_process_limit: None })
-                .await
-                .expect("connection");
+        let (connection, _incoming) = Connection::start(
+            processes,
+            Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), no_child_processes: false },
+        )
+        .await
+        .expect("connection");
         let mut preset = antigravity();
         preset.quirks.replies_without_prompt = false;
         let session = AgentSession {
@@ -1840,10 +1842,12 @@ mod tests {
         let _ = mixdog_rt::testing::tokens();
         let (written_tx, mut written_rx) = mpsc::unbounded_channel();
         let processes: Arc<dyn ProcessManager> = Arc::new(RecordingProcesses { written_tx, buf: Mutex::new(String::new()) });
-        let (connection, _rx) =
-            Connection::start(processes, Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), active_process_limit: None })
-                .await
-                .expect("connection");
+        let (connection, _rx) = Connection::start(
+            processes,
+            Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), no_child_processes: false },
+        )
+        .await
+        .expect("connection");
         let session = AgentSession::test_session_for(connection);
         assert!(!session.preset.quirks.fs_read_text_file, "official preset disables fs/read_text_file");
         let read_called = Arc::new(AtomicBool::new(false));

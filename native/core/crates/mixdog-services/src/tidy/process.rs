@@ -450,7 +450,7 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
         output: OutputMode::Separate,
         owner: ProcessOwner::Internal,
         time_limit: (!options.timeout.is_zero()).then_some(options.timeout),
-        active_process_limit: None,
+        no_child_processes: false,
     };
     if let Err(error) = processes.spawn(request).await {
         return spawn_failure(error, &program);

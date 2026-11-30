@@ -451,6 +451,9 @@ impl ProviderAdapter for AccountedAdapter {
     fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
         self.inner.computer_coordinate_space(model)
     }
+    fn served_model_may_change_coordinate_space(&self, model: &str) -> bool {
+        self.inner.served_model_may_change_coordinate_space(model)
+    }
     fn cache_warm(&self) -> Option<&dyn mixdog_core_api::domain::cache_warm::CacheWarmSend> {
         self.inner.cache_warm()
     }

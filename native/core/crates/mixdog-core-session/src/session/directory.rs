@@ -1644,6 +1644,7 @@ impl DirInner {
             thread: id.clone(),
             liveness,
             run: Default::default(),
+            wake: Default::default(),
             turn_chain: Default::default(),
             queued: Default::default(),
             queue: arc_swap::ArcSwap::from_pointee(state.queue.clone()),
@@ -2379,6 +2380,36 @@ impl SessionDirectory {
                 SessionDirectory::over(directory).carried(&thread).await;
             }));
         }));
+        struct SessionQueuedWake(std::sync::Weak<DirInner>);
+        impl mixdog_tools::exec::QueuedWake for SessionQueuedWake {
+            fn take_queued(&self, thread: &ThreadId, waited_task_id: Option<&str>) -> Option<mixdog_tools::exec::WakeReason> {
+                let dir = self.0.upgrade()?;
+                let handle = dir.loaded(thread)?;
+                let mut wake = handle.cell.wake.lock().unwrap_or_else(|e| e.into_inner());
+                wake.take_queued(waited_task_id)
+            }
+
+            fn has_notification(&self, thread: &ThreadId) -> bool {
+                let Some(dir) = self.0.upgrade() else {
+                    return false;
+                };
+                let Some(handle) = dir.loaded(thread) else {
+                    return false;
+                };
+                handle.cell.wake.lock().unwrap_or_else(|e| e.into_inner()).has_notification()
+            }
+
+            fn acknowledge(&self, thread: &ThreadId, task_id: &str) {
+                let Some(dir) = self.0.upgrade() else {
+                    return;
+                };
+                let Some(handle) = dir.loaded(thread) else {
+                    return;
+                };
+                handle.cell.wake.lock().unwrap_or_else(|e| e.into_inner()).acknowledge(task_id);
+            }
+        }
+        inner.deps.wakes.register_queued(Arc::new(SessionQueuedWake(Arc::downgrade(inner))));
     }
 
     /// A value marked in a session whose text `thread` holds reached it (`SensitiveMarks::carry`): the thread rewrites what

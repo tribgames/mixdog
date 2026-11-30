@@ -58,6 +58,7 @@ pub(super) struct Frame {
     pub(super) physical_height: i64,
     pub(super) capture_width: i64,
     pub(super) capture_height: i64,
+    pub(super) space: CoordinateSpace,
     pub(super) idle: Option<InputIdle>,
 }
 
@@ -100,6 +101,10 @@ impl Frame {
                 reason: idle.get("reason").and_then(Value::as_str).map(str::to_string),
             })
         });
+        let space = match fields.get("coordinate_space").and_then(Value::as_str) {
+            Some("normalized_1000") => CoordinateSpace::Normalized1000,
+            _ => CoordinateSpace::FramePixels,
+        };
         Some(Frame {
             id: id.to_string(),
             window_id: fields.get("window_id").and_then(Value::as_str).filter(|w| !w.is_empty()).map(str::to_string),
@@ -113,15 +118,18 @@ impl Frame {
             physical_height,
             capture_width,
             capture_height,
+            space,
             idle,
         })
     }
 
-    /// `framePoint`: a frame-bound point in `space` as the physical screen pixel it covers (halves round up, as `Math.round`).
+    /// `framePoint`: a frame-bound point in `space` as the physical screen pixel it covers.
+    /// Frame-pixel coordinates round halves up (as `Math.round`); normalized `0..999` coordinates
+    /// floor so `999` always lands inside `0..physical-1` on frames smaller than 1000 px.
     fn point(&self, x: &Value, y: &Value, space: CoordinateSpace) -> Result<(i64, i64), ComputerError> {
-        let (limit_x, limit_y, denom_x, denom_y) = match space {
-            CoordinateSpace::FramePixels => (self.capture_width, self.capture_height, self.capture_width, self.capture_height),
-            CoordinateSpace::Normalized1000 => (1000, 1000, 1000, 1000),
+        let (limit_x, limit_y) = match space {
+            CoordinateSpace::FramePixels => (self.capture_width, self.capture_height),
+            CoordinateSpace::Normalized1000 => (1000, 1000),
         };
         let inside = |v: &Value, size: i64| int(Some(v)).filter(|v| (0..size).contains(v));
         let (Some(x), Some(y)) = (inside(x, limit_x), inside(y, limit_y)) else {
@@ -133,11 +141,99 @@ impl Frame {
             }));
         };
         // In i128: a malformed reply's sizes cannot overflow the product.
-        let scaled = |v: i64, physical: i64, denom: i64| {
-            let value = (2 * i128::from(v) * i128::from(physical) + i128::from(denom)).div_euclid(2 * i128::from(denom));
-            i64::try_from(value).unwrap_or(i64::MAX)
+        let (dx, dy) = match space {
+            CoordinateSpace::FramePixels => {
+                let scaled = |v: i64, physical: i64, denom: i64| {
+                    let value = (2 * i128::from(v) * i128::from(physical) + i128::from(denom)).div_euclid(2 * i128::from(denom));
+                    i64::try_from(value).unwrap_or(i64::MAX)
+                };
+                (scaled(x, self.physical_width, self.capture_width), scaled(y, self.physical_height, self.capture_height))
+            }
+            CoordinateSpace::Normalized1000 => {
+                let scaled = |v: i64, physical: i64| {
+                    let value = (i128::from(v) * i128::from(physical)).div_euclid(1000);
+                    i64::try_from(value).unwrap_or(i64::MAX)
+                };
+                (scaled(x, self.physical_width), scaled(y, self.physical_height))
+            }
         };
-        Ok((self.origin_x + scaled(x, self.physical_width, denom_x), self.origin_y + scaled(y, self.physical_height, denom_y)))
+        Ok((self.origin_x + dx, self.origin_y + dy))
+    }
+}
+
+/// Projects a 0-based coordinate in `0..size` onto the normalized `0..999` grid as the smallest
+/// grid index whose floored decode lands back on `value` (exact whenever a preimage exists).
+pub(super) fn normalized_point(value: i64, size: i64) -> i64 {
+    let size = i128::from(size.max(1));
+    let clamped = i128::from(value.clamp(0, size as i64 - 1));
+    let ceil = (clamped * 1000 + size - 1).div_euclid(size);
+    i64::try_from(ceil.clamp(0, 999)).unwrap_or(999)
+}
+
+/// Projects a frame-pixel point `(x, y)` in a `width x height` frame into `space`.
+pub(super) fn project_point_in_space(x: i64, y: i64, width: i64, height: i64, space: CoordinateSpace) -> (i64, i64) {
+    match space {
+        CoordinateSpace::FramePixels => (x, y),
+        CoordinateSpace::Normalized1000 => (normalized_point(x, width), normalized_point(y, height)),
+    }
+}
+
+/// Maps a normalized `0..999` coordinate to a 0-based frame pixel in `0..size-1` by floor.
+pub(super) fn normalized_to_pixel(coord: i64, size: i64) -> i64 {
+    let value = (i128::from(coord) * i128::from(size.max(1))).div_euclid(1000);
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// Projects a rectangle `(x, y, width, height)` in a source surface (`origin_x, origin_y, source_w x source_h`)
+/// into `space` for a `frame_w x frame_h` frame, clipped to the frame; returns `None` when completely outside.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn project_box_in_space(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    origin_x: i64,
+    origin_y: i64,
+    source_w: i64,
+    source_h: i64,
+    frame_w: i64,
+    frame_h: i64,
+    space: CoordinateSpace,
+) -> Option<[i64; 4]> {
+    match space {
+        CoordinateSpace::FramePixels => {
+            let scale =
+                |value: f64, origin: i64, capture: i64, physical: i64| ((value - origin as f64) * capture as f64 / physical.max(1) as f64 + 0.5).floor() as i64;
+            let px = scale(x, origin_x, frame_w, source_w);
+            let py = scale(y, origin_y, frame_h, source_h);
+            let pw = scale(w, 0, frame_w, source_w).max(1);
+            let ph = scale(h, 0, frame_h, source_h).max(1);
+            if px + pw <= 0 || py + ph <= 0 || px >= frame_w || py >= frame_h {
+                return None;
+            }
+            let left = px.max(0);
+            let top = py.max(0);
+            let clipped_w = (frame_w - left).min(pw - (left - px)).max(1);
+            let clipped_h = (frame_h - top).min(ph - (top - py)).max(1);
+            Some([left, top, clipped_w, clipped_h])
+        }
+        CoordinateSpace::Normalized1000 => {
+            let sw = source_w.max(1) as f64;
+            let sh = source_h.max(1) as f64;
+            let x0 = x - origin_x as f64;
+            let y0 = y - origin_y as f64;
+            let x1 = x0 + w.max(0.0);
+            let y1 = y0 + h.max(0.0);
+            if x1 <= 0.0 || y1 <= 0.0 || x0 >= sw || y0 >= sh {
+                return None;
+            }
+            let edge = |v: f64, size: f64| (v.clamp(0.0, size) * 1000.0 / size).ceil() as i64;
+            let left = edge(x0, sw).clamp(0, 999);
+            let top = edge(y0, sh).clamp(0, 999);
+            let right = edge(x1, sw).clamp(left + 1, 1000);
+            let bottom = edge(y1, sh).clamp(top + 1, 1000);
+            Some([left, top, right - left, bottom - top])
+        }
     }
 }
 
@@ -158,6 +254,18 @@ impl DisplaySource {
 
 fn refused(message: String) -> ComputerError {
     ComputerError::Failed { code: "computer_failed".into(), message }
+}
+
+pub(super) fn space_mismatch_message(frame_id: &str, issued: CoordinateSpace, current: CoordinateSpace) -> String {
+    format!(
+        "stale_frame: frame {frame_id} was captured in {} coordinates, but the current model uses {}; capture a fresh frame",
+        issued.wire_name(),
+        current.wire_name()
+    )
+}
+
+pub(super) fn stale_frame_error(message: String) -> ComputerError {
+    ComputerError::Failed { code: "stale_frame".into(), message }
 }
 
 /// An OCR word's click point in its frame's pixels (`ElementAliasTarget` of kind `point`), and the box the word was read in
@@ -532,6 +640,9 @@ fn bind_points(
         _ => (None, false),
     };
     if let Some(points) = waypoints {
+        if frame.space != space {
+            return Err(stale_frame_error(space_mismatch_message(&frame.id, frame.space, space)));
+        }
         let mapped = points
             .iter()
             .map(|point| {
@@ -548,6 +659,10 @@ fn bind_points(
         };
         if !has(step, "x") || !has(step, "y") || (drag && (!has(step, "to_x") || !has(step, "to_y"))) {
             return Err(refused(missing));
+        }
+        let model_supplied = !resolved_marks.source_point || (drag && !resolved_marks.destination_point);
+        if model_supplied && frame.space != space {
+            return Err(stale_frame_error(space_mismatch_message(&frame.id, frame.space, space)));
         }
         let source_space = if resolved_marks.source_point { CoordinateSpace::FramePixels } else { space };
         let (x, y) = frame.point(&coordinate(step, "x"), &coordinate(step, "y"), source_space)?;
@@ -615,6 +730,7 @@ mod tests {
             physical_height: 200,
             capture_width: 200,
             capture_height: 100,
+            space: CoordinateSpace::FramePixels,
             idle: Some(InputIdle { ready: true, monitor: json!("m1"), sequence: 7, reason: None }),
         }
     }
@@ -887,17 +1003,18 @@ mod tests {
             physical_height: 1124,
             capture_width: 1200,
             capture_height: 1008,
+            space: CoordinateSpace::Normalized1000,
             idle: Some(InputIdle { ready: true, monitor: json!("m1"), sequence: 1, reason: None }),
         };
         store.remember(observed.clone());
         store.remember_marks(&observed, BTreeMap::from([(7, OcrMark { x: 1100, y: 900, bounds: [1080, 890, 40, 20] })]));
 
-        // Observed Gemini clicks in normalized 0..999 space land inside the two target button boxes.
+        // Observed Gemini clicks in normalized 0..999 space land inside the two target button boxes (by floor).
         let mut click1 = step(json!({"action":"click","x":304,"y":934,"frame_id":"frame-obs"}));
         map_step_in_space(&store, &mut click1, CoordinateSpace::Normalized1000).unwrap();
         let (x1, y1) = (click1["x"].as_i64().unwrap(), click1["y"].as_i64().unwrap());
         assert!((2980..=3044).contains(&x1) && (1520..=1557).contains(&y1), "click 1 landed at ({x1}, {y1})");
-        assert_eq!((x1, y1), (3012, 1540));
+        assert_eq!((x1, y1), (3012, 1539));
 
         let mut click2 = step(json!({"action":"click","x":678,"y":671,"frame_id":"frame-obs"}));
         map_step_in_space(&store, &mut click2, CoordinateSpace::Normalized1000).unwrap();
@@ -905,20 +1022,15 @@ mod tests {
         assert!((3476..=3551).contains(&x2) && (1227..=1263).contains(&y2), "click 2 landed at ({x2}, {y2})");
         assert_eq!((x2, y2), (3512, 1244));
 
-        // Plain frame-pixel space keeps the existing pixel mapping unchanged.
-        let mut pixel_click = step(json!({"action":"click","x":304,"y":934,"frame_id":"frame-obs"}));
-        map_step_in_space(&store, &mut pixel_click, CoordinateSpace::FramePixels).unwrap();
-        assert_eq!((pixel_click["x"].as_i64().unwrap(), pixel_click["y"].as_i64().unwrap()), (2945, 1531));
-
         // Drag endpoints and waypoints map through Normalized1000 as well.
         let mut drag = step(json!({"action":"drag","x":0,"y":0,"to_x":500,"to_y":500,"frame_id":"frame-obs"}));
         map_step_in_space(&store, &mut drag, CoordinateSpace::Normalized1000).unwrap();
         assert_eq!((drag["x"].as_i64().unwrap(), drag["y"].as_i64().unwrap()), (2606, 490));
-        assert_eq!((drag["to_x"].as_i64().unwrap(), drag["to_y"].as_i64().unwrap()), (2606 + 669, 490 + 562));
+        assert_eq!((drag["to_x"].as_i64().unwrap(), drag["to_y"].as_i64().unwrap()), (2606 + 668, 490 + 562));
 
         let mut path = step(json!({"action":"drag","waypoints":[{"x":0,"y":0},{"x":500,"y":500}],"frame_id":"frame-obs"}));
         map_step_in_space(&store, &mut path, CoordinateSpace::Normalized1000).unwrap();
-        assert_eq!(path["waypoints"], json!([{"x":2606,"y":490},{"x":2606 + 669,"y":490 + 562}]));
+        assert_eq!(path["waypoints"], json!([{"x":2606,"y":490},{"x":2606 + 668,"y":490 + 562}]));
 
         // Out-of-range coordinates are refused with a message naming the declared space (including the observed x=1050 scroll).
         let scroll_err = message(
@@ -931,10 +1043,6 @@ mod tests {
             let err = message(map_step_in_space(&store, &mut step(bad), CoordinateSpace::Normalized1000).unwrap_err());
             assert!(err.contains("normalized 0..999"), "{err}");
         }
-        let frame_err = message(
-            map_step_in_space(&store, &mut step(json!({"action":"click","x":1200,"y":0,"frame_id":"frame-obs"})), CoordinateSpace::FramePixels).unwrap_err(),
-        );
-        assert!(frame_err.contains("frame coordinates must be inside 0..1199,0..1007"), "{frame_err}");
 
         // Semantic element-ref actions are untouched, and OCR marks (stored in frame pixels even when >999) still map in frame pixels.
         let mut semantic = step(json!({"action":"click","ref":"s1:e0"}));
@@ -946,5 +1054,97 @@ mod tests {
         map_step_in_space(&store, &mut ocr, CoordinateSpace::Normalized1000).unwrap();
         // Frame pixel (1100, 900) on 1200x1008 -> 2606 + round(1100*1337/1200) = 3832, 490 + round(900*1124/1008) = 1494.
         assert_eq!((ocr["x"].as_i64().unwrap(), ocr["y"].as_i64().unwrap()), (3832, 1494));
+
+        // Plain frame-pixel space keeps the existing pixel mapping unchanged on a FramePixels frame.
+        store.remember(Frame { space: CoordinateSpace::FramePixels, ..observed });
+        let mut pixel_click = step(json!({"action":"click","x":304,"y":934,"frame_id":"frame-obs"}));
+        map_step_in_space(&store, &mut pixel_click, CoordinateSpace::FramePixels).unwrap();
+        assert_eq!((pixel_click["x"].as_i64().unwrap(), pixel_click["y"].as_i64().unwrap()), (2945, 1531));
+        let frame_err = message(
+            map_step_in_space(&store, &mut step(json!({"action":"click","x":1200,"y":0,"frame_id":"frame-obs"})), CoordinateSpace::FramePixels).unwrap_err(),
+        );
+        assert!(frame_err.contains("frame coordinates must be inside 0..1199,0..1007"), "{frame_err}");
+    }
+
+    #[test]
+    fn normalized_999_floors_inside_400_wide_frame_and_frame_pixels_keep_rounding() {
+        let store = FrameStore::default();
+        let narrow = Frame {
+            id: "frame-400".into(),
+            window_id: Some("hwnd:0x44".into()),
+            related_window_ids: None,
+            origin_x: 100,
+            origin_y: 200,
+            physical_width: 400,
+            physical_height: 300,
+            capture_width: 400,
+            capture_height: 300,
+            space: CoordinateSpace::Normalized1000,
+            idle: None,
+        };
+        store.remember(narrow.clone());
+
+        // Rounding 999 * 400 / 1000 = 399.6 would yield 400 (past the last pixel 399); floor lands at 399.
+        let mut click = step(json!({"action":"click","x":999,"y":999,"frame_id":"frame-400"}));
+        map_step_in_space(&store, &mut click, CoordinateSpace::Normalized1000).unwrap();
+        assert_eq!((click["x"].as_i64().unwrap(), click["y"].as_i64().unwrap()), (100 + 399, 200 + 299));
+
+        // FramePixels continues to round halves up when scaling capture -> physical.
+        let scaled =
+            Frame { capture_width: 200, capture_height: 150, physical_width: 301, physical_height: 201, space: CoordinateSpace::FramePixels, ..narrow };
+        store.remember(scaled);
+        let mut px = step(json!({"action":"click","x":100,"y":75,"frame_id":"frame-400"}));
+        map_step_in_space(&store, &mut px, CoordinateSpace::FramePixels).unwrap();
+        // 100 * 301 / 200 = 150.5 -> rounds to 151; 75 * 201 / 150 = 100.5 -> rounds to 101.
+        assert_eq!((px["x"].as_i64().unwrap(), px["y"].as_i64().unwrap()), (100 + 151, 200 + 101));
+    }
+
+    #[test]
+    fn coordinate_action_refuses_frame_from_another_space_while_element_ref_and_ocr_mark_pass() {
+        let store = FrameStore::default();
+        let norm = Frame {
+            id: "frame-norm".into(),
+            window_id: Some("hwnd:0x9".into()),
+            related_window_ids: Some(vec!["hwnd:0x9".into()]),
+            origin_x: 0,
+            origin_y: 0,
+            physical_width: 1200,
+            physical_height: 800,
+            capture_width: 1200,
+            capture_height: 800,
+            space: CoordinateSpace::Normalized1000,
+            idle: None,
+        };
+        store.remember(norm.clone());
+        store.remember_marks(&norm, BTreeMap::from([(7, OcrMark { x: 900, y: 400, bounds: [880, 390, 40, 20] })]));
+
+        // Switching to a pixel model and clicking x=750 against a Normalized1000 frame must refuse as stale_frame.
+        for bad in [
+            json!({"action":"click","x":750,"y":200,"frame_id":"frame-norm"}),
+            json!({"action":"drag","x":100,"y":100,"to_x":750,"to_y":200,"frame_id":"frame-norm"}),
+            json!({"action":"drag","waypoints":[{"x":100,"y":100},{"x":750,"y":200}],"frame_id":"frame-norm"}),
+        ] {
+            let err = map_step_in_space(&store, &mut step(bad), CoordinateSpace::FramePixels).unwrap_err();
+            let ComputerError::Failed { code, message } = err else { panic!("expected Failed, got {err:?}") };
+            assert_eq!(code, "stale_frame");
+            assert!(message.contains("normalized_1000") && message.contains("frame"), "{message}");
+        }
+
+        // Actions by element ref or OCR mark need no refusal across a space change.
+        let mut by_ref = step(json!({"action":"click","ref":"s1:e0","frame_id":"frame-norm"}));
+        map_step_in_space(&store, &mut by_ref, CoordinateSpace::FramePixels).unwrap();
+        assert_eq!(by_ref["ref"], "s1:e0");
+
+        let mut by_ocr = step(json!({"action":"click","element":7}));
+        map_step_in_space(&store, &mut by_ocr, CoordinateSpace::FramePixels).unwrap();
+        assert_eq!((by_ocr["x"].as_i64().unwrap(), by_ocr["y"].as_i64().unwrap()), (900, 400));
+
+        // Reverse direction: a FramePixels frame refuses coordinate input from a Normalized1000 model.
+        store.remember(Frame { id: "frame-px".into(), space: CoordinateSpace::FramePixels, ..norm });
+        let err =
+            map_step_in_space(&store, &mut step(json!({"action":"click","x":500,"y":500,"frame_id":"frame-px"})), CoordinateSpace::Normalized1000).unwrap_err();
+        let ComputerError::Failed { code, message } = err else { panic!("expected Failed, got {err:?}") };
+        assert_eq!(code, "stale_frame");
+        assert!(message.contains("frame") && message.contains("normalized_1000"), "{message}");
     }
 }

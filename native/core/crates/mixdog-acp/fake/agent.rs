@@ -157,7 +157,7 @@ fn setting(name: &str) -> Option<String> {
 }
 
 /// The line the official server writes on its stderr, the page to sign in on after it, whenever it asks for a sign-in.
-const SIGN_IN_LINE: &str = "Open the following link to authenticate the ACP server: https://accounts.example/o/oauth2/auth?state=acp";
+const SIGN_IN_LINE: &str = "Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/auth?state=acp";
 
 /// `FAKE_AGENT_NEW_UNTIL` (a session opens), `FAKE_AGENT_RESUME_UNTIL` (a session is reopened),
 /// `FAKE_AGENT_LOGOUT_UNTIL` (a sign-out answers): what the setting `name`
@@ -250,11 +250,16 @@ impl Agent {
         }
     }
 
+    /// Connects to the session's MCP server; with `FAKE_AGENT_LISTS_AT_OPEN` it reads the server's tools there too, once, as
+    /// an agent whose client takes no change of the list does.
     fn connect(&self) {
         mcp(
             &self.held().servers[0],
             &json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }),
         );
+        if setting("FAKE_AGENT_LISTS_AT_OPEN").is_some() {
+            mcp(&self.held().servers[0], &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+        }
     }
 
     fn update(&self, update: Value) {
@@ -1234,6 +1239,16 @@ impl Agent {
                 self.say(&said);
                 self.end(&id);
             }
+            // A plan, then what `tool` does once the test lets it go on (`planned`), with nothing sent between: the
+            // agent's work from its plan to its call.
+            "plantool" => {
+                self.update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Read the file", "priority": "high", "status": "in_progress" }] }));
+                told("planned", true);
+                let (name, arguments) = rest.split_once(' ').unwrap_or((rest, "{}"));
+                let (said, _) = self.call_tool("m1", name, first_json(arguments));
+                self.say(&said);
+                self.end(&id);
+            }
             // Calls of the server's tools made one after another in one turn, `<name> <json>` each, separated by ` ;; `:
             // `$TASK` in a call's arguments is the `task_id` the answer before it named. Says what `tool` says of each, one
             // per line.
@@ -1636,6 +1651,10 @@ impl Agent {
             "session/new" if setting("FAKE_AGENT_SILENT_NEW").is_some() => {}
             // `FAKE_AGENT_SILENT_CLOSE`: a close of a session that took a prompt is never answered.
             "session/close" if setting("FAKE_AGENT_SILENT_CLOSE").is_some() && self.session().prompted => {}
+            // `FAKE_AGENT_HOLDS_CLOSE` (a prompt appendix): a close of a session opened with that appendix is never answered.
+            "session/close" if setting("FAKE_AGENT_HOLDS_CLOSE").is_some_and(|append| append == self.session().append) => {
+                log("held session/close");
+            }
             "session/close" => {
                 told(&format!("session/close {}", self.current), false);
                 answer(&id, json!({}));

@@ -2607,7 +2607,10 @@ impl SessionActor {
         let change = Change::Record { record: record.clone(), display };
         let queue_len_before = self.projected.queue.len();
         self.projected.apply(&change, None);
-        if self.projected.queue.len() < queue_len_before {
+        if self.projected.queue.len() != queue_len_before
+            || matches!(&*record, Record::Queue(_) | Record::WorkStop(_))
+            || self.projected.header.get("pendingRoute").is_some_and(Value::is_object)
+        {
             self.sync_wake_pending();
         }
         if moves.cwd {
@@ -3627,15 +3630,20 @@ impl SessionActor {
         }
         self.fold_shown_items(&entry.change, ordinal, notes);
         let header_moved = matches!(&entry.change, Change::Record { record, .. } if matches!(**record, Record::Meta(_) | Record::Session(_)));
+        let queue_moved = matches!(&entry.change, Change::Record { record, .. } if matches!(**record, Record::Queue(_) | Record::WorkStop(_)));
         if header_moved {
             self.publish_live_header();
             self.refresh_surface();
             // `sessionRecords.onChange`: this session's stored record changed.
             self.deps.agent_signals.session_record(self.id.as_str());
+            self.sync_wake_pending();
         } else if !Arc::ptr_eq(&header_before, &self.acked.header) {
             // A fold of its own changed the header (a completion's receipt, a Stop's `stoppedWork` and `owedStops`): the cell
             // is the acked header for its readers, and would otherwise keep the map from before for good.
             self.publish_live_header();
+            self.sync_wake_pending();
+        } else if queue_moved {
+            self.sync_wake_pending();
         }
         notes.extend(entry.notes);
         self.tell_visible_items(&entry.change, notes);
@@ -3882,6 +3890,7 @@ impl SessionActor {
             Effect::AfterPublish(tx) => self.after_publish.push(tx),
             Effect::Decided(_) => {}
             Effect::Draft(write, ack) => self.draft_push(write, ack),
+            Effect::WakeNotification { qid, task_id } => self.wake_queued_notification(&qid, task_id.as_deref()),
         }
     }
 
@@ -5737,9 +5746,17 @@ impl SessionActor {
             }
             return;
         }
+        let mut effects = Vec::new();
+        if live && origin.is_none() && self.run.is_some() {
+            let wake_task_id = mixdog_js::js_trim(&task_id);
+            let wake_task_id = (!wake_task_id.is_empty()).then(|| wake_task_id.to_owned());
+            effects.push(Effect::WakeNotification { qid: qid.clone(), task_id: wake_task_id });
+        }
+        effects.extend(acks(durable));
         let record = Record::Queue(QueueRecord { qid: id(&qid), action: QueueAction::Enqueue, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
-        self.accept_record(record, Class::Normal, Display::None, Vec::new(), acks(durable));
-        // A running turn takes the completion where it next takes its queue; a wait of its tools goes on.
+        self.accept_record(record, Class::Normal, Display::None, Vec::new(), effects);
+        // A running turn takes the completion where it next takes its queue; once durable, a deliverable completion
+        // ends its passive waits so it reaches the turn now.
         if live && self.run.is_none() {
             self.start_next_queued();
         }
@@ -6200,8 +6217,7 @@ impl SessionActor {
         let shown = Arc::new(watch::channel(false).0);
         #[cfg(any(test, feature = "test-support"))]
         self.ledger(format!("run:admitted:{}", work.id));
-        self.deps.wakes.reset(&self.id);
-        self.sync_wake_pending();
+        self.reset_wake_state();
         self.run = Some(RunSlot {
             journal: Default::default(),
             prompt: prompt_state.clone(),
@@ -6240,6 +6256,7 @@ impl SessionActor {
             shown: shown.clone(),
             _core_abort: core_abort,
         });
+        self.sync_wake_pending();
         // `onGoalTurnStarted`: the turn takes the Goal's open clock segment.
         let (goals, thread) = (self.deps.goals.clone(), self.id.clone());
         self.goal_call(Box::pin(async move { JobDone::GoalSeen(goals.turn_started(&thread).await.ok()) }));

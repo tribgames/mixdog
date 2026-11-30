@@ -57,6 +57,12 @@ pub enum Helper {
     /// The stdio end of a session's tool server for an ACP agent; started by that agent.
     #[command(name = "acp-mcp-bridge", hide = true)]
     AcpMcpBridge,
+    /// The `BROWSER` helper an ACP agent's Python `webbrowser` runs: writes the URL behind a marker and exits 0.
+    #[command(name = "acp-browser", hide = true, trailing_var_arg = true, allow_hyphen_values = true, disable_help_flag = true)]
+    AcpBrowser {
+        #[arg(allow_hyphen_values = true, value_name = "URL")]
+        args: Vec<OsString>,
+    },
     /// The program the `mixdog-skill-node` launchers start: runs a skill script.
     #[command(name = "skill-run", hide = true, trailing_var_arg = true, allow_hyphen_values = true, disable_help_flag = true)]
     SkillRun {
@@ -87,6 +93,7 @@ pub fn run(helper: Helper) -> ExitCode {
         Helper::SearchWorker => ExitCode::from(mixdog_search_host::worker::serve_stdio() as u8),
         Helper::OfficeComHost { args } => ExitCode::from(mixdog_office_com::host::run(&args) as u8),
         Helper::AcpMcpBridge => ExitCode::from(mixdog_app_server_daemon::acp_tools::run_bridge() as u8),
+        Helper::AcpBrowser { args } => ExitCode::from(mixdog_acp::login::run_browser_helper(&args) as u8),
         Helper::ExtWorker => {
             // A pptxgenjs authoring script runs on the script interpreter of the install; without one that route says so.
             if let Ok(js) = mixdog_app_server_daemon::js_runtime::resolve_current() {
@@ -135,5 +142,20 @@ mod tests {
     fn the_worker_serves_the_web_tools_page_extraction() {
         let methods = mixdog_exthost_worker::main_entry::native_methods_with(&[super::web_methods]);
         assert!(methods.iter().any(|method| method == mixdog_tools::web::EXTRACT_METHOD), "{methods:?}");
+    }
+
+    #[test]
+    fn acp_browser_helper_parses_url_and_hyphenated_args_and_exits_zero() {
+        use clap::FromArgMatches;
+        for argv in [
+            vec!["mixdogd", "acp-browser", "https://accounts.google.com/o/oauth2/auth?state=1"],
+            vec!["mixdogd", "acp-browser", "--help"],
+            vec!["mixdogd", "acp-browser"],
+        ] {
+            let cmd = <super::Helper as Subcommand>::augment_subcommands(clap::Command::new("mixdogd"));
+            let matches = cmd.try_get_matches_from(argv).expect("acp-browser parses");
+            let helper = <super::Helper as FromArgMatches>::from_arg_matches(&matches).expect("helper variant");
+            assert_eq!(super::run(helper), std::process::ExitCode::SUCCESS);
+        }
     }
 }

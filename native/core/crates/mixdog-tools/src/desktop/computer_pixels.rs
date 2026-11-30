@@ -268,6 +268,7 @@ pub(super) async fn capture_display_in_space(
         physical_height: pixels.source.height,
         capture_width: pixels.capture.0,
         capture_height: pixels.capture.1,
+        space,
         idle: None,
     };
     let title = if displays.len() > 1 { format!("screen {}/{}", index + 1, displays.len()) } else { "primary screen".to_owned() };
@@ -309,7 +310,7 @@ pub(super) async fn capture_display_in_space(
         // The marks the words get belong to the frame, which is remembered before they are.
         frames.remember_display(frame.clone(), pixels.source.clone());
         let capture = computer_ocr::Capture { command, mode, ask: Some(asked), accessibility: None, budget };
-        listed = computer_ocr::augment(frames, &capture, &result, Some(&frame), &mut parts);
+        listed = computer_ocr::augment(frames, &capture, &result, Some(&frame), space, &mut parts);
     }
     let fields = text.as_object_mut().expect("the capture text is an object");
     fields.insert("total_elements".into(), listed.into());
@@ -626,11 +627,6 @@ mod tests {
         let ToolPart::Text(norm_raw) = &norm_parts[0] else { panic!("text first") };
         let norm_json: Value = serde_json::from_str(norm_raw).unwrap();
         assert_eq!(norm_json["coordinate_space"], json!("normalized_1000"));
-        assert!(
-            norm_json["description"]
-                .as_str()
-                .unwrap()
-                .ends_with("; coordinates are normalized 0..999 in this frame (0,0 top-left to 999,999 bottom-right)")
-        );
+        assert!(norm_json["description"].as_str().unwrap().ends_with(&format!("; {}", CoordinateSpace::Normalized1000.description_clause())));
     }
 }

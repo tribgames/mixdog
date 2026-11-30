@@ -8,7 +8,9 @@
 //! bound, the session id, the recovery of a refusal, the continuation of work the person paused, and the abort of the session when
 //! the call is cancelled.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -23,6 +25,7 @@ use mixdog_core_api::domain::computer::ComputerBackend;
 use mixdog_core_api::domain::computer::ComputerError;
 use mixdog_core_api::domain::computer::ComputerRequest;
 use mixdog_core_api::domain::computer::ComputerStatus;
+use mixdog_core_api::domain::computer::CoordinateSpace;
 use mixdog_core_api::domain::computer::DesktopIdentity;
 use mixdog_core_api::domain::computer::DisplayId;
 use mixdog_core_api::domain::computer::DisplayInfo;
@@ -49,6 +52,11 @@ use super::computer_backend::is_lifecycle;
 use super::computer_command::host_command;
 use super::computer_command::text;
 use super::computer_command::validate;
+use super::computer_frames::normalized_to_pixel;
+use super::computer_frames::project_box_in_space;
+use super::computer_frames::project_point_in_space;
+use super::computer_frames::space_mismatch_message;
+use super::computer_frames::stale_frame_error;
 use super::computer_policy;
 use super::computer_recovery::lead_code;
 use super::computer_recovery::recapture_window;
@@ -79,10 +87,68 @@ const REPLAY_SAFE: [&str; 11] =
 /// reading the display captures use.
 pub use super::computer_pixels::ComputerBlobs;
 
+/// Structured frame geometry reported alongside a host reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HostFrameMeta {
+    id: String,
+    width: i64,
+    height: i64,
+    window_id: Option<String>,
+}
+
+/// Frame geometry and declared coordinate space remembered from the desktop host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HostFrame {
+    id: String,
+    width: i64,
+    height: i64,
+    space: CoordinateSpace,
+    window_id: Option<String>,
+}
+
+const MAX_HOST_FRAMES: usize = 32;
+
+#[derive(Default)]
+struct HostFrameCache {
+    frames: VecDeque<HostFrame>,
+    /// True once any frame in this backend was issued in a non-pixel coordinate space.
+    seen_non_pixel_space: bool,
+}
+
+impl HostFrameCache {
+    fn remember(&mut self, frame: HostFrame) {
+        if frame.space != CoordinateSpace::FramePixels {
+            self.seen_non_pixel_space = true;
+        }
+        self.frames.retain(|existing| existing.id != frame.id);
+        self.frames.push_back(frame);
+        while self.frames.len() > MAX_HOST_FRAMES {
+            self.frames.pop_front();
+        }
+    }
+
+    fn forget(&mut self, id: &str, space: CoordinateSpace) {
+        if space != CoordinateSpace::FramePixels {
+            self.seen_non_pixel_space = true;
+        }
+        self.frames.retain(|existing| existing.id != id);
+    }
+
+    fn get(&self, id: &str) -> Option<HostFrame> {
+        self.frames.iter().rev().find(|frame| frame.id == id).cloned()
+    }
+}
+
+enum OutgoingError {
+    Computer(ComputerError),
+    StaleFrame { message: String, window_id: Option<String> },
+}
+
 /// One reply of the host, validated.
 struct HostReply {
     text: String,
     image: Option<(String, Vec<u8>)>,
+    frame: Option<HostFrameMeta>,
     is_error: bool,
 }
 
@@ -133,6 +199,9 @@ pub struct DesktopHostBackend {
     /// The scope the commands are handed over under: checked here, named in every request (the pool hands this backend the scoped
     /// channel), and enforced again by the desktop, which keeps a revocable context per scope.
     authority: Authority,
+    /// Recent frames returned by the desktop host with their structured dimensions and declared space,
+    /// used to bind coordinate spaces and map non-pixel spaces to/from the host's frame pixels in the core.
+    frames: Mutex<HostFrameCache>,
 }
 
 /// `result.code` of a reply that says the person's intervention has paused the work.
@@ -210,12 +279,29 @@ fn truthy(value: &Value) -> bool {
 
 /// `canonicalComputerResultText`: the reply text with the call's own action and mode, the act steps in the tool's names, the host's
 /// diagnostics left out, elements and OCR text one line each and a recovery for a failure that names a code.
+#[cfg_attr(not(test), expect(dead_code, reason = "unit tests cover default frame-pixel canonicalization through canonical_text"))]
 fn canonical_text(reply: &str, action: &str, input: &Value) -> String {
+    canonical_text_in_space(reply, action, input, CoordinateSpace::FramePixels, None, None, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn canonical_text_in_space(
+    reply: &str,
+    action: &str,
+    input: &Value,
+    space: CoordinateSpace,
+    zoom_region: Option<[i64; 4]>,
+    reply_frame: Option<&HostFrameMeta>,
+    image_dims: Option<(i64, i64)>,
+    frames: Option<&Mutex<HostFrameCache>>,
+) -> String {
     let operation = input.get("operation");
     if action == "clipboard" && input.get("operation").and_then(Value::as_str) == Some("read") {
         return reply.to_owned();
     }
-    let Ok(Value::Object(mut value)) = serde_json::from_str::<Value>(reply) else { return reply.to_owned() };
+    let Ok(Value::Object(mut value)) = serde_json::from_str::<Value>(reply) else {
+        return rewrite_plain_frame_text(reply, space, zoom_region, reply_frame, image_dims, frames);
+    };
     if !value.get("action").is_some_and(Value::is_string) {
         return reply.to_owned();
     }
@@ -240,6 +326,12 @@ fn canonical_text(reply: &str, action: &str, input: &Value) -> String {
     let mut value = Value::Object(value);
     drop_host_diagnostics(&mut value);
     if let Value::Object(fields) = &mut value {
+        let fallback_window = input.get("window_id").and_then(Value::as_str).filter(|w| !w.is_empty());
+        let has_observation = fields.get("observation").is_some_and(Value::is_object);
+        process_frame_object(fields, space, fallback_window, (!has_observation).then_some(reply_frame).flatten(), frames);
+        if let Some(Value::Object(observation)) = fields.get_mut("observation") {
+            process_frame_object(observation, space, fallback_window, reply_frame, frames);
+        }
         render_observation_lines(fields);
         if let Some(Value::Object(observation)) = fields.get_mut("observation") {
             render_observation_lines(observation);
@@ -494,18 +586,238 @@ fn image_dimensions(reply: &str) -> Option<(u32, u32)> {
     size(Some(&value)).or_else(|| size(value.get("observation")))
 }
 
+/// Reads `(width, height)` directly from encoded PNG/JPEG bytes without decoding pixels or parsing prose.
+fn decoded_image_dimensions(image: Option<&(String, Vec<u8>)>) -> Option<(i64, i64)> {
+    let (_, bytes) = image?;
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let (width, height) = reader.into_dimensions().ok()?;
+    (width > 0 && height > 0).then_some((i64::from(width), i64::from(height)))
+}
+
 /// `computerToolResult`: the reply as the tool's parts, or the error result it is.
-fn tool_result(reply: HostReply, action: &str, input: &Value) -> Result<Vec<ToolPart>, ComputerError> {
-    let text = canonical_text(&reply.text, action, input);
+fn tool_result(
+    reply: HostReply,
+    action: &str,
+    input: &Value,
+    space: CoordinateSpace,
+    zoom_region: Option<[i64; 4]>,
+    frames: &Mutex<HostFrameCache>,
+) -> Result<Vec<ToolPart>, ComputerError> {
+    let image_dims = decoded_image_dimensions(reply.image.as_ref());
+    let text = canonical_text_in_space(&reply.text, action, input, space, zoom_region, reply.frame.as_ref(), image_dims, Some(frames));
     if reply.is_error || canonical_is_error(&text, action, input) {
         return Err(reported(text));
     }
-    let size = image_dimensions(&text);
+    let size = image_dimensions(&text)
+        .or_else(|| reply.frame.as_ref().and_then(|f| Some((u32::try_from(f.width).ok()?, u32::try_from(f.height).ok()?))))
+        .or_else(|| image_dims.and_then(|(w, h)| Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?))));
     let mut parts = vec![ToolPart::Text(text)];
     if let Some((mime, bytes)) = reply.image {
         parts.push(ToolPart::Image { mime, data: ImageData::Bytes(bytes), width: size.map(|s| s.0), height: size.map(|s| s.1) });
     }
     Ok(parts)
+}
+
+fn exact_int(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    value.as_i64().or_else(|| value.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 9e15).map(|f| f as i64))
+}
+
+fn has_non_null(map: &Map<String, Value>, key: &str) -> bool {
+    map.get(key).is_some_and(|v| !v.is_null())
+}
+
+fn remember_host_frame(frames: Option<&Mutex<HostFrameCache>>, id: &str, width: i64, height: i64, space: CoordinateSpace, window_id: Option<&str>) {
+    if let Some(slot) = frames
+        && !id.is_empty()
+        && width > 0
+        && height > 0
+    {
+        slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remember(HostFrame {
+            id: id.to_owned(),
+            width,
+            height,
+            space,
+            window_id: window_id.filter(|w| !w.is_empty()).map(str::to_owned),
+        });
+    }
+}
+
+fn forget_host_frame(frames: Option<&Mutex<HostFrameCache>>, id: &str, space: CoordinateSpace) {
+    if let Some(slot) = frames {
+        slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget(id, space);
+    }
+}
+
+fn project_host_element_bounds(row: &mut Value, frame_w: i64, frame_h: i64) {
+    let Some(fields) = row.as_object_mut() else { return };
+    if let Some(edges) = fields.get("bounds").and_then(Value::as_array).filter(|edges| edges.len() == 4)
+        && let (Some(x), Some(y), Some(w), Some(h)) = (
+            edges[0].as_f64().filter(|n| n.is_finite()),
+            edges[1].as_f64().filter(|n| n.is_finite()),
+            edges[2].as_f64().filter(|n| n.is_finite()),
+            edges[3].as_f64().filter(|n| n.is_finite()),
+        )
+        && let Some(projected) = project_box_in_space(x, y, w, h, 0, 0, frame_w, frame_h, frame_w, frame_h, CoordinateSpace::Normalized1000)
+    {
+        fields.insert("bounds".into(), json!(projected));
+        return;
+    }
+    let num = |key: &str| fields.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
+    if let (Some(x), Some(y), Some(w), Some(h)) = (num("x"), num("y"), num("width"), num("height"))
+        && let Some(projected) = project_box_in_space(x, y, w, h, 0, 0, frame_w, frame_h, frame_w, frame_h, CoordinateSpace::Normalized1000)
+    {
+        fields.insert("bounds".into(), json!(projected));
+    }
+}
+
+fn project_host_ocr_rows(ocr: &mut Map<String, Value>, frame_w: i64, frame_h: i64) {
+    let field_num = |row: &Map<String, Value>, k: &str| row.get(k).and_then(Value::as_f64).filter(|n| n.is_finite());
+    for key in ["lines", "words"] {
+        let Some(Value::Array(rows)) = ocr.get_mut(key) else { continue };
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            let rect = (field_num(row, "x"), field_num(row, "y"), field_num(row, "width"), field_num(row, "height"));
+            let center = (field_num(row, "center_x"), field_num(row, "center_y"));
+            if let (Some(x), Some(y), Some(w), Some(h)) = rect
+                && let Some([nx, ny, nw, nh]) = project_box_in_space(x, y, w, h, 0, 0, frame_w, frame_h, frame_w, frame_h, CoordinateSpace::Normalized1000)
+            {
+                row.insert("x".into(), json!(nx));
+                row.insert("y".into(), json!(ny));
+                row.insert("width".into(), json!(nw));
+                row.insert("height".into(), json!(nh));
+            }
+            if let (Some(cx), Some(cy)) = center {
+                let (nx, ny) = project_point_in_space(cx.round() as i64, cy.round() as i64, frame_w, frame_h, CoordinateSpace::Normalized1000);
+                row.insert("center_x".into(), json!(nx));
+                row.insert("center_y".into(), json!(ny));
+            }
+        }
+    }
+}
+
+fn process_frame_object(
+    frame: &mut Map<String, Value>,
+    space: CoordinateSpace,
+    fallback_window: Option<&str>,
+    reply_frame: Option<&HostFrameMeta>,
+    frames: Option<&Mutex<HostFrameCache>>,
+) {
+    if frame.get("coordinate_space").and_then(Value::as_str) == Some("screen") {
+        return;
+    }
+    let frame_id = frame
+        .get("frame_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .or_else(|| reply_frame.map(|f| f.id.as_str()).filter(|id| !id.is_empty()))
+        .unwrap_or_default();
+    if frame_id.is_empty() && frame.get("coordinate_space").and_then(Value::as_str) != Some("frame") {
+        return;
+    }
+    let width = exact_int(frame.get("width")).filter(|w| *w > 0).or_else(|| reply_frame.map(|f| f.width).filter(|w| *w > 0));
+    let height = exact_int(frame.get("height")).filter(|h| *h > 0).or_else(|| reply_frame.map(|f| f.height).filter(|h| *h > 0));
+    let (Some(width), Some(height)) = (width, height) else {
+        if !frame_id.is_empty() {
+            forget_host_frame(frames, frame_id, space);
+        }
+        return;
+    };
+    let window_id = frame
+        .get("window_id")
+        .and_then(Value::as_str)
+        .filter(|w| !w.is_empty())
+        .or_else(|| reply_frame.and_then(|f| f.window_id.as_deref()))
+        .or(fallback_window);
+    remember_host_frame(frames, frame_id, width, height, space, window_id);
+    if space != CoordinateSpace::Normalized1000 {
+        return;
+    }
+    frame.insert("coordinate_space".into(), json!(CoordinateSpace::Normalized1000.wire_name()));
+    if let Some(Value::String(description)) = frame.get_mut("description") {
+        *description = description.replace(CoordinateSpace::FramePixels.description_clause(), CoordinateSpace::Normalized1000.description_clause());
+    }
+    if let Some(Value::Array(elements)) = frame.get_mut("elements") {
+        for element in elements.iter_mut() {
+            project_host_element_bounds(element, width, height);
+        }
+    }
+    if let Some(Value::Object(delta)) = frame.get_mut("elements_delta")
+        && let Some(Value::Array(added)) = delta.get_mut("added")
+    {
+        for element in added.iter_mut() {
+            project_host_element_bounds(element, width, height);
+        }
+    }
+    if let Some(Value::Object(ocr)) = frame.get_mut("ocr") {
+        project_host_ocr_rows(ocr, width, height);
+    }
+}
+
+/// Reads `frame_id` and optional `window_id` from the host's trailing `; frame_id=...` suffix.
+/// Frame dimensions are never read out of prose: they come only from structured host metadata or image bytes.
+fn plain_frame_ids(text: &str) -> (Option<&str>, Option<&str>) {
+    let first = text.lines().next().unwrap_or(text);
+    let Some((_, tail)) = first.rsplit_once("; frame_id=") else {
+        return (None, None);
+    };
+    let segment = tail.split(';').next().unwrap_or(tail);
+    let mut parts = segment.split_whitespace();
+    let frame_id = parts.next().filter(|id| !id.is_empty());
+    let window_id = parts.find_map(|token| token.strip_prefix("window_id=")).filter(|id| !id.is_empty());
+    (frame_id, window_id)
+}
+
+fn rewrite_plain_frame_text(
+    reply: &str,
+    space: CoordinateSpace,
+    zoom_region: Option<[i64; 4]>,
+    reply_frame: Option<&HostFrameMeta>,
+    image_dims: Option<(i64, i64)>,
+    frames: Option<&Mutex<HostFrameCache>>,
+) -> String {
+    let (plain_id, plain_window) = plain_frame_ids(reply);
+    let frame_id = reply_frame.map(|f| f.id.as_str()).filter(|id| !id.is_empty()).or(plain_id);
+    let window_id = reply_frame.and_then(|f| f.window_id.as_deref()).or(plain_window);
+    let dims = reply_frame.map(|f| (f.width, f.height)).filter(|(w, h)| *w > 0 && *h > 0).or(image_dims);
+    if let (Some(id), Some((w, h))) = (frame_id, dims) {
+        remember_host_frame(frames, id, w, h, space, window_id);
+    } else if let Some(id) = frame_id {
+        // A new frame arrived without structured dimensions; remove any stale entry for this id so its size is never reused.
+        forget_host_frame(frames, id, space);
+    }
+    if space != CoordinateSpace::Normalized1000 {
+        return reply.to_owned();
+    }
+    let mut out = reply.replace(CoordinateSpace::FramePixels.description_clause(), CoordinateSpace::Normalized1000.description_clause());
+    if let Some([x0, y0, x1, y1]) = zoom_region
+        && let Some(start) = out.find(" region (")
+        && let Some(mid) = out[start..].find(")-(")
+        && let Some(end) = out[start + mid + 3..].find(')')
+    {
+        let replace_end = start + mid + 3 + end + 1;
+        out.replace_range(start..replace_end, &format!(" region ({x0},{y0})-({x1},{y1})"));
+    }
+    const OCR_BOXES_MARKER: &str = "; boxes are pixels in this frame:\n";
+    if let (Some((w, h)), Some((head, tail))) = (dims, out.split_once(OCR_BOXES_MARKER)) {
+        let projected: Vec<String> = tail
+            .lines()
+            .map(|line| {
+                let Some(rest) = line.strip_prefix('[') else { return line.to_owned() };
+                let Some((coords, label)) = rest.split_once("] ") else { return line.to_owned() };
+                let Some((xy, wh)) = coords.split_once(' ') else { return line.to_owned() };
+                let Some((x, y)) = xy.split_once(',') else { return line.to_owned() };
+                let Some((bw, bh)) = wh.split_once('x') else { return line.to_owned() };
+                if let (Ok(x), Ok(y), Ok(bw), Ok(bh)) = (x.parse::<f64>(), y.parse::<f64>(), bw.parse::<f64>(), bh.parse::<f64>())
+                    && let Some([nx, ny, nw, nh]) = project_box_in_space(x, y, bw, bh, 0, 0, w, h, w, h, CoordinateSpace::Normalized1000)
+                {
+                    return format!("[{nx},{ny} {nw}x{nh}] {label}");
+                }
+                line.to_owned()
+            })
+            .collect();
+        out = format!("{head}; boxes are normalized 0..999 in this frame:\n{}", projected.join("\n"));
+    }
+    out
 }
 
 /// A handed-off secret is typed through the desktop host's router as a helper command (`computerSecretInput`): the `find` of its
@@ -550,6 +862,10 @@ impl ComputerSecretHost for DesktopHostBackend {
 #[async_trait]
 impl ComputerBackend for DesktopHostBackend {
     async fn run(&self, request: ComputerRequest, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+        self.run_in_space(request, CoordinateSpace::FramePixels, cancel).await
+    }
+
+    async fn run_in_space(&self, request: ComputerRequest, space: CoordinateSpace, cancel: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
         // Node's client reads the bridge's discovery before it validates or dispatches anything.
         if !self.desktop.serves(HostCapability::Computer) {
             return Err(bridge_unavailable());
@@ -559,8 +875,22 @@ impl ComputerBackend for DesktopHostBackend {
         };
         validate(request.action, input).map_err(|reason| ComputerError::InvalidInput { reason })?;
         let mut command = host_command(request.action, input)?;
+        let request_window = request.input.get("window_id").and_then(Value::as_str).filter(|w| !w.is_empty());
+        let zoom_region = match self.translate_outgoing(&mut command, space, request_window) {
+            Ok(region) => region,
+            Err(OutgoingError::Computer(err)) => return Err(err),
+            Err(OutgoingError::StaleFrame { message, window_id }) => {
+                return self.refused_stale(message, window_id, space, &cancel).await;
+            }
+        };
         if !js_trim(&self.session_id).is_empty() {
             command.insert("session_id".into(), json!(self.session_id));
+        }
+        if matches!(
+            text(&command, "action"),
+            "capture" | "sequence" | "focus_window" | "move_window" | "window_state" | "close_window" | "terminate_process" | "launch" | "invoke_menu"
+        ) {
+            command.insert("coordinate_space".into(), json!(space.wire_name()));
         }
         if Value::Object(command.clone()).to_string().len() > MAX_REQUEST_BYTES {
             return Err(reported("Error: computer request exceeds byte limit; no input was dispatched"));
@@ -575,10 +905,10 @@ impl ComputerBackend for DesktopHostBackend {
         let posted = posted?;
         let action = request.action.wire_name();
         match posted {
-            Posted::Refused(message) => self.refused(message, &request, &cancel).await,
+            Posted::Refused(message) => self.refused(message, &request, space, &cancel).await,
             Posted::Reply(reply) => {
                 let reply = if is_pending(&reply.text) { self.settle_pending(reply, &command, &cancel).await? } else { reply };
-                tool_result(reply, action, &request.input)
+                tool_result(reply, action, &request.input, space, zoom_region, &self.frames)
             }
         }
     }
@@ -668,6 +998,7 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct Blobs(HashMap<String, Vec<u8>>);
 
     #[async_trait]
@@ -969,6 +1300,444 @@ mod tests {
         let abort = &host.commands()[1]["command"];
         assert_eq!((abort["action"].clone(), abort["session_id"].clone()), (json!("session_abort"), json!("thread-1")));
     }
+
+    fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let img = image::RgbImage::new(width, height);
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).expect("encode test png");
+        out
+    }
+
+    #[tokio::test]
+    async fn normalized_1000_desktop_host_rewrites_captures_and_maps_outgoing_commands_to_frame_pixels() {
+        let capture_reply = json!({
+            "action": "capture",
+            "ok": true,
+            "frame_id": "frame-host-1",
+            "width": 400,
+            "height": 200,
+            "coordinate_space": "frame",
+            "description": "Window capture (400x200); frame_id=frame-host-1; coordinates are pixels in this frame",
+            "elements": [{ "mark": 1, "ref": "e1", "role": "Button", "name": "Go", "bounds": [100, 50, 80, 40], "actions": ["click"] }],
+            "ocr": {
+                "lines": [{ "text": "Go", "x": 100, "y": 50, "width": 80, "height": 40, "line": 0 }],
+                "words": [{ "text": "Go", "x": 160, "y": 80, "width": 80, "height": 40, "center_x": 200, "center_y": 100 }]
+            }
+        })
+        .to_string();
+        let zoom_png = png_bytes(300, 100);
+        let zoom_reply = "Zoom of frame-host-1 region (100,100)-(400,200) (300x100, 99 bytes, PNG); frame_id=frame-host-2; coordinates are pixels in this frame\nOCR 1 lines, language en; boxes are pixels in this frame:\n[150,50 60x20] Save";
+        let host = FakeHost::new(vec![
+            ok(&capture_reply),
+            ok("{\"action\":\"act\",\"ok\":true}"),
+            Answer::Reply(json!({
+                "ok": true,
+                "text": zoom_reply,
+                "imageBlob": { "digest": "zoom-png", "byteLength": zoom_png.len(), "mimeType": "image/png" }
+            })),
+        ]);
+        let blobs = Blobs(HashMap::from([("zoom-png".to_owned(), zoom_png)]));
+        let desktop = DesktopHostBackend::new(host.clone(), Arc::new(blobs), "thread-1", Arc::new(|| false));
+
+        let captured = desktop
+            .run_in_space(
+                ComputerRequest { action: ComputerAction::Capture, input: json!({ "window_id": "hwnd:0x2", "mode": "state" }) },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let ToolPart::Text(text) = &captured[0] else { panic!("capture text") };
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["coordinate_space"], json!("normalized_1000"));
+        assert!(parsed["description"].as_str().unwrap().contains(CoordinateSpace::Normalized1000.description_clause()));
+        assert!(parsed["elements"][0].as_str().unwrap().contains("@250,250,200,200"), "{}", parsed["elements"][0]);
+        assert!(parsed["ocr"]["lines"][0].as_str().unwrap().contains("@250,250,200,200"), "{}", parsed["ocr"]["lines"][0]);
+        assert!(parsed["ocr"]["words"][0].as_str().unwrap().contains("@400,400,200,200"), "{}", parsed["ocr"]["words"][0]);
+
+        // Clicking normalized (999, 500) on the 400x200 frame floors to frame pixel (399, 100) for the host.
+        desktop
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-host-1", "actions": [{ "type": "click", "x": 999, "y": 500 }] }),
+                },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let sent_step = &host.commands()[1]["command"]["steps"][0];
+        assert_eq!((sent_step["x"].clone(), sent_step["y"].clone()), (json!(399), json!(100)));
+
+        // Out-of-range pointer coordinates are refused before hitting the host.
+        let bad = desktop
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-host-1", "actions": [{ "type": "click", "x": 1000, "y": 500 }] }),
+                },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        let (_, bad_msg) = failure(bad);
+        assert!(bad_msg.contains("normalized 0..999"), "{bad_msg}");
+        assert_eq!(host.commands().len(), 2);
+
+        // Zoom with exclusive far edge 1000 maps [250, 500, 1000, 1000] -> [100, 100, 400, 200] for the host and rewrites plain OCR boxes.
+        let zoomed = desktop
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Capture,
+                    input: json!({ "mode": "zoom", "frame_id": "frame-host-1", "region": [250, 500, 1000, 1000], "include_ocr": true }),
+                },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(host.commands()[2]["command"]["region"], json!([100, 100, 400, 200]));
+        let ToolPart::Text(zoom_text) = &zoomed[0] else { panic!("zoom text") };
+        assert!(zoom_text.contains("region (250,500)-(1000,1000)"), "{zoom_text}");
+        assert!(zoom_text.contains(CoordinateSpace::Normalized1000.description_clause()), "{zoom_text}");
+        assert!(zoom_text.contains("boxes are normalized 0..999 in this frame:\n[500,500 200x200] Save"), "{zoom_text}");
+    }
+
+    #[tokio::test]
+    async fn desktop_host_reads_structured_image_dimensions_and_ignores_dimensions_in_window_title() {
+        let shot_png = png_bytes(1200, 800);
+        // Window title contains "(1920x1080)" before the actual capture size; geometry must come from the image bytes, not prose.
+        let reply_text = "Screenshot of window \"clip (1920x1080).mp4 - Player\" (1200x800, 99 bytes, PNG); frame_id=frame-title-1 window_id=hwnd:0x2; coordinates are pixels in this frame";
+        let host = FakeHost::new(vec![
+            Answer::Reply(json!({
+                "ok": true,
+                "text": reply_text,
+                "imageBlob": { "digest": "shot-1200x800", "byteLength": shot_png.len(), "mimeType": "image/png" }
+            })),
+            ok("{\"action\":\"act\",\"ok\":true}"),
+        ]);
+        let blobs = Blobs(HashMap::from([("shot-1200x800".to_owned(), shot_png)]));
+        let desktop = DesktopHostBackend::new(host.clone(), Arc::new(blobs), "thread-1", Arc::new(|| false));
+
+        desktop
+            .run_in_space(
+                ComputerRequest { action: ComputerAction::Capture, input: json!({ "window_id": "hwnd:0x2", "mode": "vision" }) },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        // Normalized (500, 500) on 1200x800 maps to (600, 400), never (960, 540) from the window title.
+        desktop
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-title-1", "actions": [{ "type": "click", "x": 500, "y": 500 }] }),
+                },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let sent_step = &host.commands()[1]["command"]["steps"][0];
+        assert_eq!((sent_step["x"].clone(), sent_step["y"].clone()), (json!(600), json!(400)));
+    }
+
+    #[tokio::test]
+    async fn desktop_host_refuses_unknown_frame_geometry_and_space_mismatch_with_fresh_capture_while_allowing_refs() {
+        // 1) A frame without structured geometry (no imageBlob, no frame metadata) must refuse coordinate input rather than passing grid values on.
+        let no_dims_text = "Screenshot of window \"clip (1920x1080).mp4 - Player\" (1200x800, 99 bytes, PNG); frame_id=frame-no-dims window_id=hwnd:0x2; coordinates are pixels in this frame";
+        let fresh_px_png = png_bytes(1200, 800);
+        let fresh_px_text =
+            "Screenshot of window \"App\" (1200x800, 99 bytes, PNG); frame_id=frame-fresh-px window_id=hwnd:0x2; coordinates are pixels in this frame";
+        let host = FakeHost::new(vec![
+            ok(no_dims_text),
+            Answer::Reply(json!({
+                "ok": true,
+                "text": fresh_px_text,
+                "imageBlob": { "digest": "fresh-px", "byteLength": fresh_px_png.len(), "mimeType": "image/png" }
+            })),
+        ]);
+        let blobs = Blobs(HashMap::from([("fresh-px".to_owned(), fresh_px_png.clone())]));
+        let desktop = DesktopHostBackend::new(host.clone(), Arc::new(blobs), "thread-1", Arc::new(|| false));
+
+        desktop
+            .run_in_space(
+                ComputerRequest { action: ComputerAction::Capture, input: json!({ "window_id": "hwnd:0x2", "mode": "vision" }) },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let refused_unknown = desktop
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-no-dims", "actions": [{ "type": "click", "x": 500, "y": 500 }] }),
+                },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let ToolPart::Text(refusal_msg) = &refused_unknown[0] else { panic!("expected refusal text, got {refused_unknown:?}") };
+        assert!(refusal_msg.starts_with("Error: stale_frame: unknown frame_id frame-no-dims"), "{refusal_msg}");
+        assert!(host.commands().iter().all(|c| c["command"]["action"] != "sequence"), "must never dispatch sequence on unknown geometry");
+
+        // 2) Switching from Normalized1000 (frame-fresh-px was just captured in Normalized1000) to FramePixels refuses coordinate input
+        //    and recaptures the window in FramePixels, while an element-ref action passes without refusal.
+        let norm_png = png_bytes(1200, 800);
+        let host2 = FakeHost::new(vec![
+            Answer::Reply(json!({
+                "ok": true,
+                "text": "Screenshot of window \"App\" (1200x800, 99 bytes, PNG); frame_id=frame-norm window_id=hwnd:0x2; coordinates are pixels in this frame",
+                "imageBlob": { "digest": "norm", "byteLength": norm_png.len(), "mimeType": "image/png" }
+            })),
+            Answer::Reply(json!({
+                "ok": true,
+                "text": fresh_px_text,
+                "imageBlob": { "digest": "fresh-px", "byteLength": fresh_px_png.len(), "mimeType": "image/png" }
+            })),
+            ok("{\"action\":\"act\",\"ok\":true}"),
+        ]);
+        let blobs2 = Blobs(HashMap::from([("norm".to_owned(), norm_png), ("fresh-px".to_owned(), fresh_px_png)]));
+        let desktop2 = DesktopHostBackend::new(host2.clone(), Arc::new(blobs2), "thread-1", Arc::new(|| false));
+
+        desktop2
+            .run_in_space(
+                ComputerRequest { action: ComputerAction::Capture, input: json!({ "window_id": "hwnd:0x2", "mode": "vision" }) },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let mismatch = desktop2
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-norm", "actions": [{ "type": "click", "x": 750, "y": 200 }] }),
+                },
+                CoordinateSpace::FramePixels,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let ToolPart::Text(mismatch_msg) = &mismatch[0] else { panic!("expected mismatch refusal text") };
+        assert!(
+            mismatch_msg.starts_with("Error: stale_frame:")
+                && mismatch_msg.contains("normalized_1000")
+                && mismatch_msg.contains("window hwnd:0x2 was captured again below"),
+            "{mismatch_msg}"
+        );
+        let ToolPart::Text(recaptured_text) = &mismatch[1] else { panic!("expected fresh capture text") };
+        assert!(recaptured_text.contains(CoordinateSpace::FramePixels.description_clause()), "{recaptured_text}");
+        assert_eq!(host2.commands().len(), 2, "click must not have been sent to host");
+        assert_eq!(host2.commands()[1]["command"]["action"], json!("capture"));
+
+        // Element-ref action against the frame passes through without refusal.
+        desktop2
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-norm", "actions": [{ "type": "click", "ref": "e1" }] }),
+                },
+                CoordinateSpace::FramePixels,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(host2.commands()[2]["command"]["action"], json!("sequence"));
+        assert_eq!(host2.commands()[2]["command"]["coordinate_space"], json!("frame"));
+    }
+
+    #[tokio::test]
+    async fn desktop_host_file_output_frames_work_for_window_and_screen_on_frame_and_grid_models() {
+        // 1. Frame-pixel model: window zoom and screen screenshot/zoom with image_output: "file" (no imageBlob)
+        //    carry structured `frame` metadata and succeed on coordinate clicks; even an older host reply lacking
+        //    `frame` never refuses a frame-pixel model that has never switched coordinate spaces.
+        let host_px = FakeHost::new(vec![
+            Answer::Reply(json!({
+                "ok": true,
+                "text": "Zoom of frame-0 region (0,0)-(400,300) (400x300, 99 bytes, JPEG quality 55); frame_id=frame-win-file; coordinates are pixels in this frame; frame written to /tmp/win.jpg (99 bytes)",
+                "frame": { "id": "frame-win-file", "width": 400, "height": 300, "kind": "window", "sourceId": "window:2", "windowId": "hwnd:0x2" }
+            })),
+            ok("{\"action\":\"act\",\"ok\":true}"),
+            Answer::Reply(json!({
+                "ok": true,
+                "text": "Screenshot of Display 1 (1200x800, 99 bytes, JPEG quality 55); frame_id=frame-scr-file; coordinates are pixels in this frame; frame written to /tmp/scr.jpg (99 bytes)",
+                "frame": { "id": "frame-scr-file", "width": 1200, "height": 800, "kind": "screen", "sourceId": "screen:0", "displayId": "0" }
+            })),
+            Answer::Reply(json!({
+                "ok": true,
+                "text": "Zoom of frame-scr-file region (0,0)-(600,400) (600x400, 99 bytes, JPEG quality 55); frame_id=frame-scr-zoom; coordinates are pixels in this frame; frame written to /tmp/scr-zoom.jpg (99 bytes)",
+                "frame": { "id": "frame-scr-zoom", "width": 600, "height": 400, "kind": "screen", "sourceId": "screen:0", "displayId": "0" }
+            })),
+            ok("{\"action\":\"act\",\"ok\":true}"),
+            // Legacy file-output reply with neither imageBlob nor frame: frame-pixel model that never changed space is not refused.
+            Answer::Reply(json!({
+                "ok": true,
+                "text": "Screenshot of Display 1 (1200x800, 99 bytes, JPEG quality 55); frame_id=frame-legacy; coordinates are pixels in this frame; frame written to /tmp/legacy.jpg (99 bytes)"
+            })),
+            ok("{\"action\":\"act\",\"ok\":true}"),
+        ]);
+        let desktop_px = DesktopHostBackend::new(host_px.clone(), Arc::new(Blobs::default()), "thread-px", Arc::new(|| false));
+        desktop_px
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Capture,
+                    input: json!({ "mode": "zoom", "frame_id": "frame-0", "region": [0, 0, 400, 300], "image_output": "file" }),
+                },
+                CoordinateSpace::FramePixels,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        desktop_px
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-win-file", "actions": [{ "type": "click", "x": 200, "y": 150 }] }),
+                },
+                CoordinateSpace::FramePixels,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        desktop_px
+            .run_in_space(
+                ComputerRequest { action: ComputerAction::Capture, input: json!({ "mode": "vision", "screen": 0, "image_output": "file" }) },
+                CoordinateSpace::FramePixels,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        desktop_px
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Capture,
+                    input: json!({ "mode": "zoom", "frame_id": "frame-scr-file", "region": [0, 0, 600, 400], "image_output": "file" }),
+                },
+                CoordinateSpace::FramePixels,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        desktop_px
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-scr-zoom", "actions": [{ "type": "click", "x": 300, "y": 200 }] }),
+                },
+                CoordinateSpace::FramePixels,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        desktop_px
+            .run_in_space(
+                ComputerRequest { action: ComputerAction::Capture, input: json!({ "mode": "vision", "screen": 0, "image_output": "file" }) },
+                CoordinateSpace::FramePixels,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        desktop_px
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-legacy", "actions": [{ "type": "click", "x": 100, "y": 100 }] }),
+                },
+                CoordinateSpace::FramePixels,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(host_px.commands().len(), 7);
+        assert_eq!(host_px.commands()[1]["command"]["steps"][0]["x"], json!(200));
+        assert_eq!(host_px.commands()[4]["command"]["steps"][0]["x"], json!(300));
+        assert_eq!(host_px.commands()[6]["command"]["steps"][0]["x"], json!(100));
+
+        // 2. Grid model (Normalized1000): window and screen file-output frames map coordinates accurately from structured `frame`.
+        let host_norm = FakeHost::new(vec![
+            Answer::Reply(json!({
+                "ok": true,
+                "text": "Screenshot of window \"clip (1920x1080).mp4\" (400x300, 99 bytes, JPEG quality 55); frame_id=frame-w-norm window_id=hwnd:0x2; coordinates are pixels in this frame; frame written to /tmp/w.jpg (99 bytes)",
+                "frame": { "id": "frame-w-norm", "width": 400, "height": 300, "kind": "window", "sourceId": "window:2", "windowId": "hwnd:0x2" }
+            })),
+            ok("{\"action\":\"act\",\"ok\":true}"),
+            Answer::Reply(json!({
+                "ok": true,
+                "text": "Screenshot of Display 1 (1200x800, 99 bytes, JPEG quality 55); frame_id=frame-s-norm; coordinates are pixels in this frame; frame written to /tmp/s.jpg (99 bytes)",
+                "frame": { "id": "frame-s-norm", "width": 1200, "height": 800, "kind": "screen", "sourceId": "screen:0", "displayId": "0" }
+            })),
+            Answer::Reply(json!({
+                "ok": true,
+                "text": "Zoom of frame-s-norm region (300,400)-(1200,800) (900x400, 99 bytes, JPEG quality 55); frame_id=frame-sz-norm; coordinates are pixels in this frame; frame written to /tmp/sz.jpg (99 bytes)",
+                "frame": { "id": "frame-sz-norm", "width": 900, "height": 400, "kind": "screen", "sourceId": "screen:0", "displayId": "0" }
+            })),
+            ok("{\"action\":\"act\",\"ok\":true}"),
+        ]);
+        let desktop_norm = DesktopHostBackend::new(host_norm.clone(), Arc::new(Blobs::default()), "thread-norm", Arc::new(|| false));
+        desktop_norm
+            .run_in_space(
+                ComputerRequest { action: ComputerAction::Capture, input: json!({ "window_id": "hwnd:0x2", "mode": "vision", "image_output": "file" }) },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        desktop_norm
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-w-norm", "actions": [{ "type": "click", "x": 500, "y": 500 }] }),
+                },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(host_norm.commands()[1]["command"]["coordinate_space"], json!("normalized_1000"));
+        assert_eq!(host_norm.commands()[1]["command"]["steps"][0]["x"], json!(200));
+        assert_eq!(host_norm.commands()[1]["command"]["steps"][0]["y"], json!(150));
+
+        desktop_norm
+            .run_in_space(
+                ComputerRequest { action: ComputerAction::Capture, input: json!({ "mode": "vision", "screen": 0, "image_output": "file" }) },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        desktop_norm
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Capture,
+                    input: json!({ "mode": "zoom", "frame_id": "frame-s-norm", "region": [250, 500, 1000, 1000], "image_output": "file" }),
+                },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(host_norm.commands()[3]["command"]["region"], json!([300, 400, 1200, 800]));
+        desktop_norm
+            .run_in_space(
+                ComputerRequest {
+                    action: ComputerAction::Act,
+                    input: json!({ "window_id": "hwnd:0x2", "frame_id": "frame-sz-norm", "actions": [{ "type": "click", "x": 500, "y": 500 }] }),
+                },
+                CoordinateSpace::Normalized1000,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(host_norm.commands()[4]["command"]["steps"][0]["x"], json!(450));
+        assert_eq!(host_norm.commands()[4]["command"]["steps"][0]["y"], json!(200));
+    }
 }
 
 impl DesktopHostBackend {
@@ -982,7 +1751,167 @@ impl DesktopHostBackend {
             secret_focus: AtomicBool::new(false),
             screen: Default::default(),
             authority: Authority::default(),
+            frames: Mutex::default(),
         }
+    }
+
+    fn known_frame(&self, frame_id: Option<&str>) -> Option<HostFrame> {
+        let frame_id = frame_id.filter(|id| !id.is_empty())?;
+        self.frames.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(frame_id)
+    }
+
+    fn has_seen_non_pixel_space(&self) -> bool {
+        self.frames.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).seen_non_pixel_space
+    }
+
+    /// Checks that coordinate actions target a frame with known structured dimensions issued in `space`,
+    /// and maps `Normalized1000` pointer coordinates and zoom regions into frame pixels for the desktop host.
+    /// Element-ref and non-coordinate steps pass through without refusal. A frame-pixel model that has never
+    /// changed to another space is not refused when a frame is not cached locally.
+    fn translate_outgoing(
+        &self,
+        command: &mut Map<String, Value>,
+        space: CoordinateSpace,
+        request_window: Option<&str>,
+    ) -> Result<Option<[i64; 4]>, OutgoingError> {
+        const MIN_REGION_EDGE: i64 = 8;
+        let refused_point = || {
+            OutgoingError::Computer(ComputerError::Failed {
+                code: "computer_failed".into(),
+                message: "normalized 0..999 coordinates must be inside 0..999,0..999".into(),
+            })
+        };
+        let check_point = |value: Option<&Value>| exact_int(value).filter(|v| (0..1000).contains(v)).ok_or_else(refused_point);
+        match text(command, "action") {
+            "zoom" => {
+                let frame_id = command.get("frame_id").and_then(Value::as_str);
+                let Some(frame) = self.known_frame(frame_id) else {
+                    if space == CoordinateSpace::FramePixels && !self.has_seen_non_pixel_space() {
+                        return Ok(None);
+                    }
+                    let message = match frame_id.filter(|id| !id.is_empty()) {
+                        Some(id) => format!("stale_frame: unknown frame_id {id} in this session"),
+                        None => "stale_frame: frame_id is required for zoom; capture with pixels first".into(),
+                    };
+                    return Err(OutgoingError::StaleFrame { message, window_id: request_window.map(str::to_owned) });
+                };
+                if frame.space != space {
+                    return Err(OutgoingError::StaleFrame {
+                        message: space_mismatch_message(&frame.id, frame.space, space),
+                        window_id: request_window.map(str::to_owned).or(frame.window_id),
+                    });
+                }
+                if space != CoordinateSpace::Normalized1000 {
+                    return Ok(None);
+                }
+                let invalid = || {
+                    OutgoingError::Computer(ComputerError::InvalidInput {
+                        reason: "zoom requires region [x0,y0,x1,y1] in normalized 0..999 coordinates (exclusive far edges x1,y1 up to 1000)".into(),
+                    })
+                };
+                let items = command.get("region").and_then(Value::as_array).filter(|items| items.len() == 4).ok_or_else(invalid)?;
+                let mut region = [0i64; 4];
+                for (slot, item) in region.iter_mut().zip(items) {
+                    *slot = exact_int(Some(item)).ok_or_else(invalid)?;
+                }
+                let [x0, y0, x1, y1] = region;
+                let bad_region = || {
+                    OutgoingError::Computer(ComputerError::InvalidInput {
+                        reason: format!(
+                            "zoom region [x0,y0,x1,y1] must use normalized 0..999 near edges with exclusive far edges up to 1000 (at least 8x8 frame pixels); received [{x0},{y0},{x1},{y1}]"
+                        ),
+                    })
+                };
+                if x0 < 0 || y0 < 0 || x0 >= 1000 || y0 >= 1000 || x1 > 1000 || y1 > 1000 || x0 >= x1 || y0 >= y1 {
+                    return Err(bad_region());
+                }
+                let scaled = |v: i64, size: i64| {
+                    let value = (2 * i128::from(v) * i128::from(size) + 1000).div_euclid(2000);
+                    i64::try_from(value).unwrap_or(i64::MAX)
+                };
+                let (fx0, fy0, fx1, fy1) = (scaled(x0, frame.width), scaled(y0, frame.height), scaled(x1, frame.width), scaled(y1, frame.height));
+                if fx1 - fx0 < MIN_REGION_EDGE || fy1 - fy0 < MIN_REGION_EDGE {
+                    return Err(bad_region());
+                }
+                command.insert("region".into(), json!([fx0, fy0, fx1, fy1]));
+                Ok(Some(region))
+            }
+            "sequence" => {
+                let fallback_frame = command.get("frame_id").and_then(Value::as_str).map(str::to_owned);
+                let Some(Value::Array(steps)) = command.get_mut("steps") else { return Ok(None) };
+                for step in steps.iter_mut().filter_map(Value::as_object_mut) {
+                    let action = step.get("action").and_then(Value::as_str).unwrap_or_default().to_owned();
+                    let has_waypoints = action == "drag" && step.get("waypoints").and_then(Value::as_array).is_some();
+                    let has_source = !has_non_null(step, "ref") && !has_non_null(step, "element") && (has_non_null(step, "x") || has_non_null(step, "y"));
+                    let has_dest = action == "drag"
+                        && !has_non_null(step, "to")
+                        && !has_non_null(step, "to_element")
+                        && (has_non_null(step, "to_x") || has_non_null(step, "to_y"));
+                    if !has_waypoints && !has_source && !has_dest {
+                        continue;
+                    }
+                    let frame_id = step.get("frame_id").and_then(Value::as_str).or(fallback_frame.as_deref());
+                    let Some(frame) = self.known_frame(frame_id) else {
+                        if space == CoordinateSpace::FramePixels && !self.has_seen_non_pixel_space() {
+                            continue;
+                        }
+                        let message = match frame_id.filter(|id| !id.is_empty()) {
+                            Some(id) => format!("stale_frame: unknown frame_id {id} in this session"),
+                            None => "stale_frame: frame_id is required for pixel coordinates; capture with pixels (state, som, or vision) first".into(),
+                        };
+                        return Err(OutgoingError::StaleFrame { message, window_id: request_window.map(str::to_owned) });
+                    };
+                    if frame.space != space {
+                        return Err(OutgoingError::StaleFrame {
+                            message: space_mismatch_message(&frame.id, frame.space, space),
+                            window_id: request_window.map(str::to_owned).or(frame.window_id),
+                        });
+                    }
+                    if space != CoordinateSpace::Normalized1000 {
+                        continue;
+                    }
+                    if has_waypoints && let Some(Value::Array(points)) = step.get_mut("waypoints") {
+                        for point in points.iter_mut().filter_map(Value::as_object_mut) {
+                            let x = check_point(point.get("x"))?;
+                            let y = check_point(point.get("y"))?;
+                            point.insert("x".into(), json!(normalized_to_pixel(x, frame.width)));
+                            point.insert("y".into(), json!(normalized_to_pixel(y, frame.height)));
+                        }
+                        continue;
+                    }
+                    if has_source {
+                        let x = check_point(step.get("x"))?;
+                        let y = check_point(step.get("y"))?;
+                        step.insert("x".into(), json!(normalized_to_pixel(x, frame.width)));
+                        step.insert("y".into(), json!(normalized_to_pixel(y, frame.height)));
+                    }
+                    if has_dest {
+                        let tx = check_point(step.get("to_x"))?;
+                        let ty = check_point(step.get("to_y"))?;
+                        step.insert("to_x".into(), json!(normalized_to_pixel(tx, frame.width)));
+                        step.insert("to_y".into(), json!(normalized_to_pixel(ty, frame.height)));
+                    }
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn refused_stale(
+        &self,
+        message: String,
+        window_id: Option<String>,
+        space: CoordinateSpace,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ToolPart>, ComputerError> {
+        if let Some(window) = window_id.filter(|w| !w.is_empty()) {
+            let capture = ComputerRequest { action: mixdog_core_api::domain::computer::ComputerAction::Capture, input: json!({ "window_id": window.clone() }) };
+            if let Ok(parts) = self.run_in_space(capture, space, cancel.clone()).await {
+                return Ok(refusal_with_capture(&message, &window, parts));
+            }
+        }
+        Err(stale_frame_error(message))
     }
 
     /// Hands commands to the desktop's host only under `authority`.
@@ -1096,10 +2025,18 @@ impl DesktopHostBackend {
             None | Some(Value::Null) => None,
             Some(blob) => Some(self.read_image(blob).await.ok_or_else(|| invalid("an invalid or oversized image"))?),
         };
+        let frame = body.get("frame").and_then(Value::as_object).and_then(|meta| {
+            let id = meta.get("id").or_else(|| meta.get("frameId")).or_else(|| meta.get("frame_id")).and_then(Value::as_str).filter(|id| !id.is_empty())?;
+            let width = exact_int(meta.get("width").or_else(|| meta.get("captureWidth")).or_else(|| meta.get("capture_width"))).filter(|w| *w > 0)?;
+            let height = exact_int(meta.get("height").or_else(|| meta.get("captureHeight")).or_else(|| meta.get("capture_height"))).filter(|h| *h > 0)?;
+            let window_id = meta.get("windowId").or_else(|| meta.get("window_id")).and_then(Value::as_str).filter(|w| !w.is_empty()).map(str::to_owned);
+            Some(HostFrameMeta { id: id.to_owned(), width, height, window_id })
+        });
         Ok(Posted::Reply(HostReply {
             // `String(value.text || 'OK')`.
             text: if reply_text.is_empty() { "OK".into() } else { reply_text.clone() },
             image,
+            frame,
             is_error: body.get("isError") == Some(&Value::Bool(true)),
         }))
     }
@@ -1127,10 +2064,16 @@ impl DesktopHostBackend {
 
     /// A refusal of the host: for a stale target the exact window is captured again and returned with it (`refusalWithRecapture`:
     /// the refusal text, the capture's text and its image), any other is the host's text with its code.
-    async fn refused(&self, message: String, request: &ComputerRequest, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+    async fn refused(
+        &self,
+        message: String,
+        request: &ComputerRequest,
+        space: CoordinateSpace,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ToolPart>, ComputerError> {
         if let Some(window) = recapture_window(request.action.wire_name(), &request.input, &message) {
             let capture = ComputerRequest { action: mixdog_core_api::domain::computer::ComputerAction::Capture, input: json!({ "window_id": window.clone() }) };
-            if let Ok(parts) = self.run(capture, cancel.clone()).await {
+            if let Ok(parts) = self.run_in_space(capture, space, cancel.clone()).await {
                 return Ok(refusal_with_capture(&message, &window, parts));
             }
         }
@@ -1147,7 +2090,7 @@ impl DesktopHostBackend {
             Ok(Posted::Reply(reply)) => Ok(reply),
             // The capture of a session the person still holds: the work is still pending.
             Ok(Posted::Refused(message)) if capture && is_user_control_active(&message) => {
-                Ok(HostReply { text: json!({ "ok": false, "status": "paused", "code": PENDING_CODE }).to_string(), image: None, is_error: false })
+                Ok(HostReply { text: json!({ "ok": false, "status": "paused", "code": PENDING_CODE }).to_string(), image: None, frame: None, is_error: false })
             }
             _ => Err(()),
         }
@@ -1161,7 +2104,7 @@ impl DesktopHostBackend {
             reported("Error: pending computer work was interrupted; no input was replayed. Inspect fresh state before continuing.")
         };
         let progress = payload(&initial.text);
-        let finish = |text: Value| HostReply { text: text.to_string(), image: None, is_error: false };
+        let finish = |text: Value| HostReply { text: text.to_string(), image: None, frame: None, is_error: false };
         loop {
             if cancel.is_cancelled() {
                 return Err(interrupted().await);

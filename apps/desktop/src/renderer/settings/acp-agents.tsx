@@ -19,7 +19,13 @@ import { ActionButton, CompactSwitch, ListEmpty } from './capability-controls';
 import { invalidateCapabilitySettings, type PanelContext, type RecordValue } from './capability-data';
 import { openExternalUrl } from './desktop-bridge';
 import { ExtensionAction, ExtensionItemRow, ExtensionNote, type ExtensionItemTone } from './extension-detail';
-import { OAuthLoginDialog, pasteErrorText, useOAuthLoginFlow } from './oauth-login-flow';
+import {
+  failureReasonSummary,
+  OAuthLoginDialog,
+  oauthWaitText,
+  pasteErrorText,
+  useOAuthLoginFlow,
+} from './oauth-login-flow';
 
 /** A check, install or update the core is running for the agent. */
 const running = (agent: AcpAgentStatus) =>
@@ -157,8 +163,9 @@ const CONNECT_STEPS: Readonly<Record<string, (description: string) => string>> =
 function signInEnding(flow: RecordValue | null, error: string): string {
   const state = String(flow?.state || '');
   if (state === 'complete') return '';
-  const message = String(flow?.error || '') || error;
-  if (state !== 'failed' && !message) return t('The sign-in was closed before it finished.');
+  const raw = String(flow?.error || '').trim() || error.trim();
+  if (state !== 'failed' && !raw) return t('The sign-in was closed before it finished.');
+  const message = raw ? failureReasonSummary(raw) : '';
   return t('Sign-in failed: {{message}}', { message: message || t('No reason was given.') });
 }
 
@@ -378,10 +385,15 @@ function AcpAgentRow({
     onSigningIn(agent.id, signingIn);
     return () => onSigningIn(agent.id, false);
   }, [agent.id, signingIn, onSigningIn]);
+  const waitLabels = {
+    startingLabel: t('Starting the agent and waiting for the sign-in page…'),
+    waitingLabel: t('Finish signing in in your browser.'),
+    settlingLabel: t('Signed in. Reading the models…'),
+  };
   const signingInWords = {
     status: t('Signing in…'),
     tone: 'muted' as const,
-    description: settling ? t('Signed in. Reading the models…') : t('Finish signing in in your browser.'),
+    description: oauthWaitText(dialogFlow, waitLabels, login.pasted),
   };
   const words = signingIn ? signingInWords : acpAgentWords(agent);
   // Short of connected, the row names the step it tells: the steps after it wait on it.
@@ -553,7 +565,9 @@ function AcpAgentRow({
           closeLabel={t('Close sign-in')}
           flow={dialogFlow}
           error={login.error}
-          settlingLabel={t('Signed in. Reading the models…')}
+          pasted={login.pasted}
+          {...waitLabels}
+          showFailureReason
           step={
             current && {
               title: signInStepTitle(current),
@@ -581,6 +595,7 @@ function AcpAgentRow({
                   onSubmit: (code, form) => {
                     form.reset();
                     login.setPasteError('');
+                    if (code.trim()) login.markPasted();
                     void run<RecordValue>(
                       'completeOAuthProviderLogin',
                       [flowId, code],

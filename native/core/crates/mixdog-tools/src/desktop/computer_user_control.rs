@@ -541,10 +541,20 @@ impl UserControlState {
         command: &Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<ToolPart>>, ComputerError> {
+        self.admit_in_space(backend, command, mixdog_core_api::domain::computer::CoordinateSpace::FramePixels, cancel).await
+    }
+
+    pub(super) async fn admit_in_space(
+        &self,
+        backend: &ProcessComputerBackend,
+        command: &Map<String, Value>,
+        space: mixdog_core_api::domain::computer::CoordinateSpace,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Vec<ToolPart>>, ComputerError> {
         let action = text(command, "action");
         match self.blocked_now(backend, command, cancel).await? {
             None => Ok(None),
-            Some(Block::Takeover) if self.paused_by_user() => self.park(backend, command, cancel).await,
+            Some(Block::Takeover) if self.paused_by_user() => self.park(backend, command, space, cancel).await,
             Some(Block::Takeover) => Err(takeover_refusal()),
             Some(Block::Yielded) => Ok(Some(reply(yielded_payload(refusal_payload(action, text(command, "window_id"), false), self.manual())))),
         }
@@ -559,12 +569,22 @@ impl UserControlState {
         command: &Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<ToolPart>>, ComputerError> {
+        self.park_before_lane_in_space(backend, command, mixdog_core_api::domain::computer::CoordinateSpace::FramePixels, cancel).await
+    }
+
+    pub(super) async fn park_before_lane_in_space(
+        &self,
+        backend: &ProcessComputerBackend,
+        command: &Map<String, Value>,
+        space: mixdog_core_api::domain::computer::CoordinateSpace,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Vec<ToolPart>>, ComputerError> {
         // Any other hold is met at the gate in the lane, so its recovery and idle resume run once (`recoverBeforeCommand`).
         if !self.paused_by_user() {
             return Ok(None);
         }
         match self.blocked_now(backend, command, cancel).await? {
-            Some(Block::Takeover) if self.paused_by_user() => self.park(backend, command, cancel).await,
+            Some(Block::Takeover) if self.paused_by_user() => self.park(backend, command, space, cancel).await,
             _ => Ok(None),
         }
     }
@@ -619,6 +639,7 @@ impl UserControlState {
         &self,
         backend: &ProcessComputerBackend,
         command: &Map<String, Value>,
+        space: mixdog_core_api::domain::computer::CoordinateSpace,
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<ToolPart>>, ComputerError> {
         let mut changes = self.changes.subscribe();
@@ -643,7 +664,7 @@ impl UserControlState {
         if computer_lane::observes_only(text(command, "action")) {
             return Ok(None);
         }
-        self.pending_work(backend, command, cancel).await.map(Some)
+        self.pending_work(backend, command, space, cancel).await.map(Some)
     }
 
     /// `recaptureRequiredReply` + `pendingWorkReply`: the fresh look at the request's window, with what the request still has to do.
@@ -651,6 +672,7 @@ impl UserControlState {
         &self,
         backend: &ProcessComputerBackend,
         command: &Map<String, Value>,
+        space: mixdog_core_api::domain::computer::CoordinateSpace,
         cancel: &CancellationToken,
     ) -> Result<Vec<ToolPart>, ComputerError> {
         let window = text(command, "window_id");
@@ -661,7 +683,7 @@ impl UserControlState {
             let mut capture = Map::new();
             capture.insert("action".into(), json!("capture"));
             capture.insert("window_id".into(), json!(window));
-            match backend.capture(capture, "", cancel).await {
+            match backend.capture_in_space(capture, "", space, cancel).await {
                 Ok(parts) => {
                     let mut parts = parts.into_iter();
                     match parts.next() {

@@ -101,6 +101,19 @@ pub trait Conversation: Send + Sync {
     fn rebuilt_prompt(&self) -> Option<Option<String>> {
         None
     }
+
+    /// The session's folder as it stands now, which a workspace move during the turn changed: the folder the agent's
+    /// session that goes on from a summary is opened in. `None` where the conversation does not read it.
+    fn live_cwd(&self) -> Option<AbsPath> {
+        None
+    }
+}
+
+/// What the agent's session that goes on from a summary is opened under, the prompt and the folder the next turn is
+/// asked with: Mixdog's prompt as the summary rebuilt it, else `rules`, in the session's folder as it stands now, else
+/// `cwd`. Its tools are the ones the session lists when it opens, which the summary's fold left.
+fn after_summary(conversation: &dyn Conversation, rules: Option<String>, cwd: AbsPath) -> (Option<String>, AbsPath) {
+    (conversation.rebuilt_prompt().unwrap_or(rules), conversation.live_cwd().unwrap_or(cwd))
 }
 
 /// The token occupancy at which Mixdog compacts an ACP session: the session's own automatic compaction trigger on the
@@ -339,6 +352,12 @@ async fn file_block(part: &Value, embedded: bool, attachments: &dyn Attachments,
     }
 }
 
+/// The session's token estimate of the text prompt `blocks` carry, an embedded file's included.
+fn sent_tokens(blocks: &[Value]) -> u64 {
+    let text = |block: &Value| block.get("text").or_else(|| block.pointer("/resource/text")).and_then(Value::as_str).map(str::to_owned);
+    blocks.iter().filter_map(text).map(|text| mixdog_js::token_estimate::estimate_tokens(&text)).sum()
+}
+
 /// Pure syntactic check of whether `input` has any part that could produce a prompt block when `images` is allowed.
 fn has_candidate_parts(input: &Value, images: bool) -> bool {
     let Some(Value::Array(parts)) = input.get("content") else {
@@ -571,6 +590,9 @@ fn mid_turn_compaction_for(
     }
 }
 
+/// The compaction the turn makes before its prompt is sent, as a provider's session decides one before a request: due
+/// once the context the last turn left, with the `sending` tokens of what this turn's message adds, reaches the trigger.
+#[allow(clippy::too_many_arguments, reason = "the turn's start hands what it holds of the session's context")]
 fn pre_turn_compaction_due(
     agents: &Agents,
     preset: &AgentPreset,
@@ -579,9 +601,10 @@ fn pre_turn_compaction_due(
     last_context_tokens: Option<u64>,
     header_window: Option<u64>,
     conversation: &dyn Conversation,
+    sending: u64,
 ) -> Option<Due> {
     let policy_due = conversation.compaction_due();
-    let cliff_due = last_context_tokens.and_then(|used| {
+    let cliff_due = last_context_tokens.map(|used| used + sending).and_then(|used| {
         let running = agents.running(thread).filter(|session| session.preset.id == preset.id);
         let active_model = running.as_ref().and_then(|session| session.models().current);
         let raw_window = header_window
@@ -613,7 +636,6 @@ async fn serve_with_refusal(
         None => surface,
     };
     let thread = request.thread.clone();
-    let cwd = request.cwd.clone();
     let conversation = request.conversation.clone();
     let mut context = context;
     if context.attachments.is_none() {
@@ -726,14 +748,14 @@ async fn serve_with_refusal(
                         };
                     }
                 };
-                let rules = conversation.rebuilt_prompt().unwrap_or_else(|| session.rules.clone());
+                let (rules, cwd) = after_summary(conversation.as_ref(), session.rules.clone(), session.cwd.clone());
                 let (new_session, new_use) = tokio::select! {
                     biased;
                     () = context.cancel.cancelled() => {
                         drop(held);
                         break TurnEnd::Interrupted;
                     }
-                    opened = agents.open_session(&thread, preset, cwd.clone(), None, rules) => match opened {
+                    opened = agents.open_session(&thread, preset, cwd, None, rules) => match opened {
                         Ok(opened) => opened,
                         Err(refusal) => {
                             drop(held);
@@ -884,7 +906,7 @@ async fn begin(
     surface: &Arc<dyn TurnSurface>,
     context: &TurnContext,
 ) -> Result<Begun, (TurnEnd, bool)> {
-    let TurnRequest { thread, cwd, stored, mut rules, input, conversation, attachments, last_context_tokens, context_window } = request;
+    let TurnRequest { thread, mut cwd, stored, mut rules, input, conversation, attachments, last_context_tokens, context_window } = request;
     let refused = |refusal: Refusal| {
         let eligible = !matches!(refusal, Refusal::Closed);
         (TurnEnd::Failed { message: refusal.message(preset), code: refusal.signed_out().then_some(AUTH_REQUIRED), reported: false }, eligible)
@@ -910,8 +932,18 @@ async fn begin(
     // A compaction that failed may have left the agent's session behind first: the session the turn goes on in is
     // recorded again.
     let mut record_again = false;
+    // What the turn's message adds to the agent's context is what its prompt carries: its text and the text of each file
+    // that goes inline. It counts for a turn with a session to go on in whose context the last turn left, and the prompt
+    // made to count it is the one sent where the session the turn goes on in takes what it was made for.
+    let made_for =
+        agents.running(&thread).filter(|running| running.preset.id == preset.id).map_or((known_images, false), |running| (running.images, running.embedded));
+    let made = match (&stored, last_context_tokens) {
+        (Some(_), Some(_)) => Some((made_for, prompt_blocks_with_attachments(&input, made_for, attachments.as_ref()).await)),
+        _ => None,
+    };
+    let sending = made.as_ref().map_or(0, |(_, (blocks, ..))| sent_tokens(blocks));
     if let (Some(_), Some(due)) =
-        (&stored, pre_turn_compaction_due(agents, preset, &thread, context, last_context_tokens, context_window, conversation.as_ref()))
+        (&stored, pre_turn_compaction_due(agents, preset, &thread, context, last_context_tokens, context_window, conversation.as_ref(), sending))
     {
         // The pass shows as a provider's does: the spinner's `compacting` while the summary is made, the divider of the
         // compaction it stores, and the loop's marker of the pass, which the session shows where the loop's would be.
@@ -941,9 +973,7 @@ async fn begin(
                 let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Compacted)).await;
                 compacted = Some(summary);
                 stored = None;
-                if let Some(rebuilt) = conversation.rebuilt_prompt() {
-                    rules = rebuilt;
-                }
+                (rules, cwd) = after_summary(conversation.as_ref(), rules, cwd);
             }
             Ok(None) => {}
             Err(why) => {
@@ -1020,8 +1050,11 @@ async fn begin(
     );
     // Build the prompt blocks before running handover or selecting a model so an all-dropped prompt never triggers
     // handover or leaves a newly opened session orphaned.
-    let (mut blocks, attachment_blocks, left_out, attached) =
-        prompt_blocks_with_attachments(&input, (session.images, session.embedded), attachments.as_ref()).await;
+    let capabilities = (session.images, session.embedded);
+    let (mut blocks, attachment_blocks, left_out, attached) = match made.filter(|(made_for, _)| *made_for == capabilities) {
+        Some((_, made)) => made,
+        None => prompt_blocks_with_attachments(&input, capabilities, attachments.as_ref()).await,
+    };
     left_out.notify(surface.as_ref(), &preset.label, session.images).await;
     if blocks.is_empty() {
         drop(session_use);
@@ -1077,25 +1110,46 @@ async fn begin(
                     let notice = format!("{} could not reopen its earlier session: the conversation above was summarized for the new one.", preset.label);
                     let _ = surface.notice(notice, false).await;
                 }
-                // The summary this hand-over stored rebuilt Mixdog's prompt, which the next turn is asked with: the session,
-                // opened under the prompt it replaced and sent nothing yet, is opened again under it.
-                if let Some(rebuilt) = conversation.rebuilt_prompt().filter(|rebuilt| *rebuilt != session.rules) {
+                // The summary's fold may have moved the prompt or the tools the session was opened with, and the session's
+                // folder may have moved while it was made: the session, which holds nothing yet, is opened again under what
+                // the next turn is asked with, which goes on in it.
+                let (rebuilt, moved) = after_summary(conversation.as_ref(), session.rules.clone(), session.cwd.clone());
+                // The comparison reads the session's tools as they stand now: a stop ends that wait as it ends the close's.
+                let goes_on = tokio::select! {
+                    biased;
+                    () = context.cancel.cancelled() => None,
+                    goes_on = crate::agents::goes_on_in(&session, preset, &moved, rebuilt.as_deref()) => Some(goes_on),
+                };
+                let Some(goes_on) = goes_on else {
+                    drop(session_use);
+                    cancel_started_session(agents, preset, &thread, &session.session_id, stored.as_ref(), surface).await;
+                    return Err((TurnEnd::Interrupted, false));
+                };
+                if !goes_on {
                     drop(session_use);
                     let held = session.hold_server();
-                    session.close().await;
+                    let closed = tokio::select! {
+                        biased;
+                        () = context.cancel.cancelled() => false,
+                        () = session.close() => true,
+                    };
+                    if !closed {
+                        cancel_started_session(agents, preset, &thread, &session.session_id, stored.as_ref(), surface).await;
+                        return Err((TurnEnd::Interrupted, false));
+                    }
                     agents.end_process(&thread);
                     let replaced = session.session_id.clone();
                     (session, session_use) = tokio::select! {
                         biased;
                         () = context.cancel.cancelled() => return Err((TurnEnd::Interrupted, false)),
-                        opened = agents.open_session(&thread, preset, cwd.clone(), None, rebuilt) => match opened {
+                        opened = agents.open_session(&thread, preset, moved, None, rebuilt) => match opened {
                             Ok(opened) => opened,
                             Err(refusal) => return Err(refused(refusal)),
                         },
                     };
                     drop(held);
                     mixdog_rt::turn_trace!(
-                        "[acp] session={} new agent session {} of {} holds the prompt the hand-over rebuilt, in place of {replaced}",
+                        "[acp] session={} new agent session {} of {} holds what the hand-over left, in place of {replaced}",
                         thread.as_str(),
                         session.session_id,
                         preset.id

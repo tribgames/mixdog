@@ -2397,8 +2397,17 @@ pub trait ProviderAdapter: Send + Sync {
         true
     }
     /// Pointer coordinate convention declared for `model` on `computer` tool calls.
-    fn computer_coordinate_space(&self, _model: &str) -> super::computer::CoordinateSpace {
-        super::computer::CoordinateSpace::FramePixels
+    /// Defaults to [`super::computer::CoordinateSpace::for_model`] so resolved model identity,
+    /// not transport, decides the convention.
+    fn computer_coordinate_space(&self, model: &str) -> super::computer::CoordinateSpace {
+        super::computer::CoordinateSpace::for_model(model)
+    }
+    /// Whether a stream for `model` can report a served model whose coordinate space differs from
+    /// [`Self::computer_coordinate_space`] (e.g. a router or OpenAI-compatible gateway alias).
+    /// Native providers whose served identity cannot change coordinate space return `false` so
+    /// `computer` keeps eager start.
+    fn served_model_may_change_coordinate_space(&self, _model: &str) -> bool {
+        false
     }
     /// `provider.nativeDocuments`: `Some(false)` means the provider takes no document block of any
     /// kind, so every document variant is lowered to text. Unset by default.

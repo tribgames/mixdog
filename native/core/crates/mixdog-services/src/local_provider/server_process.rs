@@ -522,7 +522,7 @@ impl Launcher for SystemLauncher {
             output: OutputMode::Separate,
             owner: ProcessOwner::Internal,
             time_limit: None,
-            active_process_limit: None,
+            no_child_processes: false,
         };
         let (spawned, mut events) = self.0.spawn_subscribed(request).await.map_err(|e| match e {
             ProcessError::ProgramNotFound { .. } => format!("{program}: program not found"),

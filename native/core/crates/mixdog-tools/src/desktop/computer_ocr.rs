@@ -5,6 +5,7 @@
 use std::sync::LazyLock;
 
 use mixdog_core_api::domain::computer::ComputerError;
+use mixdog_core_api::domain::computer::CoordinateSpace;
 use mixdog_core_api::domain::tool::ToolPart;
 use regex::Regex;
 use serde_json::Map;
@@ -15,6 +16,8 @@ use super::computer_command::text;
 use super::computer_frames::Frame;
 use super::computer_frames::FrameStore;
 use super::computer_frames::OcrMark;
+use super::computer_frames::project_box_in_space;
+use super::computer_frames::project_point_in_space;
 
 /// `DEFAULT_OCR_MAX_WORDS` and `MAX_OCR_WORDS` (`shared/common.ts`).
 const DEFAULT_MAX_WORDS: i64 = 300;
@@ -84,7 +87,14 @@ struct Recognized {
 /// Adds the OCR the helper returned with the window's pixels to the capture's parts, and records its marks for the frame
 /// (`mergeCaptureOcr`). A failed or missing recognition is reported in the text, never an error of the capture. The answer is the
 /// number of words listed as elements of the capture (state and som modes), which the capture's element counts include.
-pub(super) fn augment(frames: &FrameStore, capture: &Capture, result: &Map<String, Value>, frame: Option<&Frame>, parts: &mut Vec<ToolPart>) -> usize {
+pub(super) fn augment(
+    frames: &FrameStore,
+    capture: &Capture,
+    result: &Map<String, Value>,
+    frame: Option<&Frame>,
+    space: CoordinateSpace,
+    parts: &mut Vec<ToolPart>,
+) -> usize {
     let Some(ask) = capture.ask else { return 0 };
     let automatic = capture.command.get("include_ocr") != Some(&Value::Bool(true));
     let skipped = |reason: &str| ToolPart::Text(format!("OCR skipped ({}): {reason}", if automatic { "automatic" } else { "include_ocr" }));
@@ -131,7 +141,7 @@ pub(super) fn augment(frames: &FrameStore, capture: &Capture, result: &Map<Strin
         total: count("total_words"),
         truncated: count("truncated_words"),
     };
-    let mut rendered = render(&report, frame, first_mark);
+    let mut rendered = render(&report, frame, first_mark, space);
     if cut_by_budget > 0 {
         rendered.push_str(&format!("\nOCR words cut by max_elements={}: {cut_by_budget} not listed (raise max_elements)", capture.budget));
     }
@@ -263,20 +273,41 @@ struct Report<'a> {
 }
 
 /// The OCR as the model reads it: the lines, then each word as an element `[ocr:<frame>:<mark>]` (state and som) or as its text and
-/// center (the other modes). Coordinates are pixels of the frame.
-fn render(report: &Report, frame: &Frame, first_mark: Option<i64>) -> String {
+/// center (the other modes), projected into `space` (internal OCR marks remain in frame pixels).
+fn render(report: &Report, frame: &Frame, first_mark: Option<i64>, space: CoordinateSpace) -> String {
     let mut out = format!("OCR (language={}, words={}, truncated={}):", report.language, report.total, report.truncated);
     for line in report.lines {
-        out.push_str(&format!("\nline {}: {} @{},{},{},{}", line.line, one_line(&line.text, 200), line.x, line.y, line.width, line.height));
+        let [x, y, width, height] = match space {
+            CoordinateSpace::FramePixels => [line.x, line.y, line.width, line.height],
+            CoordinateSpace::Normalized1000 => project_box_in_space(
+                line.x as f64,
+                line.y as f64,
+                line.width as f64,
+                line.height as f64,
+                0,
+                0,
+                frame.capture_width,
+                frame.capture_height,
+                frame.capture_width,
+                frame.capture_height,
+                space,
+            )
+            .unwrap_or_else(|| {
+                let (px, py) = project_point_in_space(line.x, line.y, frame.capture_width, frame.capture_height, space);
+                [px, py, 1, 1]
+            }),
+        };
+        out.push_str(&format!("\nline {}: {} @{x},{y},{width},{height}", line.line, one_line(&line.text, 200)));
     }
     for (index, word) in report.words.iter().enumerate() {
         let name = one_line(&word.text, 80);
+        let (cx, cy) = project_point_in_space(word.center_x, word.center_y, frame.capture_width, frame.capture_height, space);
         match first_mark {
             Some(first) => {
                 let mark = first + index as i64;
-                out.push_str(&format!("\n[ocr:{}:{mark}] Text \"{name}\" mark={mark} @{},{}", frame.id, word.center_x, word.center_y));
+                out.push_str(&format!("\n[ocr:{}:{mark}] Text \"{name}\" mark={mark} @{cx},{cy}", frame.id));
             }
-            None => out.push_str(&format!("\nword \"{name}\" @{},{}", word.center_x, word.center_y)),
+            None => out.push_str(&format!("\nword \"{name}\" @{cx},{cy}")),
         }
     }
     out
@@ -305,6 +336,7 @@ mod tests {
             physical_height: 1000,
             capture_width: 1000,
             capture_height: 500,
+            space: CoordinateSpace::FramePixels,
             idle: None,
         }
     }
@@ -324,18 +356,29 @@ mod tests {
         value.as_object().unwrap().clone()
     }
 
-    fn run(command: Value, mode: &str, accessibility: Option<Value>, result: &Map<String, Value>, budget: i64) -> (String, FrameStore) {
+    fn run_in_space(
+        command: Value,
+        mode: &str,
+        accessibility: Option<Value>,
+        result: &Map<String, Value>,
+        budget: i64,
+        space: CoordinateSpace,
+    ) -> (String, FrameStore) {
         let command = object(command);
         let ask = ask(&command, mode, false).unwrap();
         let accessibility = accessibility.map(object);
         let capture = Capture { command: &command, mode, ask: ask.as_ref(), accessibility: accessibility.as_ref(), budget };
         let frames = FrameStore::default();
-        let frame = frame();
+        let frame = Frame { space, ..frame() };
         frames.remember(frame.clone());
         let mut parts = Vec::new();
-        augment(&frames, &capture, result, Some(&frame), &mut parts);
+        augment(&frames, &capture, result, Some(&frame), space, &mut parts);
         let ToolPart::Text(text) = &parts[0] else { panic!("no text") };
         (text.clone(), frames)
+    }
+
+    fn run(command: Value, mode: &str, accessibility: Option<Value>, result: &Map<String, Value>, budget: i64) -> (String, FrameStore) {
+        run_in_space(command, mode, accessibility, result, budget, CoordinateSpace::FramePixels)
     }
 
     #[test]
@@ -432,5 +475,41 @@ mod tests {
         assert!(ask(&none, "state", true).unwrap().is_none());
         assert!(ask(&none, "vision", false).unwrap().is_none() && ask(&none, "ax", false).unwrap().is_none());
         assert!(ask(&object(json!({"include_ocr": true})), "vision", true).unwrap().is_some());
+    }
+
+    #[test]
+    fn normalized_1000_ocr_renders_lines_and_words_in_space_while_keeping_marks_in_pixels() {
+        use super::super::computer_frames::map_step_in_space;
+
+        // Frame is capture 1000x500 over physical 2000x1000 at (2560, -489).
+        // Line is at frame (200, 100, 100x50) -> normalized [200, 200, 100, 100].
+        // Word "MainCanvas" has frame center (350, 210) -> normalized (350, 420).
+        let ocr = json!({"ocr": {
+            "ok": true, "language": "en", "total_words": 1, "truncated_words": 0,
+            "lines": [{"text": "Main Canvas", "line": 0, "x": 200, "y": 100, "width": 100, "height": 50}],
+            "words": [word("MainCanvas", 300, 200)]
+        }})
+        .as_object()
+        .unwrap()
+        .clone();
+
+        let (som, frames) = run_in_space(json!({"include_ocr": true}), "som", None, &ocr, 80, CoordinateSpace::Normalized1000);
+        assert!(som.contains("line 0: Main Canvas @200,200,100,100"), "{som}");
+        assert!(som.contains("[ocr:frame-1:1] Text \"MainCanvas\" mark=1 @350,420"), "{som}");
+
+        // Clicking the shown normalized centre round-trips to the exact same physical point as the internal pixel OCR mark.
+        let mut by_shown = object(json!({"action": "click", "x": 350, "y": 420, "frame_id": "frame-1"}));
+        map_step_in_space(&frames, &mut by_shown, CoordinateSpace::Normalized1000).unwrap();
+        let mut by_mark = object(json!({"action": "click", "element": 1}));
+        map_step_in_space(&frames, &mut by_mark, CoordinateSpace::Normalized1000).unwrap();
+        assert_eq!((by_shown["x"].clone(), by_shown["y"].clone()), (json!(2560 + 700), json!(-489 + 420)));
+        assert_eq!((by_mark["x"].clone(), by_mark["y"].clone()), (by_shown["x"].clone(), by_shown["y"].clone()));
+
+        // Vision mode renders unmarked words in Normalized1000 as well.
+        let (vision, frames_v) = run_in_space(json!({"include_ocr": true}), "vision", None, &ocr, 80, CoordinateSpace::Normalized1000);
+        assert!(vision.contains("\nword \"MainCanvas\" @350,420"), "{vision}");
+        let mut by_vision = object(json!({"action": "click", "x": 350, "y": 420, "frame_id": "frame-1"}));
+        map_step_in_space(&frames_v, &mut by_vision, CoordinateSpace::Normalized1000).unwrap();
+        assert_eq!((by_vision["x"].clone(), by_vision["y"].clone()), (json!(2560 + 700), json!(-489 + 420)));
     }
 }

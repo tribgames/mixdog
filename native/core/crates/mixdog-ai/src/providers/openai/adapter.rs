@@ -1320,6 +1320,8 @@ pub(crate) struct ResponsesStream {
     bound: Option<ModelAttempt>,
     /// A whole protocol record was decoded: the first-output window runs from then.
     payload_seen: bool,
+    /// Last served model reported by the decoder, kept across chunks for attempt usage accounting.
+    served: Option<String>,
 }
 
 /// `_captureTurnStateFromEvent`'s carriers (`turn-state-headers.mjs:41-46`), in its order: the event's headers, the
@@ -1362,6 +1364,7 @@ impl ResponsesStream {
             attempt: None,
             bound: None,
             payload_seen: false,
+            served: None,
         }
     }
 
@@ -1441,13 +1444,12 @@ impl ResponsesStream {
 
     /// Queues decoded events; the response's output items are kept for the anchor.
     fn push(&mut self, events: Vec<StreamEvent>) {
-        let mut served = None;
         for event in &events {
             match event {
-                StreamEvent::ServedModel(model) => served = Some(model),
+                StreamEvent::ServedModel(model) => self.served = Some(model.clone()),
                 // A terminal bundle can queue a tool before its usage. The
                 // consumer can cancel while handling that tool.
-                StreamEvent::Usage(usage) => crate::registry::accounted::observe_attempt_usage(usage.clone(), served.cloned()),
+                StreamEvent::Usage(usage) => crate::registry::accounted::observe_attempt_usage(usage.clone(), self.served.clone()),
                 _ => {}
             }
             if let (StreamEvent::ReasoningReplay(replay), Some(anchor)) = (event, self.anchor.as_mut())

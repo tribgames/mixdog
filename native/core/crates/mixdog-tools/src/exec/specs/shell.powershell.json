@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "compressible": true
   },
-  "description": "Run programs, builds, tests and computation. Never use shell for work other tools cover: Get-Content/gc/cat/type→read; Get-ChildItem/dir/ls→list/glob/find; Select-String/findstr→grep; Set-Content/Add-Content/Out-File/`>`→edit/apply_patch; git→git (-C <dir> for other folders); gh→github, except what it lacks (repo rename/settings, account switching); code structure→code_graph. Holds 60s; then, or on new user input, backgrounds with task_id (keeps running). Never sleep/poll-loop in shell (use background:true or wait_ms; for external jobs, background a command that exits on completion). Waiting: task. Independent long runs: background:true; cancel when done. A read-type call placed after shell runs only when shell ends; place independent reads before it.",
+  "description": "Run programs, builds, tests and computation. Never use shell for work other tools cover: Get-Content/gc/cat/type→read; Get-ChildItem/dir/ls→list/glob/find; Select-String/findstr→grep; Set-Content/Add-Content/Out-File/`>`→edit/apply_patch; git→git (-C <dir> for other folders); gh→github, except what it lacks (repo rename/settings, account switching); code structure→code_graph. Holds 60s; then, or on new user input or a deliverable task notification, backgrounds with task_id (keeps running). Never sleep/poll-loop in shell (use background:true or wait_ms; for external jobs, background a command that exits on completion). Waiting: task. Independent long runs: background:true; cancel when done. A read-type call placed after shell runs only when shell ends; place independent reads before it.",
   "inputSchema": {
     "type": "object",
     "properties": {

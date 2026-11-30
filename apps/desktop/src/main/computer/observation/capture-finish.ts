@@ -7,6 +7,7 @@ import { applyFrameImage, persistCaptureImage } from './capture-image-output';
 import type { CaptureMode } from './capture-target';
 import type { CaptureEngineHost } from './capture';
 import type {
+  CaptureFrame,
   ComputerCommand,
   ComputerElementRecord,
   ComputerInputObservation,
@@ -53,7 +54,7 @@ export async function finishCapture(
     foregroundReady: boolean;
     foregroundInputReason?: string;
   }
-): Promise<{ payload: Record<string, unknown>; image?: { mimeType: string; data: string } }> {
+): Promise<{ payload: Record<string, unknown>; image?: { mimeType: string; data: string }; frame?: CaptureFrame }> {
   const { command, mode, timings, screenshot, observationWindowId, inputObservation } = state;
   const sessionId = host.sessionIdFor(command);
   if (mode !== 'vision') {
@@ -144,5 +145,6 @@ export async function finishCapture(
   return {
     payload,
     ...(image ? { image } : {}),
+    ...(screenshot?.frame ? { frame: screenshot.frame } : {}),
   };
 }

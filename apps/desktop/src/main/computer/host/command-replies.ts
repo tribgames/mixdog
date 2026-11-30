@@ -5,8 +5,21 @@ import {
   recaptureRequirementCode,
 } from '../observation/recapture';
 import type { CaptureAttempt } from '../shared/capture-attempts';
-import type { ComputerCommand, ComputerCommandResult } from '../shared/types';
+import type { CaptureFrame, ComputerCommand, ComputerCommandResult, ComputerFrameMetadata } from '../shared/types';
 import type { CommandRouterHost } from './command-router';
+
+export function frameMetadataOf(frame?: CaptureFrame | null): ComputerFrameMetadata | undefined {
+  if (!frame || !frame.id || !(frame.captureWidth > 0) || !(frame.captureHeight > 0)) return undefined;
+  return {
+    id: frame.id,
+    width: frame.captureWidth,
+    height: frame.captureHeight,
+    kind: frame.kind,
+    ...(frame.sourceId ? { sourceId: frame.sourceId } : {}),
+    ...(frame.windowId ? { windowId: frame.windowId } : {}),
+    ...(frame.displayId ? { displayId: frame.displayId } : {}),
+  };
+}
 
 export type CommandRepliesHost = Pick<
   CommandRouterHost,
@@ -51,14 +64,20 @@ export function createCommandReplies(host: CommandRepliesHost) {
     description: string,
     image: { mimeType: string; data: string },
     frameId: string,
-    captureAttempts?: CaptureAttempt[]
+    captureAttempts?: CaptureAttempt[],
+    frame?: CaptureFrame
   ): Promise<ComputerCommandResult> {
-    if (String(command.image_output || 'inline') !== 'file') return { text: description, image, captureAttempts };
+    const metadata = frameMetadataOf(frame);
+    const frameField = metadata ? { frame: metadata } : {};
+    if (String(command.image_output || 'inline') !== 'file') {
+      return { text: description, image, captureAttempts, ...frameField };
+    }
     const stored = await persistFrameImage('computer', sessionIdFor(command), frameId, image);
-    if (!stored) return { text: description, image, captureAttempts };
+    if (!stored) return { text: description, image, captureAttempts, ...frameField };
     return {
       captureAttempts,
       text: `${description}; frame written to ${stored.path} (${stored.bytes} bytes)`,
+      ...frameField,
     };
   }
 
@@ -91,10 +110,12 @@ export function createCommandReplies(host: CommandRepliesHost) {
       windowId
     );
     if (!payload) return null;
+    const frame = recaptureSucceeded && 'frame' in capture ? frameMetadataOf(capture.frame) : undefined;
     return {
       text: JSON.stringify(payload),
       ...(payload.ok === false ? { isError: true } : {}),
       ...(recaptureSucceeded && 'image' in capture && capture.image ? { image: capture.image } : {}),
+      ...(frame ? { frame } : {}),
     };
   }
 

@@ -252,10 +252,12 @@ impl TurnContext {
 }
 
 /// The time the agent had a turn, which a provider's request time is on the loop's route: the sum of its spans. A span
-/// runs from the turn's start, and from each point the agent has the turn back (the answers of its calls handed to it, or
-/// its output going on), to its next call, a wait on the user, or the turn's end. A call's execution and an approval wait
-/// are in no span; the wait for the agent's output is, as a provider's wait for its first token is in its request time,
-/// so a step that streams nothing before its call counts its time too.
+/// runs from the turn's start, and from each point the agent has the turn back (the answer of the last of its open calls
+/// sent to it, the end of a call of its own tool, or its output going on), to the receipt of its next call (a plan it
+/// tells is none: it waits on no answer to it), a wait on the user, or the arrival of its answer to the prompt. A call's
+/// execution, what the turn does before it sends a call's answer, and an approval wait are in no span; the wait for the
+/// agent's output is, as a provider's wait for its first token is in its request time, so a step that streams nothing
+/// before its call counts its time too.
 #[derive(Debug)]
 struct ModelTime {
     /// When the span that is open began.
@@ -276,7 +278,7 @@ impl ModelTime {
         !std::mem::replace(&mut self.started, true)
     }
 
-    /// At `now` the span ends as the agent turns to a call or waits on the user, and one begins as it has the turn back.
+    /// At `now` the span ends as the agent turns to a call or waits on the user, and one begins as its output goes on.
     fn mark(&mut self, mark: CallMark, now: i64) {
         match mark {
             CallMark::ToolCall | CallMark::ToolApproval => {
@@ -284,11 +286,14 @@ impl ModelTime {
                     self.closed_ms += (now - from).max(0);
                 }
             }
-            CallMark::Streaming | CallMark::ToolPhaseCompleted => {
-                self.open.get_or_insert(now);
-            }
-            CallMark::TaskWait(_) => {}
+            CallMark::Streaming => self.resume(now),
+            CallMark::ToolPhaseCompleted | CallMark::TaskWait(_) => {}
         }
+    }
+
+    /// At `now` the agent has the turn back: it holds the answer of the last of its open calls.
+    fn resume(&mut self, now: i64) {
+        self.open.get_or_insert(now);
     }
 
     /// The time the agent had the turn by `now`.
@@ -604,6 +609,8 @@ struct Reply<'a> {
     handed: u64,
     /// How many of those run now, and their tasks.
     running: usize,
+    /// How many of those are the writes of the agent's plans.
+    planning: usize,
     launches: Vec<tokio::task::JoinHandle<()>>,
     /// Where a call of a Mixdog tool tells the turn it ended, with its result row and answer.
     launched: tokio::sync::mpsc::UnboundedSender<LaunchedResult>,
@@ -724,25 +731,42 @@ impl Reply<'_> {
     /// Tells the spinner the step the turn is at, once per change: it reads as a turn of the loop does. A surface that
     /// is gone has no spinner to tell.
     async fn mark(&mut self, mark: CallMark) {
+        self.model_time.mark(mark, (self.context.now_ms)());
+        self.show_mark(mark).await;
+    }
+
+    /// Tells the spinner the step the turn is at, once per change, with no change to the agent's time.
+    async fn show_mark(&mut self, mark: CallMark) {
         if self.marked != Some(mark) {
             self.marked = Some(mark);
-            self.model_time.mark(mark, (self.context.now_ms)());
             let _ = self.surface.call_mark(mark).await;
         }
     }
 
     /// The step after a call ended: another call still runs, or the calls are over and the agent goes on.
     async fn mark_after_call(&mut self) {
-        let running = self.running > 0 || self.calls.values().any(|call| !call.closed);
+        let running = self.calls_open();
         self.mark(if running { CallMark::ToolCall } else { CallMark::ToolPhaseCompleted }).await;
     }
 
+    /// A call the agent waits on has not been answered yet: one of a Mixdog tool still runs, or one of its own is open. The
+    /// writes of its plans are none: it waits on no answer to a plan.
+    fn calls_open(&self) -> bool {
+        self.running > self.planning || self.calls.values().any(|call| !call.closed)
+    }
+
     /// Calls of Mixdog tools run: the spinner shows them running, or waiting on the user for as long as the session's
-    /// `progress` counts an approval wait.
+    /// `progress` counts an approval wait. Where the only one is a plan's write, the agent waits on none of them: they
+    /// are shown, and its time goes on.
     async fn calls_progress(&mut self, progress: Option<&watch::Receiver<RunProgress>>) {
         let now = (self.context.now_ms)();
         let waiting = progress.is_some_and(|progress| progress.borrow().snapshot(now).is_some_and(|snapshot| snapshot.awaiting_user));
-        self.mark(if waiting { CallMark::ToolApproval } else { CallMark::ToolCall }).await;
+        let mark = if waiting { CallMark::ToolApproval } else { CallMark::ToolCall };
+        if self.calls_open() {
+            self.mark(mark).await;
+        } else {
+            self.show_mark(mark).await;
+        }
     }
 
     /// Waits for `work` of the session's own pipeline on a call. The spinner shows the call running, and waiting on
@@ -1097,6 +1121,10 @@ impl Reply<'_> {
             self.close_call(surface.as_ref(), &agent_id, None).await?;
             self.show_pictures(&agent_id).await?;
             self.mark_after_call().await;
+            // The agent ran the call itself: it holds the call's result as it tells of its end.
+            if !self.calls_open() {
+                self.model_time.resume((self.context.now_ms)());
+            }
         }
         Ok(Some(agent_id))
     }
@@ -1269,8 +1297,9 @@ impl Reply<'_> {
         Ok(id)
     }
 
+    /// Sends a call's answer to the agent: once the last of its open calls is answered, the agent has the turn back.
     async fn send_answer(
-        &self,
+        &mut self,
         answer_tx: tokio::sync::oneshot::Sender<Value>,
         name: &str,
         mut answer: Value,
@@ -1284,13 +1313,16 @@ impl Reply<'_> {
         let sent = answer_tx.send(answer).is_ok();
         if !sent {
             tracing::warn!("[acp] {} gave up its call of {} before it was answered; the call's row holds its answer", self.agent(), name);
+        } else if !self.calls_open() {
+            self.model_time.resume((self.context.now_ms)());
         }
         sent
     }
 
-    /// Delivers `base` to `ask`, attaching any ready mid-turn user messages or task notifications once no sibling
-    /// Mixdog tool calls are still in flight (`self.running == 0`). Steers are peeked for attachment resolution, then
-    /// atomically claimed and committed BEFORE `ask.answer.send` so a concurrently stopped submission is never
+    /// Delivers `base` to `ask`, attaching ready mid-turn steers once no sibling Mixdog tool call awaits an answer
+    /// (`self.running == self.planning`), or immediately when every ready steer is a task notification so any wait
+    /// ended by a notification delivers it with this step's tool results. Steers are peeked for attachment resolution,
+    /// then atomically claimed and committed BEFORE `ask.answer.send` so a concurrently stopped submission is never
     /// delivered to the agent without being recorded, while a racing Stop or `due` expiration during attachment
     /// resolution leaves queued entries untouched.
     async fn deliver_answer(&mut self, ask: ToolAsk, base: Value, due: Due, handed_off: bool) -> Result<(), RunError> {
@@ -1299,7 +1331,7 @@ impl Reply<'_> {
         let max_inline_text_bytes = self.session.preset.quirks.max_inline_text_bytes;
         let artifacts = self.context.calls.as_ref().and_then(|calls| calls.artifacts());
         let expired = || due.answer.is_some_and(|deadline| tokio::time::Instant::now() >= deadline);
-        if self.running > 0 || handed_off || expired() || ask.answer.is_closed() || self.context.cancel.is_cancelled() || self.session.gone().is_cancelled() {
+        if handed_off || expired() || ask.answer.is_closed() || self.context.cancel.is_cancelled() || self.session.gone().is_cancelled() {
             self.send_answer(ask.answer, &name, base, base_len, max_inline_text_bytes, artifacts.as_deref()).await;
             return Ok(());
         }
@@ -1325,6 +1357,10 @@ impl Reply<'_> {
                 return Err(error);
             }
         };
+        if self.running > self.planning && !steers.iter().all(|steer| steer.task_notification) {
+            self.send_answer(ask.answer, &name, base, base_len, max_inline_text_bytes, artifacts.as_deref()).await;
+            return Ok(());
+        }
         let fallback = crate::runs::NoAttachments;
         let attachments: &dyn crate::runs::Attachments = self.context.attachments.as_deref().unwrap_or(&fallback);
         let capabilities = (self.session.images, self.session.embedded);
@@ -1356,7 +1392,8 @@ impl Reply<'_> {
         // ever dropping `commit_fut` mid-commit: once the actor dequeues, the committed steers are
         // returned and delivered rather than discarded.
         let commit_cancel = self.context.cancel.child_token();
-        let commit_fut = self.surface.commit_steers(queued_ids, (self.context.now_ms)(), commit_cancel.clone());
+        let surface = self.surface.clone();
+        let commit_fut = surface.commit_steers(queued_ids, (self.context.now_ms)(), commit_cancel.clone());
         tokio::pin!(commit_fut);
         let commit_result = loop {
             tokio::select! {
@@ -1430,6 +1467,8 @@ impl Reply<'_> {
     /// refused, and the same call made again while it goes on is answered with its task: neither has a card, and
     /// neither runs.
     async fn handed(&mut self, ask: ToolAsk) -> Result<(), RunError> {
+        // The agent waits on the call from its receipt: the lookup of the tool and the commit of its row are the turn's.
+        let received = (self.context.now_ms)();
         let Some(handed) = self.session.handed.clone() else {
             ask.refuse("This session hands out no tools.");
             return Ok(());
@@ -1473,6 +1512,7 @@ impl Reply<'_> {
         let due = Due::of(self.session.preset.quirks.mcp_call_deadline, ask.received);
         let running = |task: &str| handed.tools.tasks().get(task, &Scope::default()).is_some_and(|row| !row.is_terminal());
         if let Some(task) = self.session.kept_call(&ask.name, &ask.arguments, running) {
+            self.model_time.mark(CallMark::ToolCall, received);
             let base = crate::mcp::result_text(crate::mcp::kept_again(&ask.name, &task), false);
             return self.deliver_answer(ask, base, due, false).await;
         }
@@ -1509,7 +1549,8 @@ impl Reply<'_> {
             fit: self.context.fit.clone(),
         };
         self.running += 1;
-        self.mark(CallMark::ToolCall).await;
+        self.model_time.mark(CallMark::ToolCall, received);
+        self.show_mark(CallMark::ToolCall).await;
         self.launches.push(mixdog_rt::spawn("acp.handed-call", TaskClass::Work, mixdog_rt::carry_task_locals(launch.run(due))));
         Ok(())
     }
@@ -1519,6 +1560,10 @@ impl Reply<'_> {
     /// the caller can send `session/cancel` before refusing the MCP answer.
     async fn launch_ended(&mut self, finished: LaunchedResult) -> Result<Option<ToolAsk>, RunError> {
         self.running -= 1;
+        // Only a plan's write ends with no answer for the agent.
+        if finished.reply.is_none() {
+            self.planning -= 1;
+        }
         self.context.mark(|progress, now| progress.tool_call(None, now));
         let mut stored = self.commit_result(finished.row).await;
         if stored.is_ok() {
@@ -1596,8 +1641,11 @@ impl Reply<'_> {
             for body in finished.skill_bodies {
                 let _ = surface.commit(rows::skill_body(new_item_id(), body)).await;
             }
-            if let Some(reply) = finished.reply {
-                let _ = reply.ask.answer.send(reply.answer);
+            match finished.reply {
+                Some(reply) => {
+                    let _ = reply.ask.answer.send(reply.answer);
+                }
+                None => self.planning = self.planning.saturating_sub(1),
             }
         }
     }
@@ -1681,8 +1729,10 @@ impl Reply<'_> {
                 let gone = self.session.gone().clone();
                 let stop = self.stop.clone();
                 let ended = self.launched.clone();
+                // The plan is the agent's notice, not a call it waits on: its write takes nothing of the agent's time.
                 self.running += 1;
-                self.mark(CallMark::ToolCall).await;
+                self.planning += 1;
+                self.show_mark(CallMark::ToolCall).await;
                 self.launches.push(mixdog_rt::spawn(
                     "acp.handed-plan",
                     TaskClass::Work,
@@ -1954,9 +2004,10 @@ fn usage_of(
     })
 }
 
-/// A turn's timing at its end `now_ms`: `(started_at_ms, request_ms, run_ms)` of [`usage_of`].
-fn timing_of(started_at_ms: i64, time: &ModelTime, now_ms: i64) -> (i64, u64, u64) {
-    (started_at_ms, time.worked_ms(now_ms), (now_ms - started_at_ms).max(0) as u64)
+/// A turn's timing at its end `now_ms`, the agent having had it for `request_ms`: `(started_at_ms, request_ms, run_ms)` of
+/// [`usage_of`].
+fn timing_of(started_at_ms: i64, request_ms: u64, now_ms: i64) -> (i64, u64, u64) {
+    (started_at_ms, request_ms, (now_ms - started_at_ms).max(0) as u64)
 }
 
 /// The protocol's answer to a request about a resource the agent does not hold (`RESOURCE_NOT_FOUND`): the code a
@@ -2052,6 +2103,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
         plans: 0,
         handed: 0,
         running: 0,
+        planning: 0,
         launches: Vec::new(),
         launched,
         stop: stop.clone(),
@@ -2346,6 +2398,9 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             break Ended::Surface;
         }
     };
+    // The agent's time ends as its answer to the prompt arrives, or the turn stops: what the turn settles after it is not
+    // the agent's.
+    let answered_at = (context.now_ms)();
     let refuse_reason = if matches!(ended, Ended::Compact(..)) { "Context compacted; continuing in a fresh session." } else { "Cancelled" };
     let left_behind = matches!(reply.mid_turn_compact, Some(MidTurnCompact::Cancelling { .. })) && !matches!(ended, Ended::Compact(..));
     if left_behind && let Some(compaction) = &context.mid_turn_compaction {
@@ -2374,7 +2429,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             let _ = reply.show_held().await;
             let _ = reply.close(surface.as_ref(), ("The agent's turn failed before this call ended.", true)).await;
             session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, &reply.model_time, (context.now_ms)());
+            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
             if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, &context, timing, tool_calls) {
                 let _ = surface.usage(usage).await;
             }
@@ -2417,7 +2472,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             };
             session.detach(stream, background).await;
             let answer = answer.unwrap_or(Value::Null);
-            let timing = timing_of(started_at_ms, &reply.model_time, (context.now_ms)());
+            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
             if let Some(usage) = usage_of(&answer, reported, reply.cost, &context, timing, tool_calls) {
                 let _ = surface.usage(usage).await;
             }
@@ -2445,7 +2500,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             let _ = reply.show_held().await;
             let _ = reply.close(surface.as_ref(), ("Cancelled", true)).await;
             session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, &reply.model_time, (context.now_ms)());
+            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
             if let Some(usage) = usage_of(&answer, reported, reply.cost, &context, timing, tool_calls) {
                 let _ = surface.usage(usage).await;
             }
@@ -2465,7 +2520,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true)).await;
             session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, &reply.model_time, (context.now_ms)());
+            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
             if let Some(usage) = usage_of(&answer, reported, reply.cost, &context, timing, tool_calls) {
                 let _ = closing.usage(usage).await;
             }
@@ -2479,7 +2534,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true)).await;
             session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, &reply.model_time, (context.now_ms)());
+            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
             if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, &context, timing, tool_calls) {
                 let _ = closing.usage(usage).await;
             }
@@ -2496,59 +2551,222 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
 mod tests {
     use super::*;
 
-    /// The turn's output speed as the session's readout shows it: its output tokens over the model time the turn reports
-    /// at its end `now`, `None` where the readout folds no speed.
-    fn speed(time: &ModelTime, now: i64, output_tokens: u64) -> Option<f64> {
-        let delta = serde_json::json!({ "deltaOutput": output_tokens, "requestMs": time.worked_ms(now) });
+    /// The turn's output speed as the session's readout shows it: its output tokens over the model time `request_ms` the
+    /// turn reports, `None` where the readout folds no speed.
+    fn speed(request_ms: u64, output_tokens: u64) -> Option<f64> {
+        let delta = serde_json::json!({ "deltaOutput": output_tokens, "requestMs": request_ms });
         let readout = mixdog_agent::compact::pressure::fold_usage_readout(None, &delta, delta.get("requestMs"));
         let (tokens, ms) = (readout["requestOutputTokens"].as_f64()?, readout["requestMs"].as_f64()?);
         (ms > 0.0).then(|| tokens / (ms / 1000.0))
     }
 
-    /// Turn 1 of the recorded session: 172 output tokens over a turn of 5711 ms that made no call, its thinking streamed
-    /// from 5187 ms in. The agent had the whole turn, the wait for its first chunk included, as a provider's request time
-    /// includes its wait for the first token: the speed is the turn's 30 tok/s, not the 328 tok/s of its stream alone.
-    #[test]
-    fn a_turns_model_time_runs_from_its_start_and_not_from_its_first_chunk() {
-        let mut time = ModelTime::starting(0);
-        time.mark(CallMark::Streaming, 5_187);
-        assert_eq!(time.worked_ms(5_711), 5_711);
-        let speed = speed(&time, 5_711, 172).expect("a speed");
+    /// A surface on the test's `clock`: each row it commits and each claim of steers takes `step_ms` of it. It records the
+    /// turn's usages, and hands out `steers` until they are claimed.
+    #[derive(Clone)]
+    struct TimedSurface {
+        clock: Arc<std::sync::atomic::AtomicI64>,
+        step_ms: i64,
+        steers: Arc<std::sync::Mutex<Vec<crate::surface::SteerDelivery>>>,
+        usages: Arc<std::sync::Mutex<Vec<TurnUsage>>>,
+    }
+
+    impl TimedSurface {
+        fn new(clock: &Arc<std::sync::atomic::AtomicI64>, step_ms: i64, steers: Vec<crate::surface::SteerDelivery>) -> Self {
+            Self { clock: clock.clone(), step_ms, steers: Arc::new(std::sync::Mutex::new(steers)), usages: Arc::default() }
+        }
+
+        fn step(&self) {
+            self.clock.fetch_add(self.step_ms, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl TurnSurface for TimedSurface {
+        async fn item_started(&self, _: ThreadItem) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn delta(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn text_settled(&self, _: ItemId) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn reasoning_delta(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn reasoning_completed(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn commit(&self, _: mixdog_core_session::session::ItemCommit) -> Result<(), RunError> {
+            self.step();
+            Ok(())
+        }
+        async fn notice(&self, _: String, _: bool) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn usage(&self, usage: TurnUsage) -> Result<(), RunError> {
+            self.usages.lock().unwrap().push(usage);
+            Ok(())
+        }
+        async fn draft(&self, _: Value) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn save_header(&self, _: HeaderChange) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn approve(&self, _: ApprovalAsk) -> ApprovalResolution {
+            ApprovalResolution::Unavailable { at: 0 }
+        }
+        async fn stage(&self, _: &str) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn compact_event(&self, _: crate::surface::CompactEvent) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn call_mark(&self, _: CallMark) -> Result<(), RunError> {
+            Ok(())
+        }
+        fn call_epoch(&self) -> u64 {
+            0
+        }
+        async fn peek_steers(&self) -> Result<Vec<crate::surface::SteerDelivery>, RunError> {
+            Ok(self.steers.lock().unwrap().clone())
+        }
+        async fn commit_steers(
+            &self,
+            _queued_ids: Vec<mixdog_core_api::ids::QueuedId>,
+            _now_ms: i64,
+            _cancel: CancellationToken,
+        ) -> Result<Vec<crate::surface::SteerDelivery>, RunError> {
+            self.step();
+            Ok(std::mem::take(&mut *self.steers.lock().unwrap()))
+        }
+        fn closing(&self) -> Arc<dyn TurnSurface> {
+            Arc::new(self.clone())
+        }
+    }
+
+    /// A turn's context whose clock is `clock`.
+    fn timed_context(clock: &Arc<std::sync::atomic::AtomicI64>) -> TurnContext {
+        let clock = clock.clone();
+        TurnContext { now_ms: Arc::new(move || clock.load(std::sync::atomic::Ordering::SeqCst)), ..test_context(CancellationToken::new()) }
+    }
+
+    /// Turn 1 of the recorded session: 172 output tokens over a turn whose answer to its prompt arrived 5711 ms after its
+    /// start, with no call. The agent had the whole of that, the wait for its first chunk included, as a provider's request
+    /// time includes its wait for the first token, and none of what the turn settles once the answer is in (its reply's
+    /// row, written here in 1 s): the readout reads the turn's 30 tok/s over the agent's time, the ledger the whole run.
+    #[tokio::test]
+    async fn a_turns_model_time_runs_from_its_start_to_its_prompts_answer_and_leaves_out_what_the_turn_settles_after_it() {
+        let gated = gated_session().await;
+        let clock = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let surface = TimedSurface::new(&clock, 1_000, Vec::new());
+        let (session, drain_gate, answered) = (gated.session.clone(), gated.drain_gate.clone(), clock.clone());
+        let write_started = gated.write_started.clone().notified_owned();
+        let feeder = tokio::spawn(async move {
+            write_started.await;
+            answered.store(5_711, std::sync::atomic::Ordering::SeqCst);
+            session.take(agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "done" } })));
+            session.take(Incoming::Response { id: 1, result: Ok(json!({ "stopReason": "end_turn", "usage": { "inputTokens": 10, "outputTokens": 172 } })) });
+            drain_gate.notify_one();
+        });
+
+        let end = run(&gated.session, Arc::new(surface.clone()), hi(), timed_context(&clock)).await;
+        feeder.await.expect("feeder");
+        assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+        let usages = surface.usages.lock().unwrap().clone();
+        let [usage] = usages.as_slice() else { panic!("one usage of the turn: {usages:?}") };
+        assert_eq!((usage.request_ms, usage.run_ms), (5_711, 6_711), "the agent's time ends at the answer, the run at the turn's end");
+        let speed = speed(usage.request_ms, usage.output_tokens).expect("a speed");
         assert!((speed - 30.1).abs() < 0.1, "{speed}");
     }
 
-    /// A call between two steps of the agent's: the call's execution and its approval wait are in no span, and the step
-    /// after it is the agent's from the moment the call's answer is handed back, its wait for a first chunk included.
-    #[test]
-    fn a_turns_model_time_leaves_out_its_calls_and_their_approval_waits_and_keeps_the_waits_for_a_chunk() {
-        let mut time = ModelTime::starting(0);
-        time.mark(CallMark::Streaming, 1_000);
-        time.mark(CallMark::ToolCall, 1_500);
-        time.mark(CallMark::ToolApproval, 1_600);
-        time.mark(CallMark::ToolCall, 3_000);
-        assert_eq!(time.worked_ms(3_000), 1_500, "the first step, from the turn's start to its call");
-        time.mark(CallMark::ToolPhaseCompleted, 3_200);
-        time.mark(CallMark::Streaming, 4_200);
-        time.mark(CallMark::ToolCall, 4_700);
-        assert_eq!(time.worked_ms(4_700), 3_000, "the second step, from the answer handed back 1 s before its first chunk");
-        assert_eq!(time.worked_ms(9_000), 3_000, "a call still running at the end adds nothing");
-        assert_eq!(speed(&time, 9_000, 300), Some(100.0));
-    }
-
-    /// A turn with a call between the agent's steps reports two spans: the time the agent had it, which its speed in the
-    /// session's readout is read over, and the whole run, which the ledger records it over so the quota table's spread of
-    /// the turn's meter rises covers all of it.
-    #[test]
-    fn a_turn_with_calls_between_its_steps_reports_the_agents_time_to_the_readout_and_its_whole_run_to_the_ledger() {
-        let mut time = ModelTime::starting(200);
-        time.mark(CallMark::Streaming, 1_000);
-        time.mark(CallMark::ToolCall, 1_500);
-        time.mark(CallMark::ToolPhaseCompleted, 4_000);
-        time.mark(CallMark::Streaming, 4_200);
-        assert_eq!(timing_of(200, &time, 5_000), (200, 2_300, 4_800));
-        let mut calling = ModelTime::starting(200);
-        calling.mark(CallMark::ToolCall, 700);
-        assert_eq!(timing_of(200, &calling, 5_000), (200, 500, 4_800), "a call that runs to the turn's end: the agent's time ends at it");
+    /// A call of a Mixdog tool between two steps of the agent's that stream nothing: the call's run, the commit of its
+    /// result's row and the claim of the steer its answer carries are in no span, and the step after it is the agent's
+    /// from the moment its answer is sent, to its next call. Each step counts its whole wait, though it streamed no text.
+    #[tokio::test]
+    async fn a_calls_answer_gives_the_agent_the_turn_back_as_it_is_sent_and_a_step_that_streams_nothing_counts_its_wait() {
+        let _ = mixdog_rt::testing::tokens();
+        let gated = gated_session().await;
+        let clock = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let steer = crate::surface::SteerDelivery {
+            queued_ids: vec![mixdog_core_api::ids::QueuedId::from("q-1")],
+            content: mixdog_core_api::domain::provider::Content::Text("and the tests too".into()),
+            task_notification: false,
+        };
+        let surface = TimedSurface::new(&clock, 1_000, vec![steer]);
+        let context = timed_context(&clock);
+        let (launched, _launched_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut reply = Reply {
+            session: &gated.session,
+            surface: Arc::new(surface),
+            context: &context,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 0,
+            planning: 0,
+            launches: Vec::new(),
+            launched,
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: None,
+            window: None,
+            occupancy: None,
+            appended: 0,
+            mid_turn_compact: None,
+            saw_live_usage: false,
+            mid_turn_disabled: false,
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+        };
+        // The agent's call is launched 1 s into the turn, as `handed` launches one, and runs for 4 s.
+        clock.store(1_000, std::sync::atomic::Ordering::SeqCst);
+        reply.running += 1;
+        reply.mark(CallMark::ToolCall).await;
+        clock.store(5_000, std::sync::atomic::Ordering::SeqCst);
+        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+        let ask = ToolAsk { name: "read".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: answer_tx };
+        let finished = LaunchedResult {
+            row: rows::tool_result(new_item_id(), "call-1", "read ran".to_owned(), false, None),
+            skill_bodies: Vec::new(),
+            reply: Some(LaunchedAnswer {
+                ask,
+                answer: crate::mcp::result_text("read ran".into(), false),
+                due: Due::default(),
+                handed_off: false,
+                aborted: false,
+            }),
+        };
+        assert!(reply.launch_ended(finished).await.expect("the call's end").is_none());
+        let sent = answer_rx.await.expect("the call's answer").to_string();
+        assert!(sent.contains("read ran") && sent.contains("and the tests too"), "the answer carries the steer: {sent}");
+        assert_eq!(clock.load(std::sync::atomic::Ordering::SeqCst), 7_000, "the row's commit and the steer's claim took 1 s each");
+        // The agent's next call, 1 s after the answer reached it.
+        clock.store(8_000, std::sync::atomic::Ordering::SeqCst);
+        reply.running += 1;
+        reply.mark(CallMark::ToolCall).await;
+        assert_eq!(reply.model_time.worked_ms(9_000), 2_000, "the step to the first call and the one from the answer's send to the next");
+        assert_eq!(speed(reply.model_time.worked_ms(9_000), 200), Some(100.0));
     }
 
     /// A call of an agent that gives a call up after a deadline is answered a tenth of that deadline before it, and a
@@ -2560,21 +2778,6 @@ mod tests {
         assert_eq!(answer_due(Some(Duration::from_secs(180)), received), Some(received + Duration::from_secs(162)));
         assert_eq!(hold_due(Some(Duration::from_secs(180)), received), Some((received + Duration::from_secs(144)).into_std()));
         assert_eq!((answer_due(None, received), hold_due(None, received)), (None, None));
-    }
-
-    /// Steps of the agent's that stream nothing before their call (a call made straight from the answer handed back)
-    /// still count the time the agent had them, as a provider's request that answers with a call alone counts its wait:
-    /// the output the turn reports is read over that time, never over none. A turn that took no time shows no speed.
-    #[test]
-    fn a_step_that_streams_no_text_still_counts_its_waiting_time() {
-        let mut time = ModelTime::starting(0);
-        time.mark(CallMark::ToolCall, 2_000);
-        time.mark(CallMark::ToolPhaseCompleted, 2_500);
-        time.mark(CallMark::ToolCall, 4_500);
-        time.mark(CallMark::ToolPhaseCompleted, 5_000);
-        assert_eq!(time.worked_ms(6_000), 5_000, "two steps of 2 s with no chunk, and the last second to the turn's end");
-        assert_eq!(speed(&time, 6_000, 500), Some(100.0));
-        assert_eq!(speed(&ModelTime::starting(5_000), 5_000, 172), None);
     }
 
     struct OpenEvents(tokio::sync::Notify);
@@ -2911,7 +3114,7 @@ mod tests {
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, incoming) = crate::connection::Connection::start(
             input.clone(),
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
         )
         .await
         .expect("connection");
@@ -3011,7 +3214,7 @@ mod tests {
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _incoming) = crate::connection::Connection::start(
             processes,
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
         )
         .await
         .expect("connection");
@@ -3131,7 +3334,7 @@ mod tests {
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _incoming) = crate::connection::Connection::start(
             processes,
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
         )
         .await
         .expect("connection");
@@ -3179,6 +3382,7 @@ mod tests {
             plans: 0,
             handed: 0,
             running: 0,
+            planning: 0,
             launches: Vec::new(),
             launched,
             stop: CancellationToken::new(),
@@ -3242,6 +3446,131 @@ mod tests {
         assert_eq!(queued.lock().unwrap().len(), 1, "deadline-aborted steer must stay queued");
     }
 
+    /// Finding 1 (ACP route) regression: while a sibling Mixdog tool call is still running (`running > planning`),
+    /// `deliver_answer` attaches ready task notifications immediately so any wait ended by a notification delivers
+    /// it with this step's tool results, while still holding non-notification user steers for the last sibling.
+    #[tokio::test]
+    async fn deliver_answer_attaches_task_notifications_with_sibling_running_and_holds_user_steers() {
+        let _ = mixdog_rt::testing::tokens();
+        let processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager> = Arc::new(GatedStdinProcesses {
+            active_writes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            total_writes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            write_started: Arc::new(tokio::sync::Notify::new()),
+            drain_gate: Arc::new(tokio::sync::Notify::new()),
+            delivered: Arc::new(std::sync::Mutex::new(Vec::new())),
+            killed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            kill_notify: Arc::new(tokio::sync::Notify::new()),
+            block_all: false,
+            pass_immediately: true,
+        });
+        let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
+        let (connection, _incoming) = crate::connection::Connection::start(
+            processes,
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+        )
+        .await
+        .expect("connection");
+        let session = AgentSession::test_session_for(connection);
+        let context = test_context(CancellationToken::new());
+        let (launched, _launched_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let make_surface = |items: Vec<crate::surface::SteerDelivery>| -> (Arc<std::sync::Mutex<Vec<crate::surface::SteerDelivery>>>, Arc<dyn TurnSurface>) {
+            let queue = Arc::new(std::sync::Mutex::new(items));
+            let q = queue.clone();
+            let surface: Arc<dyn TurnSurface> = Arc::new(SteerCommitTestSurface {
+                steers: queue.clone(),
+                on_commit: Arc::new(move |_| {
+                    let q = q.clone();
+                    Box::pin(async move { Ok(std::mem::take(&mut *q.lock().unwrap())) })
+                }),
+            });
+            (queue, surface)
+        };
+
+        let make_reply = |surface: Arc<dyn TurnSurface>, running: usize| Reply {
+            session: &session,
+            surface,
+            context: &context,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running,
+            planning: 0,
+            launches: Vec::new(),
+            launched: launched.clone(),
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: None,
+            window: None,
+            occupancy: None,
+            appended: 0,
+            mid_turn_compact: None,
+            saw_live_usage: false,
+            mid_turn_disabled: false,
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+        };
+
+        // Case 1: Only task notifications queued while a sibling call is running (`running = 1 > planning = 0`) -> delivered now.
+        let (notif_q, notif_surface) = make_surface(vec![crate::surface::SteerDelivery {
+            queued_ids: vec![mixdog_core_api::ids::QueuedId::from("q-notif-1")],
+            content: mixdog_core_api::domain::provider::Content::Text("background job done".into()),
+            task_notification: true,
+        }]);
+        let mut reply_notif = make_reply(notif_surface, 1);
+        let (tx1, rx1) = tokio::sync::oneshot::channel();
+        let ask1 = ToolAsk { name: "task".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx1 };
+        reply_notif.deliver_answer(ask1, crate::mcp::result_text("wait ended".into(), false), Due::default(), false).await.expect("deliver notif");
+        let rendered1 = rx1.await.expect("notif answer").to_string();
+        assert!(rendered1.contains("wait ended"), "{rendered1}");
+        assert!(rendered1.contains("background job done"), "notification must be delivered even with sibling running: {rendered1}");
+        assert!(notif_q.lock().unwrap().is_empty(), "notification must be committed");
+
+        // Case 2: Non-notification user steer while a sibling call is running -> held until the last sibling answers.
+        let (user_q, user_surface) = make_surface(vec![crate::surface::SteerDelivery {
+            queued_ids: vec![mixdog_core_api::ids::QueuedId::from("q-user-1")],
+            content: mixdog_core_api::domain::provider::Content::Text("follow-up user prompt".into()),
+            task_notification: false,
+        }]);
+        let mut reply_user = make_reply(user_surface, 1);
+        let (tx2, rx2) = tokio::sync::oneshot::channel();
+        let ask2 = ToolAsk { name: "read".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx2 };
+        reply_user.deliver_answer(ask2, crate::mcp::result_text("read output".into(), false), Due::default(), false).await.expect("deliver user held");
+        let rendered2 = rx2.await.expect("held answer").to_string();
+        assert!(rendered2.contains("read output"), "{rendered2}");
+        assert!(!rendered2.contains("follow-up user prompt"), "user steer must wait for last sibling: {rendered2}");
+        assert_eq!(user_q.lock().unwrap().len(), 1, "user steer stays queued");
+
+        // Case 3: Last sibling finishes (`running = 0 == planning = 0`) -> queued user steer is delivered.
+        reply_user.running = 0;
+        let (tx3, rx3) = tokio::sync::oneshot::channel();
+        let ask3 = ToolAsk { name: "read".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx3 };
+        reply_user.deliver_answer(ask3, crate::mcp::result_text("last output".into(), false), Due::default(), false).await.expect("deliver user final");
+        let rendered3 = rx3.await.expect("final answer").to_string();
+        assert!(rendered3.contains("last output"), "{rendered3}");
+        assert!(rendered3.contains("follow-up user prompt"), "last sibling must deliver queued user steer: {rendered3}");
+        assert!(user_q.lock().unwrap().is_empty(), "user steer committed");
+    }
+
     /// Wall time elapsed while closing open tool cards (`reply.close`) between an active permission refusal and the
     /// refusals of the turn's detach gives no session up: both refusals reach a healthy input, and its process runs on.
     /// The runtime's clock is paused: the close's time passes on it alone, and the writes take none.
@@ -3264,7 +3593,7 @@ mod tests {
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _incoming) = crate::connection::Connection::start(
             processes,
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
         )
         .await
         .expect("connection");
@@ -3419,7 +3748,7 @@ mod tests {
         let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, incoming) = crate::connection::Connection::start(
             processes,
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
         )
         .await
         .expect("connection");
@@ -3681,7 +4010,7 @@ mod tests {
             let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
             let (connection, _incoming) = crate::connection::Connection::start(
                 processes,
-                crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
+                crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
             )
             .await
             .expect("connection");

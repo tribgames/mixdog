@@ -65,6 +65,10 @@ pub trait TextFiles: Send + Sync {
     async fn remove_file(&self, _path: AbsPath) -> Result<(), String> {
         Err("no file is removed here".to_owned())
     }
+    /// Whether a regular file exists at `path`.
+    async fn is_file(&self, _path: AbsPath) -> bool {
+        false
+    }
 }
 
 impl ServiceFiles {
@@ -93,6 +97,11 @@ impl TextFiles for ServiceFiles {
     async fn read_bytes(&self, path: AbsPath, offset: u64, len: u64) -> Result<Vec<u8>, String> {
         let read = self.files.read(self.lane, path, ReadRange { offset, max_len: Some(len) }).await.map_err(|error| error.kind.to_string())?;
         Ok(read.bytes)
+    }
+
+    async fn is_file(&self, path: AbsPath) -> bool {
+        #[allow(clippy::disallowed_methods, reason = "a lane job")]
+        self.on_lane("checking file", move || Ok(std::fs::metadata(path.as_path()).is_ok_and(|meta| meta.is_file()))).await.unwrap_or(false)
     }
 
     async fn resolved(&self, path: AbsPath) -> Result<AbsPath, String> {

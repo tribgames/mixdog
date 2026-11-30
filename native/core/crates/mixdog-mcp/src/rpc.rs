@@ -247,9 +247,7 @@ impl RpcClient {
     fn enqueue(&self, message: Value, sent: Option<oneshot::Sender<Result<(), RpcError>>>) -> Result<(), RpcError> {
         let mut queued = self.notice_queued.lock().unwrap_or_else(|e| e.into_inner());
         let seq = *queued + 1;
-        self.notices
-            .try_send(Notice { seq, message, sent })
-            .map_err(|_| RpcError::Transport("notification queue is full or closed".to_owned(), None))?;
+        self.notices.try_send(Notice { seq, message, sent }).map_err(|_| RpcError::Transport("notification queue is full or closed".to_owned(), None))?;
         *queued = seq;
         Ok(())
     }

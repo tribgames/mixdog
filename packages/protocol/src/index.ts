@@ -2820,7 +2820,7 @@ export type HostComputerCommandParams = { sessionThreadId: ThreadId, command: Js
 /**
  * Result of `host/computer/command`: the host's value as the bridge's `{ ok, value }` carried it.
  */
-export type HostComputerCommandResult = { ok: boolean, text?: string, imageBlob?: HostComputerBlob, isError?: boolean, error?: string, };
+export type HostComputerCommandResult = { ok: boolean, text?: string, imageBlob?: HostComputerBlob, frame?: HostComputerFrame, isError?: boolean, error?: string, };
 
 /**
  * Params of `host/computer/cursorPrepare` (core -> host): ready the agent's arrow before the first pointer input of a
@@ -2925,6 +2925,17 @@ reason?: string,
  * The desktop's facts for the request (`takeFacts`), for the helper's `foreground_lock.host`.
  */
 facts?: JsonValue, };
+
+/**
+ * Structured frame geometry and source returned alongside a `host/computer/command` reply,
+ * including `image_output: "file"` replies that omit inline image bytes.
+ */
+export type HostComputerFrame = { id: string, width: number, height: number, kind: HostComputerFrameKind, sourceId?: string, windowId?: string, displayId?: string, };
+
+/**
+ * Whether a computer frame was captured from a window or a display.
+ */
+export type HostComputerFrameKind = "window" | "screen";
 
 /**
  * The image of a computer host reply: its media type and base64 bytes.

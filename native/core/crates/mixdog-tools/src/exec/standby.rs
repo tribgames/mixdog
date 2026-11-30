@@ -171,7 +171,7 @@ impl Standby {
             output: OutputMode::Separate,
             owner: ProcessOwner::Internal,
             time_limit: None,
-            active_process_limit: None,
+            no_child_processes: false,
         };
         let (standby, processes, shell, env, cancel) = (Arc::clone(self), Arc::clone(processes), shell.to_owned(), signature(env), self.cancel.clone());
         mixdog_rt::spawn("shell-standby", TaskClass::Work, async move {

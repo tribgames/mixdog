@@ -75,16 +75,18 @@ pub enum CoordinateSpace {
 }
 
 impl CoordinateSpace {
-    /// Coordinate convention declared for `model` by its family id: Google Gemini models
-    /// (`gemini-*`, `models/gemini-*`, `google/gemini-*`, `publishers/google/models/gemini-*`)
-    /// use the normalized 0..999 grid; every other model uses frame pixels.
+    /// Coordinate convention decided from the resolved model identity, never from the wire
+    /// transport: Google Gemini family ids (`gemini-*` and Devin's `model_google_gemini_*`, with
+    /// or without a leading path prefix such as `models/`, `google/`, or
+    /// `publishers/google/models/`) use the normalized 0..999 grid. Where the model identity is
+    /// opaque (an alias, `"auto"`, `"default"`, or an unresolved router id), the space stays
+    /// [`Self::FramePixels`].
     pub fn for_model(model: &str) -> Self {
-        let tail = model.rsplit('/').next().unwrap_or(model);
-        if tail.len() >= 7 && tail.as_bytes()[..7].eq_ignore_ascii_case(b"gemini-") {
-            Self::Normalized1000
-        } else {
-            Self::FramePixels
-        }
+        let tail = model.trim().rsplit('/').next().unwrap_or_default();
+        let bytes = tail.as_bytes();
+        let is_gemini = (bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"gemini-"))
+            || (bytes.len() >= 20 && bytes[..20].eq_ignore_ascii_case(b"model_google_gemini_"));
+        if is_gemini { Self::Normalized1000 } else { Self::FramePixels }
     }
 
     /// Wire label emitted in structured capture replies (`coordinate_space`).
@@ -99,7 +101,9 @@ impl CoordinateSpace {
     pub const fn description_clause(self) -> &'static str {
         match self {
             Self::FramePixels => "coordinates are pixels in this frame",
-            Self::Normalized1000 => "coordinates are normalized 0..999 in this frame (0,0 top-left to 999,999 bottom-right)",
+            Self::Normalized1000 => {
+                "coordinates are normalized 0..999 in this frame (0,0 top-left to 999,999 bottom-right; zoom region [x0,y0,x1,y1] has exclusive far edges up to 1000)"
+            }
         }
     }
 }
@@ -232,15 +236,25 @@ mod tests {
 
     #[test]
     fn coordinate_space_declares_gemini_models_and_leaves_others_as_frame_pixels() {
-        for gemini in ["gemini-4-neon", "gemini-2.5-pro", "models/gemini-3.1-pro", "google/gemini-3-pro", "GEMINI-2.5-FLASH"] {
+        for gemini in [
+            "gemini-4-neon",
+            "gemini-2.5-pro",
+            "models/gemini-3.1-pro",
+            "google/gemini-3-pro",
+            "GEMINI-2.5-FLASH",
+            "MODEL_GOOGLE_GEMINI_2_5_PRO",
+            "model_google_gemini_2_5_flash",
+            "devin/model_google_gemini_3_pro",
+        ] {
             assert_eq!(CoordinateSpace::for_model(gemini), CoordinateSpace::Normalized1000, "{gemini}");
         }
-        for other in ["", "default", "claude-sonnet-4-6", "gpt-5.4", "publishers/anthropic/models/claude-opus-4-6", "my-gemini-clone"] {
+        for other in ["", "auto", "default", "my-alias", "claude-sonnet-4-6", "gpt-5.4", "publishers/anthropic/models/claude-opus-4-6", "my-gemini-clone"] {
             assert_eq!(CoordinateSpace::for_model(other), CoordinateSpace::FramePixels, "{other}");
         }
         assert_eq!(CoordinateSpace::FramePixels.wire_name(), "frame");
         assert_eq!(CoordinateSpace::Normalized1000.wire_name(), "normalized_1000");
         assert_eq!(CoordinateSpace::FramePixels.description_clause(), "coordinates are pixels in this frame");
         assert!(CoordinateSpace::Normalized1000.description_clause().contains("normalized 0..999"));
+        assert!(CoordinateSpace::Normalized1000.description_clause().contains("exclusive far edges up to 1000"));
     }
 }

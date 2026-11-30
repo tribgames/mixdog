@@ -331,6 +331,8 @@ pub struct HandedCalls {
     /// A new run over the turn's parts, sharing the turn's repeat guards: each concurrent call runs on its own [`Lane`],
     /// so sibling calls and plan updates never serialize on one shared call mutex.
     fresh: Mutex<LaneFactory>,
+    /// The tools each new lane runs its calls on.
+    tools: Arc<Mutex<ToolSet>>,
     /// Active calls' `answer_by` cells, keyed by call id, so [`Self::let_go`] clears only the released call's deadline.
     active: Mutex<HashMap<String, crate::tools::AnswerBy>>,
     env: Arc<crate::tools::CallEnv>,
@@ -377,13 +379,16 @@ impl HandedCalls {
         config.hidden_agent = hidden_agent;
         config.vision = parts.vision;
         let provider: Arc<dyn ProviderAdapter> = Arc::new(NoModel { id: ProviderId::from("outside"), policy: RetryPolicy::codex_default() });
-        let (cancel, tools, tool_env) = (parts.cancel, parts.tools, parts.tool_env);
+        let (cancel, tool_env) = (parts.cancel, parts.tool_env);
+        let tools = Arc::new(Mutex::new(parts.tools));
         let repeat = Arc::new(Mutex::new(parts.repeat));
+        let lane_tools = tools.clone();
         let fresh = move |shared_repeat: Arc<Mutex<RepeatGuards>>| {
             let kept = Arc::new(Kept::default());
             let mut env = env.clone();
             env.sink = kept.clone();
-            let mut run = Run::new(env, cancel.clone(), provider.clone(), tools.clone(), tool_env.clone(), config.clone(), Vec::new(), RunCarry::default())
+            let tools = lock(&lane_tools).clone();
+            let mut run = Run::new(env, cancel.clone(), provider.clone(), tools, tool_env.clone(), config.clone(), Vec::new(), RunCarry::default())
                 .with_shared_repeat(shared_repeat);
             run.outside = true;
             Lane { answer_by: run.answer_by.clone(), run, kept }
@@ -392,6 +397,7 @@ impl HandedCalls {
         let env = lane.run.call_env();
         Self {
             fresh: Mutex::new(Box::new(fresh)),
+            tools,
             active: Mutex::default(),
             env,
             asks,
@@ -412,6 +418,12 @@ impl HandedCalls {
     pub fn with_computer_coordinate_space(mut self, space: mixdog_core_api::domain::computer::CoordinateSpace) -> Self {
         self.computer_coordinate_space = space;
         self
+    }
+
+    /// Runs the calls made from here on `tools`: the session's tools as a fold of its prompt left them, which an agent's
+    /// session opened since is listed.
+    pub fn adopt_tools(&self, tools: ToolSet) {
+        *lock(&self.tools) = tools;
     }
 
     /// The session's artifact store for offloading large tool results, if configured.

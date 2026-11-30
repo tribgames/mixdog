@@ -68,7 +68,7 @@ impl SessionActor {
         let Some(mut slot) = self.run.take_if(|run| run.turn == turn) else {
             return;
         };
-        self.deps.wakes.reset(&self.id);
+        self.reset_wake_state();
         // A first title still waiting on the turn's output is released by its settling.
         slot.shown.send_replace(true);
         // The turn's terminal save writes the books still waiting, before its end.

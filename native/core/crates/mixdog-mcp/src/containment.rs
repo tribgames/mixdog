@@ -199,7 +199,7 @@ mod os {
     pub(super) fn attach(pid: Option<u32>) -> std::io::Result<Handle> {
         let (pid, group) = pid.and_then(|pid| Some((pid, i32::try_from(pid).ok()?))).ok_or_else(|| std::io::Error::other("child already exited"))?;
         // The child is unreaped, so its start token is read as its own.
-        let tree = mixdog_spawn::Containment::create(false)?;
+        let tree = mixdog_spawn::Containment::create(false, false)?;
         tree.adopt(pid);
         Ok(Handle { group, tree: Arc::new(tree) })
     }

@@ -154,6 +154,12 @@ pub(crate) enum Effect {
     /// held), and no record after it is handed on before it ([`Outbox::handoff`]), so the draft and the log together hold a
     /// prefix of what the run produced, as when each waited for the one before. `Some`: the run's own step, told once written.
     Draft(super::turn_draft::DraftWrite, Option<oneshot::Sender<Result<(), RunError>>>),
+    /// A queued completion notification is durable: if a turn is still running and can take it at its next boundary,
+    /// release its passive waits so the notification reaches it now.
+    WakeNotification {
+        qid: String,
+        task_id: Option<String>,
+    },
 }
 
 pub(crate) struct Entry {

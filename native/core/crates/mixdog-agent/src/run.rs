@@ -574,8 +574,10 @@ pub struct Run {
     pub(crate) outside: bool,
     /// When the agent outside must have the answer to the call the run makes now ([`crate::handed`]); its calls carry it.
     pub(crate) answer_by: crate::tools::AnswerBy,
-    /// Pointer coordinate convention override for handed calls (`None` asks `self.provider.computer_coordinate_space(&self.model)`).
+    /// Pointer coordinate convention override for handed calls (`None` asks `self.provider.computer_coordinate_space` on the resolved model).
     pub(crate) computer_coordinate_space: Option<mixdog_core_api::domain::computer::CoordinateSpace>,
+    /// Concrete model id last reported by [`StreamEvent::ServedModel`] on the active attempt/turn (e.g. a Devin router assignment).
+    pub(crate) served_model: Option<String>,
     /// The session's provider state as the run last saw it: the host's value at
     /// the start (`config.options.provider_state`), then each report of a provider.
     pub(crate) provider_state: Option<ProviderState>,
@@ -731,6 +733,7 @@ impl Run {
             outside: false,
             answer_by: Default::default(),
             computer_coordinate_space: None,
+            served_model: None,
             skipped_fallbacks: Vec::new(),
         }
     }
@@ -1012,6 +1015,7 @@ impl Run {
             tail_book: self.config.options.tail_gate.as_ref().and_then(|gate| gate.0.snapshot()),
         };
         self.emit(RunEvent::Usage { iteration: self.iterations, usage: response.usage.clone(), delta });
+        self.served_model = (!response.model.is_empty()).then(|| response.model.clone());
         self.response = Some(response.clone());
         Ok(())
     }

@@ -2068,4 +2068,56 @@ mod credential_probe_tests {
         assert!(!b.oauth_credentials_usable("cursor-oauth").await.unwrap());
         assert_eq!(b.oauth_credential_state("cursor-oauth").await.unwrap(), CredentialState::Absent);
     }
+
+    #[test]
+    fn custom_anthropic_messages_and_multiwire_routes_decide_coordinate_space_by_model_identity() {
+        use mixdog_core_api::domain::computer::CoordinateSpace;
+
+        let dir = tempfile::tempdir().unwrap();
+        let b = builder(&dir);
+
+        let single_messages = b
+            .build_custom(
+                "custom-anth",
+                &serde_json::json!({
+                    "type": "custom",
+                    "schemaVersion": 2,
+                    "name": "Custom Anthropic",
+                    "protocol": "anthropic",
+                    "baseURL": "http://127.0.0.1/v1",
+                    "apiKey": "k",
+                    "preconnect": false,
+                }),
+            )
+            .unwrap();
+        assert_eq!(single_messages.computer_coordinate_space("gemini-2.5-pro"), CoordinateSpace::Normalized1000);
+        assert_eq!(single_messages.computer_coordinate_space("models/gemini-3-pro"), CoordinateSpace::Normalized1000);
+        assert_eq!(single_messages.computer_coordinate_space("claude-sonnet-4-6"), CoordinateSpace::FramePixels);
+        assert_eq!(single_messages.computer_coordinate_space("my-alias"), CoordinateSpace::FramePixels);
+
+        let multi = b
+            .build_custom(
+                "custom-multi",
+                &serde_json::json!({
+                    "type": "custom",
+                    "schemaVersion": 2,
+                    "name": "Custom Multi",
+                    "protocol": "openai-chat",
+                    "baseURL": "http://127.0.0.1/v1",
+                    "apiKey": "k",
+                    "preconnect": false,
+                    "wires": ["chat", "messages"],
+                    "modelWires": { "gemini-2.5-pro": "messages" }
+                }),
+            )
+            .unwrap();
+        assert_eq!(multi.computer_coordinate_space("gemini-2.5-pro"), CoordinateSpace::Normalized1000);
+        assert_eq!(multi.computer_coordinate_space("gemini-2.5-flash"), CoordinateSpace::Normalized1000);
+        assert_eq!(multi.computer_coordinate_space("claude-sonnet-4-6"), CoordinateSpace::FramePixels);
+        assert_eq!(multi.computer_coordinate_space("auto"), CoordinateSpace::FramePixels);
+        assert!(multi.served_model_may_change_coordinate_space("auto"));
+
+        let native_anthropic = b.build_anthropic_api_key(&serde_json::json!({ "apiKey": "k", "preconnect": false }));
+        assert!(!native_anthropic.served_model_may_change_coordinate_space("claude-sonnet-4-6"));
+    }
 }

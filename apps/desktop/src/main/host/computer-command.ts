@@ -39,7 +39,15 @@ export interface ComputerCommandHost {
 }
 
 type CommandAnswer =
-  | { ok: true; value: { text: string; isError?: boolean; image?: { mimeType: string; data: string } } }
+  | {
+      ok: true;
+      value: {
+        text: string;
+        isError?: boolean;
+        image?: { mimeType: string; data: string };
+        frame?: HostComputerCommandResult['frame'];
+      };
+    }
   | { ok: false; error: string };
 
 /** The host while the desktop's PowerShell Windows host runs, else null. */
@@ -76,8 +84,13 @@ export function registerComputerCommand(
     // Answered after the revocation: the reply (a frame, text read from the screen) is not handed on.
     scope.commit();
     if (!answer.ok) return { ok: false, error: answer.error };
-    const { text, isError, image } = answer.value;
-    const result: HostComputerCommandResult = { ok: true, text, ...(isError ? { isError: true } : {}) };
+    const { text, isError, image, frame } = answer.value;
+    const result: HostComputerCommandResult = {
+      ok: true,
+      text,
+      ...(isError ? { isError: true } : {}),
+      ...(frame ? { frame } : {}),
+    };
     if (image) {
       const bytes = Buffer.from(image.data, 'base64');
       const blob = await uploadBlob(connection, bytes, image.mimeType);

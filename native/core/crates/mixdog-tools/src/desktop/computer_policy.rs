@@ -148,6 +148,7 @@ mod tests {
             physical_height: 100,
             capture_width: 100,
             capture_height: 100,
+            space: mixdog_core_api::domain::computer::CoordinateSpace::FramePixels,
             idle: None,
         });
         frames

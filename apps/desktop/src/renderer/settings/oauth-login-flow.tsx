@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import '../desktop/github-device-code.css';
-import { ErrorNotice } from '../ErrorNotice';
+import { ErrorNotice, safeErrorDetails } from '../ErrorNotice';
 import { errorMessage } from '../editor-pane-session-errors';
 import { t } from '../i18n';
 import { localizeOAuthFailure } from '../oauth-failure-copy';
@@ -59,18 +59,52 @@ function mergeFlowStatus(current: RecordValue | null, next: RecordValue): Record
   return merged;
 }
 
+export type OAuthWaitLabels = {
+  /** What the wait says while the sign-in starts and before its sign-in page has arrived. */
+  startingLabel?: string;
+  /** What the wait says once the sign-in page is shown and the user finishes in the browser. */
+  waitingLabel?: string;
+  /** What the wait says once the sign-in itself is done and the core settles it (`settling`). */
+  settlingLabel?: string;
+};
+
+function oauthPasteKey(flow: RecordValue | null | undefined): string {
+  const settling = flow?.settling === true;
+  const url = settling ? '' : String(flow?.manualUrl || flow?.url || '');
+  return `${String(flow?.flowId || '')}\0${url}`;
+}
+
+/** Single source for a pending sign-in flow's phase text across both the dialog and any calling row. */
+export function oauthWaitText(
+  flow: RecordValue | null | undefined,
+  labels: OAuthWaitLabels = {},
+  pasted = false
+): string {
+  const settling = flow?.settling === true;
+  if (settling && labels.settlingLabel) return labels.settlingLabel;
+  if (pasted) return t('Waiting…');
+  const url = settling ? '' : String(flow?.manualUrl || flow?.url || '');
+  if (!url && labels.startingLabel) return labels.startingLabel;
+  if (url && labels.waitingLabel) return labels.waitingLabel;
+  return t('Waiting…');
+}
+
 export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
   const [flow, setFlow] = useState<RecordValue | null>(null);
   const [error, setError] = useState('');
   // The paste form's own error: a status poll failure must not replace or clear it.
-  const [pasteError, setPasteError] = useState('');
+  const [pasteError, setPasteErrorState] = useState('');
+  const [pastedKey, setPastedKey] = useState<string | null>(null);
   const completedFlowRef = useRef('');
   const latest = useRef(options);
   latest.current = options;
   const { keyId } = options;
   const flowId = String(flow?.flowId || '');
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new flow starts without the previous paste error.
-  useEffect(() => setPasteError(''), [flowId]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new flow starts without the previous paste state.
+  useEffect(() => {
+    setPasteErrorState('');
+    setPastedKey(null);
+  }, [flowId]);
   const flowOpen = Boolean(flow);
   const flowState = String(flow?.state || '');
   // A remote client signs in on its own machine.
@@ -166,6 +200,8 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
   }, [flowId, flowState]);
   const start = async (begin: (remote: boolean) => Promise<unknown>) => {
     setError('');
+    setPasteErrorState('');
+    setPastedKey(null);
     completedFlowRef.current = '';
     try {
       const next = await begin(remote);
@@ -184,7 +220,8 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
     completedFlowRef.current = '';
     setFlow(null);
     setError('');
-    setPasteError('');
+    setPasteErrorState('');
+    setPastedKey(null);
     if (currentFlowId && currentState === 'pending') {
       void options.run(options.cancelCapability, [currentFlowId], `oauth-cancel-${keyId}`, false);
     }
@@ -202,7 +239,16 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
         ? mergeFlowStatus(current, next)
         : current
     );
-  return { flow, mergeFlow, error, pasteError, setPasteError, remote, start, close };
+  const setPasteError = (next: string) => {
+    setPasteErrorState(next);
+    if (next) setPastedKey(null);
+  };
+  const pasteKey = oauthPasteKey(flow);
+  const pasted = Boolean(flow) && !pasteError && pastedKey === pasteKey;
+  const markPasted = () => {
+    if (flow) setPastedKey(pasteKey);
+  };
+  return { flow, mergeFlow, error, pasteError, setPasteError, pasted, markPasted, remote, start, close };
 }
 
 // The runtime's fixed message for a pasted address that is not the sign-in redirect.
@@ -226,6 +272,23 @@ function loginHost(url: string): string {
   }
 }
 
+const FAILURE_SUMMARY_LIMIT = 180;
+const AGENT_PROCESS_ENDED = /^(.*?\bthe agent process ended):\s[\s\S]+$/i;
+
+/** One short line for a direct failure summary; full agent output stays behind "Show details". */
+export function failureReasonSummary(raw: string): string {
+  const safe = String(safeErrorDetails(raw));
+  const ended = AGENT_PROCESS_ENDED.exec(safe);
+  if (ended) return ended[1].trim();
+  const firstLine =
+    safe
+      .split('\n')
+      .map((line) => line.trim())
+      .find(Boolean) ?? safe;
+  if (firstLine.length <= FAILURE_SUMMARY_LIMIT) return firstLine;
+  return `${firstLine.slice(0, FAILURE_SUMMARY_LIMIT - 1).trimEnd()}…`;
+}
+
 type OAuthPaste = {
   title: string;
   placeholder: string;
@@ -240,23 +303,35 @@ export function OAuthLoginDialog({
   flow,
   error,
   paste,
+  pasted: pastedProp,
   disabled,
   onClose,
   portal = false,
   step,
+  startingLabel,
+  waitingLabel,
   settlingLabel,
+  showFailureReason = false,
   children,
 }: {
   id: string;
   closeLabel: string;
   flow: RecordValue;
   error: string;
+  /** What the wait says while the sign-in starts and before its sign-in page has arrived. */
+  startingLabel?: string;
+  /** What the wait says once the sign-in page is shown and the user finishes in the browser. */
+  waitingLabel?: string;
   /** What the wait says once the sign-in itself is done and the core settles it (`settling`). */
   settlingLabel?: string;
+  /** Show the core's failure reason directly instead of collapsing it behind "Show details". */
+  showFailureReason?: boolean;
   /** The step this flow is of a sign-in that walks several: what it signs in to, and where it stands among them. */
   step?: { title: string; position?: string };
   /** Away from the host (or a manual-code provider): the final address or code is pasted back. */
   paste?: OAuthPaste;
+  /** Controlled paste-submitted state when the caller shares wait text with another surface. */
+  pasted?: boolean;
   disabled: boolean;
   onClose(): void;
   /** Render into document.body above the Extensions cards (a sidebar host
@@ -267,13 +342,23 @@ export function OAuthLoginDialog({
   children?: ReactNode;
 }) {
   const [copied, setCopied] = useState(false);
+  const [localPastedKey, setLocalPastedKey] = useState<string | null>(null);
   const copyTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+  useEffect(() => {
+    if (paste?.error) setLocalPastedKey(null);
+  }, [paste?.error]);
   const status = settingsStatus(String(flow.state || '') || 'pending');
   // Signed in, the core settles the sign-in: no page is left to open or paste from, and closing cancels nothing.
   const settling = flow.settling === true;
   const url = settling ? '' : String(flow.manualUrl || flow.url || '');
   const pending = !flow.state || flow.state === 'pending';
+  const pasteKey = oauthPasteKey(flow);
+  const pasted = pastedProp ?? (!paste?.error && localPastedKey === pasteKey);
+  const waitText = oauthWaitText(flow, { startingLabel, waitingLabel, settlingLabel }, pasted);
+  const flowFailure = typeof flow.error === 'string' ? flow.error.trim() : '';
+  const flowFailureSummary = flowFailure ? failureReasonSummary(flowFailure) : '';
+  const errorSummaryText = showFailureReason && error ? failureReasonSummary(error) : error;
   const copyLink = () => {
     void navigator.clipboard?.writeText(url).then(
       () => {
@@ -370,7 +455,9 @@ export function OAuthLoginDialog({
               onSubmit={(event) => {
                 event.preventDefault();
                 const form = event.currentTarget;
-                paste.onSubmit(String(new FormData(form).get('code') ?? ''), form);
+                const code = String(new FormData(form).get('code') ?? '');
+                if (pastedProp === undefined && code.trim()) setLocalPastedKey(pasteKey);
+                paste.onSubmit(code, form);
               }}
             >
               <b>{paste.title}</b>
@@ -397,7 +484,7 @@ export function OAuthLoginDialog({
             {pending ? (
               <>
                 <span className="github-device-code-spinner" aria-hidden="true" />
-                {settling && settlingLabel ? settlingLabel : t('Waiting…')}
+                {waitText}
               </>
             ) : (
               <span className={`tone-${status.tone}`}>{t(status.label)}</span>
@@ -410,11 +497,13 @@ export function OAuthLoginDialog({
               recovery={t('Close this dialog and sign in again.')}
               errors={[flow.error]}
             />
+          ) : showFailureReason && flowFailureSummary ? (
+            <ErrorNotice summary={flowFailureSummary} errors={[flow.error]} />
           ) : (
             <ErrorNotice failed={t("Sign-in didn't finish.")} errors={[flow.error]} />
           )}
           {/* While a flow is open the hook's error is its own status or refresh sentence. */}
-          {error && <ErrorNotice summary={error} />}
+          {error && <ErrorNotice summary={errorSummaryText} errors={showFailureReason ? [error] : undefined} />}
         </div>
         <footer>
           {/* Dismissal writes nothing, so a settings mutation or provider refresh in flight (`disabled`) must never lock it. */}

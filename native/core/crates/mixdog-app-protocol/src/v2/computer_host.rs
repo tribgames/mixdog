@@ -465,6 +465,34 @@ pub struct HostComputerCommandParams {
     pub command: JsonValue,
 }
 
+/// Structured frame geometry and source returned alongside a `host/computer/command` reply,
+/// including `image_output: "file"` replies that omit inline image bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct HostComputerFrame {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+    pub kind: HostComputerFrameKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_id: Option<String>,
+}
+
+/// Whether a computer frame was captured from a window or a display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum HostComputerFrameKind {
+    Window,
+    Screen,
+}
+
 /// Result of `host/computer/command`: the host's value as the bridge's `{ ok, value }` carried it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
@@ -476,6 +504,8 @@ pub struct HostComputerCommandResult {
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_blob: Option<HostComputerBlob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<HostComputerFrame>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

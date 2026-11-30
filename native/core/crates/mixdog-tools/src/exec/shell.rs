@@ -89,6 +89,7 @@ use super::shell_choice::chosen_shell;
 use super::shell_choice::default_program;
 use super::snapshot::SnapshotRequest;
 use super::spill;
+use super::wake::WakeReason;
 use super::warning::place_warnings_after_status;
 use super::warning::prepend_warning;
 use crate::orch::util::spec_from_def;
@@ -124,6 +125,8 @@ pub(super) enum PromotionReason {
     Timeout,
     /// New user input.
     Input,
+    /// A queued task notification arrived.
+    Notification,
 }
 
 fn background_message(reason: PromotionReason, elapsed_ms: u64) -> String {
@@ -131,6 +134,7 @@ fn background_message(reason: PromotionReason, elapsed_ms: u64) -> String {
     let verb = match reason {
         PromotionReason::Timeout => format!("moved to background at timeout after {secs}s"),
         PromotionReason::Input => format!("moved to background on new user input after {secs}s"),
+        PromotionReason::Notification => format!("moved to background after {secs}s because a notification arrived (delivered to you now)"),
         PromotionReason::Background => "started in the background".to_owned(),
         PromotionReason::Threshold => format!("moved to background after the {secs}s hold"),
     };
@@ -1265,7 +1269,7 @@ async fn run_queued_shell(q: QueuedShell) {
         output: OutputMode::Separate,
         owner: ProcessOwner::Tool { thread_id: q.thread_id, tool_call_id: q.call_id },
         time_limit: (q.time_limit > 0).then(|| Duration::from_millis(q.time_limit)),
-        active_process_limit: None,
+        no_child_processes: false,
     };
     let queued_spawn_limit = Some(spawn_limit(q.time_limit, q.background_limit, None));
     if let Err(error) = q.runtime.attach_queued(&q.job, &q.processes, request, q.logs, &q.queued_cancel, queued_spawn_limit).await {
@@ -1620,7 +1624,7 @@ impl ShellTool {
             output: OutputMode::Separate,
             owner: ProcessOwner::Tool { thread_id: ctx.thread_id.clone(), tool_call_id: ctx.call_id.clone() },
             time_limit: (time_limit > 0).then(|| Duration::from_millis(time_limit)),
-            active_process_limit: None,
+            no_child_processes: false,
         };
         // A PowerShell script runs in the parked warm standby when it matches (`takeStandby`, `shell-run-spawn.mjs`),
         // fed what the hand-off sets first; any miss spawns.
@@ -1677,7 +1681,7 @@ impl ShellTool {
 
         let reason: PromotionReason;
         if hold > 0 {
-            // New user input ends a foreground hold; an explicit `background: true` start is never labelled as ended by it.
+            // New user input or a queued notification ends a foreground hold; an explicit `background: true` start is never labelled as ended by either.
             let wait = (args.background != Some(true)).then(|| runtime.config.wake.begin(&ctx.thread_id));
             // A caller that must have the answer sooner gets it when the hold would end then: the command moves to the
             // background as at the end of its hold, whatever the hold or a run limit within it would do.
@@ -1696,7 +1700,7 @@ impl ShellTool {
             let wait_released = async {
                 match &wait {
                     Some(w) => w.released().await,
-                    None => std::future::pending::<()>().await,
+                    None => std::future::pending::<WakeReason>().await,
                 }
             };
             tokio::select! {
@@ -1728,8 +1732,11 @@ impl ShellTool {
                 () = hold_timer => {
                     reason = ends.map_or(PromotionReason::Threshold, |(_, reason)| reason);
                 }
-                () = wait_released => {
-                    reason = PromotionReason::Input;
+                wake = wait_released => {
+                    reason = match wake {
+                        WakeReason::UserInput => PromotionReason::Input,
+                        WakeReason::Notification(_) => PromotionReason::Notification,
+                    };
                 }
             }
         } else {

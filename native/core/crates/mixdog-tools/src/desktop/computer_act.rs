@@ -593,6 +593,7 @@ mod tests {
             physical_height: 1500,
             capture_width: 1500,
             capture_height: 750,
+            space: CoordinateSpace::FramePixels,
             idle: None,
         };
         with_desk.frames.remember_display(shown, DisplaySource { display_id: "7".into(), x: -3000, y: 0, width: 3000, height: 1500, scale_factor: 2.0 });
@@ -915,7 +916,12 @@ fn sequence_reply(window_id: &str, total_steps: usize, sequence: Sequence, mut c
 
 impl ProcessComputerBackend {
     /// `runBoundedSequence`: the window the call names, its steps, and a capture of the window the sequence ended on.
-    pub(super) async fn act(&self, mut command: Map<String, Value>, space: CoordinateSpace, cancel: &CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
+    pub(super) async fn act(
+        &self,
+        mut command: Map<String, Value>,
+        space: CoordinateSpace,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ToolPart>, ComputerError> {
         let steps = match command.shift_remove("steps") {
             Some(Value::Array(steps)) => steps,
             _ => Vec::new(),
@@ -961,7 +967,8 @@ impl ProcessComputerBackend {
         }
         // A window transition or an unfinished sequence earns the whole observation, not a delta.
         let full = !sequence.stopped_reason.is_empty() || sequence.last_transition.as_ref().is_some_and(retargets);
-        let (capture_after, observed) = self.observe_after(&command, &sequence.final_window_id, full, space, cancel).await?;
+        let dedup_image = sequence.stopped_reason != "stale_frame";
+        let (capture_after, observed) = self.observe_after(&command, &sequence.final_window_id, full, dedup_image, space, cancel).await?;
         let mut parts = vec![ToolPart::Text(sequence_reply(&window_id, total_steps, sequence, capture_after).to_string())];
         parts.extend(observed);
         Ok(parts)
@@ -1246,7 +1253,7 @@ impl ProcessComputerBackend {
             }
             // A window that opened or closed, or a successor target, changes what the refs the model holds refer to: the whole list.
             let full = transition.is_some_and(retargets);
-            self.observe_after(command, target, full, space, cancel).await?
+            self.observe_after(command, target, full, true, space, cancel).await?
         };
         let reason = capture_after.get("capture_target_reason").and_then(Value::as_str).filter(|reason| !reason.is_empty()).map(str::to_owned);
         let reason = reason.or_else(|| transition.and_then(|transition| transition.get("next_target_reason")).and_then(Value::as_str).map(str::to_owned));
@@ -1313,6 +1320,7 @@ impl ProcessComputerBackend {
         command: &Map<String, Value>,
         window_id: &str,
         full: bool,
+        dedup_image: bool,
         space: CoordinateSpace,
         cancel: &CancellationToken,
     ) -> Result<(Map<String, Value>, Vec<ToolPart>), ComputerError> {
@@ -1340,7 +1348,8 @@ impl ProcessComputerBackend {
                 // The same pixels as the frame already delivered for this window: the text is fresh, the earlier image still
                 // describes it (`image_unchanged`, `capture-after.ts`).
                 let at = parts.iter().position(|part| matches!(part, ToolPart::Image { .. }));
-                if let Some(at) = at
+                if dedup_image
+                    && let Some(at) = at
                     && let ToolPart::Image { data, .. } = &parts[at]
                     && self.frames.repeats_delivered(window_id, data)
                 {

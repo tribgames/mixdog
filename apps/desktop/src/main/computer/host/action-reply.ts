@@ -5,8 +5,9 @@ import {
   recommendedRecovery,
   transitionConfirmsSemanticAction,
 } from '../observation/analysis';
-import type { ComputerCommand, ComputerCommandResult, PowerShellResponse } from '../shared/types';
+import type { CaptureFrame, ComputerCommand, ComputerCommandResult, PowerShellResponse } from '../shared/types';
 import { type ComputerWindowTransition, windowTransitionRetargets } from '../shared/window-transition';
+import { frameMetadataOf } from './command-replies';
 import type { CommandRouterHost } from './command-router';
 import { computerCursorFeedback } from '../shared/cursor-feedback';
 import { classifyComputerSequenceObservation } from '../input/sequence';
@@ -63,9 +64,11 @@ export async function buildActionReply(
       capture_after: captureAfterEntry(capture, previousWindow, windowTransition),
     };
     applyObservationOutcome(payload, capture.metadata);
+    const frame = frameMetadataOf(capture.frame);
     return {
       text: JSON.stringify(payload),
       ...(capture.image ? { image: capture.image } : {}),
+      ...(frame ? { frame } : {}),
     };
   }
   if (isMutation) return { text: JSON.stringify(unverifiedPayload(context, text)) };
@@ -164,7 +167,7 @@ async function captureAfterSemanticAction(
   context: ActionReplyContext,
   payload: Record<string, unknown>,
   code: string | undefined
-): Promise<{ mimeType: string; data: string } | undefined> {
+): Promise<{ image?: { mimeType: string; data: string }; frame?: CaptureFrame }> {
   const { command, action, result, windowTransition, logicalTargetWindowId, semanticTargetIdentity } = context;
   const originalWindowId = String(logicalTargetWindowId || result.window_id || '');
   const targetClosed =
@@ -189,7 +192,7 @@ async function captureAfterSemanticAction(
     };
     payload.verdict = { decision: 'verify_fresh_state', recommended: 'list_windows' };
     payload.message = `${payload.message}; the shell accepted the launch, but its window is unresolved. List windows and capture the exact target; do not launch again.`;
-    return undefined;
+    return {};
   }
   if (targetClosed) {
     payload.capture_after = {
@@ -199,16 +202,16 @@ async function captureAfterSemanticAction(
       window_id: originalWindowId,
       target_reason: 'target_closed',
     };
-    return undefined;
+    return {};
   }
   const { capture, previousWindow } = await capturePostAction(captureAfterAction, context, originalWindowId);
   payload.capture_after = captureAfterEntry(capture, previousWindow, windowTransition);
   applyObservationOutcome(payload, capture.metadata);
   if (capture.image && captureAfterImageIsRedundant(command, capture.metadata, semanticTargetIdentity)) {
     (payload.capture_after as Record<string, unknown>).image_omitted = 'semantic_change_reported';
-    return undefined;
+    return { frame: capture.frame };
   }
-  return capture.image;
+  return { image: capture.image, frame: capture.frame };
 }
 
 async function semanticActionReply(
@@ -257,10 +260,15 @@ async function semanticActionReply(
     ...(escalation ? { escalation } : {}),
     verdict,
   };
-  const image = command.capture_after
+  const post = command.capture_after
     ? await captureAfterSemanticAction(captureAfterAction, context, payload, code)
-    : undefined;
+    : {};
+  const frame = frameMetadataOf(post.frame);
   actionTimings.total_ms = elapsedMs(commandStartedAt);
   payload.timings_ms = actionTimings;
-  return { text: JSON.stringify(payload), ...(image ? { image } : {}) };
+  return {
+    text: JSON.stringify(payload),
+    ...(post.image ? { image: post.image } : {}),
+    ...(frame ? { frame } : {}),
+  };
 }

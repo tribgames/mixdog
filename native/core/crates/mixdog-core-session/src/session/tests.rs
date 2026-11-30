@@ -3423,14 +3423,14 @@ async fn the_live_speed_comes_back_after_the_calls_without_a_usage_report_betwee
     assert!(seen[after_calls..].iter().any(|(mode, live)| mode == "requesting" && *live), "the speed comes back after the calls: {seen:?}");
 }
 
-/// The stuck sequence of an agent turn that takes no boundary for a while (an ACP turn whose other calls still run): a
-/// completion is queued while the run's `task wait` is under way and no drain follows. The wait goes on through it, and a
-/// wait begun after it neither ends at once nor is refused. New user input ends a wait and holds the next one off until a
-/// drain delivers it; the drain delivers the completion once with it, and nothing is left that ends or refuses a wait, nor
-/// a turn of its own for the completion.
+/// A completion queued while a turn runs ends its active wait once with `WakeReason::Notification`, never refuses
+/// waits via `user_pending`, and never repeatedly releases subsequent waits while it stays queued. New user input
+/// ends a wait and holds subsequent waits off until a drain delivers it; the drain delivers both once and leaves
+/// nothing that ends or refuses a wait, nor a turn of its own for the completion.
 #[tokio::test(start_paused = true)]
-async fn a_queued_completion_neither_ends_nor_refuses_a_wait_and_input_does_until_delivered() {
+async fn a_queued_completion_ends_a_wait_once_and_input_holds_waits_until_delivered() {
     use mixdog_tools::exec::TaskNotifier;
+    use mixdog_tools::exec::WakeReason;
     let rig = Rig::new();
     let wakes = rig.wakes.clone();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -3459,12 +3459,15 @@ async fn a_queued_completion_neither_ends_nor_refuses_a_wait_and_input_does_unti
             };
             let wait = wakes.begin(&thread);
             told.notify_waiters();
+            let first_reason = wait.released().await;
             opened.notified().await;
-            note(format!("completion queued: ended {} refused {}", wait.woken(), wakes.user_pending(&thread)));
+            note(format!("completion queued: ended {} reason {:?} refused {}", wait.woken(), first_reason, wakes.user_pending(&thread)));
             drop(wait);
+            // No-repeat: the same completion stays queued without a drain, so a new wait must not end at once.
             let wait = wakes.begin(&thread);
             note(format!("next wait: ended {}", wait.woken()));
-            wait.released().await;
+            let second_reason = wait.released().await;
+            assert_eq!(second_reason, WakeReason::UserInput);
             note(format!("input: ended {} refused {} next ended {}", wait.woken(), wakes.user_pending(&thread), wakes.begin(&thread).woken()));
             drop(wait);
             let steers = run.port.take_steers(drain(DrainStage::Terminal)).await.expect("take");
@@ -3490,7 +3493,7 @@ async fn a_queued_completion_neither_ends_nor_refuses_a_wait_and_input_does_unti
     assert_eq!(
         *lock(&seen),
         [
-            "completion queued: ended false refused false",
+            "completion queued: ended true reason Notification(Some(\"job-7\")) refused false",
             "next wait: ended false",
             "input: ended true refused true next ended true",
             "delivered: refused false next ended false",
@@ -3502,6 +3505,320 @@ async fn a_queued_completion_neither_ends_nor_refuses_a_wait_and_input_does_unti
     mixdog_rt::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(runs_started(&rig, &handle.id), 1, "the delivered completion starts no turn of its own");
     assert!(handle.cell.view.load_full().state.queued.as_ref().is_some_and(Vec::is_empty));
+}
+
+/// The session actor raises a notification wake once a deliverable completion lands for a running turn (and delivers it
+/// at the PreSend boundary, same as user input), never raises one when idle, for a channel notice, when a route change
+/// is held, or for a duplicate/already-receipted completion, and never repeats a wake while the entry stays queued.
+#[tokio::test(start_paused = true)]
+async fn session_actor_raises_notification_wake_only_for_deliverable_running_turn_completions() {
+    use mixdog_core_ports::ports::threads::ThreadState;
+    use mixdog_tools::exec::WakeReason;
+    let rig = Rig::new();
+    let wakes = rig.wakes.clone();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let stage = Arc::new(tokio::sync::Notify::new());
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let drained: Arc<Mutex<Vec<SteerInput>>> = Arc::default();
+    let pre_wait_reasons: Arc<Mutex<Vec<Option<WakeReason>>>> = Arc::default();
+
+    let (w, g, s, at, counted, d, r) = (wakes.clone(), gate.clone(), stage.clone(), reached.clone(), runs.clone(), drained.clone(), pre_wait_reasons.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (w, g, s, at, d, r) = (w.clone(), g.clone(), s.clone(), at.clone(), d.clone(), r.clone());
+        let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if !first {
+                return RunOutcome::Completed(Default::default());
+            }
+            run.port.input_durable().await.expect("input durable");
+            let thread = run.thread.clone();
+            // Step 1: wait for a completion queued while no wait was active, then check at-entry release and no-repeat.
+            at.store(1, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+            g.notified().await;
+            let first = w.begin(&thread);
+            let first_reason = first.reason();
+            drop(first);
+            let second = w.begin(&thread);
+            let second_reason = second.reason();
+            drop(second);
+            lock(&r).push(first_reason);
+            lock(&r).push(second_reason);
+            // Deliver at PreSend (the same boundary user input uses).
+            let steers = run.port.take_steers(drain(DrainStage::PreSend)).await.expect("presend take");
+            lock(&d).extend(steers);
+
+            // Step 2: hold an active wait while non-deliverable notices arrive; nothing non-deliverable may wake it.
+            let active = w.begin(&thread);
+            at.store(2, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+            g.notified().await;
+            lock(&r).push(active.reason());
+            drop(active);
+            at.store(3, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let threads = crate::session::thread_state::SessionThreads::new(directory.clone());
+    let handle = start_thread(&directory).await;
+
+    // 1. Idle thread (autoWakeCompletions disabled so it stays idle): queueing a completion raises no wake.
+    let mut disable_wake = serde_json::Map::new();
+    disable_wake.insert(crate::session::session_options::AUTO_WAKE_COMPLETIONS.into(), json!(false));
+    threads.patch_header(&handle.id, disable_wake, Vec::new()).await.expect("disable auto wake");
+    directory.queue_completion_durably(&handle.id, "shell", "job-idle", "completed", "idle job done.".into()).await.unwrap();
+    assert!(!rig.wakes.notification_pending(&handle.id), "idle session must not arm notification_pending");
+
+    // Start a running turn on a fresh thread (so the idle queue entry does not interfere).
+    let handle2 = start_thread(&directory).await;
+    turn(&handle2, "work", "op-1").await;
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 1).then_some(())).await;
+
+    // 2. Completion queued while turn is running and no wait is active: arms one-shot wake, delivered at PreSend.
+    directory.queue_completion_durably(&handle2.id, "agent", "agent-1", "completed", "agent-1 finished.".into()).await.unwrap();
+    assert!(rig.wakes.notification_pending(&handle2.id));
+    // Duplicate enqueue of the same completion does not re-queue.
+    directory.queue_completion_durably(&handle2.id, "agent", "agent-1", "completed", "agent-1 finished.".into()).await.unwrap();
+    gate.notify_one();
+
+    // Wait for step 2's active wait to register.
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 2 && rig.wakes.active_waits(&handle2.id) == 1).then_some(())).await;
+
+    // 3. Channel notification (origin: Some("channel")) does NOT wake the running turn's wait.
+    let (durable, saved) = tokio::sync::oneshot::channel();
+    handle2
+        .inbox
+        .send(crate::session::actor::Inbox::TaskNotification {
+            surface: "channel".into(),
+            task_id: String::new(),
+            status: "completed".into(),
+            text: "scheduled notice".into(),
+            origin: Some(crate::session::completions::ORIGIN_CHANNEL),
+            hop: 0,
+            live: true,
+            durable: Some(durable),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), saved).await.expect("channel notice durability ack timed out").unwrap().unwrap();
+    assert!(!rig.wakes.notification_pending(&handle2.id));
+
+    // 4. Held route (`pendingRoute`): completion is not deliverable to this turn and must NOT wake the wait.
+    let mut hold_route = serde_json::Map::new();
+    hold_route.insert("pendingRoute".into(), json!({ "provider": "p", "model": "next-m" }));
+    threads.patch_header(&handle2.id, hold_route, Vec::new()).await.expect("hold route");
+    directory.queue_completion_durably(&handle2.id, "shell", "job-held", "completed", "held job done.".into()).await.unwrap();
+
+    // Release step 2 and confirm the active wait was never woken by channel or held-route notifications.
+    gate.notify_one();
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 3).then_some(())).await;
+    eventually_on!(&[&handle2.cell.stepped], || idle(&handle2).then_some(())).await;
+
+    let reasons = lock(&pre_wait_reasons).clone();
+    assert_eq!(
+        reasons,
+        vec![
+            Some(WakeReason::Notification(Some("agent-1".into()))),
+            None, // no-repeat while agent-1 stayed queued
+            None, // neither channel notice nor held-route completion woke the active wait
+        ]
+    );
+    let steers = lock(&drained).clone();
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0].mode, SteerMode::TaskNotification);
+    assert_eq!(steers[0].content, "agent-1 finished.");
+}
+
+/// Finding 3 regression: queueing completion A then completion B with no active wait and stopping B leaves A's
+/// wake intact without naming stopped B; stopping the last surviving completion clears pending wake completely.
+#[tokio::test(start_paused = true)]
+async fn stopping_a_queued_completion_never_leaves_a_stale_wake_for_the_stopped_task() {
+    use mixdog_tools::exec::WakeReason;
+    let rig = Rig::new();
+    let wakes = rig.wakes.clone();
+    let stage = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed: Arc<Mutex<Vec<Option<WakeReason>>>> = Arc::default();
+
+    let (w, s, g, at, counted, obs) = (wakes.clone(), stage.clone(), gate.clone(), reached.clone(), runs.clone(), observed.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (w, s, g, at, obs) = (w.clone(), s.clone(), g.clone(), at.clone(), obs.clone());
+        let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if !first {
+                return RunOutcome::Completed(Default::default());
+            }
+            run.port.input_durable().await.expect("input durable");
+            let thread = run.thread.clone();
+            // Step 1: wait for A & B to be queued and B stopped, then check at-entry wake names A (not stopped B).
+            at.store(1, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+            g.notified().await;
+            let first = w.begin(&thread);
+            lock(&obs).push(first.reason());
+            drop(first);
+            let repeat = w.begin(&thread);
+            lock(&obs).push(repeat.reason());
+            drop(repeat);
+
+            // Step 2: wait for C to be queued and stopped, then confirm no wake fires at all.
+            at.store(2, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+            g.notified().await;
+            let after_stop = w.begin(&thread);
+            lock(&obs).push(after_stop.reason());
+            drop(after_stop);
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "work", "op-1").await;
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 1).then_some(())).await;
+
+    directory.queue_completion_durably(&handle.id, "shell", "job-a", "completed", "job-a finished.".into()).await.unwrap();
+    directory.queue_completion_durably(&handle.id, "shell", "job-b", "completed", "job-b finished.".into()).await.unwrap();
+    let qid_b =
+        handle.cell.queue.load().iter().find(|q| q.entry.get("executionId").and_then(Value::as_str) == Some("job-b")).expect("job-b queued").qid.clone();
+
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    handle.cell.deliver(super::control::Ctl::StopQueued { qid: qid_b, canceller: "user".into(), reply });
+    let (_, wait) = rx.await.expect("stop B reply").expect("job-b stopped");
+    wait.await.expect("stop B channel").expect("stop B durable");
+    assert!(rig.wakes.notification_pending(&handle.id), "surviving job-a must remain wake-pending");
+    gate.notify_one();
+
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 2).then_some(())).await;
+
+    directory.queue_completion_durably(&handle.id, "shell", "job-c", "completed", "job-c finished.".into()).await.unwrap();
+    let qid_c =
+        handle.cell.queue.load().iter().find(|q| q.entry.get("executionId").and_then(Value::as_str) == Some("job-c")).expect("job-c queued").qid.clone();
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    handle.cell.deliver(super::control::Ctl::StopQueued { qid: qid_c, canceller: "user".into(), reply });
+    let (_, wait) = rx.await.expect("stop C reply").expect("job-c stopped");
+    wait.await.expect("stop C channel").expect("stop C durable");
+    assert!(!rig.wakes.notification_pending(&handle.id), "stopping job-c leaves no unconsumed deliverable notification");
+    gate.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+
+    assert_eq!(
+        *lock(&observed),
+        vec![
+            Some(WakeReason::Notification(Some("job-a".into()))),
+            None, // job-a already consumed; stopped job-b never wakes
+            None, // stopped job-c never wakes
+        ]
+    );
+}
+
+/// Regression: a sibling entering its wait and consuming a published completion at entry must not swallow
+/// the wake of another sibling already waiting — both via entry broadcast and when the actor broadcasts after
+/// the entry already marked the queue id consumed.
+#[tokio::test(start_paused = true)]
+async fn sibling_claiming_completion_at_entry_does_not_suppress_waking_active_sibling() {
+    use mixdog_core_ports::ports::threads::ThreadState;
+    use mixdog_tools::exec::WakeReason;
+    let rig = Rig::new();
+    let wakes = rig.wakes.clone();
+    let stage = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reasons: Arc<Mutex<Vec<Option<WakeReason>>>> = Arc::default();
+    let drained: Arc<Mutex<Vec<SteerInput>>> = Arc::default();
+
+    let (w, s, g, at, counted, r, d) = (wakes.clone(), stage.clone(), gate.clone(), reached.clone(), runs.clone(), reasons.clone(), drained.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (w, s, g, at, r, d) = (w.clone(), s.clone(), g.clone(), at.clone(), r.clone(), d.clone());
+        let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if !first {
+                return RunOutcome::Completed(Default::default());
+            }
+            run.port.input_durable().await.expect("input durable");
+            let thread = run.thread.clone();
+
+            // Part A: A is already waiting; B enters after publication and claims the notification at entry -> both wake.
+            let wait_a = w.begin_for_task(&thread, Some("task-a"));
+            at.store(1, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+            g.notified().await;
+            let wait_b = w.begin_for_task(&thread, Some("task-b"));
+            lock(&r).push(wait_b.reason());
+            lock(&r).push(wait_a.reason());
+            drop(wait_b);
+            drop(wait_a);
+
+            // Part B: A2 is waiting while a durable completion's qid is already marked consumed by an entry claim
+            // before the actor broadcasts; once unblocked, the actor still broadcasts and wakes A2, and does not repeat.
+            let wait_a2 = w.begin_for_task(&thread, Some("task-a2"));
+            at.store(2, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+            let a2_reason = tokio::time::timeout(Duration::from_secs(5), wait_a2.released())
+                .await
+                .expect("actor broadcast must wake active wait even after qid was marked consumed at entry");
+            lock(&r).push(Some(a2_reason));
+            drop(wait_a2);
+
+            let repeat = w.begin(&thread);
+            lock(&r).push(repeat.reason());
+            drop(repeat);
+
+            let steers = run.port.take_steers(drain(DrainStage::PreSend)).await.expect("presend drain");
+            lock(&d).extend(steers);
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let threads = crate::session::thread_state::SessionThreads::new(directory.clone());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "batch work", "op-1").await;
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 1 && rig.wakes.active_waits(&handle.id) == 1).then_some(())).await;
+
+    // Part A: publish a completion into cell.wake (exact state after refresh_wake_state, before actor broadcast).
+    {
+        let mut wake = handle.cell.wake.lock().unwrap();
+        wake.notifications = vec![("qid-entry-race".into(), Some("job-peer".into()))];
+    }
+    gate.notify_one();
+
+    // Part B: hold route so job-2 is durable without broadcasting yet, then mark qid-2 consumed (as if B took it
+    // at entry before broadcast) and release the route hold so the actor runs sync_wake_pending.
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 2 && rig.wakes.active_waits(&handle.id) == 1).then_some(())).await;
+    let mut hold = serde_json::Map::new();
+    hold.insert("pendingRoute".into(), json!({ "provider": "p", "model": "next-m" }));
+    threads.patch_header(&handle.id, hold, Vec::new()).await.expect("hold route");
+    directory.queue_completion_durably(&handle.id, "shell", "job-2", "completed", "job-2 finished.".into()).await.unwrap();
+    let qid_2 =
+        handle.cell.queue.load().iter().find(|q| q.entry.get("executionId").and_then(Value::as_str) == Some("job-2")).expect("job-2 queued").qid.clone();
+    handle.cell.wake.lock().unwrap().consumed.insert(qid_2);
+
+    let mut clear = serde_json::Map::new();
+    clear.insert("pendingRoute".into(), Value::Null);
+    threads.patch_header(&handle.id, clear, Vec::new()).await.expect("clear route");
+
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(
+        *lock(&reasons),
+        vec![
+            Some(WakeReason::Notification(Some("job-peer".into()))),
+            Some(WakeReason::Notification(Some("job-peer".into()))),
+            Some(WakeReason::Notification(Some("job-2".into()))),
+            None,
+        ]
+    );
+    let delivered = lock(&drained).clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].mode, SteerMode::TaskNotification);
+    assert_eq!(delivered[0].content, "job-2 finished.");
 }
 
 /// A queued completion as the run takes it at a boundary: `SteerMode::TaskNotification`

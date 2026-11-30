@@ -807,3 +807,172 @@ async fn a_suppressed_entry_a_turn_takes_in_paints_no_row() {
     let shown = items_after(false).await;
     assert_eq!(items_after(true).await + 1, shown, "only the user prompt paints a row");
 }
+
+/// Finding 1 regression: when a Goal deadline closeout is queued at `next` priority ahead of a completion,
+/// `PreSend` will not deliver the completion (since the queue is not notification-only), so the session must not
+/// wake a running turn's passive wait. Once the blocking closeout is stopped, the completion becomes deliverable
+/// at `PreSend` and wakes the active wait.
+#[tokio::test(start_paused = true)]
+async fn goal_closeout_blocks_completion_notification_wake_until_unblocked() {
+    use super::run::DrainRequest;
+    use super::run::DrainStage;
+    use super::run::Priority;
+    use super::run::SteerInput;
+    use super::run::SteerMode;
+    use mixdog_tools::exec::WakeReason;
+
+    let rig = Rig::new();
+    let wakes = rig.wakes.clone();
+    let stage = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let presend_blocked: Arc<Mutex<Vec<SteerInput>>> = Arc::default();
+    let presend_unblocked: Arc<Mutex<Vec<SteerInput>>> = Arc::default();
+    let wake_reason: Arc<Mutex<Option<WakeReason>>> = Arc::default();
+
+    let (w, s, g, at, counted, pb, pu, wr) =
+        (wakes.clone(), stage.clone(), gate.clone(), reached.clone(), runs.clone(), presend_blocked.clone(), presend_unblocked.clone(), wake_reason.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (w, s, g, at, pb, pu, wr) = (w.clone(), s.clone(), g.clone(), at.clone(), pb.clone(), pu.clone(), wr.clone());
+        let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if !first {
+                return RunOutcome::Completed(Default::default());
+            }
+            run.port.input_durable().await.expect("input durable");
+            let thread = run.thread.clone();
+            let wait = w.begin(&thread);
+            at.store(1, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+            g.notified().await;
+            // While the goal closeout blocks PreSend, the active wait was not woken and PreSend delivers nothing.
+            assert!(!wait.woken(), "non-deliverable completion behind goal closeout must not wake wait");
+            let blocked = run.port.take_steers(DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next }).await.expect("presend blocked");
+            lock(&pb).extend(blocked);
+            at.store(2, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+
+            // Once the blocking closeout is stopped, the active wait wakes and PreSend delivers the completion.
+            let reason = tokio::time::timeout(Duration::from_secs(5), wait.released()).await.expect("unblocked completion must wake active wait");
+            *lock(&wr) = Some(reason);
+            drop(wait);
+            let delivered = run.port.take_steers(DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next }).await.expect("presend unblocked");
+            lock(&pu).extend(delivered);
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+
+    let spy = Spy::new(&rig);
+    let directory = directory(&rig, &spy);
+    let handle = start_thread(&directory).await;
+    changed(&spy, &handle, goal("g1", "active", 0, 60_000)).await;
+    turn(&handle, "work", "op-1").await;
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 1 && rig.wakes.active_waits(&handle.id) == 1).then_some(())).await;
+
+    // Queue goal deadline closeout at `next` priority, then a completion behind it.
+    changed(&spy, &handle, goal("g1", "duration_reached", 0, 0)).await;
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1).then_some(())).await;
+    let closeout_qid = handle.cell.queue.load()[0].qid.clone();
+    directory.queue_completion_durably(&handle.id, "shell", "job-blocked", "completed", "job-blocked finished.".into()).await.unwrap();
+    assert!(!rig.wakes.notification_pending(&handle.id), "completion blocked by goal closeout must not be wake-pending");
+
+    gate.notify_one();
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 2).then_some(())).await;
+    assert!(lock(&presend_blocked).is_empty(), "PreSend must deliver nothing while goal closeout is queued");
+
+    // Stop the goal closeout: only the completion remains, so it becomes deliverable and wakes the wait.
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    handle.cell.deliver(super::control::Ctl::StopQueued { qid: closeout_qid, canceller: "user".into(), reply });
+    let (_, wait) = rx.await.expect("stop queued reply").expect("closeout stopped");
+    wait.await.expect("stop channel").expect("stop durable");
+
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(*lock(&wake_reason), Some(WakeReason::Notification(Some("job-blocked".into()))));
+    let delivered = lock(&presend_unblocked).clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].mode, SteerMode::TaskNotification);
+    assert_eq!(delivered[0].content, "job-blocked finished.");
+}
+
+/// Regression: a Goal deadline warning is queued as a `next`-priority meta prompt deliverable at `PreSend`.
+/// Arriving during an active wait it must wake the wait itself (not set a `user_pending` flag without releasing),
+/// must not block a subsequent completion from waking a later wait while undelivered, and `PreSend` delivers both.
+#[tokio::test(start_paused = true)]
+async fn goal_deadline_warning_and_following_completion_both_wake_and_deliver_at_presend() {
+    use super::run::DrainRequest;
+    use super::run::DrainStage;
+    use super::run::Priority;
+    use super::run::SteerInput;
+    use super::run::SteerMode;
+    use mixdog_tools::exec::WakeReason;
+    let rig = Rig::new();
+    let wakes = rig.wakes.clone();
+    let stage = Arc::new(tokio::sync::Notify::new());
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let wake_reasons: Arc<Mutex<Vec<WakeReason>>> = Arc::default();
+    let presend_delivered: Arc<Mutex<Vec<SteerInput>>> = Arc::default();
+
+    let (w, s, at, counted, wr, pd) = (wakes.clone(), stage.clone(), reached.clone(), runs.clone(), wake_reasons.clone(), presend_delivered.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (w, s, at, wr, pd) = (w.clone(), s.clone(), at.clone(), wr.clone(), pd.clone());
+        let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if !first {
+                return RunOutcome::Completed(Default::default());
+            }
+            run.port.input_durable().await.expect("input durable");
+            let thread = run.thread.clone();
+
+            // Wait 1: active when the Goal deadline warning arrives; must wake once the warning is durable.
+            let wait1 = w.begin(&thread);
+            at.store(1, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+            let reason1 = tokio::time::timeout(Duration::from_secs(5), wait1.released())
+                .await
+                .expect("goal deadline warning deliverable at PreSend must wake active wait");
+            assert!(!w.user_pending(&thread), "meta deadline warning must not set user_pending");
+            lock(&wr).push(reason1);
+            drop(wait1);
+
+            // Wait 2: warning stays queued undelivered (does not repeat), then a completion arrives and wakes Wait 2.
+            let wait2 = w.begin(&thread);
+            assert!(!wait2.woken(), "consumed deadline warning must not repeat for Wait 2");
+            at.store(2, std::sync::atomic::Ordering::SeqCst);
+            s.notify_waiters();
+            let reason2 = tokio::time::timeout(Duration::from_secs(5), wait2.released())
+                .await
+                .expect("completion behind undelivered deadline warning must wake active wait");
+            lock(&wr).push(reason2);
+            drop(wait2);
+
+            let delivered = run.port.take_steers(DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next }).await.expect("presend drain");
+            lock(&pd).extend(delivered);
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+
+    let spy = Spy::new(&rig);
+    let directory = directory(&rig, &spy);
+    let handle = start_thread(&directory).await;
+    changed(&spy, &handle, goal("g1", "active", 0, 60_000)).await;
+    turn(&handle, "work", "op-1").await;
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 1 && rig.wakes.active_waits(&handle.id) == 1).then_some(())).await;
+
+    // Queue Goal deadline warning at `next` priority during Wait 1.
+    changed(&spy, &handle, goal("g1", "active", 1, 30_000)).await;
+    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 2 && rig.wakes.active_waits(&handle.id) == 1).then_some(())).await;
+
+    // Queue a completion while the deadline warning is still queued undelivered.
+    directory.queue_completion_durably(&handle.id, "shell", "job-after-warn", "completed", "job-after-warn finished.".into()).await.unwrap();
+
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(*lock(&wake_reasons), vec![WakeReason::Notification(None), WakeReason::Notification(Some("job-after-warn".into())),]);
+    let delivered = lock(&presend_delivered).clone();
+    assert_eq!(delivered.len(), 2, "PreSend must deliver both deadline warning and completion: {delivered:?}");
+    assert_eq!(delivered[0].mode, SteerMode::Prompt);
+    assert!(delivered[0].content.as_str().is_some_and(|s| s.contains("<goal_deadline>")), "{:?}", delivered[0].content);
+    assert_eq!(delivered[1].mode, SteerMode::TaskNotification);
+    assert_eq!(delivered[1].content, "job-after-warn finished.");
+}

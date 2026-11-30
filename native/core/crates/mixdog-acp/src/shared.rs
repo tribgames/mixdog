@@ -1293,7 +1293,7 @@ mod tests {
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _rx) = Connection::start(
             processes.clone(),
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
         )
         .await
         .expect("connection");
@@ -1466,7 +1466,7 @@ mod tests {
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _rx) = Connection::start(
             processes.clone(),
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
         )
         .await
         .expect("connection");
@@ -1577,7 +1577,7 @@ mod tests {
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _rx) = Connection::start(
             processes.clone(),
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
         )
         .await
         .expect("connection");
@@ -1687,7 +1687,7 @@ mod tests {
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _rx) = Connection::start(
             processes.clone(),
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None },
+            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
         )
         .await
         .expect("connection");
@@ -1785,7 +1785,14 @@ mod tests {
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         let (connection, _rx) = Connection::start(
             processes.clone(),
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: cwd.clone(), active_process_limit: None },
+            crate::connection::Launch {
+                program: "fake".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                env_remove: Vec::new(),
+                cwd: cwd.clone(),
+                no_child_processes: false,
+            },
         )
         .await
         .expect("connection");

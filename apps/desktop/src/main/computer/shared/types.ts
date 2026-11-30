@@ -88,6 +88,8 @@ export interface ComputerCommand {
   /** inline keeps the frame in the reply; file writes it beside the run. */
   image_output?: string;
   capture_after_image_output?: string;
+  /** Declared coordinate space the caller presents observations in (`frame` or `normalized_1000`). */
+  coordinate_space?: string;
   /** fill_saved_login: the saved login (username or masked label) and which
    *  of its values goes into the focused field. */
   saved_account?: string;
@@ -124,6 +126,16 @@ export interface PowerShellResponse {
   error?: string;
 }
 
+export interface ComputerFrameMetadata {
+  id: string;
+  width: number;
+  height: number;
+  kind: 'window' | 'screen';
+  sourceId?: string;
+  windowId?: string;
+  displayId?: string;
+}
+
 export interface ComputerCommandResult {
   text: string;
   /** A fill_saved_login step: the worker's response (ok, error, result), as it came. */
@@ -131,6 +143,7 @@ export interface ComputerCommandResult {
   /** Trusted status, separate from user-owned text such as clipboard data. */
   isError?: boolean;
   image?: { mimeType: string; data: string };
+  frame?: ComputerFrameMetadata;
   captureAttempts?: import('./capture-attempts').CaptureAttempt[];
 }
 

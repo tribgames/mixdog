@@ -135,6 +135,9 @@ impl ProviderAdapter for VersionedAdapter {
     fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
         self.inner.computer_coordinate_space(model)
     }
+    fn served_model_may_change_coordinate_space(&self, model: &str) -> bool {
+        self.inner.served_model_may_change_coordinate_space(model)
+    }
     fn native_documents(&self) -> Option<bool> {
         self.inner.native_documents()
     }

@@ -351,7 +351,7 @@ impl<L: LaneToken> SshSpawner for ProcessSpawner<L> {
             output: OutputMode::Separate,
             owner: ProcessOwner::Internal,
             time_limit: None,
-            active_process_limit: None,
+            no_child_processes: false,
         };
         let (stdout_tx, stdout_rx) = mpsc::unbounded_channel();
         let (stderr_tx, stderr_rx) = mpsc::unbounded_channel();

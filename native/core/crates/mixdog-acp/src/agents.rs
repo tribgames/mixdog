@@ -855,12 +855,7 @@ impl Agents {
         let mut _held = None;
         if let Some(running) = running {
             if running.preset.id == preset.id && running.cwd == *cwd && !running.gone().is_cancelled() {
-                let expected_prompt = crate::session::prompt_digest_for(preset, rules, running.handed.is_some());
-                let rules_match = running.prompt == expected_prompt;
-                let tools_match = match (&running.handed, running.served_tools_digest()) {
-                    (Some(handed), Some(served)) => handed.current_digest().await.is_none_or(|current| current == served),
-                    _ => true,
-                };
+                let (rules_match, tools_match) = opened_with(&running, preset, rules).await;
                 if rules_match && tools_match {
                     // A session that holds a cancelled prompt would read the next prompt as part of it: the agent
                     // closes that prompt first, which is the answer the protocol has it give to a cancel. If the agent
@@ -882,8 +877,9 @@ impl Agents {
                         stored = None;
                         abandoned = true;
                     }
-                } else {
-                    // Rules or tools changed: open a fresh ACP session instead of resuming the stale stored session.
+                } else if !tools_match || !preset.quirks.reopen_takes_prompt {
+                    // Rules or tools changed: open a fresh ACP session instead of resuming the stale stored session. An
+                    // agent that takes a changed prompt on a reopen has its session reopened under the new one.
                     stored = None;
                 }
             }
@@ -896,7 +892,25 @@ impl Agents {
         }
         Ok(ExistingSession::Open { stored, abandoned })
     }
+}
 
+/// Whether `running` holds Mixdog's prompt `rules` as `preset` sends it, and lists the tools its session hands over now.
+async fn opened_with(running: &AgentSession, preset: &AgentPreset, rules: Option<&str>) -> (bool, bool) {
+    let rules_match = running.prompt == crate::session::prompt_digest_for(preset, rules, running.handed.is_some());
+    let tools_match = match (&running.handed, running.served_tools_digest()) {
+        (Some(handed), Some(served)) => handed.current_digest().await.is_none_or(|current| current == served),
+        _ => true,
+    };
+    (rules_match, tools_match)
+}
+
+/// Whether the next turn asked on `preset` in `cwd` under Mixdog's prompt `rules` goes on in `running`, by what
+/// [`Agents::resolve_running`] compares: the folder, the prompt and the tools the session was opened with.
+pub(crate) async fn goes_on_in(running: &AgentSession, preset: &AgentPreset, cwd: &AbsPath, rules: Option<&str>) -> bool {
+    running.preset.id == preset.id && running.cwd == *cwd && opened_with(running, preset, rules).await == (true, true)
+}
+
+impl Agents {
     /// Tracks `thread` in `Agents::opening` for the duration of a session spawn until registration or drop.
     pub(crate) fn begin_opening(&self, thread: ThreadId) -> Opening<'_> {
         let id = self.next_check.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

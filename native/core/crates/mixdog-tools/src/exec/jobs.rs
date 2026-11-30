@@ -1243,42 +1243,46 @@ async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtime: &Arc<Exe
     let _closed = logs.close(spill::LOG_STALL).await;
     let end = exit.as_ref().map_or_else(|| ExitFacts::failed(None), |e| job.facts_of(&job.state(), e));
     logs.mark_finished(spill::LOG_STALL, end.record(runtime.now_ms())).await;
-    job.state().exit = exit;
     let now = runtime.now_ms();
-    let detached = {
+    // Mark finished, advance cursors, and store `completion_output` under one lock so no concurrent `task read` or
+    // `task wait` can observe `!Running` before `completion_output` is stored.
+    let (outcome, completion) = {
         let mut state = job.state();
+        state.exit = exit;
         state.stdout.finish_ws();
         state.stderr.finish_ws();
         state.finished = true;
         state.finished_ms = Some(now);
         state.finished_at = Some(tokio::time::Instant::now());
-        state.detached
-    };
-    // Read once the job is finished, so no detach comes after it: a promotion that landed while the record was written
-    // still counts in a time-limit kill's text (`facts_of`), as the job's later reads show it.
-    let facts = job.exit().map(|e| job.facts_of(&job.state(), &e));
-    let outcome = facts.as_ref().map_or(TaskOutcome { status: SpawnStatus::Failed, exit_code: None }, |f| TaskOutcome {
-        status: match f.status {
-            JobStatus::Completed | JobStatus::Running => SpawnStatus::Completed,
-            JobStatus::Failed => SpawnStatus::Failed,
-            JobStatus::Cancelled => SpawnStatus::Cancelled,
-        },
-        exit_code: f.exit_code,
-    });
-    runtime.finish_row(&job.id, outcome);
-    if detached {
-        // A background task's end is a boundary for the review of its folder (`completeBackgroundTask`).
-        super::settle::note_command_settled(job.review.as_ref(), &job.cwd);
-        let output = job.read_output(ReadOptions { terminal: true, ..ReadOptions::default() });
-        {
-            let mut state = job.state();
+        // Read once the job is finished, so no detach comes after it: a promotion that landed while the record was written
+        // still counts in a time-limit kill's text (`facts_of`), as the job's later reads show it.
+        let facts = state.exit.as_ref().map(|e| job.facts_of(&state, e));
+        let outcome = facts.as_ref().map_or(TaskOutcome { status: SpawnStatus::Failed, exit_code: None }, |f| TaskOutcome {
+            status: match f.status {
+                JobStatus::Completed | JobStatus::Running => SpawnStatus::Completed,
+                JobStatus::Failed => SpawnStatus::Failed,
+                JobStatus::Cancelled => SpawnStatus::Cancelled,
+            },
+            exit_code: f.exit_code,
+        });
+        let completion = if state.detached {
+            let output = job.read_output_locked(&mut state, ReadOptions { terminal: true, ..ReadOptions::default() });
             state.completion_output = Some(output.clone());
             // The job stays readable for `RETENTION_MS`, its whole output in its logs: memory keeps only the tail a read
             // of it can need (Codex keeps only a bounded `HeadTailBuffer` of an exec, `core/src/unified_exec/output.rs`).
             state.stdout.trim_finished();
             state.stderr.trim_finished();
-        }
-        job.report_finished(runtime.config.notifier.as_deref(), job.status().as_str(), job.notification(&output)).await;
+            Some((job.status_locked(&state).as_str(), output))
+        } else {
+            None
+        };
+        (outcome, completion)
+    };
+    runtime.finish_row(&job.id, outcome);
+    if let Some((status, output)) = completion {
+        // A background task's end is a boundary for the review of its folder (`completeBackgroundTask`).
+        super::settle::note_command_settled(job.review.as_ref(), &job.cwd);
+        job.report_finished(runtime.config.notifier.as_deref(), status, job.notification(&output)).await;
         runtime.arm_expiry();
     }
     job.settled.send_replace(true);
@@ -2198,10 +2202,13 @@ impl Job {
     /// cursors unless `tail` replays.
     pub fn read_output(&self, options: ReadOptions) -> String {
         let mut state = self.state();
+        self.read_output_locked(&mut state, options)
+    }
+
+    fn read_output_locked(&self, state: &mut JobState, options: ReadOptions) -> String {
         let replay = options.tail;
         let mut growth = Vec::new();
         let mut sections: Vec<(String, Piece<'static>)> = Vec::new();
-        let state = &mut *state;
         for (name, stream, log) in [("stdout", &mut state.stdout, &self.stdout_log), ("stderr", &mut state.stderr, &self.stderr_log)] {
             let (section, range) = read_stream(name, stream, log, &options);
             sections.extend(section);

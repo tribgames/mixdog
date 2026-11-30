@@ -1,7 +1,7 @@
 /** Zoom capture: a cropped, re-encoded region of a frame the session holds. */
 import { attachCaptureAttempts, type CaptureAttempt } from '../shared/capture-attempts';
 import { DEFAULT_OCR_MAX_WORDS } from '../shared/common';
-import type { ComputerCommand, PixelUnavailable } from '../shared/types';
+import type { CaptureFrame, ComputerCommand, PixelUnavailable } from '../shared/types';
 import type { PixelCaptureHost } from './capture-pixels';
 import type { createCaptureSources } from './capture-sources';
 import { frameQualityIssue } from './frame-quality';
@@ -13,6 +13,7 @@ export interface ZoomCapture {
   image?: { mimeType: string; data: string };
   description: string;
   frameId?: string;
+  frame?: CaptureFrame;
   pixelUnavailable?: PixelUnavailable;
   captureAttempts?: CaptureAttempt[];
 }
@@ -82,20 +83,20 @@ export function createZoomCapture(host: PixelCaptureHost, sources: ReturnType<ty
       assertExecutionNotAborted();
       const zoomFrameId = `frame-${allocateFrameId()}`;
       framesBySession.get(sessionIdFor(command))?.clear();
-      rememberFrame(
-        zoomFrame(frame, geometry, {
-          frameId: zoomFrameId,
-          sessionId: sessionIdFor(command),
-          sourceId,
-          captureSize: finalSize,
-        })
-      );
+      const createdFrame = zoomFrame(frame, geometry, {
+        frameId: zoomFrameId,
+        sessionId: sessionIdFor(command),
+        sourceId,
+        captureSize: finalSize,
+      });
+      rememberFrame(createdFrame);
       const [fx0, fy0, fx1, fy1] = region;
       const recognized = await recognizeZoomText(command, jpeg);
       return {
         captureAttempts,
         image: { mimeType: 'image/jpeg', data: jpeg.toString('base64') },
         frameId: zoomFrameId,
+        frame: createdFrame,
         description:
           `Zoom of ${frame.id} region (${fx0},${fy0})-(${fx1},${fy1})` +
           ` (${finalSize.width}x${finalSize.height}, ${jpeg.length} bytes, JPEG quality ${quality});` +

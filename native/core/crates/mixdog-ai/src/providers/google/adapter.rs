@@ -772,7 +772,7 @@ impl ProviderAdapter for GoogleAdapter {
         if self.codec.traits().is_gemini_family(model) {
             mixdog_core_api::domain::computer::CoordinateSpace::Normalized1000
         } else {
-            mixdog_core_api::domain::computer::CoordinateSpace::FramePixels
+            mixdog_core_api::domain::computer::CoordinateSpace::for_model(model)
         }
     }
 

@@ -8,7 +8,7 @@ import { screenshotInteger } from './analysis';
 import { createCaptureImageDedupStore } from './capture-image-dedup';
 import { awaitSettledLayout } from './capture-launch-layout';
 import type { createOcrCapturePreferenceStore } from '../input/capability-policy';
-import type { ComputerCommand } from '../shared/types';
+import type { CaptureFrame, ComputerCommand } from '../shared/types';
 import type { CaptureEngineHost } from './capture';
 import { computerErrorCode } from '../../../shared/core-src/runtime/computer-bridge/error-code.mjs';
 
@@ -30,6 +30,7 @@ export function createCaptureAfter(
   ) => Promise<{
     payload: Record<string, unknown>;
     image?: { mimeType: string; data: string };
+    frame?: CaptureFrame;
   }>,
   /** Owned by the capture engine, which releases a session's entries with the session. */
   imageDedup = createCaptureImageDedupStore()
@@ -41,7 +42,7 @@ export function createCaptureAfter(
     reportedDelayMs?: number,
     /** fullObservation: a window transition or an unfinished sequence earns the whole list, not a delta. */
     options: { fullObservation?: boolean } = {}
-  ): Promise<{ metadata: Record<string, unknown>; image?: { mimeType: string; data: string } }> {
+  ): Promise<{ metadata: Record<string, unknown>; image?: { mimeType: string; data: string }; frame?: CaptureFrame }> {
     const delayMs =
       delayOverrideMs ??
       screenshotInteger(
@@ -106,6 +107,7 @@ export function createCaptureAfter(
           ...(repeatedImage ? { image_unchanged: true } : {}),
         },
         ...(capture.image && !repeatedImage ? { image: capture.image } : {}),
+        ...(capture.frame ? { frame: capture.frame } : {}),
       };
     } catch (error) {
       host.assertExecutionNotAborted();

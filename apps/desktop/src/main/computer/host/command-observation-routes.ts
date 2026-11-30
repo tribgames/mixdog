@@ -1,6 +1,6 @@
 import { readComputerRunRecords } from '../session/run-log';
 import type { ComputerCommand, ComputerCommandResult } from '../shared/types';
-import { pixelUnavailableReply, type CommandReplies } from './command-replies';
+import { frameMetadataOf, pixelUnavailableReply, type CommandReplies } from './command-replies';
 import type { CommandRouterHost } from './command-router';
 
 /** Enough history to review a run without turning one read into a transcript. */
@@ -43,7 +43,8 @@ async function screenshotReply(
     screenshot.description,
     screenshot.image,
     screenshot.frameId,
-    screenshot.captureAttempts
+    screenshot.captureAttempts,
+    screenshot.frame
   );
 }
 
@@ -58,7 +59,7 @@ async function zoomReply(
     return pixelUnavailableReply('zoom', zoom.pixelUnavailable, zoom.captureAttempts);
   }
   if (!zoom.image || !zoom.frameId) throw new Error('zoom capture returned incomplete state');
-  return replies.frameReply(command, zoom.description, zoom.image, zoom.frameId, zoom.captureAttempts);
+  return replies.frameReply(command, zoom.description, zoom.image, zoom.frameId, zoom.captureAttempts, zoom.frame);
 }
 
 /** The reply for an observation action, or null when the action is an input. */
@@ -82,9 +83,11 @@ export async function observationRoute(
     }
     case 'capture': {
       const capture = await host.captureComputer(command);
+      const frame = frameMetadataOf(capture.frame);
       return {
         text: JSON.stringify(capture.payload),
         ...(capture.image ? { image: capture.image } : {}),
+        ...(frame ? { frame } : {}),
       };
     }
     case 'screenshot':

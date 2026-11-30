@@ -510,6 +510,7 @@ impl Run {
             // Calls a dead attempt started are dropped with it.
             self.env.observer.local_wait(Some("preparing"));
             self.drop_eager();
+            self.served_model = None;
             let request = Arc::new(self.build_request());
             if let Some(message) = self.image_choices_refusal.take() {
                 let mut error = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
@@ -1063,6 +1064,9 @@ impl Run {
                     self.provider_state = Some(state.clone());
                     self.provider_state_changed = true;
                 }
+                StreamEvent::ServedModel(model) => {
+                    self.served_model = (!model.is_empty()).then(|| model.clone());
+                }
                 // `onStageChange('notice', { tone, message })`: shown in the transcript, nothing else.
                 StreamEvent::Notice { message, warn } => self.show_notice(message, *warn),
                 // The account pool's `onStageChange`, in the order the pool raised it.
@@ -1123,10 +1127,19 @@ impl Run {
                 self.emit(RunEvent::ToolCallObserved { call: observed.call, provisional: false, replaces: observed.replaces });
                 let started_in = self.live_cwd();
                 // Starting the call is this run's own work while the response stays unread: not the provider's silence.
+                // Defer eager `computer` execution (direct or projected through `call_tool`) only when the provider
+                // may resolve an alias/router to a different coordinate space and the served model is not yet known.
                 let _local = identity.local_work();
                 let streamed = &builder.so_far().tool_calls;
                 let step = self.step_calls(streamed);
-                self.try_eager(&call, &started_in, &step, streamed.len() - 1, crate::batch::Decided::default(), None).await;
+                let k = streamed.len() - 1;
+                let awaiting_served_space = step.projected_name(k) == Some("computer")
+                    && self.computer_coordinate_space.is_none()
+                    && self.served_model.is_none()
+                    && self.provider.served_model_may_change_coordinate_space(&self.model);
+                if !awaiting_served_space {
+                    self.try_eager(&call, &started_in, &step, k, crate::batch::Decided::default(), None).await;
+                }
             }
             if is_returned_calls {
                 let final_calls = builder.so_far().tool_calls.clone();
@@ -3379,5 +3392,339 @@ mod retry_escalation_tests {
         let mut expected: Vec<(u32, u32)> = (1..=4).map(|a| (a, 4)).collect();
         expected.extend((1..=8).map(|a| (a, 8)));
         assert_eq!(pairs, expected);
+    }
+
+    #[tokio::test]
+    async fn computer_uses_served_model_space_and_never_runs_eagerly_before_served_model_is_known() {
+        use std::collections::VecDeque;
+        use std::sync::atomic::AtomicU64;
+
+        use mixdog_core_api::domain::computer::CoordinateSpace;
+        use mixdog_core_api::domain::provider::{StopReason, StreamEvent, ToolCall};
+        use mixdog_core_api::domain::tool::{Tool, ToolAnnotations, ToolContext, ToolOutcome, ToolOutput, ToolPart, ToolSpec};
+        use serde_json::{Value, json};
+
+        struct FixedClock;
+        impl Clock for FixedClock {
+            fn now_ms(&self) -> i64 {
+                1_000
+            }
+        }
+        struct HalfJitter;
+        impl JitterSource for HalfJitter {
+            fn draw(&self) -> f64 {
+                0.5
+            }
+        }
+        struct InstantWait;
+        #[async_trait]
+        impl RetryWait for InstantWait {
+            async fn wait(&self, _delay: Duration) {}
+        }
+        struct EmptySteer;
+        #[async_trait]
+        impl SteerSource for EmptySteer {
+            async fn drain(&self, _request: DrainRequest) -> Vec<SteerEntry> {
+                Vec::new()
+            }
+        }
+        #[derive(Default)]
+        struct NoopObserver;
+        impl RunObserver for NoopObserver {
+            fn event(&self, _event: RunEvent) {}
+            fn can_retract(&self) -> bool {
+                false
+            }
+            fn retract_text(&self, _retraction: TextRetraction) -> Retracted {
+                Retracted::Refused
+            }
+        }
+        #[derive(Default)]
+        struct NoopSink(AtomicU64);
+        #[async_trait]
+        impl TranscriptSink for NoopSink {
+            async fn commit(&self, _message: &AgentMessage) -> Result<Ticket, CommitError> {
+                Ok(Ticket(self.0.fetch_add(1, Ordering::Relaxed) + 1))
+            }
+            fn replace(&self, _messages: &[AgentMessage], _rewrite: &Rewrite) {}
+            fn message_id(&self) -> String {
+                format!("m{}", self.0.fetch_add(1, Ordering::Relaxed) + 1)
+            }
+            async fn durable(&self, _ticket: Ticket) {}
+        }
+        struct YieldingStream {
+            events: VecDeque<StreamEvent>,
+            completed_yielded: Arc<std::sync::atomic::AtomicBool>,
+        }
+        #[async_trait]
+        impl ModelStream for YieldingStream {
+            async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                let next = self.events.pop_front();
+                if matches!(next, Some(StreamEvent::Completed { .. })) {
+                    self.completed_yielded.store(true, Ordering::SeqCst);
+                }
+                next.map(Ok)
+            }
+            fn delivery(&self) -> mixdog_core_api::domain::provider::DeliveryState {
+                mixdog_core_api::domain::provider::DeliveryState::Accepted
+            }
+            fn on_wire_left(&mut self, _left: Arc<dyn Fn() + Send + Sync>) {}
+        }
+        struct AliasProvider {
+            id: ProviderId,
+            codec: MockCodec,
+            policy: RetryPolicy,
+            keepalive: KeepaliveSchedule,
+            may_change_space: bool,
+            attempts: Mutex<VecDeque<Vec<StreamEvent>>>,
+            completed_yielded: Arc<std::sync::atomic::AtomicBool>,
+        }
+        #[async_trait]
+        impl ProviderAdapter for AliasProvider {
+            fn id(&self) -> &ProviderId {
+                &self.id
+            }
+            fn codec(&self) -> &dyn WireCodec {
+                &self.codec
+            }
+            fn retry_policy(&self) -> &RetryPolicy {
+                &self.policy
+            }
+            fn keepalive(&self) -> &KeepaliveSchedule {
+                &self.keepalive
+            }
+            fn served_model_may_change_coordinate_space(&self, _model: &str) -> bool {
+                self.may_change_space
+            }
+            async fn attempt(&self, _request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+                let events = self.attempts.lock().unwrap().pop_front().expect("scripted attempt");
+                Ok(Box::new(YieldingStream { events: events.into(), completed_yielded: self.completed_yielded.clone() }))
+            }
+            fn release_send(&self, _group: &str) {}
+        }
+        struct RecordingComputer {
+            spec: ToolSpec,
+            spaces: Arc<Mutex<Vec<(CoordinateSpace, bool)>>>,
+            completed_yielded: Arc<std::sync::atomic::AtomicBool>,
+        }
+        #[async_trait]
+        impl Tool for RecordingComputer {
+            fn spec(&self) -> &ToolSpec {
+                &self.spec
+            }
+            async fn call(&self, ctx: &ToolContext, _arguments: Value) -> ToolOutcome {
+                self.spaces.lock().unwrap().push((ctx.options.computer_coordinate_space, self.completed_yielded.load(Ordering::SeqCst)));
+                Ok(ToolOutput { parts: vec![ToolPart::Text("ok".into())], ..ToolOutput::default() })
+            }
+        }
+        struct BridgeCallTool {
+            spec: ToolSpec,
+        }
+        impl mixdog_core_api::domain::tool::CallProjection for BridgeCallTool {
+            fn project(&self, _thread: &ThreadId, arguments: &Value) -> Result<(String, Value), String> {
+                let name = arguments.get("name").and_then(Value::as_str).ok_or_else(|| "missing name".to_owned())?;
+                let args = arguments.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                Ok((name.to_owned(), args))
+            }
+        }
+        #[async_trait]
+        impl Tool for BridgeCallTool {
+            fn spec(&self) -> &ToolSpec {
+                &self.spec
+            }
+            fn projection(&self) -> Option<&dyn mixdog_core_api::domain::tool::CallProjection> {
+                Some(self)
+            }
+            async fn call(&self, _ctx: &ToolContext, _arguments: Value) -> ToolOutcome {
+                panic!("call_tool should be projected to its target before execution");
+            }
+        }
+
+        let run_case = |requested_model: &'static str, may_change_space: bool, attempt_1: Vec<StreamEvent>| async move {
+            let spaces = Arc::new(Mutex::new(Vec::new()));
+            let completed_yielded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let computer_tool: Arc<dyn Tool> = Arc::new(RecordingComputer {
+                spec: ToolSpec {
+                    name: "computer".into(),
+                    title: None,
+                    trigger: None,
+                    public: true,
+                    aliases: Vec::new(),
+                    description: "computer".into(),
+                    input_schema: json!({"type":"object"}),
+                    annotations: ToolAnnotations { read_only_hint: Some(true), ..Default::default() },
+                    parallel_safe: true,
+                    exclusive_with: Vec::new(),
+                },
+                spaces: spaces.clone(),
+                completed_yielded: completed_yielded.clone(),
+            });
+            let bridge_tool: Arc<dyn Tool> = Arc::new(BridgeCallTool {
+                spec: ToolSpec {
+                    name: "call_tool".into(),
+                    title: None,
+                    trigger: None,
+                    public: true,
+                    aliases: Vec::new(),
+                    description: "bridge call".into(),
+                    input_schema: json!({"type":"object"}),
+                    annotations: ToolAnnotations::default(),
+                    parallel_safe: true,
+                    exclusive_with: Vec::new(),
+                },
+            });
+            let provider = Arc::new(AliasProvider {
+                id: ProviderId::from(if may_change_space { "openrouter" } else { "anthropic" }),
+                codec: MockCodec,
+                policy: RetryPolicy::codex_default(),
+                keepalive: KeepaliveSchedule::SPEC,
+                may_change_space,
+                attempts: Mutex::new(
+                    vec![
+                        attempt_1,
+                        vec![
+                            StreamEvent::TextDelta("done".into()),
+                            StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
+                        ],
+                    ]
+                    .into(),
+                ),
+                completed_yielded,
+            });
+            let env = RunEnv {
+                clock: Arc::new(FixedClock),
+                jitter: Arc::new(HalfJitter),
+                waiter: Arc::new(InstantWait),
+                decider: Arc::new(mixdog_ai::retry::StandardRetryDecider),
+                steer: Arc::new(EmptySteer),
+                observer: Arc::new(NoopObserver),
+                sink: Arc::new(NoopSink::default()),
+                gate: Arc::new(AllowAll),
+                guards: Arc::new(NoGuards),
+                compactor: None,
+                route: None,
+                skills: None,
+                hooks: None,
+                reuse: None,
+                reactions: None,
+                tail: None,
+                mcp: None,
+                side: None,
+                step_judge: None,
+                artifacts: None,
+                images: None,
+                failures: None,
+            };
+            let tokens = mixdog_rt::testing::tokens();
+            let tool_env = ToolEnv {
+                thread_id: ThreadId::from("t-space"),
+                turn_id: TurnId::from("r-space"),
+                cwd: mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).expect("temp cwd"),
+                surface: SurfaceKind::Lead,
+                io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+                approvals: Arc::new(MockApprovalGate::default()),
+                files: Arc::new(MockFileService::default()),
+                processes: Arc::new(MockProcessManager::default()),
+                progress: Arc::new(MockProgress::default()),
+                deadline_of: None,
+                notify: None,
+                review: None,
+            };
+            let config = RunConfig::new(ThreadId::from("t-space"), TurnId::from("r-space"), requested_model);
+            let run = Run::new(
+                env,
+                CancellationToken::new(),
+                provider,
+                ToolSet::with_builtins(vec![computer_tool, bridge_tool], Vec::new()),
+                tool_env,
+                config,
+                vec![AgentMessage::user("capture")],
+                RunCarry::default(),
+            );
+            run.run().await.expect("run completes");
+            spaces.lock().unwrap().clone()
+        };
+
+        let call = ToolCall { id: "call_comp".into(), name: "computer".into(), arguments: json!({"action":"capture"}), native_type: None };
+        let bridged_call = ToolCall {
+            id: "call_bridge".into(),
+            name: "call_tool".into(),
+            arguments: json!({"name": "computer", "arguments": {"action": "capture"}}),
+            native_type: None,
+        };
+
+        // Case 1: Alias provider publishes ServedModel before ToolCallDone -> computer runs eagerly in Normalized1000.
+        let spaces_before = run_case(
+            "auto",
+            true,
+            vec![
+                StreamEvent::ServedModel("google/gemini-2.5-pro".into()),
+                StreamEvent::ToolCallDone(call.clone()),
+                StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+            ],
+        )
+        .await;
+        assert_eq!(spaces_before, vec![(CoordinateSpace::Normalized1000, false)]);
+
+        // Case 2: Alias provider sends ToolCallDone before ServedModel -> eager start is deferred so computer does NOT run
+        // in alias's FramePixels, and runs in Normalized1000 once the response reports ServedModel.
+        let spaces_late = run_case(
+            "auto",
+            true,
+            vec![
+                StreamEvent::ToolCallDone(call.clone()),
+                StreamEvent::ServedModel("google/gemini-2.5-pro".into()),
+                StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+            ],
+        )
+        .await;
+        assert_eq!(spaces_late, vec![(CoordinateSpace::Normalized1000, true)]);
+
+        // Case 3: Bridge session `call_tool { name: "computer" }` before ServedModel is projected and deferred identically,
+        // while `ServedModel` before `call_tool` keeps eager start in Normalized1000.
+        let bridged_late = run_case(
+            "auto",
+            true,
+            vec![
+                StreamEvent::ToolCallDone(bridged_call.clone()),
+                StreamEvent::ServedModel("google/gemini-2.5-pro".into()),
+                StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+            ],
+        )
+        .await;
+        assert_eq!(bridged_late, vec![(CoordinateSpace::Normalized1000, true)]);
+
+        let bridged_before = run_case(
+            "auto",
+            true,
+            vec![
+                StreamEvent::ServedModel("google/gemini-2.5-pro".into()),
+                StreamEvent::ToolCallDone(bridged_call.clone()),
+                StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+            ],
+        )
+        .await;
+        assert_eq!(bridged_before, vec![(CoordinateSpace::Normalized1000, false)]);
+
+        // Case 4: Native single-family provider (served_model_may_change_coordinate_space == false) with no ServedModel event
+        // keeps eager start for both direct `computer` and bridged `call_tool`.
+        let native_direct = run_case(
+            "claude-sonnet-4-6",
+            false,
+            vec![StreamEvent::ToolCallDone(call), StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None }],
+        )
+        .await;
+        assert_eq!(native_direct, vec![(CoordinateSpace::FramePixels, false)]);
+
+        let native_gemini_bridged = run_case(
+            "gemini-2.5-pro",
+            false,
+            vec![StreamEvent::ToolCallDone(bridged_call), StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None }],
+        )
+        .await;
+        assert_eq!(native_gemini_bridged, vec![(CoordinateSpace::Normalized1000, false)]);
     }
 }

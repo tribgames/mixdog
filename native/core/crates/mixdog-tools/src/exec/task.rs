@@ -24,6 +24,7 @@ use super::jobs::Job;
 use super::jobs::JobStatus;
 use super::jobs::ReadOptions;
 use super::jobs::label_of;
+use super::wake::WakeReason;
 use crate::orch::util::spec_from_def;
 
 const WAIT_DEFAULT_MS: u64 = 300_000;
@@ -202,15 +203,26 @@ fn wait_ceiling_ms(timeout: Option<f64>, default: u64) -> u64 {
     }
 }
 
-/// How a wait that did not see its task end stopped: new user input, or else its ceiling.
+/// How a wait that did not see its task end stopped: new user input, a queued notification, or else its ceiling.
 #[derive(Default)]
 struct WaitEnd {
-    interrupted: bool,
+    wake: Option<WakeReason>,
 }
 
 impl WaitEnd {
-    fn note(&self) -> Option<&'static str> {
-        self.interrupted.then_some("\n\nWait ended by new user input; task still running in the background. Handle the new message first.")
+    fn note(&self, task_id: &str) -> Option<String> {
+        match self.wake.as_ref()? {
+            WakeReason::UserInput => Some("\n\nWait ended by new user input; task still running in the background. Handle the new message first.".to_owned()),
+            WakeReason::Notification(notified_id) => {
+                let from = match notified_id.as_deref() {
+                    Some(id) if !id.is_empty() && id != task_id => format!(" (task_id: {id})"),
+                    _ => String::new(),
+                };
+                Some(format!(
+                    "\n\nWait ended because a notification arrived{from}; it is delivered to you now. This task ({task_id}) is still running in the background."
+                ))
+            }
+        }
     }
 }
 
@@ -224,12 +236,18 @@ fn ceiling_note(surface: SurfaceKind) -> &'static str {
 }
 
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-async fn hold_wait(runtime: &ExecRuntime, ctx: &ToolContext, settled: impl std::future::Future, timeout: Option<f64>) -> Result<WaitEnd, ToolOutcome> {
+async fn hold_wait(
+    runtime: &ExecRuntime,
+    ctx: &ToolContext,
+    task_id: &str,
+    settled: impl std::future::Future,
+    timeout: Option<f64>,
+) -> Result<WaitEnd, ToolOutcome> {
     let default = if ctx.surface == SurfaceKind::Agent { WAIT_DEFAULT_AGENT_MS } else { WAIT_DEFAULT_MS };
     let ceiling = Duration::from_millis(wait_ceiling_ms(timeout, default));
     // A caller that must have the answer sooner gets it when the ceiling would come then.
     let ceiling = ctx.options.answer_by.map_or(ceiling, |by| ceiling.min(by.saturating_duration_since(std::time::Instant::now())));
-    let wait = runtime.config.wake.begin(&ctx.thread_id);
+    let wait = runtime.config.wake.begin_for_task(&ctx.thread_id, Some(task_id));
     let mut end = WaitEnd::default();
     tokio::select! {
         biased;
@@ -238,7 +256,7 @@ async fn hold_wait(runtime: &ExecRuntime, ctx: &ToolContext, settled: impl std::
             return Err(refused(ToolErrorCode::Cancelled, "Error: wait cancelled".into()));
         }
         () = mixdog_rt::time::sleep(ceiling) => {}
-        () = wait.released() => end.interrupted = true,
+        reason = wait.released() => end.wake = Some(reason),
     }
     Ok(end)
 }
@@ -254,8 +272,8 @@ fn task_completion(text: String, id: &str, status: &str) -> ToolOutcome {
 
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn read_or_wait(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, waiting: bool, timeout: Option<f64>, tail: bool) -> ToolOutcome {
-    let end = if waiting {
-        match hold_wait(runtime, ctx, job.settled(), timeout).await {
+    let end = if waiting && job.status() == JobStatus::Running {
+        match hold_wait(runtime, ctx, &job.id, job.settled(), timeout).await {
             Ok(end) => end,
             Err(outcome) => return outcome,
         }
@@ -277,8 +295,8 @@ async fn read_or_wait(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, w
     let silence = if running { job.silence_note(runtime.now_ms()) } else { None };
     let mut rendered = job.render_with(false, Some(&body), silence.as_deref());
     if waiting && running {
-        if let Some(note) = end.note() {
-            rendered.push_str(note);
+        if let Some(note) = end.note(&job.id) {
+            rendered.push_str(&note);
         } else {
             let hits = job.wait_hits.fetch_add(1, Ordering::Relaxed) + 1;
             rendered.push_str(&if hits > 1 {
@@ -290,13 +308,14 @@ async fn read_or_wait(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, w
     }
     if !running {
         job.acknowledge();
+        runtime.config.wake.clear_notification(&ctx.thread_id, &job.id);
         return task_completion(rendered, &job.id, status.as_str());
     }
     ok(rendered)
 }
 
 /// `executeTaskTool` for a task of the agent tool (`task-tool.mjs:466-514`, the non-shell branches): a read shows it, a wait ends
-/// as a shell wait does (the task is over, the ceiling, the turn cancelled, or new user input), a cancel stops it.
+/// as a shell wait does (the task is over, the ceiling, the turn cancelled, new user input, or a queued notification), a cancel stops it.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn agent_task(
     runtime: &ExecRuntime,
@@ -316,7 +335,7 @@ async fn agent_task(
     }
     let waiting = action == "wait";
     let end = if waiting && view.status == "running" {
-        match hold_wait(runtime, ctx, tasks.settled(id), timeout).await {
+        match hold_wait(runtime, ctx, id, tasks.settled(id), timeout).await {
             Ok(end) => end,
             Err(outcome) => return outcome,
         }
@@ -326,12 +345,13 @@ async fn agent_task(
     let Some(AgentTaskView { status, text: mut rendered, images, .. }) = tasks.view(&ctx.thread_id, id) else { return not_found(id) };
     let running = status == "running";
     if waiting && running {
-        rendered.push_str(end.note().unwrap_or_else(|| ceiling_note(ctx.surface)));
+        rendered.push_str(end.note(id).as_deref().unwrap_or_else(|| ceiling_note(ctx.surface)));
     }
     let answer = if running {
         ok(rendered)
     } else {
         tasks.acknowledge(id);
+        runtime.config.wake.clear_notification(&ctx.thread_id, id);
         task_completion(rendered, id, &status)
     };
     answer.map(|mut output| {

@@ -3593,6 +3593,8 @@ async fn waited_task_whose_completion_ends_the_wait_does_not_refuse_next_wait() 
 fn shell_and_task_specs_match_exit_hold_and_budget_contracts() {
     for raw in [include_str!("specs/task.json"), include_str!("specs/task.agent.json")] {
         let spec: JsonValue = serde_json::from_str(raw).unwrap();
+        let desc = spec["description"].as_str().unwrap();
+        assert!(desc.contains("new user input or a deliverable task notification arrives"), "{desc}");
         let props = &spec["inputSchema"]["properties"];
         assert_eq!(props["action"]["enum"], serde_json::json!(["list", "read", "wait", "cancel"]));
         assert_eq!(props["output"]["enum"], serde_json::json!(["new", "tail"]));
@@ -3600,6 +3602,8 @@ fn shell_and_task_specs_match_exit_hold_and_budget_contracts() {
     }
     for raw in [include_str!("specs/shell.powershell.json"), include_str!("specs/shell.posix.json")] {
         let spec: JsonValue = serde_json::from_str(raw).unwrap();
+        let desc = spec["description"].as_str().unwrap();
+        assert!(desc.contains("on new user input or a deliverable task notification, backgrounds"), "{desc}");
         let props = &spec["inputSchema"]["properties"];
         for key in ["command", "cwd", "background", "wait_ms", "timeout_ms"] {
             assert!(props.get(key).is_some(), "missing {key}");
@@ -3613,4 +3617,269 @@ fn shell_and_task_specs_match_exit_hold_and_budget_contracts() {
         assert!(props.get("background").is_none());
         assert!(props.get("wait_ms").is_none());
     }
+}
+
+/// A queued notification ends a foreground shell hold with the notification reason while keeping the process running;
+/// an explicit `background: true` start still reports "started in the background".
+#[tokio::test]
+async fn shell_hold_ends_on_notification_with_reason_and_keeps_process_running() {
+    let rig = rig();
+    let hub = rig.runtime.config.wake.clone();
+    let t = ThreadId::from("t");
+
+    // Mid-hold notification wakes the foreground hold and backgrounds the process without killing it.
+    let fg1 = ctx(&rig, "fg1");
+    let call_done = std::sync::atomic::AtomicBool::new(false);
+    let shell_call = async {
+        let res = rig.shell.call(&fg1, serde_json::json!({"command": "npm run dev", "wait_ms": 60_000})).await;
+        call_done.store(true, std::sync::atomic::Ordering::SeqCst);
+        res
+    };
+    let notify = async {
+        while hub.active_waits(&t) == 0 {
+            assert!(!call_done.load(std::sync::atomic::Ordering::SeqCst), "shell call returned before entering foreground hold");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(hub.notification(&t, Some("task-agent-9")), 1);
+    };
+    let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(shell_call, notify) })
+        .await
+        .expect("notification must end foreground shell hold immediately");
+    let out = body(res);
+    assert!(out.contains("because a notification arrived (delivered to you now); still running."), "{out}");
+    assert!(!out.contains("on new user input"), "{out}");
+    assert!(rig.processes.killed.lock().unwrap().is_empty(), "notification must background, never kill");
+    assert_eq!(rig.runtime.get(&t, "task-fg1").unwrap().status(), JobStatus::Running);
+
+    // Pre-queued notification from the session source releases the next foreground hold once at entry, then never repeats.
+    struct OneShotWake(Mutex<Option<Option<String>>>);
+    impl super::wake::QueuedWake for OneShotWake {
+        fn take_queued(&self, _: &ThreadId, waited_task_id: Option<&str>) -> Option<super::WakeReason> {
+            let mut slot = self.0.lock().unwrap();
+            let id = slot.as_ref()?;
+            if waited_task_id.is_some() && id.as_deref() == waited_task_id {
+                return None;
+            }
+            Some(super::WakeReason::Notification(slot.take().flatten()))
+        }
+    }
+    let queued_wake = Arc::new(OneShotWake(Mutex::new(Some(Some("task-agent-10".into())))));
+    hub.register_queued(queued_wake.clone());
+    let out2 = body(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            rig.shell.call(&ctx(&rig, "fg2"), serde_json::json!({"command": "npm run dev", "wait_ms": 60_000})),
+        )
+        .await
+        .expect("pre-queued notification must release foreground hold at entry"),
+    );
+    assert!(out2.contains("because a notification arrived (delivered to you now); still running."), "{out2}");
+    let mut fg3 = ctx(&rig, "fg3");
+    fg3.options.answer_by = Some(std::time::Instant::now() + std::time::Duration::from_millis(20));
+    let out3 = body(rig.shell.call(&fg3, serde_json::json!({"command": "npm run dev", "wait_ms": 60_000})).await);
+    assert!(!out3.contains("because a notification arrived"), "consumed notification must not repeat: {out3}");
+
+    // Explicit background: true ignores pending notification wakes.
+    *queued_wake.0.lock().unwrap() = Some(Some("task-agent-11".into()));
+    let bg = body(rig.shell.call(&ctx(&rig, "bg1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
+    assert!(bg.contains("started in the background; still running."), "{bg}");
+    assert!(!bg.contains("because a notification arrived"), "{bg}");
+}
+
+/// Shell `task wait` ends on another task's notification with its exact reason text, ignores a notification for itself
+/// so it returns its own completion, and never repeats once consumed.
+#[tokio::test]
+async fn shell_task_wait_ends_on_notification_and_returns_own_completion() {
+    let rig = rig();
+    let hub = rig.runtime.config.wake.clone();
+    let t = ThreadId::from("t");
+    rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+
+    let w1 = ctx(&rig, "w1");
+    let wait_done = std::sync::atomic::AtomicBool::new(false);
+    let wait_call = async {
+        let res = rig.task.call(&w1, serde_json::json!({"action": "wait", "task_id": "task-c1", "timeout_ms": 3_600_000})).await;
+        wait_done.store(true, std::sync::atomic::Ordering::SeqCst);
+        res
+    };
+    let notify = async {
+        while hub.active_waits(&t) == 0 {
+            assert!(!wait_done.load(std::sync::atomic::Ordering::SeqCst), "task wait returned before registering waiter");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(hub.notification(&t, Some("task-peer")), 1);
+    };
+    let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(wait_call, notify) })
+        .await
+        .expect("notification must end shell task wait immediately");
+    let text = body(res);
+    assert!(
+        text.ends_with("\n\nWait ended because a notification arrived (task_id: task-peer); it is delivered to you now. This task (task-c1) is still running in the background."),
+        "{text}"
+    );
+    assert_eq!(rig.runtime.get(&t, "task-c1").unwrap().status(), JobStatus::Running);
+
+    // A pre-queued notification without a task_id omits the parenthesized id.
+    struct OneShotNoId(Mutex<bool>);
+    impl super::wake::QueuedWake for OneShotNoId {
+        fn take_queued(&self, _: &ThreadId, _: Option<&str>) -> Option<super::WakeReason> {
+            let mut ready = self.0.lock().unwrap();
+            if !*ready {
+                return None;
+            }
+            *ready = false;
+            Some(super::WakeReason::Notification(None))
+        }
+    }
+    hub.register_queued(Arc::new(OneShotNoId(Mutex::new(true))));
+    let text_no_id = body(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            rig.task.call(&ctx(&rig, "w2"), serde_json::json!({"action": "wait", "task_id": "task-c1", "timeout_ms": 3_600_000})),
+        )
+        .await
+        .expect("pre-queued notification must release shell task wait at entry"),
+    );
+    assert!(
+        text_no_id
+            .ends_with("\n\nWait ended because a notification arrived; it is delivered to you now. This task (task-c1) is still running in the background."),
+        "{text_no_id}"
+    );
+
+    // A notification for the waited task itself does not return a "still running" note; its own completion wins.
+    let w3 = ctx(&rig, "w3");
+    let self_done = std::sync::atomic::AtomicBool::new(false);
+    let wait_self = async {
+        let res = rig.task.call(&w3, serde_json::json!({"action": "wait", "task_id": "task-c1", "timeout_ms": 3_600_000})).await;
+        self_done.store(true, std::sync::atomic::Ordering::SeqCst);
+        res
+    };
+    let finish_self = async {
+        while hub.active_waits(&t) == 0 {
+            assert!(!self_done.load(std::sync::atomic::Ordering::SeqCst), "self wait returned before registering waiter");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(hub.notification(&t, Some("task-c1")), 0);
+        tokio::task::yield_now().await;
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.get_mut(&ProcessHandle("task-c1".into())).unwrap();
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+    };
+    let (self_res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(wait_self, finish_self) })
+        .await
+        .expect("waited shell task completion must end wait");
+    let self_text = body(self_res);
+    assert!(self_text.contains("status: completed"), "{self_text}");
+    assert!(!self_text.contains("still running"), "{self_text}");
+}
+
+/// Finding 5 regression: while `finish_job` has marked a background job finished and is still delivering its
+/// notification (before `settled` flips to true), `task wait` taking the non-Running fast path still observes
+/// the final output atomically and never loses it to `(no new output)`.
+#[tokio::test]
+async fn shell_task_wait_during_finish_job_notification_keeps_final_output() {
+    struct GatedNotifier {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait]
+    impl TaskNotifier for GatedNotifier {
+        async fn finished(&self, _: &ThreadId, _: &str, _: &str, _: &str, _: String) {
+            self.entered.notify_waiters();
+            self.release.notified().await;
+        }
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let r = rig_full(Arc::new(OsPromptElevation), Some(Arc::new(GatedNotifier { entered: entered.clone(), release: release.clone() })));
+
+    let t = ThreadId::from("t");
+    r.shell.call(&ctx(&r, "fin1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    let job = r.runtime.get(&t, "task-fin1").unwrap();
+
+    {
+        let mut senders = r.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.get_mut(&ProcessHandle("task-fin1".into())).unwrap();
+        send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"FINAL_LINE_42\n".to_vec() });
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("finish_job must reach notifier");
+    assert_eq!(job.status(), JobStatus::Completed);
+    assert!(!job.is_settled(), "job is in the post-finished, pre-settled window");
+
+    let waited = body(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            r.task.call(&ctx(&r, "w1"), serde_json::json!({"action": "wait", "task_id": "task-fin1", "timeout_ms": 60_000})),
+        )
+        .await
+        .expect("wait on finished job must return immediately"),
+    );
+    assert!(waited.contains("status: completed"), "{waited}");
+    assert!(waited.contains("FINAL_LINE_42"), "final output must never be lost in the finish_job window: {waited}");
+    assert!(!waited.contains("(no new output)"), "{waited}");
+
+    release.notify_waiters();
+    tokio::time::timeout(std::time::Duration::from_secs(5), job.settled()).await.expect("job must finish settling after notifier releases");
+}
+
+/// Agent `task wait` ends on another task's notification with its exact reason text, and returns its own completion
+/// when the notification is for the waited agent task itself.
+#[tokio::test]
+async fn agent_task_wait_ends_on_notification_and_returns_own_completion() {
+    let rig = rig();
+    let hub = rig.runtime.config.wake.clone();
+    let t = ThreadId::from("t");
+    let agents = FakeAgentTasks::running();
+    let task = TaskTool::new(rig.runtime.clone()).with_agent_tasks(agents.clone());
+
+    let w1 = ctx(&rig, "a1");
+    let wait_done = std::sync::atomic::AtomicBool::new(false);
+    let wait_call = async {
+        let res = task.call(&w1, serde_json::json!({"action": "wait", "task_id": "task_agent_1", "timeout_ms": 3_600_000})).await;
+        wait_done.store(true, std::sync::atomic::Ordering::SeqCst);
+        res
+    };
+    let notify = async {
+        while hub.active_waits(&t) == 0 {
+            assert!(!wait_done.load(std::sync::atomic::Ordering::SeqCst), "agent task wait returned before registering waiter");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(hub.notification(&t, Some("task-shell-2")), 1);
+    };
+    let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(wait_call, notify) })
+        .await
+        .expect("notification must end agent task wait immediately");
+    let text = body(res);
+    assert!(
+        text.ends_with("\n\nWait ended because a notification arrived (task_id: task-shell-2); it is delivered to you now. This task (task_agent_1) is still running in the background."),
+        "{text}"
+    );
+    assert_eq!(agents.status(), "running");
+
+    // Notification for the waited agent task itself does not wake as "still running"; it returns the completion.
+    let w2 = ctx(&rig, "a2");
+    let self_done = std::sync::atomic::AtomicBool::new(false);
+    let wait_self = async {
+        let res = task.call(&w2, serde_json::json!({"action": "wait", "task_id": "task_agent_1", "timeout_ms": 3_600_000})).await;
+        self_done.store(true, std::sync::atomic::Ordering::SeqCst);
+        res
+    };
+    let finish_self = async {
+        while hub.active_waits(&t) == 0 {
+            assert!(!self_done.load(std::sync::atomic::Ordering::SeqCst), "agent self wait returned before registering waiter");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(hub.notification(&t, Some("task_agent_1")), 0);
+        tokio::task::yield_now().await;
+        agents.end("completed");
+    };
+    let (self_res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(wait_self, finish_self) })
+        .await
+        .expect("waited agent task completion must end wait");
+    let self_text = body(self_res);
+    assert!(self_text.contains("status: completed"), "{self_text}");
+    assert!(!self_text.contains("still running"), "{self_text}");
 }

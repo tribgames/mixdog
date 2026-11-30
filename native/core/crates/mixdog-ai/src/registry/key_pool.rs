@@ -762,6 +762,9 @@ impl ProviderAdapter for KeyPoolAdapter {
     fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
         self.pool.primary.computer_coordinate_space(model)
     }
+    fn served_model_may_change_coordinate_space(&self, model: &str) -> bool {
+        self.pool.primary.served_model_may_change_coordinate_space(model)
+    }
     fn send_stages(&self, model: &str) -> mixdog_core_api::domain::provider::SendStages {
         self.pool.primary.send_stages(model)
     }

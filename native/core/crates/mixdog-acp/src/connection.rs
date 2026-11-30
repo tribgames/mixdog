@@ -5,7 +5,6 @@
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -125,8 +124,8 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
     pub env_remove: Vec<String>,
     pub cwd: AbsPath,
-    /// Cap concurrent active processes in this process's containment job (see [`SpawnRequest::active_process_limit`]).
-    pub active_process_limit: Option<NonZeroU32>,
+    /// Start the process so it can start no other process (see [`SpawnRequest::no_child_processes`]).
+    pub no_child_processes: bool,
 }
 
 /// A temporary folder of a process's own, cleared away once the process has exited, however it ended: what it unpacked
@@ -163,9 +162,6 @@ pub struct Ran {
     pub stderr: String,
     /// `None` for a process a signal ended.
     pub code: Option<i32>,
-    /// Peak concurrent non-console-host processes observed in the process's Windows job object
-    /// (`None` on Unix or for process managers without job accounting).
-    pub peak_active_processes: Option<NonZeroU32>,
 }
 
 impl Ran {
@@ -212,7 +208,7 @@ fn spawn_request(launch: Launch, stdin_piped: bool) -> SpawnRequest {
         output: OutputMode::Separate,
         owner: ProcessOwner::Internal,
         time_limit: None,
-        active_process_limit: launch.active_process_limit,
+        no_child_processes: launch.no_child_processes,
     }
 }
 
@@ -259,7 +255,6 @@ pub async fn run_to_exit(processes: &Arc<dyn ProcessManager>, launch: Launch) ->
                     ExitStatus::Code(code) => Some(code),
                     ExitStatus::Signal(_) => None,
                 };
-                ran.peak_active_processes = processes.peak_active_processes(&ended.handle);
                 break;
             }
         }
@@ -1041,10 +1036,12 @@ mod tests {
         let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let processes: Arc<dyn ProcessManager> = Arc::new(ScriptedProcesses { events: Mutex::new(Some(event_rx)), killed: killed.clone() });
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
-        let (connection, mut incoming) =
-            Connection::start(processes, Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None })
-                .await
-                .expect("connection");
+        let (connection, mut incoming) = Connection::start(
+            processes,
+            Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+        )
+        .await
+        .expect("connection");
 
         // Dropping a pending Connection::request immediately removes its entry from `waiting`.
         let req_fut = connection.request("session/new", json!({}));
@@ -1084,10 +1081,12 @@ mod tests {
         let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let processes: Arc<dyn ProcessManager> = Arc::new(ScriptedProcesses { events: Mutex::new(Some(event_rx)), killed: killed.clone() });
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
-        let (connection, mut incoming) =
-            Connection::start(processes, Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None })
-                .await
-                .expect("connection");
+        let (connection, mut incoming) = Connection::start(
+            processes,
+            Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+        )
+        .await
+        .expect("connection");
 
         // Keep one live request open BEFORE abandoning >256 subsequent requests.
         let live_id = connection.send("session/prompt", json!({})).await.expect("live send");
@@ -1132,10 +1131,12 @@ mod tests {
         let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let processes: Arc<dyn ProcessManager> = Arc::new(ScriptedProcesses { events: Mutex::new(Some(event_rx)), killed: killed.clone() });
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
-        let (connection, mut incoming) =
-            Connection::start(processes, Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None })
-                .await
-                .expect("connection");
+        let (connection, mut incoming) = Connection::start(
+            processes,
+            Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+        )
+        .await
+        .expect("connection");
 
         let rounds = 400u64;
         let mut ids = Vec::with_capacity(rounds as usize);
@@ -1174,7 +1175,7 @@ mod tests {
     async fn a_request_whose_call_is_dropped_leaves_no_answer_awaited() {
         let _ = mixdog_rt::testing::tokens();
         let cwd = AbsPath::new(std::env::temp_dir()).expect("an absolute folder");
-        let launch = Launch { program: "agent".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None };
+        let launch = Launch { program: "agent".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false };
         let (connection, _incoming) = Connection::start(Arc::new(Stalled), launch).await.expect("the process starts");
         let limit = Duration::from_millis(20);
         assert!(mixdog_rt::time::timeout(limit, connection.request("initialize", json!({}))).await.is_err());
@@ -1193,7 +1194,7 @@ mod tests {
         let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let processes = Arc::new(ScriptedProcesses { events: Mutex::new(Some(event_rx)), killed: killed.clone() });
         let cwd = AbsPath::new(std::env::temp_dir()).expect("an absolute folder");
-        let launch = Launch { program: "agent".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None };
+        let launch = Launch { program: "agent".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false };
         let (connection, _incoming) = Connection::start(processes, launch).await.expect("starts");
         let mut requests: Vec<_> = (0..3).map(|_| Box::pin(connection.request("session/new", json!({})))).collect();
         // Each is written, under ids 1, 2 and 3, before the process says anything.
@@ -1231,7 +1232,7 @@ mod tests {
         let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let processes = Arc::new(ScriptedProcesses { events: Mutex::new(Some(event_rx)), killed: killed.clone() });
         let cwd = AbsPath::new(std::env::temp_dir()).expect("an absolute folder");
-        let launch = Launch { program: "agent".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, active_process_limit: None };
+        let launch = Launch { program: "agent".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false };
         let (connection, _incoming) = Connection::start(processes, launch).await.expect("starts");
 
         // Feed an unterminated line larger than MAX_STDOUT_LINE_BYTES with NO newline and NO EOF:

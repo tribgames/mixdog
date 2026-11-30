@@ -320,6 +320,29 @@ impl ProviderAdapter for DevinAdapter {
         false
     }
 
+    fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
+        let space = mixdog_core_api::domain::computer::CoordinateSpace::for_model(model);
+        if space != mixdog_core_api::domain::computer::CoordinateSpace::FramePixels {
+            return space;
+        }
+        let trimmed = model.trim();
+        if let Some(catalog) = self.catalog.load_full()
+            && let Some(row) = catalog.rows.get(trimmed)
+            && !row.router
+        {
+            return mixdog_core_api::domain::computer::CoordinateSpace::for_model(&row.uid);
+        }
+        mixdog_core_api::domain::computer::CoordinateSpace::FramePixels
+    }
+
+    fn served_model_may_change_coordinate_space(&self, model: &str) -> bool {
+        if mixdog_core_api::domain::computer::CoordinateSpace::for_model(model) != mixdog_core_api::domain::computer::CoordinateSpace::FramePixels {
+            return false;
+        }
+        let trimmed = model.trim();
+        !self.catalog.load_full().is_some_and(|catalog| catalog.rows.get(trimmed).is_some_and(|row| !row.router))
+    }
+
     fn codec(&self) -> &dyn WireCodec {
         &self.placeholder
     }
@@ -453,5 +476,80 @@ impl WireCodec for DevinCodec {
 
     fn classify(&self, response: &ErrorResponse) -> ProviderError {
         error::http_error(response, decoder::OPERATION, &self.secrets())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mixdog_core_api::domain::computer::CoordinateSpace;
+
+    use super::*;
+
+    struct NoHttp;
+
+    #[async_trait]
+    impl HttpSend for NoHttp {
+        async fn send(&self, _: WireRequest, _: crate::transport::link::Exchange) -> Result<crate::transport::http::HttpResponse, ProviderError> {
+            unreachable!("no network call expected")
+        }
+    }
+
+    struct NoToken;
+
+    #[async_trait]
+    impl SessionToken for NoToken {
+        async fn session_token(&self) -> Result<String, ProviderError> {
+            unreachable!("no token expected")
+        }
+
+        fn account(&self) -> String {
+            String::new()
+        }
+    }
+
+    fn row(id: &str, uid: &str, router: bool) -> ModelRow {
+        ModelRow {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            context_window: 200_000,
+            max_output_tokens: 64_000,
+            supports_vision: true,
+            supports_tools: true,
+            supports_parallel_tool_calls: true,
+            reasoning: false,
+            router,
+            is_default: false,
+            uid: uid.into(),
+            reasoning_levels: Vec::new(),
+            effort_uids: Vec::new(),
+            default_effort: None,
+            requires_effort: false,
+        }
+    }
+
+    #[test]
+    fn computer_coordinate_space_recognizes_gemini_and_assigned_uids_and_keeps_opaque_in_pixels() {
+        let adapter = DevinAdapter::new(None, Arc::new(NoHttp), Arc::new(NoToken));
+        let mut rows = HashMap::new();
+        rows.insert("gemini-friendly".into(), row("gemini-friendly", "MODEL_GOOGLE_GEMINI_2_5_PRO", false));
+        rows.insert("auto".into(), row("auto", "MODEL_GOOGLE_GEMINI_2_5_PRO", true));
+        rows.insert("swe-1.5".into(), row("swe-1.5", "MODEL_SWE_1_5", false));
+        adapter.catalog.store(Some(Arc::new(Catalog { account: "acc".into(), rows })));
+
+        assert_eq!(adapter.computer_coordinate_space("gemini-2.5-pro"), CoordinateSpace::Normalized1000);
+        assert_eq!(adapter.computer_coordinate_space("MODEL_GOOGLE_GEMINI_2_5_PRO"), CoordinateSpace::Normalized1000);
+        assert_eq!(adapter.computer_coordinate_space("model_google_gemini_2_5_flash"), CoordinateSpace::Normalized1000);
+        assert_eq!(adapter.computer_coordinate_space("gemini-friendly"), CoordinateSpace::Normalized1000);
+        // Opaque router/alias ids stay FramePixels until resolved (e.g. via StreamEvent::ServedModel).
+        assert_eq!(adapter.computer_coordinate_space("auto"), CoordinateSpace::FramePixels);
+        assert_eq!(adapter.computer_coordinate_space("swe-1.5"), CoordinateSpace::FramePixels);
+        assert_eq!(adapter.computer_coordinate_space("claude-sonnet-4-6"), CoordinateSpace::FramePixels);
+
+        assert!(!adapter.served_model_may_change_coordinate_space("gemini-2.5-pro"));
+        assert!(!adapter.served_model_may_change_coordinate_space("gemini-friendly"));
+        assert!(!adapter.served_model_may_change_coordinate_space("swe-1.5"));
+        assert!(adapter.served_model_may_change_coordinate_space("auto"));
+        assert!(adapter.served_model_may_change_coordinate_space("unknown-alias"));
     }
 }

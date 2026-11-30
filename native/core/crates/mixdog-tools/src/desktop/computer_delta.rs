@@ -456,18 +456,31 @@ fn record_observation(
 /// `captureBaselineKey`: the read parameters two captures must share before one can stand as the other's baseline, for both the
 /// change summary and the observation delta.
 pub fn capture_baseline_key(command: &Map<String, Value>, mode: &str, total_element_budget: u64) -> String {
+    capture_baseline_key_in_space(command, mode, total_element_budget, mixdog_core_api::domain::computer::CoordinateSpace::FramePixels)
+}
+
+/// [`capture_baseline_key`] scoped to `space`: a change of coordinate space invalidates the delta baseline so a
+/// post-action capture never emits unchanged-only refs whose coordinates were shown in another space.
+pub fn capture_baseline_key_in_space(
+    command: &Map<String, Value>,
+    mode: &str,
+    total_element_budget: u64,
+    space: mixdog_core_api::domain::computer::CoordinateSpace,
+) -> String {
     let field = |name: &str| command.get(name).filter(|value| !value.is_null()).cloned().unwrap_or(Value::Null);
-    json!({
-        "mode": mode,
-        "query": field("query"),
-        "role": field("role"),
-        "visible_only": field("visible_only"),
-        "include_noninteractive": field("include_noninteractive"),
-        "include_structure": field("include_structure"),
-        "max_elements": total_element_budget,
-        "continuation": field("continuation"),
-    })
-    .to_string()
+    let mut key = Map::new();
+    key.insert("mode".into(), json!(mode));
+    key.insert("query".into(), field("query"));
+    key.insert("role".into(), field("role"));
+    key.insert("visible_only".into(), field("visible_only"));
+    key.insert("include_noninteractive".into(), field("include_noninteractive"));
+    key.insert("include_structure".into(), field("include_structure"));
+    key.insert("max_elements".into(), json!(total_element_budget));
+    key.insert("continuation".into(), field("continuation"));
+    if space != mixdog_core_api::domain::computer::CoordinateSpace::FramePixels {
+        key.insert("coordinate_space".into(), json!(space.wire_name()));
+    }
+    Value::Object(key).to_string()
 }
 
 /// JavaScript truthiness of a row field.

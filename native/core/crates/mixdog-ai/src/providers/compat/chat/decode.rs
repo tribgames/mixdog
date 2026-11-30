@@ -553,6 +553,9 @@ impl ChatDecoder {
         if chunk.get("error").is_some_and(|e| !e.is_null()) {
             return Err(self.in_band_error(&chunk));
         }
+        if model.is_some() {
+            out.push(StreamEvent::ServedModel(self.served.clone()));
+        }
         self.apply_chunk(&chunk, out);
         Ok(())
     }
@@ -596,9 +599,6 @@ impl ChatDecoder {
         if (saw_reasoning && reasoning::captures(dialect, source)) || keeps_details {
             let details: &[JsonValue] = if keeps_details { &self.details } else { &[] };
             out.push(StreamEvent::ReasoningReplay(reasoning::envelope(&self.owner, dialect, &self.reasoning, source, details)));
-        }
-        if !self.served.is_empty() {
-            out.push(StreamEvent::ServedModel(self.served.clone()));
         }
         out.push(StreamEvent::Completed { pricing_model: None, request_ms: None, stop: Some(stop_reason(&finish)) });
         self.terminal = true;
@@ -851,5 +851,38 @@ mod number_tests {
             })
             .collect();
         assert_eq!(renames, vec![(started_index_0.clone(), "call_real_0".into()), (started_index_1.clone(), "call_real_1".into())]);
+    }
+
+    #[test]
+    fn served_model_is_published_before_first_dispatchable_tool_call() {
+        let profile = CompatProfile::plain(
+            "openrouter",
+            "https://openrouter.invalid/v1",
+            crate::providers::compat::profile::CredentialKind::StaticKey { reauth_on_401: false },
+        );
+        let mut decoder = ChatDecoder::new(profile, ProviderId::from("openrouter"));
+        let chunks = [
+            json!({
+                "model": "google/gemini-2.5-pro",
+                "choices": [{
+                    "delta": { "tool_calls": [{ "index": 0, "id": "call_1", "type": "function", "function": { "name": "computer", "arguments": "{\"action\":\"capture\"}" } }] },
+                    "finish_reason": null
+                }]
+            }),
+            json!({ "model": "google/gemini-2.5-pro", "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] }),
+        ];
+        let mut events = Vec::new();
+        for chunk in &chunks {
+            let line = format!("data: {chunk}\n\n");
+            events.extend(decoder.feed(line.as_bytes()).expect("decode chunk"));
+        }
+        events.extend(decoder.feed(b"data: [DONE]\n\n").expect("decode done"));
+        events.extend(decoder.finish().expect("finish"));
+
+        let served_positions: Vec<usize> =
+            events.iter().enumerate().filter_map(|(i, e)| matches!(e, StreamEvent::ServedModel(m) if m == "google/gemini-2.5-pro").then_some(i)).collect();
+        let tool_done_pos = events.iter().position(|e| matches!(e, StreamEvent::ToolCallDone(c) if c.name == "computer")).expect("ToolCallDone");
+        assert_eq!(served_positions.len(), 1, "ServedModel must be published once: {events:?}");
+        assert!(served_positions[0] < tool_done_pos, "ServedModel must precede ToolCallDone: {events:?}");
     }
 }
