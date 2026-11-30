@@ -1269,12 +1269,14 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
     'mobile-scripts',
     'core-real',
     'core-real-dev',
-  ])
+  ]) {
     assert.ok(
       invocationsOf(gate.jobs[job]).length > 0 &&
         stepsOf(gate.jobs[job]).some((step) => /check-skips\.mjs receipts/.test(step.run ?? '')),
       `${job} has a receipt check`
     );
+    assert.ok(gate.jobs[job].env?.MIXDOG_LEG, `${job} sets MIXDOG_LEG for its receipt envelope`);
+  }
 });
 
 test('Linux root delegates protocol-client fast tests only when the packages job is required', () => {

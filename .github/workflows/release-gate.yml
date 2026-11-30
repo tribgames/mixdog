@@ -3479,6 +3479,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # The receipt is the `core-session` slot of core-real's Linux leg, which this job runs in its place.
+    env:
+      MIXDOG_LEG: linux/core-real/1of1
+      MIXDOG_LEG_OS: linux
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

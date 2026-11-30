@@ -48,8 +48,8 @@ test('generated Windows input host refuses unarmed keyboard and pointer input', 
     // failed scenario. Preserve its actual diagnostic without relaxing checks.
     JSON.stringify(failures, null, 2)
   );
-  assert.match(resultsByName.key.error, /key requires focus_window first/);
-  assert.match(resultsByName.click.error, /click requires focus_window first/);
+  assert.match(resultsByName.key.error, /key requires window operation=focus first/);
+  assert.match(resultsByName.click.error, /click requires window operation=focus first/);
 });
 
 test('MSAA traversal keeps omitted identities alive without retaining them after the snapshot', {

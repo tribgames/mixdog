@@ -36,6 +36,7 @@ fn tab() -> Arc<Tab> {
         }),
         pty_gate: Mutex::new(()),
         flushed: Condvar::new(),
+        output_tx: watch::channel((0, false)).0,
         events: Arc::new(Quiet),
         manager,
     })

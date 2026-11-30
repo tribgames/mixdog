@@ -1945,6 +1945,57 @@
     {
       "id": [
         "node",
+        "apps/desktop/src/main/computer/backend/observation-masked.test.mjs",
+        "Get-ElementObservation normalizes COM VARIANT_BOOL IsSelected (-1/0) to true/false"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows only",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of1#computer-fast"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/src/main/computer/backend/observation-masked.test.mjs",
+        "input helper errors cite window operation=focus instead of focus_window"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows only",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of1#computer-fast"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/src/main/computer/backend/observation-masked.test.mjs",
+        "Snapshot-Window omits MSAA skipped warning when UIA already returned bounded elements"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows only",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of1#computer-fast"]
+      }
+    },
+    {
+      "id": [
+        "node",
         "apps/desktop/src/main/computer/backend/ocr-memory.test.mjs",
         "OCR decodes generated pixels without creating screenshot files"
       ],

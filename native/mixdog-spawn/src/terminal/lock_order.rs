@@ -48,6 +48,7 @@ fn a_respawn_and_a_dispose_of_one_tab_id_do_not_deadlock() {
         }),
         pty_gate: Mutex::new(()),
         flushed: Condvar::new(),
+        output_tx: watch::channel((0, false)).0,
         events: Arc::new(Quiet),
         manager,
     });
@@ -169,6 +170,7 @@ fn relay_tab(events: Arc<dyn TerminalEvents>, manager: LocalProcessManager, hand
         }),
         pty_gate: Mutex::new(()),
         flushed: Condvar::new(),
+        output_tx: watch::channel((0, false)).0,
         events,
         manager,
     })

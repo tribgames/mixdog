@@ -65,6 +65,7 @@ const HARNESS = `
     const scrollToEndRef = useRef(() => {}), setAnchorBottomRef = useRef(() => {});
     const follow = useTranscriptFollow({ viewport, content, sessionKey: 'upward', scrollToEndRef, setAnchorBottomRef });
     window.isFollowing = () => follow.followingRef.current;
+    window.resumeFollow = follow.resume;
     const [stream, setStream] = useState(live);
     useEffect(() => {
       liveListeners.add(setStream);
@@ -308,8 +309,7 @@ test('on Android an upward touch fling from the tail runs its course while a rep
   const toTail = async () => {
     // Back at the followed tail between flings, as a reader who returned there.
     const startTicks = await page.evaluate(() => {
-      const viewport = document.querySelector('.transcript');
-      viewport.scrollTop = viewport.scrollHeight;
+      window.resumeFollow();
       return window.streamTicks ?? 0;
     });
     await page.waitForFunction(

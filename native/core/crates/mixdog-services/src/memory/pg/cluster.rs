@@ -383,6 +383,7 @@ enum Holder {
     /// No process has the pid (there is none, or it has exited and is not reaped yet).
     None,
     /// A process that started at this time (whole seconds since the epoch) has it.
+    #[cfg(not(target_os = "linux"))]
     Started(i64),
     /// A process has it whose start this process may not read.
     Unreadable,
@@ -396,6 +397,7 @@ enum Holder {
 
 /// The allowance `pg_ctl` gives between the start a postmaster records and a start it compares it with, both read off the host's clock
 /// (`wait_for_postmaster_start`, REL_16_4 `pg_ctl.c`: the file's start may be up to 2 s before `pg_ctl`'s own).
+#[cfg(not(target_os = "linux"))]
 const START_SKEW: i64 = 2;
 
 /// The writer of a file that names `pid` and recorded the start `recorded`, by what holds the pid now. A pid is handed out again only once its
@@ -405,9 +407,13 @@ const START_SKEW: i64 = 2;
 fn judge(recorded: Option<i64>, pid: u32, holder: Holder) -> Writer {
     match (holder, recorded) {
         (Holder::None, _) => Writer::Gone(pid),
+        #[cfg(not(target_os = "linux"))]
         (Holder::Started(at), Some(started)) if at <= started + START_SKEW => Writer::Alive(Postmaster { pid, started }),
+        #[cfg(not(target_os = "linux"))]
         (Holder::Started(_), Some(_)) => Writer::Gone(pid),
-        (Holder::Started(_), None) | (Holder::Unreadable, _) => Writer::Unproven(pid),
+        #[cfg(not(target_os = "linux"))]
+        (Holder::Started(_), None) => Writer::Unproven(pid),
+        (Holder::Unreadable, _) => Writer::Unproven(pid),
         #[cfg(target_os = "linux")]
         (Holder::Here, Some(started)) => Writer::Alive(Postmaster { pid, started }),
         #[cfg(target_os = "linux")]

@@ -516,7 +516,7 @@ async fn a_call_during_a_recovery_longer_than_its_wait_is_told_the_database_is_r
     let pgdata = dir.path().join("pgdata");
     std::fs::create_dir_all(&pgdata).unwrap();
     std::fs::write(pgdata.join("PG_VERSION"), "16\n").unwrap();
-    let postmaster = Fake::new(dir.path(), "postgres");
+    let postmaster = Fake::postmaster(dir.path(), &pgdata);
     let started = crate::memory::tests::fakes::now_seconds();
     std::fs::write(pgdata.join("postmaster.pid"), format!("{}\n{}\n{started}\n55920\n\n127.0.0.1\n0\nstarting\n", postmaster.id(), pgdata.display())).unwrap();
     // `pg_control`'s state as the startup process writes it when its redo begins: `DB_IN_CRASH_RECOVERY` (4, `pg_control.h`) after the 8-byte
@@ -850,7 +850,7 @@ async fn a_stop_ends_the_opening_that_waits_for_an_alive_postmaster() {
     let pgdata = dir.path().join("pgdata");
     std::fs::create_dir_all(&pgdata).unwrap();
     std::fs::write(pgdata.join("PG_VERSION"), "16\n").unwrap();
-    let postmaster = Fake::new(dir.path(), "postgres");
+    let postmaster = Fake::postmaster(dir.path(), &pgdata);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     pid_file(&pgdata, postmaster.id(), listener.local_addr().unwrap().port());
     let (accepted, mut connections) = tokio::sync::mpsc::unbounded_channel::<()>();

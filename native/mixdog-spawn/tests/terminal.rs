@@ -1050,7 +1050,9 @@ async fn subscribe_output_notifies_on_output_and_exit() {
     rig.tabs.ensure(Some(id), EnsureRequest { cwd: Some(rig.dir.display().to_string()), ..Default::default() }).await.unwrap();
     let mut rx = rig.tabs.subscribe_output(id).expect("live tab subscription");
     let before = rx.borrow_and_update().0;
-    rig.tabs.write(id, &terminal_command_input("echo sub-marker-99")).unwrap();
+    if let Some(pending) = rig.tabs.write(id, &terminal_command_input("echo sub-marker-99")) {
+        pending.finish().await;
+    }
     let advanced = tokio::time::timeout(EVENT_DEADLINE, async {
         loop {
             rx.changed().await.expect("sender stays alive");
@@ -1063,7 +1065,9 @@ async fn subscribe_output_notifies_on_output_and_exit() {
     .await
     .expect("cursor advances on output");
     assert!(advanced > before);
-    rig.tabs.write(id, &terminal_command_input("exit")).unwrap();
+    if let Some(pending) = rig.tabs.write(id, &terminal_command_input("exit")) {
+        pending.finish().await;
+    }
     let exited = tokio::time::timeout(EVENT_DEADLINE, async {
         loop {
             let (_, exited) = *rx.borrow_and_update();

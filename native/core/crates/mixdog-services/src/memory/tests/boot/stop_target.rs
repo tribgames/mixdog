@@ -300,7 +300,7 @@ async fn a_failed_start_with_a_surviving_postmaster_keeps_its_stop_target() {
     let runtime = PgRuntime::new(dir.path().join("runtime"));
     record.handed(&runtime);
     // The surviving "postmaster": a live process the pid file names as its writer.
-    let postmaster = Fake::new(dir.path(), "postgres");
+    let postmaster = Fake::postmaster(dir.path(), &pgdata);
     pid_file(&pgdata, postmaster.id(), 55_998);
     record.failed_start().await;
     assert_ne!(record.dispatch().await, StopDispatch::NothingOpened, "the surviving postmaster is still the stop's target");
@@ -325,7 +325,7 @@ async fn a_cluster_reached_after_the_dispatch_decided_is_dispatched_by_the_contr
     record.handed(&runtime);
     assert_eq!(record.dispatch().await, StopDispatch::ExternalStartUnresolved);
     assert_eq!(record.late_dispatch().await, None, "nothing came late yet");
-    let postmaster = Fake::new(dir.path(), "postgres");
+    let postmaster = Fake::postmaster(dir.path(), &pgdata);
     pid_file(&pgdata, postmaster.id(), 55_997);
     let proven = crate::memory::pg::cluster::recorded_postmaster(lane, &pgdata).await.expect("pid file").expect("its writer");
     record.reached(&runtime, Some(proven));

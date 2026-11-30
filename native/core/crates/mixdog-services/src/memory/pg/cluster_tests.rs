@@ -164,7 +164,7 @@ fn an_hour_ago() -> u64 {
 /// A start that is waiting for an alive, silent postmaster whose file says `status`: the two reuse checks and the first question of the
 /// recovery wait are in.
 async fn waiting_start(dir: &Path, port: u16, status: &str) -> (Fake, Arc<Probe>, tokio::sync::mpsc::UnboundedReceiver<()>, CancellationToken, Starting) {
-    let postmaster = Fake::new(dir, "postgres");
+    let postmaster = Fake::postmaster(dir, &pgdata(dir));
     pid_file_saying(&pgdata(dir), postmaster.id(), port, status);
     let (probe, mut seen) = Probe::new();
     let cancel = CancellationToken::new();
@@ -283,13 +283,23 @@ async fn a_leftover_pid_file_whose_pid_a_later_process_holds_is_removed_and_the_
 #[test]
 fn a_pid_file_speaks_for_its_writer_only_when_its_pid_s_holder_ran_at_its_recorded_start() {
     let alive = |started| Writer::Alive(Postmaster { pid: 7, started });
-    assert_eq!(judge(Some(100), 7, Holder::Started(90)), alive(100));
-    assert_eq!(judge(Some(100), 7, Holder::Started(102)), alive(100), "within pg_ctl's allowance");
-    assert_eq!(judge(Some(100), 7, Holder::Started(103)), Writer::Gone(7));
+    #[cfg(not(target_os = "linux"))]
+    {
+        assert_eq!(judge(Some(100), 7, Holder::Started(90)), alive(100));
+        assert_eq!(judge(Some(100), 7, Holder::Started(102)), alive(100), "within pg_ctl's allowance");
+        assert_eq!(judge(Some(100), 7, Holder::Started(103)), Writer::Gone(7));
+        assert_eq!(judge(None, 7, Holder::Started(90)), Writer::Unproven(7));
+    }
+    // Linux tells where the holder works instead of when it started.
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(judge(Some(100), 7, Holder::Here), alive(100));
+        assert_eq!(judge(Some(100), 7, Holder::Elsewhere), Writer::Gone(7));
+        assert_eq!(judge(None, 7, Holder::Here), Writer::Unproven(7));
+    }
     assert_eq!(judge(Some(100), 7, Holder::None), Writer::Gone(7));
     assert_eq!(judge(None, 7, Holder::None), Writer::Gone(7), "a dead pid proves its writer gone without a start");
     assert_eq!(judge(Some(100), 7, Holder::Unreadable), Writer::Unproven(7));
-    assert_eq!(judge(None, 7, Holder::Started(90)), Writer::Unproven(7));
     assert_eq!(signalled(Writer::Unproven(7), StopDispatch::AlreadyAbsent).map_err(|outcome| matches!(outcome, StopDispatch::Failed(_))), Err(true));
 }
 /// A stop signals only the proven writer of the file: a process that took the pid of a file's writer after it ended is never signalled, and
@@ -365,7 +375,7 @@ async fn a_second_starter_follows_the_winner_through_its_recovery_and_attaches()
     let lock_file = dir.path().join("pg-spawn.lock");
     let record = format!("{} {} winner-token\n", winner.id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
     std::fs::write(&lock_file, &record).unwrap();
-    let postmaster = Fake::new(dir.path(), "postgres");
+    let postmaster = Fake::postmaster(dir.path(), &data);
     pid_file_saying(&data, postmaster.id(), 55_919, "starting");
     let mut control = vec![0_u8; 32];
     control[16..20].copy_from_slice(&4_u32.to_ne_bytes());
@@ -466,7 +476,7 @@ async fn a_stop_ends_the_wait_for_a_postmaster_this_start_spawned_and_hands_it_o
     let data = pgdata(dir.path());
     std::fs::write(data.join("PG_VERSION"), "16\n").unwrap();
     let runtime = runtime_with_failing_pg_ctl(dir.path());
-    let postmaster = Fake::new(dir.path(), "postgres");
+    let postmaster = Fake::postmaster(dir.path(), &data);
     let (probe, mut seen) = Probe::new();
     let (written, pid) = (data.clone(), postmaster.id());
     let start = Start {
@@ -566,7 +576,7 @@ async fn a_pid_file_naming_the_data_folder_in_the_system_code_page_still_gives_p
     let data = pgdata(dir.path());
     std::fs::write(data.join("PG_VERSION"), "16\n").unwrap();
     let runtime = runtime_with_failing_pg_ctl(dir.path());
-    let postmaster = Fake::new(dir.path(), "postgres");
+    let postmaster = Fake::postmaster(dir.path(), &data);
     let (probe, _seen) = Probe::new();
     probe.up.store(true, Ordering::SeqCst);
     let chosen = Arc::new(AtomicU16::new(0));
@@ -739,7 +749,7 @@ async fn started_postmaster_waited_for_past_the_deadline(write: fn(&Path, u32, u
     let data = pgdata(dir.path());
     std::fs::write(data.join("PG_VERSION"), "16\n").unwrap();
     let runtime = runtime_with_failing_pg_ctl(dir.path());
-    let postmaster = Fake::new(dir.path(), "postgres");
+    let postmaster = Fake::postmaster(dir.path(), &data);
     let (probe, mut seen) = Probe::new();
     let chosen = Arc::new(AtomicU16::new(0));
     let (written, told, pid) = (data.clone(), chosen.clone(), postmaster.id());
@@ -1114,7 +1124,8 @@ async fn an_attach_after_a_repair_leaves_the_running_server_unreloaded() {
     let dir = tempfile::tempdir().unwrap();
     let data = pgdata(dir.path());
     std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
-    pid_file(&data, std::process::id(), 55_910);
+    let postmaster = Fake::postmaster(dir.path(), &data);
+    pid_file(&data, postmaster.id(), 55_910);
     let conf = data.join("postgresql.conf");
     let bak = data.join("postgresql.conf.bak");
     let fake = FakePgProcesses::new(dir.path());
@@ -1175,7 +1186,8 @@ async fn a_conf_that_cannot_be_read_fails_a_cold_start_but_not_an_attach() {
     let failed = ensure_with(dir.path(), &fake, false, false, false).await.err().expect("a cold start fails");
     assert!(failed.message().starts_with("io: "), "the conf's error fails the start: {}", failed.message());
 
-    pid_file(&data, std::process::id(), 55_910);
+    let postmaster = Fake::postmaster(dir.path(), &data);
+    pid_file(&data, postmaster.id(), 55_910);
     assert_eq!(ensure_with(dir.path(), &fake, true, false, false).await.expect("attaches").port(), 55_910);
     assert!(conf.is_dir());
 }

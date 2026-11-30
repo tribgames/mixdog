@@ -167,7 +167,8 @@ mod feature_tests {
 
     struct Overlapping {
         calls: std::sync::atomic::AtomicUsize,
-        second: tokio::sync::Notify,
+        first_started: tokio::sync::Notify,
+        release_first: tokio::sync::Notify,
         done: mpsc::UnboundedSender<usize>,
     }
 
@@ -186,10 +187,8 @@ mod feature_tests {
         async fn reload_config(&self) -> Result<String, String> {
             let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             if n == 1 {
-                // The first load is slow: it ends only once the second has begun.
-                self.second.notified().await;
-            } else {
-                self.second.notify_one();
+                self.first_started.notify_one();
+                self.release_first.notified().await;
             }
             let _ = self.done.send(n);
             Ok(String::new())
@@ -208,8 +207,8 @@ mod feature_tests {
         let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
         let (config, _) = Config::open(&path, Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
         let (done, mut finished) = mpsc::unbounded_channel();
-        let lifecycle = Arc::new(Overlapping { calls: Default::default(), second: Default::default(), done });
-        let _follow = ChannelConfigFollow::start(config.clone(), lifecycle);
+        let lifecycle = Arc::new(Overlapping { calls: Default::default(), first_started: Default::default(), release_first: Default::default(), done });
+        let _follow = ChannelConfigFollow::start(config.clone(), lifecycle.clone());
         config
             .update(|doc| {
                 doc.insert("channels".into(), json!({ "webhook": { "port": 2 } }));
@@ -217,6 +216,7 @@ mod feature_tests {
             })
             .await
             .unwrap();
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(10), lifecycle.first_started.notified()).await.expect("the first reload started");
         config
             .update(|doc| {
                 doc.insert("channels".into(), json!({ "webhook": { "port": 3 } }));
@@ -226,7 +226,8 @@ mod feature_tests {
             .unwrap();
         let first_done = mixdog_rt::time::timeout(std::time::Duration::from_secs(10), finished.recv()).await.expect("a reload finished").unwrap();
         assert_eq!(first_done, 2, "the newer change's reload finished while the older one was still loading");
-        assert_eq!(finished.recv().await, Some(1));
+        lifecycle.release_first.notify_one();
+        assert_eq!(mixdog_rt::time::timeout(std::time::Duration::from_secs(10), finished.recv()).await.expect("the slow reload finished"), Some(1));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

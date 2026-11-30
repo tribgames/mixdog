@@ -664,7 +664,7 @@ mod tests {
     #[test]
     fn browser_use_is_offered_while_the_browser_is_active_and_delivers_its_body() {
         for definition in [BROWSER_TOOL, BROWSER_DEVTOOLS_TOOL] {
-            assert!(definition.contains("Load the browser-use skill before first use"));
+            assert!(definition.contains("Load browser-use skill first"));
         }
         let document = parse_document(js_trim(BROWSER_USE)).unwrap();
         assert_eq!(document.name, "browser-use");

@@ -10,6 +10,15 @@ pub struct Fake(std::process::Child);
 
 impl Fake {
     pub fn new(dir: &Path, image_name: &str) -> Self {
+        Self::working_in(dir, image_name, None)
+    }
+
+    /// A stand-in for the postmaster of the cluster `data`: it works in its data directory, as a postmaster does once it has changed into it.
+    pub fn postmaster(dir: &Path, data: &Path) -> Self {
+        Self::working_in(dir, "postgres", Some(data))
+    }
+
+    fn working_in(dir: &Path, image_name: &str, folder: Option<&Path>) -> Self {
         let (source, name, args): (&str, String, &[&str]) = if cfg!(windows) {
             (r"C:\Windows\System32\PING.EXE", format!("{image_name}.exe"), &["-n", "60", "127.0.0.1"])
         } else {
@@ -17,7 +26,12 @@ impl Fake {
         };
         let image = dir.join(name);
         std::fs::copy(source, &image).expect("copy an image");
-        Self(std::process::Command::new(image).args(args).stdout(std::process::Stdio::null()).spawn().expect("spawn"))
+        let mut command = std::process::Command::new(image);
+        command.args(args).stdout(std::process::Stdio::null());
+        if let Some(folder) = folder {
+            command.current_dir(folder);
+        }
+        Self(command.spawn().expect("spawn"))
     }
 
     pub fn id(&self) -> u32 {
