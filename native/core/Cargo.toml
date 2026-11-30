@@ -335,7 +335,7 @@ globset = "0.4"
 nucleo-matcher = "0.3.1" # find: the fuzzy path ranking mixdog-graph's search server uses (same version)
 hkdf = "0.12.4" # not in Codex (WP-REMOTE)
 jsonschema = { version = "0.60", default-features = false } # not in Codex (WP-AI-COMPAT: tool input schema acceptance, 2020-12 meta-schema + $ref resolution)
-x25519-dalek = { version = "2", features = ["static_secrets"] } # not in Codex (WP-AI-COMPAT: MiMo login payload key agreement)
+x25519-dalek = { version = "3", features = ["static_secrets"] } # not in Codex (WP-AI-COMPAT: MiMo login payload key agreement)
 hmac = "0.12.1"
 http = "1.3.1"
 http-body-util = "0.1.5"
