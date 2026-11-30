@@ -25,6 +25,8 @@ const HARNESS = `
   import { QuestionCard } from './QuestionCard';
   import { approvalQuestions } from './question-card-logic';
   import { SteerContext } from './steer-actions';
+  import { pacedRevealCeiling } from './stream-reveal-hold';
+  import { transcriptUnsettled } from './test-support/transcript-settle.mjs';
 
   const control = { sealed: true };
   // The pane's steer actions (steer-actions.ts): the line under a queued message draws its controls.
@@ -48,8 +50,8 @@ const HARNESS = `
   const root = createRoot(document.getElementById('root'));
   // The pane's reveal signal: the visit a mount began is shown once the pane's own reveal says so.
   let visit = { shown: false, signal() {} };
-  // The mounted pane's follow state (use-transcript-follow.ts).
-  const pane = { follow: null };
+  // The mounted pane's follow state (use-transcript-follow.ts) and its list's content.
+  const pane = { follow: null, content: null };
   const beginVisit = () => {
     visit = { shown: false, signal() { this.shown = true; } };
     return visit;
@@ -70,6 +72,7 @@ const HARNESS = `
     const scrollToEndRef = useRef(noop), setAnchorBottomRef = useRef(noop);
     const follow = useTranscriptFollow({ viewport, content, sessionKey: sessionId, scrollToEndRef, setAnchorBottomRef });
     pane.follow = follow;
+    pane.content = content;
     const { transcriptRows, settledTurnKeys, turnPastEnd, pastLastEnd, trailingCheckpointShown } = useTranscriptRows({
       identity: sessionId, sessionKey: sessionId, settledItems: items, settledRowItems: items, failedTurnKeys,
       precomputedTurnKeys: null, pendingItems: [], steerItems, liveItem, busy, commandBusy,
@@ -124,6 +127,25 @@ const HARNESS = `
     </TurnChangesContext.Provider></SteerContext.Provider>;
   }
 
+  const squash = (text) => (text || '').replace(/\\s+/g, ' ').trim();
+  // The replies still marked streaming (revealing, or draining once ended), by row: how much text each shows, and whether
+  // that is all its reveal goes to (a live reply's text up to its hold, an ended one's whole text), and whether its reply
+  // has ended (the row drains).
+  const streams = () => {
+    const replies = new Map([...state.items, state.liveItem].flatMap((item) =>
+      item?.kind === 'assistant'
+        ? [['s1:' + item.id, { text: squash(item.streaming ? item.text.slice(0, pacedRevealCeiling(item.text)) : item.text),
+          ended: !item.streaming }]]
+        : []));
+    return [...document.querySelectorAll('.transcript .message.streaming')].map((message) => {
+      const key = message.closest('[data-timeline-key]')?.getAttribute('data-timeline-key') ?? '';
+      const text = squash(message.textContent);
+      const reply = replies.get(key);
+      return { key, shown: text.length, whole: Boolean(reply) && text.includes(reply.text), ended: reply?.ended ?? true };
+    });
+  };
+  const shownNow = () => new Map(streams().map((stream) => [stream.key, stream.shown]));
+
   const sample = () => {
     const view = document.querySelector('.transcript');
     const box = view.getBoundingClientRect();
@@ -131,6 +153,8 @@ const HARNESS = `
       t: performance.now(),
       // A hidden frame paints nothing the user sees.
       hidden: view.style.visibility === 'hidden',
+      unsettled: transcriptUnsettled(view, pane.content.current),
+      streams: streams(),
       gap: view.scrollHeight - view.clientHeight - view.scrollTop,
       viewTop: box.top,
       viewBottom: box.bottom,
@@ -158,17 +182,48 @@ const HARNESS = `
       observer.observe(probe);
     });
   });
-  const frames = async (count) => {
-    const out = [];
-    while (out.length < count) out.push(await painted());
-    return out;
+  // The cap only a page that never settles reaches: the slowest settle measured took 350 frames (a whole reveal, when a
+  // step still waited for its end), and 600 frames stay inside puppeteer's 180 s protocol timeout down to 3.4 frames a
+  // second.
+  const SETTLE_FRAMES = 600;
+  // What still keeps 'sample' from settling: the list (transcript-settle.mjs), or a streaming reply not all shown that
+  // shows nothing past what it showed before the event ('shown', by row): its reveal is not under way yet. With 'whole'
+  // (a case's last state, which no later state's frames follow), a reply not all shown, or ended and still draining.
+  const waits = (sample, shown, whole) => [
+    sample.unsettled,
+    ...sample.streams.flatMap((stream) => {
+      if (whole && !stream.whole) return ['the reveal of ' + stream.key + ' is not all shown'];
+      if (whole && stream.ended) return [stream.key + ' still drains'];
+      return stream.whole || stream.shown > (shown.get(stream.key) ?? 0)
+        ? [] : ['the reveal of ' + stream.key + ' shows no more than its ' + stream.shown + ' characters'];
+    }),
+  ].filter(Boolean);
+  const layout = (sample) => JSON.stringify([sample.hidden, sample.gap, sample.under, sample.rows]);
+  // Every frame from now (after 'out') until one with nothing to wait for reads back as the frame before it: a streaming
+  // reply's, between paced steps once its reveal is under way, so a later event meets it with text still to show. Past
+  // the cap, what was sampled comes back with what never settled.
+  const untilSettled = async (shown, whole, out = []) => {
+    for (let count = 1; ; count += 1) {
+      const sample = await painted();
+      const before = out.at(-1);
+      out.push(sample);
+      const reasons = waits(sample, shown, whole);
+      const held = before !== undefined && layout(sample) === layout(before);
+      if (held && reasons.length === 0) return { frames: out, unsettled: '' };
+      if (count >= SETTLE_FRAMES) {
+        return { frames: out, unsettled: reasons.join('; ') || 'frame ' + (out.length - 1) + ' still moves' };
+      }
+    }
   };
 
-  // Every frame painted from the mount until the pane reveals the visit, then the first frames it shows.
-  const untilShown = async (shownVisit, watch) => {
+  // Every frame painted from the mount until the pane reveals the visit, then those it shows until they settle.
+  const untilShown = async (shownVisit, shown, whole) => {
     const out = [];
-    while (!shownVisit.shown) out.push(await painted());
-    return [...out, ...(await frames(watch))];
+    while (!shownVisit.shown) {
+      out.push(await painted());
+      if (out.length >= SETTLE_FRAMES) return { frames: out, unsettled: 'the pane never reveals the visit' };
+    }
+    return untilSettled(shown, whole, out);
   };
   let mounted = 0;
   window.fixture = {
@@ -179,22 +234,25 @@ const HARNESS = `
       mounted += 1;
       const shownVisit = beginVisit();
       flushSync(() => root.render(<Shell key={'s1:' + mounted} sessionId="s1" />));
-      return untilShown(shownVisit, 2);
+      return untilShown(shownVisit, new Map(), false);
     },
-    // Hides the pane and shows it again over the same state (a session switch away and back).
-    remount(next) {
+    // Hides the pane and shows it again over the same state (a session switch away and back). 'whole': wait for the
+    // streaming replies to be all shown and drained.
+    remount(next, whole = false) {
+      const shown = shownNow();
       flushSync(() => root.render(<div />));
       state = next;
       mounted += 1;
       const shownVisit = beginVisit();
       flushSync(() => root.render(<Shell key={'s1:' + mounted} sessionId="s1" />));
-      return untilShown(shownVisit, 24);
+      return untilShown(shownVisit, shown, whole);
     },
-    async step(next, count = 24) {
+    async step(next, whole = false) {
+      const shown = shownNow();
       if ('sealed' in next) control.sealed = next.sealed;
       state = next;
       for (const listener of listeners) listener();
-      return frames(count);
+      return untilSettled(shown, whole);
     },
     // The reader left the end and the scroll that took them there is over, as the pane's follow state says.
     async reading() {
@@ -510,7 +568,10 @@ async function playCase(
 ) {
   for (const mode of ['pinned', 'scrolled']) {
     const { page, errors } = await openPage(t, { phone, touch });
-    const mounted = await page.evaluate((s) => window.fixture.mount(s), start);
+    const mount = await page.evaluate((s) => window.fixture.mount(s), start);
+    const mounted = mount.frames;
+    assert.ok(!mounted.at(-1).hidden, `${mode}: the pane is shown once mounted`);
+    assert.equal(mount.unsettled, '', `${mode}: the mounted pane settles`);
     let anchor = null;
     if (mode === 'scrolled') {
       await page.mouse.move(phone ? 200 : 450, 300);
@@ -519,17 +580,18 @@ async function playCase(
       anchor = now.rows.find((row) => row.top >= now.viewTop + 40 && row.top < now.viewBottom - 200);
       assert.ok(anchor, 'a row to read once scrolled up');
     }
-    assert.ok(!mounted.at(-1).hidden, `${mode}: the pane is shown once mounted`);
     // The room under the last row at rest.
     const under = mounted.at(-1).under;
     const all = [mode === 'pinned' ? mounted.at(-1) : await page.evaluate(() => window.fixture.sample())];
     for (const [index, state] of states.entries()) {
       const label = `${mode} state ${index}`;
+      // No state follows the last one: its frames run until its replies are all shown and drained.
+      const whole = index === states.length - 1;
       const drawn =
         index === remountAt
-          ? await page.evaluate((s) => window.fixture.remount(s), state)
-          : await page.evaluate((s) => window.fixture.step(s), state);
-      const samples = drawn.filter((sample) => !sample.hidden);
+          ? await page.evaluate((s, w) => window.fixture.remount(s, w), state, whole)
+          : await page.evaluate((s, w) => window.fixture.step(s, w), state, whole);
+      const samples = drawn.frames.filter((sample) => !sample.hidden);
       assert.ok(samples.length > 0, `${label}: the pane is shown`);
       if (index === remountAt) {
         // Shown again (or read again, every row under its stored id): each row on screen, counted from the bottom, lands
@@ -565,6 +627,7 @@ async function playCase(
       all.push(...samples);
       assertRows(all, label);
       if (band && mode === 'pinned' && state.busy) assertRunning(samples, label);
+      assert.equal(drawn.unsettled, '', `${label}: the frames settle`);
     }
     if (band && mode === 'pinned') assertOneBand(all, 'pinned');
     assert.deepEqual(errors, [], `${mode}: no page errors`);
@@ -1192,9 +1255,11 @@ for (const [surface, options] of SURFACES) {
 async function rowsAcross(t, options, state, next, pick = (rows) => rows.at(-1)) {
   const { page } = await openPage(t, options);
   const mounted = await page.evaluate((s) => window.fixture.mount(s), state);
+  assert.equal(mounted.unsettled, '', 'the mounted pane settles');
   const touch = await page.evaluate(() => Boolean(document.querySelector('.message-steer[data-touch]')));
   const after = await page.evaluate((s) => window.fixture.step(s), next);
-  return { before: pick(mounted.at(-1).rows), after: pick(after.at(-1).rows), touch };
+  assert.equal(after.unsettled, '', 'the next state settles');
+  return { before: pick(mounted.frames.at(-1).rows), after: pick(after.frames.at(-1).rows), touch };
 }
 
 for (const [surface, options, height] of [

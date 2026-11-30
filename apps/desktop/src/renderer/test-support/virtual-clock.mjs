@@ -63,6 +63,8 @@ export const VIRTUAL_CLOCK = `
     // Frames go on while an animation still runs, so it is first seen (and so started) at the virtual time it began, not when a script next asks.
     const animating = () =>
       document.getAnimations().some((animation) => Number.isFinite(animation.effect?.getComputedTiming().endTime) && animation.playState !== 'finished');
+    // A harness asks it whether a fade or other motion still runs.
+    window.virtualClockAnimating = animating;
 
     const channelTask = () =>
       new Promise((resolve) => {
