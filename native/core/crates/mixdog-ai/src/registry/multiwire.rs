@@ -205,7 +205,7 @@ impl ProviderAdapter for MultiWireAdapter {
     }
 
     fn served_model_may_change_coordinate_space(&self, model: &str) -> bool {
-        self.route(model).map_or(true, |wire| self.engine(wire).served_model_may_change_coordinate_space(model))
+        self.route(model).is_none_or(|wire| self.engine(wire).served_model_may_change_coordinate_space(model))
     }
 
     fn begin_loop(&self) {

@@ -1540,7 +1540,7 @@ impl Reply<'_> {
             handover: handed,
             calls,
             session: self.session.clone(),
-            coordinate_space: computer_coordinate_space(&self.session, &self.context.model),
+            coordinate_space: computer_coordinate_space(self.session, &self.context.model),
             attachments: self.context.attachments.clone(),
             cwd: self.cwd.clone(),
             stop: self.stop.clone(),
