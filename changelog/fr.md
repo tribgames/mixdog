@@ -18,6 +18,7 @@ Cette version partage l'ordre de la barre latérale Sessions entre le bureau et 
 - Correction de la liste Agents dans Workflows qui restait vide lorsque les instructions des agents étaient longues (#446).
 - Correction de la suppression d'une puce de pièce jointe qui réduisait les espaces consécutifs dans le message en cours de saisie (#447, merci à @22nsuk).
 - Correction d'une réponse OpenAI interrompue lorsqu'elle commençait juste avant la limite de 60 minutes de la connexion (#449).
+- Correction du bouton du microphone qui disparaissait de la zone de message, sur le bureau et le téléphone, après une mise à jour pour ceux qui avaient installé la transcription vocale auparavant.
 - Correction d'un Mac qui se figeait pendant des dizaines de secondes lorsque plusieurs documents Office étaient convertis ou prévisualisés en même temps.
 - Correction de l'état de l'outil en cours d'exécution qui perdait ce qu'un outil avait signalé au démarrage de l'appel d'outil suivant.
 - Correction de l'application iOS qui n'avait pas été mise à jour avec 1.5.1 ; le build TestFlight correspond désormais à l'application Android.

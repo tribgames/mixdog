@@ -17,6 +17,7 @@ Bản phát hành này chia sẻ thứ tự thanh bên Phiên giữa máy tính 
 - Sửa lỗi danh sách Agent trong Quy trình bị trống khi chỉ dẫn của các agent quá dài (#446).
 - Sửa lỗi xóa thẻ tệp đính kèm làm gộp các khoảng trắng liên tiếp trong tin nhắn đang nhập (#447, cảm ơn @22nsuk).
 - Sửa lỗi câu trả lời của OpenAI bị cắt ngang khi bắt đầu ngay trước giới hạn 60 phút của kết nối (#449).
+- Sửa lỗi nút micro biến mất khỏi ô nhập tin nhắn trên máy tính và điện thoại sau khi cập nhật đối với những người đã cài đặt tính năng phiên âm giọng nói trước đó.
 - Sửa lỗi máy Mac bị treo hàng chục giây khi chuyển đổi hoặc xem trước nhiều tài liệu Office cùng lúc.
 - Sửa lỗi trạng thái công cụ đang chạy làm mất thông tin mà một công cụ đã báo cáo khi lệnh gọi công cụ tiếp theo bắt đầu.
 - Sửa lỗi ứng dụng iOS không được cập nhật cùng với 1.5.1; bản dựng TestFlight giờ đây khớp với ứng dụng Android.

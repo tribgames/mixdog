@@ -18,6 +18,7 @@ This release shares the Sessions sidebar order between the desktop and the phone
 - Fixed the Agents list under Workflows being empty when the agents' instructions were long (#446).
 - Fixed removing an attachment chip collapsing repeated spaces in the message being typed (#447, thanks @22nsuk).
 - Fixed an OpenAI answer being cut off when it started just before the connection's 60-minute limit (#449).
+- Fixed the microphone button disappearing from the message box, on the desktop and the phone, after an update for those who had installed voice transcription earlier.
 - Fixed a Mac freezing for tens of seconds when several Office documents were converted or previewed at once.
 - Fixed the running-tool status losing what a tool had reported when the next tool call started.
 - Fixed the iOS app not being updated with 1.5.1; the TestFlight build now matches the Android app.
