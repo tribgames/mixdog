@@ -2687,6 +2687,16 @@ jobs:
           test -f node_modules/pptxgenjs/package.json
           test -f node_modules/jszip/package.json
           test -f node_modules/@napi-rs/canvas/package.json
+      # A hosted runner's home is empty; the project's own machine has its user's, with the app's data in it, and a test that
+      # reads the home read that (run 46437014727: a provider test found the machine's sign-in state). The toolchain stays
+      # where it is.
+      - name: Give the tests a home of their own (the project's own machine)
+        if: runner.environment == 'self-hosted' && runner.os != 'Windows'
+        run: |
+          home="$RUNNER_TEMP/test-home"
+          rm -rf "$home"
+          mkdir -p "$home"
+          printf 'CARGO_HOME=%s\nRUSTUP_HOME=%s\nHOME=%s\n' "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}" "$home" >> "$GITHUB_ENV"
       - name: Run partition ${{ matrix.part }} of ${{ matrix.of }}
         env:
           FILTER: ${{ needs.changes.outputs.core_filter }}
