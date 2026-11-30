@@ -22,26 +22,19 @@ jobs:
       GIT_COMMITTER_EMAIL: mixdog-test@example.invalid
       MIXDOG_SKIP_USER_DATA_BACKUP: "1"
     steps:
-      - name: LibreOffice by itself
-        run: |
-          cd "$RUNNER_TEMP"; rm -rf lo-probe; mkdir lo-probe; cd lo-probe; echo hello > a.txt
-          t() { local s=$(date +%s); "$@" > out.log 2>&1; echo "exit=$? $(( $(date +%s) - s ))s: $*"; tail -3 out.log; }
-          t /opt/homebrew/bin/soffice --version
-          t /Applications/LibreOffice.app/Contents/MacOS/soffice --version
-          t /Applications/LibreOffice.app/Contents/MacOS/soffice --headless "-env:UserInstallation=file://$PWD/p1" --convert-to pdf --outdir out1 a.txt
-          t /Applications/LibreOffice.app/Contents/MacOS/soffice --headless "-env:UserInstallation=file://$PWD/p1" --convert-to pdf --outdir out2 a.txt
-          t /Applications/LibreOffice.app/Contents/MacOS/soffice --headless "-env:UserInstallation=file://$PWD/p2" --convert-to pdf --outdir out3 a.txt
-          spctl -a -vv /Applications/LibreOffice.app 2>&1 | head -5 || true
-          xattr /Applications/LibreOffice.app | head -5 || true
-      - name: The Office run tests one at a time
-        if: always()
+      - name: The Office run tests together, watched
         run: |
           cd /Users/Shared/mixdog-ci/mixdog/mixdog
           export PATH="$HOME/.cargo/bin:$PATH" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
           export HOME="$RUNNER_TEMP/probe-home"; mkdir -p "$HOME"
-          ( while sleep 5; do echo "[watch] $(date +%T) $(pgrep -lf 'soffice' | head -3 | tr '\n' ' ' | cut -c1-200)"; done ) &
+          df -h /private/var/folders | tail -1; ls -d "${TMPDIR}"nextest-archive-* 2>/dev/null | wc -l; ls "${TMPDIR}" | wc -l
+          ( while true; do
+              echo "[watch] $(date +%T) load=$(sysctl -n vm.loadavg) $(memory_pressure 2>/dev/null | tail -1) swap=$(sysctl -n vm.swapusage | cut -c1-60)"
+              top -l 1 -o cpu -n 7 -stats pid,command,cpu,mem,state 2>/dev/null | tail -7 | sed 's/^/[top] /'
+              sleep 4
+            done ) &
           watch=$!
           cargo nextest run --archive-file core-tests.tar.zst --workspace-remap native/core \
-            --config-file native/core/.config/nextest.toml --profile ci -j 1 --no-fail-fast --status-level all \
-            -E 'test(/^office_run::/) | test(writes_to_one_path_wait_for_its_path_lock) | test(/path_lock/)' 2>&1 | grep -E 'PASS|FAIL|TIMEOUT|SLOW|Summary|panicked|watch' | cut -c1-220
+            --config-file native/core/.config/nextest.toml --profile ci --no-fail-fast --status-level all \
+            -E 'test(/^office_run::/)' 2>&1 | grep -E 'PASS|FAIL|TIMEOUT|SLOW|Summary|panicked|watch|top|Extract' | cut -c1-200 || true
           kill $watch
