@@ -5,6 +5,21 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+Cette version partage l'ordre de la barre latérale Sessions entre le bureau et le téléphone, et corrige la vue d'écran sur le téléphone, la connexion à un connecteur ainsi qu'une liste d'agents vide.
+
+### Modifications
+
+- Modification de l'ordre des sections et des dossiers de projet dans la barre latérale Sessions afin qu'il soit partagé entre le bureau et le téléphone ; les sections peuvent désormais être déplacées au-dessus ou en dessous des projets (#426).
+
+### Corrections de bugs
+
+- Correction de la vue d'écran d'un onglet du navigateur sur le téléphone qui déconnectait le bureau, empêchant la vue d'apparaître (#445).
+- Correction de la connexion à des connecteurs tels que Capacities qui était refusée avec `invalid_scope` (#444).
+- Correction de la liste Agents dans Workflows qui restait vide lorsque les instructions des agents étaient longues (#446).
+- Correction d'un Mac qui se figeait pendant des dizaines de secondes lorsque plusieurs documents Office étaient convertis ou prévisualisés en même temps.
+- Correction de l'état de l'outil en cours d'exécution qui perdait ce qu'un outil avait signalé au démarrage de l'appel d'outil suivant.
+- Correction de l'application iOS qui n'avait pas été mise à jour avec 1.5.1 ; le build TestFlight correspond désormais à l'application Android.
+
 ## v1.5.1 - 2026-11-30
 
 ### Modifications

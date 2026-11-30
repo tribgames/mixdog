@@ -5,6 +5,21 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+Esta versión comparte el orden de la barra lateral de Sesiones entre el escritorio y el teléfono, y corrige la vista de pantalla en el teléfono, el inicio de sesión en un conector y una lista de agentes vacía.
+
+### Cambios
+
+- Se cambió el orden de las secciones y las carpetas de proyecto en la barra lateral de Sesiones para que se comparta entre el escritorio y el teléfono, y ahora las secciones pueden moverse por encima o por debajo de los proyectos (#426).
+
+### Correcciones de errores
+
+- Se corrigió que la vista de pantalla de una pestaña del navegador en el teléfono desconectara el escritorio, impidiendo que la vista apareciera (#445).
+- Se corrigió que el inicio de sesión en conectores como Capacities fuera rechazado con `invalid_scope` (#444).
+- Se corrigió que la lista Agentes en Workflows apareciera vacía cuando las instrucciones de los agentes eran largas (#446).
+- Se corrigió que un Mac se congelara durante decenas de segundos al convertir o previsualizar varios documentos de Office a la vez.
+- Se corrigió que el estado de la herramienta en ejecución perdiera lo que una herramienta había informado al iniciarse la siguiente llamada a una herramienta.
+- Se corrigió que la app de iOS no se actualizara con 1.5.1; la compilación de TestFlight ahora coincide con la app de Android.
+
 ## v1.5.1 - 2026-11-30
 
 ### Cambios

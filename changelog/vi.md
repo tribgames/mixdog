@@ -4,6 +4,21 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+Bản phát hành này chia sẻ thứ tự thanh bên Phiên giữa máy tính và điện thoại, đồng thời sửa lỗi xem màn hình trên điện thoại, lỗi đăng nhập trình kết nối và lỗi danh sách agent bị trống.
+
+### Thay đổi
+
+- Thay đổi thứ tự các mục và thư mục dự án trong thanh bên Phiên để chia sẻ giữa máy tính và điện thoại, đồng thời giờ đây có thể di chuyển các mục lên trên hoặc xuống dưới các dự án (#426).
+
+### Sửa lỗi
+
+- Sửa lỗi xem màn hình một thẻ trình duyệt trên điện thoại làm ngắt kết nối máy tính, khiến màn hình không bao giờ hiển thị (#445).
+- Sửa lỗi đăng nhập vào các trình kết nối như Capacities bị từ chối với `invalid_scope` (#444).
+- Sửa lỗi danh sách Agent trong Quy trình bị trống khi chỉ dẫn của các agent quá dài (#446).
+- Sửa lỗi máy Mac bị treo hàng chục giây khi chuyển đổi hoặc xem trước nhiều tài liệu Office cùng lúc.
+- Sửa lỗi trạng thái công cụ đang chạy làm mất thông tin mà một công cụ đã báo cáo khi lệnh gọi công cụ tiếp theo bắt đầu.
+- Sửa lỗi ứng dụng iOS không được cập nhật cùng với 1.5.1; bản dựng TestFlight giờ đây khớp với ứng dụng Android.
+
 ## v1.5.1 - 2026-11-30
 
 ### Thay đổi

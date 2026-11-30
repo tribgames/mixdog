@@ -5,6 +5,21 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+This release shares the Sessions sidebar order between the desktop and the phone and fixes the phone screen view, a connector sign-in and an empty agent list.
+
+### Changes
+
+- Changed the order of sections and project folders in the Sessions sidebar to be shared between the desktop and the phone, and sections can now be moved above or below the projects (#426).
+
+### Bug fixes
+
+- Fixed the phone's screen view of a browser tab disconnecting the desktop, so the view never appeared (#445).
+- Fixed sign-in to connectors such as Capacities being refused with `invalid_scope` (#444).
+- Fixed the Agents list under Workflows being empty when the agents' instructions were long (#446).
+- Fixed a Mac freezing for tens of seconds when several Office documents were converted or previewed at once.
+- Fixed the running-tool status losing what a tool had reported when the next tool call started.
+- Fixed the iOS app not being updated with 1.5.1; the TestFlight build now matches the Android app.
+
 ## v1.5.1 - 2026-11-30
 
 ### Changes
