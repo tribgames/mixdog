@@ -2905,6 +2905,10 @@ jobs:
           cargo metadata --locked --format-version 1 --all-features --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" > target/nextest/cargo-metadata.json
           # shellcheck disable=SC2086
           cargo nextest list --manifest-path Cargo.toml --locked --timings $ARCHIVE_ARGS "${features[@]}" --list-type binaries-only --message-format json > target/nextest/binaries-metadata.json
+      # cargo leaves the test programs of every earlier build in the kept folder, 24 GB a set: two sets filled the PC's disk.
+      - name: Remove the test programs earlier builds left in the kept build folder (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        run: node scripts/ci/sweep-kept-tests.mjs native/core/target/nextest/binaries-metadata.json
       - name: Upload the build timings
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

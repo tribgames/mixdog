@@ -233,7 +233,7 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
   assert.match(windows.if, /core_windows == 'true'/);
   assert.equal(windows['runs-on'], '${{ needs.changes.outputs.windows_build }}');
   assert.equal(gate.jobs['core-build-windows'], undefined);
-  const nextest = stepsOf(windows).filter((step) => /nextest/.test(step.run ?? ''));
+  const nextest = stepsOf(windows).filter((step) => /cargo nextest|run-nextest\.mjs/.test(step.run ?? ''));
   const builds = nextest.filter((step) => !/--binaries-metadata /.test(step.run));
   assert.deepEqual(builds.map((step) => step.name), ['Build the test binaries once']);
   assert.match(builds[0].run, /cargo nextest list .*--list-type binaries-only --message-format json > target\/nextest\/binaries-metadata\.json/);
