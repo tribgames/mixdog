@@ -4,6 +4,8 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+## v1.5.2 - 2026-12-01
+
 Questa versione condivide l'ordine della barra laterale Sessioni tra desktop e telefono e risolve i problemi della vista schermo sul telefono, dell'accesso a un connettore e di un elenco agenti vuoto.
 
 ### Modifiche

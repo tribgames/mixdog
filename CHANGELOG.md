@@ -5,6 +5,8 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+## v1.5.2 - 2026-12-01
+
 This release shares the Sessions sidebar order between the desktop and the phone and fixes the phone screen view, a connector sign-in and an empty agent list.
 
 ### Changes
