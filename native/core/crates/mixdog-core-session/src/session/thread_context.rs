@@ -190,10 +190,9 @@ impl LiveContextStatus {
             env: &mixdog_ai::registry::keys::ProcessEnv,
         };
         let annotations_of = |name: &str| snapshot.annotations.get(name).cloned().unwrap_or_default();
-        // An external agent's session sends no request of ours: its text is not counted as one.
-        let vocabulary = if snapshot.agent_mode { None } else { mixdog_ai::tokenizer::vocabulary(&snapshot.provider, &snapshot.model) };
-        let count = |text: &str| vocabulary.map_or(0, |vocabulary| mixdog_ai::tokenizer::count(vocabulary, text));
-        let counter = vocabulary.map(|vocabulary| TextCounter { vocabulary, count: &count });
+        let count = mixdog_ai::tokenizer::vocabulary(&snapshot.provider, &snapshot.model)
+            .map(|vocabulary| move |text: &str| mixdog_ai::tokenizer::count(vocabulary, text));
+        let counter = count.as_ref().map(|count| TextCounter { count });
         self.inspections.attach(context_status(&input), &input, &annotations_of, options, counter.as_ref())
     }
 }

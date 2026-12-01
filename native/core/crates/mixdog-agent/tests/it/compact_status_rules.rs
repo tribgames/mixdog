@@ -759,10 +759,9 @@ fn a_published_vocabulary_counts_the_text_entries_and_leaves_the_rest_estimated(
     let input = status(&session, &messages, true, &tools, &meter, &signer);
     let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
     let words = |text: &str| text.split_whitespace().count() as u64;
-    let counter = mixdog_agent::compact::pressure::TextCounter { vocabulary: "words", count: &words };
+    let counter = mixdog_agent::compact::pressure::TextCounter { count: &words };
     let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), Some(&counter));
     let inspection = &shown["inspection"];
-    assert_eq!(inspection["tokenizer"], "words");
     let of = |list: &str, key: &str, id: &str| {
         let found = inspection[list].as_array().expect("a list").iter().find(|e| e[key] == id).unwrap_or_else(|| panic!("{id}")).clone();
         (found["tokens"].as_f64(), found["tokenSource"].as_str().map(str::to_owned))
@@ -792,7 +791,7 @@ fn what_the_providers_reading_holds_beyond_the_counted_text_is_request_framing()
     let input = status(&session, &messages, true, &[], &meter, &signer);
     let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
     let words = |text: &str| text.split_whitespace().count() as u64;
-    let counter = mixdog_agent::compact::pressure::TextCounter { vocabulary: "words", count: &words };
+    let counter = mixdog_agent::compact::pressure::TextCounter { count: &words };
     let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), Some(&counter));
     let inspection = &shown["inspection"];
     assert_eq!(inspection["calibration"]["source"], "provider", "{}", inspection["calibration"]);

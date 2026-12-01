@@ -252,8 +252,6 @@ fn context_shares(weights: &[f64], total: f64) -> Vec<f64> {
 /// The counter of the session's model, where its vocabulary is published: text priced by it is the model's count of
 /// that text, not an estimate.
 pub struct TextCounter<'a> {
-    /// The vocabulary's name, as the reading reports it.
-    pub vocabulary: &'a str,
     pub count: &'a (dyn Fn(&str) -> u64 + Sync),
 }
 
@@ -830,8 +828,9 @@ fn message_drafts(messages: &[AgentMessage], input: &StatusInput<'_>, counter: O
             drafts.extend(attachment_draft(&attachments, index, None));
             continue;
         }
-        // What is left is the message's body: one text is counted, anything else keeps its estimate.
-        let counted = if attachments.is_empty() { counted_row(row, counter) } else { None };
+        // What is left is the message's body: one text is counted, anything else keeps its estimate. A tool search's
+        // answer is sent as the definitions it found, whatever its text.
+        let counted = if attachments.is_empty() && message.message.native_tool_search.is_none() { counted_row(row, counter) } else { None };
         let source = match counted {
             None => Source::Estimate,
             Some(_) if role == Role::Tool => Source::CountedStored,
@@ -1084,11 +1083,7 @@ fn build(
         })
         .collect();
     let estimated: f64 = categories.iter().map(|c| c["tokens"].as_f64().unwrap_or(0.0)).sum();
-    let mut result =
-        json!({ "revision": revision, "categories": categories, "entries": entries, "calibration": calibration, "estimatedTokens": num(estimated) });
-    if let Some(counter) = counter {
-        result["tokenizer"] = json!(counter.vocabulary);
-    }
+    let result = json!({ "revision": revision, "categories": categories, "entries": entries, "calibration": calibration, "estimatedTokens": num(estimated) });
     Reading { revision, coverage_key, drafts, result }
 }
 
