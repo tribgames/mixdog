@@ -328,7 +328,7 @@ pub fn check(method: &str, given: Option<&Value>) -> Option<Result<(), ErrorData
             if let Err(expected) = required_string(params.get("question"), "side question", MAX_SIDE_QUESTION_LENGTH) {
                 return refuse("/question", &expected);
             }
-            if params.get("background").is_some_and(|background| !background.is_boolean()) {
+            if params.get("background").is_some_and(|background| !background.is_boolean() && !background.is_null()) {
                 return refuse("/background", "background must be a boolean.");
             }
         }

@@ -27,29 +27,17 @@ test('a suggestion is asked in the background and shown once it is one sendable 
   assert.equal(controller.current(), 'run the tests');
 });
 
-test('cancelling stops the running question and a late answer shows nothing', async () => {
-  const { controller, calls, pending, shown } = harness();
-  const asked = controller.request('s1');
-  controller.cancel();
-  assert.deepEqual(calls.at(-1), { capability: 'cancelSide', sessionId: 's1' });
-  pending[0].resolve({ value: { text: 'run the tests' } });
-  await asked;
-  assert.deepEqual(shown, []);
-  controller.cancel();
-  assert.equal(calls.filter((call) => call.capability === 'cancelSide').length, 1);
-});
-
-test('dropping for a side question of the user cancels nothing on the runtime', async () => {
+test('a dropped guess shows nothing when its answer arrives, and cancels nothing on the runtime', async () => {
   const { controller, calls, pending, shown } = harness();
   const asked = controller.request('s1');
   controller.drop();
-  pending[0].reject(new Error('cancelled'));
+  pending[0].resolve({ value: { text: 'run the tests' } });
   await asked;
+  assert.deepEqual(shown, []);
   assert.deepEqual(
     calls.map((call) => call.capability),
     ['askSide']
   );
-  assert.deepEqual(shown, []);
 });
 
 test('a shown suggestion is cleared by a drop, and a failed guess shows nothing', async () => {

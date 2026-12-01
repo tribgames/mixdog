@@ -1336,6 +1336,13 @@ pub(crate) enum JobDone {
         tx: Waiter,
         result: Result<Value, CoreError>,
     },
+    /// A side question's answer (`thread/askSide`); `background`: one the client asked on its own.
+    SideAnswered {
+        background: bool,
+        op: Option<OpId>,
+        tx: Waiter,
+        result: Result<Value, CoreError>,
+    },
     /// Manual compaction `id` ran and its PostCompact hook did: one that changed the history re-marks the Goal reminder.
     /// `requested`: a user's own request (`is_user_compaction`), which is told when nothing changed.
     Compacted {
@@ -1937,6 +1944,8 @@ pub(crate) struct SessionActor {
     /// (`compactWithinTimeout` bounds the wait, not the compaction). They hold nothing back, and the next compaction to
     /// start aborts them ([`Self::compacting`]).
     given_up: Vec<u64>,
+    /// The side questions in flight (`thread/askSide`).
+    side_asks: turn_ops::SideAsks,
     /// `pendingCompactSessionIds` holds this session: the session tool scheduled a compaction for
     /// when the turn settles.
     compact_scheduled: bool,
@@ -2349,6 +2358,7 @@ impl SessionActor {
             compaction_seq: 0,
             idle_clear_compaction: None,
             given_up: Vec::new(),
+            side_asks: turn_ops::SideAsks::default(),
             compact_scheduled: false,
             manual_compact_due: false,
             drain_handbacks: None,
@@ -3179,6 +3189,7 @@ impl SessionActor {
             JobDone::StopDurable { sid, result } => self.stop_durable(&sid, result),
             JobDone::RetryProvenance(wait) => self.retry_provenance_read(wait),
             JobDone::Replied { op, tx, result } => self.replied(op, tx, result),
+            JobDone::SideAnswered { background, op, tx, result } => self.side_answered(background, op, tx, result),
             JobDone::Compacted { id, op, tx, result, recover, requested } => self.compacted(id, op, tx, result, recover, requested),
             JobDone::CompactionEnded(id) => {
                 self.compactions = self.compactions.saturating_sub(1);
@@ -5817,6 +5828,10 @@ impl SessionActor {
         // finishes its disposition instead.
         if let Some(sid) = self.stop_or_latched(&work) {
             return self.finish_stopped_start(work, reply, &sid);
+        }
+        // A guess of the next message is of the conversation this turn moves on from.
+        if self.side_asks.guessing() {
+            self.deps.side.cancel(&self.id);
         }
         if self.admitted_pick.as_ref().is_none_or(|(id, _)| id != &work.id) {
             self.admitted_pick = Some((work.id.clone(), self.acked.header.get("pendingRoute").cloned()));

@@ -55,6 +55,22 @@ impl Drop for CompactionEnding {
     }
 }
 
+/// The side questions in flight on the session, which has one side run.
+#[derive(Default)]
+pub(super) struct SideAsks {
+    /// Questions of the user's still asked.
+    user: u32,
+    /// The one a client asked on its own, with the requests that asked for the same meanwhile.
+    background: Option<Vec<(Option<OpId>, Waiter)>>,
+}
+
+impl SideAsks {
+    /// The side run, if there is one, is the client's own question.
+    pub(super) fn guessing(&self) -> bool {
+        self.background.is_some() && self.user == 0
+    }
+}
+
 impl SessionActor {
     /// Routes one of [`super::super::turn_ops::is_actor_method`].
     pub(super) fn turn_op(&mut self, req: CoreRequest, tx: Waiter) -> Result<(), (CoreError, Waiter)> {
@@ -76,18 +92,34 @@ impl SessionActor {
                     Ok(params) => params,
                     Err(error) => return Err((error, tx)),
                 };
+                let background = params.background == Some(true);
+                if background {
+                    // One runs per session, and every surface that asked meanwhile gets its answer.
+                    if let Some(waiting) = &mut self.side_asks.background {
+                        waiting.push((req.op.clone(), tx));
+                        return Ok(());
+                    }
+                    // The session's one side run is the user's question: it is not ended for a guess.
+                    if self.side_asks.user > 0 {
+                        self.effect_done(Effect::Reply { op: req.op, tx: Some(tx), value: json!({ "text": "" }) });
+                        return Ok(());
+                    }
+                    self.side_asks.background = Some(Vec::new());
+                } else {
+                    self.side_asks.user += 1;
+                }
                 let (side, thread, jobs, op) = (self.deps.side.clone(), self.id.clone(), self.jobs_tx.clone(), req.op.clone());
                 // A cold transcript is compacted before the question only while nothing else runs on the session.
                 let idle = !self.turn_busy() && !self.compacting();
                 tokio::spawn(async move {
                     use super::super::turn_ops::{ask_in_background, ask_side_question};
-                    let answer = if params.background == Some(true) {
+                    let answer = if background {
                         ask_in_background(side.as_ref(), &thread, &params.question).await
                     } else {
                         ask_side_question(side.as_ref(), &thread, &params.question, idle).await
                     };
                     let result = answer.map(|text| json!({ "text": text }));
-                    let _ = jobs.send(JobDone::Replied { op, tx, result });
+                    let _ = jobs.send(JobDone::SideAnswered { background, op, tx, result });
                 });
                 return Ok(());
             }
@@ -158,6 +190,20 @@ impl SessionActor {
                 Err((error, tx))
             }
         }
+    }
+
+    /// A side question's answer from its job. One the client asked on its own answers every request that waited for
+    /// it: the text, or none where it failed or a question of the user's took its place.
+    pub(super) fn side_answered(&mut self, background: bool, op: Option<OpId>, tx: Waiter, result: Result<Value, CoreError>) {
+        if !background {
+            self.side_asks.user -= 1;
+            return self.replied(op, tx, result);
+        }
+        let shared = result.as_ref().map_or_else(|_| json!({ "text": "" }), Value::clone);
+        for (op, tx) in self.side_asks.background.take().unwrap_or_default() {
+            self.effect_done(Effect::Reply { op, tx: Some(tx), value: shared.clone() });
+        }
+        self.replied(op, tx, result);
     }
 
     /// A turn operation's answer from its job.

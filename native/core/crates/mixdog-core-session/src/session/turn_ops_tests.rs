@@ -545,6 +545,42 @@ async fn a_side_question_in_flight_is_canceled_by_cancel_side_or_a_newer_questio
     assert_eq!(call(&handle, "thread/askSide", json!({ "question": "three" }), "s-4").await.expect("answered"), json!({ "text": "done" }));
     assert_eq!(plain_error(second.await.expect("joined").expect_err("replaced")), "Side question canceled.");
 }
+/// A question the client asks on its own (`background`) never takes the session's side run: beside the user's question
+/// it is answered with nothing, a second one asked while the first runs waits for the first's answer instead of
+/// starting, and a turn that starts ends it.
+#[tokio::test(start_paused = true)]
+async fn a_background_side_question_leaves_the_users_running_is_asked_once_and_ends_with_the_next_turn() {
+    let rig = Rig::new();
+    rig.side.request.store(true, std::sync::atomic::Ordering::SeqCst);
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    let begun = |n: usize| rig.side.begins.load(std::sync::atomic::Ordering::SeqCst) == n;
+    let guess = |op: &'static str| call(&handle, "thread/askSide", json!({ "question": "guess", "background": true }), op);
+
+    let mut user = {
+        let (handle, q) = (handle.clone(), json!({ "question": "one" }));
+        tokio::spawn(async move { call(&handle, "thread/askSide", q, "b-1").await })
+    };
+    eventually_on_until!(&[&rig.side.began], || begun(1).then_some(()), &mut user).await;
+    assert_eq!(guess("b-2").await.expect("answered"), json!({ "text": "" }));
+    assert!(begun(1), "the user's question kept the side run");
+    call(&handle, "thread/cancelSide", json!({}), "b-3").await.expect("canceled");
+    assert_eq!(plain_error(user.await.expect("joined").expect_err("canceled")), "Side question canceled.");
+
+    let mut first = {
+        let handle = handle.clone();
+        tokio::spawn(async move { call(&handle, "thread/askSide", json!({ "question": "guess", "background": true }), "b-4").await })
+    };
+    eventually_on_until!(&[&rig.side.began], || (begun(2) && super::testing::lock(&rig.side.prompts).len() == 2).then_some(()), &mut first).await;
+    let second = guess("b-5");
+    tokio::pin!(second);
+    assert!(futures::poll!(&mut second).is_pending(), "it waits for the one in flight");
+    // The turn's start reaches the session after the second request did.
+    turn(&handle, "work", "b-6").await;
+    assert_eq!(plain_error(first.await.expect("joined").expect_err("ended by the turn")), "Side question canceled.");
+    assert_eq!(second.await.expect("answered"), json!({ "text": "" }));
+    assert!(begun(2), "the second request started no side run of its own");
+}
 #[tokio::test(start_paused = true)]
 async fn a_manual_compaction_follows_the_session_ops_order() {
     let rig = Rig::new();

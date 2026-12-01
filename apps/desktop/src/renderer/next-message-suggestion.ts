@@ -25,57 +25,42 @@ export function usableSuggestion(reply: string): string {
 export function createSuggestionController(invoke: BtwInvoke, onChange: (text: string) => void) {
   let text = '';
   let ticket = 0;
-  let pendingSession = '';
   const publish = (next: string) => {
     if (next === text) return;
     text = next;
     onChange(next);
   };
-  /** Forgets the suggestion and any answer on its way, asking nothing of the runtime. */
+  /**
+   * Forgets the suggestion and any answer on its way. Nothing is cancelled on the runtime: the session has one side
+   * run, which by now may be a question the user asked on another surface; the runtime ends a guess when a turn starts.
+   */
   const drop = () => {
     ticket += 1;
-    pendingSession = '';
     publish('');
   };
-  /** Drops, and cancels the question still running. */
-  const cancel = () => {
-    const sessionId = pendingSession;
-    drop();
-    if (sessionId) void Promise.resolve(invoke({ capability: 'cancelSide', sessionId })).catch(() => undefined);
-  };
   const request = (sessionId: string) => {
-    cancel();
+    drop();
     const mine = ticket;
-    pendingSession = sessionId;
     return Promise.resolve(invoke({ capability: 'askSide', sessionId, args: [NEXT_MESSAGE_PROMPT, true] })).then(
       (result) => {
-        if (mine !== ticket) return;
-        pendingSession = '';
-        publish(usableSuggestion(answerText(result)));
+        if (mine === ticket) publish(usableSuggestion(answerText(result)));
       },
-      () => {
-        // A refused or failed guess shows nothing.
-        if (mine === ticket) pendingSession = '';
-      }
+      // A refused or failed guess shows nothing.
+      () => undefined
     );
   };
-  return { request, cancel, drop, current: () => text };
+  return { request, drop, current: () => text };
 }
 
-/**
- * One suggestion per finished turn of this session. `idle` = the composer is empty and free to show one;
- * `sideBusy` = a /btw question owns the session's side run, which already ended ours.
- */
+/** One suggestion per finished turn of this session. `idle` = the composer is empty and free to show one. */
 export function useNextMessageSuggestion({
   sessionId,
   turnBusy,
   idle,
-  sideBusy,
 }: {
   sessionId: string | undefined;
   turnBusy: boolean;
   idle: boolean;
-  sideBusy: boolean;
 }) {
   const enabled = useSyncExternalStore(subscribeNextMessageSuggestion, getNextMessageSuggestion, () => false);
   const [text, setText] = useState('');
@@ -85,17 +70,16 @@ export function useNextMessageSuggestion({
     setText
   );
   const api = controller.current;
-  // Leaving the session (or unmounting) cancels the question and drops the text.
+  // Leaving the session (or unmounting) drops the text and the answer on its way.
   // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId is the reset trigger; the body does not read it
-  useEffect(() => api.cancel, [api, sessionId]);
+  useEffect(() => api.drop, [api, sessionId]);
   const last = useRef({ sessionId, turnBusy });
   useEffect(() => {
     const finished = last.current.sessionId === sessionId && last.current.turnBusy && !turnBusy;
     last.current = { sessionId, turnBusy };
-    if (sideBusy) api.drop();
-    else if (!enabled || !idle || turnBusy) api.cancel();
+    if (!enabled || !idle || turnBusy) api.drop();
     else if (finished && sessionId) void api.request(sessionId);
-  }, [api, enabled, idle, sessionId, sideBusy, turnBusy]);
+  }, [api, enabled, idle, sessionId, turnBusy]);
   /** Hands the shown suggestion over and clears it; '' when none shows. */
   const take = useCallback(() => {
     const current = api.current();

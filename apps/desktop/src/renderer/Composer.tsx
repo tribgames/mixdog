@@ -800,8 +800,13 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const suggestion = useNextMessageSuggestion({
     sessionId: draftMode || agentMode ? undefined : sessionId,
     turnBusy,
-    idle: draft === '' && attachments.length === 0 && btw.card === null && !sendBlocked && !transitioning,
-    sideBusy: btw.card?.status === 'pending',
+    idle:
+      draft === '' &&
+      attachments.length === 0 &&
+      btw.card === null &&
+      dictation.dictationState === 'idle' &&
+      !sendBlocked &&
+      !transitioning,
   });
   const acceptSuggestion = () => {
     const text = suggestion.take();
