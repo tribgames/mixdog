@@ -1144,14 +1144,9 @@ function selected(changedPaths, { renames = [], changedOut, eventName = 'pull_re
     git('add', '.');
     git('commit', '-q', '-m', 'change');
     const sha = git('rev-parse', 'HEAD').trim();
-    const bin = join(dir, 'bin');
-    mkdirSync(bin);
     if (eventName === 'push') {
       git('config', 'uploadpack.allowAnySHA1InWant', 'true');
       git('remote', 'add', 'origin', slash(dir));
-      writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho ${base}\n`, { mode: 0o755 });
-      mkdirSync(join(dir, 'scripts/ci'), { recursive: true });
-      writeFileSync(join(dir, 'scripts/ci/core-base.mjs'), `console.log(${JSON.stringify(base)});\n`);
     }
     const output = join(dir, 'github-output');
     writeFileSync(output, '');
@@ -1165,14 +1160,12 @@ function selected(changedPaths, { renames = [], changedOut, eventName = 'pull_re
       stdio: 'pipe',
       env: {
         ...process.env,
-        PATH: eventName === 'push' ? `${bin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}` : process.env.PATH,
         EVENT_NAME: eventName,
         FULL_GATE: 'false',
         PR_BASE: eventName === 'pull_request' ? base : '',
         PUSH_BASE: eventName === 'push' ? base : '',
         HEAD_MESSAGE: '',
         ACTOR: 'someone',
-        BRANCH: 'main',
         GITHUB_REPOSITORY: 'o/r',
         GITHUB_SHA: sha,
         GITHUB_OUTPUT: slash(output),
@@ -1588,18 +1581,13 @@ test('the core inputs cover every path outside native/core that a tracked core s
   );
 });
 
-test('release-gate.yml: the core runs on Linux for a push and a pull request, on three systems in the full gate, which every call is', () => {
+test('release-gate.yml: the core runs on Linux for a pull request, on three systems in the full gate, which every push and call is', () => {
   assert.equal(gate.on.schedule, undefined, 'a release is gated once: no nightly run repeats it');
   assert.equal(gate.on.workflow_dispatch.inputs.full_gate.type, 'boolean');
-  const paths = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths');
-  assert.equal(
-    paths.env.FULL_GATE,
-    "${{ github.event_name == 'workflow_dispatch' && inputs.full_gate }}"
-  );
   assert.equal(gate.jobs.changes.outputs.full, "${{ inputs.ref != '' && 'true' || steps.paths.outputs.full }}");
   const core = stepsOf(gate.jobs.changes).find((step) => step.id === 'core');
   assert.equal(core.env.FULL, "${{ inputs.ref != '' || steps.paths.outputs.full == 'true' }}");
-  // a push selects the crates as a pull request does; only the full gate builds every crate whatever changed
+  // only the full gate builds every crate whatever changed
   assert.match(core.run, /if \[\[ "\$FULL" == true \]\]; then args\+=\(--all\); fi\n/);
   assert.doesNotMatch(core.run, /--push/);
   // a full run requires every job: a skipped macOS or Windows job fails `complete`, so no release passes a Linux-only gate
@@ -1802,16 +1790,14 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
   assert.match(source, /if code == 101 \{/);
 });
 
-test('release-gate.yml: a push selects against the last commit the gate passed on, and a rename by both of its paths', () => {
+test('release-gate.yml: a push is a full run, and a pull request selects a rename by both of its paths', () => {
   const paths = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths');
-  assert.deepEqual(gate.jobs.changes.permissions, { contents: 'read', actions: 'read' });
-  assert.equal(paths.env.GH_TOKEN, '${{ github.token }}');
-  assert.match(
-    paths.run,
-    /if \[\[ "\$EVENT_NAME" == push \]\]; then\s+BASE=\$\(gh api "repos\/\$GITHUB_REPOSITORY\/actions\/workflows\/release-gate\.yml\/runs\?branch=\$BRANCH&status=success/
+  assert.deepEqual(gate.jobs.changes.permissions, { contents: 'read' });
+  assert.equal(
+    paths.env.FULL_GATE,
+    "${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}"
   );
-  // no answer is no base, which selects every file
-  assert.match(paths.run, /\|\| BASE=""/);
+  assert.match(paths.run, /if \[\[ "\$FULL_GATE" == true \]\]; then echo "full=true" >> "\$GITHUB_OUTPUT"/);
   const changed = [];
   selected([], {
     renames: [['native/core/crates/a/tests/moved.rs', 'native/core/crates/b/tests/moved.rs']],

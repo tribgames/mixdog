@@ -4,9 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
-  # A push and a pull request run the core on Linux only; the three systems are a release's gate (the call below) and this
-  # manual full run. No nightly run: it tested the commit a deploy had tested or was about to, and took that deploy's macOS
-  # runners (docs/testing.md, "Which run proves what").
+  # A push to main is the full gate of its commit: the core on the three systems, every lane, the reconciliation. A pull
+  # request runs the core on Linux only, on the crates its change can affect. No nightly run: it tested the commit a push had
+  # tested (docs/testing.md, "Which run proves what").
   workflow_dispatch:
     inputs:
       full_gate:
@@ -68,9 +68,8 @@ env:
 #      +--> core-lint (clippy + plain stable compile in one pass)   core-doctests   core-real ---> (with mixdogd-linux) core-real-dev
 #      +--> runtime, runtime-macos, desktop*, relay*, spawn, packages, patch, graph, ... (independent)
 #
-# A push and a pull request build and test on Linux only the crates the change can affect and the
-# crates that depend on them (scripts/ci/core-select.mjs), a push against the last commit the core's
-# jobs passed on (scripts/ci/core-base.mjs); the full gate (every gate call, a
+# A pull request builds and tests on Linux only the crates the change can affect and the
+# crates that depend on them (scripts/ci/core-select.mjs); the full gate (a push to main, every gate call, a
 # manual full_gate run) runs every crate on the three systems. The Rust jobs restore
 # the compiled third-party dependencies from a cache that a build of every crate on main refreshes
 # (and mixdogd-linux / mixdogd-windows keep their own daemon-only caches on hosted main runs). The dev mixdogd is built on a
@@ -83,10 +82,8 @@ jobs:
   changes:
     timeout-minutes: 15
     runs-on: ubuntu-22.04
-    # actions: read for the runs of this workflow a push selects against (the last commit the gate passed on).
     permissions:
       contents: read
-      actions: read
     outputs:
       # A call (the full-release gate: `inputs.ref` is required there and empty for every other event) is a full run whatever the
       # selection step says, so no change to that step can turn the call's inventory and reconciliation off
@@ -163,13 +160,11 @@ jobs:
         id: paths
         env:
           EVENT_NAME: ${{ github.event_name }}
-          FULL_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_gate }}
+          FULL_GATE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BASE: ${{ github.event.before }}
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
           ACTOR: ${{ github.actor }}
-          BRANCH: ${{ github.ref_name }}
-          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -182,20 +177,12 @@ jobs:
             done
             exit 0
           fi
-          # The full gate (a call, a manual run that asks for it) runs every lane on every system it is declared for,
-          # and the reconciliation in `complete` then requires the evidence of all of them. A push runs every lane but the Rust core,
-          # whose crates it selects as a pull request does, on Linux; a pull request runs the lanes its change can affect.
+          # The full gate (a push, a call, a manual run that asks for it) runs every lane on every system it is declared for,
+          # and the reconciliation in `complete` then requires the evidence of all of them; a pull request runs the lanes its
+          # change can affect.
           if [[ "$FULL_GATE" == true ]]; then echo "full=true" >> "$GITHUB_OUTPUT"; else echo "full=false" >> "$GITHUB_OUTPUT"; fi
           BASE=$PUSH_BASE
           if [[ "$EVENT_NAME" == pull_request ]]; then BASE=$PR_BASE; fi
-          # A push selects against the last commit the gate passed on for this branch, not the push's own parent: a newer push
-          # cancels the run of an older one (concurrency above), and the older one's change would otherwise reach no run. No such
-          # commit, or no answer, selects every file below.
-          if [[ "$EVENT_NAME" == push ]]; then
-            BASE=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-gate.yml/runs?branch=$BRANCH&status=success&per_page=50" \
-              --jq "[.workflow_runs[] | select(.event != \"pull_request\" and .head_repository.full_name == \"$GITHUB_REPOSITORY\")][0].head_sha // \"\"") || BASE=""
-            echo "Selecting against the last passed commit: ${BASE:-none}"
-          fi
           # A base that cannot be fetched (force-pushed away) falls through to
           # the full file list below, exactly as a missing base always has.
           if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then git fetch --no-tags --depth=1 origin "$BASE" || true; fi
@@ -204,16 +191,6 @@ jobs:
           else
             # Both sides of a rename: a module moved out of a crate leaves that crate's #[path] or mod line behind.
             git diff --no-renames --name-only "$BASE" "$GITHUB_SHA" > /tmp/changed
-          fi
-          # A push selects the Rust core's crates against the last commit the core's jobs passed on (scripts/ci/core-base.mjs), which
-          # a run that failed in another lane also is; no such commit, no answer, or one that cannot be fetched leaves the list above.
-          cp /tmp/changed /tmp/changed-core
-          if [[ "$EVENT_NAME" == push ]]; then
-            CORE_BASE=$(node scripts/ci/core-base.mjs --repository "$GITHUB_REPOSITORY" --branch "$BRANCH") || CORE_BASE=""
-            echo "Selecting the Rust core against the last commit its jobs passed on: ${CORE_BASE:-none}"
-            if [[ -n "$CORE_BASE" && "$CORE_BASE" != "$BASE" ]] && git fetch --no-tags --depth=1 origin "$CORE_BASE" && git cat-file -e "${CORE_BASE}^{commit}" 2>/dev/null; then
-              git diff --no-renames --name-only "$CORE_BASE" "$GITHUB_SHA" > /tmp/changed-core
-            fi
           fi
           # Gate selection patterns (grep -E). deploy.yml's RELEASE_CRITICAL_PATHS
           # (native, scripts, src, packages, bin and the package manifests) is the
@@ -334,7 +311,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          args=(--changed /tmp/changed-core --mixdogd-dev "$MIXDOGD_DEV" --mixdogd-windows "$MIXDOGD_WINDOWS")
+          args=(--changed /tmp/changed --mixdogd-dev "$MIXDOGD_DEV" --mixdogd-windows "$MIXDOGD_WINDOWS")
           if [[ "$FULL" == true ]]; then args+=(--all); fi
           # The project's own machines build an archive (and the dev daemon when core-build-<os> is not using it)
           # only while they are on (core-select.mjs SYSTEMS `buildRunner`): the runners online now, read with a token that may

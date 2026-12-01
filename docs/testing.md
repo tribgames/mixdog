@@ -413,14 +413,14 @@ What each part of `release-gate.yml` runs, and when, and which run proves what:
 | Run                                                                                                            | Rust core                                                                                                           | Other lanes                                       | Reconciliation |
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------------- |
 | Pull request                                                                                                   | the crates the change can affect, built, linted and tested on Linux                                                 | by changed path                                   | no             |
-| Push to main                                                                                                   | the crates the change can affect, as for a pull request (every crate for a core input outside the crates), on Linux | every lane but `rustfmt`, which follows its files | no             |
-| Full gate: every `workflow_call` (the release, the mirror, the runtime refresh), a manual run with `full_gate` | every crate on Linux, macOS and Windows                                                                             | every lane                                        | yes            |
+| Full gate: a push to main, every `workflow_call` (the release, the mirror, the runtime refresh), a manual run with `full_gate` | every crate on Linux, macOS and Windows                                                             | every lane                                        | yes            |
 
-A pull request and a push prove that the crates the change can affect build and their tests pass on Linux. Only the full gate
-compiles the macOS and Windows code and proves the core's tests there, and only the full gate is a release: a call is a
-full run whatever the selection says (`changes.outputs.full`, pinned by `wiring.mjs`), a full run requires every job of the graph
-to have succeeded, and the reconciliation then requires the evidence of every leg of `plan.json` on its system, so a gate that did
-not run the three systems cannot pass a release. A macOS- or Windows-only failure is chased with a manual run with `full_gate`.
+A pull request proves that the crates the change can affect build and their tests pass on Linux. Only the full gate
+compiles the macOS and Windows code and proves the core's tests there, and only the full gate is a release: a push and a call
+are full runs whatever the selection says (`changes.outputs.full`, pinned by `wiring.mjs`), a full run requires every job of the
+graph to have succeeded, and the reconciliation then requires the evidence of every leg of `plan.json` on its system, so a gate
+that did not run the three systems cannot pass a release. A newer push cancels an older one's run: the older commit has no
+verdict of its own, and the newer run tests the whole tree.
 
 The core inputs are `scripts/ci/core-inputs.mjs` `CORE_INPUTS`: `native/core`, the native trees its workspace builds or reads, the
 toolchain pin, this workflow, its actions and scripts (`scripts/ci`, `scripts/rust-core`), and every path outside `native/` a core
@@ -428,8 +428,7 @@ build script or test reads (the Node runtime and protocol packages its tests sta
 benchmark fixtures and the relay pages). They were found by a scan of the core's sources (`include_str!`/`include_bytes!`,
 `#[path]`, the testkit's `fixture!` macros, the `..` joins and `ancestors()`/`parent()` climbs of `CARGO_MANIFEST_DIR`), and
 `release-gate-wiring.test.mjs` runs the scan: a core source that reads a path outside the set fails it, and a reach to the
-repository root it cannot resolve fails it until `REVIEWED` says what that code reads. A base the push cannot be compared with
-selects every file, and so the core.
+repository root it cannot resolve fails it until `REVIEWED` says what that code reads.
 
 The `complete` job covers every other job: one whose own `if` selected it must have
 succeeded, so a selected job that ends skipped fails the gate; a job that was not selected may be skipped. Each job's `if` is
@@ -473,14 +472,11 @@ consumes it (the test runs the selection over a table of paths).
   plain compiler; a compile again without the flag when the compiler crashes (exit 101), with a warning in the log and a line in
   the job summary. Nothing a release ships, nor the mixdogd `core-real` or the dev daemon jobs build, goes through it, and
   `core-lint` compiles the archive's selection, every target, on plain stable on each system the archive is built for
-  (`release-gate-wiring.test.mjs` pins both). `core-lint` runs on Linux for a push and a pull request and on the three systems in
+  (`release-gate-wiring.test.mjs` pins both). `core-lint` runs on Linux for a pull request and on the three systems in
   the full gate; the format check (`rustfmt`) runs inside `changes` before downstream jobs fan out (selected by the files it
-  formats on every event and run in every full run, stopping the gate early on a format failure). The source inventory runs on
-  every run; the reconciliation against it only in the full gate. A push selects against the last commit the gate passed on for
-  its branch (a newer push cancels an older one's run), both sides of a rename; the Rust core's crates against the last commit
-  its jobs passed on (`scripts/ci/core-base.mjs`: the newest completed push run, not cancelled, whose `changes`, core jobs and
-  dev daemons all passed or were not selected, so a run that failed only in another lane counts), falling back to the gate's
-  base when no run qualifies or the query fails. Core-real builds the shipping profile in every full run.
+  formats on a pull request and run in every full run, stopping the gate early on a format failure). The source inventory runs on
+  every run; the reconciliation against it only in the full gate. A pull request selects against its base, both sides of a
+  rename. Core-real builds the shipping profile in every full run.
   The legs of `core-tests-linux`, `core-tests-macos` and `core-tests-windows` each need their own system's archive alone: they
   download it and run `--profile ci --partition slice:k/N` (N from `scripts/ci/core-select.mjs`: on Linux one leg per 3,000
   tests, at most six; on macOS one per 4,000 tests, at most three, whose five concurrent hosted macOS jobs per account the legs
