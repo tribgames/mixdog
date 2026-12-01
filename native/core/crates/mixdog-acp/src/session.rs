@@ -873,6 +873,14 @@ impl AgentSession {
         matches!(&self.host, Host::Shared(held) if Arc::ptr_eq(held, server))
     }
 
+    /// The shared server the session runs on; `None` on a process of its own.
+    pub(crate) fn shared_server(&self) -> Option<Arc<SharedServer>> {
+        match &self.host {
+            Host::Own => None,
+            Host::Shared(server) => Some(server.clone()),
+        }
+    }
+
     pub(crate) fn own_connection(&self) -> Option<Arc<Connection>> {
         match &self.host {
             Host::Own => Some(self.connection.clone()),

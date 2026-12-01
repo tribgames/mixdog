@@ -5998,6 +5998,17 @@ async fn the_quota_session_is_asked_after_a_session_left_and_ends_with_the_serve
     within("the server's answer", world.agents.usage(&cli)).await.expect("the server is asked").expect("the report");
     assert_eq!((world.logged("usage"), world.logged("usage prompt")), (0, 2), "the CLI's report was not run: {:?}", world.log());
 
+    // A session after the leave opens on a new server and leaves again: A's server is asked on, on the same session.
+    let c = ThreadId::from("sess_c");
+    world.answer_in(&c, &world.cwd(), "whoami").await;
+    let opened = world.logged("session/new");
+    within("the server's answer", world.agents.usage(&cli)).await.expect("the server is asked").expect("the report");
+    let server2 = world.agents.running(&c).expect("c's agent").connection.clone();
+    world.agents.release(&c);
+    within("the second server's exit", server2.exited().cancelled()).await;
+    within("the server's answer", world.agents.usage(&cli)).await.expect("the server is asked").expect("the report");
+    assert_eq!((world.logged("usage"), world.logged("usage prompt"), world.logged("session/new")), (0, 4, opened), "{:?}", world.log());
+
     world.agents.release(&a);
     within("the server's exit", server.exited().cancelled()).await;
 }

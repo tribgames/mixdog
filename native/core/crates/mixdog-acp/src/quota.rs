@@ -88,22 +88,22 @@ impl Agents {
     /// did not answer with a quota report before), or its answer was no quota report.
     pub(crate) async fn asked_report(self: &Arc<Self>, preset: &AgentPreset, command: &str) -> Option<Value> {
         let mut kept = self.quota.lock().await;
-        let server = self.running_shared(&preset.id);
-        let held = match kept.take() {
-            Some(session) if !session.gone().is_cancelled() && server.as_ref().is_some_and(|server| session.on_server(server)) => Some(session),
-            Some(session) => {
-                session.end();
-                None
+        // The kept session is asked for as long as its server serves another session, whether or not that server is
+        // the one new sessions open on: a server that takes no more serves the sessions it has until they leave.
+        let on_kept = kept.as_ref().and_then(|session| {
+            let server = session.shared_server().filter(|server| server.serves_besides(Some(&session.session_id)))?;
+            (!session.gone().is_cancelled()).then_some(server)
+        });
+        let (server, held) = match on_kept {
+            Some(server) => (server, kept.take()),
+            None => {
+                if let Some(session) = kept.take() {
+                    session.end();
+                }
+                let server = self.running_shared(&preset.id).filter(|server| server.serves_besides(None))?;
+                (server, None)
             }
-            None => None,
         };
-        let server = server?;
-        if !server.serves_besides(held.as_ref().map(|session| session.session_id.as_str())) {
-            if let Some(session) = held {
-                session.end();
-            }
-            return None;
-        }
         let mark = Arc::downgrade(&server);
         if lock(&self.quota_unread).ptr_eq(&mark) {
             *kept = held;
@@ -180,9 +180,14 @@ impl Agents {
         };
         (asking.open, asking.prompt) = (false, None);
         session.detach_quiet(stream).await;
-        if let Err(error) = answer {
-            tracing::warn!("[usage] {}'s server did not answer /{command}: {}", preset.label, error.message);
-            return None;
+        match answer {
+            Err(error) => {
+                tracing::warn!("[usage] {}'s server did not answer /{command}: {}", preset.label, error.message);
+                return None;
+            }
+            // What was said before a cancelled answer is not the whole report.
+            Ok(answer) if answer["stopReason"] == "cancelled" => return None,
+            Ok(_) => {}
         }
         match report_of(&said) {
             Ok(report) => Some(report),
