@@ -469,6 +469,8 @@ fn a_route_pick_held_for_the_turn_that_leaves_the_agent_runs_the_turn_on_the_rou
             // The pick is held for the next turn: the session's header is the agent's until that turn starts.
             world.desktop.route(&world.thread, PROVIDER, MODEL).await;
             assert_eq!(world.header().get("provider").and_then(Value::as_str), Some(world.preset.provider.as_str()));
+            // A prompt queued behind the agent's running turn is taken by that turn, on the agent.
+            world.desktop.turns_ended(&world.thread).await;
             world.desktop.ask(&world.thread, "over to the provider").await;
 
             let requests = world.provider_requests.clone();
