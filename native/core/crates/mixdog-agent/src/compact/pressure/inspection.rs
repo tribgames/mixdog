@@ -1037,8 +1037,11 @@ fn build(
     let (tool_drafts, schema_tokens, shared) = tool_drafts(tools, &deferred_catalog, facts.annotations_of);
     drafts.extend(tool_drafts);
     let overhead = mixdog_js::to_number_of(facts.status.pointer("/request/requestOverheadTokens"));
-    // A count is of the text alone: what frames each counted message in the request is priced here.
-    let counted: std::collections::HashSet<usize> = drafts.iter().filter(|d| d.source != Source::Estimate).filter_map(|d| d.message_index).collect();
+    // A count is of the text alone: what frames each counted message in the request is priced here, for the messages the
+    // provider's reading covers (it is what that reading is compared with).
+    let covered = coverage.map_or(usize::MAX, |coverage| coverage.count);
+    let counted: std::collections::HashSet<usize> =
+        drafts.iter().filter(|d| d.source != Source::Estimate).filter_map(|d| d.message_index).filter(|index| *index < covered).collect();
     let unframed = counted.len() as f64 * PER_MESSAGE_TOKENS as f64;
     let framing = if overhead.is_nan() { 0.0 } else { overhead } + schema_tokens - shared + unframed;
     if framing > 0.0 {

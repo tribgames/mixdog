@@ -12,7 +12,7 @@ pub fn vocabulary(provider: &str, model: &str) -> Option<&'static str> {
     }
     let model = model.to_ascii_lowercase();
     // The family's name, then the end or a separator: `o10` is not an `o1`.
-    let of = |family: &str| model.strip_prefix(family).is_some_and(|rest| !rest.starts_with(|next: char| next.is_ascii_alphanumeric()));
+    let of = |family: &str| model.strip_prefix(family).is_some_and(|rest| !rest.starts_with(|next: char| next.is_alphanumeric()));
     ["gpt-4o", "chatgpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "o1", "o3", "o4"].into_iter().any(of).then_some(O200K)
 }
 
