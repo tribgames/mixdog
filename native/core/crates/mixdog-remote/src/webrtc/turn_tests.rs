@@ -1003,10 +1003,10 @@ fn relayed_over(pair: CandidatePair, protocol: RelayProtocol) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_answers_that_never_arrive_leave_the_tcp_relay_carrying_both_ways() {
     let server = TurnServer::start(Script { udp: Leg::Silent, ..Script::default() }).await;
-    let udp_gate = webrtc::peer_connection::TurnUdpTimeoutGate::held();
+    let udp_gate = webrtc::peer_connection::TurnTimeoutGate::held();
     let mut config = server.desktop(&[&server.udp_url, &server.tcp_url]);
     config.hooks.turn_rto = Some(Duration::from_millis(2));
-    config.hooks.turn_udp_timeout_gate = Some(Arc::clone(&udp_gate));
+    config.hooks.turn_timeout_gate = Some(Arc::clone(&udp_gate));
     let mut rig = Rig::start(config).await;
     rig.opened().await;
     relayed_over(rig.seen.selected(), RelayProtocol::Tcp);
@@ -1261,16 +1261,20 @@ async fn a_connection_lost_under_the_selected_pair_fails_the_path_at_once() {
 /// A server that grants the Allocate and then answers nothing. A request over a connection is sent
 /// once: each permission is asked for once however many checks wait on it, and when the first
 /// runs out its wait (Ti, shortened here via `turn_reliable_timeout`) the connection is given up,
-/// with nothing written on it afterwards.
+/// with nothing written on it afterwards. The shortened wait is held until the permission is asked
+/// for, so it cannot run out under the Allocate on a slow machine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_never_answered_is_sent_once_and_ends_its_connection_when_it_runs_out() {
     let server = TurnServer::start(Script { mute_after_allocate: true, ..Script::default() }).await;
+    let gate = webrtc::peer_connection::TurnTimeoutGate::held_streams();
     let mut config = server.desktop(&[&server.tcp_url]);
     let timeout = Duration::from_millis(400);
     config.hooks.turn_reliable_timeout = Some(timeout);
+    config.hooks.turn_timeout_gate = Some(Arc::clone(&gate));
     let mut rig = Rig::start(config).await;
     let stats = server.stats();
     rig.until_server("a permission is asked for", BOUND, stats, || !stats.permission_peers.lock().unwrap().is_empty()).await;
+    gate.release();
     rig.until_server("the connection ends when the request runs out", BOUND, stats, || count(&stats.streams_closed) == 1).await;
     let allocated_at = stats.allocate_sent_at.lock().unwrap().expect("the server sent an Allocate success");
     let closed_at = stats.stream_closed_at.lock().unwrap().expect("the stream ended");

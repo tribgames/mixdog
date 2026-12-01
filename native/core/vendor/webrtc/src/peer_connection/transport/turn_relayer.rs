@@ -1,6 +1,6 @@
 //! TURN relayer for async peer connections.
 
-use super::super::TurnUdpTimeoutGate;
+use super::super::TurnTimeoutGate;
 use super::turn_stream::{
     TurnStream, TurnStreamEndpoint, TurnStreamEvent, TurnStreamId, TurnStreamIo,
 };
@@ -142,8 +142,8 @@ pub(crate) struct RTCTurnRelayer {
     rto_in_ms: u64,
     /// mixdog: reliable (TCP/TLS) transaction timeout (`None` keeps RFC 8489 Ti, 39.5 s).
     reliable_transaction_timeout: Option<Duration>,
-    /// mixdog: optional gate holding UDP transaction timeouts until released.
-    udp_timeout_gate: Option<Arc<TurnUdpTimeoutGate>>,
+    /// mixdog: optional gate holding one transport kind's transaction timeouts until released.
+    timeout_gate: Option<Arc<TurnTimeoutGate>>,
     clients: HashMap<ClientKey, ManagedTurnClient>,
     relay_addrs: HashMap<SocketAddr, ClientKey>,
     /// mixdog: absent, only `turn:…?transport=udp` urls are gathered.
@@ -186,7 +186,7 @@ impl RTCTurnRelayer {
             allocation_refresh_interval_cap,
             rto_in_ms: 0,
             reliable_transaction_timeout: None,
-            udp_timeout_gate: None,
+            timeout_gate: None,
             clients: HashMap::new(),
             relay_addrs: HashMap::new(),
             stream_io: None,
@@ -221,16 +221,18 @@ impl RTCTurnRelayer {
         self
     }
 
-    /// mixdog: holds UDP TURN transaction timeouts while the gate is held.
-    pub(crate) fn with_udp_timeout_gate(mut self, gate: Option<Arc<TurnUdpTimeoutGate>>) -> Self {
-        self.udp_timeout_gate = gate;
+    /// mixdog: holds the gate's TURN transaction timeouts while it is held.
+    pub(crate) fn with_timeout_gate(mut self, gate: Option<Arc<TurnTimeoutGate>>) -> Self {
+        self.timeout_gate = gate;
         self
     }
 
-    fn udp_timeout_held(&self) -> bool {
-        self.udp_timeout_gate
+    /// The gate, while it holds something.
+    fn held_gate(&self) -> Option<Arc<TurnTimeoutGate>> {
+        self.timeout_gate
             .as_ref()
-            .is_some_and(|gate| gate.is_held())
+            .filter(|gate| gate.is_held())
+            .cloned()
     }
 
     pub(crate) fn state(&self) -> RTCIceGatheringState {
@@ -1279,9 +1281,9 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
     }
 
     fn handle_timeout(&mut self, now: Self::Time) -> Result<()> {
-        let hold_udp = self.udp_timeout_held();
+        let gate = self.held_gate();
         for (key, managed_client) in self.clients.iter_mut() {
-            if hold_udp && matches!(key, ClientKey::Udp(_)) {
+            if gate.as_ref().is_some_and(|gate| gate.holds(matches!(key, ClientKey::Udp(_)))) {
                 continue;
             }
             managed_client.client.handle_timeout(now)?;
@@ -1290,10 +1292,10 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
     }
 
     fn poll_timeout(&mut self) -> Option<Self::Time> {
-        let hold_udp = self.udp_timeout_held();
+        let gate = self.held_gate();
         let mut eto = None;
         for (key, managed_client) in self.clients.iter_mut() {
-            if hold_udp && matches!(key, ClientKey::Udp(_)) {
+            if gate.as_ref().is_some_and(|gate| gate.holds(matches!(key, ClientKey::Udp(_)))) {
                 continue;
             }
             if let Some(next) = managed_client.client.poll_timeout() {

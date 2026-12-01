@@ -54,10 +54,10 @@ pub(crate) struct PeerHooks {
     pub turn_tls: Option<std::sync::Arc<rustls::ClientConfig>>,
     /// Initial UDP TURN retransmission interval (`None` keeps the library's 200 ms default).
     pub turn_rto: Option<std::time::Duration>,
-    /// Reliable (TCP/TLS) TURN transaction timeout and TCP/TLS connection setup timeout (`None` keeps RFC 8489 Ti, 39.5 s).
+    /// Reliable (TCP/TLS) TURN transaction timeout (`None` keeps RFC 8489 Ti, 39.5 s).
     pub turn_reliable_timeout: Option<std::time::Duration>,
-    /// Holds UDP TURN transaction timeouts until released.
-    pub turn_udp_timeout_gate: Option<std::sync::Arc<webrtc::peer_connection::TurnUdpTimeoutGate>>,
+    /// Holds the TURN transaction timeouts of the gate's transport kind until released.
+    pub turn_timeout_gate: Option<std::sync::Arc<webrtc::peer_connection::TurnTimeoutGate>>,
     /// Receives each TURN gatherer's transport protocol once that gatherer reaches a terminal Allocate outcome.
     pub turn_gatherer_finished: Option<tokio::sync::mpsc::UnboundedSender<rtc::peer_connection::transport::RTCIceServerTransportProtocol>>,
     /// ICE `(disconnected_timeout, failed_timeout, keepalive_interval)` overrides (`Some(Duration::ZERO)` disables a timer).

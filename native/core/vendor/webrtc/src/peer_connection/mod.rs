@@ -74,32 +74,45 @@ use driver::{
 use rtc::data_channel::{RTCDataChannelId, RTCDataChannelInit};
 use rtc::peer_connection::transport::RTCIceServerTransportProtocol;
 
-/// mixdog: holds UDP TURN transaction timeouts until released, so tests can order a stream
-/// path ahead of a silent UDP gatherer's timeout without relying on a wall-clock margin.
+/// mixdog: holds the TURN transaction timeouts of one kind of transport until released, so tests
+/// can order what they observe ahead of a timeout without relying on a wall-clock margin.
 #[derive(Default)]
-pub struct TurnUdpTimeoutGate {
+pub struct TurnTimeoutGate {
     held: AtomicBool,
+    /// Holds the clients over a connection (TCP/TLS) instead of the UDP ones.
+    streams: bool,
     released: crate::runtime::Notify,
 }
 
-impl std::fmt::Debug for TurnUdpTimeoutGate {
+impl std::fmt::Debug for TurnTimeoutGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TurnUdpTimeoutGate")
+        f.debug_struct("TurnTimeoutGate")
             .field("held", &self.is_held())
+            .field("streams", &self.streams)
             .finish()
     }
 }
 
-impl TurnUdpTimeoutGate {
+impl TurnTimeoutGate {
     /// Creates a gate that holds UDP TURN timeouts until [`Self::release`] is called.
     pub fn held() -> Arc<Self> {
         Arc::new(Self {
             held: AtomicBool::new(true),
+            streams: false,
             released: crate::runtime::Notify::new(),
         })
     }
 
-    /// Releases held UDP TURN timeouts and wakes any waiting driver.
+    /// Creates a gate that holds TCP/TLS TURN timeouts until [`Self::release`] is called.
+    pub fn held_streams() -> Arc<Self> {
+        Arc::new(Self {
+            held: AtomicBool::new(true),
+            streams: true,
+            released: crate::runtime::Notify::new(),
+        })
+    }
+
+    /// Releases the held TURN timeouts and wakes any waiting driver.
     pub fn release(&self) {
         self.held.store(false, Ordering::Release);
         self.released.notify_waiters();
@@ -107,6 +120,11 @@ impl TurnUdpTimeoutGate {
 
     pub(crate) fn is_held(&self) -> bool {
         self.held.load(Ordering::Acquire)
+    }
+
+    /// Whether the timeouts of a client over UDP (`udp`) or over a connection are held now.
+    pub(crate) fn holds(&self, udp: bool) -> bool {
+        self.is_held() && udp != self.streams
     }
 
     pub(crate) fn listen(&self) -> impl std::future::Future<Output = ()> + '_ {
@@ -241,7 +259,7 @@ pub struct PeerConnectionBuilder<A: ToSocketAddrs> {
     /// mixdog
     turn_reliable_transaction_timeout: Option<Duration>,
     /// mixdog
-    turn_udp_timeout_gate: Option<Arc<TurnUdpTimeoutGate>>,
+    turn_timeout_gate: Option<Arc<TurnTimeoutGate>>,
     /// mixdog
     on_turn_gatherer_finished: Option<TurnGathererFinishedCallback>,
 }
@@ -259,7 +277,7 @@ impl<A: ToSocketAddrs> Default for PeerConnectionBuilder<A> {
             turn_tls_config: None,
             turn_rto: None,
             turn_reliable_transaction_timeout: None,
-            turn_udp_timeout_gate: None,
+            turn_timeout_gate: None,
             on_turn_gatherer_finished: None,
             // `usize::MAX` = unbounded: no send back-pressure unless the application
             // opts in via `with_data_channel_send_buffer_limit`. This keeps `send`/
@@ -321,15 +339,15 @@ impl<A: ToSocketAddrs> PeerConnectionBuilder<A> {
         self
     }
 
-    /// mixdog: timeout for TCP/TLS TURN transactions and TCP/TLS connection setup (`None` keeps RFC 8489 Ti, 39.5 s).
+    /// mixdog: timeout for TCP/TLS TURN transactions (`None` keeps RFC 8489 Ti, 39.5 s).
     pub fn with_turn_reliable_transaction_timeout(mut self, timeout: Duration) -> Self {
         self.turn_reliable_transaction_timeout = Some(timeout);
         self
     }
 
-    /// mixdog: holds UDP TURN transaction timeouts until the gate is released.
-    pub fn with_turn_udp_timeout_gate(mut self, gate: Arc<TurnUdpTimeoutGate>) -> Self {
-        self.turn_udp_timeout_gate = Some(gate);
+    /// mixdog: holds the gate's TURN transaction timeouts until it is released.
+    pub fn with_turn_timeout_gate(mut self, gate: Arc<TurnTimeoutGate>) -> Self {
+        self.turn_timeout_gate = Some(gate);
         self
     }
 
@@ -505,7 +523,7 @@ impl<A: ToSocketAddrs> PeerConnectionBuilder<A> {
             self.turn_tls_config,
             self.turn_rto,
             self.turn_reliable_transaction_timeout,
-            self.turn_udp_timeout_gate,
+            self.turn_timeout_gate,
             self.on_turn_gatherer_finished,
         )
         .await
@@ -1110,7 +1128,7 @@ impl PeerConnectionImpl {
         turn_tls_config: Option<Arc<rustls::ClientConfig>>,
         turn_rto: Option<Duration>,
         turn_reliable_transaction_timeout: Option<Duration>,
-        turn_udp_timeout_gate: Option<Arc<TurnUdpTimeoutGate>>,
+        turn_timeout_gate: Option<Arc<TurnTimeoutGate>>,
         on_turn_gatherer_finished: Option<TurnGathererFinishedCallback>,
     ) -> Result<Self> {
         let configuration = core.get_configuration();
@@ -1176,7 +1194,7 @@ impl PeerConnectionImpl {
                 turn_tls_config,
                 turn_rto,
                 turn_reliable_transaction_timeout,
-                turn_udp_timeout_gate,
+                turn_timeout_gate,
                 on_turn_gatherer_finished,
             );
 

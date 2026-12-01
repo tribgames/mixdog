@@ -399,8 +399,8 @@ async fn build(
         builder = builder.with_turn_reliable_transaction_timeout(timeout);
     }
     #[cfg(test)]
-    if let Some(gate) = &config.hooks.turn_udp_timeout_gate {
-        builder = builder.with_turn_udp_timeout_gate(Arc::clone(gate));
+    if let Some(gate) = &config.hooks.turn_timeout_gate {
+        builder = builder.with_turn_timeout_gate(Arc::clone(gate));
     }
     #[cfg(test)]
     if let Some(tx) = &config.hooks.turn_gatherer_finished {

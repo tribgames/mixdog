@@ -7,7 +7,7 @@ use super::transport::stun_gatherer::{
 };
 use super::transport::turn_relayer::{RTCTurnRelayEventIn, RTCTurnRelayEventOut, RTCTurnRelayer};
 use super::transport::turn_stream::{STREAM_EVENTS, TurnStreamEvent, TurnStreamIo};
-use super::{TurnGathererFinishedCallback, TurnUdpTimeoutGate};
+use super::{TurnGathererFinishedCallback, TurnTimeoutGate};
 use crate::data_channel::{DataChannelEvent, DataChannelImpl, RTCDataChannelId};
 use crate::media_stream::track_local::TrackLocalEvent;
 use crate::media_stream::track_remote::static_rtp::TrackRemoteStaticRTP;
@@ -546,7 +546,7 @@ pub(crate) struct PeerConnectionDriver<A = SocketAddr> {
     /// mixdog
     turn_reliable_transaction_timeout: Option<Duration>,
     /// mixdog
-    turn_udp_timeout_gate: Option<Arc<TurnUdpTimeoutGate>>,
+    turn_timeout_gate: Option<Arc<TurnTimeoutGate>>,
     /// mixdog
     on_turn_gatherer_finished: Option<TurnGathererFinishedCallback>,
     /// mixdog: what every relayer this driver builds opens its TCP and TLS connections with.
@@ -580,7 +580,7 @@ where
         turn_tls_config: Option<Arc<rustls::ClientConfig>>,
         turn_rto: Option<Duration>,
         turn_reliable_transaction_timeout: Option<Duration>,
-        turn_udp_timeout_gate: Option<Arc<TurnUdpTimeoutGate>>,
+        turn_timeout_gate: Option<Arc<TurnTimeoutGate>>,
         on_turn_gatherer_finished: Option<TurnGathererFinishedCallback>,
     ) -> Self {
         let runtime = Arc::clone(&inner.runtime);
@@ -588,7 +588,6 @@ where
         let turn_stream_io = TurnStreamIo {
             events: turn_stream_tx,
             tls: turn_tls_config,
-            setup_timeout: turn_reliable_transaction_timeout,
         };
         Self {
             inner,
@@ -610,7 +609,7 @@ where
             .with_stream_io(turn_stream_io.clone())
             .with_rto(turn_rto)
             .with_reliable_transaction_timeout(turn_reliable_transaction_timeout)
-            .with_udp_timeout_gate(turn_udp_timeout_gate.clone()),
+            .with_timeout_gate(turn_timeout_gate.clone()),
             mdns_socket: None,
             udp_sockets: HashMap::new(),
             gso_scratch: Vec::new(),
@@ -630,7 +629,7 @@ where
             turn_allocation_refresh_interval_cap,
             turn_rto,
             turn_reliable_transaction_timeout,
-            turn_udp_timeout_gate,
+            turn_timeout_gate,
             on_turn_gatherer_finished,
             turn_stream_io,
             turn_stream_rx: Some(turn_stream_rx),
@@ -754,7 +753,7 @@ where
         .with_stream_io(self.turn_stream_io.clone())
         .with_rto(self.turn_rto)
         .with_reliable_transaction_timeout(self.turn_reliable_transaction_timeout)
-        .with_udp_timeout_gate(self.turn_udp_timeout_gate.clone());
+        .with_timeout_gate(self.turn_timeout_gate.clone());
 
         Ok(())
     }
@@ -916,7 +915,7 @@ where
 
             // mixdog: register before `poll_timeout` so a concurrent release cannot be missed.
             let udp_gate = self
-                .turn_udp_timeout_gate
+                .turn_timeout_gate
                 .as_ref()
                 .filter(|gate| gate.is_held())
                 .cloned();
