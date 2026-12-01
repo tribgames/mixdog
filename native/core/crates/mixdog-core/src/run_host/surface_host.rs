@@ -1003,12 +1003,14 @@ impl LeadSurfaceHost {
                 continue;
             }
             let cwd = header.get("cwd").and_then(Value::as_str).map_or_else(|| s.cwd.clone(), PathBuf::from);
+            // Read before the live tools: a connect that settles in between leaves a list read while it was connecting.
+            let connecting = header_scope(&header).is_some_and(|scope| !s.scopes.first_connect_settled(scope));
             let live: Vec<Value> = s.mcp.tools(header_scope(&header), &cwd).iter().map(tool_doc).collect();
             // A scope on its first connect has not said what is connected: a tool the session held whose server is still
             // starting is not one that left, so the stored surface stands and the reconcile waits for the boundary after
             // the connect settled. A session that holds nothing of a starting server follows the servers as they arrive.
             let initial = first_turn && truthy(header.get("deferredInitialRefreshPending"));
-            if !initial && header_scope(&header).is_some_and(|scope| !s.scopes.first_connect_settled(scope)) {
+            if !initial && connecting {
                 let connected: HashSet<String> = live.iter().map(tool_name).collect();
                 if super::mcp_fold::connected_before(&Value::Object(header.clone())).iter().any(|held| !connected.contains(held)) {
                     return Ok(header);

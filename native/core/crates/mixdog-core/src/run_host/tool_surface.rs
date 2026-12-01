@@ -744,14 +744,7 @@ impl ToolSurface<'_> {
         if as_stored {
             // A resume lists the tools of the servers connected at that moment ahead of the stored ones: tools the
             // usage order does not tell apart keep the order the session held them in, so its prefix stands.
-            let held: HashMap<String, usize> = session
-                .get("deferredToolCatalog")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .enumerate()
-                .map(|(at, tool)| (tool_name(tool), at))
-                .collect();
+            let held: HashMap<String, usize> = self.catalog_union(session).iter().enumerate().map(|(at, tool)| (tool_name(tool), at)).collect();
             catalog.sort_by_key(|tool| held.get(&tool_name(tool)).copied().unwrap_or(usize::MAX));
             catalog = sorted_catalog_by_measured_usage(catalog);
         }
@@ -1373,7 +1366,18 @@ mod tests {
         let held = [tool("mcp__a__one"), tool("mcp__b__two"), tool("read"), tool("visualize")];
         let mut session = json!({ "provider": "anthropic", "model": "smoke", "toolSpec": "full", "tools": held });
         surface.apply(&mut session, "lead", &[], &ApplyOptions::default());
-        let stored = names(&session);
+        // Tools that arrived after the first turn are held in the late catalog only.
+        session["deferredLateToolCatalog"] = json!([tool("mcp__c__late"), tool("mcp__d__late")]);
+        let mut both = session.clone();
+        both["tools"] = json!([tool("mcp__a__one"), tool("mcp__b__two"), tool("mcp__c__late"), tool("mcp__d__late"), tool("read"), tool("visualize")]);
+        surface.restore(&mut both, "lead", &[], &ApplyOptions::default());
+        let stored = names(&both);
+        assert_eq!(stored.len(), 6, "{stored:?}");
+
+        let mut resumed = session.clone();
+        resumed["tools"] = json!([tool("mcp__d__late"), tool("read"), tool("visualize")]);
+        surface.restore(&mut resumed, "lead", &[], &ApplyOptions::default());
+        assert_eq!(names(&resumed), stored, "with the late catalog's servers partly connected");
 
         let mut resumed = session.clone();
         resumed["tools"] = json!([tool("mcp__b__two"), tool("read"), tool("visualize")]);
