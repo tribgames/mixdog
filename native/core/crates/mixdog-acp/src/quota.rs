@@ -5,10 +5,11 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+use std::sync::Mutex;
+use std::sync::Weak;
 
 use mixdog_core_api::domain::common::AbsPath;
+use mixdog_rt::TaskClass;
 use serde_json::Value;
 use serde_json::json;
 
@@ -20,24 +21,30 @@ use crate::session::AgentSession;
 use crate::session::Open;
 use crate::session::Program;
 use crate::session::not_offered;
+use crate::shared::SharedServer;
 
 /// What the agent is told when it calls a Mixdog tool or asks a permission on the quota session: it runs no turn.
 const NO_TURN: &str = "This session only reads the account's quota.";
 
-/// The quota session while a read holds it: a read that ends without the agent's answer leaves a prompt open on the
-/// session, so the session is ended rather than asked again.
-struct Asking {
-    session: Option<Arc<AgentSession>>,
+/// The quota session while a read holds it. It goes back to be kept when the read ends, whatever it read: ending a
+/// session on a server that closes none stops that server from taking the sessions after it. Only a read that ends
+/// with its command sent and unanswered ends the session, which cannot be asked again with a prompt open on it.
+struct Asking<'a> {
+    kept: &'a mut Option<Arc<AgentSession>>,
+    session: Arc<AgentSession>,
+    open: bool,
     prompt: Option<u64>,
 }
 
-impl Drop for Asking {
+impl Drop for Asking<'_> {
     fn drop(&mut self) {
-        if let Some(session) = self.session.take() {
+        if self.open {
             if self.prompt.is_some() {
-                session.cancel(self.prompt);
+                self.session.cancel(self.prompt);
             }
-            session.end();
+            self.session.end();
+        } else {
+            *self.kept = Some(self.session.clone());
         }
     }
 }
@@ -45,48 +52,68 @@ impl Drop for Asking {
 /// Marks a server as one that is not asked the quota, unless disarmed: a server that does not list the command, or
 /// lists nothing while the read waits, would hand the text to its model.
 struct Unlisted<'a> {
-    unread: &'a AtomicUsize,
-    server: usize,
+    unread: &'a Mutex<Weak<SharedServer>>,
+    server: Weak<SharedServer>,
     armed: bool,
 }
 
 impl Drop for Unlisted<'_> {
     fn drop(&mut self) {
         if self.armed {
-            self.unread.store(self.server, Ordering::SeqCst);
+            *lock(self.unread) = self.server.clone();
         }
     }
 }
 
 impl Agents {
+    /// A session left `server`: the quota session kept on it is ended once it is the last one there, so the server
+    /// ends as it would with no quota read of it. A read under way is waited for first.
+    pub(crate) fn release_quota(self: &Arc<Self>, server: &Arc<SharedServer>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let (agents, server) = (self.clone(), server.clone());
+        drop(mixdog_rt::spawn("acp.quota.release", TaskClass::Work, async move {
+            let mut kept = agents.quota.lock().await;
+            if kept.as_ref().is_some_and(|session| session.on_server(&server) && !server.serves_besides(Some(&session.session_id)))
+                && let Some(session) = kept.take()
+            {
+                session.end();
+            }
+        }));
+    }
+
     /// The quota as `preset`'s running server answers its slash command `command`, in the shape of the CLI's report
     /// (`command.data`). `None`: the server is not asked (it is not running, serves no other session, or is one that
     /// did not answer with a quota report before), or its answer was no quota report.
     pub(crate) async fn asked_report(self: &Arc<Self>, preset: &AgentPreset, command: &str) -> Option<Value> {
         let mut kept = self.quota.lock().await;
-        let lease = self.lease_shared(&preset.id)?;
-        let server = lease.server().clone();
-        let mark = Arc::as_ptr(&server) as usize;
+        let server = self.running_shared(&preset.id);
         let held = match kept.take() {
-            Some(session) if !session.gone().is_cancelled() && session.on_server(&server) => Some(session),
+            Some(session) if !session.gone().is_cancelled() && server.as_ref().is_some_and(|server| session.on_server(server)) => Some(session),
             Some(session) => {
                 session.end();
                 None
             }
             None => None,
         };
-        if self.quota_unread.load(Ordering::SeqCst) == mark || !server.serves_besides(held.as_ref().map(|session| session.session_id.as_str())) {
+        let server = server?;
+        if !server.serves_besides(held.as_ref().map(|session| session.session_id.as_str())) {
             if let Some(session) = held {
                 session.end();
             }
             return None;
         }
+        let mark = Arc::downgrade(&server);
+        if lock(&self.quota_unread).ptr_eq(&mark) {
+            *kept = held;
+            return None;
+        }
         let session = match held {
-            Some(session) => {
-                drop(lease);
-                session
-            }
+            // The kept session is asked on a server that takes no new one as well.
+            Some(session) => session,
             None => {
+                let lease = server.lease()?;
                 let program = lock(&self.slots).get(&preset.id).and_then(|slot| slot.program.clone()).unwrap_or_else(|| Program::at(preset.command.clone()));
                 let cwd = AbsPath::new(self.parts.probe_cwd.clone())?;
                 let open = Open {
@@ -110,15 +137,16 @@ impl Agents {
                 }
             }
         };
-        let mut asking = Asking { session: Some(session.clone()), prompt: None };
+        let mut asking = Asking { kept: &mut kept, session: session.clone(), open: false, prompt: None };
         let Ok(_in_use) = session.try_enter_use() else { return None };
-        let mut unlisted = Unlisted { unread: &self.quota_unread, server: mark, armed: true };
+        let mut unlisted = Unlisted { unread: &self.quota_unread, server: mark.clone(), armed: true };
         if !session.lists_command(command).await {
             return None;
         }
         unlisted.armed = false;
         let (waiting, mut stream) = session.attach(true);
         let mut queue: VecDeque<Incoming> = waiting.into();
+        asking.open = true;
         let prompt = session.prompt(vec![json!({ "type": "text", "text": format!("/{command}") })]).await.ok()?;
         asking.prompt = Some(prompt);
         let mut said = String::new();
@@ -150,19 +178,16 @@ impl Agents {
                 Incoming::Notification { .. } | Incoming::Response { .. } => {}
             }
         };
-        asking.prompt = None;
+        (asking.open, asking.prompt) = (false, None);
         session.detach_quiet(stream).await;
         if let Err(error) = answer {
             tracing::warn!("[usage] {}'s server did not answer /{command}: {}", preset.label, error.message);
             return None;
         }
         match report_of(&said) {
-            Ok(report) => {
-                *kept = asking.session.take();
-                Some(report)
-            }
+            Ok(report) => Some(report),
             Err(why) => {
-                self.quota_unread.store(mark, Ordering::SeqCst);
+                *lock(&self.quota_unread) = mark;
                 tracing::warn!("[usage] {}'s server answered /{command} with no quota report ({why}); it is not asked again", preset.label);
                 None
             }
@@ -182,23 +207,19 @@ pub(crate) fn report_of(said: &str) -> Result<Value, String> {
         let Some(item) = line.strip_prefix("- **") else { continue };
         let (label, rest) = item.split_once("**").ok_or_else(|| format!("an unclosed name in {line:?}"))?;
         if !indented {
-            let id = if label.contains("Gemini") {
-                "gemini"
-            } else if label.contains("Claude") {
-                "3p"
-            } else {
-                return Err(format!("an unknown group {label:?}"));
+            let id = match label {
+                "Gemini Models" => "gemini",
+                "Claude and GPT models" => "3p",
+                _ => return Err(format!("an unknown group {label:?}")),
             };
             groups.push((label.to_owned(), id, Vec::new()));
             continue;
         }
         let label = label.trim_end_matches(':');
-        let window = if label.starts_with("Weekly") {
-            "weekly"
-        } else if label.starts_with("Five Hour") {
-            "5h"
-        } else {
-            return Err(format!("an unknown limit {label:?}"));
+        let window = match label {
+            "Weekly Limit Remaining" => "weekly",
+            "Five Hour Limit Remaining" => "5h",
+            _ => return Err(format!("an unknown limit {label:?}")),
         };
         let (_, id, buckets) = groups.last_mut().ok_or_else(|| format!("a limit outside a group: {line:?}"))?;
         let rest = rest.trim();
@@ -282,6 +303,8 @@ mod tests {
             "### Quota Limits\n- **Gemini Models**\n  - **Weekly Limit Remaining:** 120% remaining",
             "### Quota Limits\n- **Gemini Models**\n  - **Weekly Limit Remaining:** 10% remaining (resets soon)",
             "### Quota Limits\n- **Gemini Models**\n  - **Daily Limit Remaining:** 10% remaining",
+            "### Quota Limits\n- **Gemini example**\n  - **Weekly disk space:** 0% remaining",
+            "### Quota Limits\n- **Gemini Models**\n  - **Weekly disk space:** 0% remaining",
         ] {
             assert!(report_of(said).is_err(), "{said:?}");
         }

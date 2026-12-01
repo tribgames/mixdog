@@ -347,9 +347,8 @@ pub struct Agents {
     pub(crate) account_changed: OnceLock<Arc<AccountTold>>,
     /// The session the quota is asked on ([`crate::quota`]), between reads; held while one read runs.
     pub(crate) quota: tokio::sync::Mutex<Option<Arc<AgentSession>>>,
-    /// The running server (its address) that does not answer the quota command with a quota report: it is not sent
-    /// it again; 0 for none.
-    pub(crate) quota_unread: std::sync::atomic::AtomicUsize,
+    /// The server that does not answer the quota command with a quota report: it is not sent it again.
+    pub(crate) quota_unread: Mutex<std::sync::Weak<crate::shared::SharedServer>>,
     /// Starts the turn of a reply the agent began on its own; bound once the sessions exist.
     wake: OnceLock<Arc<Wake>>,
     /// The sessions' tools, handed to every agent started once they are bound; unbound, an agent is handed none.
@@ -438,7 +437,7 @@ impl Agents {
             sign_in_answers: tokio::sync::Notify::new(),
             account_changed: OnceLock::new(),
             quota: tokio::sync::Mutex::default(),
-            quota_unread: std::sync::atomic::AtomicUsize::new(0),
+            quota_unread: Mutex::default(),
             wake: OnceLock::new(),
             tools: OnceLock::new(),
             cancel_close_grace_ms: AtomicU64::new(CANCEL_CLOSE_GRACE.as_millis() as u64),

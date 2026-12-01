@@ -518,6 +518,9 @@ impl SharedServer {
             self.begin_retirement();
             return;
         }
+        if held && let Some(agents) = self.agents.upgrade() {
+            agents.release_quota(self);
+        }
         let silent = already_retired || self.agents.upgrade().is_some_and(|agents| agents.stopping.load(Ordering::SeqCst));
         if !silent && prompted {
             self.connection.tell_now("session/cancel", json!({ "sessionId": session.session_id }));
@@ -903,6 +906,14 @@ impl Agents {
             self.track_stop(mixdog_rt::spawn("acp.shared.retire", TaskClass::Work, closed));
         }
         self.reopen_held(server);
+    }
+
+    /// `preset_id`'s shared server while it runs, whether or not it takes more sessions.
+    pub(crate) fn running_shared(&self, preset_id: &str) -> Option<Arc<SharedServer>> {
+        match lock(&self.shared).get(preset_id) {
+            Some(SharedSlot::Running(server)) => Some(server.clone()),
+            _ => None,
+        }
     }
 
     /// `preset_id`'s shared server while it runs and takes sessions, held open as an open of a session on it holds it.

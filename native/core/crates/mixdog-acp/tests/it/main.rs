@@ -5979,6 +5979,29 @@ async fn a_running_official_server_is_asked_the_quota_in_place_of_a_run_of_the_c
     assert_eq!(world.logged("session/new"), 3, "the CLI's check, the thread's session and one for the quota: {:?}", world.log());
 }
 
+/// The official server closes no session, so it takes no new one once a session left it: the quota is still its answer
+/// on the session kept for it, with no run of the CLI. That session ends with the server's last other session, so the
+/// server exits as it would with no quota read of it.
+#[tokio::test]
+async fn the_quota_session_is_asked_after_a_session_left_and_ends_with_the_servers_last() {
+    let world = World::of(&["antigravity", "antigravity-cli"], &[], |_, _| {});
+    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
+    assert!(matches!(within("official look", world.agents.look(&world.preset)).await, Some(Readiness::Ready { .. })));
+    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
+    let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
+    world.answer_in(&a, &world.cwd(), "whoami").await;
+    world.answer_in(&b, &world.cwd(), "whoami").await;
+    let server = world.agents.running(&a).expect("a's agent").connection.clone();
+    within("the server's answer", world.agents.usage(&cli)).await.expect("the server is asked").expect("the report");
+
+    world.agents.release(&b);
+    within("the server's answer", world.agents.usage(&cli)).await.expect("the server is asked").expect("the report");
+    assert_eq!((world.logged("usage"), world.logged("usage prompt")), (0, 2), "the CLI's report was not run: {:?}", world.log());
+
+    world.agents.release(&a);
+    within("the server's exit", server.exited().cancelled()).await;
+}
+
 /// A server that does not list the command is never sent its text, which its model would be handed: the CLI reports.
 #[tokio::test]
 async fn a_server_that_lists_no_usage_command_is_not_asked_the_quota() {

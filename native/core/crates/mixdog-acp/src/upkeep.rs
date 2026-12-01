@@ -1512,8 +1512,13 @@ impl Agents {
     }
 
     fn tell(&self, preset_id: &str, event: AccountEvent) {
-        if let Some(told) = self.account_changed.get() {
-            told(preset_id, event);
+        let Some(told) = self.account_changed.get() else { return };
+        told(preset_id, event);
+        // The quota a server answers is kept under the preset that asks it there: that reading is of this account too.
+        if event != AccountEvent::Askable {
+            for owner in self.parts.presets.iter().filter(|other| other.usage_server.as_ref().is_some_and(|server| server.preset_id == preset_id)) {
+                told(&owner.id, event);
+            }
         }
     }
 
@@ -1602,8 +1607,15 @@ impl Agents {
             {
                 target.usage_reads.push((read, cancel.clone()));
             }
+            // A read the server answers ends with that server's account as well.
+            if let Some((server, _)) = server
+                && let Some(asked) = slots.get_mut(&server.id)
+            {
+                asked.usage_reads.push((read, cancel.clone()));
+            }
             (program, restrict_children, server, starting)
         };
+        let asked_preset = server.map(|(server, _)| server.id.as_str());
         let mut full_args = program.args;
         full_args.extend(args.iter().cloned());
         let launch = Launch {
@@ -1634,13 +1646,10 @@ impl Agents {
         };
         {
             let mut slots = lock(&self.slots);
-            if let Some(slot) = slots.get_mut(&source.id) {
-                slot.usage_reads.retain(|(id, _)| *id != read);
-            }
-            if source.id != preset.id
-                && let Some(slot) = slots.get_mut(&preset.id)
-            {
-                slot.usage_reads.retain(|(id, _)| *id != read);
+            for id in [Some(source.id.as_str()), Some(preset.id.as_str()), asked_preset].into_iter().flatten() {
+                if let Some(slot) = slots.get_mut(id) {
+                    slot.usage_reads.retain(|(id, _)| *id != read);
+                }
             }
         }
         answered
