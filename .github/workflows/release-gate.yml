@@ -2407,8 +2407,8 @@ jobs:
   #
   # `mixdogd-linux` builds on the project's own runner (`mixdog-pc-linux`, core-select.mjs `mixdogd_matrix_linux`) on pushes
   # and non-fork runs while that runner is online and not already used by `core-build-linux` (keeping its build folder across
-  # runs as `core-build-linux` does); `mixdogd-windows` stays on `windows-2022` so the PC's Windows side is free for
-  # `mixdogd-build.yml` on `mixdog-pc2`. On GitHub-hosted runners each restores its own `mixdogd-deps-<os>-*` cache first
+  # runs as `core-build-linux` does); `mixdogd-windows` stays on `windows-2022`: the PC's Windows side builds the archive
+  # (`mixdog-pc`) and `mixdogd-build.yml` (`mixdog-pc2`). On GitHub-hosted runners each restores its own `mixdogd-deps-<os>-*` cache first
   # (falling back to `core-deps-<os>-*`) and saves pruned third-party dependencies on `main` under `mixdogd-deps-<os>-*` so no
   # `core-build` or `core-doctests` job can ever take a partial entry as a hit.
   #
