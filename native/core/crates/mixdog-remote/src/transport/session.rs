@@ -496,6 +496,8 @@ impl TransportSession {
                 });
                 if !matched {
                     c.peer_closed(connection_id, CloseReason::FingerprintMismatch);
+                } else {
+                    c.peer_connected(connection_id);
                 }
             }
             CarrierEvent::Open { max_message_size, pair } => {
