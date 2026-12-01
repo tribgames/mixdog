@@ -72,6 +72,8 @@ fn a_session_title_is_one_clean_line_clipped_at_a_word() {
     assert_eq!(compact_session_title("  \"Fix the login redirect\".  "), "Fix the login redirect");
     assert_eq!(compact_session_title("<think>planning</think>\nFix login"), "Fix login");
     assert_eq!(compact_session_title(""), "");
+    assert_eq!(compact_session_title("<br>"), "");
+    assert_eq!(compact_session_title("<BR/>\nFix login<br>details"), "Fix login");
     assert_eq!(compact_session_title("Implement the new billing dashboard for enterprise customers"), "Implement the new billing…");
 }
 
