@@ -1961,12 +1961,15 @@ function rendererDiagnosticListener(
 function installRendererCrashRecovery(
   window: BrowserWindow,
   reloadRenderer: () => void,
-  followsStorageLoss: () => boolean
+  followsStorageLoss: () => boolean,
+  /** Whether this end is the one the user asked for to reload a hung interface, asked once: it is no failure to count. */
+  followsReloadRequest: () => boolean
 ): void {
   let rendererFailureTimes: number[] = [];
   let rendererRecoveryPromptOpen = false;
   window.webContents.on('render-process-gone', (_event, details) => {
-    if (followsStorageLoss()) {
+    const requested = followsReloadRequest();
+    if (followsStorageLoss() || requested) {
       reloadRenderer();
       return;
     }
@@ -2011,11 +2014,11 @@ function installRendererCrashRecovery(
 
 /** A window whose renderer stopped answering says so: the user reloads the interface or keeps waiting, and the prompt goes
  *  when the renderer answers again. The reload ends the hung renderer, which the crash recovery then reloads. */
-function installRendererHangPrompt(window: BrowserWindow): void {
+function installRendererHangPrompt(window: BrowserWindow, reloadRequested: () => void): void {
   let open: AbortController | null = null;
   window.on('unresponsive', () => {
     // A renderer paused in the developer tools is not hung.
-    if (open || quitAfterDispose || window.isDestroyed() || window.webContents.isDevToolsOpened()) return;
+    if (open || quitApproved || quitAfterDispose || window.isDestroyed() || window.webContents.isDevToolsOpened()) return;
     const prompt = new AbortController();
     open = prompt;
     void dialog
@@ -2033,6 +2036,7 @@ function installRendererHangPrompt(window: BrowserWindow): void {
       .then(({ response }) => {
         if (response !== 0 || prompt.signal.aborted || window.isDestroyed() || window.webContents.isDestroyed()) return;
         diagnostics?.write('renderer-unresponsive-reload');
+        reloadRequested();
         window.webContents.forcefullyCrashRenderer();
       })
       .catch(() => {})
@@ -2623,7 +2627,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
   });
   pinShellZoom(window);
   const reloadRenderer = () => {
-    if (quitAfterDispose || window.isDestroyed() || window.webContents.isDestroyed()) return;
+    if (quitApproved || quitAfterDispose || window.isDestroyed() || window.webContents.isDestroyed()) return;
     window.webContents.reload();
   };
   const localStorageRescue = createLocalStorageRescue({
@@ -2664,8 +2668,15 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
   installDefaultContextMenu(window.webContents);
 
   installRendererLoadDiagnostics(window, local, startupStartedAt, () => presentation);
-  installRendererCrashRecovery(window, reloadRenderer, localStorageRescue.exited);
-  installRendererHangPrompt(window);
+  let hangReloadRequested = false;
+  installRendererCrashRecovery(window, reloadRenderer, localStorageRescue.exited, () => {
+    const requested = hangReloadRequested;
+    hangReloadRequested = false;
+    return requested;
+  });
+  installRendererHangPrompt(window, () => {
+    hangReloadRequested = true;
+  });
 
   installNavigationGuards(window, isAllowedNavigation);
   const presentation = createWindowPresentation(
