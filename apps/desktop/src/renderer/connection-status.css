@@ -29,9 +29,6 @@ html[data-mixdog-mobile-tabs] .conn-link-stack {
   align-items: center;
   pointer-events: auto;
 }
-.conn-link-banner[data-state="lost"] {
-  box-shadow: inset 3px 0 0 var(--mx-danger);
-}
 .conn-link-copy {
   min-width: 0;
   flex: 1;
@@ -59,9 +56,6 @@ html[data-mixdog-mobile-tabs] .conn-link-stack {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.conn-link-notice[data-tone="error"] {
-  box-shadow: inset 3px 0 0 var(--mx-danger);
 }
 /* The composer takes no input while the server window's link is down. */
 html[data-connection-down] .composer {
