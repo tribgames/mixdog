@@ -161,7 +161,7 @@ impl ExitWatch {
         // SAFETY: plain syscall.
         match owned(unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0) } as libc::c_int) {
             Ok(fd) => Ok(Some(fd)),
-            // EINVAL, or ENOENT since Linux 6.15: the number now names a thread that is not its process's first, which the
+            // EINVAL, or ENOENT since Linux 6.16: the number now names a thread that is not its process's first, which the
             // identified process, a process's first thread, was; it has exited and the number was given out again.
             Err(error) if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EINVAL | libc::ENOENT)) => Ok(None),
             Err(error) => Err(error),
