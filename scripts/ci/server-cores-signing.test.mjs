@@ -131,6 +131,15 @@ test('a release uploads the signed set’s bundles to its draft after checking t
   const checks = at(/verify-staged-package\.mjs --server-set=server-cores-in/);
   const uploads = at(/upload-release-assets\.sh server-cores-in\/mixdog-server-\*\.tgz/);
   assert.ok(job.steps.indexOf(takes) < checks && checks >= 0 && checks < uploads, 'the bundles are checked before they are uploaded');
+  // The packages carry the manifest alone, so the bundles are held to the run's own mixdogd builds here, once.
+  const stages = job.steps.findIndex((step) => step.uses === './.github/actions/stage-mixdogd');
+  const built = at(/stage-core\.mjs --servers-only --server-cores=server-cores-in/);
+  assert.equal(job.steps[stages].with.pattern, 'mixdogd-*-{linux-gnu,apple-darwin}');
+  assert.ok(stages >= 0 && stages < built && built < uploads, 'each bundle is the mixdogd of this run before it is uploaded');
+  const pack = load('desktop-package.yml').jobs.package.steps;
+  const manifest = pack.find((step) => step.uses?.startsWith('actions/download-artifact@') && step.with.path === 'server-cores-in');
+  assert.deepEqual(producersOf(manifest.with.name, inputs), [producersOf('server-cores', inputs)[0]], 'from the job that checked the set');
+  assert.ok(pack.some((step) => /stage-core\.mjs .*--server-manifest=server-cores-in/.test(step.run ?? '')));
   assert.equal(job.steps[uploads].env.RELEASE_ID, '${{ needs.prepare-github-release.outputs.release_id }}');
   assert.equal(job.outputs.manifest, '${{ steps.manifest.outputs.manifest }}');
   assert.match(job.steps.find((step) => step.id === 'manifest').run, /server-cores-in\/servers\.json/);

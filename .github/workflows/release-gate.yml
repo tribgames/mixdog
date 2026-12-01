@@ -2270,8 +2270,13 @@ jobs:
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
             native/core/target
           key: core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          # Last, the dev daemon's dependencies (mixdogd-linux, mixdogd-windows): nearly all of this build's third-party
+          # packages, and the only entry a system has whose archive no push builds (run 46555708836: the Windows archive found
+          # none and compiled 924 dependency units, 74 of its 190 CPU minutes). By prefix only, never an exact hit, so this
+          # build still writes its own entry where it may.
           restore-keys: |
             core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
+            mixdogd-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       - uses: ./.github/actions/install-nextest
       # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
       - name: Empty the kept build folder when the compiler changed (the project's own machine)
@@ -2456,8 +2461,9 @@ jobs:
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # A hosted runner's entry only: the project's own machine keeps its registry and build folder on disk. Uses its own
-      # `mixdogd-deps-linux-*` key family (never restorable by `core-build` or `core-doctests`, which require full-workspace
-      # `core-deps-*` entries) and falls back to `core-deps-linux-*` when no `mixdogd-deps-linux-*` entry exists.
+      # `mixdogd-deps-linux-*` key family (never an exact hit for `core-build` or `core-doctests`, whose own entries are the
+      # full-workspace `core-deps-*`; `core-build` falls back to it by prefix) and falls back to `core-deps-linux-*` when no
+      # `mixdogd-deps-linux-*` entry exists.
       - name: Resolve the version-neutral Cargo cache key
         id: cargo-key
         if: runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true'
@@ -2587,8 +2593,9 @@ jobs:
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # A hosted runner's entry only: the project's own machine keeps its registry and build folder on disk. Uses its own
-      # `mixdogd-deps-windows-*` key family (never restorable by `core-build` or `core-doctests`, which require full-workspace
-      # `core-deps-*` entries) and falls back to `core-deps-windows-*` when no `mixdogd-deps-windows-*` entry exists.
+      # `mixdogd-deps-windows-*` key family (never an exact hit for `core-build` or `core-doctests`, whose own entries are the
+      # full-workspace `core-deps-*`; `core-build` falls back to it by prefix) and falls back to `core-deps-windows-*` when no
+      # `mixdogd-deps-windows-*` entry exists.
       - name: Resolve the version-neutral Cargo cache key
         id: cargo-key
         if: runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true'

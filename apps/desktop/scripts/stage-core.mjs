@@ -121,6 +121,7 @@ export async function stageHostCore({
  *   platform's binary is needed (an app built for the machine it is built on, not a release)
  * @param {boolean} [options.serversOnly]  build only the server set, no host core
  * @param {string} [options.prebuiltServerCores]  a server set another job built, taken in place of building one
+ * @param {string} [options.serverManifest]  the manifest alone of a set another job built and checked
  *
  * `.runtime/server-cores` is the server set: `servers.json` and, when this machine built the set, each server platform's
  * asset beside it, which the core of a development tree uploads from there. A package carries `servers.json` alone
@@ -138,6 +139,7 @@ export async function stageCore({
   hostOnly = false,
   serversOnly = false,
   prebuiltServerCores = null,
+  serverManifest = null,
 }) {
   const serversDir = join(runtimeDir, 'server-cores');
   await rm(serversDir, { recursive: true, force: true });
@@ -158,6 +160,7 @@ export async function stageCore({
 
   if (hostOnly) return null;
   if (prebuiltServerCores) return adoptServerCores({ source: prebuiltServerCores, serversDir, targetDir, version });
+  if (serverManifest) return takeServerManifest({ source: serverManifest, serversDir, version });
   // Every binary is checked, in manifest order, before any payload is built: a missing one is reported the same
   // way on every run, and no platform's build is left running after the staging has failed.
   const sources = [];
@@ -194,14 +197,7 @@ export async function stageCore({
  * signature added. Only the manifest is staged for the app: the bundles are release assets.
  */
 export async function adoptServerCores({ source, serversDir, targetDir, version }) {
-  let manifest;
-  try {
-    manifest = JSON.parse(await readFile(join(source, SERVER_MANIFEST_FILE), 'utf8'));
-  } catch (error) {
-    throw new Error(
-      `the prebuilt server cores in ${source} have no readable ${SERVER_MANIFEST_FILE}: ${error.code ?? error.message}`
-    );
-  }
+  const manifest = await prebuiltManifest(source);
   const problems = serverManifestProblems(manifest, { version });
   for (const [key, entry] of Object.entries(manifest.binaries ?? {})) {
     const target = SERVER_PLATFORM_TARGETS[key];
@@ -234,6 +230,30 @@ export async function adoptServerCores({ source, serversDir, targetDir, version 
   await mkdir(serversDir, { recursive: true });
   await copyFile(join(source, SERVER_MANIFEST_FILE), join(serversDir, SERVER_MANIFEST_FILE));
   return manifest;
+}
+
+/**
+ * Stages the manifest of a server set whose bundles this job does not hold: `source` holds `servers.json` alone. The job
+ * that has the bundles and every platform's mixdogd checked them against it ([`adoptServerCores`]); here the manifest
+ * is only required to be the one of a release of this version.
+ */
+export async function takeServerManifest({ source, serversDir, version }) {
+  const manifest = await prebuiltManifest(source);
+  const problems = serverManifestProblems(manifest, { version });
+  if (problems.length) throw new Error(`prebuilt server cores ${source} are refused:\n- ${problems.join('\n- ')}`);
+  await mkdir(serversDir, { recursive: true });
+  await copyFile(join(source, SERVER_MANIFEST_FILE), join(serversDir, SERVER_MANIFEST_FILE));
+  return manifest;
+}
+
+async function prebuiltManifest(source) {
+  try {
+    return JSON.parse(await readFile(join(source, SERVER_MANIFEST_FILE), 'utf8'));
+  } catch (error) {
+    throw new Error(
+      `the prebuilt server cores in ${source} have no readable ${SERVER_MANIFEST_FILE}: ${error.code ?? error.message}`
+    );
+  }
 }
 
 /** Why the signed macOS core in `bundle` is not `built`, or null when it is that program: the bundled binary is the one
@@ -269,7 +289,8 @@ if (invokedPath === import.meta.url) {
     // `--binary=<exe>`: the host core from any cargo build (the local deploy: no `<triple>` directory, no server
     // manifest). Without it the host core is read from `<target-dir>/<triple>/release`; `--host-only` there also leaves
     // out the server set, so the other platforms' binaries are not demanded. `--servers-only` builds the server set
-    // alone; `--server-cores=<set>` takes one another job built and stages its manifest.
+    // alone; `--server-cores=<set>` takes one another job built and stages its manifest; `--server-manifest=<dir>` stages
+    // the manifest of a set another job already checked that way, without the bundles.
     const binary = argument('binary');
     if (binary) {
       // Local deploy: the host core only, from `cargo build --release -p mixdog-cli -p mixdog-askpass` (no `<triple>` directory).
@@ -289,6 +310,7 @@ if (invokedPath === import.meta.url) {
         hostOnly: process.argv.includes('--host-only'),
         serversOnly: process.argv.includes('--servers-only'),
         prebuiltServerCores: argument('server-cores') ? resolve(argument('server-cores')) : null,
+        serverManifest: argument('server-manifest') ? resolve(argument('server-manifest')) : null,
       });
       console.log(
         manifest

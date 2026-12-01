@@ -510,6 +510,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write # upload the bundles to the hidden draft release
+      actions: read # the run's mixdogd artifacts
     outputs:
       manifest: ${{ steps.manifest.outputs.manifest }}
     steps:
@@ -529,6 +530,12 @@ jobs:
           path: server-cores-in
       - name: Check every bundle against the manifest, unpacked as the ssh install unpacks it
         run: node apps/desktop/scripts/verify-staged-package.mjs --server-set=server-cores-in
+      # Once for the release, where the bundles are: the packages carry the manifest alone (desktop-package.yml).
+      - uses: ./.github/actions/stage-mixdogd
+        with:
+          pattern: mixdogd-*-{linux-gnu,apple-darwin}
+      - name: Check that each bundle holds the mixdogd this run built for its platform
+        run: node apps/desktop/scripts/stage-core.mjs --servers-only --server-cores=server-cores-in
       - name: Upload the bundles to the hidden draft
         env:
           GH_TOKEN: ${{ github.token }}

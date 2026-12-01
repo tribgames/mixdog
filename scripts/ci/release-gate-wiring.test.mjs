@@ -258,8 +258,7 @@ test('release-gate.yml: only a push to main writes the Rust dependency cache', (
   }
 
   // mixdogd-linux and mixdogd-windows each save their pruned third-party cache on hosted main runs under their own
-  // mixdogd-deps-<os>-* key family (never restorable by core-build, core-doctests or any other job, exact or by prefix),
-  // restore that family first and fall back to core-deps-<os>-*
+  // mixdogd-deps-<os>-* key family, restore that family first and fall back to core-deps-<os>-*
   for (const os of ['linux', 'windows']) {
     const jobName = `mixdogd-${os}`;
     const mixdogdSteps = stepsOf(gate.jobs[jobName]);
@@ -282,23 +281,28 @@ test('release-gate.yml: only a push to main writes the Rust dependency cache', (
       restoreKeys.slice(1).some((line) => line.startsWith(`core-deps-${os}-`)),
       `${jobName} falls back to core-deps-${os}-*`
     );
+    // No other job can take the entry as an exact hit (a partial one that would stop it building and saving the rest).
+    // The archive builds alone (one list of steps, each its own system's entry) read it by prefix, after their own family:
+    // a system whose archive no push builds has no other entry.
+    const inFamily = (candidate) => {
+      const prefix = candidate.replace('${{ matrix.os }}', os).split('${{')[0];
+      return prefix.length === 0 || savedFamily.startsWith(prefix) || prefix.startsWith(savedFamily);
+    };
     for (const [otherName, otherJob] of Object.entries(gate.jobs)) {
       if (otherName === jobName) continue;
       for (const step of stepsOf(otherJob)) {
         if (!step.uses?.startsWith('actions/cache/restore@')) continue;
-        const candidates = [
-          step.with.key,
-          ...(step.with['restore-keys'] ?? '')
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter(Boolean),
-        ];
-        for (const candidate of candidates) {
-          const prefix = candidate.split('${{')[0];
-          assert.ok(
-            prefix.length > 0 && !savedFamily.startsWith(prefix) && !prefix.startsWith(savedFamily),
-            `${otherName} (${step.name ?? step.id}) could restore ${jobName} cache via ${candidate}`
-          );
+        const fallbacks = (step.with['restore-keys'] ?? '')
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        assert.ok(!inFamily(step.with.key), `${otherName} (${step.name ?? step.id}) could take ${jobName} cache as its own`);
+        const reads = fallbacks.filter(inFamily);
+        if (otherName.startsWith('core-build-') && step.id === 'deps') {
+          assert.deepEqual(reads, [fallbacks.at(-1)], `${otherName} reads ${jobName} cache last, after its own family`);
+          assert.ok(fallbacks.length > 1 && fallbacks[0].startsWith('core-deps-'));
+        } else {
+          assert.deepEqual(reads, [], `${otherName} (${step.name ?? step.id}) could restore ${jobName} cache`);
         }
       }
     }

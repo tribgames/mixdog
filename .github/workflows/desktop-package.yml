@@ -558,23 +558,24 @@ jobs:
           # Git Bash's /d/a/... form is not a path node can open.
           if command -v cygpath > /dev/null; then helper=$(cygpath -m "$helper"); fi
           echo "MIXDOG_TREE_HELPER=$helper" >> "$GITHUB_ENV"
-      # The release's mixdogd for this package's target and the four server targets (mixdogd-build.yml, called by
-      # release.yml), laid out where stage-core.mjs takes them, and the four
-      # server bundles built once for the whole run (server-cores-build.yml).
-      # electron-builder packs .runtime/core (this app's core) and the manifest
-      # .runtime/server-cores/servers.json as extraResources; the bundles are
-      # release assets the SSH install fetches against that manifest.
+      # The release's mixdogd for this package's target (mixdogd-build.yml, called by release.yml), laid out where
+      # stage-core.mjs takes it, and the manifest of the four server bundles built once for the whole run
+      # (server-cores-build.yml). electron-builder packs .runtime/core (this app's core) and the manifest
+      # .runtime/server-cores/servers.json as extraResources; the bundles are release assets the SSH install fetches
+      # against that manifest. A package takes neither the bundles nor the other platforms' mixdogd: the job that uploads
+      # the bundles checks them against the manifest and against every mixdogd of the run (release.yml
+      # server-bundle-assets), and publish waits for it.
       - uses: ./.github/actions/stage-mixdogd
         with:
-          pattern: ${{ inputs.platform == 'win32' && 'mixdogd-*' || 'mixdogd-*-{linux-gnu,apple-darwin}' }}
-      - name: Download the server bundles
+          pattern: mixdogd-${{ steps.helper.outputs.target }}
+      - name: Download the server manifest
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: server-cores
+          name: server-cores-manifest
           path: server-cores-in
-      - name: Stage the cores (the app's own and the prebuilt server cores)
+      - name: Stage the cores (the app's own and the manifest of the server cores)
         shell: bash
-        run: node apps/desktop/scripts/stage-core.mjs --platform=${{ inputs.platform }} --arch=${{ inputs.arch }} --server-cores=server-cores-in
+        run: node apps/desktop/scripts/stage-core.mjs --platform=${{ inputs.platform }} --arch=${{ inputs.arch }} --server-manifest=server-cores-in
       - name: Select the fresh unpacked package output
         id: package-output
         shell: bash

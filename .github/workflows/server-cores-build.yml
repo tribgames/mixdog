@@ -322,3 +322,11 @@ jobs:
           path: server-cores
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
+      # The manifest of that set by itself: a package carries nothing else of it, and the bundles are hundreds of megabytes
+      # a packaging runner would download only to read this file.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: server-cores-manifest
+          path: server-cores/servers.json
+          if-no-files-found: error
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}

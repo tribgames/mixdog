@@ -302,3 +302,49 @@ test("server bundles built by another job are adopted only when they match this 
     /have no readable servers\.json/
   );
 });
+
+test('a package that holds only its own core stages the manifest of a checked server set', async () => {
+  const producerTargets = makeTempDirSync('stage-core-manifest-producer-targets');
+  const producerRuntime = makeTempDirSync('stage-core-manifest-producer');
+  builtTargets(producerTargets, Object.values(HOST_TARGETS));
+  const host = { platform: 'win32', arch: 'x64' };
+  const produced = await stageCore({
+    targetDir: producerTargets,
+    runtimeDir: producerRuntime,
+    version: '1.4.6',
+    host,
+    buildPayload: fakePayload(),
+    verifyPayload,
+    serversOnly: true,
+  });
+  // The packager has its own platform's core and the manifest: no other platform's mixdogd and no bundle.
+  const targetDir = makeTempDirSync('stage-core-manifest-targets');
+  builtTargets(targetDir, [HOST_TARGETS['win32-x64']]);
+  const source = makeTempDirSync('stage-core-manifest-source');
+  writeFileSync(join(source, 'servers.json'), readFileSync(join(producerRuntime, 'server-cores', 'servers.json')));
+  const packagerRuntime = makeTempDirSync('stage-core-manifest-packager');
+  const take = (overrides = {}) =>
+    stageCore({
+      targetDir,
+      runtimeDir: packagerRuntime,
+      version: '1.4.6',
+      host,
+      reportedVersion: () => '1.4.6',
+      buildPayload: async () => assert.fail('nothing is rebuilt'),
+      verifyPayload: async () => assert.fail('nothing is rebuilt'),
+      serverManifest: source,
+      ...overrides,
+    });
+  assert.deepEqual(await take(), produced);
+  assert.equal(readFileSync(join(packagerRuntime, 'core', 'mixdogd.exe'), 'utf8'), 'binary for x86_64-pc-windows-msvc');
+  assert.deepEqual(readdirSync(join(packagerRuntime, 'server-cores')), ['servers.json']);
+  assert.deepEqual(
+    readFileSync(join(packagerRuntime, 'server-cores', 'servers.json')),
+    readFileSync(join(source, 'servers.json'))
+  );
+  await assert.rejects(
+    take({ version: '1.4.7', reportedVersion: () => '1.4.7' }),
+    /it is version 1\.4\.6, the release is 1\.4\.7/
+  );
+  await assert.rejects(take({ serverManifest: join(source, 'nowhere') }), /have no readable servers\.json/);
+});
