@@ -505,24 +505,12 @@ export async function touchInstance(root, portOrName) {
   return { lease, status };
 }
 
-/** Assign a capture browser PID into a supervisor-owned OS Job Object tied to the caller PID. */
-export async function assignCaptureBrowser(lease, pid, { ownerPid = process.pid, profileDir = null } = {}) {
-  if (!lease || !Number.isInteger(pid) || pid <= 0) return false;
-  const res = await querySupervisor(lease, '/browser/assign', {
-    method: 'POST',
-    body: {
-      pid,
-      ...(Number.isInteger(ownerPid) && ownerPid > 0 ? { ownerPid } : {}),
-      ...(profileDir ? { profileDir } : {}),
-    },
-  });
-  return Boolean(res?.assigned);
-}
-
-/** Release a capture browser PID from the supervisor's active set after closing it. */
-export async function releaseCaptureBrowser(lease, pid) {
-  if (!lease || !Number.isInteger(pid) || pid <= 0) return;
-  await querySupervisor(lease, '/browser/release', { method: 'POST', body: { pid } });
+/** The DevTools endpoint of the instance's phone browser, which its supervisor starts with `command` on the first call
+ *  and keeps until the instance ends. */
+export async function phoneBrowserEndpoint(lease, command) {
+  const res = await querySupervisor(lease, '/browser/phone', { method: 'POST', body: { command } });
+  if (!res?.endpoint) throw new Error(`The supervisor of ${lease.name} started no phone browser with ${command.join(' ')}.`);
+  return res.endpoint;
 }
 
 /** Kill every process whose command line carries the instance directory (created at/after the lease) and its descendants. */

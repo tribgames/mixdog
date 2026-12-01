@@ -6,7 +6,7 @@
 // TTL expiry, owner-process exit, session scratch-dir removal, app exit, or /stop request.
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
-import { mkdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { registerHooks } from 'node:module';
 import { connect as netConnect, createServer as createNetServer } from 'node:net';
@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { createProcessGroup, getProcessCreationTimeMs, watchProcessExit } from './dev-isolated-job.mjs';
-import { cleanupStoppedInstance, instanceProcessIds, listProcesses, updateLeaseLastUsed } from './dev-isolated.mjs';
+import { cleanupStoppedInstance, updateLeaseLastUsed } from './dev-isolated.mjs';
 
 const MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -364,13 +364,13 @@ async function main() {
   let sessionWatcher = null;
   let lastUsedAt = Date.now();
   let shuttingDown = null;
-  const browserEntries = new Map();
+  let phoneBrowser = null;
   let activeRelaySockets = 0;
 
+  // The phone browser is not use by itself: a probe that drives it is attached to the app's CDP port meanwhile.
   const isBusy = () =>
     (cdpProxy?.activeClientCount() ?? 0) > 0 ||
     (cdpProxy?.activeRequestCount() ?? 0) > 0 ||
-    browserEntries.size > 0 ||
     activeRelaySockets > 0;
 
   const statusPayload = () => ({
@@ -393,73 +393,71 @@ async function main() {
     expiresAt: new Date(Date.parse(startedAt) + ttlMs).toISOString(),
     ownerPid,
     sessionId,
-    browsers: [...browserEntries.keys()],
   });
 
-  function cleanupBrowserEntry(entry, { terminateJob = false, persist = true } = {}) {
-    if (!entry || entry.cleaned) return Promise.resolve();
-    entry.cleaned = true;
-    browserEntries.delete(entry.pid);
-    entry.browserWatch.cancel();
-    entry.ownerWatch.cancel();
-    if (entry.browserJob) {
-      if (terminateJob) entry.browserJob.terminate();
-      else entry.browserJob.close();
-    }
-    if (terminateJob && entry.profileDir && insideDir(entry.profileDir, join(instanceDir, 'capture-profiles'))) {
-      import('node:fs/promises')
-        .then(({ rm }) => rm(entry.profileDir, { recursive: true, force: true }))
-        .catch(() => {});
-    }
-    return markActivityEnd({ persist });
+  /**
+   * The instance's one phone browser, started by `command` on the first call and kept until the instance ends: a probe
+   * attaches to its DevTools endpoint and detaches, and the profile keeps the pairing, so only the first probe launches
+   * and pairs. It is a child of this process inside the instance's Job Object, never of the probe that asked.
+   */
+  function phoneBrowserEndpoint(command) {
+    phoneBrowser ??= startPhoneBrowser(command).catch((error) => {
+      phoneBrowser = null;
+      throw error;
+    });
+    return phoneBrowser;
   }
 
-  function registerCaptureBrowser(pid, captureOwnerPid, profileDir = null) {
-    if (!Number.isInteger(pid) || pid <= 0) return false;
-    if (browserEntries.has(pid)) return true;
-    // Give each capture browser its own supervisor-owned Job Object (KILL_ON_JOB_CLOSE):
-    // works even if the browser lives in a different parent job chain than appChild, terminates
-    // with the supervisor on crash/shutdown, and can be killed independently if its capture script dies.
-    const browserJob = createProcessGroup();
-    if (!browserJob.assign(pid)) {
-      browserJob.close();
-      return false;
-    }
-    // Also assign any helper children the browser already spawned before /browser/assign arrived.
-    try {
-      const browserCreated = getProcessCreationTimeMs(pid);
-      const ancestors = new Map([[pid, browserCreated]]);
-      const descendants = instanceProcessIds(listProcesses(), {
-        ancestors,
-        needle:
-          profileDir && insideDir(profileDir, join(instanceDir, 'capture-profiles')) ? profileDir : undefined,
-        minCreatedAt: typeof browserCreated === 'number' ? browserCreated : undefined,
+  async function startPhoneBrowser([program, ...leading]) {
+    const profile = join(instanceDir, 'capture-profiles', 'phone');
+    await mkdir(profile, { recursive: true });
+    // Written by the browser once it listens: the port it chose, then the path of its browser endpoint.
+    const portFile = join(profile, 'DevToolsActivePort');
+    await rm(portFile, { force: true });
+    const child = spawn(
+      program,
+      [
+        ...leading,
+        '--headless=new',
+        `--user-data-dir=${profile}`,
+        '--remote-debugging-port=0',
+        '--no-first-run',
+        '--disable-gpu',
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--disable-sync',
+        '--mute-audio',
+        '--js-flags=--max-old-space-size=256',
+      ],
+      { windowsHide: true, stdio: 'ignore' }
+    );
+    if (child.pid) job.assign(child.pid);
+    const endpoint = await new Promise((resolveEndpoint, rejectEndpoint) => {
+      const watcher = watch(profile, (_event, file) => {
+        if (file === 'DevToolsActivePort') read();
       });
-      for (const childPid of descendants) browserJob.assign(childPid);
-    } catch {
-      // Best-effort adoption of pre-existing children; future children inherit browserJob automatically.
-    }
-    const entry = {
-      pid,
-      ownerPid: Number.isInteger(captureOwnerPid) && captureOwnerPid > 0 ? captureOwnerPid : null,
-      profileDir: typeof profileDir === 'string' && profileDir ? resolve(profileDir) : null,
-      browserJob,
-      browserWatch: { cancel() {} },
-      ownerWatch: { cancel() {} },
-      cleaned: false,
-    };
-    browserEntries.set(pid, entry);
-    // Observe browser exit directly so browserEntries shrinks even if /browser/release never arrives.
-    entry.browserWatch = watchProcessExit(pid, () => {
-      void cleanupBrowserEntry(entry, { terminateJob: false, persist: true });
+      const settle = (done, value) => {
+        watcher.close();
+        done(value);
+      };
+      function read() {
+        let lines;
+        try {
+          lines = readFileSync(portFile, 'utf8').split('\n');
+        } catch {
+          return;
+        }
+        if (/^\d+$/.test(lines[0] ?? '') && lines[1]?.startsWith('/'))
+          settle(resolveEndpoint, `ws://127.0.0.1:${lines[0]}${lines[1].trim()}`);
+      }
+      child.once('error', (error) => settle(rejectEndpoint, error));
+      child.once('exit', (code) => {
+        phoneBrowser = null;
+        settle(rejectEndpoint, new Error(`The phone browser exited (${code}) before it listened.`));
+      });
+      read();
     });
-    // Observe the capture process that launched this browser: if it dies mid-run, terminate the browser tree too.
-    if (entry.ownerPid && entry.ownerPid !== process.pid) {
-      entry.ownerWatch = watchProcessExit(entry.ownerPid, () => {
-        void cleanupBrowserEntry(entry, { terminateJob: true, persist: true });
-      });
-    }
-    return true;
+    return { pid: child.pid, endpoint };
   }
 
   let persistChain = Promise.resolve();
@@ -511,13 +509,6 @@ async function main() {
       disarmIdle();
       if (ttlTimer) clearTimeout(ttlTimer);
       ownerWatch.cancel();
-      for (const entry of [...browserEntries.values()]) {
-        entry.cleaned = true;
-        entry.browserWatch.cancel();
-        entry.ownerWatch.cancel();
-        entry.browserJob?.terminate();
-      }
-      browserEntries.clear();
       try {
         sessionWatcher?.close();
       } catch {
@@ -677,28 +668,17 @@ async function main() {
           res.end(JSON.stringify(statusPayload()));
           return;
         }
-        if (req.method === 'POST' && url.pathname === '/browser/assign') {
+        if (req.method === 'POST' && url.pathname === '/browser/phone') {
           const body = await readBodyJson(req);
-          const pid = Number(body?.pid);
-          const captureOwnerPid = Number(body?.ownerPid);
-          const profileDir = typeof body?.profileDir === 'string' ? body.profileDir : null;
-          const assigned = registerCaptureBrowser(pid, captureOwnerPid, profileDir);
-          if (assigned) await markActivityStart({ persist: true });
-          res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
-          res.end(JSON.stringify({ ok: true, assigned, pid }));
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/browser/release') {
-          const body = await readBodyJson(req);
-          const pid = Number(body?.pid);
-          const entry = Number.isInteger(pid) ? browserEntries.get(pid) : null;
-          if (entry) {
-            await cleanupBrowserEntry(entry, { terminateJob: false, persist: true });
-          } else {
-            await markActivityEnd({ persist: true });
+          const command = Array.isArray(body?.command) ? body.command.filter((part) => typeof part === 'string') : [];
+          if (command.length === 0) {
+            res.writeHead(400, { 'Content-Type': 'application/json', Connection: 'close' });
+            res.end(JSON.stringify({ error: 'command-required' }));
+            return;
           }
+          const browser = await phoneBrowserEndpoint(command);
           res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
-          res.end(JSON.stringify({ ok: true }));
+          res.end(JSON.stringify({ ok: true, ...browser }));
           return;
         }
         if (req.method === 'POST' && url.pathname === '/stop') {

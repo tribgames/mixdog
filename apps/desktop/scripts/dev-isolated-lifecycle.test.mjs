@@ -1058,71 +1058,65 @@ test('real supervisor shuts down unit and cleans files when session scratch dir 
   assert.equal(existsSync(leaseFile), false);
 });
 
-test('real supervisor terminates capture browser tree and resumes idle when capture owner is killed without /browser/release', async (t) => {
+test('real supervisor starts the phone browser once, keeps it for later probes without holding off idle, and ends it with the instance', async (t) => {
   if (process.platform !== 'win32') return;
   const root = await tempRoot(t);
   const { ready, exited, instanceDir, leaseFile, controlToken } = await spawnTestSupervisor(t, {
     root,
-    name: 'browser-owner-killed',
-    idleMs: 450,
+    name: 'phone-browser-kept',
   });
 
-  // Spawn a fake capture owner process and a fake capture browser process with a grandchild.
-  const captureOwner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-  const fakeBrowser = spawn(
-    process.execPath,
-    [
-      '-e',
-      "const { spawn } = require('child_process'); const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); console.log(g.pid); setInterval(() => {}, 1000);",
-    ],
-    { stdio: ['ignore', 'pipe', 'ignore'] }
+  // A browser stand-in: it writes the endpoint file a browser writes once it listens, and has a child of its own.
+  const standIn = join(root, 'browser-stand-in.cjs');
+  await writeFile(
+    standIn,
+    `const { spawn } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const profile = process.argv.find((arg) => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+writeFileSync(join(profile, 'DevToolsActivePort'), '4242\\n/devtools/browser/' + child.pid);
+setInterval(() => {}, 1000);
+`
   );
+  const phoneBrowser = async () => {
+    const res = await fetch(`http://127.0.0.1:${ready.controlPort}/browser/phone`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${controlToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: [process.execPath, standIn] }),
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const first = await phoneBrowser();
+  const childPid = Number(first.endpoint.split('/').at(-1));
   t.after(() => {
-    for (const p of [captureOwner, fakeBrowser]) {
+    for (const pid of [first.pid, childPid]) {
       try {
-        process.kill(p.pid, 'SIGKILL');
+        process.kill(pid, 'SIGKILL');
       } catch {
         // Already gone.
       }
     }
   });
-  const grandPid = await new Promise((resolve, reject) => {
-    fakeBrowser.stdout.once('data', (chunk) => resolve(Number(String(chunk).trim())));
-    fakeBrowser.once('error', reject);
-  });
-  t.after(() => {
-    try {
-      process.kill(grandPid, 'SIGKILL');
-    } catch {
-      // Already gone.
-    }
-  });
+  assert.equal(first.endpoint, `ws://127.0.0.1:4242/devtools/browser/${childPid}`);
+  assert.equal(isPidAlive(first.pid), true);
 
-  const assignRes = await fetch(`http://127.0.0.1:${ready.controlPort}/browser/assign`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${controlToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pid: fakeBrowser.pid, ownerPid: captureOwner.pid }),
-  });
-  assert.equal(assignRes.status, 200);
-  assert.equal((await assignRes.json()).assigned, true);
-
-  // While capture browser + owner run, idle shutdown stays paused past idleMs (450ms).
-  await new Promise((r) => setTimeout(r, 700));
-  const statusBusy = await fetch(`http://127.0.0.1:${ready.controlPort}/status`, {
+  // A later probe gets the same browser, and the browser alone is no use of the instance.
+  assert.deepEqual(await phoneBrowser(), first);
+  const status = await fetch(`http://127.0.0.1:${ready.controlPort}/status`, {
     headers: { Authorization: `Bearer ${controlToken}` },
   }).then((r) => r.json());
-  assert.equal(statusBusy.idlePaused, true);
-  assert.deepEqual(statusBusy.browsers, [fakeBrowser.pid]);
+  assert.equal(status.idlePaused, false);
 
-  // Kill the capture owner mid-run WITHOUT sending /browser/release:
-  // supervisor must terminate fakeBrowser + grandchild immediately and then shut down on idle timeout!
-  captureOwner.kill('SIGKILL');
-  const browserGone = new Promise((resolve) => fakeBrowser.once('exit', resolve));
-  await browserGone;
-  assert.equal(isPidAlive(grandPid), false, 'browser grandchild must terminate with its sub-job');
-
-  const code = await exited;
-  assert.equal(code, 0);
+  const stopped = await fetch(`http://127.0.0.1:${ready.controlPort}/stop`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${controlToken}` },
+  });
+  assert.equal(stopped.status, 200);
+  assert.equal(await exited, 0);
+  assert.equal(isPidAlive(first.pid), false, 'the browser ends with the instance');
+  assert.equal(isPidAlive(childPid), false, "and so does the browser's own child");
   assert.equal(isPidAlive(ready.appPid), false);
   assert.equal(existsSync(instanceDir), false);
   assert.equal(existsSync(leaseFile), false);
