@@ -416,6 +416,8 @@ struct Steps {
     offer: Option<u64>,
     /// The client's answer came back.
     answer: Option<u64>,
+    /// The client's first candidate came: there is an address to check from here.
+    candidate: Option<u64>,
     /// ICE found a pair and DTLS completed on it.
     connected: Option<u64>,
     /// Both channels opened.
@@ -426,7 +428,14 @@ struct Steps {
 
 impl std::fmt::Display for Steps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let steps = [("offer", self.offer), ("answer", self.answer), ("connected", self.connected), ("open", self.open), ("promoted", self.promoted)];
+        let steps = [
+            ("offer", self.offer),
+            ("answer", self.answer),
+            ("candidate", self.candidate),
+            ("connected", self.connected),
+            ("open", self.open),
+            ("promoted", self.promoted),
+        ];
         for (index, (name, at)) in steps.into_iter().enumerate() {
             let at = at.map_or_else(|| "-".to_owned(), |at| at.to_string());
             write!(f, "{}{name}:{at}", if index == 0 { "" } else { "," })?;
@@ -1464,6 +1473,9 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
             Signal::Candidate { candidate, .. } => {
                 if matches && let Some(direct) = self.direct.as_mut() {
                     direct.remote.add(&candidate);
+                }
+                if matches && candidate.is_some() {
+                    self.reached(|steps| &mut steps.candidate);
                 }
                 if matches && self.direct.as_ref().is_some_and(|direct| direct.peer) {
                     let _ = self.host.peer_candidate(&at_ref.connection_id, &candidate);

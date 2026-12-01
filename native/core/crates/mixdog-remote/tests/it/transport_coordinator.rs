@@ -463,7 +463,7 @@ fn a_direct_path_that_keeps_failing_is_tried_less_and_less_often_and_each_failur
         assert!(line.contains("reason=negotiation-timeout") && line.contains("opened=false"), "{line}");
         assert!(line.contains(&format!("failures={}", index + 1)), "{line}");
         // where it stopped: no answer ever came back
-        assert!(line.contains("answer:-,connected:-,open:-,promoted:-"), "{line}");
+        assert!(line.contains("answer:-,candidate:-,connected:-,open:-,promoted:-"), "{line}");
     }
 }
 

@@ -351,6 +351,17 @@ fn open_mdns_socket(config: &PeerConfig) -> std::io::Result<std::net::UdpSocket>
     let _ = config;
     rtc::mdns::MulticastSocket::new().into_std()
 }
+/// The pacing of connectivity checks, and so how soon after a pair answered it is nominated: RFC 8445's 50 ms (§14.2),
+/// which the phone's browser checks at too. The stack's own is 200 ms.
+const ICE_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+/// Checks of one pair before it is given up: the stack's own 1.4 s of trying (7 checks of 200 ms) at this pacing.
+const ICE_BINDING_REQUESTS: u16 = 28;
+
+/// A pair is nominated as soon as it answered, whatever kind of address the phone's is. The stack holds a pair whose
+/// remote address it learned from the phone's own check (before the phone's candidate arrived over the relay) for a
+/// second, and one through the phone's NAT for half a second, in case a better kind answers; the relay carries the
+/// session meanwhile, and what it carried was the cost. A relayed (TURN) pair keeps its two seconds: it runs through
+/// the relay's host and buys nothing over it.
 async fn build(
     config: &PeerConfig,
     media: Option<MediaSetup>,
@@ -371,7 +382,12 @@ async fn build(
     let policy = if config.hooks.relay_only { RTCIceTransportPolicy::Relay } else { policy };
     let rtc_config =
         RTCConfigurationBuilder::new().with_ice_servers(ice_servers).with_ice_transport_policy(policy).with_bundle_policy(RTCBundlePolicy::MaxBundle).build();
-    let settings = SettingEngineBuilder::new().with_include_loopback_candidate(config.include_loopback).with_multicast_dns_mode(mdns);
+    let settings = SettingEngineBuilder::new()
+        .with_include_loopback_candidate(config.include_loopback)
+        .with_multicast_dns_mode(mdns)
+        .with_ice_connection_attempts(Some(ICE_CHECK_INTERVAL), Some(ICE_BINDING_REQUESTS))
+        .with_srflx_acceptance_min_wait(Some(Duration::ZERO))
+        .with_prflx_acceptance_min_wait(Some(Duration::ZERO));
     #[cfg(test)]
     let settings = if let Some((disconnected, failed, keepalive)) = config.hooks.ice_timeouts {
         settings.with_ice_timeouts(disconnected, failed, keepalive)
