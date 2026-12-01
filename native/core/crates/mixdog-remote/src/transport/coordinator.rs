@@ -1275,7 +1275,14 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         if let Some(direct) = self.direct.as_mut() {
             direct.open = true;
             direct.relayed = relayed;
-            direct.selected_at_open = Some(selected_at_open(pair.as_ref()));
+            // The peer's end as this side's stack classed it: a `prflx` one was learned from the peer's own check.
+            let remote = pair.as_ref().map_or("unknown", |pair| match pair.remote_type {
+                CandidateType::Host => "host",
+                CandidateType::Srflx => "srflx",
+                CandidateType::Prflx => "prflx",
+                CandidateType::Relay => "relay",
+            });
+            direct.selected_at_open = Some(format!("{} remote-at-open={remote}", selected_at_open(pair.as_ref())));
         }
         if relayed {
             self.turn_allocations += 1;
