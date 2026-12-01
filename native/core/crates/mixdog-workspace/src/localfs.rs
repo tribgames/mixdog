@@ -4316,9 +4316,11 @@ mod tests {
     async fn a_directory_read_that_never_returns_is_given_up_after_the_grace() {
         let (_dir, root) = root();
         let producers = Arc::new(Producers::new(scheduler(16, NODE_QUEUE, CLOSE_GRACE)));
-        let (listing, release, _) = hung_listing();
+        let (listing, release, in_read) = hung_listing();
         let started = Instant::now();
         let mut stream = search_over(&producers, &needle_request(&root, Some(started + Duration::from_millis(100))), listing, no_files());
+        // A producer the deadline finds not yet started never starts, and `close` has nothing to wait for.
+        let _ = within("the producer in its read", in_read).await;
         let err = within("the deadline does not wait for the walk", stream.next()).await.unwrap().unwrap_err();
         assert!(matches!(err.kind, FsErrorKind::TimedOut) && err.path.is_none(), "{err:?}");
         let closing = Instant::now();

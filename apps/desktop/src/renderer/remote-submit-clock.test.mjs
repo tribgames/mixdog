@@ -188,10 +188,12 @@ async function phoneRig(t, { synced } = {}) {
   await pair();
   const current = () => pcs.at(-1);
   // phone-boot.ts `sendLink`, from the page flags the test sets and the status of the client of the PC paired now.
+  const pending = [];
   const sendLink = () => {
     const pc = current();
     const present = () => page.visible && !page.suspended;
     return {
+      pending: (over) => void pending.push(over),
       present,
       live: () => present() && pc === current() && pc.client.status.state === 'ready',
       ended: () => pc !== current() || pc.client.status.state === 'closed',
@@ -241,6 +243,8 @@ async function phoneRig(t, { synced } = {}) {
     /** Every PC the page was paired with, in order. */
     pcs,
     attempts: (method) => calls.filter((called) => called === method).length,
+    /** The signals of the sends the link was told are pending, each aborted once its send is over. */
+    pending,
     /** What still follows the send link (clocks, waits). */
     followers: () => listeners.size,
     /** The phone is put away: hidden, and suspended by the native app. */
@@ -435,11 +439,21 @@ test('a steer answered while the page is hidden with its socket up is taken, how
     submit: (content, options) => phone.api.submitToSession('s1', content, options),
   });
   await composer.press(() => reply !== undefined);
+  assert.deepEqual(
+    phone.pending.map((over) => over.aborted),
+    [false],
+    'the link is told of the send while it is out'
+  );
   phone.hide();
   await advance(t, 130_000);
   assert.deepEqual(composer.errors, [], 'nothing failed while the page was hidden');
   reply();
   await finish(t, composer);
+  assert.deepEqual(
+    phone.pending.map((over) => over.aborted),
+    [true],
+    'and that it is over'
+  );
   assert.equal(phone.core.of('turn/start').length, 1, 'one message');
   assert.deepEqual(composer.errors, []);
   assert.equal(composer.draft, '');

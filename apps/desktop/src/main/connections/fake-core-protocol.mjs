@@ -39,6 +39,7 @@ export function fakeProtocol(entries = []) {
     // The session lane's readers: no client is open, so nothing is folded and no store change arrives.
     client: () => null,
     whenSynced: async () => {},
+    whenAppSnapshot: async () => protocol.snapshot(),
     onStoreChange: () => () => {},
     resumeThread(threadId, window) {
       return this.call('thread/resume', { threadId, window });
