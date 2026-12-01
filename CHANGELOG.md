@@ -18,6 +18,11 @@ This release shares the Sessions sidebar order between the desktop and the phone
 - Fixed the Agents list under Workflows being empty when the agents' instructions were long (#446).
 - Fixed removing an attachment chip collapsing repeated spaces in the message being typed (#447, thanks @22nsuk).
 - Fixed an OpenAI answer being cut off when it started just before the connection's 60-minute limit (#449).
+- Fixed `/resume` in the terminal not opening the chosen chat, and quitting the terminal taking more than 2.5 seconds (#452).
+- Fixed the Usage rail options, such as the percentage and the number of slots, resetting to their defaults after the desktop app was restarted (#451).
+- Fixed every web search failing when routed to Antigravity (#453).
+- Fixed a message sent from the phone not being delivered until you returned to the app if you left right after sending (#427).
+- Fixed the branch shown for a project on a Mac staying on the old one after switching branches twice in quick succession.
 - Fixed the microphone button disappearing from the message box, on the desktop and the phone, after an update for those who had installed voice transcription earlier.
 - Fixed a turn's changes showing an error instead of the diff for a file edited outside the project folder.
 - Fixed a Mac freezing for tens of seconds when several Office documents were converted or previewed at once.

@@ -17,6 +17,11 @@ Esta versão compartilha a ordem da barra lateral de Sessões entre o desktop e 
 - Corrigido o problema em que a lista Agentes em Workflows aparecia vazia quando as instruções dos agentes eram longas (#446).
 - Corrigido o problema em que remover um chip de anexo recolhia espaços repetidos na mensagem que estava sendo digitada (#447, obrigado a @22nsuk).
 - Corrigido o problema em que uma resposta da OpenAI era cortada quando começava logo antes do limite de 60 minutos da conexão (#449).
+- Corrigido o problema em que `/resume` no terminal não abria o chat escolhido e sair do terminal levava mais de 2,5 segundos (#452).
+- Corrigido o problema em que as opções da barra de Uso, como a porcentagem e o número de espaços, voltavam aos padrões após reiniciar o app desktop (#451).
+- Corrigido o problema em que toda busca na web falhava quando era roteada para o Antigravity (#453).
+- Corrigido o problema em que uma mensagem enviada pelo celular não era entregue até você voltar ao app se saísse dele logo após o envio (#427).
+- Corrigido o problema em que a branch exibida para um projeto em um Mac permanecia na antiga após duas trocas de branch em rápida sucessão.
 - Corrigido o problema em que o botão de microfone desaparecia do campo de mensagem, no desktop e no celular, após uma atualização para quem havia instalado a transcrição de voz anteriormente.
 - Corrigido o problema em que as alterações de um turno exibiam um erro em vez do diff para um arquivo editado fora da pasta do projeto.
 - Corrigido o problema em que um Mac travava por dezenas de segundos quando vários documentos do Office eram convertidos ou pré-visualizados ao mesmo tempo.

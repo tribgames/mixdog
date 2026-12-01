@@ -17,6 +17,11 @@ Questa versione condivide l'ordine della barra laterale Sessioni tra desktop e t
 - Risolto il problema per cui l'elenco Agenti in Workflow risultava vuoto quando le istruzioni degli agenti erano lunghe (#446).
 - Risolto il problema per cui la rimozione di un chip di allegato comprimeva gli spazi ripetuti nel messaggio in fase di scrittura (#447, grazie a @22nsuk).
 - Risolto il problema per cui una risposta di OpenAI veniva interrotta quando iniziava poco prima del limite di 60 minuti della connessione (#449).
+- Risolto il problema per cui `/resume` nel terminale non apriva la chat scelta e la chiusura del terminale richiedeva più di 2,5 secondi (#452).
+- Risolto il problema per cui le opzioni della barra Utilizzo, come la percentuale e il numero di posizioni, tornavano ai valori predefiniti dopo il riavvio dell'app desktop (#451).
+- Risolto il problema per cui ogni ricerca web falliva quando veniva indirizzata ad Antigravity (#453).
+- Risolto il problema per cui un messaggio inviato dal telefono non veniva consegnato finché non si tornava nell'app se la si lasciava subito dopo l'invio (#427).
+- Risolto il problema per cui il branch mostrato per un progetto su un Mac rimaneva su quello precedente dopo due cambi di branch in rapida successione.
 - Risolto il problema per cui il pulsante del microfono scompariva dalla casella del messaggio, su desktop e telefono, dopo un aggiornamento per chi aveva installato la trascrizione vocale in precedenza.
 - Risolto il problema per cui le modifiche di un turno mostravano un errore invece del diff per un file modificato fuori dalla cartella del progetto.
 - Risolto il problema per cui un Mac si bloccava per decine di secondi quando più documenti Office venivano convertiti o visualizzati in anteprima contemporaneamente.

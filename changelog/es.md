@@ -18,6 +18,11 @@ Esta versión comparte el orden de la barra lateral de Sesiones entre el escrito
 - Se corrigió que la lista Agentes en Workflows apareciera vacía cuando las instrucciones de los agentes eran largas (#446).
 - Se corrigió que al eliminar un chip de archivo adjunto se contrajeran los espacios repetidos en el mensaje que se estaba escribiendo (#447, gracias a @22nsuk).
 - Se corrigió que una respuesta de OpenAI se cortara cuando comenzaba justo antes del límite de 60 minutos de la conexión (#449).
+- Se corrigió que `/resume` en la terminal no abriera el chat elegido y que cerrar la terminal tardara más de 2,5 segundos (#452).
+- Se corrigió que las opciones de la barra de Uso, como el porcentaje y el número de espacios, volvieran a sus valores predeterminados al reiniciar la app de escritorio (#451).
+- Se corrigió que todas las búsquedas web fallaran cuando se enrutaban a Antigravity (#453).
+- Se corrigió que un mensaje enviado desde el teléfono no se entregara hasta volver a la app si se salía justo después de enviarlo (#427).
+- Se corrigió que la rama mostrada para un proyecto en un Mac se quedara en la anterior tras cambiar de rama dos veces en rápida sucesión.
 - Se corrigió que el botón del micrófono desapareciera del editor de mensajes, en el escritorio y en el teléfono, tras una actualización para quienes habían instalado antes la transcripción de voz.
 - Se corrigió que los cambios de un turno mostraran un error en lugar del diff para un archivo editado fuera de la carpeta del proyecto.
 - Se corrigió que un Mac se congelara durante decenas de segundos al convertir o previsualizar varios documentos de Office a la vez.

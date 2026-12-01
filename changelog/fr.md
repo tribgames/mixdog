@@ -18,6 +18,11 @@ Cette version partage l'ordre de la barre latérale Sessions entre le bureau et 
 - Correction de la liste Agents dans Workflows qui restait vide lorsque les instructions des agents étaient longues (#446).
 - Correction de la suppression d'une puce de pièce jointe qui réduisait les espaces consécutifs dans le message en cours de saisie (#447, merci à @22nsuk).
 - Correction d'une réponse OpenAI interrompue lorsqu'elle commençait juste avant la limite de 60 minutes de la connexion (#449).
+- Correction de `/resume` dans le terminal qui n'ouvrait pas la conversation choisie, et de la fermeture du terminal qui prenait plus de 2,5 secondes (#452).
+- Correction des options de la barre Utilisation, telles que le pourcentage et le nombre d'emplacements, qui revenaient à leurs valeurs par défaut après le redémarrage de l'application de bureau (#451).
+- Correction de toutes les recherches web qui échouaient lorsqu'elles étaient redirigées vers Antigravity (#453).
+- Correction d'un message envoyé depuis le téléphone qui n'était pas remis avant votre retour dans l'application si vous la quittiez juste après l'envoi (#427).
+- Correction de la branche affichée pour un projet sur un Mac qui restait sur l'ancienne après deux changements de branche très rapprochés.
 - Correction du bouton du microphone qui disparaissait de la zone de message, sur le bureau et le téléphone, après une mise à jour pour ceux qui avaient installé la transcription vocale auparavant.
 - Correction des modifications d'un tour qui affichaient une erreur au lieu du diff pour un fichier modifié en dehors du dossier du projet.
 - Correction d'un Mac qui se figeait pendant des dizaines de secondes lorsque plusieurs documents Office étaient convertis ou prévisualisés en même temps.

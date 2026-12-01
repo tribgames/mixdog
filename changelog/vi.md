@@ -17,6 +17,11 @@ Bản phát hành này chia sẻ thứ tự thanh bên Phiên giữa máy tính 
 - Sửa lỗi danh sách Agent trong Quy trình bị trống khi chỉ dẫn của các agent quá dài (#446).
 - Sửa lỗi xóa thẻ tệp đính kèm làm gộp các khoảng trắng liên tiếp trong tin nhắn đang nhập (#447, cảm ơn @22nsuk).
 - Sửa lỗi câu trả lời của OpenAI bị cắt ngang khi bắt đầu ngay trước giới hạn 60 phút của kết nối (#449).
+- Sửa lỗi `/resume` trong terminal không mở cuộc trò chuyện đã chọn và việc thoát terminal mất hơn 2,5 giây (#452).
+- Sửa lỗi các tùy chọn của thanh Mức dùng, như phần trăm và số ô, bị đặt lại về mặc định sau khi khởi động lại ứng dụng máy tính (#451).
+- Sửa lỗi mọi lượt tìm kiếm web đều thất bại khi được định tuyến tới Antigravity (#453).
+- Sửa lỗi tin nhắn gửi từ điện thoại không được gửi đi cho đến khi bạn quay lại ứng dụng nếu bạn rời khỏi ứng dụng ngay sau khi gửi (#427).
+- Sửa lỗi nhánh hiển thị cho một dự án trên máy Mac vẫn giữ nguyên nhánh cũ sau hai lần chuyển nhánh liên tiếp nhanh chóng.
 - Sửa lỗi nút micro biến mất khỏi ô nhập tin nhắn trên máy tính và điện thoại sau khi cập nhật đối với những người đã cài đặt tính năng phiên âm giọng nói trước đó.
 - Sửa lỗi thay đổi của một lượt hiển thị lỗi thay vì diff đối với tệp được chỉnh sửa bên ngoài thư mục dự án.
 - Sửa lỗi máy Mac bị treo hàng chục giây khi chuyển đổi hoặc xem trước nhiều tài liệu Office cùng lúc.

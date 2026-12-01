@@ -17,6 +17,11 @@ Diese Version teilt die Reihenfolge der Seitenleiste „Sitzungen“ zwischen De
 - Behoben, dass die Liste „Agenten“ unter „Workflows“ leer war, wenn die Anweisungen der Agenten lang waren (#446).
 - Behoben, dass das Entfernen eines Anhangs-Chips aufeinanderfolgende Leerzeichen in der gerade getippten Nachricht zusammenzog (#447, danke an @22nsuk).
 - Behoben, dass eine OpenAI-Antwort abgeschnitten wurde, wenn sie kurz vor dem 60-Minuten-Limit der Verbindung begann (#449).
+- Behoben, dass `/resume` im Terminal nicht den ausgewählten Chat öffnete und das Beenden des Terminals mehr als 2,5 Sekunden dauerte (#452).
+- Behoben, dass die Optionen der Nutzungsleiste, wie der Prozentwert und die Anzahl der Plätze, nach einem Neustart der Desktop-App auf ihre Standardwerte zurückgesetzt wurden (#451).
+- Behoben, dass jede Websuche fehlschlug, wenn sie an Antigravity weitergeleitet wurde (#453).
+- Behoben, dass eine vom Smartphone gesendete Nachricht erst bei der Rückkehr in die App zugestellt wurde, wenn die App direkt nach dem Senden verlassen wurde (#427).
+- Behoben, dass der für ein Projekt angezeigte Branch auf einem Mac nach zwei kurz aufeinanderfolgenden Branch-Wechseln auf dem alten stehen blieb.
 - Behoben, dass die Mikrofon-Schaltfläche auf dem Desktop und dem Smartphone nach einem Update aus dem Nachrichtenfeld verschwand, wenn die Sprachtranskription zuvor installiert worden war.
 - Behoben, dass die Änderungen eines Durchlaufs für eine außerhalb des Projektordners bearbeitete Datei einen Fehler statt des Diffs anzeigten.
 - Behoben, dass ein Mac für Dutzende Sekunden einfror, wenn mehrere Office-Dokumente gleichzeitig konvertiert oder in der Vorschau angezeigt wurden.
