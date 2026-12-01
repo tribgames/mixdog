@@ -364,6 +364,16 @@ impl SideQuestions for SideQuestionService {
         SideRun { cancel, end: Box::new(RunEnd { runs: self.runs.clone(), thread: thread.as_str().to_owned(), id }) }
     }
 
+    fn begin_free(&self, thread: &ThreadId) -> Option<SideRun> {
+        let mut runs = self.runs();
+        if runs.contains_key(thread.as_str()) {
+            return None;
+        }
+        let (id, cancel) = (self.seq.fetch_add(1, Ordering::Relaxed), CancellationToken::new());
+        runs.insert(thread.as_str().to_owned(), (id, cancel.clone()));
+        Some(SideRun { cancel, end: Box::new(RunEnd { runs: self.runs.clone(), thread: thread.as_str().to_owned(), id }) })
+    }
+
     fn cancel(&self, thread: &ThreadId) -> bool {
         let run = self.runs().remove(thread.as_str());
         run.map(|(_, cancel)| cancel.cancel()).is_some()

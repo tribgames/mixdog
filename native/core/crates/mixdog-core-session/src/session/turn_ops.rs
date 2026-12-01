@@ -200,6 +200,8 @@ pub trait SideQuestions: Send + Sync {
     async fn has_request(&self, thread: &ThreadId) -> bool;
     /// `beginSideQuestion`: aborts the session's question still in flight.
     fn begin(&self, thread: &ThreadId) -> SideRun;
+    /// A run for a question that takes nobody's place: `None` while the session has one in flight.
+    fn begin_free(&self, thread: &ThreadId) -> Option<SideRun>;
     /// `cancelSideQuestion`: whether a question was in flight.
     fn cancel(&self, thread: &ThreadId) -> bool;
     /// `forgetSideQuestion(sessionId, { cancel })` for `end` ([`SideEnd`]: what of the session's cache warm ends with it).
@@ -403,7 +405,7 @@ fn side_question_prompt(question: &str) -> String {
 /// `askSideQuestion`: the answer text. Rejects with Node's messages.
 pub async fn ask_side_question(side: &dyn SideQuestions, thread: &ThreadId, question: &str, idle: bool) -> Result<String, CoreError> {
     let text = mixdog_js::js_trim(question);
-    let reply = ask_fork(side, thread, text, &side_question_prompt(text), idle).await?;
+    let reply = ask_fork(side, thread, text, &side_question_prompt(text), idle, true).await?.expect("a user's question takes the side run");
     if reply.tool_call {
         return Ok(SIDE_QUESTION_TOOL_ATTEMPT.to_owned());
     }
@@ -412,16 +414,24 @@ pub async fn ask_side_question(side: &dyn SideQuestions, thread: &ThreadId, ques
 }
 
 /// A question the client asks on its own (`ThreadAskSideParams::background`): `prompt` goes to the fork as written, the
-/// session is never compacted to make room for it, and a reply that is no answer (a tool call, nothing) is the empty
-/// text instead of words for the user.
+/// session is never compacted to make room for it, it never takes the side run from a question in flight, and a reply
+/// that is no answer (a tool call, nothing, no run to ask it on) is the empty text instead of words for the user.
 pub async fn ask_in_background(side: &dyn SideQuestions, thread: &ThreadId, prompt: &str) -> Result<String, CoreError> {
     let text = mixdog_js::js_trim(prompt);
-    let reply = ask_fork(side, thread, text, text, false).await?;
-    Ok(if reply.tool_call { "" } else { mixdog_js::js_trim(&reply.content) }.to_owned())
+    let reply = ask_fork(side, thread, text, text, false, false).await?;
+    Ok(reply.filter(|reply| !reply.tool_call).map_or_else(String::new, |reply| mixdog_js::js_trim(&reply.content).to_owned()))
 }
 
-/// The reply of the session's fork to `prompt`, the form `question` is sent in.
-async fn ask_fork(side: &dyn SideQuestions, thread: &ThreadId, question: &str, prompt: &str, idle: bool) -> Result<SideReply, CoreError> {
+/// The reply of the session's fork to `prompt`, the form `question` is sent in. `preempt`: the question in flight is
+/// ended for this one; without it this one is not asked beside another (`None`).
+async fn ask_fork(
+    side: &dyn SideQuestions,
+    thread: &ThreadId,
+    question: &str,
+    prompt: &str,
+    idle: bool,
+    preempt: bool,
+) -> Result<Option<SideReply>, CoreError> {
     if question.is_empty() {
         return Err(failure("Side question is empty."));
     }
@@ -431,14 +441,19 @@ async fn ask_fork(side: &dyn SideQuestions, thread: &ThreadId, question: &str, p
     if !side.has_request(thread).await {
         return Err(failure(SIDE_QUESTION_NO_REQUEST));
     }
-    let run = side.begin(thread);
+    let run = if preempt {
+        side.begin(thread)
+    } else {
+        let Some(run) = side.begin_free(thread) else { return Ok(None) };
+        run
+    };
     let sent = side.send(thread, prompt, SIDE_QUESTION_TOOL_STUB, idle, &run.cancel).await;
     // A cancel that raced the reply wins over it (`if (run.signal.aborted) throw ...`).
     if run.cancel.is_cancelled() || matches!(sent, Err(SideFailure::Aborted)) {
         return Err(failure(SIDE_QUESTION_CANCELED));
     }
     match sent {
-        Ok(reply) => Ok(reply),
+        Ok(reply) => Ok(Some(reply)),
         Err(SideFailure::Failed(message)) => Err(failure(&message)),
         Err(SideFailure::Aborted) => unreachable!("handled above"),
     }

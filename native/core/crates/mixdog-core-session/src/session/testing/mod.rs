@@ -344,6 +344,13 @@ impl super::turn_ops::SideQuestions for TestSide {
         }
         super::turn_ops::SideRun { cancel, end: Box::new(()) }
     }
+    /// In flight here is a run begun and not cancelled: this store is not told of a run's own end.
+    fn begin_free(&self, thread: &ThreadId) -> Option<super::turn_ops::SideRun> {
+        if lock(&self.active).as_ref().is_some_and(|run| !run.is_cancelled()) {
+            return None;
+        }
+        Some(self.begin(thread))
+    }
     fn cancel(&self, _: &ThreadId) -> bool {
         lock(&self.active).take().map(|token| token.cancel()).is_some()
     }

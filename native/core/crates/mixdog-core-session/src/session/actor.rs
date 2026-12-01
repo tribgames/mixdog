@@ -5830,7 +5830,7 @@ impl SessionActor {
             return self.finish_stopped_start(work, reply, &sid);
         }
         // A guess of the next message is of the conversation this turn moves on from.
-        if self.side_asks.guessing() {
+        if self.side_asks.turn_starts() {
             self.deps.side.cancel(&self.id);
         }
         if self.admitted_pick.as_ref().is_none_or(|(id, _)| id != &work.id) {

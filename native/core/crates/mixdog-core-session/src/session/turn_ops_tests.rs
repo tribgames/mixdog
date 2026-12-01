@@ -580,6 +580,13 @@ async fn a_background_side_question_leaves_the_users_running_is_asked_once_and_e
     assert_eq!(plain_error(first.await.expect("joined").expect_err("ended by the turn")), "Side question canceled.");
     assert_eq!(second.await.expect("answered"), json!({ "text": "" }));
     assert!(begun(2), "the second request started no side run of its own");
+
+    // An answered one is kept until the next turn: the surface that asks later gets it without another run.
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.cell.busy.load(std::sync::atomic::Ordering::SeqCst)).then_some(())).await;
+    *super::testing::lock(&rig.side.reply) = Some(reply(" next ", false));
+    assert_eq!(guess("b-7").await.expect("answered"), json!({ "text": "next" }));
+    assert_eq!(guess("b-8").await.expect("answered"), json!({ "text": "next" }));
+    assert!(begun(3), "asked once for the turn");
 }
 #[tokio::test(start_paused = true)]
 async fn a_manual_compaction_follows_the_session_ops_order() {

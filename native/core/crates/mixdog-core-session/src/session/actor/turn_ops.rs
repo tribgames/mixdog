@@ -62,11 +62,15 @@ pub(super) struct SideAsks {
     user: u32,
     /// The one a client asked on its own, with the requests that asked for the same meanwhile.
     background: Option<Vec<(Option<OpId>, Waiter)>>,
+    /// The answer to the last one, until the next turn starts: a surface that asks again gets it without another call.
+    answered: Option<Value>,
 }
 
 impl SideAsks {
-    /// The side run, if there is one, is the client's own question.
-    pub(super) fn guessing(&self) -> bool {
+    /// A turn starts: the answer kept is of the conversation before it. Whether the side run, if there is one, is the
+    /// client's own question, which ends with it.
+    pub(super) fn turn_starts(&mut self) -> bool {
+        self.answered = None;
         self.background.is_some() && self.user == 0
     }
 }
@@ -99,9 +103,11 @@ impl SessionActor {
                         waiting.push((req.op.clone(), tx));
                         return Ok(());
                     }
-                    // The session's one side run is the user's question: it is not ended for a guess.
-                    if self.side_asks.user > 0 {
-                        self.effect_done(Effect::Reply { op: req.op, tx: Some(tx), value: json!({ "text": "" }) });
+                    // The session's one side run is the user's question: it is not ended for a guess. A turn under way has
+                    // moved on from the conversation the guess is of.
+                    let refused = (self.side_asks.user > 0 || self.turn_busy()).then(|| json!({ "text": "" }));
+                    if let Some(value) = refused.or_else(|| self.side_asks.answered.clone()) {
+                        self.effect_done(Effect::Reply { op: req.op, tx: Some(tx), value });
                         return Ok(());
                     }
                     self.side_asks.background = Some(Vec::new());
@@ -199,6 +205,7 @@ impl SessionActor {
             self.side_asks.user -= 1;
             return self.replied(op, tx, result);
         }
+        self.side_asks.answered = result.as_ref().ok().cloned();
         let shared = result.as_ref().map_or_else(|_| json!({ "text": "" }), Value::clone);
         for (op, tx) in self.side_asks.background.take().unwrap_or_default() {
             self.effect_done(Effect::Reply { op, tx: Some(tx), value: shared.clone() });
