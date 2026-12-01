@@ -364,7 +364,7 @@ fingerprint that calls it fresh is kept per build: a build whose fingerprint sur
 file since. Run 46204864593 (1.5.0) archived the `mixdog` its machine had built for 1.5.1 the day before (run 46198890570) beside
 its own `mixdogd`. The collision is MSVC's: on Linux and macOS cargo names every program by its build's hash.
 
-Still, the jobs that keep a folder outside a Linux-only build (`release-gate.yml` core-build on each system, `mixdogd-linux` and `mixdogd-windows`,
+Still, the jobs that keep a folder outside a Linux-only build (`release-gate.yml` `core-build-linux`, `core-build-macos`, `core-tests-windows`, `mixdogd-linux` and `mixdogd-windows`,
 `mixdogd-build.yml`'s Windows and macOS legs) run `scripts/ci/forget-kept-programs.mjs` after the folder's stamp and before they build: it removes the
 workspace's programs (the bin and example targets of the members, the MSVC executables and the copies cargo places) from every
 profile folder of the manifest's target folder, and each is built again by that build; the libraries, the test binaries and the
@@ -385,7 +385,7 @@ the names there are hashed. A hosted runner never has the case: its checkout is 
 file (`prune-core-target.mjs`).
 
 `release-gate-wiring.test.mjs` reads every workflow: a job whose build folder outlives the run (a checkout that keeps ignored
-files, or `CARGO_TARGET_DIR`) and whose steps start `cargo build`, `test`, `run`, `nextest run` or `nextest archive` must run the
+files, or `CARGO_TARGET_DIR`) and whose steps start `cargo build`, `test`, `run`, `nextest run`, `nextest archive` or a `nextest list` that is not given a build must run the
 removal after the stamp and before each build, naming the manifest each build reads (its `--manifest-path`, else the one cargo
 finds from the step's working directory). It does not read a build's profile or target, which the removal does not depend on;
 it refuses what would move a build's output from the target folder the removal reads: `--target-dir`, `--artifact-dir`,

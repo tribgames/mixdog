@@ -2234,14 +2234,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
-            ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
+            ~/.cargo/registry
+            ~/.cargo/git
             native/core/target
           key: core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
-          # Last, the dev daemon's dependencies (mixdogd-linux, mixdogd-windows): nearly all of this build's third-party
-          # packages, and the only entry a system has whose archive no push builds (run 46555708836: the Windows archive found
-          # none and compiled 924 dependency units, 74 of its 190 CPU minutes). By prefix only, never an exact hit, so this
-          # build still writes its own entry where it may.
+          # Last, the dev daemon's dependencies (mixdogd-linux): nearly all of this build's third-party packages. By prefix
+          # only, never an exact hit, so this build still writes its own entry where it may.
           restore-keys: |
             core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
             mixdogd-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
@@ -2314,8 +2312,8 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
-            ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
+            ~/.cargo/registry
+            ~/.cargo/git
             native/core/target
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
