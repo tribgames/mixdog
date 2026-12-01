@@ -60,10 +60,11 @@ struct Answer {
 /// The directories a follower watches and the names in each that it reads.
 type Watches = BTreeMap<PathBuf, BTreeSet<OsString>>;
 
-/// One resolution of a folder: the checkout it lies in (`None` outside any repository) and the watches that follow it.
+/// One resolution of a folder: the checkout it lies in (`None` outside any repository) and the watches that follow it (`None` when
+/// `HEAD` in the same git dir was unreadable or half-written, so the existing watches stay in place).
 struct Resolution {
     answer: Option<Answer>,
-    watches: Watches,
+    watches: Option<Watches>,
 }
 
 /// The nearest folder above `cwd`, itself included, whose `.git` (a folder, or a `gitdir:` file) leads to a git dir holding `HEAD`
@@ -206,13 +207,51 @@ struct Inner {
     watches: HashMap<PathBuf, String>,
 }
 
+#[cfg(not(test))]
+type WatchBackend = Arc<FolderWatcher>;
+
+#[cfg(test)]
+#[derive(Clone)]
+enum WatchBackend {
+    Os(Arc<FolderWatcher>),
+    /// Controlled watch backend for deterministic tests: fires only test-driven events and runs an optional `unwatch` hook.
+    Fake(Arc<tests::FakeFolders>),
+}
+
+#[cfg(test)]
+impl WatchBackend {
+    fn watch_windowed(&self, id: &str, path: &Path, recursive: bool, window_ms: u64) -> mixdog_workspace::error::WsResult<()> {
+        match self {
+            Self::Os(folders) => folders.watch_windowed(id, path, recursive, window_ms),
+            Self::Fake(fake) => fake.watch(id, path),
+        }
+    }
+
+    fn unwatch(&self, id: &str) {
+        match self {
+            Self::Os(folders) => folders.unwatch(id),
+            Self::Fake(fake) => fake.unwatch(id),
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn os_backend(folders: Arc<FolderWatcher>) -> WatchBackend {
+    folders
+}
+
+#[cfg(test)]
+fn os_backend(folders: Arc<FolderWatcher>) -> WatchBackend {
+    WatchBackend::Os(folders)
+}
+
 /// One follower: a session's folder, the wake it sends and its watches.
 struct Core {
     key: u64,
     cwd: PathBuf,
     moved: watch::Sender<u64>,
     heads: Arc<Heads>,
-    folders: Arc<FolderWatcher>,
+    folders: WatchBackend,
     inner: Mutex<Inner>,
 }
 
@@ -250,7 +289,7 @@ impl HeadWatchers {
     /// the file watcher is not available. The follower re-resolves by itself when the repository is deleted and recreated. Reads
     /// files: call it on a lane.
     pub fn follow(&self, cwd: &Path) -> Option<HeadFollow> {
-        let folders = self.folders()?.clone();
+        let folders = os_backend(self.folders()?.clone());
         let (moved, receiver) = watch::channel(0);
         let core = Arc::new(Core {
             key: self.followers.fetch_add(1, Ordering::Relaxed),
@@ -475,22 +514,111 @@ mod tests {
         assert!(watchers.heads.lock().is_empty());
         assert_eq!(watchers.folders().unwrap().open_watches(), 0);
     }
+
+    pub(super) struct FakeFolders {
+        heads: Arc<Heads>,
+        watches: Mutex<HashMap<String, PathBuf>>,
+        on_unwatch: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    }
+
+    impl FakeFolders {
+        fn new(heads: Arc<Heads>) -> Arc<Self> {
+            Arc::new(Self { heads, watches: Mutex::new(HashMap::new()), on_unwatch: Mutex::new(None) })
+        }
+
+        pub(super) fn watch(&self, id: &str, dir: &Path) -> mixdog_workspace::error::WsResult<()> {
+            self.watches.lock().unwrap().insert(id.to_owned(), dir.to_path_buf());
+            Ok(())
+        }
+
+        pub(super) fn unwatch(&self, id: &str) {
+            if self.watches.lock().unwrap().remove(id).is_some()
+                && let Some(mut hook) = self.on_unwatch.lock().unwrap().take()
+            {
+                hook();
+            }
+        }
+
+        fn on_next_unwatch(&self, hook: impl FnMut() + Send + 'static) {
+            *self.on_unwatch.lock().unwrap() = Some(Box::new(hook));
+        }
+
+        fn emit(&self, file: &Path) {
+            let parent = mixdog_workspace::pathguard::canonical(file.parent().unwrap()).unwrap();
+            let ids: Vec<String> = self.watches.lock().unwrap().iter().filter_map(|(id, dir)| (*dir == parent).then(|| id.clone())).collect();
+            let sink = HeadSink(self.heads.clone());
+            for id in ids {
+                sink.changed(&id, vec![file.to_string_lossy().into_owned()], ChangeKind::Modified);
+            }
+        }
+    }
+
+    fn follow_fake(cwd: &Path) -> (Arc<FakeFolders>, HeadFollow) {
+        let heads = Arc::new(Heads::default());
+        let fake = FakeFolders::new(heads.clone());
+        let (moved, receiver) = watch::channel(0);
+        let core = Arc::new(Core {
+            key: 0,
+            cwd: cwd.to_path_buf(),
+            moved,
+            heads,
+            folders: WatchBackend::Fake(fake.clone()),
+            inner: Mutex::new(Inner { closed: false, answer: None, watches: HashMap::new() }),
+        });
+        core.sync(false);
+        (fake, HeadFollow { moved: receiver, core })
+    }
+
+    #[tokio::test]
+    async fn a_half_written_head_keeps_its_watches_and_a_write_during_unwatch_is_not_missed() {
+        let dir = checkout("alias");
+        let head = dir.path().join(".git/HEAD");
+        let alias = dir.path().join(".git/refs/heads/alias");
+        std::fs::write(&alias, "ref: refs/heads/main\n").unwrap();
+        let (fake, mut follow) = follow_fake(dir.path());
+
+        std::fs::write(&head, "").unwrap();
+        fake.emit(&head);
+        assert!(!woken(&follow), "a half-written HEAD wakes no one");
+        std::fs::write(&head, "ref: refs/heads/alias\n").unwrap();
+        std::fs::write(&alias, "ref: refs/heads/topic\n").unwrap();
+        fake.emit(&alias);
+        assert!(woken(&follow), "the ref-chain watch survived the half-written HEAD");
+        assert!(follow.moved().await);
+
+        std::fs::write(&head, "0123456789012345678901234567890123456789\n").unwrap();
+        let repo = dir.path().to_path_buf();
+        fake.on_next_unwatch(move || switch(&repo, "ref: refs/heads/after\n"));
+        fake.emit(&head);
+        assert!(woken(&follow), "the detach and switch during unwatch wake the follower");
+        assert!(follow.moved().await);
+        fake.emit(&head);
+        assert!(!woken(&follow), "HEAD already reflects the switch that landed during unwatch");
+        let after = dir.path().join(".git/refs/heads/after");
+        std::fs::write(&after, "ref: refs/heads/final\n").unwrap();
+        fake.emit(&after);
+        assert!(woken(&follow), "the ref-chain watch was re-armed for the branch written during unwatch");
+    }
 }
 
-/// Resolves `cwd`: the checkout holding it and what it has checked out (`last` keeps the answer across a half-written HEAD), or, in
-/// a folder outside any repository, the `.git` of the folder and of each ancestor (`followDotGitsAbove`), each ancestor also
-/// filtered to the name of the ancestor below it, so one that is replaced or appears later is heard through its parent.
+/// Resolves `cwd`: the checkout holding it and what it has checked out (`last` keeps the answer and watches across a half-written
+/// HEAD), or, in a folder outside any repository, the `.git` of the folder and of each ancestor (`followDotGitsAbove`), each
+/// ancestor also filtered to the name of the ancestor below it, so one that is replaced or appears later is heard through its parent.
 #[allow(clippy::disallowed_methods, reason = "a stat per ancestor, called only inside the lane job or the watcher's own thread")]
 fn resolve(cwd: &Path, last: Option<&Answer>) -> Resolution {
     let mut watches = Watches::new();
     if let Some(layout) = layout_above(cwd) {
         let (head, files) = read_head(&layout);
-        let kept = || last.filter(|last| last.git_dir == layout.git_dir).map(|last| (last.branch.clone(), last.commit.clone()));
-        let (branch, commit) = head.or_else(kept).unwrap_or_default();
+        if head.is_none()
+            && let Some(last) = last.filter(|last| last.git_dir == layout.git_dir)
+        {
+            return Resolution { answer: Some(last.clone()), watches: None };
+        }
+        let (branch, commit) = head.unwrap_or_default();
         for file in files.iter().chain([&layout.git_dir]) {
             watch_file(&mut watches, file);
         }
-        return Resolution { answer: Some(Answer { git_dir: layout.git_dir, branch, commit }), watches };
+        return Resolution { answer: Some(Answer { git_dir: layout.git_dir, branch, commit }), watches: Some(watches) };
     }
     let mut below: Option<&Path> = None;
     for folder in cwd.ancestors() {
@@ -506,7 +634,7 @@ fn resolve(cwd: &Path, last: Option<&Answer>) -> Resolution {
         }
         below = Some(folder);
     }
-    Resolution { answer: None, watches }
+    Resolution { answer: None, watches: Some(watches) }
 }
 impl Core {
     /// Resolves the folder again and brings the watches to what it needs. `true` when the answer differs from the last one, or when
@@ -517,9 +645,13 @@ impl Core {
             return false;
         }
         let mut resolution = resolve(&self.cwd, inner.answer.as_ref());
-        // A watch started after the read may have missed a write in between: read once more, a bounded number of times.
+        // Starting or releasing a watch can miss a write in between (macOS FSEvents restarts its stream on either): read once more,
+        // a bounded number of times.
         for _ in 0..2 {
-            if !self.apply(&mut inner, &resolution.watches, resolution.answer.is_some()) {
+            let Some(watches) = &resolution.watches else {
+                break;
+            };
+            if !self.apply(&mut inner, watches, resolution.answer.is_some()) {
                 break;
             }
             resolution = resolve(&self.cwd, resolution.answer.as_ref());
@@ -530,17 +662,18 @@ impl Core {
     }
 
     /// Makes the watches `wanted`: the ones no longer needed are released, the new ones started, a kept one takes its new names.
-    /// `true` when a watch was started.
+    /// `true` when any watch was started or released.
     fn apply(self: &Arc<Self>, inner: &mut Inner, wanted: &Watches, in_repository: bool) -> bool {
+        let mut changed = false;
         inner.watches.retain(|dir, id| {
             let kept = wanted.contains_key(dir);
             if !kept {
                 self.heads.lock().remove(id);
                 self.folders.unwatch(id);
+                changed = true;
             }
             kept
         });
-        let mut started = false;
         for (dir, names) in wanted {
             if let Some(id) = inner.watches.get(dir) {
                 if let Some(tap) = self.heads.lock().get_mut(id) {
@@ -559,8 +692,8 @@ impl Core {
                 continue;
             }
             inner.watches.insert(dir.clone(), id);
-            started = true;
+            changed = true;
         }
-        started
+        changed
     }
 }
