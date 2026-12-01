@@ -385,6 +385,36 @@ test('a callback that throws after the start ends the started tree and rejects',
   assert.ok(started.exitCode !== null || started.signalCode !== null, 'the helper has exited, so it ended its tree');
 });
 
+test('the deadline observation sees the program still running and ends the failure, and one that throws still fails the run', async () => {
+  const hung = ['-e', 'console.log("started"); setInterval(() => {}, 1000)'];
+  const started = (child) => firstData(child.stdout, 'the program starting');
+  let helperAlive;
+  await assert.rejects(
+    runTree(process.execPath, hung, {
+      label: 'observed lane',
+      deadlineMs: 200,
+      deadlineAfter: started,
+      onDeadline: (child) => {
+        helperAlive = child.exitCode === null && child.signalCode === null;
+        return 'what the deadline saw';
+      },
+    }),
+    /observed lane did not finish within 200ms and was ended\n[\s\S]*\(ended: \d+\)\nwhat the deadline saw$/
+  );
+  assert.equal(helperAlive, true, 'the observation came before the tree was ended');
+  await assert.rejects(
+    runTree(process.execPath, hung, {
+      label: 'broken observation',
+      deadlineMs: 200,
+      deadlineAfter: started,
+      onDeadline: () => {
+        throw new Error('no ps here');
+      },
+    }),
+    /broken observation did not finish within 200ms[\s\S]*\(ended: \d+\)\nthe deadline observation failed: no ps here$/
+  );
+});
+
 test('a finished helpers report is complete: launch null, completion record present', async () => {
   const child = spawnTree(process.execPath, ['-e', '0'], { stdio: 'ignore' });
   await closeOf(child, `the helper ${child.pid} of a program that exits at once`);

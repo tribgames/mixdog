@@ -3,10 +3,12 @@
 // every profile variable points under `root`, the parent's proxy/provider/MIXDOG_* variables are dropped, and the
 // only process ever stopped is the one this module started.
 
+import { execFile } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { register } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { endTree, runTree, spawnTree } from './process-tree.mjs';
 
 export const REPO_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)), '..', '..', '..');
@@ -53,24 +55,43 @@ export function isolatedEnv(paths, extra = {}, parent = process.env) {
   };
 }
 
-/** Lays out the profile and the workspace, and stages `bin` with the `js-runtime.json` the core reads beside itself. */
-export function stageProfile(paths, { bin, config = {}, packageRoot = REPO_ROOT }) {
-  for (const dir of [
-    paths.dataDir,
-    paths.runtimeRoot,
-    paths.appData,
-    paths.localAppData,
-    paths.tmp,
-    paths.workspace,
-    paths.bin,
-  ]) {
+/** Lays out the profile and the workspace, with the profile's `mixdog-config.json`. */
+function layoutProfile(paths, config = {}) {
+  for (const dir of [paths.dataDir, paths.runtimeRoot, paths.appData, paths.localAppData, paths.tmp, paths.workspace]) {
     mkdirSync(dir, { recursive: true });
   }
   writeFileSync(join(paths.dataDir, 'mixdog-config.json'), `${JSON.stringify(config, null, 2)}\n`);
-  const staged = join(paths.bin, process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd');
+}
+
+/** Copies `bin` into `dir` with the `js-runtime.json` the core reads beside itself, and answers the copy. */
+export function stageExecutable(dir, bin, packageRoot = REPO_ROOT) {
+  mkdirSync(dir, { recursive: true });
+  const staged = join(dir, process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd');
   copyFileSync(bin, staged);
-  writeFileSync(join(paths.bin, 'js-runtime.json'), JSON.stringify({ program: process.execPath, packageRoot }));
+  writeFileSync(join(dir, 'js-runtime.json'), JSON.stringify({ program: process.execPath, packageRoot }));
   return staged;
+}
+
+const execFileAsync = promisify(execFile);
+
+/** macOS, at the first launch's deadline: load and swap, the processes using the most CPU, and those a launch waits on (the
+ *  program itself, Rosetta's `oahd`/`oahd-helper`, `syspolicyd`, XProtect). */
+async function launchObservation(exe) {
+  // Bounded so that the observation cannot replace the failure it explains.
+  const read = (file, args) =>
+    execFileAsync(file, args, { timeout: 10_000, maxBuffer: 16 * 1024 * 1024 }).then(
+      ({ stdout }) => stdout.trim(),
+      (error) => `${file}: ${error.message}`
+    );
+  const [vm, ps] = await Promise.all([
+    read('/usr/sbin/sysctl', ['vm.loadavg', 'vm.swapusage']),
+    read('/bin/ps', ['-A', '-r', '-ww', '-o', 'pid,ppid,stat,%cpu,time,etime,rss,command']),
+  ]);
+  const [header, ...rows] = ps.split('\n');
+  const waitedOn = rows.filter((row) => row.includes(exe) || /oahd|syspolicyd|xprotect/i.test(row));
+  return [`at the deadline: ${vm.replace(/\n/g, '; ')}`, header, ...new Set([...rows.slice(0, 10), ...waitedOn])].join(
+    '\n'
+  );
 }
 
 /** Resolves with the discovery document once the core is `serving` (watches the runtime root; no polling). */
@@ -243,18 +264,38 @@ export function watchChild(child, tail) {
 /**
  * Starts `bin serve` on the profile under `root` and connects to it.
  * @param {object} options
- * @param {string} options.bin     the `mixdogd` binary to stage (never run in place: it needs `js-runtime.json` beside it)
+ * @param {string} [options.bin]   the `mixdogd` binary to stage (never run in place: it needs `js-runtime.json` beside it);
+ *   needed unless `staged` is given
+ * @param {string} [options.staged] a copy made by stageExecutable, run instead of a new copy of `bin`: the cores started from
+ *   one copy share its first launch
  * @param {string} options.root    an empty directory the whole profile lives under
  * @param {object} [options.config] the profile's `mixdog-config.json`
  * @param {(paths: object) => void} [options.prepare] runs after the profile is laid out and before the core starts
  */
-export async function startCore({ bin, root, config, prepare, extraEnv = {}, readyTimeoutMs, clientName = 'k1-ci' }) {
+export async function startCore({
+  bin,
+  staged,
+  root,
+  config,
+  prepare,
+  extraEnv = {},
+  readyTimeoutMs,
+  clientName = 'k1-ci',
+}) {
   const paths = isolatedPaths(root);
-  const exe = stageProfile(paths, { bin, config });
+  layoutProfile(paths, config);
+  const exe = staged ?? stageExecutable(paths.bin, bin);
   prepare?.(paths);
-  // The first launch of a freshly copied executable is slower than every later one (the system checks it); that cost is not the
-  // core's boot, so the copy is run once (--version exits at once) before the clock starts.
-  await runTree(exe, ['--version'], { label: 'first launch of the staged mixdogd', deadlineMs: 60_000 });
+  // The first launch of a freshly copied executable is slower than every later one (the system checks it; on Apple silicon
+  // Rosetta translates each new copy of an x86_64 binary whole); that cost is not the core's boot, so the copy is run once
+  // (--version exits at once) before the clock starts.
+  const launchStart = performance.now();
+  await runTree(exe, ['--version'], {
+    label: 'first launch of the staged mixdogd',
+    deadlineMs: 60_000,
+    onDeadline: process.platform === 'darwin' ? () => launchObservation(exe) : undefined,
+  });
+  const firstLaunchMs = performance.now() - launchStart;
   const tail = [];
   // The process-start instant: the boot budget runs from here, not from the staging copy above.
   const spawnedAt = performance.now();
@@ -277,6 +318,7 @@ export async function startCore({ bin, root, config, prepare, extraEnv = {}, rea
       pid: child.pid,
       alive: () => child.exitCode === null && child.signalCode === null,
       exe,
+      firstLaunchMs,
       spawnedAt,
       tail: () => tail.join('\n') || '(no output)',
       call: (method, params) => client.call(method, params),

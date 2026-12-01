@@ -226,7 +226,9 @@ export async function endTree(child, { deadlineMs = KILL_DEADLINE_MS } = {}) {
  * kill is appended as its own error. A tree that could not be ended after the command finished rejects with the
  * command's own status and stderr beside the cleanup failure (and on `error.result`). `inherit` passes the child's stdio
  * through instead of capturing it; onSpawn(child) is called with the started child after every handler is installed (a
- * callback that throws ends the tree and rejects). An aborted `signal` ends the tree and rejects with code ABORT_ERR. The
+ * callback that throws ends the tree and rejects). At the deadline `onDeadline(child)` is awaited before the tree is ended,
+ * while the program is still there to be seen, and the text it answers (or its error) ends the rejection's message. An
+ * aborted `signal` ends the tree and rejects with code ABORT_ERR. The
  * result also carries `escapes` ('undetectable' on macOS: a descendant that left the process group cannot be found there)
  * and `escapedEnded` (pids of descendants outside the group that the helper adopted and ended); a helper that could not show
  * the tree ended rejects.
@@ -234,7 +236,18 @@ export async function endTree(child, { deadlineMs = KILL_DEADLINE_MS } = {}) {
 export function runTree(
   program,
   args,
-  { label, cwd, env, deadlineMs, deadlineAfter, inherit = false, shell = false, onSpawn, signal: abortSignal }
+  {
+    label,
+    cwd,
+    env,
+    deadlineMs,
+    deadlineAfter,
+    inherit = false,
+    shell = false,
+    onSpawn,
+    onDeadline,
+    signal: abortSignal,
+  }
 ) {
   return new Promise((resolveRun, reject) => {
     if (abortSignal?.aborted)
@@ -255,27 +268,37 @@ export function runTree(
     let ending = false;
     let deadline;
     // `code` is the spawn error's own (ENOENT for a program that is not there), so a caller can tell that from a deadline.
-    const fail = async (message, code) => {
+    const fail = async (message, code, observe) => {
       if (ending) return;
       ending = true;
       clearTimeout(deadline);
       abortSignal?.removeEventListener('abort', onAbort);
+      const seen = observe
+        ? `\n${await Promise.resolve()
+            .then(() => observe(child))
+            .catch((error) => `the deadline observation failed: ${error.message}`)}`
+        : '';
       try {
         const { killed } = await endTree(child);
         reject(
           Object.assign(
-            new Error(`${message} (ended: ${killed.length ? killed.join(', ') : 'nothing was left running'})`),
+            new Error(`${message} (ended: ${killed.length ? killed.join(', ') : 'nothing was left running'})${seen}`),
             { code }
           )
         );
       } catch (error) {
-        reject(Object.assign(new Error(`${message}; ${error.message}`), { code }));
+        reject(Object.assign(new Error(`${message}; ${error.message}${seen}`), { code }));
       }
     };
     const armDeadline = () => {
       if (ending) return;
       deadline = setTimeout(
-        () => fail(`${label} did not finish within ${deadlineMs}ms and was ended\n${stderrText().slice(-600)}`),
+        () =>
+          fail(
+            `${label} did not finish within ${deadlineMs}ms and was ended\n${stderrText().slice(-600)}`,
+            undefined,
+            onDeadline
+          ),
         deadlineMs
       );
     };

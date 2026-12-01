@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { startCore, watchChild, within } from './lib/core-session.mjs';
+import { stageExecutable, startCore, watchChild, within } from './lib/core-session.mjs';
 import { assertNothingInside, assertTreeGone, pidsOfExecutable, startTimeOf } from './lib/process-probe.mjs';
 
 test('within fails with what did not finish, and passes a value that did', async () => {
@@ -76,6 +76,31 @@ test('a stop that misses its deadline ends the child it started and throws the f
     await assertTreeGone(members);
   })
 );
+
+// A new copy per core is a new first launch (on Apple silicon Rosetta translates each new x86_64 copy whole).
+test('a core started from a staged copy runs that copy, not a new one', { skip: optOut }, async () => {
+  needBin();
+  const staging = mkdtempSync(join(tmpdir(), 'mixdog-core-session-staged-'));
+  const root = mkdtempSync(join(tmpdir(), 'mixdog-core-session-test-'));
+  try {
+    const exe = stageExecutable(staging, bin);
+    const core = await startCore({ staged: exe, root, config: {}, readyTimeoutMs: 60_000 });
+    try {
+      assert.equal(core.exe, exe);
+      assert.ok((await pidsOfExecutable(exe)).length > 0, 'the running core is found by the staged copy');
+    } finally {
+      await core.stop();
+    }
+  } finally {
+    for (const dir of [root, staging]) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (error) {
+        console.error(`cleanup of ${dir}: ${error.message}`);
+      }
+    }
+  }
+});
 
 test('a clean stop answers the exit of the core', { skip: optOut }, () =>
   withCore(async (core, members) => {

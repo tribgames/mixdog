@@ -11,9 +11,9 @@
 // Usage: node scripts/rust-core/smoke-mixdogd.mjs --mixdogd <path> [--loop <ms>]
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startCore, within } from './lib/core-session.mjs';
+import { stageExecutable, startCore, within } from './lib/core-session.mjs';
 import { startScriptedProvider } from './lib/scripted-provider.mjs';
 
 // A start or a call that has not answered by now is hung, not slow: it fails with a message instead of waiting.
@@ -46,6 +46,26 @@ const startThread = async (core, route) => {
   return threadId;
 };
 
+// The one copy of each `bin` that every core of this process runs, removed when the process exits. A copy per core is a first
+// launch per core, and on Apple silicon Rosetta translates each new copy of an x86_64 binary whole.
+const stagedCopies = new Map();
+function stagedCopy(bin) {
+  if (!stagedCopies.size) {
+    process.once('exit', () => {
+      for (const exe of stagedCopies.values()) {
+        try {
+          rmSync(dirname(exe), { recursive: true, force: true });
+        } catch (error) {
+          console.error(`could not remove ${dirname(exe)}: ${error.message}`);
+        }
+      }
+    });
+  }
+  if (!stagedCopies.has(bin))
+    stagedCopies.set(bin, stageExecutable(mkdtempSync(join(tmpdir(), 'mixdog-smoke-bin-')), bin));
+  return stagedCopies.get(bin);
+}
+
 async function withCore(bin, config, work) {
   const root = mkdtempSync(join(tmpdir(), 'mixdog-boot-smoke-'));
   let core;
@@ -54,7 +74,7 @@ async function withCore(bin, config, work) {
   let runError = null;
   let stopError = null;
   try {
-    core = await startCore({ bin, root, config, readyTimeoutMs: HANG_MS });
+    core = await startCore({ staged: stagedCopy(bin), root, config, readyTimeoutMs: HANG_MS });
     value = await work(core);
   } catch (error) {
     runError = error;
@@ -135,7 +155,7 @@ export async function bootOnce(bin) {
     const threadId = await startThread(core, { provider: 'anthropic-oauth', model: 'smoke' });
     const status = await within(core.call('tools/toolsStatus', { threadId }), HANG_MS, 'tools/toolsStatus');
     if (!status || typeof status !== 'object') throw new Error('tools/toolsStatus answered nothing');
-    return { servingMs, answeredMs: performance.now() - core.spawnedAt };
+    return { firstLaunchMs: core.firstLaunchMs, servingMs, answeredMs: performance.now() - core.spawnedAt };
   });
   if (rows?.length) throw new Error(`tool failures appeared during the boot smoke:\n${rows.join('\n').slice(0, 600)}`);
   return { ...value, exit, exitMs, phases };
@@ -255,10 +275,10 @@ if (
   const problems = [];
   let runs = 0;
   do {
-    const { servingMs, answeredMs, exit, exitMs, phases } = await bootOnce(bin);
+    const { firstLaunchMs, servingMs, answeredMs, exit, exitMs, phases } = await bootOnce(bin);
     runs += 1;
     console.log(
-      `run ${runs}: spawn to serving+connected ${servingMs.toFixed(0)}ms, to first answered thread + status ${answeredMs.toFixed(0)}ms, to stopped and exited ${exitMs.toFixed(0)}ms`
+      `run ${runs}: first launch (--version) ${firstLaunchMs.toFixed(0)}ms; spawn to serving+connected ${servingMs.toFixed(0)}ms, to first answered thread + status ${answeredMs.toFixed(0)}ms, to stopped and exited ${exitMs.toFixed(0)}ms`
     );
     const ready = phases.find((mark) => mark.phase === 'daemon-ready');
     console.log(
