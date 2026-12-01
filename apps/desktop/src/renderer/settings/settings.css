@@ -1966,6 +1966,8 @@ html[data-mixdog-mobile-tabs] .conn-qr-row {
 }
 .notif-times {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 6px;
 }

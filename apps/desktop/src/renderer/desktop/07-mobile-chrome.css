@@ -303,10 +303,20 @@ html[data-mixdog-mobile-tabs]
   ):hover:not(:active) {
   background: transparent;
 }
-/* The same stuck-hover wash on the sheet and panel header controls; a
-   control that is open or pressed keeps its plate. */
+/* The same stuck-hover wash on the sheet, panel header, settings, toast and
+   picker icon controls; a control that is open or pressed keeps its plate. */
 html[data-mixdog-mobile-tabs]
-  :is(.session-panel-action, .row-overflow-trigger, .browser-pane-nav-button):hover:not(
+  :is(
+    .session-panel-action,
+    .row-overflow-trigger,
+    .browser-pane-nav-button,
+    .model-provider-add,
+    .route-sheet-back,
+    .mixdog-settings__close,
+    .mixdog-settings__rail-group button,
+    .mx-toast-close,
+    .dock-scm-context-pin
+  ):hover:not(
     :active,
     .is-active,
     [aria-pressed="true"],
@@ -642,6 +652,14 @@ html[data-mixdog-mobile-tabs] .sidebar-drawer-frame {
   transition:
     transform var(--mx-sheet-motion),
     visibility var(--mx-drawer-visibility-motion);
+}
+/* The desktop's collapse floor (09-sidebar-chrome.css) is wider than a narrow
+   phone's drawer panel and pushed the header's "+" past its edge. */
+html[data-mixdog-mobile-tabs] .sidebar.session-sidebar,
+html[data-mixdog-mobile-tabs]
+  .sidebar.session-sidebar
+  > :is(.session-panel-header, .session-sidebar-sessions, .session-sidebar-scroll, .session-sidebar-panels) {
+  min-width: 0;
 }
 html[data-mixdog-mobile-tabs] .sidebar-drawer-frame > .workbench-side-panel {
   width: calc(100% - 48px);
