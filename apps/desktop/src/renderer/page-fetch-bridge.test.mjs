@@ -280,6 +280,29 @@ test('in the page, images and sounds a script loads read project files through t
   assert.equal(toParent.length, 2);
 });
 
+test('in the page, images in markup a script writes read project files through the parent', async () => {
+  const { inner, toParent, answer } = bridgedFrame('compare/index.html');
+  inner.URL.createObjectURL = () => 'blob:page/1';
+  inner.document.body.innerHTML = '<div><img alt="" src="before/a.png"><img alt="" src="https://cdn.test/b.png"></div>';
+  const written = inner.document.createElement('img');
+  written.setAttribute('src', 'before/a.png');
+  inner.document.body.append(written);
+  await tick();
+  assert.deepEqual(
+    toParent.map((message) => message.reference),
+    ['/compare/before/a.png'],
+    'one read for the file, none for the outside address'
+  );
+  answer({ id: toParent[0].id, ok: true, status: 200, mime: 'image/png', body: new Uint8Array([1]).buffer });
+  await tick();
+  const [inMarkup, outside] = inner.document.querySelectorAll('div img');
+  assert.equal(inMarkup.getAttribute('src'), 'blob:page/1');
+  assert.equal(written.getAttribute('src'), 'blob:page/1');
+  assert.equal(outside.getAttribute('src'), 'https://cdn.test/b.png');
+  await tick();
+  assert.equal(toParent.length, 1, 'the address it was given is not read again');
+});
+
 test('the bridge goes first in the page head', () => {
   const html = withPageFetchBridge('<!doctype html><html><head><title>t</title></head><body></body></html>', 'a.html');
   assert.match(html, /^<!doctype html><html><head><script>\(function \(\) \{/);

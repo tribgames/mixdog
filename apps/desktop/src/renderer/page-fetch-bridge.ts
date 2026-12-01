@@ -200,6 +200,29 @@ export function pageFetchBridgeScript(page: string): string {
       }
     });
   });
+  // Markup a script writes (innerHTML, setAttribute) sets the address without
+  // the setter above: such an element is given its address again through it.
+  var MEDIA = 'img[src],audio[src],video[src],source[src]';
+  function adopt(element) {
+    var raw = element.getAttribute('src');
+    if (!raw || element.__mixdogSrc === raw || reference(raw) === null) return;
+    element.src = raw;
+  }
+  if (window.MutationObserver) {
+    new MutationObserver(function (records) {
+      records.forEach(function (record) {
+        if (record.type === 'attributes') {
+          if (record.target.matches(MEDIA)) adopt(record.target);
+          return;
+        }
+        Array.prototype.forEach.call(record.addedNodes, function (node) {
+          if (node.nodeType !== 1) return;
+          if (node.matches(MEDIA)) adopt(node);
+          Array.prototype.forEach.call(node.querySelectorAll(MEDIA), adopt);
+        });
+      });
+    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
+  }
   // new Audio(src) sets its source natively; route it through the setter above.
   var NativeAudio = window.Audio;
   if (NativeAudio) {
