@@ -14,7 +14,7 @@ import {
 import { browserProfile, newBrowserId } from './remote-browser-identity';
 import { LEGACY_HOST_FALLBACKS, REMOTE_BROWSER_FALLBACKS } from './remote-browser-fallbacks';
 import { recoverableCreation } from './recoverable-creation';
-import type { SendAttempt } from './remote-shim-call-watch';
+import type { SendAttempt, SendLink } from './remote-shim-call-watch';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import {
   REMOTE_VISUALIZE_LANE,
@@ -98,8 +98,15 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     ? withFileGrantRefresh(relayCall, storedGrantSources(localStorage, ctx.pairingKeys.fileGrants))
     : withFileGrantRefresh(relayCall);
   // An attempt of a send goes to the router with what binds it; a send carries no file grant to refresh.
-  const sendAttempt = <T>(method: string, params: unknown[], attempt: SendAttempt | undefined): Promise<T> =>
-    attempt ? relayCall<T>(method, params, attempt) : call<T>(method, params);
+  const sendAttempt = <T>(
+    method: string,
+    params: unknown[],
+    attempt: SendAttempt | undefined,
+    link?: SendLink
+  ): Promise<T> => {
+    if (attempt) (link ?? attempt.link)?.pending?.(attempt.over);
+    return attempt ? relayCall<T>(method, params, attempt) : call<T>(method, params);
+  };
   const parity = (): boolean => ctx.peerRemoteParity === true;
   // A host's selection validator rejects keys it does not know, so each host
   // gets the key it advertised: `effortAuto`, the older `autoEffort`, or neither.
@@ -437,12 +444,14 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
       parity() ? call('browserReleasePage', [pageId]) : LEGACY_HOST_FALLBACKS.browserReleasePage(),
     submitNewTask: (prompt, options, draft) => {
       const stable = { ...options, id: options?.id || newBrowserId() };
+      const link = ctx.phone.sendLink?.();
       return recoverableCreation(
         (attempt) =>
           sendAttempt(
             'submitNewTask',
             [prompt, stable, draft?.route ? { ...draft, route: hostSelection(draft.route) } : (draft ?? {})],
-            attempt
+            attempt,
+            link
           ),
         async (ended) => {
           if (document.visibilityState === 'hidden' && !ended.aborted) {
@@ -461,7 +470,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
           }
           if (!ended.aborted) await ctx.phone.synced();
         },
-        { link: ctx.phone.sendLink?.() }
+        { link }
       );
     },
     submitToSession: (sessionId, prompt, options) => {
@@ -469,13 +478,14 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
       // calls): the core dedupes a start by `clientSubmissionId`, so replaying after a lost reply cannot double-submit and the
       // optimistic row keeps reconciling.
       const stable = { ...options, id: options?.id || newBrowserId() };
+      const link = ctx.phone.sendLink?.();
       return recoverableCreation(
-        (attempt) => sendAttempt('submitToSession', [sessionId, prompt, stable], attempt),
+        (attempt) => sendAttempt('submitToSession', [sessionId, prompt, stable], attempt, link),
         async () => {
           await ctx.phone.synced();
         },
         // A room's message is not one the client reconciles after a lost link: it keeps the page's clock.
-        { link: ctx.phone.sendLink?.(), untimed: Boolean(roomIdOfSession(sessionId)) }
+        { link, untimed: Boolean(roomIdOfSession(sessionId)) }
       );
     },
     abortSession: (sessionId, options = {}) => call('abortSession', [sessionId, options]),

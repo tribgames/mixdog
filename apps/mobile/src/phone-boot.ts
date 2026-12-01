@@ -38,7 +38,8 @@ import { createViewManager, type ViewManager } from './phone-view.ts';
 import type { CloseInfo, RelaySocket } from './relay-connector.ts';
 import { WAKE_TRAFFIC_PROOF_MS, closeCategory } from './relay-session.ts';
 
-/** A plain browser tab keeps its socket across a quick tab switch; installed apps and native background events suspend at once. */
+/** A plain browser tab keeps its socket across a quick tab switch; installed apps and native background events suspend at
+ *  once, or, while a send is pending, when that send ends: within this bound either way. */
 export const BACKGROUND_GRACE_MS = 30_000;
 
 function isInstalledAppSurface(): boolean {
@@ -264,12 +265,22 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   const sendLinkChanged = (): void => {
     for (const listener of [...sendLinkListeners]) listener();
   };
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  let suspendWhenIdle = false;
+  const pendingSends = new Set<AbortSignal>();
+  const clearBackgroundWait = (): void => {
+    clearTimeout(graceTimer);
+    graceTimer = undefined;
+    suspendWhenIdle = false;
+  };
   const clearMedia = (): void => {
     if (ctx.mediaSid) revokeMediaKey(ctx.mediaSid);
     ctx.mediaSid = null;
   };
   const resetPairing = (): void => {
     pairingGeneration++;
+    clearBackgroundWait();
+    pendingSends.clear();
     note((t) => t.end('pairing reset'));
     clearMedia();
     dial?.abort();
@@ -540,14 +551,12 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     return view;
   };
 
-  let graceTimer: ReturnType<typeof setTimeout> | undefined;
   let frozen = false;
   let wasFrozen = false;
   let wasHidden = false;
   const suspend = (): void => {
+    clearBackgroundWait();
     if (!env.suspendApplies() || ctx.backgroundSuspended) return;
-    clearTimeout(graceTimer);
-    graceTimer = undefined;
     setRemoteConnectionPhase('background');
     ctx.backgroundSuspended = true;
     resyncOnWake = true;
@@ -556,25 +565,33 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     currentLink()?.suspend();
     sendLinkChanged();
   };
+  const armBackgroundGrace = (): void => {
+    if (graceTimer !== undefined) return;
+    graceTimer = setTimeout(() => {
+      graceTimer = undefined;
+      if (suspendWhenIdle || gate.hidden()) suspend();
+    }, BACKGROUND_GRACE_MS);
+  };
   const enterBackground = (immediate: boolean): void => {
     wasHidden = true;
     currentLink()?.hidden();
     resyncOnWake = true;
     note((t) => t.away('background'));
-    if (!env.suspendApplies()) return;
+    if (!env.suspendApplies() || ctx.backgroundSuspended) return;
     if (!background) {
       background = true;
       phone?.screen?.refresh();
     }
     if (immediate || isInstalledAppSurface()) {
-      suspend();
+      if (pendingSends.size === 0) {
+        suspend();
+        return;
+      }
+      suspendWhenIdle = true;
+      armBackgroundGrace();
       return;
     }
-    if (graceTimer !== undefined) return;
-    graceTimer = setTimeout(() => {
-      graceTimer = undefined;
-      if (gate.hidden()) suspend();
-    }, BACKGROUND_GRACE_MS);
+    armBackgroundGrace();
   };
   const suspendImmediately = (): void => enterBackground(true);
   const beginBackgroundGrace = (): void => enterBackground(false);
@@ -601,6 +618,8 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
       beginBackgroundGrace();
       return;
     }
+    // The network coming back is not a return to front: a suspension that waits for a pending send still follows it.
+    if (suspendWhenIdle && event?.type === 'online') return;
     if (frozen) return;
     const wasAway = background || ctx.backgroundSuspended || wasFrozen || wasHidden;
     if (event?.type === 'focus' && !wasAway) {
@@ -613,8 +632,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
       }
       return;
     }
-    clearTimeout(graceTimer);
-    graceTimer = undefined;
+    clearBackgroundWait();
     // Recycle straight away only if the socket was actually suspended or the page was frozen; otherwise probe.
     const recycle = wasFrozen || ctx.backgroundSuspended ? 'wake recycle' : undefined;
     wasFrozen = false;
@@ -683,6 +701,18 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         onChange: (listener) => {
           sendLinkListeners.add(listener);
           return () => void sendLinkListeners.delete(listener);
+        },
+        pending: (over) => {
+          if (over.aborted || generation !== pairingGeneration || pendingSends.has(over)) return;
+          pendingSends.add(over);
+          over.addEventListener(
+            'abort',
+            () => {
+              if (!pendingSends.delete(over)) return;
+              if (suspendWhenIdle && pendingSends.size === 0) suspend();
+            },
+            { once: true }
+          );
         },
       };
     },

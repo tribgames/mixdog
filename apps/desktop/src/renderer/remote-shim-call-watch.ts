@@ -19,6 +19,8 @@ export interface SendLink {
   ended(): boolean;
   /** Called on each change of any of these. Returns the unsubscribe. */
   onChange(listener: () => void): () => void;
+  /** Holds background suspension while a send is pending, until `over` aborts or `BACKGROUND_GRACE_MS` elapses. */
+  pending?(over: AbortSignal): void;
 }
 
 /** One attempt of a send (recoverable-creation.ts), as the router takes it. */

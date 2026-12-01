@@ -143,9 +143,14 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean; ref
       await toPhone({ type: 'e2ee-ready', version: 1, ...server.handshakeConfirmation() });
       return;
     }
-    const msg = (await server.decryptJson(JSON.parse(String(data)))) as { id?: unknown; method?: string };
+    const msg = (await server.decryptJson(JSON.parse(String(data)))) as {
+      id?: unknown;
+      method?: string;
+      params?: Record<string, unknown>;
+    };
     if (msg.method) {
       methods.push(msg.method);
+      events.push(msg.method);
       for (const waiter of askers.filter((w) => w.method === msg.method)) {
         askers.splice(askers.indexOf(waiter), 1);
         waiter.resolve();
@@ -155,8 +160,10 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean; ref
     else await answer(msg);
   };
   const methods: string[] = [];
+  const events: string[] = [];
   const askers: Array<{ method: string; resolve(): void }> = [];
-  const answer = async (msg: { id?: unknown; method?: string }) => {
+  const closeWaiters: Array<() => void> = [];
+  const answer = async (msg: { id?: unknown; method?: string; params?: Record<string, unknown> }) => {
     if (msg.method === 'initialize' && options.refuseVersion) {
       await toPhone({
         id: msg.id,
@@ -177,6 +184,27 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean; ref
       await toPhone({
         id: msg.id,
         result: { feedIds: ['app'], positions: [{ epoch: 'e1', seq: 0 }] },
+      });
+    } else if (msg.method === 'thread/resume') {
+      const threadId = String(msg.params?.threadId ?? '');
+      const thread = {
+        id: threadId,
+        preview: '',
+        title: '',
+        updatedAt: 1,
+        messageCount: 0,
+        cwd: '/w',
+        classification: {},
+        projectPath: null,
+      };
+      await toPhone({
+        id: msg.id,
+        result: { thread, subscription: { id: `sub-${threadId}`, mode: 'snapshot', epoch: 'e1', startSeq: 1 } },
+      });
+      await toPhone({
+        method: 'thread/snapshot',
+        params: { thread, items: [], state: { title: 'T' }, hasOlder: false },
+        feed: { id: threadId, epoch: 'e1', seq: 1 },
       });
     } else if (msg.id !== undefined && msg.method !== 'initialized') {
       await toPhone({ id: msg.id, result: {} });
@@ -199,6 +227,8 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean; ref
     },
     close: (code = 1000, reason = '') => {
       closes.push([code, reason]);
+      events.push(`close:${code}:${reason}`);
+      for (const resolve of closeWaiters.splice(0)) resolve();
     },
   };
   return {
@@ -206,11 +236,26 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean; ref
     closes,
     /** Every request and notification the core was sent on this socket, by method. */
     methods,
+    /** Ordered method arrivals and socket closes (`close:<code>:<reason>`). */
+    events,
+    /** Resolves once the socket closes; fails the test if it does not within 2 s. */
+    closed: () =>
+      new Promise<void>((resolve, reject) => {
+        if (closes.length > 0) return resolve();
+        const timer = setTimeout(() => reject(new Error('socket never closed')), 2_000);
+        closeWaiters.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      }),
     /** Resolves once the core is sent `method` on this socket (held or not); fails the test if it is not within 2 s. */
     asked: (method: string) =>
       new Promise<void>((resolve, reject) => {
         if (methods.includes(method)) return resolve();
-        const timer = setTimeout(() => reject(new Error(`${method} was never asked`)), 2_000);
+        const timer = setTimeout(
+          () => reject(new Error(`${method} was never asked (saw: ${JSON.stringify(methods)})`)),
+          2_000
+        );
         askers.push({
           method,
           resolve: () => {
@@ -498,6 +543,150 @@ test('going to background or screen lock suspends cleanly at once without a 30 s
     assert.deepEqual(sockets[2].closes, [[1000, 'background']]);
   } finally {
     boot.resetPairing();
+    resetPage();
+  }
+});
+
+async function bootInstalledPhoneApi(identity: Identity) {
+  page.navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 14) MixdogApp/1.5.0' };
+  // Loaded via a non-literal specifier so mobile's non-JSX tsc does not crawl desktop's .tsx preview imports.
+  const phoneApiPath = '../../desktop/src/renderer/remote-shim-phone.ts';
+  const [{ createPhoneApi }, { phoneChatAdapter }] = await Promise.all([
+    import(phoneApiPath) as Promise<{
+      createPhoneApi: (
+        ctx: RemoteShimContext,
+        adapters: readonly unknown[],
+        env: import('./phone-boot.ts').PhoneEnv
+      ) => {
+        setVisibleSessions?(ids: readonly string[]): Promise<boolean>;
+        submitToSession(sessionId: string, prompt: string): Promise<boolean>;
+      };
+    }>,
+    import('../../desktop/src/renderer/remote-protocol-chat.ts'),
+  ]);
+  const far = readyRelaySocket(identity);
+  let onFolded!: () => void;
+  const t1Folded = new Promise<void>((resolve) => (onFolded = resolve));
+  const noopStore = () => ({ publish() {}, reset() {}, subscribe: () => () => {} });
+  const ctx = Object.assign(makeCtx(identity), {
+    currentToken: () => 'tok',
+    stateListeners: new Set(),
+    sessionsCatalog: noopStore(),
+    agentsCatalog: noopStore(),
+    sessionInbox: {
+      publish(update: { sessionId?: string }) {
+        if (update?.sessionId === 't1') onFolded();
+      },
+      reset() {},
+      subscribe: () => () => {},
+    },
+    viewSettledListeners: new Set(),
+    termListeners: new Set(),
+    termSizeOwnerListeners: new Set(),
+    folderChangeListeners: new Set(),
+    lspDiagnosticsListeners: new Set(),
+    lspStatusListeners: new Set(),
+    activeLanes: new Set(),
+  }) as unknown as RemoteShimContext;
+  const api = createPhoneApi(ctx, [phoneChatAdapter()], {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => true,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    updateRequired() {},
+  });
+  await api.setVisibleSessions?.(['t1']);
+  await ctx.phone.synced();
+  await t1Folded;
+  return { api, ctx, far };
+}
+
+test('a pending submitToSession held before its write delivers turn/start before the installed app suspends on background', async () => {
+  resetPage();
+  const identity = await generateRelayE2EEServerIdentity();
+  const { api, ctx, far } = await bootInstalledPhoneApi(identity);
+  let sending: Promise<boolean> | undefined;
+  try {
+    // Hold the core before turn/start is written so the send sits in its pre-write thread/items/list wait.
+    far.holdCore();
+    sending = api.submitToSession('t1', 'hello from background');
+    await far.asked('thread/items/list');
+
+    // Installed Android app goes to background (native onStop event + hidden visibility).
+    doc.visibilityState = 'hidden';
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    emit(documentListeners, 'visibilitychange');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(ctx.backgroundSuspended, false, 'pending send holds immediate background suspension');
+    assert.deepEqual(far.closes, [], 'socket stays open while the held send waits');
+    assert.equal(far.methods.includes('turn/start'), false, 'turn/start has not been written yet');
+
+    // Answer the held step: turn/start must reach the core before the socket closes for background.
+    far.releaseCore();
+    assert.equal(await sending, true);
+    await far.closed();
+
+    assert.equal(
+      far.methods.filter((method) => method === 'turn/start').length,
+      1,
+      'exactly one turn/start reached the core'
+    );
+    const turnStartAt = far.events.indexOf('turn/start');
+    const bgCloseAt = far.events.indexOf('close:1000:background');
+    assert.notEqual(turnStartAt, -1, 'turn/start reached the core');
+    assert.notEqual(bgCloseAt, -1, 'socket closed for background after the send finished');
+    assert.ok(turnStartAt < bgCloseAt, `expected turn/start before background close, got ${JSON.stringify(far.events)}`);
+    assert.equal(ctx.backgroundSuspended, true);
+    assert.deepEqual(far.closes, [[1000, 'background']]);
+  } finally {
+    ctx.resetDeltaState();
+    await sending?.catch(() => undefined);
+    resetPage();
+  }
+});
+
+test('an online wake hint does not cancel a native background hold while the document still reads visible', async () => {
+  resetPage();
+  const identity = await generateRelayE2EEServerIdentity();
+  const { api, ctx, far } = await bootInstalledPhoneApi(identity);
+  let sending: Promise<boolean> | undefined;
+  try {
+    far.holdCore();
+    sending = api.submitToSession('t1', 'hello before online');
+    await far.asked('thread/items/list');
+
+    // Native background arrives while the WebView document still reports visible, followed by a network online event.
+    assert.equal(doc.visibilityState, 'visible');
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    emit(windowListeners, 'online');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(ctx.backgroundSuspended, false, 'pending send still holds suspension');
+    assert.deepEqual(far.closes, [], 'socket stays open while the held send waits');
+    assert.equal(far.methods.includes('turn/start'), false, 'turn/start has not been written yet');
+
+    far.releaseCore();
+    assert.equal(await sending, true);
+    await far.closed();
+
+    assert.equal(
+      far.methods.filter((method) => method === 'turn/start').length,
+      1,
+      'exactly one turn/start reached the core'
+    );
+    const turnStartAt = far.events.indexOf('turn/start');
+    const bgCloseAt = far.events.indexOf('close:1000:background');
+    assert.notEqual(turnStartAt, -1, 'turn/start reached the core');
+    assert.notEqual(bgCloseAt, -1, 'socket closed for background after the send finished');
+    assert.ok(turnStartAt < bgCloseAt, `expected turn/start before background close, got ${JSON.stringify(far.events)}`);
+    assert.equal(ctx.backgroundSuspended, true);
+    assert.deepEqual(far.closes, [[1000, 'background']]);
+  } finally {
+    ctx.resetDeltaState();
+    await sending?.catch(() => undefined);
     resetPage();
   }
 });
