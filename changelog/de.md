@@ -4,6 +4,8 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+## v1.5.2 - 2026-12-01
+
 Diese Version teilt die Reihenfolge der Seitenleiste „Sitzungen“ zwischen Desktop und Smartphone und behebt Probleme mit der Bildschirmansicht auf dem Smartphone, einer Konnektor-Anmeldung und einer leeren Agentenliste.
 
 ### Änderungen

@@ -4279,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-acp"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4335,7 +4335,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-agent"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4378,7 +4378,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-ai"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "aes-gcm",
  "arc-swap",
@@ -4434,7 +4434,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-alloc-report"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "rustc-demangle",
  "serde_json",
@@ -4442,7 +4442,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-app-protocol"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-app-protocol",
  "mixdog-js",
@@ -4458,7 +4458,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-app-server"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4507,7 +4507,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-app-server-client"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4532,7 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-app-server-daemon"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -4613,7 +4613,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-app-server-transport"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "bytes",
  "futures",
@@ -4636,11 +4636,11 @@ dependencies = [
 
 [[package]]
 name = "mixdog-askpass"
-version = "1.5.1"
+version = "1.5.2"
 
 [[package]]
 name = "mixdog-browser-engine"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4676,7 +4676,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-browser-policy"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "mixdog-browser-rules",
@@ -4691,7 +4691,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-browser-rules"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-js",
  "url",
@@ -4699,7 +4699,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-cli"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4769,7 +4769,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-connections"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4820,7 +4820,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4891,7 +4891,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-agents"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4938,7 +4938,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-api"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4958,7 +4958,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-base"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4991,7 +4991,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-config"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -5039,7 +5039,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-domains"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5100,7 +5100,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-files"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-ai",
  "mixdog-core-api",
@@ -5122,7 +5122,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-goal"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "futures",
@@ -5161,7 +5161,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-ports"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "fancy-regex",
@@ -5196,7 +5196,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-prompt"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "fancy-regex",
@@ -5239,7 +5239,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-replays"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5305,7 +5305,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-review"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5345,7 +5345,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-rooms"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5387,7 +5387,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-run"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "fancy-regex",
@@ -5428,7 +5428,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-session"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -5494,7 +5494,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-session-replays"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -5555,7 +5555,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-entry"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "fancy-regex",
  "flate2",
@@ -5618,7 +5618,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-exthost"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -5658,7 +5658,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-exthost-worker"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5714,7 +5714,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-fonts"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "futures",
  "mixdog-fsio",
@@ -5732,7 +5732,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-fsio"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-fsio",
  "mixdog-rt",
@@ -5766,7 +5766,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-graph-host"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-app-protocol",
  "mixdog-core-api",
@@ -5787,7 +5787,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-highlight"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-js",
  "regress",
@@ -5796,7 +5796,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-image-egress"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-image-egress",
  "mixdog-workspace-hack",
@@ -5805,7 +5805,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-image-vault"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "mixdog-ai",
@@ -5827,7 +5827,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-imaging"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "avif-parse",
  "base64 0.22.1",
@@ -5852,7 +5852,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-js"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -5869,7 +5869,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-jssyntax"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "regress",
  "serde_json",
@@ -5880,7 +5880,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-launch"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "fancy-regex",
  "libc",
@@ -5930,7 +5930,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-ledger"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "chrono",
  "mixdog-app-protocol",
@@ -5954,7 +5954,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-markdown-ansi"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-highlight",
  "mixdog-js",
@@ -5969,7 +5969,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-mcp"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -6028,7 +6028,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-migrate"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6086,7 +6086,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-office"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "indexmap",
  "mixdog-core-api",
@@ -6116,7 +6116,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-office-author"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6147,7 +6147,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-office-base"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "libc",
  "mixdog-fsio",
@@ -6164,7 +6164,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-office-com"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-fsio",
  "mixdog-office-com",
@@ -6185,7 +6185,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-office-crypto"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -6202,7 +6202,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-office-design"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "mixdog-fsio",
@@ -6225,7 +6225,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-office-pdf"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6254,7 +6254,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-office-quality"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "mixdog-core-api",
@@ -6277,7 +6277,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-ooxml"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6310,7 +6310,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-ooxml-text"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6336,7 +6336,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-pdf"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "aes",
  "brotli",
@@ -6359,7 +6359,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-pdf-codec"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "aes",
  "md-5 0.10.6",
@@ -6370,7 +6370,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-protocol"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-js",
  "mixdog-protocol",
@@ -6384,7 +6384,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-raster"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6406,7 +6406,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-relay"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "base64ct",
@@ -6448,7 +6448,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-remote"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -6501,7 +6501,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-repl"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "fancy-regex",
@@ -6553,7 +6553,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-rt"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "arc-swap",
  "chrono",
@@ -6568,7 +6568,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-rt-feature-off"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "arc-swap",
  "chrono",
@@ -6583,7 +6583,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-sandboxing"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-js",
  "mixdog-protocol",
@@ -6592,7 +6592,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-scm"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6632,7 +6632,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-search-host"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "futures",
@@ -6661,7 +6661,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-secrets"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6698,7 +6698,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-services"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6775,7 +6775,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-session-view"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "mixdog-app-protocol",
@@ -6791,7 +6791,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-skill-scripts"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "fancy-regex",
@@ -6844,7 +6844,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-ssh"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6881,7 +6881,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-statefile"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -6901,7 +6901,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-store"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "indexmap",
@@ -6932,7 +6932,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-term"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -6953,7 +6953,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-termtext"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-js",
  "serde_json",
@@ -6963,7 +6963,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-testkit"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.22.1",
  "mixdog-workspace-hack",
@@ -6973,7 +6973,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-tools"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -7042,7 +7042,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-trace"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-js",
  "mixdog-testkit",
@@ -7055,7 +7055,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-tui"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "fancy-regex",
  "mixdog-acp",
@@ -7119,7 +7119,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-tui-style"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-js",
  "serde",
@@ -7128,7 +7128,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-tui-widgets"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-fsio",
  "mixdog-js",
@@ -7144,7 +7144,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-view-model"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "mixdog-js",
  "mixdog-protocol",
@@ -7158,7 +7158,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-workspace"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -7332,7 +7332,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-xlsx-formula"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "libc",
  "mixdog-fsio",

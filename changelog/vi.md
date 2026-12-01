@@ -4,6 +4,8 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+## v1.5.2 - 2026-12-01
+
 Bản phát hành này chia sẻ thứ tự thanh bên Phiên giữa máy tính và điện thoại, đồng thời sửa lỗi xem màn hình trên điện thoại, lỗi đăng nhập trình kết nối và lỗi danh sách agent bị trống.
 
 ### Thay đổi
