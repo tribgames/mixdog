@@ -49,6 +49,8 @@ pub trait AgentQuotas: Send + Sync {
     fn presets(&self) -> Vec<AgentPreset>;
     /// The agent has a quota to report now: its feature is on and its CLI signed in.
     fn reports(&self, preset: &AgentPreset) -> bool;
+    /// An agent that reads this quota runs a session now: only then does the quota move by what Mixdog does.
+    fn in_use(&self, preset: &AgentPreset) -> bool;
     /// The CLI's report (its `command.data`); `None` while it cannot be asked.
     async fn read(&self, preset: &AgentPreset) -> Option<Result<Value, String>>;
     /// `told` is called with an agent's preset id when the account its CLI is signed in with may no longer be the
@@ -64,6 +66,10 @@ impl AgentQuotas for Arc<Agents> {
 
     fn reports(&self, preset: &AgentPreset) -> bool {
         self.reports_usage(preset)
+    }
+
+    fn in_use(&self, preset: &AgentPreset) -> bool {
+        self.usage_in_use(preset)
     }
 
     async fn read(&self, preset: &AgentPreset) -> Option<Result<Value, String>> {
@@ -114,7 +120,10 @@ pub enum Ask {
     /// Only an agent nothing was asked of yet: a read that is no refresh takes what the last one found or why it
     /// failed, as a provider's does.
     Once,
-    /// A refresh: asked again.
+    /// The section's own periodic read: asked again while the agent runs a session, else as [`Ask::Once`]. An app
+    /// left open with no session of the agent asks nothing in the background.
+    InUse,
+    /// A refresh the user asked for: asked again.
     Again,
 }
 
@@ -317,6 +326,7 @@ impl AgentUsage {
             return None;
         }
         let reports = self.quotas.reports(preset);
+        let in_use = ask == Ask::InUse && self.quotas.in_use(preset);
         let (start, epoch, read, failure) = {
             let mut known = self.known();
             let known = known.entry(preset.id.clone()).or_default();
@@ -326,6 +336,7 @@ impl AgentUsage {
                 && match ask {
                     Ask::Nobody => false,
                     Ask::Once => known.reading.is_none() && known.failure.is_none(),
+                    Ask::InUse => in_use || (known.reading.is_none() && known.failure.is_none()),
                     Ask::Again => true,
                 };
             let start = wanted && !known.asking;
@@ -427,7 +438,7 @@ pub struct WithAgents {
 impl SectionSource for WithAgents {
     async fn read(&self, clock: &Clock) -> Result<Value, String> {
         let dashboard = self.providers.read(clock).await?;
-        Ok(self.usage.with_agents(dashboard, &|_| Ask::Again, false))
+        Ok(self.usage.with_agents(dashboard, &|_| Ask::InUse, false))
     }
 
     fn ready(&self) -> bool {
@@ -520,6 +531,8 @@ mod tests {
     /// answers (a CLI that hangs holds its report until `answers` opens).
     struct Cli {
         signed_in: AtomicBool,
+        /// A session of the agent runs.
+        in_use: AtomicBool,
         report: Mutex<Result<Value, String>>,
         /// Reads asked, each counted once it has taken the report it answers.
         asked: watch::Sender<usize>,
@@ -536,6 +549,10 @@ mod tests {
 
         fn reports(&self, preset: &AgentPreset) -> bool {
             preset.id == "antigravity-cli" && self.signed_in.load(Ordering::SeqCst)
+        }
+
+        fn in_use(&self, _: &AgentPreset) -> bool {
+            self.in_use.load(Ordering::SeqCst)
         }
 
         async fn read(&self, _: &AgentPreset) -> Option<Result<Value, String>> {
@@ -613,6 +630,7 @@ mod tests {
         mixdog_rt::testing::tokens();
         let cli = Arc::new(Cli {
             signed_in: AtomicBool::new(true),
+            in_use: AtomicBool::new(false),
             report: Mutex::new(Ok(report())),
             asked: watch::channel(0).0,
             answers: watch::channel(true).0,
@@ -714,6 +732,44 @@ mod tests {
         assert!(agent_row(&dashboard(&rig.usage, json!({})).await).is_some(), "a CLI that cannot be asked for a moment keeps its entry");
         rig.account_changed(AccountEvent::Left);
         assert!(agent_row(&dashboard(&rig.usage, json!({})).await).is_none(), "an agent that is off or signed out has no entry");
+    }
+
+    /// The section's own periodic read asks the agent once, then only while a session of the agent runs: an app left
+    /// open with no session of it starts nothing in the background, and a refresh the user asks for still reads.
+    #[tokio::test]
+    async fn the_periodic_read_asks_an_agent_again_only_while_it_runs_a_session() {
+        let rig = rig(Vec::new());
+        /// The providers' reading the section is fed: no rows.
+        struct Fed;
+        #[async_trait]
+        impl SectionSource for Fed {
+            async fn read(&self, _: &Clock) -> Result<Value, String> {
+                Ok(json!({ "rows": [] }))
+            }
+        }
+        let feed = WithAgents { providers: Arc::new(Fed), usage: rig.usage.clone() };
+        let clock: Clock = Arc::new(|| 42);
+        let tick = || async { feed.read(&clock).await.expect("the section's read") };
+
+        tick().await;
+        rig.section.nth(1).await;
+        assert_eq!(rig.asked(), 1, "nothing was known: the first read asks");
+        tick().await;
+        tick().await;
+        assert!(!rig.asking());
+        assert_eq!(rig.asked(), 1, "no session of the agent runs: the periodic read asks nothing");
+
+        rig.cli.in_use.store(true, Ordering::SeqCst);
+        tick().await;
+        rig.section.nth(2).await;
+        assert_eq!(rig.asked(), 2, "a session of the agent runs: its quota is read again");
+
+        rig.cli.in_use.store(false, Ordering::SeqCst);
+        tick().await;
+        assert_eq!(rig.asked(), 2);
+        dashboard(&rig.usage, json!({ "refresh": true })).await;
+        rig.section.nth(3).await;
+        assert_eq!(rig.asked(), 3, "a refresh the user asked for reads whatever runs");
     }
 
     /// The agent's entry is there whichever account the provider shows; one the provider already shows is marked with

@@ -288,6 +288,8 @@ pub struct AgentSession {
     pub(crate) closes: bool,
     /// The agent's last report of its own context.
     context: Mutex<Option<ContextUse>>,
+    /// The slash commands the agent last listed for the session; `None` until it listed any.
+    commands: tokio::sync::watch::Sender<Option<Vec<String>>>,
     /// How many reports of its context the agent has made: the place of the newest.
     reports: std::sync::atomic::AtomicU64,
     /// The place of the newest report a turn told.
@@ -787,6 +789,7 @@ impl AgentSession {
             embedded: capabilities.pointer("/agentCapabilities/promptCapabilities/embeddedContext") == Some(&Value::Bool(true)),
             closes,
             context: Mutex::default(),
+            commands: tokio::sync::watch::channel(None).0,
             reports: std::sync::atomic::AtomicU64::new(0),
             reported_reports: std::sync::atomic::AtomicU64::new(0),
             unsent: Mutex::new(unsent),
@@ -875,6 +878,14 @@ impl AgentSession {
             Host::Own => Some(self.connection.clone()),
             Host::Shared(_) => None,
         }
+    }
+
+    /// Whether the agent lists the slash command `name` for the session, once it listed its commands: waits for that
+    /// list, which the agent sends with the session's open.
+    pub(crate) async fn lists_command(&self, name: &str) -> bool {
+        let mut commands = self.commands.subscribe();
+        let listed = commands.wait_for(Option::is_some).await;
+        listed.is_ok_and(|listed| listed.as_ref().is_some_and(|names| names.iter().any(|listed| listed == name)))
     }
 
     /// Whether this session has no turn running, no unanswered cancelled prompt, nothing that wakes a turn, and no
@@ -1302,6 +1313,7 @@ impl AgentSession {
             embedded: false,
             closes,
             context: Mutex::default(),
+            commands: tokio::sync::watch::channel(None).0,
             reports: std::sync::atomic::AtomicU64::new(0),
             reported_reports: std::sync::atomic::AtomicU64::new(0),
             unsent: Mutex::default(),
@@ -1338,6 +1350,11 @@ impl AgentSession {
             let update = &params["update"];
             match is_update(&incoming) {
                 Some("usage_update") => reported = ContextUse::of(update),
+                Some("available_commands_update") => {
+                    let listed = update.get("availableCommands").and_then(Value::as_array).into_iter().flatten();
+                    let names = listed.filter_map(|command| command.get("name").and_then(Value::as_str)).map(str::to_owned).collect();
+                    self.commands.send_replace(Some(names));
+                }
                 Some("config_option_update") => {
                     if let Some(options) = update.get("configOptions").and_then(Value::as_array) {
                         lock(&self.models).refresh(options);
@@ -1720,6 +1737,7 @@ mod tests {
             embedded: false,
             closes: false,
             context: Mutex::default(),
+            commands: tokio::sync::watch::channel(None).0,
             reports: std::sync::atomic::AtomicU64::new(0),
             reported_reports: std::sync::atomic::AtomicU64::new(0),
             unsent: Mutex::default(),

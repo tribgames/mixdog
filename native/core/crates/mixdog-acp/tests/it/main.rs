@@ -5952,6 +5952,48 @@ async fn the_official_servers_quota_comes_from_the_antigravity_cli_report() {
     assert_eq!(within("no report when cli signed out", signed_out.agents.usage(&signed_out.preset)).await, None);
 }
 
+/// While the official server serves a session, the quota is that server's own answer to its `/usage` command, on one
+/// session kept for it: the CLI's report, a new process of the CLI each time, is not run. With no session on the
+/// server the CLI's report is what is read, and no server is started for the quota.
+#[tokio::test]
+async fn a_running_official_server_is_asked_the_quota_in_place_of_a_run_of_the_cli() {
+    let world = World::of(&["antigravity", "antigravity-cli"], &[], |_, _| {});
+    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
+    assert!(matches!(within("official look", world.agents.look(&world.preset)).await, Some(Readiness::Ready { .. })));
+    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
+    let weekly_of_the_others = |report: &Value| report["groups"].as_array().and_then(|groups| groups.last()).map(|group| group["buckets"][0].clone());
+
+    assert!(!world.agents.usage_in_use(&cli), "no session of the agent runs");
+    within("the CLI's report", world.agents.usage(&cli)).await.expect("a ready CLI is asked").expect("the report");
+    assert_eq!((world.logged("usage"), world.logged("usage prompt")), (1, 0), "no server serves a session: the CLI reports");
+
+    let _session = within("the session", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.expect("the server's session");
+    assert!(world.agents.usage_in_use(&cli) && world.agents.usage_in_use(&world.preset));
+    for preset in [&cli, &world.preset, &cli] {
+        let report = within("the server's answer", world.agents.usage(preset)).await.expect("the server is asked").expect("the report");
+        let weekly = weekly_of_the_others(&report).expect("the other models' weekly limit");
+        assert_eq!((&weekly["id"], &weekly["remaining_fraction"], &weekly["reset_time"]), (&json!("3p-weekly"), &json!(0.65), &json!("2026-12-03T09:34:00Z")));
+    }
+    assert_eq!(world.logged("usage"), 1, "the CLI's report was not run again: {:?}", world.log());
+    assert_eq!(world.logged("usage prompt"), 3);
+    assert_eq!(world.logged("session/new"), 3, "the CLI's check, the thread's session and one for the quota: {:?}", world.log());
+}
+
+/// A server that does not list the command is never sent its text, which its model would be handed: the CLI reports.
+#[tokio::test]
+async fn a_server_that_lists_no_usage_command_is_not_asked_the_quota() {
+    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_NO_USAGE_COMMAND", "1")], |_, _| {});
+    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
+    assert!(matches!(within("official look", world.agents.look(&world.preset)).await, Some(Readiness::Ready { .. })));
+    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
+    let _session = within("the session", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.expect("the server's session");
+    for _ in 0..2 {
+        within("the report", world.agents.usage(&cli)).await.expect("a ready CLI is asked").expect("the CLI's report");
+    }
+    assert_eq!((world.logged("usage"), world.logged("usage prompt"), world.logged("session/prompt")), (2, 0, 0), "{:?}", world.log());
+    assert_eq!(world.logged("session/new"), 3, "the CLI's check, the thread's session and one try of the server: {:?}", world.log());
+}
+
 /// A sign-in page that sends the browser back to the official server's loopback listener can be finished from a browser
 /// on another machine: the address it ended on, pasted, reaches the listener with the page's own state, and one of
 /// another sign-in is refused. The server runs with a browser of its own that takes the page and opens nothing.

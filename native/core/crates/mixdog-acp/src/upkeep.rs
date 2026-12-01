@@ -1533,6 +1533,15 @@ impl Agents {
         }
     }
 
+    /// Whether an agent that reads `preset`'s quota runs a session now: the quota moves only while one does.
+    pub fn usage_in_use(&self, preset: &AgentPreset) -> bool {
+        let Some((source, _, _, _)) = self.usage_command(preset) else { return false };
+        let reads_it = |id: &str| {
+            self.parts.presets.iter().any(|other| other.id == id && self.usage_command(other).is_some_and(|(theirs, _, _, _)| theirs.id == source.id))
+        };
+        lock(&self.sessions).values().any(|session| !session.gone().is_cancelled() && reads_it(&session.preset.id))
+    }
+
     /// Whether `preset`'s quota can be read now: the feature is on, the preset (and the CLI preset it reads through,
     /// when delegated) was last found ready (installed, current, signed in). Nothing is started to find that out.
     pub fn reports_usage(&self, preset: &AgentPreset) -> bool {
@@ -1564,11 +1573,17 @@ impl Agents {
         let cwd = AbsPath::new(self.parts.probe_cwd.clone())?;
         let (read, cancel) = (self.next_check.fetch_add(1, Ordering::Relaxed), CancellationToken::new());
         // A run of the CLI is held against an update of it, as a session's start is.
-        let (program, restrict_children, _starting) = {
+        let (program, restrict_children, server, _starting) = {
             let mut slots = lock(&self.slots);
             if source.id != preset.id && !matches!(slots.get(&preset.id).and_then(|slot| slot.readiness.as_ref()), Some(Readiness::Ready { .. })) {
                 return None;
             }
+            // The server that answers the quota itself, where it is ready: asked first, while it serves a session.
+            let server = source.usage_server.as_ref().and_then(|server| {
+                let ready = matches!(slots.get(&server.preset_id).and_then(|slot| slot.readiness.as_ref()), Some(Readiness::Ready { .. }));
+                let preset = self.parts.presets.iter().find(|other| other.id == server.preset_id)?;
+                ready.then_some((preset, server.command.as_str()))
+            });
             let slot = slots.get_mut(&source.id)?;
             if slot.running.is_some() || !matches!(slot.readiness, Some(Readiness::Ready { .. })) {
                 return None;
@@ -1587,7 +1602,7 @@ impl Agents {
             {
                 target.usage_reads.push((read, cancel.clone()));
             }
-            (program, restrict_children, starting)
+            (program, restrict_children, server, starting)
         };
         let mut full_args = program.args;
         full_args.extend(args.iter().cloned());
@@ -1599,7 +1614,14 @@ impl Agents {
             cwd,
             no_child_processes: restrict_children,
         };
-        let asked = async { command_report(run_to_exit(&self.parts.processes, launch).await) };
+        let asked = async {
+            if let Some((server, command)) = server
+                && let Some(report) = self.asked_report(server, command).await
+            {
+                return Ok(report);
+            }
+            command_report(run_to_exit(&self.parts.processes, launch).await)
+        };
         // An ended read drops the run, which ends the CLI's process.
         let answered = tokio::select! {
             biased;

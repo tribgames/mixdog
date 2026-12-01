@@ -367,6 +367,11 @@ impl SharedServer {
         lock(&self.state).opening
     }
 
+    /// Whether the server serves a session other than `session`.
+    pub(crate) fn serves_besides(&self, session: Option<&str>) -> bool {
+        lock(&self.state).sessions.iter().any(|(id, held)| Some(id.as_str()) != session && held.strong_count() > 0)
+    }
+
     /// Marks a session on this server as actively in use by a turn or RPC; `None` once the server is retiring or exited.
     pub(crate) fn enter_use(self: &Arc<Self>) -> Option<SessionUse> {
         let mut state = lock(&self.state);

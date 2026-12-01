@@ -396,6 +396,20 @@ impl Agent {
             self.connect();
         }
         self.session().prompted = true;
+        // The official server's own `/usage` command: the account's quota as text, with no turn (`FAKE_AGENT_USAGE_TEXT`:
+        // what it says instead).
+        if official() && text == "/usage" {
+            log("usage prompt");
+            let said = setting("FAKE_AGENT_USAGE_TEXT").unwrap_or_else(|| {
+                "### Session Usage\n- **Session total:** data not available yet\n\n### Quota Limits\n- **Gemini Models**\n  *(Models within this group: Gemini A)*\n  - **Weekly Limit Remaining:** 100% remaining (resets Dec 08, 2026, 15:10 UTC)\n  - **Five Hour Limit Remaining:** 100% remaining (resets Dec 02, 2026, 01:58 UTC)\n- **Claude and GPT models**\n  *(Models within this group: Claude Opus 5.5)*\n  - **Weekly Limit Remaining:** 65% remaining (resets Dec 03, 2026, 09:34 UTC)\n  - **Five Hour Limit Remaining:** 100% remaining".to_owned()
+            });
+            // In two chunks, as a server streams its answer.
+            let (head, tail) = said.split_at(said.len() / 2);
+            self.say(head);
+            self.say(tail);
+            self.end(&id);
+            return;
+        }
         if text.contains("using your `generate_image` tool") {
             self.handle_image_gen_prompt(id, text);
             return;
@@ -1707,6 +1721,15 @@ impl Agent {
                     });
                 } else {
                     answer(&id, opened);
+                    // The official server lists its own commands once the session is open, `usage` among them
+                    // (`FAKE_AGENT_NO_USAGE_COMMAND`: a build that has none).
+                    if official() {
+                        let mut commands = vec![json!({ "name": "plan", "description": "Plan before executing a task." })];
+                        if setting("FAKE_AGENT_NO_USAGE_COMMAND").is_none() {
+                            commands.push(json!({ "name": "usage", "description": "Show model token usage and quota limits." }));
+                        }
+                        self.update(json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }));
+                    }
                 }
             }
             // A request it is told its client gave up, by the request's id: this agent answers it all the same.

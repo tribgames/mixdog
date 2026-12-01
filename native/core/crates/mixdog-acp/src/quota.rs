@@ -1,0 +1,289 @@
+//! The account's quota asked of the agent's own running server: a command the server answers itself, with no model
+//! turn ([`crate::preset::UsageServer`]), sent on one session kept for it beside the sessions the server serves.
+//! Nothing is started to ask: a server that is not running, or serves no other session, is not asked, so the quota
+//! session never keeps a process running that would otherwise end.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
+use mixdog_core_api::domain::common::AbsPath;
+use serde_json::Value;
+use serde_json::json;
+
+use crate::agents::Agents;
+use crate::agents::lock;
+use crate::connection::Incoming;
+use crate::preset::AgentPreset;
+use crate::session::AgentSession;
+use crate::session::Open;
+use crate::session::Program;
+use crate::session::not_offered;
+
+/// What the agent is told when it calls a Mixdog tool or asks a permission on the quota session: it runs no turn.
+const NO_TURN: &str = "This session only reads the account's quota.";
+
+/// The quota session while a read holds it: a read that ends without the agent's answer leaves a prompt open on the
+/// session, so the session is ended rather than asked again.
+struct Asking {
+    session: Option<Arc<AgentSession>>,
+    prompt: Option<u64>,
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            if self.prompt.is_some() {
+                session.cancel(self.prompt);
+            }
+            session.end();
+        }
+    }
+}
+
+/// Marks a server as one that is not asked the quota, unless disarmed: a server that does not list the command, or
+/// lists nothing while the read waits, would hand the text to its model.
+struct Unlisted<'a> {
+    unread: &'a AtomicUsize,
+    server: usize,
+    armed: bool,
+}
+
+impl Drop for Unlisted<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.unread.store(self.server, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Agents {
+    /// The quota as `preset`'s running server answers its slash command `command`, in the shape of the CLI's report
+    /// (`command.data`). `None`: the server is not asked (it is not running, serves no other session, or is one that
+    /// did not answer with a quota report before), or its answer was no quota report.
+    pub(crate) async fn asked_report(self: &Arc<Self>, preset: &AgentPreset, command: &str) -> Option<Value> {
+        let mut kept = self.quota.lock().await;
+        let lease = self.lease_shared(&preset.id)?;
+        let server = lease.server().clone();
+        let mark = Arc::as_ptr(&server) as usize;
+        let held = match kept.take() {
+            Some(session) if !session.gone().is_cancelled() && session.on_server(&server) => Some(session),
+            Some(session) => {
+                session.end();
+                None
+            }
+            None => None,
+        };
+        if self.quota_unread.load(Ordering::SeqCst) == mark || !server.serves_besides(held.as_ref().map(|session| session.session_id.as_str())) {
+            if let Some(session) = held {
+                session.end();
+            }
+            return None;
+        }
+        let session = match held {
+            Some(session) => {
+                drop(lease);
+                session
+            }
+            None => {
+                let program = lock(&self.slots).get(&preset.id).and_then(|slot| slot.program.clone()).unwrap_or_else(|| Program::at(preset.command.clone()));
+                let cwd = AbsPath::new(self.parts.probe_cwd.clone())?;
+                let open = Open {
+                    preset,
+                    program: &program,
+                    cwd,
+                    definitions: &self.parts.definitions,
+                    stored: None,
+                    rules: None,
+                    held: None,
+                    grants: Arc::default(),
+                    handed: None,
+                    temp: None,
+                };
+                match AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), Box::new(|| {})).await {
+                    Ok(owned) => owned.into_parts().0,
+                    Err(fault) => {
+                        tracing::warn!("[usage] {}'s server opened no session to read the quota on: {fault}", preset.label);
+                        return None;
+                    }
+                }
+            }
+        };
+        let mut asking = Asking { session: Some(session.clone()), prompt: None };
+        let Ok(_in_use) = session.try_enter_use() else { return None };
+        let mut unlisted = Unlisted { unread: &self.quota_unread, server: mark, armed: true };
+        if !session.lists_command(command).await {
+            return None;
+        }
+        unlisted.armed = false;
+        let (waiting, mut stream) = session.attach(true);
+        let mut queue: VecDeque<Incoming> = waiting.into();
+        let prompt = session.prompt(vec![json!({ "type": "text", "text": format!("/{command}") })]).await.ok()?;
+        asking.prompt = Some(prompt);
+        let mut said = String::new();
+        let answer = loop {
+            let next = match queue.pop_front() {
+                Some(next) => Some(next),
+                None => tokio::select! {
+                    biased;
+                    () = session.gone().cancelled() => None,
+                    next = stream.recv() => next,
+                },
+            };
+            let incoming = next?;
+            match incoming {
+                Incoming::Notification { method, params, .. } if method == "session/update" => {
+                    let update = &params["update"];
+                    if update["sessionUpdate"] == "agent_message_chunk"
+                        && let Some(chunk) = update["content"]["text"].as_str()
+                    {
+                        said.push_str(chunk);
+                    }
+                }
+                Incoming::Request { id, method, .. } if method == "session/request_permission" => session.refuse(id),
+                Incoming::Request { id, method, .. } => {
+                    session.answer(id, Err(not_offered(&method)));
+                }
+                Incoming::Tool(ask) => ask.refuse(NO_TURN),
+                Incoming::Response { id, result } if id == prompt => break result,
+                Incoming::Notification { .. } | Incoming::Response { .. } => {}
+            }
+        };
+        asking.prompt = None;
+        session.detach_quiet(stream).await;
+        if let Err(error) = answer {
+            tracing::warn!("[usage] {}'s server did not answer /{command}: {}", preset.label, error.message);
+            return None;
+        }
+        match report_of(&said) {
+            Ok(report) => {
+                *kept = asking.session.take();
+                Some(report)
+            }
+            Err(why) => {
+                self.quota_unread.store(mark, Ordering::SeqCst);
+                tracing::warn!("[usage] {}'s server answered /{command} with no quota report ({why}); it is not asked again", preset.label);
+                None
+            }
+        }
+    }
+}
+
+/// The server's quota answer as the CLI's report (`groups` of `buckets`, each with an `id`, a `window`, a
+/// `remaining_fraction` and a `reset_time` where the answer names one): the lines under `### Quota Limits`, a group
+/// per `- **name**` and a bucket per `- **label:** N% remaining (resets …)` under it. An answer that is not that, in
+/// any line it would be read from, is an error: nothing is guessed from a reply the server's model may have written.
+pub(crate) fn report_of(said: &str) -> Result<Value, String> {
+    let mut lines = said.lines().skip_while(|line| line.trim() != "### Quota Limits").skip(1).take_while(|line| !line.trim_start().starts_with('#'));
+    let mut groups: Vec<(String, &str, Vec<Value>)> = Vec::new();
+    for line in &mut lines {
+        let (indented, line) = (line.starts_with(char::is_whitespace), line.trim());
+        let Some(item) = line.strip_prefix("- **") else { continue };
+        let (label, rest) = item.split_once("**").ok_or_else(|| format!("an unclosed name in {line:?}"))?;
+        if !indented {
+            let id = if label.contains("Gemini") {
+                "gemini"
+            } else if label.contains("Claude") {
+                "3p"
+            } else {
+                return Err(format!("an unknown group {label:?}"));
+            };
+            groups.push((label.to_owned(), id, Vec::new()));
+            continue;
+        }
+        let label = label.trim_end_matches(':');
+        let window = if label.starts_with("Weekly") {
+            "weekly"
+        } else if label.starts_with("Five Hour") {
+            "5h"
+        } else {
+            return Err(format!("an unknown limit {label:?}"));
+        };
+        let (_, id, buckets) = groups.last_mut().ok_or_else(|| format!("a limit outside a group: {line:?}"))?;
+        let rest = rest.trim();
+        let (percent, after) = rest.split_once("% remaining").ok_or_else(|| format!("no remaining share in {line:?}"))?;
+        let percent: f64 = percent.trim().parse().map_err(|_| format!("no remaining share in {line:?}"))?;
+        if !(0.0..=100.0).contains(&percent) {
+            return Err(format!("a remaining share out of range in {line:?}"));
+        }
+        let mut bucket = json!({ "id": format!("{id}-{window}"), "name": label, "window": window, "remaining_fraction": percent / 100.0 });
+        let after = after.trim();
+        if !after.is_empty() {
+            let reset = after.strip_prefix("(resets ").and_then(|reset| reset.strip_suffix(')')).ok_or_else(|| format!("an unread reset in {line:?}"))?;
+            bucket["reset_time"] = Value::String(reset_time(reset).ok_or_else(|| format!("an unread reset in {line:?}"))?);
+        }
+        buckets.push(bucket);
+    }
+    if groups.is_empty() || groups.iter().any(|(_, _, buckets)| buckets.is_empty()) {
+        return Err("no quota limits in the answer".to_owned());
+    }
+    let groups: Vec<Value> = groups.into_iter().map(|(name, _, buckets)| json!({ "name": name, "buckets": buckets })).collect();
+    Ok(json!({ "groups": groups }))
+}
+
+/// `Dec 03, 2026, 09:34 UTC` as `2026-12-03T09:34:00Z`.
+fn reset_time(reset: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let reset = reset.strip_suffix(" UTC")?;
+    let mut parts = reset.split(", ");
+    let (month, day) = parts.next()?.split_once(' ')?;
+    let (year, time) = (parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let month = MONTHS.iter().position(|name| *name == month)? + 1;
+    let (hour, minute) = time.split_once(':')?;
+    let number = |text: &str, digits: usize, most: u32| (text.len() == digits).then(|| text.parse::<u32>().ok()).flatten().filter(|value| *value <= most);
+    let (day, year, hour, minute) = (number(day, 2, 31)?, number(year, 4, 9999)?, number(hour, 2, 23)?, number(minute, 2, 59)?);
+    (day >= 1).then(|| format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:00Z"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::report_of;
+
+    /// The answer agy_acp_server 1.5.2 gave to `/usage`.
+    const ANSWER: &str = "### Session Usage\n- **Session total:** data not available yet\n\n### Quota Limits\n- **Gemini Models**\n  *(Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen)*\n  - **Weekly Limit Remaining:** 100% remaining (resets Dec 08, 2026, 15:10 UTC)\n  - **Five Hour Limit Remaining:** 100% remaining (resets Dec 02, 2026, 01:58 UTC)\n- **Claude and GPT models**\n  *(Models within this group: Claude Opus 5.5, Claude Sonnet 5.5)*\n  - **Weekly Limit Remaining:** 65% remaining (resets Dec 03, 2026, 09:34 UTC)\n  - **Five Hour Limit Remaining:** 100% remaining";
+
+    #[test]
+    fn the_servers_quota_answer_reads_as_the_clis_report() {
+        let report = report_of(ANSWER).expect("the report");
+        assert_eq!(
+            report,
+            json!({ "groups": [
+                { "name": "Gemini Models", "buckets": [
+                    { "id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1.0, "reset_time": "2026-12-08T15:10:00Z" },
+                    { "id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 1.0, "reset_time": "2026-12-02T01:58:00Z" },
+                ] },
+                { "name": "Claude and GPT models", "buckets": [
+                    { "id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.65, "reset_time": "2026-12-03T09:34:00Z" },
+                    { "id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 1.0 },
+                ] },
+            ] })
+        );
+        // The windows the dashboard and a turn's failure read: the weekly one of the other models is 35% used.
+        let windows = crate::agents::report_windows(&report);
+        assert_eq!(windows.len(), 4, "{windows:?}");
+        assert!(windows.iter().any(|window| window["usedPct"].as_f64().is_some_and(|used| (used - 35.0).abs() < 1e-6)), "{windows:?}");
+    }
+
+    /// What a model would write to the command is no report: nothing is read from it.
+    #[test]
+    fn an_answer_that_is_not_the_quota_report_is_refused() {
+        for said in [
+            "",
+            "I can't check your usage, but here is how quotas work.",
+            "### Quota Limits\n- **Gemini Models**\n",
+            "### Quota Limits\n- **Other Models**\n  - **Weekly Limit Remaining:** 10% remaining",
+            "### Quota Limits\n- **Gemini Models**\n  - **Weekly Limit Remaining:** lots remaining",
+            "### Quota Limits\n- **Gemini Models**\n  - **Weekly Limit Remaining:** 120% remaining",
+            "### Quota Limits\n- **Gemini Models**\n  - **Weekly Limit Remaining:** 10% remaining (resets soon)",
+            "### Quota Limits\n- **Gemini Models**\n  - **Daily Limit Remaining:** 10% remaining",
+        ] {
+            assert!(report_of(said).is_err(), "{said:?}");
+        }
+    }
+}
