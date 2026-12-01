@@ -68,12 +68,15 @@ pub struct Outcome {
 }
 
 /// The fields every hook payload carries besides the call itself (the session's transcript
-/// file, permission mode and effort).
+/// file, permission mode and effort), and the route a tool call is made on.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct HookCommon {
     pub transcript_path: Option<String>,
     pub permission_mode: Option<String>,
     pub effort: Option<Value>,
+    /// The session's provider and model now, which `PreToolUse` names: a session changes them between turns.
+    pub provider: Option<String>,
+    pub model: Option<String>,
 }
 
 /// The session transcript a hook is told about (`hookTranscriptPath`): derived on demand, so
@@ -175,6 +178,14 @@ fn build_payload(event: &str, input: &ToolCall<'_>, response: Option<&Value>) ->
     }
     if let Some(response) = response.filter(|r| !r.is_null()) {
         payload.insert("tool_response".into(), response.clone());
+    }
+    if event == "PreToolUse" {
+        if let Some(provider) = &input.common.provider {
+            payload.insert("provider".into(), json!(provider));
+        }
+        if let Some(model) = &input.common.model {
+            payload.insert("model".into(), json!(model));
+        }
     }
     Value::Object(payload)
 }
@@ -628,5 +639,26 @@ async fn run_prompt(runner: &dyn PromptRunner, handler: &HookHandler, payload: &
                 allow
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    /// A hook that decides by model had only `SessionStart`'s, which a model change during the session leaves stale:
+    /// the call's own payload names the route it is made on.
+    #[test]
+    fn a_pre_tool_payload_names_the_sessions_provider_and_model() {
+        let common = HookCommon { provider: Some("openai".into()), model: Some("gpt-5".into()), ..HookCommon::default() };
+        let (args, cwd) = (json!({ "path": "a.png" }), Path::new("/work"));
+        let call = ToolCall { session_id: "s1", call_id: "c1", name: "read", args: &args, cwd, common: &common };
+        let before = build_payload("PreToolUse", &call, None);
+        assert_eq!((&before["provider"], &before["model"]), (&json!("openai"), &json!("gpt-5")));
+        let after = build_payload("PostToolUse", &call, Some(&json!("ok")));
+        assert!(after.get("provider").is_none() && after.get("model").is_none(), "{after}");
+        let unknown = ToolCall { common: &HookCommon::default(), ..call };
+        let bare = build_payload("PreToolUse", &unknown, None);
+        assert!(bare.get("provider").is_none() && bare.get("model").is_none(), "a session with no route names none: {bare}");
     }
 }

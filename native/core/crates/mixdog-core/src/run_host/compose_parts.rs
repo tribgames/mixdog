@@ -162,15 +162,18 @@ impl RunStamps for LateRunStamps {
 
 /// `hookCommonPayload`'s permission mode and effort for a session header: the mode is
 /// `session.permissionMode || 'default'`, the effort `{ level }` of the trimmed, lower-cased
-/// `effort`, left out when empty.
+/// `effort`, left out when empty. The header's provider and model are the route the session is on now.
 pub fn common_of_header(header: &Header) -> HookCommon {
     let text = |key: &str| header.get(key).and_then(|v| v.as_str()).map(mixdog_js::js_trim).unwrap_or_default();
+    let named = |key: &str| Some(text(key)).filter(|value| !value.is_empty()).map(str::to_owned);
     let mode = text("permissionMode");
     let effort = text("effort").to_lowercase();
     HookCommon {
         transcript_path: None,
         permission_mode: Some(if mode.is_empty() { "default".to_owned() } else { mode.to_owned() }),
         effort: (!effort.is_empty()).then(|| json!({ "level": effort })),
+        provider: named("provider"),
+        model: named("model"),
     }
 }
 
@@ -574,6 +577,13 @@ mod tests {
         let common = common_of_header(&header(&[("permissionMode", Value::Null), ("effort", json!(""))]));
         assert_eq!(common.permission_mode.as_deref(), Some("default"));
         assert_eq!(common.effort, None);
+        assert_eq!((common.provider, common.model), (None, None));
+    }
+
+    #[test]
+    fn a_header_gives_the_hooks_the_route_it_is_on_now() {
+        let common = common_of_header(&header(&[("provider", json!("antigravity-oauth")), ("model", json!(" gemini-4-argon "))]));
+        assert_eq!((common.provider.as_deref(), common.model.as_deref()), (Some("antigravity-oauth"), Some("gemini-4-argon")));
     }
 
     #[tokio::test]

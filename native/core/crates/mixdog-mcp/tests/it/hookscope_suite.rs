@@ -151,7 +151,12 @@ async fn a_compaction_hook_receives_the_session_the_folder_the_event_and_the_tri
     let cwd_text = cwd.to_string_lossy().into_owned();
     for (post, event) in [(false, "PreCompact"), (true, "PostCompact")] {
         let (hub, bus) = compact_bus(dir.path(), None, event).await;
-        let common = HookCommon { transcript_path: Some("/t/log.jsonl".into()), permission_mode: Some("plan".into()), effort: Some(json!("high")) };
+        let common = HookCommon {
+            transcript_path: Some("/t/log.jsonl".into()),
+            permission_mode: Some("plan".into()),
+            effort: Some(json!("high")),
+            ..HookCommon::default()
+        };
         bus.compact(post, "s-1", "manual", &cwd, &common).await;
         bus.compact(post, "", "", &cwd, &HookCommon::default()).await;
         assert_eq!(

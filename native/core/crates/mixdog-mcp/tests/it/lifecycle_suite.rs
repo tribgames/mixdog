@@ -107,7 +107,7 @@ async fn received(hub: &McpHub) -> Value {
 }
 
 fn common() -> HookCommon {
-    HookCommon { transcript_path: None, permission_mode: Some("plan".to_owned()), effort: Some(json!({"level": "high"})) }
+    HookCommon { transcript_path: None, permission_mode: Some("plan".to_owned()), effort: Some(json!({"level": "high"})), ..HookCommon::default() }
 }
 
 /// The fields every payload of session `s1` carries, with the event's own after them.
