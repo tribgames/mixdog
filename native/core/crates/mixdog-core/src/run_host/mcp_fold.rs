@@ -32,6 +32,15 @@ fn is_mcp(name: &str) -> bool {
     name.starts_with("mcp__")
 }
 
+/// The MCP tools the session held as connected at its last reconcile; before its first one, those its catalogs name.
+pub(super) fn connected_before(session: &Value) -> Vec<String> {
+    let snapshot: Option<Vec<String>> =
+        session.get("deferredMcpToolNames").and_then(Value::as_array).map(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    unique(snapshot.unwrap_or_else(|| {
+        list(session, "deferredToolCatalog").iter().chain(list(session, "deferredLateToolCatalog")).map(tool_name).filter(|name| is_mcp(name)).collect()
+    }))
+}
+
 /// A JavaScript `Map` of tools by name: setting a known name replaces the value where it stands.
 #[derive(Default)]
 struct ByName {
@@ -257,12 +266,8 @@ impl ToolSurface<'_> {
         let clock: &dyn Clock = self.clock;
         let now = clock.now_ms();
         let live = filter_disallowed_tools(live_mcp, &clean_list(session, "disallowedTools"));
-        let snapshot: Option<Vec<String>> =
-            session.get("deferredMcpToolNames").and_then(Value::as_array).map(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-        let had_snapshot = snapshot.is_some();
-        let previous = unique(snapshot.unwrap_or_else(|| {
-            list(session, "deferredToolCatalog").iter().chain(list(session, "deferredLateToolCatalog")).map(tool_name).filter(|name| is_mcp(name)).collect()
-        }));
+        let had_snapshot = session.get("deferredMcpToolNames").is_some_and(Value::is_array);
+        let previous = connected_before(session);
         let connected = unique(live.iter().map(tool_name).filter(|name| is_mcp(name)));
         map_mut(session).insert("deferredMcpToolNames".into(), names_value(&connected));
         if fixed_surface_session(session) {

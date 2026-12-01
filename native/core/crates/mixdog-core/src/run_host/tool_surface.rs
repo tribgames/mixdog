@@ -740,7 +740,21 @@ impl ToolSurface<'_> {
             let kept = canonical_deferred_tool_names(&self.catalog_union(session), &clean_list(session, "deferredDiscoveredTools"));
             session["nativeDeferredDiscovery"] = names_value(&kept);
         }
-        let catalog = self.surface_catalog(session, extra, options);
+        let mut catalog = self.surface_catalog(session, extra, options);
+        if as_stored {
+            // A resume lists the tools of the servers connected at that moment ahead of the stored ones: tools the
+            // usage order does not tell apart keep the order the session held them in, so its prefix stands.
+            let held: HashMap<String, usize> = session
+                .get("deferredToolCatalog")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(at, tool)| (tool_name(tool), at))
+                .collect();
+            catalog.sort_by_key(|tool| held.get(&tool_name(tool)).copied().unwrap_or(usize::MAX));
+            catalog = sorted_catalog_by_measured_usage(catalog);
+        }
         let defaults = Self::surface_default_names(session, &catalog, mode);
         let selected: HashSet<String> = Self::surface_selected_names(session, &catalog, &defaults, provider_mode, bridge).into_iter().collect();
         {
@@ -1346,6 +1360,25 @@ mod tests {
         let mut anew = session.clone();
         surface.apply(&mut anew, "lead", &[], &ApplyOptions::default());
         assert!(!sent(&anew).contains("web_search"));
+    }
+
+    /// A conversation resumed while only some of its servers are connected is handed their tools first and finds the
+    /// others in its stored catalog. The catalog keeps the order it had, so the definitions it sends do not move.
+    #[test]
+    fn a_resume_with_some_servers_connected_keeps_the_catalogs_order() {
+        let surface = ToolSurface { host: &Host(Vec::new()), clock: &Fixed };
+        let schema = json!({ "type": "object", "properties": {} });
+        let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
+        let names = |session: &Value| session["deferredToolCatalog"].as_array().expect("catalog").iter().map(tool_name).collect::<Vec<_>>();
+        let held = [tool("mcp__a__one"), tool("mcp__b__two"), tool("read"), tool("visualize")];
+        let mut session = json!({ "provider": "anthropic", "model": "smoke", "toolSpec": "full", "tools": held });
+        surface.apply(&mut session, "lead", &[], &ApplyOptions::default());
+        let stored = names(&session);
+
+        let mut resumed = session.clone();
+        resumed["tools"] = json!([tool("mcp__b__two"), tool("read"), tool("visualize")]);
+        surface.restore(&mut resumed, "lead", &[], &ApplyOptions::default());
+        assert_eq!(names(&resumed), stored);
     }
 
     /// A gate closing after creation stages a denial (`stage_tool_availability`) and leaves the stored `tools` as they are; the
