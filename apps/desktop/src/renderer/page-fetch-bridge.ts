@@ -173,10 +173,31 @@ export function pageFetchBridgeScript(page: string): string {
       });
     };
   }
+  // Media reads take half of what the app serves at once and wait their turn
+  // beyond it: a page of many images is never refused, and its own fetches
+  // keep the other half.
+  var MEDIA_INFLIGHT = ${Math.floor(PAGE_FETCH_MAX_INFLIGHT / 2)};
+  var mediaActive = 0;
+  var mediaWaiting = [];
+  function mediaRequest(ref) {
+    return new Promise(function (resolve) {
+      var run = function () {
+        mediaActive += 1;
+        request(ref, null).then(function (reply) {
+          mediaActive -= 1;
+          var next = mediaWaiting.shift();
+          if (next) next();
+          resolve(reply);
+        });
+      };
+      if (mediaActive < MEDIA_INFLIGHT) run();
+      else mediaWaiting.push(run);
+    });
+  }
   var objectUrls = Object.create(null);
   function objectUrl(ref) {
     if (!objectUrls[ref]) {
-      objectUrls[ref] = request(ref, null).then(function (reply) {
+      objectUrls[ref] = mediaRequest(ref).then(function (reply) {
         return reply.ok ? URL.createObjectURL(new Blob([reply.body], { type: reply.mime || '' })) : null;
       });
     }
@@ -194,18 +215,25 @@ export function pageFetchBridgeScript(page: string): string {
         if (ref === null) return property.set.call(this, value);
         var element = this;
         element.__mixdogSrc = value;
+        element.__mixdogRefused = undefined;
         objectUrl(ref).then(function (url) {
-          if (element.__mixdogSrc === value) property.set.call(element, url || value);
+          if (element.__mixdogSrc !== value) return;
+          if (!url) element.__mixdogRefused = value;
+          property.set.call(element, url || value);
+          // A source already in a player is not read again on its own.
+          var player = element.parentNode;
+          if (url && window.HTMLSourceElement && element instanceof window.HTMLSourceElement && player && player.load) player.load();
         });
       }
     });
   });
   // Markup a script writes (innerHTML, setAttribute) sets the address without
   // the setter above: such an element is given its address again through it.
+  // A refused file keeps its own address, which is not asked for again.
   var MEDIA = 'img[src],audio[src],video[src],source[src]';
   function adopt(element) {
     var raw = element.getAttribute('src');
-    if (!raw || element.__mixdogSrc === raw || reference(raw) === null) return;
+    if (!raw || element.__mixdogRefused === raw || reference(raw) === null) return;
     element.src = raw;
   }
   if (window.MutationObserver) {
