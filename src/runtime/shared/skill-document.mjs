@@ -35,8 +35,8 @@ export function validateSkillDescription(value) {
 }
 
 /**
- * `when_to_use` is the optional trigger line shown beside the description in
- * the model's skill listing: trigger phrases and the boundary against a
+ * `when_to_use` is the optional trigger line the model's skill listing shows
+ * instead of the description: trigger phrases and the boundary against a
  * neighbouring skill. Empty means the description alone routes the skill.
  */
 export function validateSkillWhenToUse(value) {
