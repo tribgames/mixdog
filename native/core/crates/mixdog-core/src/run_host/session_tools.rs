@@ -270,6 +270,10 @@ pub trait SessionMcp: Send + Sync + 'static {
     fn read(&self, scope: Option<&str>, cwd: &Path) -> (Tools, Withdrawal) {
         (self.tools(scope, cwd), self.withdrawal())
     }
+    /// Whether `scope` is on its first connect: the tools read now do not yet say what the scope has.
+    fn connecting(&self, _scope: Option<&str>) -> bool {
+        false
+    }
     /// Returns once `scope`'s first connect settled or its startup budget passed: the tools read after it say what the
     /// scope has. A source with no connect to wait for returns at once.
     fn settled<'a>(&'a self, _scope: Option<&'a str>) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
@@ -317,6 +321,10 @@ impl SessionMcp for HubMcp {
         (tools, Arc::new(move |name, owner| published.withdrawn(name, owner)))
     }
 
+    fn connecting(&self, scope: Option<&str>) -> bool {
+        scope.is_some_and(|scope| !self.connects.first_connect_settled(scope))
+    }
+
     fn settled<'a>(&'a self, scope: Option<&'a str>) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
             if let Some(scope) = scope {
@@ -349,6 +357,8 @@ impl SessionToolBuilder {
         let cwd = header.get("cwd").and_then(Value::as_str).map(PathBuf::from).unwrap_or_default();
         let model = header.get("model").and_then(Value::as_str).map_or("", js_trim);
         let skills_listed = self.skills.any_for(&cwd).await?;
+        // Read before the tools: a connect that settles in between leaves a list read while it was connecting.
+        let connecting = self.mcp.connecting(header_scope(header));
         let listed = self.mcp.tools(header_scope(header), &cwd);
         let resolved = resolve(
             &self.pool,
@@ -369,7 +379,7 @@ impl SessionToolBuilder {
                 if (live.is_none() || (fixed && active.starts_with("mcp__")))
                     && let Some(entry) = Self::stored_entry(header, active)
                 {
-                    let late = (live.is_none() && active.starts_with("mcp__")).then(|| Late {
+                    let late = (connecting && live.is_none() && active.starts_with("mcp__")).then(|| Late {
                         mcp: self.mcp.clone(),
                         scope: header_scope(header).map(str::to_owned),
                         cwd: cwd.clone(),
@@ -420,21 +430,17 @@ impl Retained {
         Self { entry, spec, freeform, handler: None, late: None }
     }
 
-    /// Whether the tool's server connected while the call waited for the scope's first connect. `false`: the call was
-    /// cancelled meanwhile, the server is not connected after it, or it was connected before (the session holds no
-    /// handler for another reason, which no wait changes).
+    /// Whether the tool's server is connected once the scope's first connect, under way when the session's tools were
+    /// read, settled. `false`: the call was cancelled meanwhile, the server is not connected after it, or the scope
+    /// was not connecting then (the session holds no handler for another reason, which no wait changes).
     async fn connected_late(&self, cancel: &CancellationToken) -> bool {
         let Some(late) = &self.late else { return false };
-        let connected = || late.mcp.tools(late.scope.as_deref(), &late.cwd).iter().any(|tool| name(tool) == self.spec.name);
-        if connected() {
-            return false;
-        }
         tokio::select! {
             biased;
             () = cancel.cancelled() => return false,
             () = late.mcp.settled(late.scope.as_deref()) => {}
         }
-        connected()
+        late.mcp.tools(late.scope.as_deref(), &late.cwd).iter().any(|tool| name(tool) == self.spec.name)
     }
 
     fn with_handler(mut self, handler: Option<Arc<dyn Tool>>) -> Self {
@@ -608,8 +614,8 @@ mod tests {
     }
 
     /// A call of a server's tool the session holds while that server is still connecting waits for the connect, where
-    /// it used to be answered "not connected" at once. A server that is not there after the connect, a cancelled call
-    /// and a server that was connected all along wait for nothing.
+    /// it used to be answered "not connected" at once, and one that connected before the call was made is found
+    /// connected. A server that is not there after the connect, and a cancelled call, are not.
     #[tokio::test]
     async fn a_held_server_tool_called_while_its_server_connects_waits_for_the_connect() {
         let held = |mcp: &Arc<Connecting>| Retained {
@@ -623,7 +629,7 @@ mod tests {
         assert!(futures::poll!(connected.as_mut()).is_pending(), "the connect has not settled");
         mcp.settled.send_replace(true);
         assert!(connected.await);
-        assert!(!tool.connected_late(&cancel).await, "a server connected before the call is not waited for");
+        assert!(tool.connected_late(&cancel).await, "a server that connected while the model wrote its reply");
 
         let gone = Arc::new(Connecting { settled: tokio::sync::watch::channel(true).0, tools: Vec::new() });
         assert!(!held(&gone).connected_late(&cancel).await, "the server did not connect");
