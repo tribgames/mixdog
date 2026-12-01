@@ -4155,6 +4155,32 @@
         "mixdog_app_server_daemon",
         "control::wait_exit::tests::wait_exit_helper"
       ],
+      "platform": "linux",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "child process entry: holds until its stdin closes, started by the wait-exit test as the process it waits on, so it is not a test of its own",
+      "replacement": {
+        "kind": "parent",
+        "parents": [
+          [
+            "rust",
+            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "lib",
+            "mixdog_app_server_daemon",
+            "control::wait_exit::tests::returns_when_the_process_exits_and_at_once_for_a_reused_pid"
+          ]
+        ]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "lib",
+        "mixdog_app_server_daemon",
+        "control::wait_exit::tests::wait_exit_helper"
+      ],
       "platform": "macos",
       "kind": "ignored",
       "reasonCode": "nextest-ignored",
