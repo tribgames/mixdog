@@ -11,7 +11,17 @@ import {
   normalizeRendererFollowReleaseDiagnostic,
   normalizeRendererFollowRearmDiagnostic,
   normalizeRendererWhatsNewDiagnostic,
+  rendererRecoveryDecision,
 } from './renderer-recovery.ts';
+
+test('a renderer the system ended is reloaded, and one that keeps ending is offered a reload', () => {
+  // out of memory, the OS ends the renderer: Electron reports it killed or evicted, not crashed
+  for (const reason of ['killed', 'memory-eviction', 'oom', 'crashed']) {
+    assert.equal(rendererRecoveryDecision([], reason, 1_000).action, 'reload', reason);
+  }
+  assert.equal(rendererRecoveryDecision([1_000, 2_000], 'killed', 3_000).action, 'prompt');
+  assert.equal(rendererRecoveryDecision([], 'clean-exit', 1_000).action, 'none');
+});
 
 test('a composer Stop record keeps what the core answered', () => {
   const stop = {

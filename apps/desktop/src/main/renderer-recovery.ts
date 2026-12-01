@@ -2,7 +2,9 @@ import { LINK_EVENTS } from '../../../../packages/protocol-client/src/link-log.m
 
 const RECOVERY_WINDOW_MS = 60_000;
 const AUTO_RELOAD_LIMIT = 2;
-const RECOVERABLE_REASONS = new Set(['abnormal-exit', 'crashed', 'oom', 'launch-failed', 'integrity-failure']);
+/** The one end of a renderer that leaves nothing to recover: every other reason, a new one of Electron's included
+ *  (`killed` and `memory-eviction` are how a renderer ends when the machine runs out of memory), left a dead window. */
+const CLEAN_EXIT = 'clean-exit';
 
 interface RendererRecoveryDecision {
   failures: number[];
@@ -15,7 +17,7 @@ export function rendererRecoveryDecision(
   now = Date.now()
 ): RendererRecoveryDecision {
   const failures = previousFailures.filter((at) => Number.isFinite(at) && now >= at && now - at < RECOVERY_WINDOW_MS);
-  if (!RECOVERABLE_REASONS.has(reason)) return { failures, action: 'none' };
+  if (reason === CLEAN_EXIT) return { failures, action: 'none' };
   failures.push(now);
   return {
     failures,
