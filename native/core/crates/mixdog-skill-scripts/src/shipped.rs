@@ -44,7 +44,7 @@ pub struct Shipped {
 pub const SHIPPED: &[Shipped] = &[
     Shipped {
         path: "skill-creator/scripts/validate-skill.mjs",
-        sha256: "2099ef24aa009f565d53d3ad3fa35cf579153d0481932f6f0a9f6009193a3291",
+        sha256: "b19e123ad44d2f8512f3da951f8e46f7974362bcd601bcda5043fdb724d04d2d",
         native: Some(Native::ValidateSkill),
     },
     Shipped {

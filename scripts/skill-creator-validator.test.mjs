@@ -49,6 +49,7 @@ test('the validator accepts standard multiline frontmatter and existing resource
     const result = validateSkillDirectory(skillDir);
     assert.equal(result.ok, true);
     assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.warnings, []);
     assert.equal(result.skill.description, 'Use when a portable skill needs validation.');
   } finally {
     rmSync(root, { recursive: true, force: true });

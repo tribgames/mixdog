@@ -218,7 +218,7 @@ export function SkillEditorDialog({
       </ExtensionField>
       <ExtensionField
         label={t('Description')}
-        note={t('One sentence on what this skill does. Shown in the skill list.')}
+        note={t('One sentence on what this skill does and when to use it. The model uses this description by default.')}
       >
         <input
           name="skill-description"
@@ -231,7 +231,7 @@ export function SkillEditorDialog({
       <ExtensionField
         className="workflows-md-field extensions-trigger-field"
         label={t('Trigger')}
-        note={t('Phrases and situations that should call this skill, and what it should leave to others.')}
+        note={t('Optional. If set, the model uses this trigger (when_to_use) instead of the description.')}
       >
         <textarea
           name="skill-trigger"

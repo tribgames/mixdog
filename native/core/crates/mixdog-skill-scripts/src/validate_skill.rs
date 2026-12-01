@@ -9,11 +9,13 @@ use mixdog_fsio::ReadProof;
 use mixdog_js::JsRegex;
 use mixdog_js::js_object_keys;
 use mixdog_js::js_trim;
+use mixdog_js::js_words;
 use mixdog_js::nodepath;
 use mixdog_js::utf16_len;
 use mixdog_mcp::skill_deps::normalize_dependencies;
 use mixdog_mcp::skills::TRIGGER_LISTING_MAX;
 use mixdog_mcp::skills::parse_document;
+use mixdog_mcp::skills::skill_selection_text;
 use serde_json::Value;
 
 use crate::Outcome;
@@ -21,9 +23,6 @@ use crate::node_fs_message;
 
 const ALLOWED_FIELDS: &[&str] = &["name", "description", "when_to_use", "license", "compatibility", "metadata", "allowed-tools", "dependencies"];
 
-/// The UI description and the model's trigger have separate budgets: only `when_to_use` enters the model's
-/// listing, and instructions live in the body.
-const DESCRIPTION_MAX: usize = 100;
 const COMPATIBILITY_MAX: usize = 500;
 const BODY_LINES_MAX: usize = 500;
 
@@ -172,21 +171,16 @@ pub fn validate_skill_directory<P: ReadProof>(proof: &P, input: Option<&str>) ->
     if description.contains(['<', '>']) || when_to_use.contains(['<', '>']) {
         errors.push("description and when_to_use cannot contain angle brackets.".to_owned());
     }
-    if utf16_len(description) > DESCRIPTION_MAX {
-        warnings.push(format!(
-            "description is {} characters; keep this UI summary within {DESCRIPTION_MAX} and put operating details in the instructions.",
-            utf16_len(description)
-        ));
-    }
-    if utf16_len(when_to_use) > TRIGGER_LISTING_MAX {
-        warnings.push(format!(
-            "when_to_use is {} characters; the model's trigger cuts at {TRIGGER_LISTING_MAX}, so text past that never routes the skill.",
-            utf16_len(when_to_use)
-        ));
-    }
-    if when_to_use.is_empty() {
-        warnings
-            .push("when_to_use is empty; the model sees only the name, not the UI description. Add selection conditions and relevant boundaries.".to_owned());
+    let selection = skill_selection_text(description, when_to_use);
+    let listed = utf16_len(&js_words(selection).collect::<Vec<_>>().join(" "));
+    if listed > TRIGGER_LISTING_MAX {
+        warnings.push(if when_to_use.is_empty() {
+            format!(
+                "description is {listed} characters and, without when_to_use, is the selection text; the model's listing cuts it at {TRIGGER_LISTING_MAX}, so text past that never routes the skill. Put selection conditions first or add a when_to_use within {TRIGGER_LISTING_MAX}."
+            )
+        } else {
+            format!("when_to_use is {listed} characters; the model's listing cuts it at {TRIGGER_LISTING_MAX}, so text past that never routes the skill.")
+        });
     }
     if let Some(compatibility) = field("compatibility") {
         match compatibility.as_str() {
@@ -277,21 +271,35 @@ mod tests {
     }
 
     #[test]
-    fn the_description_and_trigger_budgets_are_separate() {
-        let validate = |trigger: &str| {
-            let front = [format!("description: {}", "A".repeat(100)), format!("when_to_use: {trigger}")];
-            let text = document(&["name: sample", &front[0], &front[1]], &["# Instructions", "Do it."]);
-            let (_root, dir) = skill("sample", &[("SKILL.md", &text)]);
+    fn only_selection_text_the_listing_cuts_is_reported() {
+        let validate = |front: &[&str]| {
+            let (_root, dir) = skill("sample", &[("SKILL.md", &document(&[&["name: sample"][..], front].concat(), &["# Instructions", "Do it."]))]);
             validate_skill_directory(&Unlaned, Some(&dir))
         };
-        let within = validate(&"B".repeat(100));
-        assert!(within.ok && within.warnings.is_empty());
-        let over = validate(&"B".repeat(101));
-        assert!(over.ok);
-        assert_eq!(over.warnings.len(), 1);
-        let missing = validate("''");
-        assert!(missing.ok);
-        assert_eq!(missing.warnings.len(), 1);
+        let long = format!("description: {}", "A ".repeat(150));
+        let (fits, over) = (format!("when_to_use: {}", "B".repeat(100)), format!("when_to_use: {}", "B".repeat(101)));
+
+        let alone = validate(&["description: Sample skill."]);
+        assert!(alone.ok && alone.warnings.is_empty(), "{alone:?}");
+        assert!(validate(&["description: Sample skill.", "when_to_use: ''"]).warnings.is_empty());
+        let overridden = validate(&[long.as_str(), fits.as_str()]);
+        assert!(overridden.ok && overridden.warnings.is_empty(), "{overridden:?}");
+        assert_eq!(
+            validate(&[long.as_str(), over.as_str()]).warnings,
+            ["when_to_use is 101 characters; the model's listing cuts it at 100, so text past that never routes the skill."]
+        );
+        // 101 characters as written, 100 once the blank line folds into one space.
+        let (first, last) = (format!("  {}", "C".repeat(50)), format!("  {}", "C".repeat(49)));
+        let folded = validate(&["description: |", first.as_str(), "", last.as_str()]);
+        assert!(folded.warnings.is_empty(), "{folded:?}");
+        let cut = validate(&[format!("description: {}", "A".repeat(101)).as_str()]);
+        assert!(cut.ok);
+        assert_eq!(
+            cut.warnings,
+            [
+                "description is 101 characters and, without when_to_use, is the selection text; the model's listing cuts it at 100, so text past that never routes the skill. Put selection conditions first or add a when_to_use within 100."
+            ]
+        );
     }
 
     #[test]

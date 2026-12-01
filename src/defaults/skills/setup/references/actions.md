@@ -147,8 +147,10 @@ workflow` before changing the corresponding domain.
   a save equal to the shipped copy keeps no user file.
   Workflow/agent ids cannot be renamed through
   a save; change their display name instead. User skills may be renamed with
-  `originalName` and `name`. A user skill's trigger line (`when_to_use`) is
-  `definition.whenToUse` on create and save. Skill deletion is not exposed;
+  `originalName` and `name`. For a new skill, put what it does and when to
+  use it in `definition.description`. A nonempty legacy `definition.whenToUse`
+  (`when_to_use` in frontmatter) overrides that text for model selection;
+  save `""` to return to the description. Skill deletion is not exposed;
   disable it instead.
   Built-in and plugin skills accept only `toolDependencies` edits (`null`
   restores their declared dependencies).

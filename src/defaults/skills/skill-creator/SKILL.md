@@ -48,7 +48,9 @@ already owns the outcome, extend it instead.
    or tool owns; inputs, side effects and approvals; completion evidence and
    recovery. Ask only about gaps that change the design. Result: another agent
    could tell when to use it and what done looks like.
-2. **Draft** with `references/design.md`: the listing line first, then the
+2. **Draft** with `references/design.md`: write `description` first, naming
+   what the skill does and when to select it. A nonempty legacy `when_to_use`
+   overrides it for selection; omit that field for new skills. Then draft the
    body in its section order; detail that loads only in some cases goes to
    `references/`, deterministic repeated work to `scripts/`. Every tool, path
    and dependency it names exists. Result: the trigger fits its budget, and

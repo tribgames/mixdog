@@ -17,9 +17,8 @@ const ALLOWED_FIELDS = new Set([
   'dependencies',
 ]);
 
-// UI descriptions and model selection triggers have separate budgets.
-// Only when_to_use enters the model's listing; instructions live in the body.
-const DESCRIPTION_MAX = 100;
+// The selection text is when_to_use, or the description when when_to_use is
+// absent. The model's listing folds it to one line and cuts it at LISTING_MAX.
 const LISTING_MAX = SKILL_TRIGGER_LISTING_MAX;
 
 function referencedPaths(body) {
@@ -101,19 +100,12 @@ function checkIdentityAndListing(skillDir, { name, description, whenToUse }, err
   if (/[<>]/.test(description) || /[<>]/.test(whenToUse)) {
     errors.push('description and when_to_use cannot contain angle brackets.');
   }
-  if (description.length > DESCRIPTION_MAX) {
+  const listed = (whenToUse || description).split(/\s+/).filter(Boolean).join(' ').length;
+  if (listed > LISTING_MAX) {
     warnings.push(
-      `description is ${description.length} characters; keep this UI summary within ${DESCRIPTION_MAX} and put operating details in the instructions.`
-    );
-  }
-  if (whenToUse.length > LISTING_MAX) {
-    warnings.push(
-      `when_to_use is ${whenToUse.length} characters; the model's trigger cuts at ${LISTING_MAX}, so text past that never routes the skill.`
-    );
-  }
-  if (!whenToUse) {
-    warnings.push(
-      'when_to_use is empty; the model sees only the name, not the UI description. Add selection conditions and relevant boundaries.'
+      whenToUse
+        ? `when_to_use is ${listed} characters; the model's listing cuts it at ${LISTING_MAX}, so text past that never routes the skill.`
+        : `description is ${listed} characters and, without when_to_use, is the selection text; the model's listing cuts it at ${LISTING_MAX}, so text past that never routes the skill. Put selection conditions first or add a when_to_use within ${LISTING_MAX}.`
     );
   }
 }

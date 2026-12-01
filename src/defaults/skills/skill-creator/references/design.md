@@ -18,9 +18,12 @@ to use tools, never redefines their arguments or permissions.
 
 - `name`: lowercase letters, digits and hyphens, no leading, trailing or
   repeated hyphen, at most 64 characters, equal to the folder name.
-- `description`: one plain capability sentence for the UI, at most 100
-  characters. The model never sees it.
-- `when_to_use`: the trigger (Listing line below).
+- `description`: one sentence saying what the skill does and when to use it.
+  It describes the skill to users and supplies the model's default listing
+  text. Aim for 100 characters or fewer.
+- `when_to_use`: optional legacy override. When nonempty, it replaces
+  `description` in the model's listing, not in the UI. New skills need only
+  `description`; don't repeat it here.
 - `dependencies.tools`: tools loaded with the skill. `type: tool` takes an
   exact tool name, `type: mcp` a connected server's name. A missing or
   disabled tool is reported, never installed or enabled, and nothing grants
@@ -42,7 +45,7 @@ Other fields have no effect in Mixdog.
 The model sees one line per skill and loads the body only by calling `Skill`:
 
 ```text
-- <name>: <when_to_use> [tools: <linked tool names>]
+- <name>: <listing text> [tools: <linked tool names>]
 ```
 
 The trigger is cut at 100 characters on a word boundary, and shrinks evenly
@@ -51,15 +54,16 @@ the skill. The tool suffix comes from `dependencies`, never from the trigger.
 
 | Field         | Job                                                     | Write                                                                                                                        | Avoid                                                                          |
 | ------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `when_to_use` | When to load the skill; core in the first 60 characters | The user intents and situations, strongest first, in English for every language, then `not …` naming the nearest other owner | How to do it: steps, rules, commands, tool arguments; translated keyword lists |
-| Body          | Everything after selection                              | Capability, prerequisites, procedure, recovery, verification                                                                 | Relying on the trigger or the UI description for an instruction                |
+| Listing text  | When to load the skill; core in the first 60 characters | The user intents and situations, strongest first, in English for every language, then `not …` naming the nearest other owner | How to do it: steps, rules, commands, tool arguments; translated keyword lists |
+| Body          | Everything after selection                              | Capability, prerequisites, procedure, recovery, verification                                                                 | Relying on the listing text for an instruction                                  |
 
 Never summarise the procedure in the trigger: a model that reads a workflow
 there may follow it instead of loading the body. Add the `not …` boundary only
 when a nearby skill or a plain tool could plausibly win the request.
 
 ```yaml
-when_to_use: 'Deploy or update the installed app or a live release; not builds or tests alone.'
+name: deploy-app
+description: 'Deploy or update the installed app or a live release; not builds or tests alone.'
 ```
 
 ## Body
@@ -98,8 +102,8 @@ length.
 
 | Check        | Failure looks like                                                                                                                   | Fix                                                                         |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| Fields       | `description` or `when_to_use` over 100 characters; an instruction found only in metadata                                            | Short UI summary, selection in the trigger, execution in the body           |
-| Trigger      | Empty while a neighbour competes; says how instead of when                                                                           | The phrases users write plus the `not …` boundary; move the how to the body |
+| Fields       | Listing text too long to fit; an instruction found only in metadata                                                                  | Shorten the listing text; put execution in the body                         |
+| Trigger      | The listing text does not distinguish the skill from a neighbour                                                                    | Name the intent and the `not …` boundary where needed                       |
 | Body         | Out of order, a "when to use" section, steps without a result                                                                        | Reorder, delete body triggers, add the observable result                    |
 | Resources    | A missing file, a chain of references, a script without input checks                                                                 | Fix the path, flatten, validate inputs                                      |
 | Side effects | External programs, network, secrets or irreversible steps (commit, deploy, publish, restart) not visible or not waiting for the user | Name them in prerequisites; checkpoint before the step                      |

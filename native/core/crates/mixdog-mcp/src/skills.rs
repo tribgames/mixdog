@@ -461,6 +461,10 @@ pub const MANIFEST_LIMIT: usize = 80;
 /// Whole-manifest ceiling (~1% of a 200k-token window at 4 chars/token).
 pub const MANIFEST_CHAR_BUDGET: usize = 8_000;
 
+pub fn skill_selection_text<'a>(description: &'a str, when_to_use: &'a str) -> &'a str {
+    if when_to_use.is_empty() { description } else { when_to_use }
+}
+
 /// One line of prompt text: whitespace folded, cut at a word boundary with `...`.
 pub fn compact_manifest_text(value: &str, max: usize) -> String {
     let text = js_words(value).collect::<Vec<_>>().join(" ");
@@ -475,6 +479,22 @@ pub fn compact_manifest_text(value: &str, max: usize) -> String {
     };
     let trimmed = cut.trim_end_matches(|c: char| is_js_space(c) || ",.;:!?/-".contains(c));
     format!("{trimmed}...")
+}
+
+fn manifest_trigger(skill: &Skill, cap: usize) -> String {
+    let text = compact_manifest_text(skill_selection_text(&skill.description, &skill.when_to_use), cap);
+    if !skill.when_to_use.is_empty() {
+        return text;
+    }
+    // In a standard description, angle tags and a trailing [tools: …] are prose, not listing syntax.
+    let text = text.replace('<', "‹").replace('>', "›");
+    if let Some((prefix, tools)) = text.strip_suffix(']').and_then(|line| line.rsplit_once("[tools: "))
+        && !tools.contains(']')
+    {
+        format!("{prefix}(tools: {tools})")
+    } else {
+        text
+    }
 }
 
 /// The compact skill manifest for the prompt, as Node builds it. Names are never cut; the shared
@@ -506,7 +526,7 @@ pub fn build_manifest(skills: &[&Skill], limit: usize, char_budget: usize) -> St
         "<available_skills>".to_owned(),
     ];
     for skill in visible {
-        let trigger = compact_manifest_text(&skill.when_to_use, trigger_cap);
+        let trigger = manifest_trigger(skill, trigger_cap);
         let name = js_trim(&skill.name);
         let head = if trigger.is_empty() { format!("- {name}") } else { format!("- {name}: {trigger}") };
         lines.push(format!("{head}{}", suffix(skill)));
