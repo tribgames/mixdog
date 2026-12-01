@@ -385,7 +385,7 @@ test('a release builds server bundles once and verifies its actual Linux package
   const rustInstallIdx = prepSteps.findIndex((step) => /^dtolnay\/rust-toolchain@/.test(step.uses ?? ''));
   assert.ok(macPathIdx >= 0 && rustupPathIdx > macPathIdx && rustupPathIdx < rustInstallIdx, 'rustup shims precede Homebrew on PATH before Rust setup');
   const stage = desktopPkg.jobs.package.steps.find((step) => step.uses === './.github/actions/stage-mixdogd');
-  assert.equal(stage.with.pattern, 'mixdogd-${{ steps.helper.outputs.target }}');
+  assert.deepEqual(stage.with, { target: '${{ steps.helper.outputs.target }}' });
   assert.equal(release.jobs['linux-verify-full'].with.server_cores_prebuilt, true);
   assert.equal(release.jobs['linux-verify-full'].with.packages_prebuilt, true);
   const called = asCalledByRelease();

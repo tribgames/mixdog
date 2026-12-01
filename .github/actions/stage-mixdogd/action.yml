@@ -9,13 +9,24 @@ inputs:
     description: Which mixdogd-<target> artifacts to take (the server bundles take the Unix targets only).
     required: false
     default: mixdogd-*
+  target:
+    description: The one target to take, in place of a pattern (a package takes its own).
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
-    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+    - if: inputs.target == ''
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       with:
         pattern: ${{ inputs.pattern }}
         path: mixdogd-in
+    # By name into the folder a pattern gives each artifact: a pattern that matches one artifact unpacks it into `path` itself.
+    - if: inputs.target != ''
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: mixdogd-${{ inputs.target }}
+        path: mixdogd-in/mixdogd-${{ inputs.target }}
     - shell: bash
       run: |
         set -euo pipefail

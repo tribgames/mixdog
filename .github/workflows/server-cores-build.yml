@@ -1,9 +1,9 @@
 # Builds the four server bundles (Linux and macOS, x64 and arm64: mixdogd and its JS runtime, the file the SSH
 # install uploads) ONCE per run. The set (`servers.json` and one `mixdog-server-<os>-<arch>.tgz` per platform)
-# is the artifact `server-cores`: the desktop packages take only its manifest, with
-# `stage-core.mjs --server-cores=<dir>`, which refuses a set that does not match their own mixdogd builds,
-# and a release uploads the four bundles as assets of its hidden draft (release.yml, server-bundle-assets),
-# from where a desktop fetches the one a server needs. No job here writes to the repository: the Linux
+# is the artifact `server-cores`: a release's desktop packages take only its manifest (the artifact
+# `server-cores-manifest`, `stage-core.mjs --server-manifest=<dir>`), and the release uploads the four bundles as
+# assets of its hidden draft (release.yml, server-bundle-assets) once `stage-core.mjs --server-cores=<dir>` there has
+# refused a set that does not match the run's mixdogd builds; a desktop fetches from the draft the one a server needs. No job here writes to the repository: the Linux
 # verification calls this workflow with read access only. The inputs are the same in every job: the mixdogd artifacts of
 # mixdogd-build.yml, package-lock.json, node-pin.json and src/. The artifact name is unique per run, so
 # call this once per run.
@@ -107,8 +107,8 @@ jobs:
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
   # The Developer ID signs on our own macOS signing runner (`mixdog-m4-gate`, the single runner shared by signing
-  # jobs so they never run side by side). Each package takes a signed macOS core for its own build of it only when
-  # the two are the same program apart from the signature (stage-core.mjs adoptServerCores).
+  # jobs so they never run side by side). The release takes a signed macOS core for the run's build of it only when
+  # the two are the same program apart from the signature (stage-core.mjs adoptServerCores, in server-bundle-assets).
   # The certificate secrets are in the import step alone, no step that has the keychain runs a program of the
   # bundles, and the signed core starts only once the temporary keychain is deleted.
   sign-darwin:
