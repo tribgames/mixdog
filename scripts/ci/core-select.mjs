@@ -42,6 +42,7 @@ export const SYSTEMS = [
     runner: 'ubuntu-22.04',
     buildRunner: 'mixdog-pc-linux',
     testRunner: 'mixdog-pc-linux',
+    daemonRunner: 'mixdog-pc-linux',
     nextest: 'linux',
     exe: '',
     maxLegs: 6,
@@ -61,12 +62,15 @@ export const SYSTEMS = [
     exe: '',
     maxLegs: 3,
   },
-  // The Windows archive is built on the hosted windows-2022 runner (leaving the PC's Windows side free for mixdogd-build
-  // on mixdog-pc2) and its tests run in hosted legs: the PC took 20.8 minutes to download the 1.5 GB archive before
-  // 10.4 minutes of tests (run 46517243897), against six hosted legs of 4-9 minutes.
+  // The Windows archive is built on the project's own PC (`mixdog-pc`; `mixdog-pc2` stays free for mixdogd-build) and its
+  // tests run there too, in one leg after the build, as macOS's do: the hosted runner's four cores took 47 minutes for the
+  // archive (run 46606774374), and the PC took 20.8 minutes to download an archive built elsewhere before 10.4 minutes of
+  // tests (run 46517243897), which a build in place does not pay. With the PC off, the hosted build and its six legs.
   {
     os: 'windows',
     runner: 'windows-2022',
+    buildRunner: 'mixdog-pc',
+    testRunner: 'mixdog-pc',
     nextest: 'windows-tar',
     exe: '.exe',
     maxLegs: 6,
@@ -336,12 +340,12 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
   const wantsDaemon = (system) =>
     ((mixdogdDev || entry) && system.os === 'linux') || (mixdogdWindows && system.os === 'windows');
   const mixdogd = SYSTEMS.filter(wantsDaemon).map(
-    ({ maxLegs, testsPerLeg, buildRunner, testRunner, ...system }) => system
+    ({ maxLegs, testsPerLeg, buildRunner, testRunner, daemonRunner, ...system }) => system
   );
   // One test job per system, each needing only its own system's archive.
   const test = {};
   const build = {};
-  for (const { maxLegs, testsPerLeg = TESTS_PER_LEG, buildRunner, testRunner, ...system } of SYSTEMS) {
+  for (const { maxLegs, testsPerLeg = TESTS_PER_LEG, buildRunner, testRunner, daemonRunner, ...system } of SYSTEMS) {
     const on = scope !== 'none' && systems.includes(system.os);
     const buildOwn = Boolean(buildRunner) && ownMachines.includes(buildRunner);
     // One build of the selection per system, on one runner.
@@ -358,15 +362,16 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
     }));
   }
   // When core-build-<os> already takes the project's own machine, keep mixdogd-<os> on the hosted runner so the two jobs run
-  // in parallel instead of queueing behind each other on the one machine.
+  // in parallel instead of queueing behind each other on the one machine. A system that names no `daemonRunner` (Windows)
+  // builds its daemon on the hosted runner always.
   const daemonMatrixFor = (os, wanted) => {
     if (!wanted) return [];
     const system = SYSTEMS.find((entry) => entry.os === os);
-    const archiveOnOwn = Boolean(system.buildRunner) && build[os].some((entry) => entry.runner === system.buildRunner);
+    const archiveOnOwn = build[os].some((entry) => entry.runner === system.daemonRunner);
     return [
       {
         os: system.os,
-        runner: !archiveOnOwn && system.buildRunner && ownMachines.includes(system.buildRunner) ? system.buildRunner : system.runner,
+        runner: !archiveOnOwn && system.daemonRunner && ownMachines.includes(system.daemonRunner) ? system.daemonRunner : system.runner,
         exe: system.exe,
       },
     ];
@@ -558,7 +563,7 @@ export function selectCore({
     .join(',');
   const pgProfiles = pgProfilesOf(selected);
   const [linuxSystem] = SYSTEMS.filter((system) => system.os === 'linux').map(
-    ({ maxLegs, buildRunner, testRunner, ...system }) => system
+    ({ maxLegs, buildRunner, testRunner, daemonRunner, ...system }) => system
   );
   const pgMatrix = pgProfiles.map((profile) => ({ ...linuxSystem, profile }));
   // The full gate tests on the three systems; a push and a pull request on Linux.
