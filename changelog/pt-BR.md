@@ -4,6 +4,8 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+## v1.5.2 - 2026-12-01
+
 Esta versão compartilha a ordem da barra lateral de Sessões entre o desktop e o celular e corrige a visualização de tela no celular, o login em um conector e uma lista de agentes vazia.
 
 ### Alterações
