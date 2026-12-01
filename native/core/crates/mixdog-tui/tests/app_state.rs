@@ -354,3 +354,105 @@ fn a_side_question_does_not_hold_the_loop_while_the_model_answers() {
     assert!(woken.load(Ordering::SeqCst), "the answer woke the loop");
     h.app.on_timers();
 }
+
+#[test]
+fn switching_sessions_drops_row_index_and_height_caches_on_the_next_frame() {
+    struct MutableStore(Rc<RefCell<Arc<Value>>>);
+
+    impl AppStore for MutableStore {
+        fn call(&mut self, _action: &str, _args: &[Value]) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn has_method(&self, _name: &str) -> bool {
+            true
+        }
+        fn state(&self) -> Arc<Value> {
+            Arc::clone(&self.0.borrow())
+        }
+        fn tick(&mut self) -> bool {
+            false
+        }
+        fn push_notice(&mut self, _text: &str, _level: &str) {}
+        fn submit(&mut self, _prompt: &Value, _options: &Value) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn abort(&mut self, _options: &Value) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn restore_queued(&mut self, _current_text: &str) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn resolve_tool_approval(&mut self, _id: &str, _decision: &Value) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn onboarding_completed(&mut self) -> bool {
+            true
+        }
+        fn dispose(&mut self, _reason: &str) -> bool {
+            true
+        }
+    }
+
+    let render_text = |app: &mut AppState| -> String {
+        let (grid, _) = app.render_frame(80, 16);
+        (0..grid.height).map(|y| grid.row_text(y)).collect::<Vec<_>>().join("\n")
+    };
+
+    let state = Rc::new(RefCell::new(Arc::new(json!({
+        "sessionId": "s1",
+        "structureRevision": 1,
+        "items": [
+            { "id": "u1", "kind": "user", "text": "short-1" },
+            { "id": "a1", "kind": "assistant", "text": "short-reply" }
+        ]
+    }))));
+    let options = AppOptions { cwd: "C:/work".to_owned(), version: "1.2.3".to_owned(), force_onboarding: false, onboarding_completed: Some(true) };
+    let mut app = AppState::new(Box::new(MutableStore(Rc::clone(&state))), Clock::new(1_000), options);
+    app.chrome.update(80, 16);
+    app.mount();
+    app.chrome.tick_after_mount();
+    let _ = render_text(&mut app);
+
+    // Same item count (2) and same structureRevision (1), but much taller rows: row_index must rebuild so scrolling reaches the top.
+    let tall = (1..=14).map(|n| format!("line-{n}")).chain(std::iter::once("chat2-tail".to_owned())).collect::<Vec<_>>().join("\n");
+    *state.borrow_mut() = Arc::new(json!({
+        "sessionId": "s2",
+        "structureRevision": 1,
+        "items": [
+            { "id": "u2", "kind": "user", "text": "chat2-top" },
+            { "id": "a2", "kind": "assistant", "text": tall }
+        ]
+    }));
+    let screen = render_text(&mut app);
+    assert!(screen.contains("chat2-tail"), "tail of resumed session must be painted:\n{screen}");
+    assert!(!screen.contains("chat2-top"), "top of tall resumed session starts above the 16-row viewport");
+    let page_up = KeyFlags { page_up: true, ..KeyFlags::default() };
+    app.on_key("", &page_up);
+    app.on_key("", &page_up);
+    let scrolled = render_text(&mut app);
+    assert!(scrolled.contains("chat2-top"), "row_index must rebuild after session switch so PageUp reaches the top:\n{scrolled}");
+
+    // Same streaming item id across sessions: heights high-water mark from the taller stream must not leak into the shorter chat.
+    let tall_stream = (1..=16).map(|n| format!("stream-{n}")).collect::<Vec<_>>().join("\n");
+    *state.borrow_mut() = Arc::new(json!({
+        "sessionId": "s3",
+        "structureRevision": 1,
+        "items": [
+            { "id": "stream-1", "kind": "assistant", "streaming": true, "text": tall_stream }
+        ]
+    }));
+    let _ = render_text(&mut app);
+
+    *state.borrow_mut() = Arc::new(json!({
+        "sessionId": "s4",
+        "structureRevision": 1,
+        "items": [
+            { "id": "stream-1", "kind": "assistant", "streaming": true, "text": "chat4-only" }
+        ]
+    }));
+    let s4 = render_text(&mut app);
+    assert!(s4.contains("chat4-only"), "short resumed chat must be painted:\n{s4}");
+    app.on_key("", &page_up);
+    let after_page_up = render_text(&mut app);
+    assert!(after_page_up.contains("chat4-only"), "stale high-water height must not make a 1-line chat scroll offscreen:\n{after_page_up}");
+}

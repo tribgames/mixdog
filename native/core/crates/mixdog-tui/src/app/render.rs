@@ -314,6 +314,8 @@ impl AppState {
             // A resumed or new session replaces the transcript: the window returns to its tail.
             self.window_session = session;
             self.prev_total_rows = 0;
+            self.row_index.clear();
+            self.heights.reset();
             self.scroll.reset_transcript_scroll();
             self.scroll.geom = Geometry::default();
         }

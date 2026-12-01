@@ -371,6 +371,7 @@ impl ItemHeights {
     pub fn reset(&mut self) {
         self.rows.clear();
         self.lines.clear();
+        self.soft_wrap.clear();
         self.prune_streaming(&HashSet::new());
     }
 }

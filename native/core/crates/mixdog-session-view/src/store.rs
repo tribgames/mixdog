@@ -38,6 +38,7 @@ use mixdog_app_server_client::ThreadId;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::broadcast;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 pub use self::feed::StoreFeed;
@@ -336,6 +337,7 @@ async fn pump(inner: Arc<Inner>, mut changes: broadcast::Receiver<StoreChange>, 
 pub struct SessionStore {
     inner: Arc<Inner>,
     pump: Mutex<Option<JoinHandle<()>>>,
+    dispose_wait: Mutex<Option<watch::Receiver<Option<bool>>>>,
 }
 
 impl SessionStore {
@@ -368,7 +370,7 @@ impl SessionStore {
         let first = inner.client.store().subscribe();
         let events = inner.client.events();
         let pump = tokio::spawn(pump(Arc::clone(&inner), changes, events));
-        let store = Self { inner, pump: Mutex::new(Some(pump)) };
+        let store = Self { inner, pump: Mutex::new(Some(pump)), dispose_wait: Mutex::new(None) };
         if let Err(error) = store.begin(first).await {
             store.inner.client.close().await;
             return Err(error);
@@ -385,9 +387,7 @@ impl SessionStore {
             Some(id) => id,
             None => self.start_thread().await?,
         };
-        self.attach(&id).await?;
-        self.wait_first_state(&id, &mut folds).await?;
-        self.inner.mark_dirty();
+        self.attach(&id, &mut folds).await?;
         self.inner.publish();
         Ok(())
     }
@@ -408,11 +408,18 @@ impl SessionStore {
         Ok(id)
     }
 
-    /// Follows the thread `id` (`thread/resume`): its snapshot and notifications fold from here on.
-    async fn attach(&self, id: &str) -> Result<(), StoreError> {
+    /// Follows the thread `id` (`thread/resume`) and waits for its first folded state before binding `inner.thread`.
+    async fn attach(&self, id: &str, folds: &mut broadcast::Receiver<StoreChange>) -> Result<(), StoreError> {
+        let previous = self.inner.thread_id();
+        self.inner.client.resume_thread(&ThreadId::from(id), ResumeWindow::LastItems { last_items: RESUME_ITEMS }).await?;
+        if let Err(error) = self.wait_first_state(id, folds).await {
+            if previous.as_deref() != Some(id) {
+                let _ = self.inner.client.unsubscribe_thread(&ThreadId::from(id)).await;
+            }
+            return Err(error);
+        }
         *held(&self.inner.thread) = Some(id.to_owned());
         *held(&self.inner.heard) = Heard::default();
-        self.inner.client.resume_thread(&ThreadId::from(id), ResumeWindow::LastItems { last_items: RESUME_ITEMS }).await?;
         self.inner.mark_dirty();
         Ok(())
     }
@@ -437,14 +444,13 @@ impl SessionStore {
     pub async fn resume_session(&self, thread_id: &str) -> Result<(), StoreError> {
         let mut folds = self.inner.client.store().subscribe();
         let previous = self.inner.thread_id();
-        self.attach(thread_id).await?;
-        self.wait_first_state(thread_id, &mut folds).await?;
+        self.attach(thread_id, &mut folds).await?;
+        // Published with the binding: the id and the transcript it names change together, before the old thread is let go.
+        self.inner.publish();
         if let Some(previous) = previous.filter(|previous| previous != thread_id) {
             // Never stops work (X10): the old thread only stops being followed.
             let _ = self.inner.client.unsubscribe_thread(&ThreadId::from(previous.as_str())).await;
         }
-        self.inner.mark_dirty();
-        self.inner.publish();
         Ok(())
     }
 
@@ -490,6 +496,13 @@ impl SessionStore {
     pub async fn call(&self, action: &str, args: &[Value]) -> Result<Value, StoreError> {
         if action == "listSessions" {
             return self.list_sessions(args).await;
+        }
+        if action == "resume" {
+            let Some(id) = args.first().and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()) else {
+                return Ok(Value::Bool(false));
+            };
+            self.resume_session(id).await?;
+            return Ok(Value::Bool(true));
         }
         match self.route(action, args) {
             Ok(resolved) => self.send(resolved).await,
@@ -600,9 +613,27 @@ impl SessionStore {
     /// Unsubscribes and closes, once; waits at most [`EXIT_WAIT`]. Pending OAuth flows this store began are cancelled. Returns whether it
     /// finished in time (a session that did not is still released: the connection is dropped with the client).
     pub async fn dispose(&self, _reason: &str) -> bool {
-        if self.inner.disposed.load(Ordering::Acquire) {
-            return true;
-        }
+        let leader = {
+            let mut slot = held(&self.dispose_wait);
+            if let Some(rx) = slot.as_ref() {
+                Err(rx.clone())
+            } else {
+                let (tx, rx) = watch::channel(None);
+                *slot = Some(rx);
+                Ok(tx)
+            }
+        };
+        let tx = match leader {
+            Ok(tx) => tx,
+            Err(mut rx) => loop {
+                if let Some(finished) = *rx.borrow_and_update() {
+                    return finished;
+                }
+                if rx.changed().await.is_err() {
+                    return false;
+                }
+            },
+        };
         // Disposal is itself an immediate boundary: the final pending state is published once, while subscribers are still here.
         self.inner.mark_dirty();
         self.inner.publish();
@@ -622,6 +653,7 @@ impl SessionStore {
         if !finished {
             self.inner.notice("warn", "the session did not close in time".to_owned());
         }
+        let _ = tx.send(Some(finished));
         finished
     }
 }

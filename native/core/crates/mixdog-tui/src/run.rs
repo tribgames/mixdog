@@ -223,6 +223,72 @@ fn forward_input(term_rx: &Receiver<TermEvent>, tx: &Sender<LoopEvent>, now: imp
     }
 }
 
+/// Where the background store disposal is in its lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisposeState {
+    Idle,
+    Running,
+    Done,
+}
+
+/// Owns the background `SessionStore::dispose` lifecycle shared between the event loop and `Driver::shutdown`.
+struct StoreDispose {
+    store: Arc<SessionStore>,
+    runtime: Handle,
+    tx: Sender<LoopEvent>,
+    state: DisposeState,
+}
+
+impl StoreDispose {
+    fn new(store: Arc<SessionStore>, runtime: Handle, tx: Sender<LoopEvent>) -> Self {
+        Self { store, runtime, tx, state: DisposeState::Idle }
+    }
+
+    /// Starts the store's disposal off the loop, once.
+    fn start(&mut self) {
+        if self.state != DisposeState::Idle {
+            return;
+        }
+        self.state = DisposeState::Running;
+        let store = Arc::clone(&self.store);
+        let handle = self.runtime.clone();
+        let tx = self.tx.clone();
+        let _ = std::thread::Builder::new().name("mixdog-tui-dispose".to_owned()).spawn(move || {
+            handle.block_on(store.dispose("cli-react-exit"));
+            let _ = tx.send(LoopEvent::Disposed);
+        });
+    }
+
+    /// Records that the main loop already consumed `LoopEvent::Disposed`.
+    fn settled(&mut self) {
+        self.state = DisposeState::Done;
+    }
+
+    /// Ensures disposal has started and waits for it to finish within `wait_timeout`.
+    fn finish(&mut self, rx: &Receiver<LoopEvent>, wait_timeout: Duration) {
+        if self.state == DisposeState::Idle {
+            self.start();
+        }
+        if self.state == DisposeState::Done {
+            return;
+        }
+        let limit = Instant::now() + wait_timeout;
+        loop {
+            match rx.recv_timeout(limit.saturating_duration_since(Instant::now())) {
+                Ok(LoopEvent::Disposed) => {
+                    self.state = DisposeState::Done;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    eprintln!("mixdog-tui dispose timed out after {}ms", wait_timeout.as_millis());
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// The event loop's state.
 struct Driver {
     app: AppState,
@@ -231,12 +297,10 @@ struct Driver {
     env: ModeEnv,
     restorer: TerminalRestorer,
     store: Arc<SessionStore>,
-    runtime: Handle,
-    tx: Sender<LoopEvent>,
+    dispose: StoreDispose,
     frames: PacedFrames<std::io::Stdout>,
     size: (u16, u16),
     dirty: bool,
-    disposing: bool,
     frame_due: Option<u64>,
     turns: u8,
     cleanup: SignalCleanup,
@@ -264,6 +328,7 @@ impl Driver {
         let frames = PacedFrames::new(FrameWriter::new(stdout(), level), move |_ack| {
             ack_store.tick();
         });
+        let dispose = StoreDispose::new(Arc::clone(&store), runtime, tx);
         Self {
             app,
             clock,
@@ -271,12 +336,10 @@ impl Driver {
             env: *env,
             restorer,
             store,
-            runtime,
-            tx,
+            dispose,
             frames,
             size,
             dirty: true,
-            disposing: false,
             frame_due: None,
             turns: 0,
             cleanup,
@@ -358,7 +421,10 @@ impl Driver {
                 self.app.on_store_event(&event);
                 self.dirty = true;
             }
-            LoopEvent::Disposed => self.app.dispose_settled(),
+            LoopEvent::Disposed => {
+                self.dispose.settled();
+                self.app.dispose_settled();
+            }
             LoopEvent::Wake => {}
         }
         None
@@ -414,7 +480,7 @@ impl Driver {
         }
         match self.app.exit_step() {
             ExitStep::Wait => {}
-            ExitStep::Dispose => self.dispose_in_background(),
+            ExitStep::Dispose => self.dispose.start(),
             ExitStep::Exit => {
                 self.draw();
                 return Some(0);
@@ -461,38 +527,10 @@ impl Driver {
         self.frame_due = wait.ok().flatten().map(|wait| now + wait);
     }
 
-    /// The store's disposal, off the loop: the exit flow races it against its own short limit.
-    fn dispose_in_background(&mut self) {
-        if self.disposing {
-            return;
-        }
-        self.disposing = true;
-        let store = Arc::clone(&self.store);
-        let handle = self.runtime.clone();
-        let tx = self.tx.clone();
-        let _ = std::thread::Builder::new().name("mixdog-tui-dispose".to_owned()).spawn(move || {
-            handle.block_on(store.dispose("cli-react-exit"));
-            let _ = tx.send(LoopEvent::Disposed);
-        });
-    }
-
     /// The end of a normal run: the final frame is flushed, and the store is released within the exit wait.
     fn shutdown(&mut self, rx: &Receiver<LoopEvent>, settings: &ExitSettings) {
         let _ = self.frames.flush(self.now_ms());
-        if !self.disposing {
-            self.dispose_in_background();
-        }
-        let limit = Instant::now() + settings.wait_timeout;
-        loop {
-            match rx.recv_timeout(limit.saturating_duration_since(Instant::now())) {
-                Ok(LoopEvent::Disposed) => break,
-                Ok(_) => {}
-                Err(_) => {
-                    eprintln!("mixdog-tui dispose timed out after {}ms", settings.wait_timeout.as_millis());
-                    break;
-                }
-            }
-        }
+        self.dispose.finish(rx, settings.wait_timeout);
         let _ = self.frames.writer_mut().finish();
         let _ = stdout().flush();
     }
@@ -536,6 +574,131 @@ mod tests {
         assert_eq!(NO_TTY_MESSAGE.lines().count(), 2);
         assert!(NO_TTY_MESSAGE.starts_with("mixdog: the TUI needs an interactive terminal (TTY).\n"));
         assert!(NO_TTY_MESSAGE.ends_with("use --plain for the readline REPL.\n"));
+    }
+
+    fn open_test_store() -> (Arc<SessionStore>, mixdog_app_server_client::mock::MockConn, Runtime) {
+        use mixdog_app_server_client::connect;
+        use mixdog_app_server_client::mock::{MockConn, MockNetwork};
+        use mixdog_session_view::connect::connect_options;
+
+        const CLIENT_OPTIONS: &str = include_str!("../../../../../packages/protocol-client/conformance/options.json");
+
+        async fn request_of(conn: &MockConn) -> Value {
+            serde_json::from_str(&conn.next_sent().await).expect("JSON request")
+        }
+
+        fn reply(conn: &MockConn, req: &Value, result: Value) {
+            conn.server_send(&json!({ "id": req["id"], "result": result }));
+        }
+
+        let runtime = Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
+        let (store, conn) = runtime.block_on(async {
+            let net = Arc::new(MockNetwork::default());
+            let feed = SessionStore::new_feed();
+            let connect_with = connect_options(net.clone(), &feed);
+            let opening = tokio::spawn(async move {
+                let client = connect(connect_with).await.expect("connected");
+                SessionStore::open(Arc::new(client), feed, StoreOptions::default()).await.expect("opened")
+            });
+            let conn = net.accept().await;
+            let init = request_of(&conn).await;
+            let options: Value = serde_json::from_str(CLIENT_OPTIONS).expect("options.json");
+            let mut init_result = options["initializeResult"].clone();
+            init_result["serverInstanceId"] = json!("s1");
+            reply(&conn, &init, init_result);
+            let _initialized = request_of(&conn).await;
+            let app_sub = request_of(&conn).await;
+            reply(&conn, &app_sub, json!({ "subscription": { "id": "sub-app", "mode": "snapshot", "epoch": "a1", "startSeq": 1 } }));
+            let summary =
+                json!({ "id": "lead", "preview": "", "title": "T", "updatedAt": 1, "messageCount": 0, "cwd": "/w", "classification": {}, "projectPath": null });
+            let start = request_of(&conn).await;
+            reply(&conn, &start, json!({ "thread": summary }));
+            let resume = request_of(&conn).await;
+            reply(&conn, &resume, json!({ "thread": summary, "subscription": { "id": "sub-lead", "mode": "snapshot", "epoch": "e1", "startSeq": 1 } }));
+            conn.server_send(&json!({
+                "method": "thread/snapshot",
+                "params": { "thread": { "id": "lead" }, "items": [], "state": {}, "hasOlder": false },
+                "feed": { "id": "lead", "epoch": "e1", "seq": 1 },
+            }));
+            (Arc::new(opening.await.expect("opening task")), conn)
+        });
+        (store, conn, runtime)
+    }
+
+    #[test]
+    fn store_dispose_covers_finished_running_and_not_yet_started_shutdown() {
+        // 1. Finished: main loop already consumed the only LoopEvent::Disposed, so finish must not read rx again.
+        {
+            let (store, conn, runtime) = open_test_store();
+            let (tx, rx) = mpsc::channel();
+            let mut dispose = StoreDispose::new(store, runtime.handle().clone(), tx.clone());
+            dispose.start();
+            runtime.block_on(async {
+                let unsub: Value = serde_json::from_str(&conn.next_sent().await).expect("JSON");
+                assert_eq!(unsub["method"], "thread/unsubscribe");
+                conn.server_send(&json!({ "id": unsub["id"], "result": {} }));
+            });
+            let event = rx.recv_timeout(Duration::from_secs(5)).expect("background dispose sent Disposed");
+            assert!(matches!(event, LoopEvent::Disposed));
+            dispose.settled();
+            // A sentinel event left in rx proves finish returned without re-entering the receive loop.
+            tx.send(LoopEvent::Wake).expect("queued");
+            dispose.finish(&rx, Duration::ZERO);
+            assert!(matches!(rx.try_recv(), Ok(LoopEvent::Wake)), "already-settled dispose must not wait on rx again");
+            assert_eq!(conn.client_close(), Some(1000));
+            drop(dispose);
+        }
+
+        // 2. Running: thread/unsubscribe is still held unanswered when shutdown enters finish.
+        {
+            let (store, conn, runtime) = open_test_store();
+            let (tx, rx) = mpsc::channel();
+            let mut dispose = StoreDispose::new(store, runtime.handle().clone(), tx);
+            dispose.start();
+            let unsub: Value = runtime.block_on(async { serde_json::from_str(&conn.next_sent().await).expect("JSON") });
+            assert_eq!(unsub["method"], "thread/unsubscribe");
+            dispose.finish(&rx, Duration::ZERO);
+            assert_eq!(dispose.state, DisposeState::Running, "in-flight dispose must not be marked Done before unsubscribe completes");
+            assert_eq!(conn.client_close(), None);
+            let dispose_ref = &mut dispose;
+            let rx = std::thread::scope(|scope| {
+                let finish = scope.spawn(move || {
+                    dispose_ref.finish(&rx, Duration::from_secs(5));
+                    rx
+                });
+                conn.server_send(&json!({ "id": unsub["id"], "result": {} }));
+                finish.join().expect("finish joined")
+            });
+            assert_eq!(dispose.state, DisposeState::Done);
+            assert!(rx.try_recv().is_err());
+            assert_eq!(conn.queued(), 0);
+            assert_eq!(conn.client_close(), Some(1000));
+            drop(dispose);
+        }
+
+        // 3. Not yet started: shutdown kicks off dispose itself and waits until the release completes.
+        {
+            let (store, conn, runtime) = open_test_store();
+            let (tx, rx) = mpsc::channel();
+            let mut dispose = StoreDispose::new(store, runtime.handle().clone(), tx.clone());
+            let (seen_tx, seen_rx) = mpsc::channel();
+            let server = runtime.spawn(async move {
+                let unsub: Value = serde_json::from_str(&conn.next_sent().await).expect("JSON");
+                let method = unsub["method"].as_str().unwrap_or_default().to_owned();
+                conn.server_send(&json!({ "id": unsub["id"], "result": {} }));
+                let _ = seen_tx.send(method);
+                conn
+            });
+            dispose.finish(&rx, Duration::from_secs(5));
+            assert_eq!(seen_rx.recv_timeout(Duration::from_secs(5)).expect("unsubscribe sent"), "thread/unsubscribe");
+            let conn = runtime.block_on(server).expect("server task");
+            assert_eq!(dispose.state, DisposeState::Done);
+            assert_eq!(conn.client_close(), Some(1000));
+            tx.send(LoopEvent::Wake).expect("queued");
+            dispose.finish(&rx, Duration::ZERO);
+            assert!(matches!(rx.try_recv(), Ok(LoopEvent::Wake)));
+            drop(dispose);
+        }
     }
 }
 

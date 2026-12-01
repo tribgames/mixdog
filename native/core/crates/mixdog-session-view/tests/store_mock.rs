@@ -475,3 +475,112 @@ async fn a_session_list_reads_every_page_or_the_one_asked_for() {
     assert_eq!((request["params"]["limit"].clone(), request["params"]["cursor"].clone()), (json!(1), json!("k")));
     assert_eq!(rig.conn.queued(), 0);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn calling_resume_switches_to_the_saved_session_and_publishes_its_transcript() {
+    let rig = Rig::open_default().await;
+    let mut events = rig.store.subscribe();
+    let (resumed, resume_req, unsub_req) = {
+        let args = [json!("saved")];
+        let call = rig.store.call("resume", &args);
+        tokio::pin!(call);
+        let mut resume_req = None;
+        let mut unsub_req = None;
+        let result = loop {
+            tokio::select! {
+                result = &mut call => break result,
+                request = request_of(&rig.conn) => {
+                    match request["method"].as_str() {
+                        Some("thread/resume") => {
+                            reply(&rig.conn, &request, json!({ "thread": thread_summary("saved"), "subscription": subscription("saved", "e2") }));
+                            rig.conn.server_send(&json!({
+                                "method": "thread/snapshot",
+                                "params": {
+                                    "thread": { "id": "saved" },
+                                    "items": [{ "type": "agentMessage", "id": "s1", "text": "restored transcript", "meta": {} }],
+                                    "state": {},
+                                    "hasOlder": false,
+                                },
+                                "feed": { "id": "saved", "epoch": "e2", "seq": 1 },
+                            }));
+                            resume_req = Some(request);
+                        }
+                        Some("thread/unsubscribe") => {
+                            reply(&rig.conn, &request, json!({}));
+                            unsub_req = Some(request);
+                        }
+                        other => panic!("unexpected request {other:?}"),
+                    }
+                }
+            }
+        };
+        (result, resume_req, unsub_req)
+    };
+    assert_eq!(resumed.expect("resume action succeeds"), json!(true));
+    assert_eq!(resume_req.expect("thread/resume sent")["params"]["threadId"], "saved");
+    assert_eq!(unsub_req.expect("previous thread unsubscribed")["params"]["threadId"], "lead");
+    assert_eq!(rig.store.thread_id().as_deref(), Some("saved"));
+    let state = rig.store.state();
+    assert_eq!((state["sessionId"].clone(), state["items"][0]["text"].clone()), (json!("saved"), json!("restored transcript")));
+    let published = Rig::pending_events(&mut events).into_iter().find_map(|event| match event {
+        StoreEvent::State(state) if state["sessionId"] == "saved" => Some(state),
+        _ => None,
+    });
+    assert_eq!(published.expect("new session state published")["items"][0]["text"], "restored transcript");
+    assert_eq!(rig.store.call("resume", &[json!("  ")]).await.expect("blank id is false"), json!(false));
+    assert_eq!(rig.conn.queued(), 0);
+    assert!(mixdog_session_view::store::has_action("resume"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_resume_leaves_the_current_session_bound_and_usable() {
+    let mut rig = Rig::open_default().await;
+    let args = [json!("missing")];
+    let (resumed, resume_req) = tokio::join!(rig.store.call("resume", &args), async {
+        let request = request_of(&rig.conn).await;
+        rig.conn.server_send(&json!({ "id": request["id"], "error": { "code": -32000, "message": "session not found" } }));
+        request
+    });
+    assert!(resumed.is_err(), "a failed thread/resume surfaces its error to the caller");
+    assert_eq!((resume_req["method"].clone(), resume_req["params"]["threadId"].clone()), (json!("thread/resume"), json!("missing")));
+    assert_eq!(rig.store.thread_id().as_deref(), Some("lead"));
+    let state = rig.store.state();
+    assert_eq!((state["sessionId"].clone(), state["items"][0]["text"].clone()), (json!("lead"), json!("hi")));
+    settle().await;
+    rig.store.tick();
+    assert!(!rig.store.tick());
+    rig.feed("item/agentMessage/delta", json!({ "threadId": "lead", "turnId": "t", "itemId": "a", "delta": "!" })).await;
+    assert!(rig.store.tick(), "the chat it stayed on is still followed");
+    let (submitted, request) = rig.answering(json!({ "kind": "started", "turnId": "t2" }), rig.store.submit(&json!("still on lead"), &json!({}))).await;
+    assert!(submitted.expect("submit succeeds").is_some());
+    assert_eq!((request["method"].clone(), request["params"]["threadId"].clone()), (json!("turn/start"), json!("lead")));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_dispose_waits_until_the_first_release_finishes() {
+    let rig = Rig::open_default().await;
+    let first = rig.store.dispose("signal");
+    tokio::pin!(first);
+    let unsub = loop {
+        tokio::select! {
+            done = &mut first => panic!("first dispose finished before thread/unsubscribe was answered: {done}"),
+            request = request_of(&rig.conn) => {
+                assert_eq!(request["method"], "thread/unsubscribe");
+                break request;
+            }
+        }
+    };
+    let second = rig.store.dispose("exit");
+    tokio::pin!(second);
+    tokio::select! {
+        biased;
+        done = &mut second => panic!("second dispose returned before first release finished: {done}"),
+        () = std::future::ready(()) => {}
+    }
+    reply(&rig.conn, &unsub, json!({}));
+    let (first_done, second_done) = tokio::join!(first, second);
+    assert!(first_done);
+    assert!(second_done);
+    assert_eq!(rig.conn.queued(), 0);
+    assert_eq!(rig.conn.client_close(), Some(1000));
+}

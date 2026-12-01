@@ -116,7 +116,7 @@ const INTAKE_MEMBERS: [&str; 7] = ["submit", "submitAsync", "steer", "abort", "r
 /// Whether the store serves `name` at all: a row of the router, a target of this table, or a member of the prompt surface. A name
 /// that is none of them is no function of Node's store, and its callers take the silent `null` instead of an error.
 pub fn has_action(name: &str) -> bool {
-    TARGET_ACTIONS.contains(&name) || INTAKE_MEMBERS.contains(&name) || crate::action_route::session_actions().contains(&name)
+    name == "resume" || TARGET_ACTIONS.contains(&name) || INTAKE_MEMBERS.contains(&name) || crate::action_route::session_actions().contains(&name)
 }
 
 #[cfg(test)]
