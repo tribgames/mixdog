@@ -407,7 +407,14 @@ fn error_wording_sets_only_the_codes_node_reads_it_for() {
 }
 
 fn gemini_adapter(http: Arc<Scripted>) -> super::adapter::GoogleAdapter {
-    super::gemini("key-1", http, traits())
+    super::gemini_with(
+        Arc::new(super::auth::HeldKey("key-1".into())),
+        http,
+        traits(),
+        Arc::new(TokioRuntime),
+        Arc::new(super::cache::registry::Registry::default()),
+        super::cache::policy::Tuning::default(),
+    )
 }
 fn cached_adapter(steps: Vec<Step>) -> (super::adapter::GoogleAdapter, Arc<Scripted>) {
     use super::cache::layer::ExplicitCache;
