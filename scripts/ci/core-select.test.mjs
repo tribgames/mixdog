@@ -335,6 +335,13 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     JSON.parse(onOwn.test_matrix_macos).include.map((leg) => [leg.runner, leg.part, leg.of]),
     [['mixdog-m4-build', 1, 1]]
   );
+  // a release commit whose base passed the full gate: no crate, and the shipped mixdogd of every system
+  const shipped = select([], { shipped: true });
+  assert.deepEqual([shipped.core, shipped.core_build, shipped.mixdogd_linux, shipped.mixdogd_windows], [false, false, false, false]);
+  assert.deepEqual(
+    JSON.parse(shipped.core_real_matrix).include.map((entry) => entry.os),
+    ['linux', 'macos', 'windows']
+  );
   // Windows builds and tests in one job, on the PC while it is on
   assert.equal(onOwn.windows_build, 'mixdog-pc');
   assert.equal(select([], { all: true, ownMachines: ['mixdog-m4-build'] }).windows_build, 'windows-2022');

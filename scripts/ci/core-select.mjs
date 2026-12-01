@@ -6,10 +6,10 @@
 // lint_matrix, core_doctests, core_daemon, store_key_<program>.
 //
 // --all is the full gate (every crate, three systems); without it a push or a pull request (the crates the change can affect,
-// Linux). Also store_key_<program>: the content key of each program a job keeps in its store (STORES).
+// Linux). --shipped is a release commit whose base passed the full gate: core-real on the three systems and no crate. Also store_key_<program>: the content key of each program a job keeps in its store (STORES).
 //
 // Usage: node scripts/ci/core-select.mjs --changed <file with one path per line> [--all] [--mixdogd-dev true|false] [--mixdogd-windows true|false]
-//          [--metadata <cargo metadata json>] [--root <repository root>]
+//          [--shipped] [--metadata <cargo metadata json>] [--root <repository root>]
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -514,6 +514,8 @@ function storeKey(options) {
  * @param {object} options
  * @param {boolean} [options.all] the full gate: every crate on the three systems, whatever changed (otherwise a push or a pull
  *   request: the crates the change can affect, on Linux)
+ * @param {boolean} [options.shipped] a release commit whose base passed the full gate: no crate is selected, and core-real
+ *   runs on the three systems, on the release's own build
  * @param {string[]} [options.stage] the tracked files (`git ls-files -s`), for the store keys
  * @param {string[]} [options.ownMachines] the project's own runners that are online now (SYSTEMS `buildRunner`): a system
  *   whose machine is among them builds its archive (and its dev daemon when core-build-<os> is not using that machine)
@@ -523,6 +525,7 @@ export function selectCore({
   root,
   changed,
   all = false,
+  shipped = false,
   ownMachines = [],
   mixdogdDev = false,
   mixdogdWindows = false,
@@ -575,7 +578,7 @@ export function selectCore({
     systems,
     ownMachines,
   });
-  const real = systems.map((os) => {
+  const real = (shipped ? SYSTEMS.map((system) => system.os) : systems).map((os) => {
     const { ownRunner, ...system } = REAL[os];
     return { os, ...system, runner: ownMachines.includes(ownRunner) ? ownRunner : system.runner };
   });
@@ -642,6 +645,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--all') out.all = true;
+    else if (arg === '--shipped') out.shipped = true;
     else if (arg === '--own-machines') out.ownMachines = argv[++i].split(',').filter(Boolean);
     else if (arg === '--changed') out.changed = argv[++i];
     else if (arg === '--mixdogd-dev') out.mixdogdDev = argv[++i] === 'true';
@@ -661,6 +665,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     root,
     changed,
     all: args.all,
+    shipped: args.shipped,
     ownMachines: args.ownMachines,
     mixdogdDev: args.mixdogdDev,
     mixdogdWindows: args.mixdogdWindows,

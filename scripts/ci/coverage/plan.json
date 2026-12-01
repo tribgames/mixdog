@@ -1750,7 +1750,7 @@
     }
   ],
   "wiring": {
-    "fullOutput": "${{ inputs.ref != '' && 'true' || steps.paths.outputs.full }}",
+    "fullOutput": "${{ inputs.ref != '' && steps.proof.outputs.proven != 'true' && 'true' || steps.paths.outputs.full }}",
     "fullCondition": "needs.changes.outputs.full == 'true'",
     "verdictJobs": {
       "release-gate.yml#inventory": {
@@ -1767,7 +1767,7 @@
         "commands": [
           "node scripts/ci/coverage/cli.mjs reconcile --root . --manifest coverage/manifest.json --evidence evidence --rust-lists rust-lists --sha \"$EXPECTED_SHA\" --run-id \"$GITHUB_RUN_ID\" --attempt \"$GITHUB_RUN_ATTEMPT\" --repository \"$GITHUB_REPOSITORY\" --workflow \"$GITHUB_WORKFLOW_REF\""
         ],
-        "digest": "e49233c7d2969aa3e5e219f1bdca42eded9658630b5aedaa1266fd22d87a9aac"
+        "digest": "6fbe99644aaafc8b214aa8eabf7dedc36de503ef0ce1e4ea3b1ab928885f1b9c"
       },
       "release.yml#prepared-runtime-join": {
         "if": "",

@@ -19,6 +19,10 @@ on:
   # for a branch name, and a run that is not for that commit proves nothing about it. A call runs every lane (the path selection
   # below is for pull requests) and ends in the reconciliation of what the lanes executed with what the tracked source defines
   # (scripts/ci/coverage/reconcile.mjs, job `complete`). docs/testing.md, "Release coverage".
+  #
+  # One call runs less: a release's, for a release commit that is a commit the full gate already passed with the release stamp
+  # on it (`base`, proved in `changes` by scripts/ci/gate-proof.mjs). Its sources were tested as that commit's, so the call
+  # runs the release's own checks alone: the inventory its join reads, and the shipped programs (core-real, relay-rust).
   workflow_call:
     inputs:
       ref:
@@ -33,6 +37,11 @@ on:
       gate:
         description: "The caller's name for this invocation; with the SHA it names every artifact of the gate, so two calls in one run never share one"
         required: true
+        type: string
+      base:
+        description: "The commit a release commit was stamped from. When that commit passed the full gate and `ref` is it with the release stamp alone (scripts/ci/gate-proof.mjs), the call runs only the release's own checks, the shipped programs; otherwise, and without a base, every lane"
+        required: false
+        default: ""
         type: string
     secrets:
       # Lists the project's own runners (job `changes`); without it every archive is built on a hosted runner.
@@ -84,11 +93,14 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: read
+      actions: read # the proof reads the runs of this workflow for the base commit
     outputs:
       # A call (the full-release gate: `inputs.ref` is required there and empty for every other event) is a full run whatever the
       # selection step says, so no change to that step can turn the call's inventory and reconciliation off
-      # (scripts/ci/coverage/wiring.mjs pins this expression).
-      full: ${{ inputs.ref != '' && 'true' || steps.paths.outputs.full }}
+      # (scripts/ci/coverage/wiring.mjs pins this expression). The one call that is not is the one whose base is proved.
+      full: ${{ inputs.ref != '' && steps.proof.outputs.proven != 'true' && 'true' || steps.paths.outputs.full }}
+      # The release commit of a proved base: the release's own checks run, and no lane.
+      shipped: ${{ steps.proof.outputs.proven == 'true' }}
       computer: ${{ steps.paths.outputs.computer }}
       desktop: ${{ steps.paths.outputs.desktop }}
       desktop_computer: ${{ steps.paths.outputs.desktop_computer }}
@@ -106,7 +118,7 @@ jobs:
       spawn: ${{ steps.paths.outputs.spawn }}
       core_scripts: ${{ steps.paths.outputs.core_scripts }}
       # The format check follows its files on every event; a full run (which requires every job) runs it whatever changed.
-      rustfmt: ${{ (inputs.ref != '' || steps.paths.outputs.full == 'true') && 'true' || steps.paths.outputs.rustfmt }}
+      rustfmt: ${{ ((inputs.ref != '' && steps.proof.outputs.proven != 'true') || steps.paths.outputs.full == 'true') && 'true' || steps.paths.outputs.rustfmt }}
       # The source inventory runs on every run but the generated release commit's, whose validation the release owns.
       source_inventory: ${{ steps.paths.outputs.release_commit != 'true' }}
       lint_matrix: ${{ steps.core.outputs.lint_matrix || '{"include":[]}' }}
@@ -156,9 +168,21 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
+      # A release's call: is the release commit a commit the full gate passed, with the release stamp alone? An answer of no,
+      # for whatever reason, is the full gate.
+      - name: Read the proof of the release commit's base
+        id: proof
+        if: inputs.base != ''
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/gate-proof.mjs
+
       - name: Select incremental gates
         id: paths
         env:
+          PROVEN: ${{ steps.proof.outputs.proven }}
           EVENT_NAME: ${{ github.event_name }}
           FULL_GATE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -175,6 +199,15 @@ jobs:
             for name in browser_import computer core_scripts desktop desktop_computer desktop_css_only desktop_tests graph mobile packages patch relay runtime rustfmt secure_desktop spawn window; do
               echo "${name}=false" >> "$GITHUB_OUTPUT"
             done
+            exit 0
+          fi
+          if [[ "$PROVEN" == true ]]; then
+            echo "The base of this release commit passed the full gate: no lane is selected."
+            echo "full=false" >> "$GITHUB_OUTPUT"
+            for name in browser_import computer core_scripts desktop desktop_computer desktop_css_only desktop_tests graph mobile packages patch relay runtime rustfmt secure_desktop spawn window; do
+              echo "${name}=false" >> "$GITHUB_OUTPUT"
+            done
+            : > /tmp/changed
             exit 0
           fi
           # The full gate (a push, a call, a manual run that asks for it) runs every lane on every system it is declared for,
@@ -284,7 +317,7 @@ jobs:
       # run for 39 minutes (deploy rehearsal 46230793486).
       - name: Format check (rustfmt)
         id: rustfmt
-        if: steps.paths.outputs.release_commit != 'true' && (inputs.ref != '' || steps.paths.outputs.full == 'true' || steps.paths.outputs.rustfmt == 'true')
+        if: steps.paths.outputs.release_commit != 'true' && ((inputs.ref != '' && steps.proof.outputs.proven != 'true') || steps.paths.outputs.full == 'true' || steps.paths.outputs.rustfmt == 'true')
         shell: bash
         run: |
           set -euo pipefail
@@ -300,7 +333,8 @@ jobs:
         if: steps.paths.outputs.release_commit != 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
-          FULL: ${{ inputs.ref != '' || steps.paths.outputs.full == 'true' }}
+          FULL: ${{ (inputs.ref != '' && steps.proof.outputs.proven != 'true') || steps.paths.outputs.full == 'true' }}
+          SHIPPED: ${{ steps.proof.outputs.proven == 'true' }}
           # The runtime slow lane needs the dev programs; core-select adds them independently for the entry tests.
           MIXDOGD_DEV: ${{ steps.paths.outputs.runtime == 'true' }}
           # The Windows leg (desktop-computer) boots the built app against this run's Windows dev daemon.
@@ -313,6 +347,8 @@ jobs:
           set -euo pipefail
           args=(--changed /tmp/changed --mixdogd-dev "$MIXDOGD_DEV" --mixdogd-windows "$MIXDOGD_WINDOWS")
           if [[ "$FULL" == true ]]; then args+=(--all); fi
+          # A proved release commit: no crate is built or tested, and core-real boots the shipped mixdogd of every system.
+          if [[ "$SHIPPED" == true ]]; then args+=(--shipped); fi
           # The project's own machines build an archive (and the dev daemon when core-build-<os> is not using it)
           # only while they are on (core-select.mjs SYSTEMS `buildRunner`): the runners online now, read with a token that may
           # list them (the workflow's own may not). Without the token, for a pull request from a fork and on a failed read,
@@ -384,7 +420,7 @@ jobs:
         id: shards
         if: steps.paths.outputs.release_commit != 'true'
         env:
-          FULL_COVERAGE: ${{ inputs.ref != '' || steps.paths.outputs.full == 'true' }}
+          FULL_COVERAGE: ${{ (inputs.ref != '' && steps.proof.outputs.proven != 'true') || steps.paths.outputs.full == 'true' }}
           PROTOCOL_IN_PACKAGES: ${{ steps.paths.outputs.packages == 'true' || steps.paths.outputs.relay == 'true' || steps.paths.outputs.desktop_tests == 'true' }}
         # An explicit bash runs with pipefail: a discovery that dies must not be hidden by the tee.
         shell: bash
@@ -1527,7 +1563,7 @@ jobs:
   # (relay-process.ts takes the newest build of either profile).
   relay-rust:
     needs: changes
-    if: needs.changes.outputs.relay == 'true'
+    if: needs.changes.outputs.relay == 'true' || needs.changes.outputs.shipped == 'true'
     timeout-minutes: ${{ inputs.gate == 'release' && 120 || 45 }}
     runs-on: ubuntu-22.04
     # actions: read for the release's call, which waits for the shipped relay of the same run (below).
@@ -3602,7 +3638,7 @@ jobs:
   core-real:
     name: core-real (${{ matrix.os }})
     needs: changes
-    if: (github.event_name != 'pull_request' && (needs.changes.outputs.core == 'true' || needs.changes.outputs.core_scripts == 'true')) || (github.event_name == 'pull_request' && needs.changes.outputs.core_scripts == 'true')
+    if: (github.event_name != 'pull_request' && (needs.changes.outputs.core == 'true' || needs.changes.outputs.core_scripts == 'true')) || (github.event_name == 'pull_request' && needs.changes.outputs.core_scripts == 'true') || needs.changes.outputs.shipped == 'true'
     timeout-minutes: 120
     # actions: read for the release's call, which waits for the shipped build of the same run (below).
     permissions:
@@ -3948,7 +3984,7 @@ jobs:
           SEL_DESKTOP_COMPUTER: ${{ needs.changes.outputs.desktop_tests == 'true' || needs.changes.outputs.desktop_computer == 'true' }}
           SEL_DESKTOP_SLOW: ${{ needs.changes.outputs.desktop == 'true' && needs.changes.outputs.desktop_css_only != 'true' }}
           SEL_RELAY: ${{ needs.changes.outputs.relay == 'true' }}
-          SEL_RELAY_RUST: ${{ needs.changes.outputs.relay == 'true' }}
+          SEL_RELAY_RUST: ${{ needs.changes.outputs.relay == 'true' || needs.changes.outputs.shipped == 'true' }}
           SEL_SPAWN: ${{ needs.changes.outputs.spawn == 'true' }}
           SEL_PACKAGES: ${{ needs.changes.outputs.packages == 'true' || needs.changes.outputs.relay == 'true' || needs.changes.outputs.desktop_tests == 'true' }}
           SEL_PATCH: ${{ needs.changes.outputs.patch == 'true' }}
@@ -3970,7 +4006,7 @@ jobs:
           SEL_CORE_PG: ${{ needs.changes.outputs.core_pg == 'true' }}
           SEL_CORE_PG_MACOS: ${{ needs.changes.outputs.core_pg_macos == 'true' }}
           SEL_CORE_LINT: ${{ needs.changes.outputs.core == 'true' }}
-          SEL_CORE_REAL: ${{ (github.event_name != 'pull_request' && (needs.changes.outputs.core == 'true' || needs.changes.outputs.core_scripts == 'true')) || (github.event_name == 'pull_request' && needs.changes.outputs.core_scripts == 'true') }}
+          SEL_CORE_REAL: ${{ (github.event_name != 'pull_request' && (needs.changes.outputs.core == 'true' || needs.changes.outputs.core_scripts == 'true')) || (github.event_name == 'pull_request' && needs.changes.outputs.core_scripts == 'true') || needs.changes.outputs.shipped == 'true' }}
           SEL_CORE_REAL_DEV: ${{ github.event_name != 'pull_request' && needs.changes.outputs.mixdogd_linux == 'true' && (needs.changes.outputs.core == 'true' || needs.changes.outputs.core_scripts == 'true') }}
         run: |
           set -euo pipefail

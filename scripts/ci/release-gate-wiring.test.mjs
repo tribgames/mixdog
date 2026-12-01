@@ -146,8 +146,9 @@ test('release-gate.yml: every output a job reads from `changes` is declared, and
       );
       assert.ok(written, `${name}: the selection step never writes ${output}`);
     } else {
-      // The `core` step is core-select.mjs; the `shards` step is node-shards.mjs.
-      const source = step === 'shards' ? read('scripts/ci/node-shards.mjs') : selectorSource;
+      // The `core` step is core-select.mjs; the `shards` step is node-shards.mjs; the `proof` step is gate-proof.mjs.
+      const scripts = { shards: 'scripts/ci/node-shards.mjs', proof: 'scripts/ci/gate-proof.mjs' };
+      const source = scripts[step] ? read(scripts[step]) : selectorSource;
       assert.match(source, new RegExp(`\\b${output}\\b`), `${name}: the script of step ${step} never prints ${output}`);
     }
   }
@@ -1128,7 +1129,7 @@ test('every workflow: a build in a kept build folder is preceded by the removal 
 
 // The `paths` step of `changes`, run over a two-commit repository: which selector outputs a change turns on.
 // `renames` are files of the base commit moved by the change; `changedOut` receives the list the step selected from.
-function selected(changedPaths, { renames = [], changedOut, eventName = 'pull_request' } = {}) {
+function selected(changedPaths, { renames = [], changedOut, eventName = 'pull_request', proven = '' } = {}) {
   const script = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths').run;
   const dir = mkdtempSync(join(tmpdir(), 'gate-select-'));
   const slash = (path) => path.replaceAll('\\', '/');
@@ -1175,6 +1176,7 @@ function selected(changedPaths, { renames = [], changedOut, eventName = 'pull_re
       stdio: 'pipe',
       env: {
         ...process.env,
+        PROVEN: proven,
         EVENT_NAME: eventName,
         FULL_GATE: 'false',
         PR_BASE: eventName === 'pull_request' ? base : '',
@@ -1605,9 +1607,12 @@ test('the core inputs cover every path outside native/core that a tracked core s
 test('release-gate.yml: the core runs on Linux for a pull request, on three systems in the full gate, which every push and call is', () => {
   assert.equal(gate.on.schedule, undefined, 'a release is gated once: no nightly run repeats it');
   assert.equal(gate.on.workflow_dispatch.inputs.full_gate.type, 'boolean');
-  assert.equal(gate.jobs.changes.outputs.full, "${{ inputs.ref != '' && 'true' || steps.paths.outputs.full }}");
+  assert.equal(gate.jobs.changes.outputs.full, "${{ inputs.ref != '' && steps.proof.outputs.proven != 'true' && 'true' || steps.paths.outputs.full }}");
   const core = stepsOf(gate.jobs.changes).find((step) => step.id === 'core');
-  assert.equal(core.env.FULL, "${{ inputs.ref != '' || steps.paths.outputs.full == 'true' }}");
+  assert.equal(
+    core.env.FULL,
+    "${{ (inputs.ref != '' && steps.proof.outputs.proven != 'true') || steps.paths.outputs.full == 'true' }}"
+  );
   // only the full gate builds every crate whatever changed
   assert.match(core.run, /if \[\[ "\$FULL" == true \]\]; then args\+=\(--all\); fi\n/);
   assert.doesNotMatch(core.run, /--push/);
@@ -1812,7 +1817,9 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
 
 test('release-gate.yml: a push is a full run, and a pull request selects a rename by both of its paths', () => {
   const paths = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths');
-  assert.deepEqual(gate.jobs.changes.permissions, { contents: 'read' });
+  assert.deepEqual(gate.jobs.changes.permissions, { contents: 'read', actions: 'read' });
+  // a release commit whose base passed the full gate selects no lane, whatever it changed
+  assert.deepEqual(selected(['native/core/Cargo.toml', 'package.json'], { eventName: 'push', proven: 'true' }), []);
   assert.equal(
     paths.env.FULL_GATE,
     "${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}"

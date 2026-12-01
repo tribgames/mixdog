@@ -227,8 +227,9 @@ jobs:
 
   # The full-release gate for the exact release commit (release-gate.yml, called with the immutable SHA this run was started for):
   # every lane of the gate on that commit, then the reconciliation of what the tracked source defines with what the lanes executed.
-  # It replaces the source-critical re-runs this workflow used to select from run history; there is no input that says a commit was
-  # already verified. `publish` and every other release sink of this run lists it in `needs` with the default success semantics
+  # A release commit that is its base with the release stamp alone, where that base passed the full gate, is the one case that
+  # runs less: the gate proves both itself (`base` below) and then runs the shipped programs' checks only. No input says a commit
+  # was already verified: the gate reads the commits and the base's run. `publish` and every other release sink of this run lists it in `needs` with the default success semantics
   # (scripts/ci/coverage/wiring.mjs checks that, and the sink list, on every change to a workflow).
   coverage-gate:
     name: full-release-coverage
@@ -239,6 +240,9 @@ jobs:
       actions: read
     with:
       ref: ${{ inputs.ref }}
+      # The deploy's commit, which a push's full gate tested: when it passed and the release commit is it with the release
+      # stamp alone, the gate runs the release's own checks and not every lane again (scripts/ci/gate-proof.mjs).
+      base: ${{ inputs.base }}
       gate: release
       joins: true
     secrets:

@@ -101,7 +101,9 @@ jobs:
 
       # The commit this deploy starts from, resolved once: every later commit of the deploy descends from it and the default branch is
       # moved from exactly it (release.yml `push-release-refs`, a lease on this commit). Nothing is pushed to a branch or a tag before
-      # the full gate has verified the commit the push names; a run of the gate found in history is never taken for that proof.
+      # the full gate has verified the commit the push names. That verdict is the release's own call of the gate, or, when the
+      # release commit is this commit with the release stamp alone, the full gate this commit already passed
+      # (scripts/ci/gate-proof.mjs): the call then runs the release's own checks and not every lane a second time.
       - name: Resolve the commit of this deploy
         id: head
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

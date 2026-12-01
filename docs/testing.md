@@ -410,10 +410,10 @@ build made it; the forced rebuild is what keeps it current.
 
 What each part of `release-gate.yml` runs, and when, and which run proves what:
 
-| Run                                                                                                            | Rust core                                                                                                           | Other lanes                                       | Reconciliation |
-| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------------- |
-| Pull request                                                                                                   | the crates the change can affect, built, linted and tested on Linux                                                 | by changed path                                   | no             |
-| Full gate: a push to main, every `workflow_call` (the release, the mirror, the runtime refresh), a manual run with `full_gate` | every crate on Linux, macOS and Windows                                                             | every lane                                        | yes            |
+| Run                                                                                                                                                      | Rust core                                                           | Other lanes     | Reconciliation |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --------------- | -------------- |
+| Pull request                                                                                                                                             | the crates the change can affect, built, linted and tested on Linux | by changed path | no             |
+| Full gate: a push to main, every `workflow_call` (the release unless its base is proved, the mirror, the runtime refresh), a manual run with `full_gate` | every crate on Linux, macOS and Windows                             | every lane      | yes            |
 
 A pull request proves that the crates the change can affect build and their tests pass on Linux. Only the full gate
 compiles the macOS and Windows code and proves the core's tests there, and only the full gate is a release: a push and a call
@@ -421,6 +421,15 @@ are full runs whatever the selection says (`changes.outputs.full`, pinned by `wi
 graph to have succeeded, and the reconciliation then requires the evidence of every leg of `plan.json` on its system, so a gate
 that did not run the three systems cannot pass a release. A newer push cancels an older one's run: the older commit has no
 verdict of its own, and the newer run tests the whole tree.
+
+A deploy does not run the full gate twice. Its release commit is the pushed commit with the release stamp on it: the version
+lines, the dated changelog headings and the native manifests. The release's call of the gate passes that pushed commit as
+`base`, and `changes` proves two things with `scripts/ci/gate-proof.mjs`: the diff from `base` to the release commit is that
+stamp and nothing else, and a run of the gate for `base` succeeded with the reconciliation passed. When both hold, the call
+selects no lane and runs the release's own checks: the inventory the prepared-environment join reads, and the shipped programs
+(`core-real` on the three systems, `relay-rust`). When either does not hold, or cannot be read, the call is the full gate: a
+resumed deploy, a base whose run a newer push cancelled, and a release commit carrying anything but the stamp are all tested
+in full.
 
 The core inputs are `scripts/ci/core-inputs.mjs` `CORE_INPUTS`: `native/core`, the native trees its workspace builds or reads, the
 toolchain pin, this workflow, its actions and scripts (`scripts/ci`, `scripts/rust-core`), and every path outside `native/` a core
