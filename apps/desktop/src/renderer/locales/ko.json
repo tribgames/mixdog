@@ -1,6 +1,7 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Paste image from clipboard": "클립보드 이미지 붙여넣기",
   "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "답변이 끝나면 빈 입력창에 제안을 보여 줍니다. 답변마다 모델을 한 번 더 호출합니다.",
   "Suggest the next message": "다음 메시지 제안",
   "Use suggestion": "제안 사용",

@@ -1,6 +1,7 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Paste image from clipboard": "Coller l’image du presse-papiers",
   "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "Affiche une suggestion dans la zone de saisie vide après chaque réponse. Appelle le modèle une fois de plus par réponse.",
   "Suggest the next message": "Suggérer le prochain message",
   "Use suggestion": "Utiliser la suggestion",

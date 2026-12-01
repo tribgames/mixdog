@@ -1,6 +1,7 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Paste image from clipboard": "貼上剪貼簿中的圖片",
   "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "每次回覆後，在空白輸入框中顯示建議。每次回覆會多呼叫一次模型。",
   "Suggest the next message": "建議下一則訊息",
   "Use suggestion": "使用建議",

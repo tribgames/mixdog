@@ -23,6 +23,17 @@ export const NATIVE_NETWORK_CHANGE_EVENT = 'mixdognativenetwork';
 /** Fired on `window` by the Android shell while a dictation take records (`NativeDictationEvent` detail). */
 export const NATIVE_DICTATION_EVENT = 'mixdognativedictation';
 
+/** Fired on `window` by the Android shell for an image the user handed the page from outside it: the one the keyboard
+ *  offers from the clipboard, a drop, or the clipboard's on `pasteClipboardImage` (`NativeImageEvent` detail). */
+export const NATIVE_IMAGE_EVENT = 'mixdognativeimage';
+
+/** One image: its bytes in base64, its MIME type and a file name of that type. */
+export interface NativeImageEvent {
+  name: string;
+  type: string;
+  data: string;
+}
+
 /** `level`: a block of audio was captured (RMS of samples in [-1, 1]); the first one means audio flows.
  *  `ended`: the mic stopped on its own. */
 export interface NativeDictationEvent {
@@ -114,6 +125,10 @@ export interface MixdogNativeCalls extends NativeFileSaveCalls {
   /** The take's audio, or `null` when it captured none. */
   stopDictation: [{ take: number }, { data: string; mimeType: string } | null];
   cancelDictation: [{ take: number }, boolean | null];
+  /** Android only: whether the clipboard holds an image; `null` from older shells. Nothing is pasted. */
+  hasClipboardImage: [undefined, boolean | null];
+  /** Android only: the clipboard's images arrive as `mixdognativeimage` events; false when it holds none. */
+  pasteClipboardImage: [undefined, boolean | null];
   /** Bundled pairing screen only: the relay origins the WebView may load. */
   setAllowedOrigins: [{ origins: string[] }, boolean];
 }

@@ -1,6 +1,7 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Paste image from clipboard": "クリップボードの画像を貼り付け",
   "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "返信のたびに、空の入力欄に候補を表示します。返信ごとにモデルをもう一度呼び出します。",
   "Suggest the next message": "次のメッセージを提案",
   "Use suggestion": "候補を使う",

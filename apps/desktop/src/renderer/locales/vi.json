@@ -1,6 +1,7 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Paste image from clipboard": "Dán hình ảnh từ bộ nhớ tạm",
   "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "Hiện gợi ý trong ô nhập trống sau mỗi câu trả lời. Gọi mô hình thêm một lần cho mỗi câu trả lời.",
   "Suggest the next message": "Gợi ý tin nhắn tiếp theo",
   "Use suggestion": "Dùng gợi ý",

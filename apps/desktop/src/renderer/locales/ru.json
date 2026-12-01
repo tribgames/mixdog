@@ -1,6 +1,7 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Paste image from clipboard": "Вставить изображение из буфера обмена",
   "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "После каждого ответа показывает подсказку в пустом поле ввода. Вызывает модель ещё раз на каждый ответ.",
   "Suggest the next message": "Предлагать следующее сообщение",
   "Use suggestion": "Использовать подсказку",

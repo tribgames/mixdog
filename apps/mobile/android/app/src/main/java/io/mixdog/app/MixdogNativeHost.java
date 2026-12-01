@@ -45,6 +45,7 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
   private final MixdogAppUpdater updater;
   private final MixdogFileSave fileSave;
   private final MixdogDictation dictation;
+  private final MixdogImagePaste imagePaste;
   private boolean backgrounded;
   // One token per loaded page: file-save handles belong to the page that began
   // them and die when the WebView navigates (touched on the UI thread only).
@@ -64,6 +65,7 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
                         + "',{detail:"
                         + detail
                         + "}))"));
+    this.imagePaste = new MixdogImagePaste(activity, this::evaluate);
     current = new WeakReference<>(this);
   }
 
@@ -126,6 +128,7 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
     updater.close();
     fileSave.onDestroy();
     dictation.close();
+    imagePaste.close();
   }
 
   /** The WebView started loading a page (UI thread): the previous page's save handles end. */
@@ -146,8 +149,9 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
    * navigation is limited by MixdogWebViewClient.
    */
   void register(WebView webView) {
-    if (webView == null || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))
-      return;
+    if (webView == null) return;
+    imagePaste.attach(webView);
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return;
     WebViewCompat.addWebMessageListener(webView, NAME, Collections.singleton("*"), this);
   }
 
@@ -318,6 +322,10 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
         case "openHostPicker":
           activity.openHostPicker();
           return "true";
+        case "hasClipboardImage":
+          return imagePaste.clipboardHasImage() ? "true" : "false";
+        case "pasteClipboardImage":
+          return imagePaste.pasteClipboard() ? "true" : "false";
         default:
           return "null";
       }

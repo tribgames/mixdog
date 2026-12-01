@@ -10,9 +10,10 @@ import { useSurfaceActive } from './surface-activity';
 import { skillTitle, type ComposerSkill } from './composer-skill';
 import { cachedSkillCatalog, refreshSkillCatalog } from './composer-skill-mentions';
 import { wrappedNavigationIndex } from './list-navigation';
-import { UserPlus } from 'lucide-react';
+import { ClipboardPaste, UserPlus } from 'lucide-react';
 import { RoomMemberFace, type RoomMemberLabel } from './agent-room-parts';
 import { emptyStateHost } from './empty-state-host';
+import { pasteClipboardImage, useClipboardImage } from './native-image-paste';
 import './desktop/composer-add-menu.css';
 
 // Roving focus over the enabled menu items, wrapping at both ends.
@@ -141,9 +142,12 @@ function renderComposerAddMenuPanel({
   onMore,
   room,
   simple,
+  clipboardImage,
 }: {
   /** Agent mode: attachments (and, in a room, "Call an agent") only. */
   simple: boolean;
+  /** The phone's clipboard holds an image. */
+  clipboardImage: boolean;
   anchor: RefObject<HTMLElement | null>;
   panel: RefObject<HTMLDivElement | null>;
   id: string;
@@ -186,6 +190,19 @@ function renderComposerAddMenuPanel({
             <small>{t('Add images or documents to this message.')}</small>
           </span>
         </button>
+        {clipboardImage && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              close();
+              pasteClipboardImage();
+            }}
+          >
+            <ClipboardPaste size={16} aria-hidden="true" />
+            <span>{t('Paste image from clipboard')}</span>
+          </button>
+        )}
         {room && (
           <button type="button" role="menuitem" aria-expanded={room.open} onClick={() => room.setOpen(!room.open)}>
             <UserPlus size={16} aria-hidden="true" />
@@ -302,6 +319,7 @@ export const ComposerAddMenu = React.memo(function ComposerAddMenu({
   const session = sessionId || '';
   const project = session ? '' : projectPath || '';
   const { skills, loading, error } = useComposerAddMenuSkills(open, session, project);
+  const clipboardImage = useClipboardImage(open);
   const panel = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
@@ -353,6 +371,7 @@ export const ComposerAddMenu = React.memo(function ComposerAddMenu({
           onGoal,
           onMore,
           simple,
+          clipboardImage,
           room:
             roomMembers && onAskMember
               ? { members: roomMembers, open: askOpen, setOpen: setAskOpen, onAsk: onAskMember }
