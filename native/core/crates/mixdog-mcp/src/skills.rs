@@ -24,10 +24,8 @@ use crate::skill_deps::read_skill_tool_dependencies;
 pub const NAME_MAX: usize = 64;
 pub const DESCRIPTION_MAX: usize = 1024;
 pub const WHEN_TO_USE_MAX: usize = 1024;
-/// A trigger is cut at this many characters in the model's listing, and shrinks evenly down to
-/// the floor when many skills share the budget.
+/// A skill's selection text is cut at this many characters in the model's listing.
 pub const TRIGGER_LISTING_MAX: usize = 100;
-pub const TRIGGER_LISTING_MIN: usize = 60;
 /// The feature name of the bundled script runtime.
 pub const FEATURE_JS_RUNTIME: &str = "jsRuntime";
 
@@ -456,11 +454,6 @@ impl SkillGate {
     }
 }
 
-/// Most skills the manifest lists; the rest are counted in a closing line.
-pub const MANIFEST_LIMIT: usize = 80;
-/// Whole-manifest ceiling (~1% of a 200k-token window at 4 chars/token).
-pub const MANIFEST_CHAR_BUDGET: usize = 8_000;
-
 /// One line of prompt text: whitespace folded, cut at a word boundary with `...`.
 pub fn compact_manifest_text(value: &str, max: usize) -> String {
     let text = js_words(value).collect::<Vec<_>>().join(" ");
@@ -477,25 +470,20 @@ pub fn compact_manifest_text(value: &str, max: usize) -> String {
     format!("{trimmed}...")
 }
 
-/// The compact skill manifest for the prompt, as Node builds it. Names are never cut; the shared
-/// budget only shrinks triggers, evenly, down to the readable floor. A skill with linked tools
-/// is followed by ` [tools: …]`.
-pub fn build_manifest(skills: &[&Skill], limit: usize, char_budget: usize) -> String {
+/// The compact skill manifest for the prompt: every skill, one line each, sorted by name. The line
+/// carries the skill's trigger, or its description when it has none, cut at
+/// [`TRIGGER_LISTING_MAX`]. A skill with linked tools is followed by ` [tools: …]`.
+pub fn build_manifest(skills: &[&Skill]) -> String {
     let mut list: Vec<&Skill> = skills.iter().copied().filter(|s| !js_trim(&s.name).is_empty()).collect();
     if list.is_empty() {
         return String::new();
     }
     list.sort_by(|a, b| locale_compare(js_trim(&a.name), js_trim(&b.name)));
-    let visible = &list[..list.len().min(limit.max(1))];
-    let budget = if char_budget == 0 { MANIFEST_CHAR_BUDGET } else { char_budget }.max(1_000);
     let suffix = |skill: &Skill| {
         let names = skill.tool_dependencies.manifest_names();
         if names.is_empty() { String::new() } else { format!(" [tools: {}]", names.join(", ")) }
     };
-    let overhead: usize = visible.iter().map(|s| utf16_len(js_trim(&s.name)) + utf16_len(&suffix(s)) + 4).sum();
-    let per_entry = (budget as i64 - overhead as i64).div_euclid(visible.len() as i64);
-    let trigger_cap = per_entry.clamp(TRIGGER_LISTING_MIN as i64, TRIGGER_LISTING_MAX as i64) as usize;
-    let any_mcp = visible.iter().any(|s| s.tool_dependencies.manifest_names().iter().any(|n| n.starts_with("mcp:")));
+    let any_mcp = list.iter().any(|s| s.tool_dependencies.manifest_names().iter().any(|n| n.starts_with("mcp:")));
     let mut lines = vec![
         "# available-skills".to_owned(),
         if any_mcp {
@@ -505,14 +493,12 @@ pub fn build_manifest(skills: &[&Skill], limit: usize, char_budget: usize) -> St
         },
         "<available_skills>".to_owned(),
     ];
-    for skill in visible {
-        let trigger = compact_manifest_text(&skill.when_to_use, trigger_cap);
+    for skill in list {
+        let selection = if skill.when_to_use.is_empty() { &skill.description } else { &skill.when_to_use };
+        let trigger = compact_manifest_text(selection, TRIGGER_LISTING_MAX);
         let name = js_trim(&skill.name);
         let head = if trigger.is_empty() { format!("- {name}") } else { format!("- {name}: {trigger}") };
         lines.push(format!("{head}{}", suffix(skill)));
-    }
-    if list.len() > visible.len() {
-        lines.push(format!("- ... {} more skills omitted", list.len() - visible.len()));
     }
     lines.push("</available_skills>".to_owned());
     lines.join("\n")
@@ -629,22 +615,24 @@ mod tests {
     }
 
     #[test]
-    fn manifest_counts_what_is_not_listed() {
+    fn the_manifest_lists_every_skill_with_its_whole_selection_text() {
+        let trigger = "t".repeat(TRIGGER_LISTING_MAX);
         let make = |n: usize| Skill {
             name: format!("skill-{n:03}"),
-            description: String::new(),
-            when_to_use: "use it when the user asks for this particular thing".to_owned(),
+            description: "A UI summary.".to_owned(),
+            when_to_use: trigger.clone(),
             file_path: PathBuf::new(),
             source: SkillSource::Global,
             plugin: None,
             requires: Vec::new(),
             tool_dependencies: SkillToolDependencies::none(),
         };
-        let skills: Vec<Skill> = (0..90).map(make).collect();
+        let skills: Vec<Skill> = (0..200).map(make).collect();
         let refs: Vec<&Skill> = skills.iter().collect();
-        let manifest = build_manifest(&refs, MANIFEST_LIMIT, MANIFEST_CHAR_BUDGET);
-        assert!(manifest.contains("- ... 10 more skills omitted"));
-        assert!(!manifest.contains("skill-089"));
+        let manifest = build_manifest(&refs);
+        let entries: Vec<&str> = manifest.lines().filter(|line| line.starts_with("- ")).collect();
+        assert_eq!(entries.len(), 200);
+        assert_eq!(entries[199], format!("- skill-199: {trigger}"));
     }
 
     const BROWSER_USE: &str = include_str!("../../../../../src/defaults/skills/browser-use/SKILL.md");
@@ -691,7 +679,7 @@ mod tests {
         gate.active_features.insert("browser".to_owned());
         let offered = gate.offered(std::slice::from_ref(&skill));
         assert_eq!(offered.len(), 1);
-        let manifest = build_manifest(&offered, MANIFEST_LIMIT, MANIFEST_CHAR_BUDGET);
+        let manifest = build_manifest(&offered);
         assert!(manifest.contains("- browser-use: ") && manifest.contains("[tools: browser, handoff_user]"), "{manifest}");
         let envelope = result_envelope(&skill.name, &document.body, Some(Path::new("C:/s/browser-use")));
         assert!(envelope.starts_with("<skill>\n<name>browser-use</name>\n<base-dir>C:/s/browser-use</base-dir>\n"));

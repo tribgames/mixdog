@@ -18,7 +18,8 @@ const ALLOWED_FIELDS = new Set([
 ]);
 
 // UI descriptions and model selection triggers have separate budgets.
-// Only when_to_use enters the model's listing; instructions live in the body.
+// The model's listing carries when_to_use, or the description when there is
+// none; instructions live in the body.
 const DESCRIPTION_MAX = 100;
 const LISTING_MAX = SKILL_TRIGGER_LISTING_MAX;
 
@@ -109,11 +110,6 @@ function checkIdentityAndListing(skillDir, { name, description, whenToUse }, err
   if (whenToUse.length > LISTING_MAX) {
     warnings.push(
       `when_to_use is ${whenToUse.length} characters; the model's trigger cuts at ${LISTING_MAX}, so text past that never routes the skill.`
-    );
-  }
-  if (!whenToUse) {
-    warnings.push(
-      'when_to_use is empty; the model sees only the name, not the UI description. Add selection conditions and relevant boundaries.'
     );
   }
 }

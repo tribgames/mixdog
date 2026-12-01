@@ -21,8 +21,8 @@ use crate::node_fs_message;
 
 const ALLOWED_FIELDS: &[&str] = &["name", "description", "when_to_use", "license", "compatibility", "metadata", "allowed-tools", "dependencies"];
 
-/// The UI description and the model's trigger have separate budgets: only `when_to_use` enters the model's
-/// listing, and instructions live in the body.
+/// The UI description and the model's trigger have separate budgets: the model's listing carries `when_to_use`,
+/// or the description when there is none, and instructions live in the body.
 const DESCRIPTION_MAX: usize = 100;
 const COMPATIBILITY_MAX: usize = 500;
 const BODY_LINES_MAX: usize = 500;
@@ -184,10 +184,6 @@ pub fn validate_skill_directory<P: ReadProof>(proof: &P, input: Option<&str>) ->
             utf16_len(when_to_use)
         ));
     }
-    if when_to_use.is_empty() {
-        warnings
-            .push("when_to_use is empty; the model sees only the name, not the UI description. Add selection conditions and relevant boundaries.".to_owned());
-    }
     if let Some(compatibility) = field("compatibility") {
         match compatibility.as_str() {
             None => errors.push("compatibility must be a string.".to_owned()),
@@ -290,8 +286,7 @@ mod tests {
         assert!(over.ok);
         assert_eq!(over.warnings.len(), 1);
         let missing = validate("''");
-        assert!(missing.ok);
-        assert_eq!(missing.warnings.len(), 1);
+        assert!(missing.ok && missing.warnings.is_empty());
     }
 
     #[test]

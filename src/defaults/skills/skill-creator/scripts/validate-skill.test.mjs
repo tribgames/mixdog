@@ -33,7 +33,7 @@ test('UI summaries and model triggers have independent budgets', () => {
     assert.equal(overBudget.warnings.length, 1);
     const missingTrigger = validate('');
     assert.equal(missingTrigger.ok, true);
-    assert.equal(missingTrigger.warnings.length, 1);
+    assert.deepEqual(missingTrigger.warnings, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

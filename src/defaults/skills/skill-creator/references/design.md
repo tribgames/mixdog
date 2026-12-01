@@ -19,7 +19,7 @@ to use tools, never redefines their arguments or permissions.
 - `name`: lowercase letters, digits and hyphens, no leading, trailing or
   repeated hyphen, at most 64 characters, equal to the folder name.
 - `description`: one plain capability sentence for the UI, at most 100
-  characters. The model never sees it.
+  characters. The model sees it only when `when_to_use` is empty.
 - `when_to_use`: the trigger (Listing line below).
 - `dependencies.tools`: tools loaded with the skill. `type: tool` takes an
   exact tool name, `type: mcp` a connected server's name. A missing or
@@ -45,9 +45,9 @@ The model sees one line per skill and loads the body only by calling `Skill`:
 - <name>: <when_to_use> [tools: <linked tool names>]
 ```
 
-The trigger is cut at 100 characters on a word boundary, and shrinks evenly
-toward 60 when many skills share the listing; text past the cut never selects
-the skill. The tool suffix comes from `dependencies`, never from the trigger.
+The trigger is cut at 100 characters on a word boundary; text past the cut
+never selects the skill. A skill without a trigger lists its `description`
+instead. The tool suffix comes from `dependencies`, never from the trigger.
 
 | Field         | Job                                                     | Write                                                                                                                        | Avoid                                                                          |
 | ------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |

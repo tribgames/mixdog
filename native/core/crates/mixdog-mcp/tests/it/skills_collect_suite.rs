@@ -11,6 +11,7 @@ use mixdog_mcp::skills::SkillGate;
 use mixdog_mcp::skills::SkillRefusal;
 use mixdog_mcp::skills::SkillRoot;
 use mixdog_mcp::skills::SkillSource;
+use mixdog_mcp::skills::build_manifest;
 use mixdog_mcp::skills::collect_skills;
 use mixdog_rt::LaneToken;
 use tokio_util::sync::CancellationToken;
@@ -28,6 +29,19 @@ fn document(name: &str, description: &str, extra: &str) -> String {
 async fn collected(data: PathBuf, roots: Vec<SkillRoot>) -> Vec<mixdog_mcp::skills::Skill> {
     let tokens = mixdog_rt::testing::tokens();
     tokens.maintenance_io.submit(&CancellationToken::new(), move |lane| collect_skills(lane, &data, &roots)).unwrap().await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_sees_the_standard_description_unless_a_trigger_overrides_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("skills");
+    write(&root, "review-reports/SKILL.md", &document("review-reports", "Review dashboards and reports.", ""));
+    write(&root, "blank-trigger/SKILL.md", &document("blank-trigger", "Review page layout.", "when_to_use: '  '\n"));
+    write(&root, "with-trigger/SKILL.md", &document("with-trigger", "A UI summary.", "when_to_use: Review typography.\n"));
+    let skills = collected(dir.path().to_path_buf(), vec![SkillRoot { dir: root, source: SkillSource::Global, plugin: None }]).await;
+    let manifest = build_manifest(&skills.iter().collect::<Vec<_>>());
+    let entries: Vec<_> = manifest.lines().filter(|line| line.starts_with("- ")).collect();
+    assert_eq!(entries, ["- blank-trigger: Review page layout.", "- review-reports: Review dashboards and reports.", "- with-trigger: Review typography."]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

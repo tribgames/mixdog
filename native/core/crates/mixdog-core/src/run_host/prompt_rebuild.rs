@@ -15,8 +15,6 @@ use mixdog_core_prompt::prompt::real_sources::SourceWants;
 use mixdog_core_session::session::UserCwd;
 use mixdog_core_session::session::thread_switches::WorkflowTarget;
 use mixdog_mcp::skill_catalog::SkillCatalog;
-use mixdog_mcp::skills::MANIFEST_CHAR_BUDGET;
-use mixdog_mcp::skills::MANIFEST_LIMIT;
 use mixdog_mcp::skills::Skill;
 use mixdog_mcp::skills::build_manifest;
 use mixdog_services::memory::core::context::CoreMemoryContext;
@@ -69,14 +67,13 @@ pub trait PromptSkills: Send + Sync + 'static {
 
 /// [`PromptSkills`] over the skill catalog: the skills not switched off, with their feature available
 /// and inside their project scope for `cwd` (the catalog reads the live config for its gates), listed
-/// by `build_manifest` with Node's limits (80 skills, 8000 characters). A catalog that cannot be read
-/// is the error, not an empty list.
+/// by `build_manifest`. A catalog that cannot be read is the error, not an empty list.
 pub struct CatalogPromptSkills(pub Arc<SkillCatalog>);
 
 /// `buildSkillManifest(skills)` over an already filtered list.
 fn manifest_of(skills: &[Skill]) -> String {
     let listed: Vec<&Skill> = skills.iter().collect();
-    build_manifest(&listed, MANIFEST_LIMIT, MANIFEST_CHAR_BUDGET)
+    build_manifest(&listed)
 }
 
 #[async_trait]
@@ -241,7 +238,7 @@ mod tests {
     }
 
     /// `buildSkillManifest` over the prompt's skills (its text is `build_manifest`'s own Node golden):
-    /// none is no manifest, names are sorted, and past 80 skills the rest are counted.
+    /// none is no manifest, names are sorted, and every skill is listed however many there are.
     #[test]
     fn the_prompt_lists_the_visible_skills_as_node_does() {
         assert_eq!(manifest_of(&[]), "");
@@ -254,6 +251,6 @@ mod tests {
         );
         let many: Vec<Skill> = (0..90).map(|n| skill(&format!("skill-{n:03}"), "use it when asked")).collect();
         let listed = manifest_of(&many);
-        assert!(listed.contains("- ... 10 more skills omitted") && !listed.contains("skill-089"));
+        assert!(listed.contains("- skill-089: use it when asked") && !listed.contains("omitted"));
     }
 }
