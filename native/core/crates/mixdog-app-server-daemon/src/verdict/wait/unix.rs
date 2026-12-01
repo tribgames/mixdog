@@ -161,9 +161,9 @@ impl ExitWatch {
         // SAFETY: plain syscall.
         match owned(unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0) } as libc::c_int) {
             Ok(fd) => Ok(Some(fd)),
-            // EINVAL: the number now names a thread that is not its process's first, which the identified process, a
-            // process's first thread, was; it has exited and the number was given out again.
-            Err(error) if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EINVAL)) => Ok(None),
+            // EINVAL (older kernels) or ENOENT: the number now names a non-leader thread, so the identified
+            // process has exited and its number was reused.
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EINVAL | libc::ENOENT)) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -223,8 +223,8 @@ pub(super) fn wait(event: &Event, dir: Option<&DirWatch>, exit: Option<&ExitWatc
 mod tests {
     use super::ExitWatch;
 
-    /// A process's number, once it has exited, is given to whatever starts next, a thread too. For a thread that is not its
-    /// process's first the system refuses the watch as an invalid argument: that is no process to watch, not a failure.
+    /// A process's number, once it has exited, is given to whatever starts next, a thread too. A non-leader thread
+    /// is no process to watch, whether pidfd_open reports EINVAL or ENOENT on this kernel.
     #[test]
     fn a_number_that_now_names_a_thread_is_no_process_to_watch() {
         let (told, tid) = std::sync::mpsc::channel();
