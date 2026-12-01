@@ -2,7 +2,7 @@
 // Prints, as `name=value` lines (GitHub's output file format): core, core_scope (all | packages | none), core_packages,
 // core_archive_args, core_filter, core_features, core_pg, core_pg_matrix, core_pg_macos, core_pg_macos_profiles, core_entry,
 // core_tests, core_build, mixdogd_linux, mixdogd_windows, mixdogd_matrix_linux, mixdogd_matrix_windows, test_matrix_linux,
-// test_matrix_macos, test_matrix_windows, core_systems, core_macos, core_windows, build_matrix_<os>, core_real_matrix,
+// test_matrix_macos, core_systems, core_macos, core_windows, windows_build, build_matrix_<os>, core_real_matrix,
 // lint_matrix, core_doctests, core_daemon, store_key_<program>.
 //
 // --all is the full gate (every crate, three systems); without it a push or a pull request (the crates the change can affect,
@@ -30,8 +30,6 @@ export const TESTS_PER_LEG = 4000;
 // while the archive builds. With four legs plus core-pg-macos (five jobs), runs 46204864593, 46230793486, 46198890570 and
 // 46259283175 queued 1–2 shards for 273–618 s (exceeding shard run time of 352–527 s, turning the ~1350 s of macOS tests into
 // two waves over 895 s). Three legs (~450 s tests + ~130 s setup = ~580 s) plus core-pg-macos and core-lint fit all five slots.
-// Windows runs a partition of 4,000 tests in 8-9 minutes where Linux takes 3-4 (run 44959677392),
-// after the longest archive build: it takes 3,000 tests a leg and up to six legs, when the Linux runners the other lanes used are free.
 // Linux takes 3,000 a leg and up to six too: its legs end a push's run, each pays about a minute of setup, and four legs of 19,085
 // tests ran partitions of 116-199 s (run 45068609184), so six bring the slowest near two minutes of tests beside that minute.
 export const SYSTEMS = [
@@ -62,19 +60,17 @@ export const SYSTEMS = [
     exe: '',
     maxLegs: 3,
   },
-  // The Windows archive is built on the project's own PC (`mixdog-pc`; `mixdog-pc2` stays free for mixdogd-build) and its
-  // tests run there too, in one leg after the build, as macOS's do: the hosted runner's four cores took 47 minutes for the
-  // archive (run 46606774374), and the PC took 20.8 minutes to download an archive built elsewhere before 10.4 minutes of
-  // tests (run 46517243897), which a build in place does not pay. With the PC off, the hosted build and its six legs.
+  // Windows builds and tests in one job (release-gate.yml core-tests-windows), which has no legs here (no `maxLegs`): on the
+  // project's own PC (`mixdog-pc`; `mixdog-pc2` stays free for mixdogd-build), with the PC off on the hosted runner. The
+  // hosted runner's four cores took 47 minutes for the build (run 46606774374); an archive handed from a build job to test
+  // jobs cost the PC 12 minutes to pack and 10 to upload (run 46677447914), or 20.8 to download one built elsewhere (run
+  // 46517243897).
   {
     os: 'windows',
     runner: 'windows-2022',
     buildRunner: 'mixdog-pc',
-    testRunner: 'mixdog-pc',
     nextest: 'windows-tar',
     exe: '.exe',
-    maxLegs: 6,
-    testsPerLeg: 3000,
   },
 ];
 
@@ -353,7 +349,7 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
     build[system.os] = on ? [{ os: system.os, runner }] : [];
     // An own test runner runs every test of its system in one leg: it is one runner, so more legs would only queue.
     const testOwn = Boolean(testRunner) && ownMachines.includes(testRunner);
-    const legs = !on ? 0 : testOwn ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
+    const legs = !on || !maxLegs ? 0 : testOwn ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
     test[system.os] = Array.from({ length: legs }, (_, index) => ({
       ...system,
       runner: testOwn ? testRunner : system.runner,
@@ -602,7 +598,6 @@ export function selectCore({
     core_windows: scope !== 'none' && systems.includes('windows'),
     build_matrix_linux: JSON.stringify({ include: build.linux }),
     build_matrix_macos: JSON.stringify({ include: build.macos }),
-    build_matrix_windows: JSON.stringify({ include: build.windows }),
     core_real_matrix: JSON.stringify({ include: real }),
     lint_matrix: JSON.stringify({ include: lint }),
     core_doctests: JSON.stringify(doctests),
@@ -626,10 +621,11 @@ export function selectCore({
     mixdogd_matrix_windows: JSON.stringify({ include: mixdogdWindowsMatrix }),
     test_matrix_linux: JSON.stringify({ include: test.linux }),
     test_matrix_macos: JSON.stringify({ include: test.macos }),
-    test_matrix_windows: JSON.stringify({ include: test.windows }),
     ...Object.fromEntries(
       Object.entries(OWN_MACS).map(([output, runner]) => [output, ownMachines.includes(runner) ? runner : 'macos-15'])
     ),
+    // Where Windows builds and tests (core-tests-windows): the PC while it is on.
+    windows_build: build.windows[0]?.runner ?? SYSTEMS.find((system) => system.os === 'windows').runner,
     ...(stage
       ? {
           store_key_mixdogd_dev: storeKey({ root, crates, stage, packages: STORES.mixdogd_dev }),

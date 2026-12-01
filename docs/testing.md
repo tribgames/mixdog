@@ -436,10 +436,15 @@ repeated in `complete` and compared by `scripts/ci/release-gate-wiring.test.mjs`
 test. A change to `rust-toolchain.toml`, to `release-gate.yml` or to the core's `Cargo.toml`/`Cargo.lock` selects every job that
 consumes it (the test runs the selection over a table of paths).
 
-- **Rust core.** `core-build-linux`, `core-build-macos` and `core-build-windows` compile the tests once per system (Linux x64,
-  macOS arm64, Windows x64) with `cargo nextest archive --timings`, upload the archive and the build's timeline
-  (`core-timings-*`), and use every core of the runner; each first checks the checkout is clean (no Cargo test target git does
-  not track), so no untracked test file is in the archive. The archive is one archive of the whole selection, never one per leg.
+- **Rust core.** `core-build-linux` and `core-build-macos` compile the tests once per system (Linux x64, macOS arm64) with
+  `cargo nextest archive --timings`, upload the archive and the build's timeline (`core-timings-*`), and use every core of the
+  runner; each first checks the checkout is clean (no Cargo test target git does not track), so no untracked test file is in
+  the archive. The archive is one archive of the whole selection, never one per leg. Windows x64 builds and tests in one job,
+  `core-tests-windows`, on the project's own PC (a hosted runner with the PC off): it builds once (`cargo nextest list
+  --list-type binaries-only`, which writes the listing of the binaries it made, beside `cargo metadata`), and every later
+  nextest command of the job is given those two files (`--binaries-metadata`, `--cargo-metadata`) and runs the programs where
+  the build left them. No archive is packed, uploaded or unpacked there (12 and 10 minutes of the PC's 48 in run 46677447914),
+  and the job holds the runner from its build to its last test, so another run's build cannot replace the programs between.
   Each system's archive is one build on one runner; the workspace crates compile with the parallel front end
   (`-Zthreads=4` through `scripts/ci/rustc-threads.rs`, the test archive only), and `core-lint` compiles the same selection on
   plain stable. A build of part of the workspace unifies the features of fewer crates, so on its own it would compile some
@@ -450,8 +455,8 @@ consumes it (the test runs the selection over a table of paths).
   dependency or proc macro, or for the target), selects with its features each workspace crate it resolves otherwise (no list:
   the rounds find them; such a crate is compiled without its tests being run) and repeats until the selection resolves as the
   whole does, failing when a round changes nothing, as a third-party difference does. A third-party difference is closed in the workspace hack (`cargo
-  hakari generate`; `tracing-log`'s default features were the one). On Windows the Rust homes
-  (registry, toolchain) and, in the test legs, the temporary folder nextest unpacks the archive into are on `D:`, the runner's
+  hakari generate`; `tracing-log`'s default features were the one). On hosted Windows the Rust homes
+  (registry, toolchain) and the temporary folder the tests make their folders in are on `D:`, the runner's
   local disk where the checkout and its target folder already are; `windows-2022` cannot make a ReFS Dev Drive (`Format-Volume
   -DevDrive` needs build 22621). A crate links one integration-test binary, `tests/it/main.rs` (or its `tests/features/main.rs`), with
   `autotests = false`: each `tests/<suite>.rs` is a `#[path]` module of it, because every test binary is one more link of
@@ -477,12 +482,12 @@ consumes it (the test runs the selection over a table of paths).
   formats on a pull request and run in every full run, stopping the gate early on a format failure). The source inventory runs on
   every run; the reconciliation against it only in the full gate. A pull request selects against its base, both sides of a
   rename. Core-real builds the shipping profile in every full run.
-  The legs of `core-tests-linux`, `core-tests-macos` and `core-tests-windows` each need their own system's archive alone: they
+  The legs of `core-tests-linux` and `core-tests-macos` each need their own system's archive alone: they
   download it and run `--profile ci --partition slice:k/N` (N from `scripts/ci/core-select.mjs`: on Linux one leg per 3,000
   tests, at most six; on macOS one per 4,000 tests, at most three, whose five concurrent hosted macOS jobs per account the legs
-  share with `core-pg-macos` and `core-lint` with no second queue wave; on Windows, whose partitions run about twice as long as
-  Linux's, one per 3,000 tests and at most six). The listings of each archive (the unfiltered list and one per profile that runs ignored tests, with their binding,
-  and on Linux the lane-filter check) are produced by `core-list-linux` on Linux, `core-list-windows` on Windows and
+  share with `core-pg-macos` and `core-lint` with no second queue wave); `core-tests-windows` runs every test of its build in
+  one leg (`windows/core-tests/1of1`, slot `ci`). The listings of each build (the unfiltered list and one per profile that runs ignored tests, with their binding,
+  and on Linux the lane-filter check) are produced by `core-list-linux` on Linux, `core-tests-windows` on Windows and
   `core-pg-macos` on macOS (list legs `<os>/core-list/1of1` in `plan.json` `listLegs`), beside the legs rather than on the first of
   them. The
   ignored interactive scenarios of `mixdog-entry` (`tests/node_free.rs`) drive the dev daemon (built with
@@ -490,8 +495,9 @@ consumes it (the test runs the selection over a table of paths).
   `linux/core-entry/1of1`, the Linux variant's `entry` profile) runs them from the Linux archive against the Linux daemon. Its
   hand-off scenarios (`tests/handoff.rs`, and the `exec_` scenarios of `tests/node_free.rs`, which a terminal program hands to
   the `mixdogd` beside it) need a built `mixdogd` beside `mixdog` and are every variant's `handoff` profile:
-  `core-entry` runs them against the same daemon (slot `handoff`), `core-list-windows` (leg `windows/core-entry/1of1`) and
-  `core-pg-macos` (slot `handoff` of `macos/core-pg/1of1`) against the `mixdogd` of the full gate's archive. Every scenario's
+  `core-entry` runs them against the same daemon (slot `handoff`), `core-tests-windows` (slot `handoff` of
+  `windows/core-tests/1of1`) and `core-pg-macos` (slot `handoff` of `macos/core-pg/1of1`) against the `mixdogd` of the full
+  gate's own build. Every scenario's
   proxy variables name a loopback fence that closes what it takes, so a `mixdogd` that ignores the pin fails the scenario
   instead of reaching a provider, the ACP agents are off (`MIXDOG_FEATURE_ACP_AGENTS=0`), so a daemon runs no agent CLI
   of the host's, and the daemon has no memory runtime (`MIXDOG_DAEMON_SKIP_MEMORY=1`), so a turn downloads no PostgreSQL

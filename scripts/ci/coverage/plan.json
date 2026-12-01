@@ -548,7 +548,7 @@
       ]
     },
     {
-      "id": "windows/core-tests/1of6",
+      "id": "windows/core-tests/1of1",
       "os": "windows",
       "workflow": "release-gate.yml",
       "job": "core-tests-windows",
@@ -556,65 +556,9 @@
         {
           "id": "ci",
           "producer": "nextest"
-        }
-      ]
-    },
-    {
-      "id": "windows/core-tests/2of6",
-      "os": "windows",
-      "workflow": "release-gate.yml",
-      "job": "core-tests-windows",
-      "slots": [
+        },
         {
-          "id": "ci",
-          "producer": "nextest"
-        }
-      ]
-    },
-    {
-      "id": "windows/core-tests/3of6",
-      "os": "windows",
-      "workflow": "release-gate.yml",
-      "job": "core-tests-windows",
-      "slots": [
-        {
-          "id": "ci",
-          "producer": "nextest"
-        }
-      ]
-    },
-    {
-      "id": "windows/core-tests/4of6",
-      "os": "windows",
-      "workflow": "release-gate.yml",
-      "job": "core-tests-windows",
-      "slots": [
-        {
-          "id": "ci",
-          "producer": "nextest"
-        }
-      ]
-    },
-    {
-      "id": "windows/core-tests/5of6",
-      "os": "windows",
-      "workflow": "release-gate.yml",
-      "job": "core-tests-windows",
-      "slots": [
-        {
-          "id": "ci",
-          "producer": "nextest"
-        }
-      ]
-    },
-    {
-      "id": "windows/core-tests/6of6",
-      "os": "windows",
-      "workflow": "release-gate.yml",
-      "job": "core-tests-windows",
-      "slots": [
-        {
-          "id": "ci",
+          "id": "handoff",
           "producer": "nextest"
         }
       ]
@@ -645,18 +589,6 @@
           "id": "entry",
           "producer": "nextest"
         },
-        {
-          "id": "handoff",
-          "producer": "nextest"
-        }
-      ]
-    },
-    {
-      "id": "windows/core-entry/1of1",
-      "os": "windows",
-      "workflow": "release-gate.yml",
-      "job": "core-list-windows",
-      "slots": [
         {
           "id": "handoff",
           "producer": "nextest"
@@ -725,7 +657,7 @@
       "id": "windows/core-list/1of1",
       "os": "windows",
       "workflow": "release-gate.yml",
-      "job": "core-list-windows"
+      "job": "core-tests-windows"
     }
   ],
   "joinLegs": [
@@ -1519,16 +1451,9 @@
         "name": "windows",
         "os": "windows",
         "listLeg": "windows/core-list/1of1",
-        "testLegs": [
-          "windows/core-tests/1of6#ci",
-          "windows/core-tests/2of6#ci",
-          "windows/core-tests/3of6#ci",
-          "windows/core-tests/4of6#ci",
-          "windows/core-tests/5of6#ci",
-          "windows/core-tests/6of6#ci"
-        ],
+        "testLegs": ["windows/core-tests/1of1#ci"],
         "profileLegs": {
-          "handoff": ["windows/core-entry/1of1#handoff"]
+          "handoff": ["windows/core-tests/1of1#handoff"]
         }
       }
     ],
@@ -1650,11 +1575,9 @@
     "runtime",
     "core-tests-linux",
     "core-tests-macos",
-    "core-tests-windows",
     "core-pg",
     "core-build-linux",
     "core-build-macos",
-    "core-build-windows",
     "mixdogd-linux",
     "mixdogd-windows",
     "core-lint",
@@ -1844,7 +1767,7 @@
         "commands": [
           "node scripts/ci/coverage/cli.mjs reconcile --root . --manifest coverage/manifest.json --evidence evidence --rust-lists rust-lists --sha \"$EXPECTED_SHA\" --run-id \"$GITHUB_RUN_ID\" --attempt \"$GITHUB_RUN_ATTEMPT\" --repository \"$GITHUB_REPOSITORY\" --workflow \"$GITHUB_WORKFLOW_REF\""
         ],
-        "digest": "750d5f1f54569eb46a323fdfdf84226d00c49f5e154bfc0d799507f34fd80a11"
+        "digest": "e49233c7d2969aa3e5e219f1bdca42eded9658630b5aedaa1266fd22d87a9aac"
       },
       "release.yml#prepared-runtime-join": {
         "if": "",
