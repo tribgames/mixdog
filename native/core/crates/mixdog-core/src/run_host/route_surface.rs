@@ -390,35 +390,41 @@ pub struct AiRouteFacts {
     pub resumed_surface: Arc<dyn ResumedSurface>,
 }
 
-impl AiRouteFacts {
-    /// The header a resumed thread is prepared from, with its MCP scope open: the scope it names, else
-    /// a new one (`resumeSession` gives the session the runtime's scope, `session-lifecycle.mjs:646`),
-    /// which is also returned so that the change writes it. A closed session holds no scope: Node does
-    /// not resume it (`session-lifecycle.mjs:640`).
-    async fn scoped_header(&self, thread: &mixdog_core_api::ids::ThreadId, header: &Header) -> (Header, Option<String>) {
-        if header.get("closed") == Some(&Value::Bool(true)) {
-            return (header.clone(), None);
-        }
-        let cwd = header.get("cwd").and_then(Value::as_str).map(std::path::PathBuf::from).unwrap_or_default();
-        let fresh = || uuid::Uuid::new_v4().to_string();
-        // A scope that was released (its owner closed, a worker's Lead among them) is not the thread's
-        // any more: it takes a new one, as a resume takes the runtime's current scope.
-        let (scope, minted) = match header_scope(header) {
-            Some(scope) if self.scopes.open(scope, thread.as_str(), &cwd).await.is_ok() => (scope.to_owned(), false),
-            _ => {
-                let scope = fresh();
-                if self.scopes.open(&scope, thread.as_str(), &cwd).await.is_err() {
-                    // The thread itself was released: it holds no scope.
-                    return (header.clone(), None);
-                }
-                (scope, true)
-            }
-        };
-        let mut scoped = header.clone();
-        scoped.insert("mcpScopeId".to_owned(), Value::String(scope.clone()));
-        (scoped, minted.then_some(scope))
-    }
+/// Whether `thread` holds `scope` for its resume. An agent's exposure is built again from the connected servers'
+/// tools, so its resume waits for the scope's first connect. Any other thread's surface is restored as stored,
+/// whatever is connected: its scope only starts, and a server that answers slowly does not hold the thread's first turn.
+async fn scope_taken(scopes: &dyn McpScopes, scope: &str, thread: &str, header: &Header) -> bool {
+    let cwd = header.get("cwd").and_then(Value::as_str).map(std::path::PathBuf::from).unwrap_or_default();
+    if is_agent_owner(&Value::Object(header.clone())) { scopes.open(scope, thread, &cwd).await.is_ok() } else { scopes.start(scope, thread, &cwd).is_ok() }
+}
 
+/// The header a resumed thread is prepared from, with its MCP scope taken: the scope it names, else
+/// a new one (`resumeSession` gives the session the runtime's scope, `session-lifecycle.mjs:646`),
+/// which is also returned so that the change writes it. A closed session holds no scope: Node does
+/// not resume it (`session-lifecycle.mjs:640`).
+async fn scoped_header(scopes: &dyn McpScopes, thread: &str, header: &Header) -> (Header, Option<String>) {
+    if header.get("closed") == Some(&Value::Bool(true)) {
+        return (header.clone(), None);
+    }
+    // A scope that was released (its owner closed, a worker's Lead among them) is not the thread's
+    // any more: it takes a new one, as a resume takes the runtime's current scope.
+    let (scope, minted) = match header_scope(header) {
+        Some(scope) if scope_taken(scopes, scope, thread, header).await => (scope.to_owned(), false),
+        _ => {
+            let scope = uuid::Uuid::new_v4().to_string();
+            if !scope_taken(scopes, &scope, thread, header).await {
+                // The thread itself was released: it holds no scope.
+                return (header.clone(), None);
+            }
+            (scope, true)
+        }
+    };
+    let mut scoped = header.clone();
+    scoped.insert("mcpScopeId".to_owned(), Value::String(scope.clone()));
+    (scoped, minted.then_some(scope))
+}
+
+impl AiRouteFacts {
     async fn restored_change(&self, header: &Header, scoped: &Header, change: HeaderChange) -> Option<HeaderChange> {
         let mut session = scoped.clone();
         for key in &change.unset {
@@ -477,7 +483,7 @@ impl RouteFacts for AiRouteFacts {
 #[async_trait::async_trait]
 impl mixdog_core_session::session::ResumedTools for AiRouteFacts {
     async fn refreshed(&self, thread: &mixdog_core_api::ids::ThreadId, header: &Header) -> Option<HeaderChange> {
-        let (scoped, minted) = self.scoped_header(thread, header).await;
+        let (scoped, minted) = scoped_header(self.scopes.as_ref(), thread.as_str(), header).await;
         let surface = ToolSurface { host: self.surface_host.as_ref(), clock: self.clock.as_ref() };
         let agent = header.get("agent").and_then(Value::as_str);
         let restored = match self.prepare_tools.prepare(&resume_header(&scoped)).await {
@@ -534,6 +540,33 @@ mod tests {
         fn mcp_server_instructions(&self, _: Option<&str>) -> Value {
             json!({})
         }
+    }
+
+    /// A scope whose first connect never settles: `open` waits for it, `start` does not.
+    struct Connecting;
+    #[async_trait::async_trait]
+    impl McpScopes for Connecting {
+        async fn open(&self, _: &str, _: &str, _: &std::path::Path) -> Result<(), mixdog_mcp::hub::ScopeReleased> {
+            std::future::pending().await
+        }
+        fn start(&self, _: &str, _: &str, _: &std::path::Path) -> Result<(), mixdog_mcp::hub::ScopeReleased> {
+            Ok(())
+        }
+        fn release(&self, _: &str) {}
+        async fn open_runtime(&self, _: &std::path::Path) -> Result<String, mixdog_mcp::hub::ScopeReleased> {
+            Ok(String::new())
+        }
+    }
+
+    /// A resumed conversation takes its scope while the scope's servers are still connecting, so its first turn does
+    /// not wait for the slowest of them; an agent, whose tools are listed from the connected servers, waits.
+    #[test]
+    fn a_resumed_conversation_takes_its_scope_before_the_servers_connected() {
+        use futures::FutureExt;
+        let header = |owner: &str| json!({ "owner": owner, "mcpScopeId": "held", "cwd": "/w" }).as_object().unwrap().clone();
+        let (scoped, minted) = scoped_header(&Connecting, "t", &header("user")).now_or_never().expect("the resume does not wait for the connect");
+        assert_eq!((scoped["mcpScopeId"].as_str(), minted), (Some("held"), None));
+        assert!(scoped_header(&Connecting, "t", &header("agent")).now_or_never().is_none(), "an agent's resume waits for the connect");
     }
 
     #[test]

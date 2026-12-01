@@ -287,6 +287,11 @@ impl ScopeRuntime {
         self.begin(scope, owner, cwd).map(drop)
     }
 
+    /// Whether `scope`'s first connect settled; a scope that is not open has none.
+    pub fn first_connect_settled(&self, scope: &str) -> bool {
+        self.cell(scope).is_none_or(|cell| *cell.ready.borrow())
+    }
+
     /// Returns once the first connect of every open scope settled (connected or failed): the point at which Node's
     /// `mcp:ready` / `mcp:failed` boot lines of those scopes have been written.
     pub async fn all_settled(&self) {

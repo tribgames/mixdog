@@ -1002,6 +1002,12 @@ impl LeadSurfaceHost {
                 // Fold the current header, not the one held while the scope was starting.
                 continue;
             }
+            // A scope on its first connect has not said what is connected: a server still starting is not one that left,
+            // so the stored surface stands and the reconcile waits for the boundary after the connect settled.
+            let initial = first_turn && truthy(header.get("deferredInitialRefreshPending"));
+            if !initial && header_scope(&header).is_some_and(|scope| !s.scopes.first_connect_settled(scope)) {
+                return Ok(header);
+            }
             let cwd = header.get("cwd").and_then(Value::as_str).map_or_else(|| s.cwd.clone(), PathBuf::from);
             let live: Vec<Value> = s.mcp.tools(header_scope(&header), &cwd).iter().map(tool_doc).collect();
             let (next, state) = self.folded_surface(thread, &header, &live, first_turn).map_err(|message| failed("tools", message))?;

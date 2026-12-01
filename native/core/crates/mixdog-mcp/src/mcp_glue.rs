@@ -183,6 +183,11 @@ pub trait McpScopes: Send + Sync {
     /// [`open`](Self::open) without the wait: the scope is registered and its first connect started, and the
     /// caller goes on while it runs.
     fn start(&self, scope: &str, owner: &str, cwd: &Path) -> Result<(), ScopeReleased>;
+    /// Whether `scope`'s first connect settled, so that its connected tools say what the scope has. A scope
+    /// that is not open has no connect to wait for.
+    fn first_connect_settled(&self, _scope: &str) -> bool {
+        true
+    }
     /// Releases every scope `owner` holds, exactly once: its servers close. Not awaited.
     fn release(&self, owner: &str);
     /// [`release`](Self::release) for an owner that only left memory: it may open a scope again when it comes back.
@@ -893,6 +898,10 @@ impl McpScopes for McpGlue {
 
     fn start(&self, scope: &str, owner: &str, cwd: &Path) -> Result<(), ScopeReleased> {
         self.scopes.start(scope, owner, &cwd.to_string_lossy())
+    }
+
+    fn first_connect_settled(&self, scope: &str) -> bool {
+        self.scopes.first_connect_settled(scope)
     }
 
     fn release(&self, owner: &str) {

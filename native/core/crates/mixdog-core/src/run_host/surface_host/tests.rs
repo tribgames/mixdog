@@ -326,12 +326,21 @@ mod unloading {
     }
 
     fn host_with(threads: Arc<dyn ThreadState>, prompt: Arc<dyn PromptRebuild>, workflow: Arc<dyn WorkflowSurface>) -> Arc<LeadSurfaceHost> {
+        host_scoped(threads, prompt, workflow, Arc::new(Scopes))
+    }
+
+    fn host_scoped(
+        threads: Arc<dyn ThreadState>,
+        prompt: Arc<dyn PromptRebuild>,
+        workflow: Arc<dyn WorkflowSurface>,
+        scopes: Arc<dyn McpScopes>,
+    ) -> Arc<LeadSurfaceHost> {
         let sources = SurfaceSources {
             mode: String::new(),
             pool: Vec::new(),
             agent_tools: HashSet::new(),
             mcp: Arc::new(NoMcp),
-            scopes: Arc::new(Scopes),
+            scopes,
             cwd: PathBuf::new(),
             routes: Arc::new(Routes),
             feature_denied: Arc::new(NoGates),
@@ -374,6 +383,51 @@ mod unloading {
         assert_eq!(held(&host, &kept), (true, true), "another thread keeps its keys");
         host.reconcile(&gone, true).await.expect("reconcile again");
         assert_eq!(held(&host, &gone), (true, true), "the next reconcile is not skipped as unchanged");
+    }
+
+    /// A scope whose first connect settles when `.0` is set.
+    struct Connecting(Arc<std::sync::atomic::AtomicBool>);
+    #[async_trait]
+    impl McpScopes for Connecting {
+        async fn open(&self, _: &str, _: &str, _: &std::path::Path) -> Result<(), ScopeReleased> {
+            Ok(())
+        }
+        fn start(&self, _: &str, _: &str, _: &std::path::Path) -> Result<(), ScopeReleased> {
+            Ok(())
+        }
+        fn first_connect_settled(&self, _: &str) -> bool {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn release(&self, _: &str) {}
+        async fn open_runtime(&self, _: &std::path::Path) -> Result<String, ScopeReleased> {
+            Ok(String::new())
+        }
+    }
+
+    /// A conversation resumed while its servers are still connecting keeps its stored tools: a server that has not
+    /// answered yet is not reported to the model as removed. Once the connect settled, one that is really gone is.
+    #[tokio::test]
+    async fn a_turn_start_during_the_first_connect_reports_no_tool_as_removed() {
+        let tool = json!({ "name": "mcp__unity__ping", "description": "Ping.", "inputSchema": { "type": "object" } });
+        let header = json!({ "tools": [], "mcpScopeId": "s", "deferredToolCatalog": [tool], "deferredMcpToolNames": ["mcp__unity__ping"] });
+        let header = header.as_object().expect("header").clone();
+        let store = Arc::new(Store(Mutex::new(header.clone())));
+        let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let host = host_scoped(store.clone(), Arc::new(NoPrompt), Arc::new(NoWorkflow), Arc::new(Connecting(settled.clone())));
+        let thread = ThreadId::from("t");
+        let stored = || store.0.lock().expect("store").clone();
+
+        host.reconcile(&thread, true).await.expect("the turn start");
+        let during = stored();
+        assert_eq!(during["deferredMcpToolNames"], json!(["mcp__unity__ping"]), "the tool is still the session's while the scope connects");
+        assert!(during.get("pendingDeferredToolDelta").is_none(), "and nothing is reported as removed");
+
+        settled.store(true, std::sync::atomic::Ordering::SeqCst);
+        host.reconcile(&thread, true).await.expect("the turn start after the connect");
+        let after = stored();
+        assert_eq!(after["deferredMcpToolNames"], json!([]), "the server that did not connect is gone");
+        let removed = after["pendingDeferredToolDelta"]["removed"].to_string();
+        assert!(removed.contains("mcp__unity__ping"), "and is reported as removed: {removed}");
     }
 
     #[tokio::test]
