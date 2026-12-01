@@ -423,13 +423,13 @@ that did not run the three systems cannot pass a release. A newer push cancels a
 verdict of its own, and the newer run tests the whole tree.
 
 A deploy does not run the full gate twice. Its release commit is the pushed commit with the release stamp on it: the version
-lines, the dated changelog headings and the native manifests. The release's call of the gate passes that pushed commit as
-`base`, and `changes` proves two things with `scripts/ci/gate-proof.mjs`: the diff from `base` to the release commit is that
-stamp and nothing else, and a run of the gate for `base` succeeded with the reconciliation passed. When both hold, the call
-selects no lane and runs the release's own checks: the inventory the prepared-environment join reads, and the shipped programs
-(`core-real` on the three systems, `relay-rust`). When either does not hold, or cannot be read, the call is the full gate: a
-resumed deploy, a base whose run a newer push cancelled, and a release commit carrying anything but the stamp are all tested
-in full.
+lines and the dated changelog headings. The release's call of the gate passes that pushed commit as `base`, and `changes`
+proves two things with the base's copy of `scripts/ci/gate-proof.mjs`: the diff from `base` to the release commit is that stamp
+and nothing else, and a push's or a manual run of the gate for `base` succeeded with the reconciliation passed. When both hold,
+the call selects no lane and runs the release's own checks: the inventory the prepared-environment join reads, and the shipped
+programs (`core-real` on the three systems, `relay-rust`). When either does not hold, or cannot be read, the call is the full
+gate: a resumed deploy, a base whose run a newer push cancelled, a deploy that published a native asset (its manifest is
+source the core compiles in), and a release commit carrying anything else but the stamp are all tested in full.
 
 The core inputs are `scripts/ci/core-inputs.mjs` `CORE_INPUTS`: `native/core`, the native trees its workspace builds or reads, the
 toolchain pin, this workflow, its actions and scripts (`scripts/ci`, `scripts/rust-core`), and every path outside `native/` a core

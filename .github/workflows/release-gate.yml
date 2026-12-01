@@ -169,7 +169,8 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
 
       # A release's call: is the release commit a commit the full gate passed, with the release stamp alone? An answer of no,
-      # for whatever reason, is the full gate.
+      # for whatever reason, is the full gate. The check is the base's copy, which that gate tested: the release commit does
+      # not bring its own.
       - name: Read the proof of the release commit's base
         id: proof
         if: inputs.base != ''
@@ -177,7 +178,12 @@ jobs:
           BASE: ${{ inputs.base }}
           HEAD: ${{ inputs.ref }}
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/ci/gate-proof.mjs
+        run: |
+          proof="$RUNNER_TEMP/gate-proof.mjs"
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && git fetch --no-tags --depth=1 origin "$BASE" \
+            && git show "$BASE:scripts/ci/gate-proof.mjs" > "$proof" && node "$proof"; then exit 0; fi
+          echo "The proof did not run: the full gate runs."
+          echo "proven=false" >> "$GITHUB_OUTPUT"
 
       - name: Select incremental gates
         id: paths

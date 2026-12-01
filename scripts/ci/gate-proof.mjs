@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 // Whether a release commit needs the full gate again: it does not when the commit it was stamped from already passed one.
 //
-// A deploy makes its release commit from a commit of the default branch (deploy.yml `prepare-app`): the version, the dated
-// changelog heading and the manifests of the native assets it published. A push to the default branch is the full gate of its
+// A deploy makes its release commit from a commit of the default branch (deploy.yml `prepare-app`): the version and the dated
+// changelog heading. A push to the default branch is the full gate of its
 // commit, so the lanes of the release commit would run the same sources a second time. A release's call of the gate names that
 // commit (`base`); when both checks below hold the call runs only what is the release's own (the shipped programs), and
 // otherwise the full gate, as a call without a base does. Nothing here fails the call: an answer of "no" is the full gate.
 //
 //   1. The release commit descends from the base and differs from it by the stamp alone: only the files the deploy commits, and
-//      in them only version lines and changelog headings. The manifests of the native assets are taken whole: they name what
-//      the native workers published and proved (release.yml `validate` reads them against the published assets).
-//   2. A run of this workflow for exactly the base ended in success with the reconciliation step of `complete` passed. That
+//      in them only version lines and changelog headings. A deploy that also published a native asset rewrites that asset's
+//      manifest, which the core compiles in and tests: that is a change of source, and the full gate.
+//   2. A push's or a manual run of this workflow for exactly the base ended in success with the reconciliation step of `complete` passed. That
 //      step runs in a full gate alone (a pull request's run and the run of a generated release commit skip it), and passes
 //      only when every declared leg left its evidence for that commit.
 //
-// Usage: BASE=<sha> HEAD=<sha> GH_TOKEN=<token> node scripts/ci/gate-proof.mjs   (writes proven=true|false to $GITHUB_OUTPUT)
+// The gate runs the base's copy of this file, not the release commit's: the commit under proof does not supply its own verdict.
+//
+// Usage: BASE=<sha> HEAD=<sha> GH_TOKEN=<token> node gate-proof.mjs   (writes proven=true|false to $GITHUB_OUTPUT)
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -22,8 +24,7 @@ import { pathToFileURL } from 'node:url';
 /** The step of `complete` that only a full gate runs (release-gate.yml). */
 export const RECONCILE_STEP = 'Reconcile what the source defines with what the lanes executed';
 
-// What deploy.yml commits: `native-commit` (the graph tool's version) and `prepare-app` (the app's version, the changelogs,
-// the manifests).
+// The version files deploy.yml commits: `native-commit` (the graph tool's) and `prepare-app` (the app's).
 const VERSIONED = new Set([
   'package.json',
   'package-lock.json',
@@ -38,11 +39,6 @@ const VERSIONED = new Set([
   'native/mixdog-graph/Cargo.toml',
   'native/mixdog-graph/Cargo.lock',
   'native/core/crates/mixdog-graph/Cargo.toml',
-]);
-const MANIFESTS = new Set([
-  'src/runtime/memory/data/runtime-manifest.json',
-  'src/runtime/channels/data/voice-runtime-manifest.json',
-  'src/runtime/agent/orchestrator/tools/graph-manifest.json',
 ]);
 const CHANGELOG = /^(?:CHANGELOG\.md|changelog\/[^/]+\.md)$/;
 // A manifest's version line may carry a comment, which compiles to nothing.
@@ -59,16 +55,22 @@ export function stampProblems(nameStatus, patch) {
   for (const line of nameStatus.split(/\r?\n/).filter(Boolean)) {
     const [status, path] = line.split('\t');
     if (status !== 'M') problems.push(`${path} is ${status}, not a changed file`);
-    else if (!VERSIONED.has(path) && !MANIFESTS.has(path) && !CHANGELOG.test(path))
+    else if (!VERSIONED.has(path) && !CHANGELOG.test(path))
       problems.push(`${path} is not a file the deploy stamps`);
   }
   let path = null;
+  let hunk = false;
   for (const raw of patch.split('\n')) {
     const line = raw.replace(/\r$/, '');
-    const header = /^diff --git a\/(.+) b\/\1$/.exec(line);
-    if (header) path = header[1];
-    else if (line.startsWith('diff --git ')) problems.push(`a difference between two paths: ${line}`);
-    if (path === null || MANIFESTS.has(path) || !/^[+-](?![+-]{2} )/.test(line)) continue;
+    if (line.startsWith('diff --git ')) {
+      const header = /^diff --git a\/(.+) b\/\1$/.exec(line);
+      if (!header) problems.push(`a difference between two paths: ${line}`);
+      path = header?.[1] ?? null;
+      hunk = false;
+      continue;
+    }
+    if (line.startsWith('@@')) hunk = true;
+    if (path === null || !hunk || !/^[+-]/.test(line)) continue;
     const text = line.slice(1);
     const allowed = CHANGELOG.test(path) ? CHANGELOG_LINE : VERSION_LINE;
     if (!allowed.test(text)) problems.push(`${path}: ${JSON.stringify(text)} is not a stamp line`);
@@ -78,7 +80,8 @@ export function stampProblems(nameStatus, patch) {
 
 /** Whether `run` (a workflow run of the API) with its latest `jobs` is a passed full gate. */
 export function provesFull(run, jobs) {
-  if (run.status !== 'completed' || run.conclusion !== 'success' || run.event === 'pull_request') return false;
+  if (run.status !== 'completed' || run.conclusion !== 'success') return false;
+  if (run.event !== 'push' && run.event !== 'workflow_dispatch') return false;
   const complete = jobs.filter((job) => job.name === 'complete');
   return (
     complete.length === 1 &&
