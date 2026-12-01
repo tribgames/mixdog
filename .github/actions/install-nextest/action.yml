@@ -51,6 +51,13 @@ runs:
         dest="${CARGO_HOME:-$HOME/.cargo}/bin"
         if [[ "$RUNNER_OS" == Windows ]]; then dest=$(cygpath -u "$dest"); fi
         mkdir -p "$dest"
-        tar -xzf "$tmp/$archive" -C "$dest" "$binary"
+        tar -xzf "$tmp/$archive" -C "$tmp" "$binary"
+        # The runners of one machine share this folder, and a test run executes this program again for every test it
+        # starts: a copy written over it there is, while it is written, a program the system refuses to start (macOS:
+        # "Malformed Mach-o file", 40 tests of run 46712506235). It is replaced only when it differs, and then in one step.
+        if ! cmp -s "$tmp/$binary" "$dest/$binary"; then
+          cp "$tmp/$binary" "$dest/.$binary.$$"
+          mv -f "$dest/.$binary.$$" "$dest/$binary"
+        fi
         if [[ "$RUNNER_OS" == Windows ]]; then dest=$(cygpath -w "$dest"); fi
         printf '%s\n' "$dest" >> "$GITHUB_PATH"
