@@ -914,12 +914,12 @@ where
             }
 
             // mixdog: register before `poll_timeout` so a concurrent release cannot be missed.
-            let udp_gate = self
+            let turn_gate = self
                 .turn_timeout_gate
                 .as_ref()
                 .filter(|gate| gate.is_held())
                 .cloned();
-            let udp_gate_listener = udp_gate.as_ref().map(|gate| gate.listen());
+            let turn_gate_listener = turn_gate.as_ref().map(|gate| gate.listen());
 
             // 4.a poll next timeout
             let timeout = self.poll_timeout().await;
@@ -985,19 +985,19 @@ where
             };
             futures::pin_mut!(consumed);
 
-            let udp_gate_pending = match (&udp_gate, udp_gate_listener) {
+            let turn_gate_pending = match (&turn_gate, turn_gate_listener) {
                 (Some(gate), Some(listener)) if gate.is_held() => Some(Some(listener)),
                 (Some(_), Some(_)) => Some(None),
                 _ => None,
             };
-            let udp_gate_released = async move {
-                match udp_gate_pending {
+            let turn_gate_released = async move {
+                match turn_gate_pending {
                     Some(Some(listener)) => listener.await,
                     Some(None) => {}
                     None => futures::future::pending::<()>().await,
                 }
             };
-            futures::pin_mut!(udp_gate_released);
+            futures::pin_mut!(turn_gate_released);
 
             let timer = self.inner.runtime.sleep(delay_from_now);
             futures::pin_mut!(timer);
@@ -1037,8 +1037,8 @@ where
                     self.handle_timeout(self.inner.runtime.now()).await?;
                 }
 
-                // mixdog: held UDP TURN timeouts were released; handle due timeouts now.
-                _ = udp_gate_released.fuse() => {
+                // mixdog: held TURN timeouts were released; handle due timeouts now.
+                _ = turn_gate_released.fuse() => {
                     self.handle_timeout(self.inner.runtime.now()).await?;
                 }
 
