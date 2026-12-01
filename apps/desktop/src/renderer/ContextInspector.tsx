@@ -93,7 +93,9 @@ export function shownTokens(row: { tokens: number; tokenSource?: string }): stri
 
 /** The total of rows, a count only when every row that costs anything is one. */
 function shownTotal(rows: readonly { tokens: number; tokenSource?: string }[]): string {
-  const counted = rows.every((row) => row.tokens <= 0 || row.tokenSource === 'tokenizer');
+  const counted =
+    rows.some((row) => row.tokenSource === 'tokenizer') &&
+    rows.every((row) => row.tokens <= 0 || row.tokenSource === 'tokenizer');
   return shownTokens({ tokens: sumTokens(rows), tokenSource: counted ? 'tokenizer' : undefined });
 }
 

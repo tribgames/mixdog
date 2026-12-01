@@ -11,7 +11,9 @@ pub fn vocabulary(provider: &str, model: &str) -> Option<&'static str> {
         return None;
     }
     let model = model.to_ascii_lowercase();
-    ["gpt-4o", "chatgpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "o1", "o3", "o4"].iter().any(|family| model.starts_with(family)).then_some(O200K)
+    // The family's name, then the end or a separator: `o10` is not an `o1`.
+    let of = |family: &str| model.strip_prefix(family).is_some_and(|rest| !rest.starts_with(|next: char| next.is_ascii_alphanumeric()));
+    ["gpt-4o", "chatgpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "o1", "o3", "o4"].into_iter().any(of).then_some(O200K)
 }
 
 /// The tokens of `text` in `vocabulary` (one [`vocabulary`] returned). Text alone: no message framing, no rendering of a
@@ -32,6 +34,8 @@ mod tests {
         }
         // a vocabulary nobody published, another vendor's model, and a GPT name served by another origin
         assert_eq!(vocabulary("openai", "gpt-6"), None);
+        assert_eq!(vocabulary("openai", "gpt-50"), None);
+        assert_eq!(vocabulary("openai", "o10"), None);
         assert_eq!(vocabulary("anthropic", "claude-haiku-5-5"), None);
         assert_eq!(vocabulary("openrouter", "gpt-5"), None);
         // OpenAI's tokenizer page: "hello world" is two tokens, and the count is not a length

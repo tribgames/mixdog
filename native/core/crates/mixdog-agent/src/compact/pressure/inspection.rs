@@ -29,6 +29,7 @@ use super::status::section_heading;
 use super::status::split_sections;
 use super::status::strip_system_reminder;
 use super::truthy;
+use crate::compact::estimate::PER_MESSAGE_TOKENS;
 use crate::compact::fresh::SUMMARY_PREFIX;
 use crate::compact::tool_schema::RequestTools;
 use crate::compact::tool_schema::ToolAnnotations;
@@ -262,9 +263,9 @@ enum Source {
     Estimate,
     /// The entry is text, counted with the model's vocabulary.
     Counted,
-    /// Counted with the model's vocabulary in the form the request states it, which the model reads in a rendering of the
-    /// provider's own (a tool definition).
-    CountedForm,
+    /// Text counted with the model's vocabulary as it is stored, which a request may state another way (a tool's answer
+    /// the request repeats is sent as a receipt).
+    CountedStored,
 }
 
 impl Source {
@@ -272,7 +273,7 @@ impl Source {
         match self {
             Self::Estimate => None,
             Self::Counted => Some("tokenizer"),
-            Self::CountedForm => Some("tokenizer_approx"),
+            Self::CountedStored => Some("tokenizer_approx"),
         }
     }
 }
@@ -422,19 +423,23 @@ fn section_drafts(sections: Vec<Section>, index: usize, tokens: f64, reminder: b
         .collect()
 }
 
-/// The count of a stored row that is text alone. `None` for a row that carries anything the vocabulary does not price
-/// as text (a tool call, an image, a reasoning block): it stays an estimate.
+/// The count of a stored row that is one text. `None` for a row that carries anything else (a tool call, an image, a
+/// reasoning block) or several texts, which a request joins in its own way: it stays an estimate.
 fn counted_row(row: &Value, counter: Option<&TextCounter<'_>>) -> Option<f64> {
     let counter = counter?;
     if row.get("toolCalls").and_then(Value::as_array).is_some_and(|calls| !calls.is_empty()) {
         return None;
     }
-    let text_alone = match row.get("content")? {
-        Value::String(_) => true,
-        Value::Array(items) => items.iter().all(|block| block.is_string() || block.get("type").and_then(Value::as_str) == Some("text")),
-        _ => false,
+    let text = match row.get("content")? {
+        Value::String(text) => text,
+        Value::Array(items) => match items.as_slice() {
+            [Value::String(text)] => text,
+            [block] if block.get("type").and_then(Value::as_str) == Some("text") => block.get("text")?.as_str()?,
+            _ => return None,
+        },
+        _ => return None,
     };
-    text_alone.then(|| (counter.count)(&skill_message_text(row.get("content"))) as f64)
+    Some((counter.count)(text) as f64)
 }
 
 /// One attachment of a message (`messageAttachmentBreakdown` items).
@@ -812,10 +817,6 @@ fn message_drafts(messages: &[AgentMessage], input: &StatusInput<'_>, counter: O
             drafts.extend(section_drafts(reminder_sections(injected), index, shares[0], true, ":injected", counter));
             tokens = shares[1];
         }
-        // What is left of the message is its body: text alone is counted, anything else keeps its estimate.
-        let counted = if attachments.is_empty() { counted_row(row, counter) } else { None };
-        let source = if counted.is_some() { Source::Counted } else { Source::Estimate };
-        let tokens = counted.unwrap_or(tokens);
         if !blocks.is_empty() {
             drafts.push(reasoning_draft(index, reasoning_tokens, blocks));
         }
@@ -829,6 +830,14 @@ fn message_drafts(messages: &[AgentMessage], input: &StatusInput<'_>, counter: O
             drafts.extend(attachment_draft(&attachments, index, None));
             continue;
         }
+        // What is left is the message's body: one text is counted, anything else keeps its estimate.
+        let counted = if attachments.is_empty() { counted_row(row, counter) } else { None };
+        let source = match counted {
+            None => Source::Estimate,
+            Some(_) if role == Role::Tool => Source::CountedStored,
+            Some(_) => Source::Counted,
+        };
+        let tokens = counted.unwrap_or(tokens);
         let role_text = role_name(role);
         if role == Role::Tool {
             let (draft, tool_name, ordinal) = tool_result_draft(index, row, tokens, &call_names, &mut next_ordinal);
@@ -885,14 +894,8 @@ fn tool_identity(tool: &Tool<'_>, annotations_of: &dyn Fn(&str) -> ToolAnnotatio
     }
 }
 
-/// `toolDrafts(tools, deferredCatalogNames)`: one draft per tool definition, priced by its share of the schema tokens,
-/// or with a counter by the count of the definition as the request states it.
-fn tool_drafts(
-    tools: &RequestTools<'_>,
-    deferred_catalog: &[String],
-    annotations_of: &dyn Fn(&str) -> ToolAnnotations,
-    counter: Option<&TextCounter<'_>>,
-) -> (Vec<Draft>, f64, f64) {
+/// `toolDrafts(tools, deferredCatalogNames)`: one draft per tool definition, priced by its share of the schema tokens.
+fn tool_drafts(tools: &RequestTools<'_>, deferred_catalog: &[String], annotations_of: &dyn Fn(&str) -> ToolAnnotations) -> (Vec<Draft>, f64, f64) {
     let list: Vec<Tool<'_>> = tools.native.iter().map(Tool::Native).chain(tools.defined.iter().map(Tool::Defined)).collect();
     let deferred = |tool: &Tool<'_>| match tool {
         Tool::Native(value) => native_deferred(value),
@@ -911,16 +914,8 @@ fn tool_drafts(
             estimate_request_reserve_tokens(&alone) as f64
         })
         .collect();
-    let mut schema_tokens = estimate_request_reserve_tokens(tools) as f64;
-    let mut shares = context_shares(&weights, schema_tokens);
-    if let Some(counter) = counter {
-        shares = list
-            .iter()
-            .map(|tool| if deferred(tool) { 0.0 } else { (counter.count)(&mixdog_js::json_stringify(&tool_identity(tool, annotations_of).2)) as f64 })
-            .collect();
-        schema_tokens = shares.iter().sum();
-    }
-    let source = if counter.is_some() { Source::CountedForm } else { Source::Estimate };
+    let schema_tokens = estimate_request_reserve_tokens(tools) as f64;
+    let shares = context_shares(&weights, schema_tokens);
     let drafts = list
         .iter()
         .enumerate()
@@ -951,7 +946,6 @@ fn tool_drafts(
                 None,
                 Preview::Json(preview),
             )
-            .priced_by(source)
         })
         .collect();
     (drafts, schema_tokens, shares.iter().sum())
@@ -976,8 +970,12 @@ fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
         return estimate();
     }
     let ratio = (coverage.tokens - fixed) / scalable_raw;
-    if !(CALIBRATION_MIN..=CALIBRATION_MAX).contains(&ratio) {
-        return json!({ "source": "estimate", "estimatedTokens": num(raw_total), "rejectedRatio": num(round(ratio * 1000.0) / 1000.0) });
+    // Beside counted text the estimates are what is left of the request, a small part of it: whether the reading
+    // describes this request is judged on the whole, and the estimates past its coverage follow the whole too.
+    let counted = drafts.iter().any(|d| d.source == Source::Counted);
+    let judged = if counted { coverage.tokens / (fixed + scalable_raw) } else { ratio };
+    if ratio < 0.0 || !(CALIBRATION_MIN..=CALIBRATION_MAX).contains(&judged) {
+        return json!({ "source": "estimate", "estimatedTokens": num(raw_total), "rejectedRatio": num(round(judged * 1000.0) / 1000.0) });
     }
     let weights: Vec<f64> = scalable.iter().map(|&i| drafts[i].tokens).collect();
     let shares = context_shares(&weights, round(coverage.tokens) - fixed);
@@ -986,13 +984,13 @@ fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
     }
     for draft in drafts.iter_mut() {
         if draft.message_index.is_some_and(|i| i >= count) && !fixed_draft(draft) {
-            draft.tokens = round(draft.tokens * ratio);
+            draft.tokens = round(draft.tokens * judged);
         }
     }
     json!({
         "source": "provider",
         "measuredTokens": num(round(coverage.tokens)),
-        "ratio": num(round(ratio * 1000.0) / 1000.0),
+        "ratio": num(round(judged * 1000.0) / 1000.0),
         "coveredMessages": count,
         "estimatedTokens": num(raw_total),
     })
@@ -1037,10 +1035,13 @@ fn build(
     let counter = facts.counter;
     let mut drafts = message_drafts(messages, input, counter);
     let deferred_catalog = deferred_catalog_names(input.session);
-    let (tool_drafts, schema_tokens, shared) = tool_drafts(tools, &deferred_catalog, facts.annotations_of, counter);
+    let (tool_drafts, schema_tokens, shared) = tool_drafts(tools, &deferred_catalog, facts.annotations_of);
     drafts.extend(tool_drafts);
     let overhead = mixdog_js::to_number_of(facts.status.pointer("/request/requestOverheadTokens"));
-    let framing = if overhead.is_nan() { 0.0 } else { overhead } + schema_tokens - shared;
+    // A count is of the text alone: what frames each counted message in the request is priced here.
+    let counted: std::collections::HashSet<usize> = drafts.iter().filter(|d| d.source != Source::Estimate).filter_map(|d| d.message_index).collect();
+    let unframed = counted.len() as f64 * PER_MESSAGE_TOKENS as f64;
+    let framing = if overhead.is_nan() { 0.0 } else { overhead } + schema_tokens - shared + unframed;
     if framing > 0.0 {
         drafts.push(Draft::new(
             vec![
@@ -1137,9 +1138,9 @@ impl Inspections {
         } else {
             String::new()
         };
-        let mut readings = self.readings.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut reading = (!requested.is_empty()).then(|| readings.iter().find(|r| r.revision == requested).cloned()).flatten();
-        if reading.is_none() {
+        // A reading is built outside the lock: a preview of another reading does not wait for a transcript to be counted.
+        let held = |find: &dyn Fn(&Reading) -> bool| self.readings.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|r| find(r)).cloned();
+        let reading = (!requested.is_empty()).then(|| held(&|r| r.revision == requested)).flatten().unwrap_or_else(|| {
             // A status of no conversation lists no messages and no tools.
             let live = truthy(input.session.get("id")) && input.active;
             let messages: &[AgentMessage] = if live { input.messages } else { &[] };
@@ -1149,13 +1150,12 @@ impl Inspections {
             let revision = sha256_hex(mixdog_js::json_stringify(&identity).as_bytes());
             let coverage = provider_coverage(input.session, messages, input.signer);
             let key = coverage.as_ref().map_or_else(|| "none".to_owned(), |c| format!("{}:{}", c.count, mixdog_js::number_to_string(c.tokens)));
-            let cached = readings.iter().find(|r| r.revision == revision && r.coverage_key == key).cloned();
-            reading = Some(cached.unwrap_or_else(|| {
+            held(&|r| r.revision == revision && r.coverage_key == key).unwrap_or_else(|| {
                 let facts = BuildFacts { status: &status, annotations_of, counter };
                 Arc::new(build(input, &facts, messages, &tools, revision, coverage.as_ref(), key))
-            }));
-        }
-        let reading = reading.expect("a reading");
+            })
+        });
+        let mut readings = self.readings.lock().unwrap_or_else(PoisonError::into_inner);
         readings.retain(|r| r.revision != reading.revision);
         readings.push(reading.clone());
         while readings.len() > SNAPSHOT_LIMIT {

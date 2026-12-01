@@ -26,7 +26,7 @@ pub const IMAGE_TOKEN_ALLOWANCE: u64 = 1_568;
 
 const OPAQUE_BYTES_PER_TOKEN: f64 = 3.43;
 const OPAQUE_WORD: &str = "opaque ";
-const PER_MESSAGE_TOKENS: u64 = 4;
+pub(crate) const PER_MESSAGE_TOKENS: u64 = 4;
 
 /// What one content part costs in a request.
 pub struct PartMeter {
