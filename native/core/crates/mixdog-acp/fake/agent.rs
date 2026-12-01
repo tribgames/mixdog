@@ -43,6 +43,7 @@ enum Asked {
     AfterLeftover,
     MidCompactCall { tool: String },
     RecompactCall,
+    CancelErrorCall,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -733,16 +734,9 @@ impl Agent {
                 let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
                 self.update(mcp_call("tool_call", "e1", "read", "in_progress", &json!({})));
-                let resp = mcp_try(
-                    &self.held().servers[0],
-                    &json!({ "jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": { "name": "read", "arguments": {} } }),
-                );
-                let refused = match &resp {
-                    Err(_) => true,
-                    Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
-                };
-                log(if refused { "cancel-error-refused" } else { "cancel-error-ok" });
-                send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": "Internal error" } }));
+                // As in `midcompact`: the client's answer tells that it has read the usage before the MCP call is made.
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::CancelErrorCall, true);
+                self.session().asked = Some(id);
             }
             // With the call an earlier turn left running (`keep`) still open, reports high usage_update and calls a
             // Mixdog tool, then ends the kept call and waits for `session/cancel`.
@@ -1406,6 +1400,19 @@ impl Agent {
                 log("self-compact");
                 self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "m2", "status": "completed" }));
                 self.say("self-compacted");
+            }
+            Asked::CancelErrorCall => {
+                let resp = mcp_try(
+                    &self.held().servers[0],
+                    &json!({ "jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": { "name": "read", "arguments": {} } }),
+                );
+                let refused = match &resp {
+                    Err(_) => true,
+                    Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                };
+                log(if refused { "cancel-error-refused" } else { "cancel-error-ok" });
+                send(json!({ "jsonrpc": "2.0", "id": prompt, "error": { "code": -32603, "message": "Internal error" } }));
+                return;
             }
             Asked::RecompactCall => {
                 let resp = mcp_try(
