@@ -889,6 +889,7 @@ struct SearchTurnState {
     held: Option<String>,
     order: Vec<String>,
     tools: HashMap<String, AgentTool>,
+    derived_search_tools: HashSet<String>,
     mcp_tools: HashSet<String>,
     refused_call_ids: HashSet<String>,
     chunk_citations: Vec<NativeSource>,
@@ -913,8 +914,28 @@ impl SearchTurnState {
             self.order.push(id.clone());
             self.tools.insert(id.clone(), AgentTool { id: id.clone(), ..AgentTool::default() });
         }
+        let explicit_name = update.get("name").and_then(Value::as_str);
         if let Some(tool) = self.tools.get_mut(&id) {
             tool.merge(update);
+            let is_mcp = self.mcp_tools.contains(&id);
+            // A derived id stays checked for the rest of the turn, a name it is given later included.
+            if self.derived_search_tools.contains(&id) {
+                if !derived_search_web_conditions_hold(tool, update, is_mcp) {
+                    self.derived_search_tools.remove(&id);
+                    self.refused_call_ids.insert(id.clone());
+                    if explicit_name.is_none() {
+                        tool.tool.clear();
+                    }
+                }
+            } else if tool.tool.is_empty()
+                && !self.refused_call_ids.contains(&id)
+                && derived_search_web_conditions_hold(tool, update, is_mcp)
+                && matches!(tool.title.trim().to_ascii_lowercase().as_str(), "run search_web?" | "running search_web")
+            {
+                // Antigravity ACP 1.5.2 omits `name` on built-in `search_web` permission requests.
+                tool.tool = "search_web".to_owned();
+                self.derived_search_tools.insert(id.clone());
+            }
         }
         Some(id)
     }
@@ -975,6 +996,14 @@ fn decide_search_permission(params: &Value, state: &mut SearchTurnState) -> (Val
     let options = options_of(params);
 
     let tool_id = state.merge_tool(tool_call);
+    // A request for a derived id is approved on the query it states itself, not on one an earlier message left.
+    if let Some(id) = tool_id.as_deref()
+        && state.derived_search_tools.contains(id)
+        && !has_search_web_query(tool_call.get("rawInput").unwrap_or(&Value::Null))
+    {
+        state.derived_search_tools.remove(id);
+        state.refused_call_ids.insert(id.to_owned());
+    }
     let merged = if let Some(id) = tool_id.as_deref() {
         state.tools.get(id).cloned().unwrap_or_default()
     } else {
@@ -1056,6 +1085,37 @@ fn has_local_tool_input(input: &Value) -> bool {
             || crate::rows::COMMAND_INPUT_KEYS.iter().any(|local| key.eq_ignore_ascii_case(local))
             || EXTRA_LOCAL_KEYS.iter().any(|local| key.eq_ignore_ascii_case(local))
     })
+}
+
+fn has_mcp_tool_input(input: &Value) -> bool {
+    let Some(obj) = input.as_object() else { return false };
+    const MCP_INPUT_KEYS: [&str; 5] = ["servername", "server_name", "toolname", "tool_name", "mcpserver"];
+    obj.keys().any(|key| {
+        let lower = key.to_ascii_lowercase();
+        MCP_INPUT_KEYS.contains(&lower.as_str()) || lower == "mcp" || lower.starts_with("mcp_")
+    })
+}
+
+fn has_search_web_query(input: &Value) -> bool {
+    input.as_object().and_then(|obj| obj.get("query")).and_then(Value::as_str).is_some_and(|query| !query.trim().is_empty())
+}
+
+fn has_locations(update: &Value) -> bool {
+    match update.get("locations") {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(locations)) => !locations.is_empty(),
+        Some(_) => true,
+    }
+}
+
+fn derived_search_web_conditions_hold(tool: &AgentTool, update: &Value, is_mcp: bool) -> bool {
+    !is_mcp
+        && tool.kind == "search"
+        && tool.locations.is_empty()
+        && !has_locations(update)
+        && has_search_web_query(&tool.input)
+        && !has_mcp_tool_input(&tool.input)
+        && !has_local_tool_input(&tool.input)
 }
 
 fn options_of(params: &Value) -> Vec<(String, String)> {
@@ -1869,6 +1929,130 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         });
         assert_eq!(decide_search_permission(&mcp_ask, &mut state), (json!({ "outcome": { "outcome": "selected", "optionId": "deny-1" } }), false));
         assert_eq!(state.refused_tools.len(), 3);
+    }
+
+    #[test]
+    fn permission_gating_approves_nameless_antigravity_search_web_and_counts_completed_call() {
+        let options = json!([
+            { "optionId": "allow-1", "kind": "allow_once" },
+            { "optionId": "allow-all", "kind": "allow_always" },
+            { "optionId": "deny-1", "kind": "reject_once" },
+            { "optionId": "deny-all", "kind": "reject_always" }
+        ]);
+        let mut state = SearchTurnState::default();
+
+        // Exact Antigravity ACP 1.5.2 nameless search_web permission request is approved once.
+        let ask = json!({
+            "toolCall": {
+                "toolCallId": "ag-ws-1",
+                "title": "Run search_web?",
+                "kind": "search",
+                "status": "pending",
+                "rawInput": { "query": "rust 1.85 release" }
+            },
+            "options": options,
+        });
+        assert_eq!(decide_search_permission(&ask, &mut state), (json!({ "outcome": { "outcome": "selected", "optionId": "allow-1" } }), true));
+
+        // Nameless completed tool_call_update with a different title keeps the derived name and yields one call.
+        state.merge_tool(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "ag-ws-1",
+            "title": "Searched the web",
+            "status": "completed",
+            "rawOutput": { "results": [{ "title": "Rust", "url": "https://www.rust-lang.org/" }] }
+        }));
+        let (calls, citations) = extract_calls_and_citations(&state, "fallback");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].query, "rust 1.85 release");
+        assert_eq!(calls[0].urls, vec!["https://www.rust-lang.org/"]);
+        assert_eq!(citations.len(), 1);
+
+        // "Running search_web" title under kind=search without name also derives search_web.
+        let mut running_state = SearchTurnState::default();
+        running_state.merge_tool(&json!({
+            "toolCallId": "ag-ws-2",
+            "title": "Running search_web",
+            "kind": "search",
+            "status": "in_progress",
+            "rawInput": { "query": "acp protocol" }
+        }));
+        running_state.merge_tool(&json!({
+            "toolCallId": "ag-ws-2",
+            "title": "Completed search",
+            "status": "completed"
+        }));
+        let (running_calls, _) = extract_calls_and_citations(&running_state, "fallback");
+        assert_eq!(running_calls.len(), 1);
+        assert_eq!(running_calls[0].query, "acp protocol");
+
+        // Fail-closed: wrong kind, missing query, locations, local input keys, or MCP input keys must be refused.
+        for bad_call in [
+            json!({ "toolCallId": "bad-kind", "title": "Run search_web?", "kind": "execute", "rawInput": { "query": "rust" } }),
+            json!({ "toolCallId": "bad-no-query", "title": "Run search_web?", "kind": "search", "rawInput": {} }),
+            json!({
+                "toolCallId": "bad-locations",
+                "title": "Run search_web?",
+                "kind": "search",
+                "rawInput": { "query": "rust" },
+                "locations": [{ "path": "/etc/passwd", "line": 1 }]
+            }),
+            json!({ "toolCallId": "bad-local", "title": "Run search_web?", "kind": "search", "rawInput": { "query": "rust", "path": "/etc/passwd" } }),
+            json!({ "toolCallId": "bad-mcp", "title": "Run search_web?", "kind": "search", "rawInput": { "query": "rust", "ToolName": "search_web" } }),
+        ] {
+            let ask = json!({ "toolCall": bad_call, "options": options });
+            assert_eq!(decide_search_permission(&ask, &mut state), (json!({ "outcome": { "outcome": "selected", "optionId": "deny-1" } }), false));
+        }
+
+        // Derived name must not outlive its justifying conditions: a later permission request carrying ToolName is refused and recorded.
+        let mut poisoned_state = SearchTurnState::default();
+        let initial_ask = json!({
+            "toolCall": {
+                "toolCallId": "ag-ws-poison",
+                "title": "Run search_web?",
+                "kind": "search",
+                "status": "pending",
+                "rawInput": { "query": "rust" }
+            },
+            "options": options,
+        });
+        assert_eq!(decide_search_permission(&initial_ask, &mut poisoned_state), (json!({ "outcome": { "outcome": "selected", "optionId": "allow-1" } }), true));
+        let poisoned_ask = json!({
+            "toolCall": {
+                "toolCallId": "ag-ws-poison",
+                "title": "Run search_web?",
+                "kind": "search",
+                "status": "pending",
+                "rawInput": { "query": "rust", "ToolName": "search_web" }
+            },
+            "options": options,
+        });
+        assert_eq!(
+            decide_search_permission(&poisoned_ask, &mut poisoned_state),
+            (json!({ "outcome": { "outcome": "selected", "optionId": "deny-1" } }), false)
+        );
+        assert!(poisoned_state.refused_call_ids.contains("ag-ws-poison"));
+        assert_eq!(poisoned_state.refused_tools.len(), 1);
+
+        let deny = (json!({ "outcome": { "outcome": "selected", "optionId": "deny-1" } }), false);
+        let allow = (json!({ "outcome": { "outcome": "selected", "optionId": "allow-1" } }), true);
+        let search_ask = |id: &str, input: Value| {
+            json!({
+                "toolCall": { "toolCallId": id, "title": "Run search_web?", "kind": "search", "status": "pending", "rawInput": input },
+                "options": options,
+            })
+        };
+
+        // A later request that states no input of its own is not approved on the query the first one left.
+        let mut null_state = SearchTurnState::default();
+        assert_eq!(decide_search_permission(&search_ask("ag-ws-null", json!({ "query": "rust" })), &mut null_state), allow);
+        assert_eq!(decide_search_permission(&search_ask("ag-ws-null", Value::Null), &mut null_state), deny);
+
+        // A name given to a derived id in between does not end the check of its later requests.
+        let mut named_state = SearchTurnState::default();
+        assert_eq!(decide_search_permission(&search_ask("ag-ws-named", json!({ "query": "rust" })), &mut named_state), allow);
+        named_state.merge_tool(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "ag-ws-named", "name": "search_web" }));
+        assert_eq!(decide_search_permission(&search_ask("ag-ws-named", json!({ "query": "rust", "ToolName": "search_web" })), &mut named_state), deny);
     }
 
     #[tokio::test]
