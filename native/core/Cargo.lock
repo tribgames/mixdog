@@ -4422,6 +4422,7 @@ dependencies = [
  "socket2",
  "tempfile",
  "thiserror 2.0.21",
+ "tiktoken",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
@@ -9288,6 +9289,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10128,6 +10138,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiktoken"
+version = "5.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98f4065f30316c28aedfa821dd815fb41971f95887e57248460b12d99a79a5c6"
+dependencies = [
+ "ruzstd",
+ "tiktoken-vocab-openai",
+]
+
+[[package]]
+name = "tiktoken-vocab-openai"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85976400a4532e23985f1107744c683cd02352bbb1e99d95eabef86706800953"
+
+[[package]]
 name = "time"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10855,6 +10881,12 @@ dependencies = [
  "thiserror 2.0.21",
  "utf-8",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typed-path"

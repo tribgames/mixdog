@@ -10,13 +10,23 @@ import { CopyControl } from './transcript-primitives';
 import { buildContextMap } from '../../../../packages/protocol-client/src/rows/context-inspection.mjs';
 import { emptyStateHost } from './empty-state-host';
 
-type Category = { key: string; label: string; tokens: number; estimatedTokens?: number; count: number };
+/** `tokenizer`: counted with the model's own vocabulary. Anything else, or none, is an estimate. */
+type TokenSource = 'tokenizer' | 'tokenizer_approx' | 'mixed';
+type Category = {
+  key: string;
+  label: string;
+  tokens: number;
+  estimatedTokens?: number;
+  tokenSource?: TokenSource;
+  count: number;
+};
 type Entry = {
   id: string;
   category: string;
   label: string;
   tokens: number;
   estimatedTokens?: number;
+  tokenSource?: TokenSource;
   kind: string;
   group?: string;
   state?: string;
@@ -76,6 +86,17 @@ export function contextPreviewMarkdown(text: string, kind?: string): string {
   return `${fence}json\n${text}\n${fence}`;
 }
 
+/** A count is printed as it is; an estimate carries the approximation mark. */
+export function shownTokens(row: { tokens: number; tokenSource?: string }): string {
+  return row.tokenSource === 'tokenizer' ? uiNumber(row.tokens) : `≈${uiNumber(row.tokens)}`;
+}
+
+/** The total of rows, a count only when every row that costs anything is one. */
+function shownTotal(rows: readonly { tokens: number; tokenSource?: string }[]): string {
+  const counted = rows.every((row) => row.tokens <= 0 || row.tokenSource === 'tokenizer');
+  return shownTokens({ tokens: sumTokens(rows), tokenSource: counted ? 'tokenizer' : undefined });
+}
+
 function sumTokens(rows: readonly { tokens: number }[]): number {
   return rows.reduce((sum, row) => sum + row.tokens, 0);
 }
@@ -125,7 +146,7 @@ function entryPreviewContents({
           <ChevronLeft size={16} />
         </button>
         <h3>{entry ? entryLabel(entry) : ''}</h3>
-        <span>{entry ? `≈${uiNumber(entry.tokens)}` : ''}</span>
+        <span>{entry ? shownTokens(entry) : ''}</span>
       </header>
       {preview.truncated ? (
         <p className="context-inspector-note context-detail-note">{t('Preview limited to 32,000 characters.')}</p>
@@ -194,7 +215,7 @@ function entryListContents({
         {entry.state === 'deferred' ? <small className="context-entry-badge">{t('Deferred')}</small> : null}
         {entry.toolResults?.length ? <small className="context-entry-tools">{toolResultLine(entry)}</small> : null}
       </span>
-      <strong>{entry.state === 'deferred' ? '—' : `≈${uiNumber(entry.tokens)}`}</strong>
+      <strong>{entry.state === 'deferred' ? '—' : shownTokens(entry)}</strong>
     </button>
   );
   return (
@@ -203,7 +224,7 @@ function entryListContents({
         <i aria-hidden="true" data-context-key={category.key} />
         <h3>{t(category.label)}</h3>
         <span title={tokenTitle(category)}>
-          {t('{{count}} items', { count: category.count })} · ≈{uiNumber(category.tokens)}
+          {t('{{count}} items', { count: category.count })} · {shownTokens(category)}
         </span>
         <button type="button" className="context-detail-icon" onClick={onClose} aria-label={t('Close entries')}>
           <X size={16} />
@@ -214,7 +235,6 @@ function entryListContents({
         {grouped &&
           ordered.map(([key, rows]) => {
             const open = expanded[key] ?? false;
-            const total = sumTokens(rows);
             return (
               <div className="context-entry-group" key={key} data-open={open ? 'true' : undefined}>
                 <button
@@ -226,7 +246,7 @@ function entryListContents({
                   <ChevronRight size={14} aria-hidden="true" />
                   <span>{groupLabel(key)}</span>
                   <small>{t('{{count}} items', { count: rows.length })}</small>
-                  <strong>{key === 'deferred' ? '—' : `≈${uiNumber(total)}`}</strong>
+                  <strong>{key === 'deferred' ? '—' : shownTotal(rows)}</strong>
                 </button>
                 {open ? rows.map(row) : null}
               </div>
@@ -344,7 +364,7 @@ export function ContextInspector({
       t(row.label),
       t('{{count}} items', { count: row.count }),
       percentLabel(row.tokens),
-      `≈${uiNumber(row.tokens)}`,
+      shownTokens(row),
     ]
       .filter(Boolean)
       .join(' · ');
@@ -462,7 +482,7 @@ export function ContextInspector({
               data-hot={hovered === row.key ? 'true' : undefined}
               aria-pressed={category === row.key}
               onClick={() => selectCategory(row.key)}
-              aria-label={`${t(row.label)} · ${t('{{count}} items', { count: row.count })} · ≈${uiNumber(row.tokens)}`}
+              aria-label={`${t(row.label)} · ${t('{{count}} items', { count: row.count })} · ${shownTokens(row)}`}
             >
               <i aria-hidden="true" />
               <span>
@@ -470,7 +490,7 @@ export function ContextInspector({
                 <small>{t('{{count}} items', { count: row.count })}</small>
               </span>
               <em>{percentLabel(row.tokens)}</em>
-              <strong title={tokenTitle(row)}>≈{uiNumber(row.tokens)}</strong>
+              <strong title={tokenTitle(row)}>{shownTokens(row)}</strong>
             </button>
           ))}
         </div>

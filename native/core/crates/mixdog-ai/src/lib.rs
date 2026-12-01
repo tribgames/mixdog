@@ -32,6 +32,7 @@ pub mod registry;
 pub mod retry;
 pub mod service;
 pub mod task_context;
+pub mod tokenizer;
 pub mod transport;
 pub mod wall;
 pub mod warmer;

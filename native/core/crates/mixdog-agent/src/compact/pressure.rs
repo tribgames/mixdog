@@ -40,6 +40,7 @@ pub use ask_usage::turn_started;
 pub use ask_usage::usage_change;
 pub use ask_usage::with_prompt_cache_evidence;
 pub use inspection::Inspections;
+pub use inspection::TextCounter;
 pub use rows::AttachmentBytes;
 pub use rows::BlobError;
 pub(crate) use rows::node_base64;

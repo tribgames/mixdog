@@ -387,6 +387,7 @@ strum = "0.27.2"
 strum_macros = "0.28.0"
 tempfile = "3.23.0"
 thiserror = "2.0.17"
+tiktoken = { version = "5.7.3", default-features = false, features = ["vocab-o200k_base"] } # not in Codex (the Context view counts GPT text with the published vocabulary)
 time = "0.3.47"
 tokio = "1"
 tokio-rustls = { version = "0.26.4", default-features = false }

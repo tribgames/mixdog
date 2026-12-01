@@ -5,12 +5,35 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import { ContextBody } from './ContextBody.tsx';
-import { contextPreviewMarkdown, toolResultLine } from './ContextInspector.tsx';
+import { contextPreviewMarkdown, shownTokens, toolResultLine } from './ContextInspector.tsx';
 import MarkdownBody from './MarkdownBody.tsx';
 import { CopyControl } from './transcript-primitives.tsx';
 import { parseStreamingMarkdownAst } from './markdown-worker-client.ts';
 import { t } from './i18n.ts';
 import { requiredDesktopCapabilityRequest } from '../main/ipc-capability-request.ts';
+
+test('a category counted with the model\'s vocabulary is listed as a count, an estimated one with the approximation mark', () => {
+  assert.equal(shownTokens({ tokens: 12, tokenSource: 'tokenizer' }), '12');
+  for (const tokenSource of [undefined, 'tokenizer_approx', 'mixed']) assert.equal(shownTokens({ tokens: 12, tokenSource }), '≈12');
+  const status = {
+    contextWindow: 10000,
+    measurement: { source: 'last_api_request', tokens: 300 },
+    inspection: {
+      revision: 'counted',
+      estimatedTokens: 300,
+      categories: [
+        { key: 'system', label: 'System messages', tokens: 200, count: 1, tokenSource: 'tokenizer' },
+        { key: 'tools', label: 'System tools', tokens: 100, count: 1, tokenSource: 'tokenizer_approx' },
+      ],
+      entries: [],
+    },
+  };
+  const html = renderToStaticMarkup(React.createElement(ContextBody, { status, snapshot: {} }));
+  const { document } = new JSDOM(html).window;
+  const shown = (key) => document.querySelector(`.context-mix-row[data-context-key="${key}"] strong`).textContent;
+  assert.equal(shown('system'), '200');
+  assert.equal(shown('tools'), '≈100');
+});
 
 test('reasoning uses current occupancy for category percentages and maps, never cumulative generation', () => {
   for (const reasoningTokens of [0, 1200]) {

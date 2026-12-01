@@ -67,6 +67,7 @@ serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 sha2 = { workspace = true }
 socket2 = { workspace = true }
 thiserror = { workspace = true }
+tiktoken = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time", "io-util"] }
 tokio-tungstenite = { workspace = true, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 tokio-util = { workspace = true }
