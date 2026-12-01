@@ -13,7 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::future::BoxFuture;
 use mixdog_agent::env::Clock;
-use mixdog_core_goal::goal::session_title::{SESSION_TITLE_TIMEOUT_MS, compact_session_title, meaningful};
+use mixdog_core_goal::goal::session_title::{SESSION_TITLE_TIMEOUT_MS, compact_session_title, meaningful, model_session_title};
 use mixdog_core_ports::ports::memory_source::ThreadMessages;
 use mixdog_core_ports::ports::threads::ThreadState;
 use mixdog_js::{JsRegex, js_trim, utf16_len};
@@ -424,7 +424,7 @@ impl SessionTitles {
         if session.is_cancelled() {
             return Ok(false);
         }
-        let title = compact_session_title(&raw);
+        let title = model_session_title(&raw);
         self.log(&format!("generated id={id} stage={} title={}", stage.name(), serde_json::to_string(&title).unwrap_or_default()));
         if !title.is_empty() {
             self.promote(id, &title, stage, session).await.map_err(TitleError::Failed)?;

@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use mixdog_core_goal::goal::session_title::compact_session_title;
+use mixdog_core_goal::goal::session_title::{compact_session_title, model_session_title};
 use mixdog_core_goal::goal::state::{parse_goal_duration, parse_user_command};
 use mixdog_core_goal::goal::text::duration_label;
 use mixdog_core_goal::goal::{ContinuationInput, GoalClock, GoalConfig, GoalEnv, GoalRuntime, GoalTimers, Timer, TimerKind};
@@ -72,8 +72,9 @@ fn a_session_title_is_one_clean_line_clipped_at_a_word() {
     assert_eq!(compact_session_title("  \"Fix the login redirect\".  "), "Fix the login redirect");
     assert_eq!(compact_session_title("<think>planning</think>\nFix login"), "Fix login");
     assert_eq!(compact_session_title(""), "");
-    assert_eq!(compact_session_title("<br>"), "");
-    assert_eq!(compact_session_title("<BR/>\nFix login<br>details"), "Fix login");
+    assert_eq!(model_session_title("<br>"), "");
+    assert_eq!(model_session_title("<BR/>\nFix login<br>details"), "Fix login");
+    assert_eq!(compact_session_title("Replace every <br> with margins"), "Replace every <br> with margins");
     assert_eq!(compact_session_title("Implement the new billing dashboard for enterprise customers"), "Implement the new billing…");
 }
 

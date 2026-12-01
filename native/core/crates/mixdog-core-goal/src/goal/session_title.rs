@@ -31,16 +31,20 @@ pub fn compact_session_title(value: &str) -> String {
     compact_with(value, 32)
 }
 
+/// The title in a title model's answer. A model answers a line break as its HTML tag now and then: it ends the line
+/// like any other, where the same tag in a user's own words is text.
+pub fn model_session_title(answer: &str) -> String {
+    static BREAK: std::sync::OnceLock<JsRegex> = std::sync::OnceLock::new();
+    let line_break = BREAK.get_or_init(|| JsRegex::new_static(r"<br\s*/?>", "gi"));
+    compact_session_title(&line_break.replace_all_with(answer, |_| "\n".to_owned()))
+}
+
 pub fn compact_with(value: &str, maximum: usize) -> String {
     static THINK: std::sync::OnceLock<JsRegex> = std::sync::OnceLock::new();
     static EDGES: std::sync::OnceLock<JsRegex> = std::sync::OnceLock::new();
     let think = THINK.get_or_init(|| JsRegex::new_static(r"<think>[\s\S]*?</think>\s*", "gi"));
     let edges = EDGES.get_or_init(|| JsRegex::new_static(r#"^["'`#*\s]+|["'`\s.]+$"#, "g"));
-    // A model answers a line break as its HTML tag now and then: it ends the line like any other.
-    static BREAK: std::sync::OnceLock<JsRegex> = std::sync::OnceLock::new();
-    let line_break = BREAK.get_or_init(|| JsRegex::new_static(r"<br\s*/?>", "gi"));
     let stripped = think.replace_all_with(value, |_| String::new());
-    let stripped = line_break.replace_all_with(&stripped, |_| "\n".to_owned());
     let line = stripped
         .split('\n')
         .map(|part| part.strip_suffix('\r').unwrap_or(part))

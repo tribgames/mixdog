@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::error::GoalError;
 use super::js::{Goal, clean, put, put_num, string};
 use super::runtime::{Inner, Slot, TimerKind, TitleJob};
-use super::session_title::{SESSION_TITLE_TIMEOUT_MS, compact_session_title};
+use super::session_title::{SESSION_TITLE_TIMEOUT_MS, model_session_title};
 
 impl Inner {
     pub fn schedule_title(self: &Arc<Self>, slot: &Arc<Slot>, id: &str, goal: &Goal) {
@@ -51,7 +51,7 @@ impl Inner {
             if let Ok(raw) = raw
                 && !superseded(&inner)
             {
-                let title = compact_session_title(&raw);
+                let title = model_session_title(&raw);
                 if !title.is_empty() && title != shown_title {
                     let (task_goal_id, task_objective) = (goal_id.clone(), objective.clone());
                     let guard_cancel = cancel.clone();
