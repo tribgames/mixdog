@@ -3852,6 +3852,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let config = config.clone();
             move || mixdog_mcp::scopes::ExtensionScopes::from_config(config.agent().get("extensionScopes").unwrap_or(&serde_json::Value::Null))
         }),
+        connects: mcp.glue.clone(),
     });
     let hub_surface_host = Arc::new(mixdog_core::run_host::surface_host::HubSurfaceHost::new(&tool_pool, hub.clone())); // the bridge definitions and MCP instructions (`tool_surface::SurfaceHost`)
     let skill_arm = Arc::new(mixdog_core::run_host::skill_session::HeaderSkillArm::new(
@@ -4172,6 +4173,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 let config = config.clone();
                 Arc::new(move || mixdog_mcp::scopes::ExtensionScopes::from_config(config.agent().get("extensionScopes").unwrap_or(&serde_json::Value::Null)))
             },
+            connects: mcp.glue.clone(),
         }),
         skills: mcp.catalog.clone(),
         ext_pool: b.ext_host.clone(),
