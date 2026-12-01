@@ -444,12 +444,8 @@ test('plugin detail keeps every unavailable fact visible with a placeholder', as
   }
 });
 
-test('with no own skills the own category invites one, and built-in skills stay unlisted', async () => {
-  let opened = 0;
+test('with no own skills the own category says so, and built-in skills stay unlisted', async () => {
   const skills = await renderPanel('user-skills', {
-    openCreate() {
-      opened += 1;
-    },
     data: {
       skills: { skills: [skillRow('office-guide', 'builtin')] },
       disabledSkills: { disabled: [] },
@@ -465,10 +461,8 @@ test('with no own skills the own category invites one, and built-in skills stay 
     );
     assert.equal(categories[0].querySelector('.sidebar-heading-toggle').textContent, 'My skills0');
     assert.doesNotMatch(document.body.textContent, /office-guide/);
-    const invite = document.querySelector('.skills-invite');
-    assert.match(invite.textContent, /Add skill/);
-    await act(async () => invite.click());
-    assert.equal(opened, 1);
+    assert.match(categories[0].textContent, /No skills\./);
+    assert.doesNotMatch(categories[0].textContent, /Add skill/);
   } finally {
     await skills.cleanup();
   }

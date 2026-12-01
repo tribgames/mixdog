@@ -1,4 +1,4 @@
-import { Blocks, ChevronDown, ChevronRight, Plug, Plus } from 'lucide-react';
+import { Blocks, ChevronDown, ChevronRight, Plug } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { t } from '../i18n';
 import { CapabilityIcon } from '../CapabilityIcon';
@@ -379,7 +379,6 @@ export function SkillsPanel({
   refreshExtensions,
   createOpen,
   closeCreate,
-  openCreate,
 }: PanelContext) {
   const status = record(data.skills);
   const all = skillSourceRows(status);
@@ -526,22 +525,7 @@ export function SkillsPanel({
                 </div>
                 {expanded && (
                   <div className="skills-category-list">
-                    {category.rows.length === 0 && (
-                      <button
-                        type="button"
-                        className="schedules-row utilities-row skills-row skills-invite"
-                        disabled={busy}
-                        onClick={() => openCreate?.()}
-                      >
-                        <span className="extensions-row-icon sidebar-resource-icon" aria-hidden="true">
-                          <Plus size={16} />
-                        </span>
-                        <span className="schedules-row-copy utilities-row-copy">
-                          <SidebarResourceTitle label={t('Add skill')} />
-                          <small className="skills-row-note">{t('Skills you create appear here.')}</small>
-                        </span>
-                      </button>
-                    )}
+                    {category.rows.length === 0 && <ListEmpty text={t('No skills.')} />}
                     {category.rows.map((row) => (
                       <SkillSourceRowView
                         key={row.key}

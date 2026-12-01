@@ -254,8 +254,7 @@
 .session-sidebar-panels .skills-pane .schedules-row.skills-row:has(.skills-row-note) {
   padding-block: 6px;
 }
-.skills-row-open,
-.skills-pane .skills-invite {
+.skills-row-open {
   min-width: 0;
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
@@ -280,7 +279,7 @@
 .skills-row-open:disabled {
   cursor: default;
 }
-:is(.skills-row-open, .skills-invite) > .utilities-row-copy {
+.skills-row-open > .utilities-row-copy {
   display: contents;
 }
 .skills-row .sidebar-resource-title {
@@ -288,11 +287,6 @@
 }
 .skills-pane .skills-row .skills-row-note {
   grid-area: 2 / 2;
-}
-.skills-pane .skills-invite .skills-row-note {
-  white-space: normal;
-  word-break: keep-all;
-  overflow-wrap: anywhere;
 }
 .skills-row[data-enabled="false"] :is(.extensions-row-icon, .sidebar-resource-title > b) {
   opacity: var(--mx-op-disabled);
