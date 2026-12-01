@@ -754,6 +754,9 @@ mod tests {
 
     /// An unpair while a gallery stream (which has no lease of its own) waits for room: the capability the request carried is
     /// revoked, so the cached segment is not committed once room returns. A stream under another capability is not affected.
+    ///
+    /// Whether the phone is told is not asserted: the pump that sees the end first offers a `media-error`, the one that sees the
+    /// room first (the room's wait already armed when the unpair and the drain land) finds itself aborted and ends without one.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unpair_while_a_gallery_stream_waits_commits_nothing_more() {
         let rig = Rig::new(true, 1);
@@ -762,7 +765,7 @@ mod tests {
         rig.parked(1).await;
         mine.revoke();
         rig.resume(running).await;
-        assert_eq!((rig.frames("media-chunk"), rig.frames("media-end"), rig.frames("media-error")), (1, 0, 1));
+        assert_eq!((rig.frames("media-chunk"), rig.frames("media-end")), (1, 0));
         // A stream under a capability nobody revoked (here, another credential's) runs to its end.
         let rig = Rig::new(true, usize::MAX);
         rig.start(Revocation::default()).await.unwrap();
