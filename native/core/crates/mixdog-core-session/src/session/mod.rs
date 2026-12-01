@@ -80,6 +80,9 @@ mod pending;
 pub mod pending_read;
 pub mod pending_resume;
 mod phone_frame;
+pub mod prediction;
+#[cfg(test)]
+mod prediction_tests;
 pub mod prewarm_signals;
 #[cfg(test)]
 mod prewarm_signals_tests;
@@ -608,6 +611,8 @@ pub struct SessionDeps {
     /// The automatic session titles: a Lead turn's first prompt and its third completed exchange title the session.
     /// `None` titles nothing.
     pub titles: Option<Arc<session_title::TitleHooks>>,
+    /// Optional composer predictions; no model is called until an active client asks for a completed turn.
+    pub predictions: Option<Arc<dyn prediction::PredictionModel>>,
     /// Announces a settings scope changed to every client (`notifySettingsChanged(scope)`): `ui/settings/changed`.
     pub settings_changed: Arc<dyn Fn(&str) + Send + Sync>,
     /// The turn review: `thread/revertTurnReview` and `thread/revertTurnReviewFile` answer from it.

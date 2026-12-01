@@ -18,6 +18,7 @@ import { deferredModule, useDeferredModule } from './deferred-module';
 import { useAgentChatSession } from './agent-chat-mode';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
 import { useHeldPromptRestore } from './use-composer-prompt-restore';
+import { composerPredictionTurn } from './use-composer-prediction';
 
 // The panel's categories load with the first panel offered; until they have,
 // the composer keeps the island and the controls the panel would take.
@@ -387,6 +388,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
           recoveryScope={held ? transcriptRowNamespace(heldSessionId) : props.recoveryScope}
           projectScope={projectScope}
           sessionId={heldSessionId || routeSessionId}
+          predictionTurn={composerPredictionTurn(props.settledItems)}
           hasConversation={held || props.hasConversation}
           promptHistoryList={held ? undefined : routeSnapshot.promptHistoryList}
           {...(held ? UNLOADED_ROUTE : route)}

@@ -11,6 +11,11 @@ import type { DesktopApi, DesktopEditorSettings } from '../../shared/contract';
 import { DEFAULT_DESKTOP_EDITOR_SETTINGS } from '../../shared/editor-settings';
 import { getLinkPreview, setLinkPreview, subscribeLinkPreview } from '../link-preview-preference';
 import { getQuestionConfirm, setQuestionConfirm, subscribeQuestionConfirm } from '../question-confirm-preference';
+import {
+  getComposerPredictions,
+  setComposerPredictions,
+  subscribeComposerPredictions,
+} from '../composer-prediction-preference';
 import { ComposerStyleGroup } from './composer-style-preview';
 import { record } from '../record-utils';
 import { getStartupView, setStartupView, type StartupView } from '../startup-view-preference';
@@ -118,6 +123,28 @@ function QuestionConfirmToggle({ pending }: Pick<PanelContext, 'pending'>) {
       disabled={Boolean(pending)}
       onChange={setQuestionConfirm}
     />
+  );
+}
+
+function ComposerPredictionsToggle({ pending }: Pick<PanelContext, 'pending'>) {
+  const enabled = useSyncExternalStore(subscribeComposerPredictions, getComposerPredictions, () => false);
+  const [error, setError] = useState('');
+  return (
+    <>
+      <ToggleRow
+        title={t('Composer predictions')}
+        description={t(
+          'Suggest your next message after a reply. Uses the enabled Maintainer model configured in Agents.'
+        )}
+        showDescription
+        checked={enabled}
+        disabled={Boolean(pending)}
+        onChange={(next) => {
+          setError(setComposerPredictions(next) ? '' : t('The setting could not be saved.'));
+        }}
+      />
+      {error && <p role="alert">{error}</p>}
+    </>
   );
 }
 
@@ -269,6 +296,7 @@ export function DisplayPanel({ pending }: PanelContext) {
       <ComposerStyleGroup pending={pending} />
       <Group title={t('Conversation')}>
         <QuestionConfirmToggle pending={pending} />
+        <ComposerPredictionsToggle pending={pending} />
       </Group>
     </>
   );

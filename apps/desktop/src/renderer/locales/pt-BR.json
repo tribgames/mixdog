@@ -6920,5 +6920,9 @@
   "Zoom options": "Opções de zoom",
   "Zoom out": "Reduzir",
   "Zoom Out": "Reduzir",
-  "Zoom to {{value0}}%": "Zoom para {{value0}}%"
+  "Zoom to {{value0}}%": "Zoom para {{value0}}%",
+  "Composer predictions": "Previsões de mensagens",
+  "Suggest your next message after a reply. Uses the enabled Maintainer model configured in Agents.": "Sugere sua próxima mensagem após uma resposta. Usa o modelo Maintainer configurado e ativado em Agentes.",
+  "Accept suggested message": "Aceitar mensagem sugerida",
+  "Tab or → to accept": "Tab ou → para aceitar"
 }

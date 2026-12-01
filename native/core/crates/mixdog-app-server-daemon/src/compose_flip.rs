@@ -4273,6 +4273,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let acp_processes: Arc<dyn mixdog_core_session::session::purge::SessionAgentProcesses> =
                 Arc::new(crate::acp_tools::SessionAgents { agents: acp_agents.clone(), config: config.clone() });
             let forget_shell_strip = crate::exec::forget_thread_for(&b.exec);
+            let predictions = Arc::new(summaries.prediction_completion(usage_sink.clone()));
             move |runs| mixdog_core_session::session::SessionDeps {
                 archive: archive.clone(),
                 completion_holders: Arc::default(),
@@ -4382,6 +4383,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 warm: Arc::new(mixdog_core::run_host::warm_ports::WarmedTurns::new(warmer.clone())), // flip-channel-router-2: the turn-start warmer note (`ask-session.mjs:198-201,313`); the one `Arc<Warmer>`
                 notices: Arc::new(mixdog_core::run_host::desktop_notices::SessionDesktopNotices(desktop_notices.clone())), // flip-gaps-ai-3
                 titles: Some(session_titles),
+                predictions: Some(predictions),
                 settings_changed: {
                     let config = config.clone();
                     Arc::new(move |scope: &str| config.announce(mixdog_core_config::config::SETTINGS_CHANGED, serde_json::json!({ "scope": scope })))

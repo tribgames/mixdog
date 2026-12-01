@@ -6852,5 +6852,9 @@
   "Zoom options": "Zoom-Optionen",
   "Zoom out": "Verkleinern",
   "Zoom Out": "Verkleinern",
-  "Zoom to {{value0}}%": "Auf {{value0}} % zoomen"
+  "Zoom to {{value0}}%": "Auf {{value0}} % zoomen",
+  "Composer predictions": "Nachrichtenvorschläge",
+  "Suggest your next message after a reply. Uses the enabled Maintainer model configured in Agents.": "Schlägt nach einer Antwort Ihre nächste Nachricht vor. Verwendet das unter Agenten konfigurierte und aktivierte Maintainer-Modell.",
+  "Accept suggested message": "Vorgeschlagene Nachricht übernehmen",
+  "Tab or → to accept": "Mit Tab oder → übernehmen"
 }

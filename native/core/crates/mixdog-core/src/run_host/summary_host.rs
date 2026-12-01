@@ -80,6 +80,13 @@ impl SummaryServices {
         crate::run_host::title_completion::TitleCompletion::new(self.deps.clone())
     }
 
+    pub fn prediction_completion(
+        &self,
+        ledger: Arc<dyn mixdog_ai::registry::accounting::UsageSink>,
+    ) -> crate::run_host::prediction_completion::PredictionCompletion {
+        crate::run_host::prediction_completion::PredictionCompletion::new(self.deps.clone(), ledger)
+    }
+
     /// The host of one session. `header` names its own route (`provider`, `model`,
     /// `contextWindow`); a Maintainer-only user passes an empty header.
     pub fn host(&self, thread: &ThreadId, header: &Header) -> Arc<dyn SummaryHost> {

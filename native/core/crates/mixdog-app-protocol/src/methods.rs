@@ -583,6 +583,24 @@ crate::client_request_definitions! {
         mutation: none,
         origins: [Local, Ssh, Relay],
     },
+    /// An ephemeral composer suggestion; its model call holds no thread serialization queue.
+    ThreadPrediction => "thread/prediction" {
+        params: v2::thread::ThreadPredictionParams,
+        result: v2::thread::ThreadPredictionResponse,
+        scope: none,
+        class: C2,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Cancels only the calling connection's named composer suggestion.
+    ThreadPredictionCancel => "thread/prediction/cancel" {
+        params: v2::thread::ThreadPredictionCancelParams,
+        result: v2::feed::EmptyResult,
+        scope: none,
+        class: C2,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
     /// Today's session configure action `askSide`.
     ThreadAskSide => "thread/askSide" {
         params: ThreadAskSideParams,

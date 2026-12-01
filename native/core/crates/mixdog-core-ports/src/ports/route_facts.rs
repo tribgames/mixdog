@@ -94,6 +94,11 @@ impl RouteSender {
 pub trait AgentAsk: Send + Sync {
     /// Asks `prompt` under the instructions `system`, on the route's `model`. `Err` tells why no answer was made.
     async fn ask(&self, model: &str, system: &str, prompt: &str) -> Result<AgentAnswer, String>;
+
+    /// A background suggestion must have no tools or client file access. Ordinary `ask` is not a fallback.
+    async fn ask_text_only(&self, _model: &str, _system: &str, _prompt: &str) -> Result<AgentAnswer, String> {
+        Err("This agent does not support tool-free one-shot requests.".into())
+    }
 }
 
 /// An agent's answer to one question.

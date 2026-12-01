@@ -6988,5 +6988,9 @@
   "Zoom options": "Параметры масштаба",
   "Zoom out": "Уменьшить",
   "Zoom Out": "Уменьшить масштаб",
-  "Zoom to {{value0}}%": "Масштаб {{value0}}%"
+  "Zoom to {{value0}}%": "Масштаб {{value0}}%",
+  "Composer predictions": "Подсказки сообщений",
+  "Suggest your next message after a reply. Uses the enabled Maintainer model configured in Agents.": "Предлагает следующее сообщение после ответа. Использует модель Maintainer, настроенную и включённую в разделе «Агенты».",
+  "Accept suggested message": "Принять предложенное сообщение",
+  "Tab or → to accept": "Tab или →, чтобы принять"
 }

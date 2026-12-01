@@ -1,6 +1,6 @@
 //! The inventory map (DS §18 `operations.map`): every 1.4.5 desktop
-//! operation, DesktopService method, phone method and session action, and
-//! its one target in protocol 2. Checked by DS-ALL-1 and DS-DUP-1.
+//! operation, DesktopService method, phone method and session action, plus added session actions,
+//! and its one target in protocol 2. Checked by DS-ALL-1 and DS-DUP-1.
 
 /// Inventory list of a 1.4.5 name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
@@ -12,7 +12,7 @@ pub enum InventoryList {
     Services,
     /// The 190 phone methods.
     Remote,
-    /// The 305 session actions.
+    /// The 305 baseline session actions and subsequent additions.
     Actions,
 }
 
@@ -597,6 +597,8 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "agentControl", Target::Method("thread/agentControl")),
     (InventoryList::Actions, "appendRoomRows", Target::Internal("rooms run in mixdog-core (DS §9)")),
     (InventoryList::Actions, "askSide", Target::Method("thread/askSide")),
+    (InventoryList::Actions, "predictNextMessage", Target::Method("thread/prediction")),
+    (InventoryList::Actions, "cancelNextMessagePrediction", Target::Method("thread/prediction/cancel")),
     (InventoryList::Actions, "authenticateProvider", Target::Method("account/authenticateProvider")),
     (InventoryList::Actions, "beginOAuthProviderLogin", Target::Method("account/beginOAuthProviderLogin")),
     (InventoryList::Actions, "beginMcpOAuthLogin", Target::Method("mcp/beginMcpOAuthLogin")),

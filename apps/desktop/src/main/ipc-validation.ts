@@ -543,6 +543,8 @@ export const CAPABILITY_ARITY = {
   compact: [0, 0],
   askSide: [1, 1],
   cancelSide: [0, 0],
+  predictNextMessage: [2, 3],
+  cancelNextMessagePrediction: [1, 1],
   listPresets: [0, 0],
   setModel: [1, 1],
   getWebSearchRoute: [0, 0],
@@ -1352,6 +1354,9 @@ function validateCapabilityArgs(
   input: Record<string, unknown>,
   isAbsolutePath: AbsolutePathCheck
 ): void {
+  if (capability === 'predictNextMessage' || capability === 'cancelNextMessagePrediction') {
+    requiredSessionId(input.sessionId);
+  }
   if (capability === 'retryFailedTurn') {
     const target = requiredSessionId(args[0]);
     requiredString(args[1], 'turn key', 512);

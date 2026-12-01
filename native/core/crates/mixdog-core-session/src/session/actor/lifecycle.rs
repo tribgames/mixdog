@@ -72,6 +72,7 @@ impl SessionActor {
             None => self.cell.close(),
         }
         self.deleting = true;
+        self.predictions.invalidate();
         if let Some(titles) = &self.deps.titles {
             titles.session_disposed(self.id.as_str());
         }

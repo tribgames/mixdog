@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -61,6 +62,7 @@ import { useComposerExternalDraft } from './use-composer-external-draft';
 import { useComposerPromptRestore } from './use-composer-prompt-restore';
 import { type SubmittedDraft, useComposerSubmission } from './use-composer-submission';
 import { useComposerKeyboard } from './use-composer-keyboard';
+import { useComposerPrediction, type ComposerPredictionTurn } from './use-composer-prediction';
 import { useComposerFocus } from './use-composer-focus';
 import { restoreDraftHandoff } from './composer-attachment-restore';
 import { useRemoteSendBlocked } from './RemoteConnectionBanner';
@@ -283,6 +285,7 @@ export type ComposerProps = {
   /** This pane's session, so route changes address it instead of whatever the
    *  window happens to be focused on. */
   sessionId?: string;
+  predictionTurn?: ComposerPredictionTurn | null;
   hasConversation: boolean;
   promptHistoryList?: unknown[];
   provider: string;
@@ -468,6 +471,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     recoveryScope,
     projectScope,
     sessionId,
+    predictionTurn = null,
     hasConversation,
     promptHistoryList,
     provider,
@@ -956,8 +960,58 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   // Pins and picks queued from the session's visualize panel make a message
   // sendable on their own.
   const feedbackPending = visualizeFeedbackPending(useVisualizeFeedback(sessionId));
+  const surfaceActive = useSurfaceActive();
+  const predictionId = useId();
+  const prediction = useComposerPrediction({
+    identityScope,
+    sessionId,
+    turn: predictionTurn,
+    busy: turnBusy,
+    textarea,
+    draftRef,
+    eligible:
+      paneActive &&
+      surfaceActive &&
+      !draftMode &&
+      !held &&
+      !laneUnavailable &&
+      !transitioning &&
+      !commandBusy &&
+      !submitting &&
+      !restoring &&
+      !sendBlocked &&
+      !placeholderOverride &&
+      draft === '' &&
+      attachments.length === 0 &&
+      pendingLoads.current === 0 &&
+      !steerItems?.length &&
+      !pendingSubmissionIds?.length &&
+      !skillSelection.name &&
+      tags.members.length === 0 &&
+      !selector.open &&
+      !slash.open &&
+      !mention.open &&
+      !skillMention.open &&
+      !feedbackPending &&
+      dictation.dictationState === 'idle',
+  });
+  const acceptPrediction = (): boolean => {
+    const text = prediction.take();
+    if (text === null) return false;
+    draftRef.current = text;
+    setDraft(text);
+    setCaretOffset(text.length);
+    history.navigation.current = { index: -1, seed: '' };
+    queueMicrotask(() => {
+      if (activeIdentityScope.current !== identityScope) return;
+      textarea.current?.focus();
+      textarea.current?.setSelectionRange(text.length, text.length);
+    });
+    return true;
+  };
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
+    prediction.dismiss();
     void send('', 'form-submit');
   };
   const { selectMention, selectSkillMention, onKeyDown } = useComposerKeyboard({
@@ -997,6 +1051,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       stop,
       clearAttachments,
     },
+    acceptPrediction,
   });
   // A dictation in flight owns the send disc even during a running turn, so
   // the take is sent into the turn instead of the press interrupting it.
@@ -1020,6 +1075,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     );
 
   const onTextareaChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+    prediction.dismiss();
     sampleKeystrokePaint(composerPaintSamplePending);
     const value = event.currentTarget.value;
     draftRef.current = value;
@@ -1039,6 +1095,13 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   };
   const onTextareaKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const composing = composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229;
+    if (
+      composing ||
+      event.key === 'Escape' ||
+      (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey)
+    ) {
+      prediction.dismiss();
+    }
     const removeSkill = shouldRemoveSelectedSkill({
       selected: skillSelection.name,
       key: event.key,
@@ -1058,6 +1121,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     onKeyDown(event);
   };
   const onTextareaPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    prediction.dismiss();
     handleComposerPaste(event, { attachFiles, attachmentSequence, insertAttachment });
   };
   const focusTextareaFromForm = (event: React.MouseEvent<HTMLFormElement>) => {
@@ -1087,7 +1151,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     },
     [afterLanding]
   );
-  const surfaceActive = useSurfaceActive();
   const phone = useMobileRemoteSurface() && !roomMembers;
   const layoutKey = `${surfaceActive ? 1 : 0}:${bare ? 1 : 0}:${usageReadout ? 1 : 0}:${contextBar ? 1 : 0}:${identityScope}`;
   const oneLineOverflows = useOneLineOverflow(paletteAnchor, !phone && !roomMembers && !bare, layoutKey);
@@ -1237,8 +1300,21 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               </button>
             </span>
           )}
-          <div className="composer-text-field">
+          <div className={`composer-text-field${prediction.text ? ' has-prediction' : ''}`}>
             {skillHighlight.layer}
+            {prediction.text && (
+              <div className="composer-prediction" id={predictionId}>
+                <span aria-live="polite">{prediction.text}</span>
+                <button
+                  type="button"
+                  aria-label={t('Accept suggested message')}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={acceptPrediction}
+                >
+                  {t('Tab or → to accept')}
+                </button>
+              </div>
+            )}
             {/* Autosize is CSS-native (field-sizing: content). Resetting the height and reading scrollHeight in a
                 layout effect forced two whole-document synchronous reflows per keystroke on long transcripts. */}
             {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the textarea drives the slash/mention popup and reports whether it is open */}
@@ -1255,13 +1331,15 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               onSelect={(event) => setCaretOffset(event.currentTarget.selectionStart)}
               onKeyDown={onTextareaKeyDown}
               onPaste={onTextareaPaste}
+              onCompositionStart={prediction.dismiss}
               rows={1}
-              placeholder={placeholder}
+              placeholder={prediction.text ? '' : placeholder}
               disabled={transitioning}
               aria-controls={palettes.paletteId}
               aria-expanded={slash.open || mention.open || skillMention.open}
               aria-activedescendant={palettes.activeDescendant}
               aria-label={t('Write a message')}
+              aria-describedby={prediction.text ? predictionId : undefined}
             />
           </div>
         </div>

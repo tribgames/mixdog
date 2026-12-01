@@ -6784,5 +6784,9 @@
   "Zoom options": "ズームオプション",
   "Zoom out": "縮小",
   "Zoom Out": "縮小",
-  "Zoom to {{value0}}%": "{{value0}}% で表示"
+  "Zoom to {{value0}}%": "{{value0}}% で表示",
+  "Composer predictions": "入力欄のメッセージ予測",
+  "Suggest your next message after a reply. Uses the enabled Maintainer model configured in Agents.": "応答の後に次のメッセージを提案します。エージェントで設定して有効にした Maintainer モデルを使用します。",
+  "Accept suggested message": "提案されたメッセージを採用",
+  "Tab or → to accept": "Tab または → で採用"
 }

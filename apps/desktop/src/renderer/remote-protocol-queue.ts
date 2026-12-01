@@ -120,11 +120,14 @@ const SIDE_QUESTION_CALLS: ReadonlySet<string> = new Set(['invokeCapability:askS
 // Its cancel stays an ordinary general-lane call; queued under this key it
 // also withdraws that session's side questions still waiting for a slot.
 const SIDE_QUESTION_CANCEL_CALL = 'invokeCapability:cancelSide';
+const PREDICTION_CALL = 'invokeCapability:predictNextMessage';
+const PREDICTION_CANCEL_CALL = 'invokeCapability:cancelNextMessagePrediction';
 
 /** The session a /btw call belongs to, and how a queued side question that a
  *  cancel or a newer side question of that session superseded before it
  *  started is answered (it never runs). */
 export type SideQuestionCall = { sessionId: string; superseded?: () => Promise<void> };
+type PredictionCall = { predictionKey: string; superseded?: () => Promise<void> };
 
 /** A search call's identity for newest-wins: a queued call under the same key
  *  that has not started yet is answered by `superseded` and never runs. */
@@ -205,6 +208,7 @@ export function createRemoteCallQueue(
   const slow = createCallLane(slowConcurrency);
   const voice = createCallLane(voiceConcurrency);
   const side = createCallLane(2);
+  const prediction = createCallLane(2);
   const catalog = createCallLane(2);
   const search = createCallLane(searchConcurrency);
   const terminal = createCallLane(1);
@@ -212,10 +216,20 @@ export function createRemoteCallQueue(
   // key -> supersede hooks of the calls under that key not yet started: a
   // session's side questions, or one search scope's queries.
   const waitingSide = new Map<string, Set<() => void>>();
+  const waitingPrediction = new Map<string, Set<() => void>>();
   const waitingSearch = new Map<string, Set<() => void>>();
   return {
-    run(method: string, task: () => Promise<void>, call?: SideQuestionCall | LatestCall): Promise<void> {
+    run(
+      method: string,
+      task: () => Promise<void>,
+      call?: SideQuestionCall | PredictionCall | LatestCall
+    ): Promise<void> {
       if (TERMINAL_METHODS.has(method)) return terminal.run(method, task);
+      if (call && 'predictionKey' in call) {
+        if (method === PREDICTION_CANCEL_CALL) supersedeWaiting(waitingPrediction, call.predictionKey);
+        else if (method === PREDICTION_CALL)
+          return runLatest(general, prediction, waitingPrediction, call.predictionKey, method, task, call.superseded);
+      }
       if (call && 'sessionId' in call && call.sessionId) {
         if (method === SIDE_QUESTION_CANCEL_CALL) supersedeWaiting(waitingSide, call.sessionId);
         else if (SIDE_QUESTION_CALLS.has(method))
@@ -229,6 +243,7 @@ export function createRemoteCallQueue(
       else if (SLOW_READS.has(method)) lane = slow;
       else if (VOICE_CALLS.has(method)) lane = voice;
       else if (SIDE_QUESTION_CALLS.has(method)) lane = side;
+      else if (method === PREDICTION_CALL) lane = prediction;
       else if (CATALOG_READS.has(method)) lane = catalog;
       else if (SEARCH_READS.has(method)) lane = search;
       if (!lane) return general.run(method, task);
@@ -243,18 +258,19 @@ export function createRemoteCallQueue(
     stats(): { queued: number; active: number; waitingKeys: number } {
       let queued = 0;
       let active = 0;
-      for (const lane of [general, slow, voice, side, catalog, search, terminal, turnChanges]) {
+      for (const lane of [general, slow, voice, side, prediction, catalog, search, terminal, turnChanges]) {
         const counts = lane.stats();
         queued += counts.queued;
         active += counts.active;
       }
-      return { queued, active, waitingKeys: waitingSide.size + waitingSearch.size };
+      return { queued, active, waitingKeys: waitingSide.size + waitingPrediction.size + waitingSearch.size };
     },
     close(): void {
       general.close();
       slow.close();
       voice.close();
       side.close();
+      prediction.close();
       catalog.close();
       search.close();
       terminal.close();
@@ -305,7 +321,8 @@ function createCallLane(concurrency: number) {
         CATALOG_READS.has(method) ||
         SEARCH_READS.has(method) ||
         VOICE_CALLS.has(method) ||
-        SIDE_QUESTION_CALLS.has(method);
+        SIDE_QUESTION_CALLS.has(method) ||
+        method === PREDICTION_CALL;
       const result = new Promise<void>((resolve, reject) => {
         queued.push({ read, run: task, resolve, reject });
       });
@@ -385,6 +402,8 @@ function remoteCallQueueKey(method: string, statName: string): string {
     REVIEW_FILE_PATCH_CALLS.has(statName) ||
     VOICE_CALLS.has(statName) ||
     SIDE_QUESTION_CALLS.has(statName) ||
+    statName === PREDICTION_CALL ||
+    statName === PREDICTION_CANCEL_CALL ||
     statName === SIDE_QUESTION_CANCEL_CALL
   ) {
     return statName;
@@ -441,8 +460,20 @@ export function runQueued<T>(
     };
     const sideSessionId = (params[0] as { sessionId?: unknown } | null | undefined)?.sessionId;
     const latest = searchLatestKey(method, params);
-    let call: SideQuestionCall | LatestCall | undefined;
-    if (typeof sideSessionId === 'string' && sideSessionId)
+    const request = params[0] as { capability?: string; args?: unknown[] } | null | undefined;
+    const predictionId =
+      method === 'invokeCapability' && Array.isArray(request?.args)
+        ? request.args[request.capability === 'predictNextMessage' ? 1 : 0]
+        : undefined;
+    const isPrediction =
+      request?.capability === 'predictNextMessage' || request?.capability === 'cancelNextMessagePrediction';
+    let call: SideQuestionCall | PredictionCall | LatestCall | undefined;
+    if (isPrediction && typeof sideSessionId === 'string' && sideSessionId && typeof predictionId === 'string')
+      call = {
+        predictionKey: JSON.stringify([sideSessionId, predictionId]),
+        superseded: async () => reject(new Error('Message prediction canceled.')),
+      };
+    else if (typeof sideSessionId === 'string' && sideSessionId)
       call = { sessionId: sideSessionId, superseded: async () => reject(new Error(SIDE_QUESTION_CANCELED)) };
     else if (latest !== undefined) call = { latest, superseded: async () => reject(new Error(SEARCH_SUPERSEDED)) };
     callQueueFor(connection)

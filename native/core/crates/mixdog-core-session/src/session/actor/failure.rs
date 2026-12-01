@@ -217,6 +217,7 @@ impl SessionActor {
         }
         self.generation += 1;
         self.projected = self.acked.clone();
+        self.predictions.invalidate();
     }
 
     /// A write failed while the thread is closed. The close rule (Node's `finishClose`: a close whose barrier did not land

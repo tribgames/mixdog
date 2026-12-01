@@ -12289,6 +12289,47 @@
       ],
       "type": "object"
     },
+    "ThreadPredictionCancelParams": {
+      "properties": {
+        "predictionId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "predictionId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadPredictionParams": {
+      "description": "One optional next-message suggestion for a newly completed turn. It never submits a turn.",
+      "properties": {
+        "afterTurnId": {
+          "type": "string"
+        },
+        "locale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "predictionId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "afterTurnId",
+        "predictionId",
+        "threadId"
+      ],
+      "type": "object"
+    },
     "ThreadPushNoticeParams": {
       "description": "Params of `thread/pushNotice`.",
       "properties": {
@@ -16327,6 +16368,52 @@
         },
         "params": {
           "$ref": "#/definitions/ThreadGetBranchMenuParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "An ephemeral composer suggestion; its model call holds no thread serialization queue.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/prediction"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadPredictionParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Cancels only the calling connection's named composer suggestion.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/prediction/cancel"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadPredictionCancelParams"
         }
       },
       "required": [

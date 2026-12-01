@@ -2865,6 +2865,7 @@ impl Rig {
             snapshots: self.snapshots.clone(),
             notices: self.notices.clone(),
             titles: None,
+            predictions: None,
             settings_changed: {
                 let changes = self.settings_changes.clone();
                 Arc::new(move |scope: &str| {

@@ -164,6 +164,7 @@ mod head_follow_tests;
 mod lifecycle;
 mod mutation;
 mod offload_prune;
+mod prediction;
 mod producer;
 mod project_move;
 #[cfg(test)]
@@ -1157,6 +1158,7 @@ pub(crate) type RecoveredRun = (String, super::seams::CrashedRows, Option<serde_
     reason = "Keep the established actor completion message and encoded record by value; boxing changes the mailbox representation and allocates on every encoded result"
 )]
 pub(crate) enum JobDone {
+    Predicted(Box<prediction::Finished>),
     /// A clear whose plan the gate held has ended ([`ClearHold`]): turns may start again.
     ClearSettled,
     /// The carry of a Project move the actor began ended ([`project_move`]).
@@ -1775,6 +1777,7 @@ pub(crate) struct SessionActor {
     /// The last completed run's id, stop reason and termination reason (`ask-turn-commit.mjs`): its `turn/completed`
     /// carries the two, which the run record does not keep.
     completed_reasons: Option<(String, Option<String>, Option<String>)>,
+    predictions: super::prediction::Predictions,
     /// A turn's input row facts are being read: it starts next, no other turn does.
     starting: bool,
     /// The starting turn is a completion wake (see [`Self::ask_lock_held`]).
@@ -2276,6 +2279,7 @@ impl SessionActor {
             settling_wake: false,
             agent_done: Vec::new(),
             completed_reasons: None,
+            predictions: Default::default(),
             starting: false,
             starting_wake: false,
             wake_handoffs: 0,
@@ -2580,6 +2584,7 @@ impl SessionActor {
     /// [`Self::accept_record`], answering the outbox entry the record took, for a view that stands on it
     /// ([`Self::accept_view_after`]).
     fn accept_record_entry(&mut self, record: Record, class: Class, display: Display, notes: Vec<Note>, effects: Vec<Effect>) -> u64 {
+        self.prediction_record(&record);
         let record = Arc::new(record);
         // Rows leave the model context with a compaction or a rewind; a call enters it with the assistant row that makes it.
         let rows_leave = matches!(&*record, Record::Compacted(_) | Record::Rewind(_));
@@ -3179,6 +3184,7 @@ impl SessionActor {
             JobDone::StopDurable { sid, result } => self.stop_durable(&sid, result),
             JobDone::RetryProvenance(wait) => self.retry_provenance_read(wait),
             JobDone::Replied { op, tx, result } => self.replied(op, tx, result),
+            JobDone::Predicted(finished) => self.prediction_finished(finished),
             JobDone::Compacted { id, op, tx, result, recover, requested } => self.compacted(id, op, tx, result, recover, requested),
             JobDone::CompactionEnded(id) => {
                 self.compactions = self.compactions.saturating_sub(1);
@@ -3900,6 +3906,9 @@ impl SessionActor {
             projected.apply(change, None);
         }
         projected.sections.workspace = super::thread_settings::with_project_move(projected.sections.workspace.take(), &projected.header);
+        if self.projected.history_rev != projected.history_rev {
+            self.predictions.invalidate();
+        }
         self.projected = projected;
     }
 
@@ -4363,6 +4372,7 @@ impl SessionActor {
             Ctl::CwdApplied { changed } => self.cwd_applied(changed),
             Ctl::Unsubscribed => self.try_unload(),
             Ctl::Closed(taken) => {
+                self.predictions.invalidate();
                 if let Some(titles) = &self.deps.titles {
                     titles.session_disposed(self.id.as_str());
                 }
@@ -4379,6 +4389,7 @@ impl SessionActor {
             }
             Ctl::Delete { abort, idle, guard, closed, mark, marked } => self.delete(&abort, idle, guard, closed, mark, marked),
             Ctl::Shutdown(done) => {
+                self.predictions.invalidate();
                 self.cell.close();
                 self.resumed_tools = None;
                 self.drain_held = false;

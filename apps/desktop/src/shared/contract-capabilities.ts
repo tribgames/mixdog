@@ -129,6 +129,9 @@ export const DESKTOP_CAPABILITIES = [
   // turn keeps running (never written to the transcript); `cancelSide()` aborts it.
   'askSide',
   'cancelSide',
+  // Transient suggestions for an explicitly addressed, completed turn. Never submit or persist their text.
+  'predictNextMessage',
+  'cancelNextMessagePrediction',
   'listPresets',
   'setModel',
   // setRoute({ provider, model, effort?, fast?, applyToCurrentSession, keepMainModel }): the picker's one route write

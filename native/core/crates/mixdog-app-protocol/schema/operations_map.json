@@ -4364,6 +4364,22 @@
     },
     {
       "list": "actions",
+      "name": "predictNextMessage",
+      "target": {
+        "kind": "method",
+        "target": "thread/prediction"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "cancelNextMessagePrediction",
+      "target": {
+        "kind": "method",
+        "target": "thread/prediction/cancel"
+      }
+    },
+    {
+      "list": "actions",
       "name": "authenticateProvider",
       "target": {
         "kind": "method",

@@ -37,6 +37,8 @@ function movePaletteIndex(
 }
 
 interface ComposerKeyboardOptions {
+  /** Copies a visible suggestion into an empty draft; never submits it. */
+  acceptPrediction?: () => boolean;
   draft: {
     value: string;
     set: Dispatch<SetStateAction<string>>;
@@ -126,6 +128,7 @@ export function useComposerKeyboard({
   runtime,
   ime,
   actions,
+  acceptPrediction,
 }: ComposerKeyboardOptions) {
   // A suggested command is not consent to replace a literal slash or path.
   // Only arrow navigation explicitly selects a candidate for Enter.
@@ -505,6 +508,24 @@ export function useComposerKeyboard({
       if (navigateSlashPalette(event)) return;
       if (navigateMentionPalette(event)) return;
       if (navigateSkillMentionPalette(event)) return;
+      if (
+        !selector.open &&
+        !slash.open &&
+        !mention.open &&
+        !skillMention.open &&
+        (event.key === 'Tab' || event.key === 'ArrowRight') &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.repeat &&
+        event.currentTarget.value === '' &&
+        event.currentTarget.selectionStart === event.currentTarget.selectionEnd &&
+        acceptPrediction?.()
+      ) {
+        event.preventDefault();
+        return;
+      }
       if (event.key === 'Escape') {
         handleEscape(event);
         return;
@@ -519,6 +540,7 @@ export function useComposerKeyboard({
     },
     [
       actions,
+      acceptPrediction,
       draft,
       handleEscape,
       ime,
@@ -529,6 +551,10 @@ export function useComposerKeyboard({
       navigateSkillMentionPalette,
       navigateSlashPalette,
       runtime,
+      selector.open,
+      slash.open,
+      mention.open,
+      skillMention.open,
     ]
   );
 

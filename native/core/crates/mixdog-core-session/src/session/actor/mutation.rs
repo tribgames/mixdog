@@ -310,6 +310,9 @@ impl SessionActor {
                 Err(error) => fail(error, tx, &mut self.ops),
             };
         }
+        if matches!(req.method.as_str(), "thread/prediction" | "thread/prediction/cancel") {
+            return self.prediction(req, tx);
+        }
         if super::super::turn_ops::is_actor_method(req.method.as_str()) {
             return self.turn_op(req, tx);
         }
@@ -515,6 +518,7 @@ impl SessionActor {
     }
 
     pub(super) fn turn_start(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
+        self.predictions.invalidate();
         let mut params: TurnStartParams = parse(&req.params, "TurnStartParams")?;
         mixdog_app_protocol::boundary::validate::normalize::turn_input(&mut params.input);
         // An owner's retry of a submission a user Stop froze is not a new user action: it never runs that work again.

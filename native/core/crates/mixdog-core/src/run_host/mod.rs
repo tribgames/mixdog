@@ -108,6 +108,7 @@ mod offload_prune_behaviour_tests;
 pub mod pool_inputs;
 #[cfg(test)]
 mod pool_store_tests;
+pub mod prediction_completion;
 #[cfg(test)]
 mod presend_goal_reminder_tests;
 pub mod prompt_rebuild;

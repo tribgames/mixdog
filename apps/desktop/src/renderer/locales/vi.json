@@ -6784,5 +6784,9 @@
   "Zoom options": "Tùy chọn thu phóng",
   "Zoom out": "Thu nhỏ",
   "Zoom Out": "Thu nhỏ",
-  "Zoom to {{value0}}%": "Thu phóng về {{value0}}%"
+  "Zoom to {{value0}}%": "Thu phóng về {{value0}}%",
+  "Composer predictions": "Gợi ý tin nhắn",
+  "Suggest your next message after a reply. Uses the enabled Maintainer model configured in Agents.": "Gợi ý tin nhắn tiếp theo sau câu trả lời. Sử dụng mô hình Maintainer đã được cấu hình và bật trong Agent.",
+  "Accept suggested message": "Chấp nhận tin nhắn gợi ý",
+  "Tab or → to accept": "Tab hoặc → để chấp nhận"
 }

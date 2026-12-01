@@ -67,3 +67,6 @@ html[data-mixdog-ios-web] .studio-composer textarea {
   /* The zoom floor; a larger chat text size still grows the composer. */
   font-size: max(16px, var(--mx-font-body)) !important;
 }
+html[data-mixdog-ios-web] .composer .composer-prediction {
+  font-size: max(16px, var(--mx-font-body)) !important;
+}

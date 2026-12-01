@@ -2523,6 +2523,9 @@ html form.composer.composer[data-card] textarea {
   min-height: 44px;
   padding: 10px var(--composer-text-inset);
 }
+html form.composer.composer[data-card] .composer-prediction {
+  padding: 10px var(--composer-text-inset);
+}
 html form.composer.composer[data-card] > .composer-footer {
   position: relative;
   display: flex;
@@ -3450,6 +3453,52 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
 }
 .composer-text-field > textarea {
   position: relative;
+}
+.composer-text-field.has-prediction {
+  display: grid;
+}
+.composer-text-field.has-prediction > textarea,
+.composer-prediction {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.composer-prediction {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: 180px;
+  z-index: 1;
+  padding: 6px var(--composer-text-inset) 2px;
+  color: var(--mx-text-soft);
+  font-family: var(--mx-font-prose);
+  font-size: var(--mx-font-body);
+  font-weight: var(--mx-weight-body);
+  line-height: var(--mx-line-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
+}
+.composer-prediction > span {
+  min-height: 0;
+  overflow: hidden;
+}
+.composer-prediction button {
+  display: block;
+  align-self: flex-start;
+  flex-shrink: 0;
+  min-height: 24px;
+  padding: 0;
+  color: var(--mx-text-soft);
+  font-size: var(--mx-font-meta);
+  background: none;
+  border: 0;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.composer-prediction button:focus-visible {
+  outline: 2px solid var(--mx-text-accent);
+  outline-offset: 2px;
 }
 .composer-skill-highlight {
   position: absolute;

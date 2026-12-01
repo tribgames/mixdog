@@ -115,6 +115,8 @@ export const SESSION_READ_ACTIONS = Object.freeze([
 ]);
 
 export const SESSION_CONFIGURE_ACTIONS = Object.freeze([
+  'predictNextMessage',
+  'cancelNextMessagePrediction',
   'addHookRule',
   'addMcpServer',
   'addConnectorAccount',

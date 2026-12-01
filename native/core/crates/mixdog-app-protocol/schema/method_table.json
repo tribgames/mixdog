@@ -1347,6 +1347,46 @@
     },
     {
       "class": "C2",
+      "method": "thread/prediction",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::thread::ThreadPredictionParams",
+      "result": "v2::thread::ThreadPredictionResponse",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "thread/prediction/cancel",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::thread::ThreadPredictionCancelParams",
+      "result": "v2::feed::EmptyResult",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
       "method": "thread/askSide",
       "mutation": {
         "domain": "thread",

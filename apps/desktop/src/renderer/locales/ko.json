@@ -6785,5 +6785,9 @@
   "Zoom options": "확대/축소 옵션",
   "Zoom out": "축소",
   "Zoom Out": "축소",
-  "Zoom to {{value0}}%": "{{value0}}%로 확대/축소"
+  "Zoom to {{value0}}%": "{{value0}}%로 확대/축소",
+  "Composer predictions": "입력창 메시지 예측",
+  "Suggest your next message after a reply. Uses the enabled Maintainer model configured in Agents.": "답변이 끝나면 다음 메시지를 제안합니다. 에이전트에서 설정하고 활성화한 Maintainer 모델을 사용합니다.",
+  "Accept suggested message": "제안 메시지 수락",
+  "Tab or → to accept": "Tab 또는 →로 수락"
 }

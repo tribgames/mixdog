@@ -4,6 +4,104 @@ import { createRemoteCallQueue, runQueued } from './remote-protocol-queue.ts';
 
 const deferred = () => Promise.withResolvers();
 
+test('a prediction never holds its cancel or a new message behind the model response', async () => {
+  const connection = {};
+  const started = deferred();
+  const finish = deferred();
+  const seen = [];
+  const prediction = runQueued(
+    connection,
+    'invokeCapability',
+    [
+      {
+        capability: 'predictNextMessage',
+        sessionId: 's',
+        args: ['turn', 'prediction'],
+      },
+    ],
+    async () => {
+      seen.push('predict');
+      started.resolve();
+      await finish.promise;
+    }
+  );
+  await started.promise;
+  try {
+    await runQueued(
+      connection,
+      'invokeCapability',
+      [
+        {
+          capability: 'cancelNextMessagePrediction',
+          sessionId: 's',
+          args: ['prediction'],
+        },
+      ],
+      async () => {
+        seen.push('cancel');
+      }
+    );
+    await runQueued(connection, 'submitToSession', ['s', { text: 'My own words' }], async () => {
+      seen.push('submit');
+    });
+    assert.deepEqual(seen, ['predict', 'cancel', 'submit']);
+  } finally {
+    finish.resolve();
+    await prediction;
+  }
+});
+
+test('cancel withdraws only the matching queued prediction, without invoking it', async () => {
+  const connection = {};
+  const started = deferred();
+  const finish = deferred();
+  let running = 0;
+  const ask = (id, task) =>
+    runQueued(
+      connection,
+      'invokeCapability',
+      [
+        {
+          capability: 'predictNextMessage',
+          sessionId: 's',
+          args: ['turn', id],
+        },
+      ],
+      task
+    );
+  const occupying = ['one', 'two'].map((id) =>
+    ask(id, async () => {
+      if (++running === 2) started.resolve();
+      await finish.promise;
+    })
+  );
+  await started.promise;
+  let invoked = false;
+  const queued = ask('three', async () => {
+    invoked = true;
+  });
+  const rejected = assert.rejects(queued, /Message prediction canceled/);
+  try {
+    await runQueued(
+      connection,
+      'invokeCapability',
+      [
+        {
+          capability: 'cancelNextMessagePrediction',
+          sessionId: 's',
+          args: ['three'],
+        },
+      ],
+      async () => {}
+    );
+    await rejected;
+    assert.equal(invoked, false);
+  } finally {
+    finish.resolve();
+    await Promise.all(occupying);
+  }
+});
+
 test('terminal input bypasses unrelated work while terminal lifecycle stays ordered', async () => {
   const queue = createRemoteCallQueue();
   const unrelated = deferred();

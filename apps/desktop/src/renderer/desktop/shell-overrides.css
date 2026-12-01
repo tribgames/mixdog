@@ -97,6 +97,9 @@
     min-height: 72px;
     padding: 14px 16px 10px;
   }
+  .composer .composer-prediction {
+    padding: 14px 16px 10px;
+  }
   .composer-footer {
     height: 48px;
   }

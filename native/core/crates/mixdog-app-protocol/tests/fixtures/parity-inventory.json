@@ -546,6 +546,8 @@
   "agentControl",
   "appendRoomRows",
   "askSide",
+  "predictNextMessage",
+  "cancelNextMessagePrediction",
   "authenticateProvider",
   "beginOAuthProviderLogin",
   "beginMcpOAuthLogin",

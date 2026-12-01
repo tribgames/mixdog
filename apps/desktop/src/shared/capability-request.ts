@@ -59,6 +59,15 @@ export const TURN_REVIEW_CAPABILITY_ARITY = {
 } as const;
 
 export function validateTurnCapabilityArgs(capability: string, args: readonly unknown[]): void {
+  if (capability === 'predictNextMessage') {
+    requiredString(args[0], 'afterTurnId', 512);
+    requiredString(args[1], 'predictionId', 128);
+    if (args[2] !== undefined) {
+      const locale = requiredString(args[2], 'locale', 35);
+      if (!/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(locale)) throw new TypeError('locale is invalid.');
+    }
+  }
+  if (capability === 'cancelNextMessagePrediction') requiredString(args[0], 'predictionId', 128);
   // A /btw side question: one non-empty question text.
   if (capability === 'askSide') requiredString(args[0], 'side question', MAX_PROMPT_LENGTH);
   if (capability === 'getTurnReviewDiff' && args[0] !== undefined) {

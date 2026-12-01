@@ -848,6 +848,15 @@ html:not([data-mixdog-mobile-tabs]) .studio-dock {
   max-height: calc(5 * var(--mx-line-body, 24px) + 2 * var(--mx-composer-pad-y));
   padding: var(--mx-composer-pad-y) 6px;
 }
+:is(
+    .composer[data-chat-mode="agent"],
+    html:not([data-mixdog-mobile-tabs]) .composer,
+    html[data-mixdog-mobile-tabs] .composer
+  )
+  .composer-prediction {
+  --mx-composer-pad-y: clamp(0px, calc((42px - var(--mx-line-body, 24px)) / 2), 9px);
+  padding: var(--mx-composer-pad-y) 6px;
+}
 /* The + and the send/stop disc are the coding composer's own buttons at
    their own size (15-composer.css, 23-route-editor.css); only their place
    changes: bottom-aligned, the same inset from the pill's edges, so a
@@ -912,5 +921,8 @@ html[data-mixdog-mobile-tabs] .composer.composer {
 }
 html[data-mixdog-mobile-tabs] .composer.composer textarea {
   min-height: 56px;
+  padding: 16px 6px;
+}
+html[data-mixdog-mobile-tabs] .composer.composer .composer-prediction {
   padding: 16px 6px;
 }

@@ -325,19 +325,38 @@ impl AgentAsk for AgentQuestion {
         use mixdog_core_session::session::Clock as _;
         let now_ms = Arc::new(|| mixdog_core_session::session::SystemClock.now_ms());
         let answered = crate::runs::ask_once(&self.agents, &self.preset, model, system, prompt, now_ms).await?;
-        let input_excludes_cache = answered.usage.as_ref().is_some_and(crate::surface::input_excludes_cache);
-        Ok(AgentAnswer {
-            text: answered.text,
-            stop_reason: answered.stop_reason,
-            usage: answered.usage.map(|usage| mixdog_core_api::domain::provider::Usage {
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cache_read_tokens: usage.cached_read_tokens,
-                reasoning_tokens: usage.thought_tokens,
-                ..Default::default()
-            }),
-            input_excludes_cache,
-        })
+        Ok(question_answer(answered))
+    }
+
+    async fn ask_text_only(&self, model: &str, system: &str, prompt: &str) -> Result<AgentAnswer, String> {
+        use mixdog_core_session::session::Clock as _;
+        let preset = text_only_preset(&self.preset)?;
+        let now_ms = Arc::new(|| mixdog_core_session::session::SystemClock.now_ms());
+        let answered = crate::runs::ask_once(&self.agents, &preset, model, system, prompt, now_ms).await?;
+        Ok(question_answer(answered))
+    }
+}
+
+fn text_only_preset(preset: &AgentPreset) -> Result<AgentPreset, String> {
+    // AgentFile disables the CLI's tools only when the session is handed Mixdog's tools; a question hands it none.
+    let mut question = preset.clone();
+    let Some(crate::preset::OwnToolsOff::SessionMeta(meta)) = &mut question.own_tools_off else {
+        return Err(format!("ACP provider \"{}\" cannot enforce a tool-free one-shot request", preset.provider));
+    };
+    meta.eager_mcp_servers.clear();
+    question.quirks.fs_read_text_file = false;
+    question.quirks.append_tool_guidance = false;
+    question.quirks.replies_without_prompt = false;
+    Ok(question)
+}
+
+fn question_answer(answered: crate::runs::Answered) -> AgentAnswer {
+    let input_excludes_cache = answered.usage.as_ref().is_some_and(crate::surface::input_excludes_cache);
+    AgentAnswer {
+        text: answered.text,
+        stop_reason: answered.stop_reason,
+        usage: answered.usage.as_ref().map(crate::surface::provider_usage),
+        input_excludes_cache,
     }
 }
 
@@ -565,6 +584,66 @@ mod tests {
     use crate::preset::{AgentPreset, builtin};
     use crate::session::{AgentModel, Models, Program};
     use crate::upkeep::Slot;
+
+    #[test]
+    fn one_shot_answer_preserves_reported_usage_for_accounting() {
+        let answer = question_answer(crate::runs::Answered {
+            text: "Show me an example.".into(),
+            stop_reason: Some("end_turn".into()),
+            usage: Some(crate::surface::TurnUsage {
+                input_tokens: 200,
+                output_tokens: 100,
+                cached_read_tokens: 800,
+                cached_write_tokens: 300,
+                thought_tokens: Some(50),
+                total_tokens: Some(1450),
+                context: Some(crate::session::ContextUse { used: 9606, size: 32768 }),
+                cost: mixdog_core_api::domain::provider::UsdTicks::from_usd(0.025),
+                ..Default::default()
+            }),
+        });
+        assert_eq!(answer.text, "Show me an example.");
+        assert_eq!(answer.stop_reason.as_deref(), Some("end_turn"));
+        assert!(answer.input_excludes_cache);
+        let usage = answer.usage.unwrap();
+        assert_eq!((usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens), (200, 100, 800, 300));
+        assert_eq!(usage.reasoning_tokens, Some(50));
+        assert_eq!(usage.cost, mixdog_core_api::domain::provider::UsdTicks::from_usd(0.025));
+        assert_eq!(usage.raw, Some(json!({ "input_tokens_scope": "turn", "context_tokens": 9606 })));
+        assert!(question_answer(crate::runs::Answered::default()).usage.is_none());
+    }
+
+    #[test]
+    fn text_only_questions_keep_builtin_tools_disabled_and_close_client_surfaces() {
+        let mut preset = builtin().into_iter().find(|preset| preset.id == "antigravity").unwrap();
+        preset.quirks.fs_read_text_file = true;
+        preset.quirks.append_tool_guidance = true;
+        preset.quirks.replies_without_prompt = true;
+        let question = text_only_preset(&preset).unwrap();
+        let Some(crate::preset::OwnToolsOff::SessionMeta(meta)) = &question.own_tools_off else { panic!("session tool policy") };
+        for tool in ["run_command", "view_file", "edit_file", "search_web", "generate_image", "schedule"] {
+            assert!(meta.disabled_tools.iter().any(|disabled| disabled == tool), "{tool} must stay disabled");
+        }
+        assert!(meta.eager_mcp_servers.is_empty());
+        assert!(!question.quirks.fs_read_text_file);
+        assert!(!question.quirks.append_tool_guidance);
+        assert!(!question.quirks.replies_without_prompt);
+        assert!(preset.quirks.fs_read_text_file && preset.quirks.append_tool_guidance && preset.quirks.replies_without_prompt);
+    }
+
+    #[tokio::test]
+    async fn text_only_questions_refuse_unsupported_presets_before_agent_readiness() {
+        let cli = builtin().into_iter().find(|preset| preset.id == "antigravity-cli").unwrap();
+        let mut without_policy = cli.clone();
+        without_policy.own_tools_off = None;
+        let (_dir, agents) = build_agents(vec![cli.clone()], Arc::new(AtomicBool::new(false)));
+        for preset in [cli, without_policy] {
+            let question = AgentQuestion { agents: agents.clone(), preset };
+            let error = question.ask_text_only("default", "Return plain text", "Next message?").await.unwrap_err();
+            assert!(error.contains("cannot enforce a tool-free one-shot request"), "{error}");
+        }
+        assert!(lock(&agents.slots).is_empty());
+    }
 
     #[derive(Default)]
     struct NoRefusals;

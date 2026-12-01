@@ -130,6 +130,37 @@ function recordingLane(answer = async () => ({ ok: true })) {
   const replace = () => void newClient(); // a reopen: another client, which holds nothing of the old one's
   return { calls, all, states, world, emit, replace, link, lane: createCapabilityLane({ protocol }) };
 }
+
+test('an addressed composer prediction does not hold its cancel behind the model reply', {
+  timeout: 2_000,
+}, async () => {
+  const started = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const reply = { threadId: 'sess_predict', afterTurnId: 'turn:u1', predictionId: 'prediction_1', text: null };
+  const { lane, calls, world } = recordingLane(async (method) => {
+    if (method === 'thread/prediction') {
+      started.resolve();
+      return answer.promise;
+    }
+    assert.equal(method, 'thread/prediction/cancel');
+    return {};
+  });
+  const pending = lane.invoke('predictNextMessage', ['turn:u1', 'prediction_1', 'ko'], 'sess_predict');
+  await started.promise;
+  const cancelled = await lane.invoke('cancelNextMessagePrediction', ['prediction_1'], 'sess_predict');
+  assert.deepEqual(cancelled.value, {});
+  assert.deepEqual(calls, [
+    {
+      method: 'thread/prediction',
+      params: { threadId: 'sess_predict', afterTurnId: 'turn:u1', predictionId: 'prediction_1', locale: 'ko' },
+    },
+    { method: 'thread/prediction/cancel', params: { threadId: 'sess_predict', predictionId: 'prediction_1' } },
+  ]);
+  assert.equal(world.starts, 0, 'a prediction uses its conversation, not an implicit control thread');
+  answer.resolve(reply);
+  assert.deepEqual((await pending).value, reply);
+});
+
 // The 14 `mcp/*` actions: `[capability, positional args, params without threadId]`. The names are the fields of the
 // Rust `Mcp*Params` structs in declared order (`v2/params.rs`).
 const SERVER = { name: 'x', url: 'http://127.0.0.1:9/mcp' };

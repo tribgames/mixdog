@@ -25,6 +25,37 @@ use super::feed::ResumeWindow;
 use super::feed::Subscription;
 use super::feed::ThreadResumePosition;
 
+/// One optional next-message suggestion for a newly completed turn. It never submits a turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct ThreadPredictionParams {
+    pub thread_id: ThreadId,
+    pub after_turn_id: TurnId,
+    pub prediction_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadPredictionResponse {
+    pub thread_id: ThreadId,
+    pub after_turn_id: TurnId,
+    pub prediction_id: String,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadPredictionCancelParams {
+    pub thread_id: ThreadId,
+    pub prediction_id: String,
+}
+
 macro_rules! has_op_id {
     ($($ty:ty),* $(,)?) => {$(
         impl crate::common::HasOpId for $ty {

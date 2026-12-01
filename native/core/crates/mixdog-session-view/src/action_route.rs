@@ -96,6 +96,8 @@ fn namespace_of() -> &'static HashMap<&'static str, &'static str> {
 
 /// The actions whose method or params are not the verbatim form, in the order `resolve_action` checks them.
 const OVERRIDES: &[&str] = &[
+    "predictNextMessage",
+    "cancelNextMessagePrediction",
     "clear",
     "compact",
     "rewindToItem",
@@ -194,6 +196,11 @@ fn request(method: &str, params: Value) -> Option<Resolved> {
 fn override_of(action: &str, args: &[Value], ctx: &RouteContext<'_>) -> Option<Resolved> {
     let thread = thread_value(ctx);
     match action {
+        "predictNextMessage" => request(
+            "thread/prediction",
+            defined(vec![("threadId", thread), ("afterTurnId", arg(args, 0)), ("predictionId", arg(args, 1)), ("locale", arg(args, 2))]),
+        ),
+        "cancelNextMessagePrediction" => request("thread/prediction/cancel", defined(vec![("threadId", thread), ("predictionId", arg(args, 0))])),
         "clear" => request("thread/clear", defined(vec![("threadId", thread)])),
         "compact" => request("thread/compact/start", defined(vec![("threadId", thread), ("options", arg(args, 0))])),
         "rewindToItem" => {
@@ -251,6 +258,17 @@ mod tests {
 
     const BOUND: RouteContext<'static> = RouteContext { thread_id: Some("t1") };
     const UNBOUND: RouteContext<'static> = RouteContext { thread_id: None };
+
+    #[test]
+    fn composer_prediction_actions_keep_their_turn_and_cancellation_identity() {
+        let r = resolve_action("predictNextMessage", &[json!("turn1"), json!("p1"), json!("ko")], &BOUND).unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.params),
+            ("thread/prediction", json!({ "threadId": "t1", "afterTurnId": "turn1", "predictionId": "p1", "locale": "ko" }))
+        );
+        let r = resolve_action("cancelNextMessagePrediction", &[json!("p1")], &BOUND).unwrap();
+        assert_eq!((r.method.as_str(), r.params), ("thread/prediction/cancel", json!({ "threadId": "t1", "predictionId": "p1" })));
+    }
 
     #[test]
     fn verbatim_action_takes_the_params_names_in_declared_order() {

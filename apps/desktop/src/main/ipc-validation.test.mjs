@@ -122,6 +122,39 @@ test('immediate resume validates its addressed session and turn at the desktop b
   );
 });
 
+test('composer predictions address a session and a completed turn without accepting a prompt payload', () => {
+  const predict = {
+    capability: 'predictNextMessage',
+    sessionId: 'sess_predict',
+    args: ['turn:u1', 'prediction_1'],
+  };
+  assert.deepEqual(requiredDesktopCapabilityRequest(predict), predict);
+  const localized = { ...predict, args: [...predict.args, 'ko'] };
+  assert.deepEqual(requiredDesktopCapabilityRequest(localized), localized);
+  const cancel = {
+    capability: 'cancelNextMessagePrediction',
+    sessionId: 'sess_predict',
+    args: ['prediction_1'],
+  };
+  assert.deepEqual(requiredDesktopCapabilityRequest(cancel), cancel);
+  for (const request of [predict, cancel]) {
+    const { sessionId, ...unaddressed } = request;
+    assert.throws(() => requiredDesktopCapabilityRequest(unaddressed), TypeError);
+    assert.throws(() => requiredDesktopCapabilityRequest({ ...request, sessionId: '' }), TypeError);
+    assert.throws(() => requiredDesktopCapabilityRequest({ ...request, args: [] }), TypeError);
+  }
+  for (const args of [
+    ['turn:u1'],
+    ['', 'prediction_1'],
+    ['turn:u1', ''],
+    ['turn:u1', 'prediction_1', 7],
+    ['turn:u1', 'prediction_1', 'ko', 'client-supplied conversation'],
+  ]) {
+    assert.throws(() => requiredDesktopCapabilityRequest({ ...predict, args }), TypeError);
+  }
+  assert.throws(() => requiredDesktopCapabilityRequest({ ...cancel, args: ['prediction_1', 'other'] }), TypeError);
+});
+
 test('a custom provider key save needs the exact custom provider id and a bounded key', () => {
   const id = 'custom-0d6f3d4e-8c55-4a43-9b3e-6a8f6c3f1b10';
   const request = { capability: 'saveCustomProviderKey', args: [id, 'sk-live-0123'] };

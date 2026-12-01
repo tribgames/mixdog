@@ -6784,5 +6784,9 @@
   "Zoom options": "缩放选项",
   "Zoom out": "缩小",
   "Zoom Out": "缩小",
-  "Zoom to {{value0}}%": "缩放到 {{value0}}%"
+  "Zoom to {{value0}}%": "缩放到 {{value0}}%",
+  "Composer predictions": "输入框消息预测",
+  "Suggest your next message after a reply. Uses the enabled Maintainer model configured in Agents.": "回复完成后建议下一条消息。使用在“代理”中配置并启用的 Maintainer 模型。",
+  "Accept suggested message": "接受建议消息",
+  "Tab or → to accept": "按 Tab 或 → 接受"
 }

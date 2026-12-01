@@ -6,6 +6,14 @@ const withDefined = (params) => Object.fromEntries(Object.entries(params).filter
 const object = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
 
 export const ACTION_OVERRIDES = Object.freeze({
+  predictNextMessage: ([afterTurnId, predictionId, locale], { threadId }) => ({
+    method: 'thread/prediction',
+    params: withDefined({ threadId, afterTurnId, predictionId, locale }),
+  }),
+  cancelNextMessagePrediction: ([predictionId], { threadId }) => ({
+    method: 'thread/prediction/cancel',
+    params: { threadId, predictionId },
+  }),
   clear: (_args, { threadId }) => ({ method: 'thread/clear', params: { threadId } }),
   compact: ([options], { threadId }) => ({
     method: 'thread/compact/start',
@@ -79,6 +87,8 @@ export const ACTION_OVERRIDES = Object.freeze({
  * - `none`: the request carries no thread.
  */
 export const OVERRIDE_THREAD_SOURCE = Object.freeze({
+  predictNextMessage: 'session',
+  cancelNextMessagePrediction: 'session',
   clear: 'session',
   compact: 'session',
   rewindToItem: 'session',

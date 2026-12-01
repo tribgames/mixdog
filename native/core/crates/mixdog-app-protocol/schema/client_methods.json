@@ -19885,6 +19885,72 @@
       ],
       "type": "object"
     },
+    "ThreadPredictionCancelParams": {
+      "properties": {
+        "predictionId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "predictionId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadPredictionParams": {
+      "description": "One optional next-message suggestion for a newly completed turn. It never submits a turn.",
+      "properties": {
+        "afterTurnId": {
+          "type": "string"
+        },
+        "locale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "predictionId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "afterTurnId",
+        "predictionId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadPredictionResponse": {
+      "properties": {
+        "afterTurnId": {
+          "type": "string"
+        },
+        "predictionId": {
+          "type": "string"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "afterTurnId",
+        "predictionId",
+        "threadId"
+      ],
+      "type": "object"
+    },
     "ThreadPushNoticeParams": {
       "description": "Params of `thread/pushNotice`.",
       "properties": {
@@ -27521,6 +27587,22 @@
         "$ref": "#/definitions/ThreadNameSetParams"
       },
       "result": true
+    },
+    "thread/prediction": {
+      "params": {
+        "$ref": "#/definitions/ThreadPredictionParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ThreadPredictionResponse"
+      }
+    },
+    "thread/prediction/cancel": {
+      "params": {
+        "$ref": "#/definitions/ThreadPredictionCancelParams"
+      },
+      "result": {
+        "$ref": "#/definitions/EmptyResult"
+      }
     },
     "thread/pushNotice": {
       "params": {
