@@ -441,10 +441,13 @@ export function ModelCatalog({
     if (!coarsePointer()) search.current?.focus({ preventScroll: true });
     modelList.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'center' });
   }, [active]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: query is a deliberate trigger; a new filter resets the list scroll.
+  // A new filter starts the list at its top; opening keeps the selected row in view.
+  const filteredBy = useRef(query);
   useEffect(() => {
-    if (active && modelList.current) modelList.current.scrollTop = 0;
-  }, [active, query]);
+    if (filteredBy.current === query) return;
+    filteredBy.current = query;
+    if (modelList.current) modelList.current.scrollTop = 0;
+  }, [query]);
 
   const resolveProviderLabel = useCallback(
     (id: string) => resolveProviderDisplayName(id, providerNames),
@@ -583,7 +586,16 @@ export function ModelCatalog({
               onOpenModelManagement={onOpenModelManagement}
               onOpenProviders={onOpenProviders}
             />
-            <div ref={modelList} className="model-list" role="listbox" aria-label={t('Available models')}>
+            <div
+              ref={modelList}
+              className="model-list"
+              role="listbox"
+              aria-label={t('Available models')}
+              // A press of the wheel starts the browser's pan scrolling, which moves the list with the pointer.
+              onMouseDown={(event) => {
+                if (event.button === 1) event.preventDefault();
+              }}
+            >
               {catalogError && <ErrorNotice error={catalogError} role="status" />}
               {providerSetupError && (
                 <p className="model-notice" role="status">
