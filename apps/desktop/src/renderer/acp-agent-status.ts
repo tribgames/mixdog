@@ -111,18 +111,19 @@ export interface AcpAgentGroup {
   members: AcpAgentStatus[];
   /** Every member that runs on this computer, in the core's order. */
   usable: AcpAgentStatus[];
-  /** True only when every usable member is ready (connected). */
+  /** True only when every usable member is ready, a later one with no models for the account included. */
   connected: boolean;
 }
 
 const UNDER_WAY: ReadonlySet<AcpAgentState> = new Set<AcpAgentState>(['installing', 'updating', 'checking']);
 
 /** The members are the agent's steps in the core's order: the row tells the work under way, else the first step that
- *  is not ready, the steps after it waiting on it; it is ready when every step is. */
+ *  is not ready, the steps after it waiting on it; it is ready when every step is. A later step that is ready with no
+ *  models is done: the account has none of that step's models, and the agent runs on the others. */
 function tellingMember(usable: AcpAgentStatus[]): AcpAgentStatus | undefined {
   return (
     usable.find((member) => UNDER_WAY.has(member.state)) ??
-    usable.find((member) => member.state !== 'ready') ??
+    usable.find((member, at) => member.state !== 'ready' && !(at > 0 && member.state === 'noModels')) ??
     usable[0]
   );
 }

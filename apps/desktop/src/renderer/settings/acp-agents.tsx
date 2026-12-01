@@ -107,7 +107,7 @@ export function acpAgentWords(agent: AcpAgentStatus): { status: string; tone: Ex
       return {
         status: t('No models'),
         tone: 'danger',
-        description: t('{{name}} is ready but reported no models to run.', values),
+        description: t('No models are available.'),
       };
     case 'checking':
       return {
@@ -155,8 +155,8 @@ function signInStepTitle(member: AcpAgentStatus): string {
 
 /** Each Antigravity preset's state as its step of connecting the agent, the official server's (Gemini) first. */
 const CONNECT_STEPS: Readonly<Record<string, (description: string) => string>> = {
-  'acp-antigravity': (description) => t('Step 1 of 2, Gemini models: {{description}}', { description }),
-  'acp-antigravity-cli': (description) => t('Step 2 of 2, Claude and GPT models: {{description}}', { description }),
+  'acp-antigravity': (description) => t('Gemini: {{description}}', { description }),
+  'acp-antigravity-cli': (description) => t('Claude and GPT: {{description}}', { description }),
 };
 
 /** Why a sign-in step closed before it was done, in the words its flow left; empty for one that completed. */
@@ -521,8 +521,8 @@ function AcpAgentRow({
       primary
     );
   };
-  // Antigravity counts as connected only when every usable member is signed in and reports its models; short of that
-  // the group stays as one row guiding the user through the first step not done.
+  // Antigravity counts as connected only when every usable member is signed in and the first reports its models; short
+  // of that the group stays as one row guiding the user through the first step not done.
   const usageProviders = [...group.usable].reverse().map((member) => member.provider);
   return (
     <>

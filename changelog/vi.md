@@ -20,6 +20,7 @@ Bản phát hành này chia sẻ thứ tự thanh bên Phiên giữa máy tính 
 - Sửa lỗi `/resume` trong terminal không mở cuộc trò chuyện đã chọn và việc thoát terminal mất hơn 2,5 giây (#452).
 - Sửa lỗi các tùy chọn của thanh Mức dùng, như phần trăm và số ô, bị đặt lại về mặc định sau khi khởi động lại ứng dụng máy tính (#451).
 - Sửa lỗi mọi lượt tìm kiếm web đều thất bại khi được định tuyến tới Antigravity (#453).
+- Sửa lỗi Antigravity hiển thị "Không có mô hình" đối với tài khoản Google chỉ có các mô hình Gemini (#454).
 - Sửa lỗi tin nhắn gửi từ điện thoại không được gửi đi cho đến khi bạn quay lại ứng dụng nếu bạn rời khỏi ứng dụng ngay sau khi gửi (#427).
 - Sửa lỗi nhánh hiển thị cho một dự án trên máy Mac vẫn giữ nguyên nhánh cũ sau hai lần chuyển nhánh liên tiếp nhanh chóng.
 - Sửa lỗi nút micro biến mất khỏi ô nhập tin nhắn trên máy tính và điện thoại sau khi cập nhật đối với những người đã cài đặt tính năng phiên âm giọng nói trước đó.

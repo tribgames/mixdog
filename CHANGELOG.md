@@ -21,6 +21,7 @@ This release shares the Sessions sidebar order between the desktop and the phone
 - Fixed `/resume` in the terminal not opening the chosen chat, and quitting the terminal taking more than 2.5 seconds (#452).
 - Fixed the Usage rail options, such as the percentage and the number of slots, resetting to their defaults after the desktop app was restarted (#451).
 - Fixed every web search failing when routed to Antigravity (#453).
+- Fixed Antigravity showing "No models" for a Google account that has Gemini models only (#454).
 - Fixed a message sent from the phone not being delivered until you returned to the app if you left right after sending (#427).
 - Fixed the branch shown for a project on a Mac staying on the old one after switching branches twice in quick succession.
 - Fixed the microphone button disappearing from the message box, on the desktop and the phone, after an update for those who had installed voice transcription earlier.
