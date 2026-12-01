@@ -420,16 +420,21 @@ impl Retained {
         Self { entry, spec, freeform, handler: None, late: None }
     }
 
-    /// The tool as its server has it once the scope's first connect settled; `None` when the call was cancelled
-    /// meanwhile or the server is not connected after it.
-    async fn late_tool(&self, cancel: &CancellationToken) -> Option<Arc<dyn Tool>> {
-        let late = self.late.as_ref()?;
+    /// Whether the tool's server connected while the call waited for the scope's first connect. `false`: the call was
+    /// cancelled meanwhile, the server is not connected after it, or it was connected before (the session holds no
+    /// handler for another reason, which no wait changes).
+    async fn connected_late(&self, cancel: &CancellationToken) -> bool {
+        let Some(late) = &self.late else { return false };
+        let connected = || late.mcp.tools(late.scope.as_deref(), &late.cwd).iter().any(|tool| name(tool) == self.spec.name);
+        if connected() {
+            return false;
+        }
         tokio::select! {
             biased;
-            () = cancel.cancelled() => return None,
+            () = cancel.cancelled() => return false,
             () = late.mcp.settled(late.scope.as_deref()) => {}
         }
-        late.mcp.tools(late.scope.as_deref(), &late.cwd).into_iter().find(|tool| name(tool) == self.spec.name)
+        connected()
     }
 
     fn with_handler(mut self, handler: Option<Arc<dyn Tool>>) -> Self {
@@ -510,18 +515,17 @@ impl Tool for Retained {
         if let Some(tool) = &self.handler {
             return tool.call(ctx, args).await;
         }
-        let Some(tool) = self.late_tool(&ctx.cancel).await else { return Err(self.refusal()) };
-        // The call was let through with no tool to classify it: one the tool classifies as outbound is not run on
-        // that judgement, and the next request holds the connected tool.
-        if tool.outbound_kind(&args).is_some() {
-            let name = &self.spec.name;
-            let reason = format!("the MCP server of {name} connected just now");
-            return Err(mixdog_core_api::domain::tool::ToolError::new(
-                mixdog_core_api::domain::tool::ToolErrorCode::Unavailable { capability: "mcp".to_owned(), reason: reason.clone() },
-                format!("Error: tool \"{name}\" was not run: {reason}. Call it again."),
-            ));
+        if !self.connected_late(&ctx.cancel).await {
+            return Err(self.refusal());
         }
-        tool.call(ctx, args).await
+        // The call was judged with no connected tool (its permissions, its account, what it sends out): it is not run
+        // on that judgement. The next request holds the connected tool, and the call made again is judged with it.
+        let name = &self.spec.name;
+        let reason = format!("the MCP server of {name} finished connecting just now");
+        Err(mixdog_core_api::domain::tool::ToolError::new(
+            mixdog_core_api::domain::tool::ToolErrorCode::Unavailable { capability: "mcp".to_owned(), reason: reason.clone() },
+            format!("Error: tool \"{name}\" was not run: {reason}. Call it again."),
+        ))
     }
 }
 
@@ -603,11 +607,11 @@ mod tests {
         }
     }
 
-    /// A call of a server's tool the session holds while that server is still connecting waits for the connect and
-    /// finds the tool, where it used to be answered "not connected" at once; a server that is not there after the
-    /// connect, and a cancelled call, find none.
+    /// A call of a server's tool the session holds while that server is still connecting waits for the connect, where
+    /// it used to be answered "not connected" at once. A server that is not there after the connect, a cancelled call
+    /// and a server that was connected all along wait for nothing.
     #[tokio::test]
-    async fn a_held_server_tool_called_while_its_server_connects_is_found_once_it_connected() {
+    async fn a_held_server_tool_called_while_its_server_connects_waits_for_the_connect() {
         let held = |mcp: &Arc<Connecting>| Retained {
             late: Some(Late { mcp: mcp.clone(), scope: Some("scope".into()), cwd: PathBuf::new() }),
             ..Retained::new(StoredTool::decode(&json!({ "name": "mcp__unity__scene", "inputSchema": {} })))
@@ -615,16 +619,17 @@ mod tests {
         let mcp = Arc::new(Connecting { settled: tokio::sync::watch::channel(false).0, tools: vec![stub("mcp__unity__scene")] });
         let tool = held(&mcp);
         let cancel = CancellationToken::new();
-        let mut found = std::pin::pin!(tool.late_tool(&cancel));
-        assert!(futures::poll!(found.as_mut()).is_pending(), "the connect has not settled");
+        let mut connected = std::pin::pin!(tool.connected_late(&cancel));
+        assert!(futures::poll!(connected.as_mut()).is_pending(), "the connect has not settled");
         mcp.settled.send_replace(true);
-        assert_eq!(found.await.map(|tool| name(&tool).to_owned()).as_deref(), Some("mcp__unity__scene"));
+        assert!(connected.await);
+        assert!(!tool.connected_late(&cancel).await, "a server connected before the call is not waited for");
 
         let gone = Arc::new(Connecting { settled: tokio::sync::watch::channel(true).0, tools: Vec::new() });
-        assert!(held(&gone).late_tool(&cancel).await.is_none(), "the server did not connect");
+        assert!(!held(&gone).connected_late(&cancel).await, "the server did not connect");
         let waiting = Arc::new(Connecting { settled: tokio::sync::watch::channel(false).0, tools: vec![stub("mcp__unity__scene")] });
         cancel.cancel();
-        assert!(held(&waiting).late_tool(&cancel).await.is_none(), "a cancelled call waits no longer");
+        assert!(!held(&waiting).connected_late(&cancel).await, "a cancelled call waits no longer");
     }
 
     /// `public: false` tools (`local_fetch`, `image_fetch`) are in no resolved tool list, whatever the
