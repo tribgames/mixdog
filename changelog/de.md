@@ -21,6 +21,7 @@ Diese Version teilt die Reihenfolge der Seitenleiste „Sitzungen“ zwischen De
 - Behoben, dass die Optionen der Nutzungsleiste, wie der Prozentwert und die Anzahl der Plätze, nach einem Neustart der Desktop-App auf ihre Standardwerte zurückgesetzt wurden (#451).
 - Behoben, dass jede Websuche fehlschlug, wenn sie an Antigravity weitergeleitet wurde (#453).
 - Behoben, dass Antigravity bei einem Google-Konto, das nur über Gemini-Modelle verfügt, „Keine Modelle“ anzeigte (#454).
+- Behoben, dass OpenAI-API-Modelle wie GPT-6.2 Sol und GPT-6.2 Astra in der Modellliste fehlten (#457).
 - Behoben, dass eine vom Smartphone gesendete Nachricht erst bei der Rückkehr in die App zugestellt wurde, wenn die App direkt nach dem Senden verlassen wurde (#427).
 - Behoben, dass der für ein Projekt angezeigte Branch auf einem Mac nach zwei kurz aufeinanderfolgenden Branch-Wechseln auf dem alten stehen blieb.
 - Behoben, dass die Mikrofon-Schaltfläche auf dem Desktop und dem Smartphone nach einem Update aus dem Nachrichtenfeld verschwand, wenn die Sprachtranskription zuvor installiert worden war.

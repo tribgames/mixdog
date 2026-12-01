@@ -224,6 +224,37 @@ fn staleness_family(row: &Value, id: &str) -> Option<String> {
     (!family.is_empty()).then_some(family)
 }
 
+/// A catalog model for the family pass: its key, its lowercased id and its [`staleness_family`].
+type FamilyRow<'a> = (&'a str, String, String);
+
+/// The word a model adds to another model of its family (`<model>-<word>`), the shortest when several fit.
+fn qualifier<'a>(rows: &'a [FamilyRow<'_>], (_, id, family): &'a FamilyRow<'_>) -> Option<&'a str> {
+    rows.iter()
+        .filter(|(_, _, base_family)| base_family == family)
+        .filter_map(|(_, base, _)| id.strip_prefix(base.as_str())?.strip_prefix('-'))
+        .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic()) && !PREVIEW.is_match(word))
+        .min_by_key(|word| word.len())
+}
+
+/// Each catalog model's staleness family, by catalog key. A qualifier that two or more models of a family carry is a
+/// line of its own (`gpt-6-astra-healthcare`, `gpt-6.2-astra-healthcare`): its models supersede each other, not the
+/// models they are configurations of.
+fn staleness_families(catalog: &serde_json::Map<String, Value>) -> BTreeMap<&str, String> {
+    let rows: Vec<FamilyRow<'_>> = catalog.iter().filter_map(|(id, row)| Some((id.as_str(), lower(js_trim(id)), staleness_family(row, id)?))).collect();
+    let mut carriers: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for row in &rows {
+        if let Some(word) = qualifier(&rows, row) {
+            *carriers.entry((&row.2, word)).or_default() += 1;
+        }
+    }
+    rows.iter()
+        .map(|row| match qualifier(&rows, row) {
+            Some(word) if carriers[&(row.2.as_str(), word)] > 1 => (row.0, format!("{}-{word}", row.2)),
+            _ => (row.0, row.2.clone()),
+        })
+        .collect()
+}
+
 fn is_preview_variant(id: &str) -> bool {
     PREVIEW.is_match(&lower(id))
 }
@@ -316,6 +347,12 @@ mod tests {
                 "beta-2": release("2026-10-15", "beta"),
                 "beta-3": release("2026-11-20", "beta"),
                 "gamma-1": release("2020-01-01", "gamma"),
+                "delta-1": release("2026-09-01", "delta"),
+                "delta-1-clinic": release("2026-10-10", "delta"),
+                "delta-2": release("2026-10-01", "delta"),
+                "delta-2-clinic": release("2026-11-20", "delta"),
+                "epsilon-1": release("2026-09-01", "epsilon"),
+                "epsilon-1-v2": release("2026-10-01", "epsilon"),
             } }
         }));
         let ctx = Context { models_dev: Some(&catalog), now_ms, stale_months: 9.0 };
@@ -327,6 +364,13 @@ mod tests {
     fn a_model_of_a_family_with_a_newer_release_is_dropped() {
         let kept = kept_ids(&["alpha-1", "alpha-2"], date_utc(2026, 11, 1));
         assert_eq!(kept, ["alpha-2"]);
+    }
+
+    #[test]
+    fn a_qualifier_shared_across_a_family_is_its_own_line() {
+        let kept = kept_ids(&["delta-1", "delta-1-clinic", "delta-2", "delta-2-clinic"], date_utc(2026, 11, 1));
+        assert_eq!(kept, ["delta-2", "delta-2-clinic"], "a later clinic model supersedes the older clinic model, not delta-2");
+        assert_eq!(kept_ids(&["epsilon-1", "epsilon-1-v2"], date_utc(2026, 11, 1)), ["epsilon-1-v2"], "a qualifier one model carries is a successor");
     }
 
     #[test]
@@ -356,16 +400,17 @@ mod tests {
 /// models.dev release dates. `kept` holds indexes into `rows`.
 fn apply_auto_staleness(rows: &[ModelRecord], kept: Vec<usize>, provider: &str, ctx: &Context<'_>) -> Vec<usize> {
     let Some(catalog) = provider_models(ctx.models_dev, provider) else { return kept };
+    let families = staleness_families(&catalog);
     let meta: Vec<Staleness<'_>> = kept
         .iter()
         .map(|&index| {
             // `catModels[row.id] || null`: a row that is not an object is absent.
             let cat = catalog.get(&rows[index].id).filter(|v| crate::service::admin_route::truthy(Some(v)));
-            Staleness { index, cat, family: cat.and_then(|cr| staleness_family(cr, &rows[index].id)), epoch: cat.and_then(release_epoch) }
+            Staleness { index, cat, family: cat.and_then(|_| families.get(rows[index].id.as_str()).cloned()), epoch: cat.and_then(release_epoch) }
         })
         .collect();
 
-    let mut dropped = superseded(rows, &meta, &newest_per_family(&catalog));
+    let mut dropped = superseded(rows, &meta, &newest_per_family(&catalog, &families));
     restore_emptied_families(&meta, &mut dropped);
     if ctx.stale_months > 0.0 {
         let cut = older_than_window(rows, &meta, &dropped, ctx);
@@ -385,11 +430,11 @@ struct Staleness<'a> {
 
 /// The newest release per family over the whole catalog, so a superseding model that is not listed still counts: all
 /// entries, and the stable ones (a preview or experimental entry counts only against other previews).
-fn newest_per_family(catalog: &serde_json::Map<String, Value>) -> (BTreeMap<String, i64>, BTreeMap<String, i64>) {
+fn newest_per_family(catalog: &serde_json::Map<String, Value>, families: &BTreeMap<&str, String>) -> (BTreeMap<String, i64>, BTreeMap<String, i64>) {
     let mut newest: BTreeMap<String, i64> = BTreeMap::new();
     let mut newest_stable: BTreeMap<String, i64> = BTreeMap::new();
     for (id, cr) in catalog {
-        let (Some(family), Some(epoch)) = (staleness_family(cr, id), release_epoch(cr)) else { continue };
+        let (Some(family), Some(epoch)) = (families.get(id.as_str()), release_epoch(cr)) else { continue };
         if is_rolling_alias(id) {
             continue;
         }

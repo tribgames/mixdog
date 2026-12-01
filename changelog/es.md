@@ -22,6 +22,7 @@ Esta versión comparte el orden de la barra lateral de Sesiones entre el escrito
 - Se corrigió que las opciones de la barra de Uso, como el porcentaje y el número de espacios, volvieran a sus valores predeterminados al reiniciar la app de escritorio (#451).
 - Se corrigió que todas las búsquedas web fallaran cuando se enrutaban a Antigravity (#453).
 - Se corrigió que Antigravity mostrara «Sin modelos» para una cuenta de Google que solo tiene modelos de Gemini (#454).
+- Se corrigió que modelos de la API de OpenAI como GPT-6.2 Sol y GPT-6.2 Astra no aparecieran en la lista de modelos (#457).
 - Se corrigió que un mensaje enviado desde el teléfono no se entregara hasta volver a la app si se salía justo después de enviarlo (#427).
 - Se corrigió que la rama mostrada para un proyecto en un Mac se quedara en la anterior tras cambiar de rama dos veces en rápida sucesión.
 - Se corrigió que el botón del micrófono desapareciera del editor de mensajes, en el escritorio y en el teléfono, tras una actualización para quienes habían instalado antes la transcripción de voz.
