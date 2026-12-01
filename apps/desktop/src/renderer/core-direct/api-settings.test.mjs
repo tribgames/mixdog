@@ -29,6 +29,7 @@ function world({ replies = {}, entries = [], pcClient = null } = {}) {
     unwatchFiles: async () => undefined,
     snapshot: () => ({ status: 'ready', entries: held }),
     whenSynced: async () => undefined,
+    whenAppSnapshot: async () => ({ status: 'ready', entries: held }),
     onEvent: (listener) => {
       events.add(listener);
       return () => events.delete(listener);

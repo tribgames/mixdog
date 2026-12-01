@@ -53,7 +53,7 @@ function fakeCore(stored, { gated = false, fails = false } = {}) {
     watchFiles: async () => undefined,
     unwatchFiles: async () => undefined,
     // readSettings reads the held `config` sections, the core's pushed copy of the document.
-    snapshot: () => ({
+    whenAppSnapshot: async () => ({
       status: 'ready',
       entries: Object.entries(config).map(([key, value]) => ({ section: 'config', key, revision: 1, value })),
     }),

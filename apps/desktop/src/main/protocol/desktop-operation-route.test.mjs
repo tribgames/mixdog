@@ -692,7 +692,7 @@ function laneWith(answers, notified = [], entries = []) {
   const calls = [];
   const lane = createOperationLane({
     protocol: {
-      snapshot: () => ({ status: 'ready', entries }),
+      whenAppSnapshot: async () => ({ status: 'ready', entries }),
       notify: (method, params) => notified.push({ method, params }),
       call: async (method, params) => {
         calls.push({ method, params });
@@ -1079,7 +1079,7 @@ function sectionLane(sections, answers = {}) {
   const lane = createOperationLane({
     protocol: {
       notify: () => {},
-      snapshot: () => ({
+      whenAppSnapshot: async () => ({
         status: 'ready',
         entries: Object.entries(sections).map(([section, value]) => ({ section, key: null, revision: 1, value })),
       }),
@@ -1170,7 +1170,7 @@ for (const [name, state] of Object.entries(recorded.states)) {
     const lane = createOperationLane({
       protocol: {
         notify: () => {},
-        snapshot: () => ({ status: 'ready', entries: [{ section: 'remote', key: null, revision: 1, value: current }] }),
+        whenAppSnapshot: async () => ({ status: 'ready', entries: [{ section: 'remote', key: null, revision: 1, value: current }] }),
         call: async (method) => {
           // The relay has not answered a listing yet in `before`: the core's listing finds the same state.
           if (method === 'remoteAccess/state') return current;
@@ -1205,7 +1205,7 @@ test('a window asking while the leg is up but has not answered a listing makes t
   const lane = createOperationLane({
     protocol: {
       notify: () => {},
-      snapshot: () => ({
+      whenAppSnapshot: async () => ({
         status: 'ready',
         entries: [{ section: 'remote', key: null, revision: 1, value: unanswered }],
       }),

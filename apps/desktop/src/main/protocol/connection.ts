@@ -27,7 +27,7 @@ export const CLIENT_ACTIVITY_MIN_GAP_MS = 60_000;
 export interface ConnectionStore {
   section(section: string, key?: string | null): DesktopSectionEntry | undefined;
   sections(section: string): readonly DesktopSectionEntry[];
-  subscribe(listener: (change: { type: string; section?: string; key?: string | null }) => void): () => void;
+  subscribe(listener: (change: ConnectionStoreChange) => void): () => void;
   /** The app feed the store was last folded from (its epoch changes when the core restarts). */
   appFeed(): { readonly epoch: string } | undefined;
 }
@@ -125,10 +125,14 @@ export interface ProtocolConnection {
   onReplaced(listener: () => void): () => void;
   readonly status: DesktopProtocolStatus;
   snapshot(): DesktopSectionsSnapshot;
-  /** Settles when the connect handshake (`start`: open, `initialize`, the app subscription) has folded the first
-   *  snapshot: resolved then, rejected with the handshake's own error when it failed. A read of the held sections
-   *  issued before that waits here; there is no timeout of its own. */
+  /** Settles when the connect handshake (`start` or `reopen`: open, `initialize`, and the `app/subscribe` reply) has
+   *  answered: resolved then, rejected with the handshake's own error when it failed. Callers that only need an open
+   *  client wait here; there is no timeout of its own. */
   whenSynced(): Promise<void>;
+  /** Resolves with the held sections snapshot of the client whose first `app/snapshot` has folded (reset on `reopen`),
+   *  or rejects with the handshake/close error if the connection fails or closes first. Section readers wait here so
+   *  they never read an empty store before the first snapshot folds. */
+  whenAppSnapshot(): Promise<DesktopSectionsSnapshot>;
   /** Registers a window; returns its removal. A window attached after `start` is told the current status. */
   attach(window: ProtocolWindow): () => void;
   call(method: string, params: unknown): Promise<unknown>;
@@ -244,7 +248,36 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
     if (error === undefined) resolveSynced();
     else rejectSynced(error);
   };
+  let resolveAppSnapshot!: (live: ConnectionClient) => void;
+  let rejectAppSnapshot!: (error: unknown) => void;
+  let appSnapshot!: Promise<ConnectionClient>;
+  let appSnapshotSettled = true;
+  const pendingAppSnapshot = (): void => {
+    if (!appSnapshotSettled) return;
+    appSnapshotSettled = false;
+    appSnapshot = new Promise<ConnectionClient>((resolve, reject) => {
+      resolveAppSnapshot = resolve;
+      rejectAppSnapshot = reject;
+    });
+    appSnapshot.catch(() => undefined);
+  };
+  const settleAppSnapshot = (live?: ConnectionClient, error?: unknown): void => {
+    if (appSnapshotSettled) return;
+    appSnapshotSettled = true;
+    if (live !== undefined) resolveAppSnapshot(live);
+    else rejectAppSnapshot(error);
+  };
   pendingSync();
+  pendingAppSnapshot();
+
+  const snapshotOf = (live: ConnectionClient | null): DesktopSectionsSnapshot =>
+    live
+      ? {
+          status,
+          entries: SECTION_NAMES.flatMap((name) => live.store.sections(name)),
+          epoch: live.store.appFeed()?.epoch,
+        }
+      : { status, entries: [] as DesktopSectionEntry[] };
 
   const connected = (): ConnectionClient => {
     if (!client) throw new Error('The core connection is not open.');
@@ -403,11 +436,23 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
     client = opened;
     status = toStatus(opened.status.state);
     const owns = (): boolean => mine === epoch && client === opened;
+    let subscribed = false;
+    let snapshotFolded = false;
     unsubscribeStore = opened.store.subscribe((change) => {
       if (!owns()) return;
       for (const listener of [...storeListeners]) listener(change);
       // A listener may have reopened: this client is superseded then.
       if (!owns()) return;
+      if (change.type === 'appSnapshot') {
+        snapshotFolded = true;
+        if (subscribed) settleAppSnapshot(opened);
+        return;
+      }
+      // A refused restore leaves the client open without the app feed: no snapshot will come.
+      if (change.type === 'subscription' && change.feedId === 'app' && change.state === 'lost') {
+        settleAppSnapshot(undefined, new Error('The app subscription was lost.'));
+        return;
+      }
       if (change.type !== 'section' || change.section === undefined) return;
       const entry = opened.store.section(change.section, change.key ?? null);
       for (const watcher of [...(sectionWatchers.get(change.section) ?? [])]) watcher(entry);
@@ -423,6 +468,7 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
         status = next;
         if (next === 'ready' && !wasReady) restoreScopedFeeds(opened);
         if (next !== 'ready') logins.loseAll();
+        if (subscribed && next === 'closed') settleAppSnapshot(undefined, new Error('The core connection is closed.'));
       } else if (event.type === 'notification') {
         const { method, params } = (event as { notification: { method: string; params?: unknown } }).notification;
         const login = loginUpdateOf(method, params);
@@ -437,7 +483,11 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
       }
     });
     await opened.subscribeApp();
-    return mine === epoch;
+    if (!owns()) return false;
+    subscribed = true;
+    if (snapshotFolded) settleAppSnapshot(opened);
+    else if (status === 'closed') settleAppSnapshot(undefined, new Error('The core connection is closed.'));
+    return true;
   };
   const announce = (state: { state: string; attempt?: number }): void => {
     for (const listener of [...eventListeners]) listener({ type: 'status', status: state } as ConnectionClientEvent);
@@ -462,18 +512,23 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
       return status;
     },
     whenSynced: () => synced,
+    whenAppSnapshot: () => appSnapshot.then((live) => snapshotOf(live)),
     start() {
       if (client) return Promise.resolve();
       if (inflight) return inflight;
       const mine = ++epoch;
       // A start after a failed one is a new handshake: its readers wait for it, not for the failure.
       pendingSync();
+      pendingAppSnapshot();
       return track(
         (async (): Promise<void> => {
           try {
             await connect(mine);
           } catch (error) {
-            if (mine === epoch) settleSynced(error);
+            if (mine === epoch) {
+              settleSynced(error);
+              settleAppSnapshot(undefined, error);
+            }
             throw error;
           }
           if (mine === epoch) settleSynced();
@@ -490,6 +545,7 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
       const mine = ++epoch;
       note('core-connection-replace', { epoch: mine, status, hadClient: client !== null });
       pendingSync();
+      pendingAppSnapshot();
       const run = (async (): Promise<void> => {
         await release('reconnecting');
         if (mine !== epoch) return supersededBy();
@@ -499,7 +555,10 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
         try {
           await connect(mine);
         } catch (error) {
-          if (mine === epoch) settleSynced(error);
+          if (mine === epoch) {
+            settleSynced(error);
+            settleAppSnapshot(undefined, error);
+          }
           throw error;
         }
         if (mine !== epoch) return;
@@ -515,16 +574,7 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
       replacedListeners.add(listener);
       return () => void replacedListeners.delete(listener);
     },
-    snapshot: () => {
-      const live = client;
-      return live
-        ? {
-            status,
-            entries: SECTION_NAMES.flatMap((name) => live.store.sections(name)),
-            epoch: live.store.appFeed()?.epoch,
-          }
-        : { status, entries: [] as DesktopSectionEntry[] };
-    },
+    snapshot: () => snapshotOf(client),
     attach(window) {
       windows.add(window);
       return () => {
@@ -615,6 +665,7 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
       // The handshake in flight can no longer settle `synced` (it is no longer the owner): what waits on it, a call
       // made before the first open included, ends here.
       if (!syncedSettled) settleSynced(new Error('The core connection is closed.'));
+      if (!appSnapshotSettled) settleAppSnapshot(undefined, new Error('The core connection is closed.'));
       const closing = client;
       client = null;
       status = 'closed';

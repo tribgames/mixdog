@@ -111,7 +111,7 @@ test('setNotificationPreferences answers the notification state the center answe
     const lane = createOperationLane({
       protocol: {
         notify: () => {},
-        snapshot: () => ({ status: 'ready', entries: entries() }),
+        whenAppSnapshot: async () => ({ status: 'ready', entries: entries() }),
         call: async (method, params) => {
           calls.push({ method, params });
           notifications = after;
@@ -136,7 +136,7 @@ test('setNotificationPreferences for a device that is not paired is refused by t
   const lane = createOperationLane({
     protocol: {
       notify: () => {},
-      snapshot: () => ({
+      whenAppSnapshot: async () => ({
         status: 'ready',
         entries: [{ section: 'remote', key: null, revision: 1, value: { clients } }],
       }),

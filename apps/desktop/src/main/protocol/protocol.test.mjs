@@ -107,6 +107,61 @@ test('whenSynced settles with the connect handshake: after the app subscription,
   await assert.rejects(failedRead, /initialize refused/);
 });
 
+test('whenAppSnapshot waits past subscribeApp until the first appSnapshot folds on start and reopen, and settles on failure/close', async () => {
+  const first = fakeClient();
+  const second = fakeClient();
+  const third = fakeClient();
+  const fourth = fakeClient();
+  const fifth = fakeClient();
+  const clients = [first, second, third, fourth, fifth];
+  const connection = createProtocolConnection({ open: async () => clients.shift() });
+
+  await connection.start();
+  await connection.whenSynced();
+  let firstSnap = null;
+  const waitingFirst = connection.whenAppSnapshot().then((s) => (firstSnap = s));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(firstSnap, null, 'whenAppSnapshot waits past subscribeApp until appSnapshot folds');
+  first.store.set('config', 'desktop', 1, { usageRailPercent: true });
+  first.store.emit({ type: 'appSnapshot' });
+  // Even if reopen begins before the waiter microtask runs, the waiter gets the snapshot of the client it awaited.
+  const reopening = connection.reopen();
+  const resolvedFirst = await waitingFirst;
+  assert.equal(
+    resolvedFirst.entries.find((e) => e.section === 'config' && e.key === 'desktop')?.value.usageRailPercent,
+    true
+  );
+
+  await reopening;
+  let secondSnap = null;
+  const waitingSecond = connection.whenAppSnapshot().then((s) => (secondSnap = s));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(secondSnap, null, 'reopen resets whenAppSnapshot for the new client');
+  second.store.set('config', 'desktop', 1, { usageRailPercent: false });
+  second.store.emit({ type: 'appSnapshot' });
+  const resolvedSecond = await waitingSecond;
+  assert.equal(
+    resolvedSecond.entries.find((e) => e.section === 'config' && e.key === 'desktop')?.value.usageRailPercent,
+    false
+  );
+
+  await connection.reopen();
+  const dropped = connection.whenAppSnapshot();
+  third.emit({ type: 'status', status: { state: 'closed' } });
+  await assert.rejects(dropped, /closed/);
+
+  // A refused restore leaves the client open without the app feed: a reader must not wait for a snapshot that cannot come.
+  await connection.reopen();
+  const lost = connection.whenAppSnapshot();
+  fourth.store.emit({ type: 'subscription', feedId: 'app', state: 'lost' });
+  await assert.rejects(lost, /app subscription was lost/);
+
+  await connection.reopen();
+  const closed = connection.whenAppSnapshot();
+  await connection.close();
+  await assert.rejects(closed, /closed/);
+});
+
 // After a first start that failed, a core that serves later starts main's link again (bootReports.onServing): what waited on
 // whenSynced (the deferred services) kept the first start's failure and never came up.
 test('a start after a failed one is a new handshake: whenSynced follows it, not the failure', async () => {

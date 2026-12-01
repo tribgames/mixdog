@@ -19,7 +19,7 @@ function lane(entries, host = {}, status = 'ready') {
     calls,
     lane: createOperationLane({
       protocol: {
-        snapshot: () => ({ status, entries }),
+        whenAppSnapshot: async () => ({ status, entries }),
         notify: (method, params) => notified.push({ method, params }),
         call: async (method, params) => calls.push({ method, params }),
       },
@@ -62,38 +62,36 @@ test('an absent config subtree reads as Node reads an empty one', async () => {
   assert.equal((await lane([]).lane.invoke('readSettings', [])).keepAwake, true);
 });
 
-test('a read that arrives before the first snapshot waits for the handshake instead of failing', async () => {
-  let entries = [];
+test('a section read that arrives before the first snapshot waits for it instead of failing', async () => {
   let settle;
-  const synced = new Promise((resolve, reject) => (settle = { resolve, reject }));
+  const folded = new Promise((resolve, reject) => (settle = { resolve, reject }));
   const l = createOperationLane({
     protocol: {
-      snapshot: () => ({ status: 'ready', entries }),
-      whenSynced: () => synced,
+      whenAppSnapshot: () => folded,
       notify() {},
       call: async () => ({}),
     },
   });
   let answered;
-  const reads = ['readSettings', 'readZoom', 'listConversationNotifications'].map((name) =>
+  const reads = ['readSettings', 'listConversationNotifications'].map((name) =>
     l.invoke(name, []).then((value) => (answered = [name, value]))
   );
+  // An operation that reads no section is answered without the snapshot.
+  assert.equal(await l.invoke('readZoom', []), 1);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(answered, undefined, 'nothing is answered from an empty store while the handshake runs');
-  entries = CONFIG;
-  settle.resolve();
+  assert.equal(answered, undefined, 'nothing is answered from an empty store before the first snapshot');
+  settle.resolve({ status: 'ready', entries: CONFIG });
   await Promise.all(reads);
-  assert.equal((await l.invoke('readSettings', [])).keepAwake, false, 'read from the snapshot the handshake folded');
+  assert.equal((await l.invoke('readSettings', [])).keepAwake, false, 'read from the snapshot that was folded');
   // A handshake that failed is every waiting read's failure.
   const failed = createOperationLane({
     protocol: {
-      snapshot: () => ({ status: 'reconnecting', entries: [] }),
-      whenSynced: () => Promise.reject(new Error('core refused')),
+      whenAppSnapshot: () => Promise.reject(new Error('core refused')),
       notify() {},
       call: async () => ({}),
     },
   });
-  await assert.rejects(failed.invoke('readZoom', []), /core refused/);
+  await assert.rejects(failed.invoke('readSettings', []), /core refused/);
   // After the first snapshot a link that went down keeps answering from its last values.
   assert.equal((await lane(CONFIG, {}, 'reconnecting').lane.invoke('readSettings', [])).keepAwake, false);
 });

@@ -33,7 +33,7 @@ function setup({ answers = {}, sections = {}, deferredDetachTimeoutMs, client } 
     },
     notify: (method, params) => notes.push({ method, params }),
     whenSynced: async () => undefined,
-    snapshot: () => ({
+    whenAppSnapshot: async () => ({
       status: 'ready',
       entries: Object.entries(sections).map(([section, value]) => ({ section, key: null, revision: 1, value })),
     }),

@@ -118,6 +118,7 @@ export type RendererConnection = Pick<
   | 'status'
   | 'snapshot'
   | 'whenSynced'
+  | 'whenAppSnapshot'
   | 'attach'
   | 'call'
   | 'client'
@@ -193,6 +194,10 @@ export function createRendererConnection({
   let resolveSynced!: () => void;
   let rejectSynced!: (error: unknown) => void;
   let synced!: Promise<void>;
+  let appSnapshotSettled = true;
+  let resolveAppSnapshot!: (live: ConnectionClient) => void;
+  let rejectAppSnapshot!: (error: unknown) => void;
+  let appSnapshot!: Promise<ConnectionClient>;
 
   const track = (run: Promise<void>): Promise<void> => {
     inflight = run;
@@ -217,7 +222,37 @@ export function createRendererConnection({
     else rejectSynced(error);
     publishState();
   };
+  const pendingAppSnapshot = (): void => {
+    if (!appSnapshotSettled) return;
+    appSnapshotSettled = false;
+    appSnapshot = new Promise<ConnectionClient>((resolve, reject) => {
+      resolveAppSnapshot = resolve;
+      rejectAppSnapshot = reject;
+    });
+    appSnapshot.catch(() => undefined);
+  };
+  const settleAppSnapshot = (live?: ConnectionClient, error?: unknown): void => {
+    if (appSnapshotSettled) return;
+    appSnapshotSettled = true;
+    if (live !== undefined) resolveAppSnapshot(live);
+    else rejectAppSnapshot(error);
+  };
   pendingSync();
+  pendingAppSnapshot();
+
+  const snapshotOf = (live: ConnectionClient | null): DesktopSectionsSnapshot => {
+    if (!live) return { status, link, entries: [] };
+    const { store } = live;
+    // The store folds no scoped feed: what the watched feeds hold is part of the window's state, so a mirror replaced
+    // from this snapshot keeps it (the main connection put it into the replace itself).
+    const held = [...feedWatches.values()].flatMap((route) => [...route.held.values()]);
+    return {
+      status,
+      link,
+      entries: [...SECTION_NAMES.flatMap((name) => store.sections(name)), ...held],
+      epoch: store.appFeed()?.epoch,
+    };
+  };
 
   const connected = (): ConnectionClient => {
     if (!client) throw new Error('The core connection is not open.');
@@ -425,9 +460,19 @@ export function createRendererConnection({
     everOpened = true;
     status = toStatus(loose.status.state);
     const owns = (): boolean => mine === epoch && client === loose;
+    let subscribed = false;
+    let snapshotFolded = false;
     unsubscribeStore = loose.store.subscribe((change) => {
       if (!owns()) return;
       for (const listener of [...storeListeners]) listener(change);
+      if (!owns()) return;
+      if (change.type === 'appSnapshot') {
+        snapshotFolded = true;
+        if (subscribed) settleAppSnapshot(loose);
+      }
+      // A refused restore leaves the client open without the app feed: no snapshot will come.
+      else if (change.type === 'subscription' && change.feedId === 'app' && change.state === 'lost')
+        settleAppSnapshot(undefined, new Error('The app subscription was lost.'));
     });
     unsubscribeClient = loose.on((event) => {
       if (!owns()) return;
@@ -440,6 +485,7 @@ export function createRendererConnection({
         link = linkOfStatus((event as { status: { state: string; attempt?: number; reason?: unknown } }).status);
         if (next === 'ready' && !wasReady) restoreScopedFeeds(loose);
         if (next !== 'ready') for (const [flowId, feed] of loginFeeds) loseLoginFeed(flowId, feed);
+        if (subscribed && next === 'closed') settleAppSnapshot(undefined, new Error('The core connection is closed.'));
         publishState();
       } else if (event.type === 'notification') {
         const notification = (event as { notification: { method: string; params?: unknown; feed?: { id: string } } })
@@ -462,7 +508,11 @@ export function createRendererConnection({
       }
     });
     await loose.subscribeApp();
-    return mine === epoch;
+    if (!owns()) return false;
+    subscribed = true;
+    if (snapshotFolded) settleAppSnapshot(loose);
+    else if (status === 'closed') settleAppSnapshot(undefined, new Error('The core connection is closed.'));
+    return true;
   };
   /** What a caller superseded by a newer open gets: that open outcome. */
   const supersededBy = async (): Promise<void> => {
@@ -484,16 +534,21 @@ export function createRendererConnection({
       return status;
     },
     whenSynced: () => synced,
+    whenAppSnapshot: () => appSnapshot.then((live) => snapshotOf(live)),
     start() {
       if (client) return Promise.resolve();
       if (inflight) return inflight;
       const mine = ++epoch;
+      pendingAppSnapshot();
       return track(
         (async (): Promise<void> => {
           try {
             await connect(mine);
           } catch (error) {
-            if (mine === epoch) settleSynced(error);
+            if (mine === epoch) {
+              settleSynced(error);
+              settleAppSnapshot(undefined, error);
+            }
             throw error;
           }
           if (mine === epoch) settleSynced();
@@ -510,6 +565,7 @@ export function createRendererConnection({
       const mine = ++epoch;
       note('core-connection-replace', { epoch: mine, status, hadClient: client !== null });
       pendingSync();
+      pendingAppSnapshot();
       const run = (async (): Promise<void> => {
         await release('reconnecting');
         link = UP;
@@ -519,7 +575,10 @@ export function createRendererConnection({
         try {
           await connect(mine);
         } catch (error) {
-          if (mine === epoch) settleSynced(error);
+          if (mine === epoch) {
+            settleSynced(error);
+            settleAppSnapshot(undefined, error);
+          }
           throw error;
         }
         if (mine !== epoch) return;
@@ -533,19 +592,7 @@ export function createRendererConnection({
     onState: (listener) => listenSet(stateListeners, listener),
     onReopening: (listener) => listenSet(reopeningListeners, listener),
     onReplaced: (listener) => listenSet(replacedListeners, listener),
-    snapshot(): DesktopSectionsSnapshot {
-      if (!client) return { status, link, entries: [] };
-      const { store } = client;
-      // The store folds no scoped feed: what the watched feeds hold is part of the window's state, so a mirror replaced
-      // from this snapshot keeps it (the main connection put it into the replace itself).
-      const held = [...feedWatches.values()].flatMap((route) => [...route.held.values()]);
-      return {
-        status,
-        link,
-        entries: [...SECTION_NAMES.flatMap((name) => store.sections(name)), ...held],
-        epoch: store.appFeed()?.epoch,
-      };
-    },
+    snapshot: () => snapshotOf(client),
     attach(window) {
       windows.add(window);
       return () => {
@@ -645,6 +692,7 @@ export function createRendererConnection({
       epoch += 1;
       newest = null;
       if (!syncedSettled) settleSynced(new Error('The core connection is closed.'));
+      if (!appSnapshotSettled) settleAppSnapshot(undefined, new Error('The core connection is closed.'));
       const closing = client;
       client = null;
       raw = null;

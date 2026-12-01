@@ -384,8 +384,7 @@ export function createTerminalApi(
       void ctx.call(method, params).catch(() => {});
     },
     async termActivity(): Promise<TerminalActivityEvent[]> {
-      await connection.whenSynced();
-      return termActivity(connection.snapshot())
+      return termActivity(await connection.whenAppSnapshot())
         .map(readTerminalActivityEvent)
         .filter((event): event is TerminalActivityEvent => event !== null);
     },

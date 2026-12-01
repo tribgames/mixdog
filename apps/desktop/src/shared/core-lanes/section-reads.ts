@@ -84,7 +84,7 @@ export function readActivityRailPins(snapshot: DesktopSectionsSnapshot): Activit
 }
 
 /** The application UI always uses native scale: Node ignores what is stored and the core's key accepts only 1. */
-export function readZoom(_snapshot: DesktopSectionsSnapshot): number {
+export function readZoom(): number {
   return 1;
 }
 

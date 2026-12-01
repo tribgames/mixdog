@@ -5,6 +5,8 @@ import test from 'node:test';
 
 import { createCapabilityLane } from '../../shared/core-lanes/capability-route.ts';
 import { createServiceLane } from '../../shared/core-lanes/service-route.ts';
+import { createSessionLane } from '../../shared/core-lanes/session-lane.ts';
+import { createSettingsApi } from './api-settings.ts';
 import { createRendererConnection } from './renderer-connection.ts';
 import { createDirectContext } from './context.ts';
 
@@ -12,12 +14,13 @@ function fakeClient(answer = async () => ({ ok: true })) {
   const calls = [];
   const listeners = new Set();
   const storeListeners = new Set();
+  const entries = [];
   return {
     calls,
     status: { state: 'ready' },
     store: {
-      sections: () => [],
-      section: () => undefined,
+      sections: (name) => entries.filter((e) => e.section === name),
+      section: (name, key = null) => entries.find((e) => e.section === name && e.key === key),
       appFeed: () => ({ epoch: 'e1' }),
       subscribe: (l) => {
         storeListeners.add(l);
@@ -42,6 +45,17 @@ function fakeClient(answer = async () => ({ ok: true })) {
       return () => listeners.delete(l);
     },
     close: async () => undefined,
+    foldAppSnapshot: (next = []) => {
+      entries.splice(0, entries.length, ...next);
+      for (const entry of next) {
+        storeListeners.forEach((l) => {
+          l({ type: 'section', section: entry.section, key: entry.key });
+        });
+      }
+      storeListeners.forEach((l) => {
+        l({ type: 'appSnapshot' });
+      });
+    },
     emit: (event) =>
       listeners.forEach((l) => {
         l(event);
@@ -609,4 +623,66 @@ test('close clears onEvent listeners so they are not retained or invoked after r
 
   assert.equal(seenBeforeClose.length, 1, 'listener registered before close must be cleared by close()');
   assert.equal(seenAfterRestart.length, 1, 'listener registered after restart receives events');
+});
+
+test('settings read waits past subscribeApp until the first appSnapshot is folded on start and reopen, while session-lane live calls do not wait, and link drop/close settle without hanging', async () => {
+  const clients = [fakeClient(), fakeClient(), fakeClient(), fakeClient()];
+  let opens = 0;
+  const connection = createRendererConnection({ open: async () => clients[opens++] });
+  const api = createSettingsApi(createDirectContext(connection));
+  const sessionLane = createSessionLane({ protocol: connection });
+
+  try {
+    await connection.start();
+    let initialRead = null;
+    const reading = api.readSettings().then((settings) => (initialRead = settings));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(initialRead, null, 'readSettings must stay pending past subscribeApp until appSnapshot folds');
+
+    // Open-only callers (whenSynced / session-lane live()) must not block on the app snapshot.
+    const chat = await sessionLane.chat();
+    assert.ok(chat, 'session-lane live() resolves once subscribed without waiting for appSnapshot');
+    assert.equal(initialRead, null, 'readSettings is still waiting for appSnapshot');
+
+    clients[0].foldAppSnapshot([
+      {
+        section: 'config',
+        key: 'desktop',
+        revision: 1,
+        value: { usageRailPercent: true, usageRailSlotsThree: true },
+      },
+    ]);
+    const settings = await reading;
+    assert.equal(settings.usageRailPercent, true);
+    assert.equal(settings.usageRailSlotsThree, true);
+
+    await connection.reopen();
+    let reopenRead = null;
+    const readingAfterReopen = api.readSettings().then((s) => (reopenRead = s));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(reopenRead, null, 'readSettings after reopen must wait for the new client appSnapshot');
+    clients[1].foldAppSnapshot([
+      {
+        section: 'config',
+        key: 'desktop',
+        revision: 1,
+        value: { usageRailPercent: true, usageRailSlotsThree: false },
+      },
+    ]);
+    const afterReopen = await readingAfterReopen;
+    assert.equal(afterReopen.usageRailPercent, true);
+    assert.equal(afterReopen.usageRailSlotsThree, false);
+
+    await connection.reopen();
+    const droppedRead = api.readSettings();
+    clients[2].emit({ type: 'status', status: { state: 'closed' } });
+    await assert.rejects(droppedRead, /closed/);
+
+    await connection.reopen();
+    const closedRead = api.readSettings();
+    await connection.close();
+    await assert.rejects(closedRead, /closed/);
+  } finally {
+    sessionLane.dispose();
+  }
 });

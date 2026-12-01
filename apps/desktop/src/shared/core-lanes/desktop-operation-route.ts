@@ -475,7 +475,7 @@ type SectionRead = (
 const SECTION_READS: Readonly<Record<string, SectionRead>> = {
   readSettings: (snapshot) => readSettings(snapshot),
   readActivityRailPins: (snapshot) => readActivityRailPins(snapshot),
-  readZoom: (snapshot) => readZoom(snapshot),
+  readZoom: () => readZoom(),
   readMarkdownDefaultView: (snapshot) => readMarkdownDefaultView(snapshot),
   listConversationNotifications: (snapshot) => listConversationNotifications(snapshot, Date.now()),
   notificationPreferencesState: (snapshot, args, host) => notificationPreferencesState(snapshot, args, host),
@@ -617,7 +617,7 @@ export function createOperationLane({
   /** The host's OS: it decides whether folder keys fold case (Windows paths are case-insensitive). */
   platform: 'win32' | 'darwin' | 'linux';
   protocol: Pick<ProtocolConnection, 'call' | 'notify' | 'attach' | 'watchFiles' | 'unwatchFiles'> &
-    Partial<Pick<ProtocolConnection, 'snapshot' | 'whenSynced'>>;
+    Partial<Pick<ProtocolConnection, 'whenAppSnapshot'>>;
   /** The host's own answers; `hostName` is the machine's name, which this module reads from no process. */
   host: Partial<OperationHost> & Pick<OperationHost, 'hostName'>;
 }): OperationLane {
@@ -634,17 +634,17 @@ export function createOperationLane({
         protocol.notify(notification.method, notification.params);
         return NOTIFICATION_ROUTES[name].result;
       }
-      // Node answers these at once and never fails them: a read that comes before the connect handshake has folded the
-      // first snapshot waits for it (the handshake's own failure is the read's failure).
-      const heldSections = async (): Promise<NonNullable<typeof protocol.snapshot>> => {
-        if (!protocol.snapshot) throw new Error(`desktop operation ${name} needs the connection's held sections.`);
-        await protocol.whenSynced?.();
-        return protocol.snapshot;
+      // Node answers these at once and never fails them: a read that comes before the first app snapshot is folded
+      // waits for it (the handshake's or close's own failure is the read's failure) and takes the snapshot from that client.
+      const heldSections = async () => {
+        if (!protocol.whenAppSnapshot) throw new Error(`desktop operation ${name} needs the connection's held sections.`);
+        return protocol.whenAppSnapshot();
       };
+      // Reads no section: it does not wait for the snapshot.
+      if (name === 'readZoom') return readZoom();
       if (Object.hasOwn(SECTION_READS, name)) {
-        const snapshot = await heldSections();
         return SECTION_READS[name](
-          await withPagedConfig(snapshot(), call, SECTION_READ_CONFIG[name] ?? []),
+          await withPagedConfig(await heldSections(), call, SECTION_READ_CONFIG[name] ?? []),
           args,
           host,
           call
@@ -677,10 +677,9 @@ export function createOperationLane({
       const prepare = Object.hasOwn(PREPARERS, name) ? PREPARERS[name] : undefined;
       let routed: readonly unknown[] = args;
       if (prepare) {
-        const held = await heldSections();
         // The preparer reads the notifications subtree: only that one is paged when held as a stub.
         const pagedKeys = name === 'setNotificationPreferences' ? ['notifications'] : [];
-        const paged = await withPagedConfig(held(), call, pagedKeys);
+        const paged = await withPagedConfig(await heldSections(), call, pagedKeys);
         routed = await prepare(args, { entries: () => paged.entries });
       }
       const { method, params } = routeDesktopOperation(name, routed);
