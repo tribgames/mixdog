@@ -890,9 +890,10 @@ fn assigned_port() -> Option<u16> {
     None
 }
 
-/// Whether nothing holds `port` on 127.0.0.1: nothing answers on it and it can be bound.
+/// Whether nothing holds `port` on 127.0.0.1: it can be bound and nothing answers on it. The bind is tried first: Windows takes two seconds to
+/// refuse a loopback connection, and a port it reserved (a Hyper-V or WinNAT block) refuses the bind at once.
 async fn port_free(port: u16) -> bool {
-    tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() && tokio::net::TcpListener::bind(("127.0.0.1", port)).await.is_ok()
+    tokio::net::TcpListener::bind(("127.0.0.1", port)).await.is_ok() && tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err()
 }
 
 async fn free_port(preferred: u16) -> Result<u16> {
