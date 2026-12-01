@@ -9,6 +9,8 @@ export interface DesktopTrayOptions {
   /** mixdog.ico on Windows (multi-size; the shell picks per DPI), mixdog.png elsewhere. */
   iconPath: string;
   open(): void;
+  /** Load the window's interface again: the way out of a window that shows nothing while the app runs. */
+  reload(): void;
   /** The ordinary quit path. */
   quit(): void;
 }
@@ -35,6 +37,7 @@ export function createDesktopTray(options: DesktopTrayOptions): DesktopTray {
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: nativeT('Open Mixdog'), click: () => options.open() },
+        { label: nativeT('Reload interface'), click: () => options.reload() },
         { type: 'separator' },
         { label: nativeT('Quit Mixdog'), click: () => options.quit() },
       ])

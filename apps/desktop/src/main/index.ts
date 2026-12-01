@@ -1268,6 +1268,12 @@ function syncDesktopTray(): void {
   desktopTray = createDesktopTray({
     iconPath,
     open: activatePrimaryWindow,
+    reload: () => {
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+      diagnostics?.write('renderer-reload-from-tray');
+      mainWindow.webContents.reload();
+      activatePrimaryWindow();
+    },
     quit: () => {
       noteQuitCause('tray');
       app.quit();
@@ -2003,6 +2009,42 @@ function installRendererCrashRecovery(
   });
 }
 
+/** A window whose renderer stopped answering says so: the user reloads the interface or keeps waiting, and the prompt goes
+ *  when the renderer answers again. The reload ends the hung renderer, which the crash recovery then reloads. */
+function installRendererHangPrompt(window: BrowserWindow): void {
+  let open: AbortController | null = null;
+  window.on('unresponsive', () => {
+    // A renderer paused in the developer tools is not hung.
+    if (open || quitAfterDispose || window.isDestroyed() || window.webContents.isDevToolsOpened()) return;
+    const prompt = new AbortController();
+    open = prompt;
+    void dialog
+      .showMessageBox(window, {
+        type: 'warning',
+        title: nativeT('Mixdog needs to recover'),
+        message: nativeT('Mixdog needs to recover'),
+        detail: nativeT('Your active task remains in the desktop host. Reload the interface to continue.'),
+        buttons: [nativeT('Reload interface'), nativeT('Cancel')],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+        signal: prompt.signal,
+      })
+      .then(({ response }) => {
+        if (response !== 0 || prompt.signal.aborted || window.isDestroyed() || window.webContents.isDestroyed()) return;
+        diagnostics?.write('renderer-unresponsive-reload');
+        window.webContents.forcefullyCrashRenderer();
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (open === prompt) open = null;
+      });
+  });
+  const dismiss = () => open?.abort();
+  window.on('responsive', dismiss);
+  window.on('closed', dismiss);
+}
+
 /** The renderer stays on the document it was opened with, and opens no others. */
 function installNavigationGuards(window: BrowserWindow, isAllowedNavigation: (candidate: string) => boolean): void {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -2623,6 +2665,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
 
   installRendererLoadDiagnostics(window, local, startupStartedAt, () => presentation);
   installRendererCrashRecovery(window, reloadRenderer, localStorageRescue.exited);
+  installRendererHangPrompt(window);
 
   installNavigationGuards(window, isAllowedNavigation);
   const presentation = createWindowPresentation(
