@@ -1281,6 +1281,9 @@ struct Control {
     /// A test's deadline, passed when it says ([`pause::expire`]).
     #[cfg(test)]
     forced: AtomicBool,
+    /// A test's deadline of the stream's own wait, passed when it says ([`pause::expire_stream`]).
+    #[cfg(test)]
+    stream_forced: (AtomicBool, tokio::sync::Notify),
     #[cfg(test)]
     parked: AtomicUsize,
 }
@@ -1301,8 +1304,29 @@ impl Control {
             #[cfg(test)]
             forced: AtomicBool::new(false),
             #[cfg(test)]
+            stream_forced: (AtomicBool::new(false), tokio::sync::Notify::new()),
+            #[cfg(test)]
             parked: AtomicUsize::new(0),
         }
+    }
+
+    /// Ends once the deadline `at` has passed for the stream waiting on its producer.
+    async fn passes(&self, at: Instant) {
+        #[cfg(test)]
+        {
+            let told = self.stream_forced.1.notified();
+            let mut told = std::pin::pin!(told);
+            told.as_mut().enable();
+            if self.stream_forced.0.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::select! {
+                () = &mut told => {}
+                () = tokio::time::sleep_until(at.into()) => {}
+            }
+        }
+        #[cfg(not(test))]
+        tokio::time::sleep_until(at.into()).await;
     }
 
     fn stopped(&self) -> bool {
@@ -1864,6 +1888,17 @@ mod pause {
         for (_, ctl) in CONTROLS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(root, _)| root.starts_with(scope)) {
             if let Some(ctl) = ctl.upgrade() {
                 ctl.forced.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Passes the deadline the stream of every search under `scope` waits out itself, now: the answer of a producer
+    /// that does not answer.
+    pub(super) fn expire_stream(scope: &Path) {
+        for (_, ctl) in CONTROLS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(root, _)| root.starts_with(scope)) {
+            if let Some(ctl) = ctl.upgrade() {
+                ctl.stream_forced.0.store(true, Ordering::SeqCst);
+                ctl.stream_forced.1.notify_waiters();
             }
         }
     }
@@ -4317,10 +4352,11 @@ mod tests {
         let (_dir, root) = root();
         let producers = Arc::new(Producers::new(scheduler(16, NODE_QUEUE, CLOSE_GRACE)));
         let (listing, release, in_read) = hung_listing();
-        let started = Instant::now();
-        let mut stream = search_over(&producers, &needle_request(&root, Some(started + Duration::from_millis(100))), listing, no_files());
-        // A producer the deadline finds not yet started never starts, and `close` has nothing to wait for.
+        let mut stream = search_over(&producers, &needle_request(&root, Some(Instant::now() + Duration::from_secs(3600))), listing, no_files());
+        // A producer the deadline finds not yet started never starts, and `close` has nothing to wait for: the deadline
+        // passes only once the producer is in its read.
         let _ = within("the producer in its read", in_read).await;
+        pause::expire_stream(root.as_path());
         let err = within("the deadline does not wait for the walk", stream.next()).await.unwrap().unwrap_err();
         assert!(matches!(err.kind, FsErrorKind::TimedOut) && err.path.is_none(), "{err:?}");
         let closing = Instant::now();
@@ -7725,7 +7761,7 @@ impl<T: Weigh + Send + 'static> Streamed<T> {
             Some(at) => tokio::select! {
                 biased;
                 item = rx.recv() => queued(item),
-                () = tokio::time::sleep_until(at.into()) => {
+                () = self.ctl.passes(at) => {
                     if self.ctl.in_file.load(Ordering::SeqCst) {
                         self.late = true;
                         queued(rx.recv().await)
