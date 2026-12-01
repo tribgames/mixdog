@@ -1239,6 +1239,8 @@ let runInBackground = true;
 // A quit is under way (any quit entry, relaunch, failed start, OS session
 // end): windows close for real instead of hiding to the tray.
 let quitApproved = false;
+/** Each window's reload of its interface on the user's request (the hang prompt, the tray). */
+const interfaceReloads = new WeakMap<BrowserWindow, () => void>();
 let desktopTray: DesktopTray | null = null;
 const backgroundWindow = createBackgroundWindow({
   enabled: () => runInBackground,
@@ -1269,9 +1271,10 @@ function syncDesktopTray(): void {
     iconPath,
     open: activatePrimaryWindow,
     reload: () => {
-      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+      const reload = mainWindow && interfaceReloads.get(mainWindow);
+      if (!reload) return;
       diagnostics?.write('renderer-reload-from-tray');
-      mainWindow.webContents.reload();
+      reload();
       activatePrimaryWindow();
     },
     quit: () => {
@@ -2013,8 +2016,8 @@ function installRendererCrashRecovery(
 }
 
 /** A window whose renderer stopped answering says so: the user reloads the interface or keeps waiting, and the prompt goes
- *  when the renderer answers again. The reload ends the hung renderer, which the crash recovery then reloads. */
-function installRendererHangPrompt(window: BrowserWindow, reloadRequested: () => void): void {
+ *  when the renderer answers again or a quit begins. */
+function installRendererHangPrompt(window: BrowserWindow, reloadInterface: () => void): void {
   let open: AbortController | null = null;
   window.on('unresponsive', () => {
     // A renderer paused in the developer tools is not hung.
@@ -2034,10 +2037,9 @@ function installRendererHangPrompt(window: BrowserWindow, reloadRequested: () =>
         signal: prompt.signal,
       })
       .then(({ response }) => {
-        if (response !== 0 || prompt.signal.aborted || window.isDestroyed() || window.webContents.isDestroyed()) return;
+        if (response !== 0 || prompt.signal.aborted) return;
         diagnostics?.write('renderer-unresponsive-reload');
-        reloadRequested();
-        window.webContents.forcefullyCrashRenderer();
+        reloadInterface();
       })
       .catch(() => {})
       .finally(() => {
@@ -2046,7 +2048,11 @@ function installRendererHangPrompt(window: BrowserWindow, reloadRequested: () =>
   });
   const dismiss = () => open?.abort();
   window.on('responsive', dismiss);
-  window.on('closed', dismiss);
+  app.on('before-quit', dismiss);
+  window.on('closed', () => {
+    dismiss();
+    app.off('before-quit', dismiss);
+  });
 }
 
 /** The renderer stays on the document it was opened with, and opens no others. */
@@ -2668,15 +2674,25 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
   installDefaultContextMenu(window.webContents);
 
   installRendererLoadDiagnostics(window, local, startupStartedAt, () => presentation);
-  let hangReloadRequested = false;
+  let reloadRequested = false;
   installRendererCrashRecovery(window, reloadRenderer, localStorageRescue.exited, () => {
-    const requested = hangReloadRequested;
-    hangReloadRequested = false;
+    const requested = reloadRequested;
+    reloadRequested = false;
     return requested;
   });
-  installRendererHangPrompt(window, () => {
-    hangReloadRequested = true;
-  });
+  // A reload the user asked for. A hung renderer loads nothing, so a live one is ended and the recovery above loads the
+  // interface in a new one; one that already ended is loaded again as it is.
+  const reloadInterface = () => {
+    if (quitApproved || quitAfterDispose || window.isDestroyed() || window.webContents.isDestroyed()) return;
+    if (window.webContents.isCrashed()) {
+      reloadRenderer();
+      return;
+    }
+    reloadRequested = true;
+    window.webContents.forcefullyCrashRenderer();
+  };
+  interfaceReloads.set(window, reloadInterface);
+  installRendererHangPrompt(window, reloadInterface);
 
   installNavigationGuards(window, isAllowedNavigation);
   const presentation = createWindowPresentation(
