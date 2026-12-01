@@ -175,6 +175,10 @@ pub struct ThreadAskSideParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
     pub question: String,
+    /// A question the client asks on its own, not one the user typed (a guess at the user's next message): it goes out
+    /// as written, never compacts the session to make room, and a reply that is no answer is the empty text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
 }
 
 impl crate::common::HasOpId for ThreadAskSideParams {

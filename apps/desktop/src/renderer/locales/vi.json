@@ -1,6 +1,9 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "Hiện gợi ý trong ô nhập trống sau mỗi câu trả lời. Gọi mô hình thêm một lần cho mỗi câu trả lời.",
+  "Suggest the next message": "Gợi ý tin nhắn tiếp theo",
+  "Use suggestion": "Dùng gợi ý",
   "— {{value0}}": "— {{value0}}",
   "— means price unavailable; + marks a subtotal with unpriced usage. Subscription value is not an API bill.": "— nghĩa là chưa có giá; + đánh dấu tổng một phần, không bao gồm mức sử dụng chưa có giá. Giá trị quy đổi của gói đăng ký không phải là hóa đơn API.",
   ", Col": ", Cột",

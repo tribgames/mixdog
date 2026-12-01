@@ -1,6 +1,9 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "每次回覆後，在空白輸入框中顯示建議。每次回覆會多呼叫一次模型。",
+  "Suggest the next message": "建議下一則訊息",
+  "Use suggestion": "使用建議",
   "— {{value0}}": "— {{value0}}",
   "— means price unavailable; + marks a subtotal with unpriced usage. Subscription value is not an API bill.": "— 表示價格不明；+ 表示不含價格不明用量的部分合計。訂閱換算金額並非 API 帳單金額。",
   ", Col": ", 欄",

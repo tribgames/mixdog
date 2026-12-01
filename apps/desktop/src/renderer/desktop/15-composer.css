@@ -3451,6 +3451,24 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
 .composer-text-field > textarea {
   position: relative;
 }
+/* Beside the suggested text, which shows as the placeholder. */
+.composer-suggestion-accept {
+  flex: none;
+  align-self: flex-start;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text-muted);
+  background: var(--mx-hover);
+  font: inherit;
+  font-size: var(--mx-font-minor);
+  cursor: pointer;
+}
+.composer-suggestion-accept:hover,
+.composer-suggestion-accept:focus-visible {
+  color: var(--mx-text);
+}
 .composer-skill-highlight {
   position: absolute;
   overflow: hidden;

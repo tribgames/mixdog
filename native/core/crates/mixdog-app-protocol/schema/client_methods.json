@@ -18635,6 +18635,13 @@
     "ThreadAskSideParams": {
       "description": "Params of `thread/askSide`.",
       "properties": {
+        "background": {
+          "description": "A question the client asks on its own, not one the user typed (a guess at the user's next message): it goes out as written, never compacts the session to make room, and a reply that is no answer is the empty text.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "opId": {
           "type": "string"
         },

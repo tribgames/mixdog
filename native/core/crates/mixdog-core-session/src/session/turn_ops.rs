@@ -403,7 +403,26 @@ fn side_question_prompt(question: &str) -> String {
 /// `askSideQuestion`: the answer text. Rejects with Node's messages.
 pub async fn ask_side_question(side: &dyn SideQuestions, thread: &ThreadId, question: &str, idle: bool) -> Result<String, CoreError> {
     let text = mixdog_js::js_trim(question);
-    if text.is_empty() {
+    let reply = ask_fork(side, thread, text, &side_question_prompt(text), idle).await?;
+    if reply.tool_call {
+        return Ok(SIDE_QUESTION_TOOL_ATTEMPT.to_owned());
+    }
+    let answer = mixdog_js::js_trim(&reply.content);
+    Ok(if answer.is_empty() { SIDE_QUESTION_EMPTY_ANSWER } else { answer }.to_owned())
+}
+
+/// A question the client asks on its own (`ThreadAskSideParams::background`): `prompt` goes to the fork as written, the
+/// session is never compacted to make room for it, and a reply that is no answer (a tool call, nothing) is the empty
+/// text instead of words for the user.
+pub async fn ask_in_background(side: &dyn SideQuestions, thread: &ThreadId, prompt: &str) -> Result<String, CoreError> {
+    let text = mixdog_js::js_trim(prompt);
+    let reply = ask_fork(side, thread, text, text, false).await?;
+    Ok(if reply.tool_call { "" } else { mixdog_js::js_trim(&reply.content) }.to_owned())
+}
+
+/// The reply of the session's fork to `prompt`, the form `question` is sent in.
+async fn ask_fork(side: &dyn SideQuestions, thread: &ThreadId, question: &str, prompt: &str, idle: bool) -> Result<SideReply, CoreError> {
+    if question.is_empty() {
         return Err(failure("Side question is empty."));
     }
     if let Some(refusal) = side.refusal(thread).await {
@@ -413,22 +432,16 @@ pub async fn ask_side_question(side: &dyn SideQuestions, thread: &ThreadId, ques
         return Err(failure(SIDE_QUESTION_NO_REQUEST));
     }
     let run = side.begin(thread);
-    let sent = side.send(thread, &side_question_prompt(text), SIDE_QUESTION_TOOL_STUB, idle, &run.cancel).await;
+    let sent = side.send(thread, prompt, SIDE_QUESTION_TOOL_STUB, idle, &run.cancel).await;
     // A cancel that raced the reply wins over it (`if (run.signal.aborted) throw ...`).
     if run.cancel.is_cancelled() || matches!(sent, Err(SideFailure::Aborted)) {
         return Err(failure(SIDE_QUESTION_CANCELED));
     }
-    let reply = match sent {
-        Ok(reply) => reply,
-        Err(SideFailure::Failed(message)) => return Err(failure(&message)),
+    match sent {
+        Ok(reply) => Ok(reply),
+        Err(SideFailure::Failed(message)) => Err(failure(&message)),
         Err(SideFailure::Aborted) => unreachable!("handled above"),
-    };
-    drop(run);
-    if reply.tool_call {
-        return Ok(SIDE_QUESTION_TOOL_ATTEMPT.to_owned());
     }
-    let answer = mixdog_js::js_trim(&reply.content);
-    Ok(if answer.is_empty() { SIDE_QUESTION_EMPTY_ANSWER } else { answer }.to_owned())
 }
 
 /// A refusal as the wire carries it: Node's plain `Error`, its message the whole answer.

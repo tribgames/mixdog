@@ -8,7 +8,7 @@ export type BtwCardState = {
   error: string;
 };
 
-type BtwInvoke = (request: {
+export type BtwInvoke = (request: {
   capability: 'askSide' | 'cancelSide';
   sessionId: string;
   args?: unknown[];
@@ -16,7 +16,7 @@ type BtwInvoke = (request: {
 
 // The runtime replies like every capability ({ value }); a bare { text } is
 // read the same way.
-function answerText(result: unknown): string {
+export function answerText(result: unknown): string {
   const record = (result ?? {}) as { text?: unknown; value?: { text?: unknown } };
   const text = record.value?.text ?? record.text;
   return typeof text === 'string' ? text : '';

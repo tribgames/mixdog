@@ -113,6 +113,8 @@ interface ComposerKeyboardOptions {
       source?: DesktopRendererComposerActionDiagnostic['source']
     ): Promise<void>;
     clearAttachments(): void;
+    /** Fills the empty composer with the shown next-message suggestion; false when none shows. */
+    acceptSuggestion(): boolean;
   };
 }
 
@@ -505,6 +507,17 @@ export function useComposerKeyboard({
       if (navigateSlashPalette(event)) return;
       if (navigateMentionPalette(event)) return;
       if (navigateSkillMentionPalette(event)) return;
+      if (
+        (event.key === 'Tab' || event.key === 'ArrowRight') &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        actions.acceptSuggestion()
+      ) {
+        event.preventDefault();
+        return;
+      }
       if (event.key === 'Escape') {
         handleEscape(event);
         return;

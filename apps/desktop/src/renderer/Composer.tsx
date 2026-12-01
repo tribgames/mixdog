@@ -73,6 +73,7 @@ import { createSlashExecutor } from './composer-slash-executor';
 import { attachmentContextNotice } from './composer-attachments';
 import { backfillAgentChatRoute } from './agent-chat-route';
 import { BtwCard, useBtwCard } from './BtwCard';
+import { useNextMessageSuggestion } from './next-message-suggestion';
 import { readCachedModelCatalog } from './model-catalog-cache';
 import { useAgentRoute } from './acp-agent-status';
 import { modelOffersUltrafast } from './model-route-utils';
@@ -796,6 +797,19 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   useEffect(() => setEditingPasteId(null), [identityScope, paneActive]);
   const editingPaste = attachments.find((attachment) => attachment.id === editingPasteId);
   const btw = useBtwCard(sessionId, paneActive, selector.open || slash.open || mention.open || skillMention.open);
+  const suggestion = useNextMessageSuggestion({
+    sessionId: draftMode || agentMode ? undefined : sessionId,
+    turnBusy,
+    idle: draft === '' && attachments.length === 0 && btw.card === null && !sendBlocked && !transitioning,
+    sideBusy: btw.card?.status === 'pending',
+  });
+  const acceptSuggestion = () => {
+    const text = suggestion.take();
+    if (!text) return false;
+    draftRef.current = text;
+    setDraft(text);
+    return true;
+  };
   const executeSlash = createSlashExecutor({
     draftMode,
     sessionId,
@@ -996,6 +1010,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       send,
       stop,
       clearAttachments,
+      acceptSuggestion,
     },
   });
   // A dictation in flight owns the send disc even during a running turn, so
@@ -1256,13 +1271,25 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               onKeyDown={onTextareaKeyDown}
               onPaste={onTextareaPaste}
               rows={1}
-              placeholder={placeholder}
+              placeholder={suggestion.text || placeholder}
               disabled={transitioning}
               aria-controls={palettes.paletteId}
               aria-expanded={slash.open || mention.open || skillMention.open}
               aria-activedescendant={palettes.activeDescendant}
               aria-label={t('Write a message')}
             />
+            {suggestion.text && (
+              <button
+                type="button"
+                className="composer-suggestion-accept"
+                aria-label={t('Use suggestion')}
+                onClick={() => {
+                  if (acceptSuggestion()) textarea.current?.focus();
+                }}
+              >
+                {phone ? t('Use') : 'Tab'}
+              </button>
+            )}
           </div>
         </div>
         <ComposerFooter

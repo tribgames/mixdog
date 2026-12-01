@@ -1,6 +1,9 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "После каждого ответа показывает подсказку в пустом поле ввода. Вызывает модель ещё раз на каждый ответ.",
+  "Suggest the next message": "Предлагать следующее сообщение",
+  "Use suggestion": "Использовать подсказку",
   "— {{value0}}": "— {{value0}}",
   "— means price unavailable; + marks a subtotal with unpriced usage. Subscription value is not an API bill.": "— означает, что цена неизвестна; + обозначает промежуточную сумму без учёта использования с неизвестной ценой. Расчётная стоимость подписки не является счётом за API.",
   ", Col": ", Стб",

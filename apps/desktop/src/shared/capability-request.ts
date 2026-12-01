@@ -59,8 +59,11 @@ export const TURN_REVIEW_CAPABILITY_ARITY = {
 } as const;
 
 export function validateTurnCapabilityArgs(capability: string, args: readonly unknown[]): void {
-  // A /btw side question: one non-empty question text.
-  if (capability === 'askSide') requiredString(args[0], 'side question', MAX_PROMPT_LENGTH);
+  // A /btw side question: one non-empty question text, and whether the client asks it on its own (a next-message guess).
+  if (capability === 'askSide') {
+    requiredString(args[0], 'side question', MAX_PROMPT_LENGTH);
+    if (args[1] !== undefined && typeof args[1] !== 'boolean') throw new TypeError('background must be a boolean.');
+  }
   if (capability === 'getTurnReviewDiff' && args[0] !== undefined) {
     const options = optionalPlainRecord(args[0]);
     if (

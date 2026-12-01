@@ -6657,7 +6657,12 @@ export type ThreadApprovals = { toolApprovalResult?: ToolApprovalResult, handoff
 /**
  * Params of `thread/askSide`.
  */
-export type ThreadAskSideParams = { opId: OpId, threadId?: ThreadId, question: string, };
+export type ThreadAskSideParams = { opId: OpId, threadId?: ThreadId, question: string,
+/**
+ * A question the client asks on its own, not one the user typed (a guess at the user's next message): it goes out
+ * as written, never compacts the session to make room, and a reply that is no answer is the empty text.
+ */
+background?: boolean, };
 
 export type ThreadBackgroundTerminalParams = { threadId: ThreadId, opId: OpId, taskId: string, };
 

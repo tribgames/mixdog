@@ -11,6 +11,11 @@ import type { DesktopApi, DesktopEditorSettings } from '../../shared/contract';
 import { DEFAULT_DESKTOP_EDITOR_SETTINGS } from '../../shared/editor-settings';
 import { getLinkPreview, setLinkPreview, subscribeLinkPreview } from '../link-preview-preference';
 import { getQuestionConfirm, setQuestionConfirm, subscribeQuestionConfirm } from '../question-confirm-preference';
+import {
+  getNextMessageSuggestion,
+  setNextMessageSuggestion,
+  subscribeNextMessageSuggestion,
+} from '../next-message-suggestion-preference';
 import { ComposerStyleGroup } from './composer-style-preview';
 import { record } from '../record-utils';
 import { getStartupView, setStartupView, type StartupView } from '../startup-view-preference';
@@ -117,6 +122,21 @@ function QuestionConfirmToggle({ pending }: Pick<PanelContext, 'pending'>) {
       checked={enabled}
       disabled={Boolean(pending)}
       onChange={setQuestionConfirm}
+    />
+  );
+}
+
+/** Per-device: after each reply the session's model is asked once more for the likely next message. */
+function NextMessageSuggestionToggle({ pending }: Pick<PanelContext, 'pending'>) {
+  const enabled = useSyncExternalStore(subscribeNextMessageSuggestion, getNextMessageSuggestion, () => false);
+  return (
+    <ToggleRow
+      title={t('Suggest the next message')}
+      description={t('Shows a guess in the empty message box after each reply. Calls the model once more per reply.')}
+      showDescription
+      checked={enabled}
+      disabled={Boolean(pending)}
+      onChange={setNextMessageSuggestion}
     />
   );
 }
@@ -269,6 +289,7 @@ export function DisplayPanel({ pending }: PanelContext) {
       <ComposerStyleGroup pending={pending} />
       <Group title={t('Conversation')}>
         <QuestionConfirmToggle pending={pending} />
+        <NextMessageSuggestionToggle pending={pending} />
       </Group>
     </>
   );

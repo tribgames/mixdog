@@ -80,8 +80,13 @@ impl SessionActor {
                 // A cold transcript is compacted before the question only while nothing else runs on the session.
                 let idle = !self.turn_busy() && !self.compacting();
                 tokio::spawn(async move {
-                    let result =
-                        super::super::turn_ops::ask_side_question(side.as_ref(), &thread, &params.question, idle).await.map(|text| json!({ "text": text }));
+                    use super::super::turn_ops::{ask_in_background, ask_side_question};
+                    let answer = if params.background == Some(true) {
+                        ask_in_background(side.as_ref(), &thread, &params.question).await
+                    } else {
+                        ask_side_question(side.as_ref(), &thread, &params.question, idle).await
+                    };
+                    let result = answer.map(|text| json!({ "text": text }));
                     let _ = jobs.send(JobDone::Replied { op, tx, result });
                 });
                 return Ok(());

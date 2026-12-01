@@ -1,6 +1,9 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "Affiche une suggestion dans la zone de saisie vide après chaque réponse. Appelle le modèle une fois de plus par réponse.",
+  "Suggest the next message": "Suggérer le prochain message",
+  "Use suggestion": "Utiliser la suggestion",
   "— {{value0}}": "— {{value0}}",
   "— means price unavailable; + marks a subtotal with unpriced usage. Subscription value is not an API bill.": "— signifie que le tarif est indisponible ; + indique un sous-total excluant l’utilisation sans tarif connu. La valeur de l’abonnement n’est pas une facture d’API.",
   ", Col": ", Col",

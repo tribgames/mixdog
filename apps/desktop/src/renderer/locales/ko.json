@@ -1,6 +1,9 @@
 {
   "--argument": "--argument",
   "-{{value0}}": "-{{value0}}",
+  "Shows a guess in the empty message box after each reply. Calls the model once more per reply.": "답변이 끝나면 빈 입력창에 제안을 보여 줍니다. 답변마다 모델을 한 번 더 호출합니다.",
+  "Suggest the next message": "다음 메시지 제안",
+  "Use suggestion": "제안 사용",
   "— {{value0}}": "— {{value0}}",
   "— means price unavailable; + marks a subtotal with unpriced usage. Subscription value is not an API bill.": "—는 가격 미확인, +는 가격 미확인 사용량을 제외한 부분 합계입니다. 구독 환산액은 API 청구액이 아닙니다.",
   ", Col": ", 열",
