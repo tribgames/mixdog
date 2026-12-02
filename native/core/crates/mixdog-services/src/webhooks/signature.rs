@@ -1,4 +1,4 @@
-//! Webhook signature headers and HMAC verification (GitHub, Sentry, Stripe, generic).
+//! Webhook signature headers and their verification: HMAC (GitHub, Sentry, Stripe, generic) and Telegram's secret token.
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -14,6 +14,9 @@ const SIGNATURE_HEADERS: [(&str, &str, &str); 4] = [
     ("generic", "x-signature-256", "sha256="),
 ];
 
+/// Telegram signs nothing: each update repeats, in this header, the secret token its webhook was registered with.
+pub const TELEGRAM_TOKEN_HEADER: &str = "x-telegram-bot-api-secret-token";
+
 /// Stripe's documented replay window, either side of the clock.
 const STRIPE_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 
@@ -22,8 +25,12 @@ fn signature_in(headers: &Headers, header: &str, prefix: &str) -> Option<String>
     Some(if prefix.is_empty() { raw.clone() } else { raw.replacen(prefix, "", 1) })
 }
 
-/// The signature value to verify: the configured parser's header first, then any known one.
+/// The signature value to verify: the configured parser's header first, then any known one. A Telegram endpoint reads
+/// its token header alone, so a token is never checked as a MAC nor a MAC as a token.
 pub fn extract_signature(headers: &Headers, parser: Option<&str>) -> Option<String> {
+    if parser == Some("telegram") {
+        return signature_in(headers, TELEGRAM_TOKEN_HEADER, "");
+    }
     if let Some((_, header, prefix)) = SIGNATURE_HEADERS.iter().find(|(p, ..)| Some(*p) == parser)
         && let Some(sig) = signature_in(headers, header, prefix)
     {
@@ -66,6 +73,10 @@ fn capture<'a>(text: &'a str, key: &str, ok: impl Fn(char) -> bool) -> Option<&'
 }
 
 pub fn verify_signature(secret: &str, raw_body: &[u8], signature: &str, parser: Option<&str>, now_ms: i64) -> bool {
+    if parser == Some("telegram") {
+        // The token is the secret itself: both go through the keyed MAC so the comparison stays constant-time.
+        return mac_matches(secret, &[signature.as_bytes()], &hmac_hex(secret, secret.as_bytes()));
+    }
     if parser == Some("stripe") {
         // Stripe signs `{t}.{payload}`; both fields are required and `t` must be fresh,
         // or a captured pair would replay forever.
@@ -113,6 +124,18 @@ mod tests {
         assert!(!verify_signature("s3cret", b"{}", &sig, None, 0));
         assert!(!verify_signature("s3cret", body, "zz", None, 0));
         assert!(!verify_signature("s3cret", body, &sig[..10], None, 0));
+    }
+
+    #[test]
+    fn telegram_repeats_the_secret_in_its_own_header() {
+        let token = headers(&[(TELEGRAM_TOKEN_HEADER, "s3cret")]);
+        assert_eq!(extract_signature(&token, Some("telegram")).as_deref(), Some("s3cret"));
+        assert_eq!(extract_signature(&token, Some("github")), None);
+        assert_eq!(extract_signature(&headers(&[("x-hub-signature-256", "sha256=abc")]), Some("telegram")), None);
+        assert!(verify_signature("s3cret", b"{}", "s3cret", Some("telegram"), 0));
+        assert!(!verify_signature("s3cret", b"{}", "s3cre", Some("telegram"), 0));
+        assert!(!verify_signature("s3cret", b"{}", &hex_mac("s3cret", b"{}"), Some("telegram"), 0));
+        assert!(!verify_signature("s3cret", b"{}", "s3cret", Some("generic"), 0));
     }
 
     #[test]

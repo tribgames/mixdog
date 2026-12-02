@@ -916,7 +916,8 @@
               "github",
               "generic",
               "stripe",
-              "sentry"
+              "sentry",
+              "telegram"
             ]
           },
           "cwd": {

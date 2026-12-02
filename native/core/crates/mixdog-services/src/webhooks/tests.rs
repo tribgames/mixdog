@@ -120,6 +120,28 @@ async fn signed_delivery_dispatches_once_and_dedups_replays() {
     assert_eq!(f.dispatched.0.lock().unwrap().len(), 1);
 }
 
+/// Telegram sends no MAC and no delivery id: its secret token admits an update, and the same update sent again
+/// (Telegram repeats one it got no 2xx for) runs once.
+#[tokio::test]
+async fn a_telegram_update_is_admitted_by_its_secret_token_and_runs_once() {
+    let f = fx(WebhookConfig::default());
+    f.store.endpoints.lock().unwrap().insert("hook".into(), Endpoint { parser: Some("telegram".into()), ..Default::default() });
+    let body = br#"{"update_id":7,"message":{"text":"hi"}}"#;
+    let token = headers(&[JSON_CT, ("x-telegram-bot-api-secret-token", "s3")]);
+    let first = f.svc.handle_post("/webhook/hook", &token, body).await;
+    assert_eq!((first.status, first.body["status"].as_str()), (200, Some("accepted")));
+    assert_eq!(f.svc.handle_post("/webhook/hook", &token, body).await.body["status"], "dedup");
+    let next = f.svc.handle_post("/webhook/hook", &token, br#"{"update_id":8,"message":{"text":"hi"}}"#).await;
+    assert_eq!(next.body["status"], "accepted");
+    assert_eq!(f.dispatched.0.lock().unwrap().len(), 2);
+
+    let wrong = f.svc.handle_post("/webhook/hook", &headers(&[JSON_CT, ("x-telegram-bot-api-secret-token", "s4")]), body).await;
+    assert_eq!((wrong.status, wrong.body), (403, json!({"ok":false,"error":"invalid signature"})));
+    let mac_only = f.svc.handle_post("/webhook/hook", &headers(&[JSON_CT, ("x-hub-signature-256", &sign("s3", body))]), body).await;
+    assert_eq!((mac_only.status, mac_only.body), (403, json!({"ok":false,"error":"missing signature"})));
+    assert_eq!(f.dispatched.0.lock().unwrap().len(), 2);
+}
+
 #[tokio::test]
 async fn bad_or_missing_signature_is_403_and_unsigned_table_endpoint_401() {
     let f = fx(WebhookConfig::default());

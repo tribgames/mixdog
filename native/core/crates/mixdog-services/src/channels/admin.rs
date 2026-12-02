@@ -18,7 +18,7 @@ use crate::webhooks::prompt::{webhook_event_summary, webhook_run_prompt};
 use crate::webhooks::signature::hmac_hex;
 use crate::webhooks::{EndpointRecord, EndpointRecords};
 
-const PARSERS: [&str; 4] = ["github", "generic", "stripe", "sentry"];
+const PARSERS: [&str; 5] = ["github", "generic", "stripe", "sentry", "telegram"];
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Why an admin call failed: a message for the person, or a coded schedule refusal that keeps
@@ -644,7 +644,7 @@ impl ChannelAdmin {
             p => p,
         };
         if !PARSERS.contains(&parser.as_str()) {
-            return Err("parser must be github, generic, stripe, or sentry".into());
+            return Err("parser must be github, generic, stripe, sentry, or telegram".into());
         }
         let body = trimmed(entry.get("instructions"));
         if body.is_empty() {
@@ -838,6 +838,7 @@ fn signed_test_headers(parser: &str, secret: &str, body: &str, timestamp: i64) -
         "stripe" => headers.push(("stripe-signature".into(), format!("t={timestamp},v1={}", sign(&format!("{timestamp}.{body}"))))),
         "sentry" => headers.push(("sentry-hook-signature".into(), sign(body))),
         "generic" => headers.push(("x-signature-256".into(), format!("sha256={}", sign(body)))),
+        "telegram" => headers.push((crate::webhooks::signature::TELEGRAM_TOKEN_HEADER.into(), secret.into())),
         _ => {
             headers.push(("x-hub-signature-256".into(), format!("sha256={}", sign(body))));
             headers.push(("x-github-event".into(), "ping".into()));

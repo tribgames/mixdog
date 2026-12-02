@@ -16,9 +16,13 @@ pub fn scrub_fence_marker(value: &str) -> String {
 }
 
 /// The headers a run's prompt shows (and a stored event keeps): `x-*` and `content-type`,
-/// in the order they were sent.
+/// in the order they were sent. Telegram's token header is left out: its value is the endpoint's secret itself.
 pub fn prompt_headers(headers: &Headers) -> IndexMap<String, String> {
-    headers.iter().filter(|(k, _)| k.starts_with("x-") || k.as_str() == "content-type").map(|(k, v)| (k.clone(), v.clone())).collect()
+    headers
+        .iter()
+        .filter(|(k, _)| (k.starts_with("x-") && k.as_str() != super::signature::TELEGRAM_TOKEN_HEADER) || k.as_str() == "content-type")
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 pub fn build_fenced_payload(body: &Value, headers: &IndexMap<String, String>) -> String {
@@ -68,6 +72,12 @@ mod tests {
     fn only_x_headers_and_content_type_reach_the_prompt() {
         let shown = prompt_headers(&headers(&[("x-b", "2"), ("authorization", "secret"), ("content-type", "application/json"), ("x-a", "1")]));
         assert_eq!(shown.keys().map(String::as_str).collect::<Vec<_>>(), ["x-b", "content-type", "x-a"], "the order they were sent");
+    }
+
+    #[test]
+    fn the_telegram_secret_token_never_reaches_the_prompt() {
+        let shown = prompt_headers(&headers(&[("x-telegram-bot-api-secret-token", "s3"), ("x-a", "1")]));
+        assert_eq!(shown.keys().map(String::as_str).collect::<Vec<_>>(), ["x-a"]);
     }
 
     #[test]

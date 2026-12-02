@@ -51,6 +51,7 @@ const parserOptions = () => [
   { value: 'github', label: 'GitHub' },
   { value: 'stripe', label: 'Stripe' },
   { value: 'sentry', label: 'Sentry' },
+  { value: 'telegram', label: 'Telegram' },
 ];
 
 /** The display name of a webhook's payload format (its sender). */

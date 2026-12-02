@@ -407,7 +407,7 @@ async fn a_bad_webhook_save_is_refused_and_switching_and_deleting_work() {
         async move { message(admin.save_webhook(&entry).await.unwrap_err()) }
     };
     assert_eq!(refuse(json!({"name": "Bad Name", "instructions": "x"})).await, "webhook name must match /^[a-z0-9][a-z0-9-]{0,63}$/");
-    assert_eq!(refuse(json!({"name": "gh", "instructions": "x", "parser": "slack"})).await, "parser must be github, generic, stripe, or sentry");
+    assert_eq!(refuse(json!({"name": "gh", "instructions": "x", "parser": "slack"})).await, "parser must be github, generic, stripe, sentry, or telegram");
     assert_eq!(refuse(json!({"name": "gh"})).await, "webhook instructions are required");
     e.admin.save_webhook(&json!({"name": "gh", "instructions": "x", "enabled": false})).await.unwrap();
     assert!(!e.webhooks.load("gh").await.unwrap().unwrap().enabled);
@@ -470,6 +470,8 @@ async fn every_parser_signs_in_its_own_format_and_failures_carry_a_code() {
     assert_eq!(probe_headers(&sent)["sentry-hook-signature"], hmac_hex("k", sent.2.as_bytes()));
     let sent = send("ge", "generic").await;
     assert_eq!(probe_headers(&sent)["x-signature-256"], format!("sha256={}", hmac_hex("k", sent.2.as_bytes())));
+    let sent = send("tg", "telegram").await;
+    assert_eq!(probe_headers(&sent)["x-telegram-bot-api-secret-token"], "k");
 }
 
 async fn env_with_generic_hook() -> Env {
