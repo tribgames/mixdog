@@ -96,35 +96,48 @@ export function remoteAttachmentSizeError(
 }
 
 /** Empty when the attachment fits the per-turn budget, else the user message. */
-export function attachmentPolicyError(
+/** Why `attachment` cannot join `currentAttachments` ('' when it can), and whether the reason is its size: a file that is
+ *  only too large can still go by its path. */
+export function attachmentPolicy(
   currentAttachments: ComposerAttachment[],
   attachment: ComposerAttachment
-): string {
+): { error: string; oversized: boolean } {
+  const refused = (error: string, oversized: boolean) => ({ error, oversized });
   const remoteError = remoteAttachmentSizeError(
     attachment.name,
     attachment.kind === 'text'
       ? new TextEncoder().encode(attachment.data).length
       : Math.ceil((attachment.data.length * 3) / 4)
   );
-  if (remoteError) return remoteError;
+  if (remoteError) return refused(remoteError, true);
   if (currentAttachments.length >= MAX_COMPOSER_ATTACHMENTS) {
-    return t('Attach up to {{count}} items at a time.', { count: MAX_COMPOSER_ATTACHMENTS });
+    return refused(t('Attach up to {{count}} items at a time.', { count: MAX_COMPOSER_ATTACHMENTS }), false);
   }
   const dataTotal = (matches: (item: ComposerAttachment) => boolean) =>
     [...currentAttachments, attachment].reduce((sum, item) => sum + (matches(item) ? item.data.length : 0), 0);
   if (dataTotal((item) => item.kind === 'text') > MAX_INLINE_TEXT_TOTAL) {
-    return t('Inline text attachments are too large together. Keep the total under 850 KB.');
+    return refused(t('Inline text attachments are too large together. Keep the total under 850 KB.'), true);
   }
   if (attachment.kind === 'image' && attachment.data.length > MAX_PROMPT_IMAGE_BASE64_LENGTH) {
-    return t('{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.', { name: attachment.name });
+    return refused(t('{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.', { name: attachment.name }), true);
   }
   if (dataTotal((item) => item.kind === 'image') > MAX_INLINE_IMAGE_BASE64_TOTAL) {
-    return t('Attached images are too large together. Remove one or use smaller files.');
+    return refused(t('Attached images are too large together. Remove one or use smaller files.'), true);
   }
   if (dataTotal((item) => item.kind === 'pdf' || item.kind === 'office') > MAX_INLINE_FILE_BASE64_TOTAL) {
-    return t('Attached PDFs and Office files are too large together. Remove one or use smaller files.');
+    return refused(
+      t('Attached PDFs and Office files are too large together. Remove one or use smaller files.'),
+      true
+    );
   }
-  return '';
+  return refused('', false);
+}
+
+export function attachmentPolicyError(
+  currentAttachments: ComposerAttachment[],
+  attachment: ComposerAttachment
+): string {
+  return attachmentPolicy(currentAttachments, attachment).error;
 }
 
 async function base64Payload(file: Blob, failure: string): Promise<string> {
@@ -296,6 +309,9 @@ type AttachmentInput = { file: File; id: number; displayName: string; cancelled:
 
 export class UnsupportedComposerFileError extends Error {}
 
+/** A file of a type the composer attaches, over that type's size limit: it can still go by its path. */
+export class OversizedComposerFileError extends Error {}
+
 async function imageAttachment({
   file,
   id,
@@ -304,7 +320,7 @@ async function imageAttachment({
 }: AttachmentInput): Promise<ComposerAttachment | null> {
   const unsupported = t('{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.', { name: displayName });
   if (!SUPPORTED_IMAGE_TYPES.test(file.type)) throw new UnsupportedComposerFileError(unsupported);
-  if (file.size > MAX_IMAGE_FILE_BYTES) throw new Error(unsupported);
+  if (file.size > MAX_IMAGE_FILE_BYTES) throw new OversizedComposerFileError(unsupported);
   // A remote browser re-encodes below the ceiling, so only the final payload
   // is judged (attachmentPolicyError); a local raw attach is judged here.
   const raw = await base64Payload(file, t('{{name}}: could not read image.', { name: displayName }));
@@ -339,7 +355,9 @@ async function pdfAttachment({
   displayName,
   cancelled,
 }: AttachmentInput): Promise<ComposerAttachment | null> {
-  if (file.size > MAX_PDF_FILE_BYTES) throw new Error(t('{{name}}: PDFs must be under 20 MB.', { name: displayName }));
+  if (file.size > MAX_PDF_FILE_BYTES) {
+    throw new OversizedComposerFileError(t('{{name}}: PDFs must be under 20 MB.', { name: displayName }));
+  }
   const remoteSize = remoteAttachmentSizeError(displayName, file.size);
   if (remoteSize) throw new RejectedComposerFileError(remoteSize);
   if (!(await hasPdfHeader(file))) {
@@ -410,7 +428,7 @@ async function officeAttachment(
   mimeType: string
 ): Promise<ComposerAttachment | null> {
   if (file.size > MAX_OFFICE_FILE_BYTES) {
-    throw new Error(t('{{name}}: Office files must be under 20 MB.', { name: displayName }));
+    throw new OversizedComposerFileError(t('{{name}}: Office files must be under 20 MB.', { name: displayName }));
   }
   const remoteSize = remoteAttachmentSizeError(displayName, file.size);
   if (remoteSize) throw new RejectedComposerFileError(remoteSize);
@@ -442,14 +460,16 @@ async function textAttachment(
     throw new UnsupportedComposerFileError(t("{{name}}: this file type can't be attached.", { name: displayName }));
   }
   if (file.size > MAX_INLINE_FILE_BYTES) {
-    throw new Error(t('{{name}}: text files must be under 750 KB.', { name: displayName }));
+    throw new OversizedComposerFileError(t('{{name}}: text files must be under 750 KB.', { name: displayName }));
   }
   const remoteSize = remoteAttachmentSizeError(displayName, file.size);
   if (remoteSize) throw new RejectedComposerFileError(remoteSize);
   const text = await file.text();
   if (cancelled()) return null;
   if (text.length > MAX_INLINE_FILE_BYTES) {
-    throw new Error(t('{{name}}: inline text is too large after decoding.', { name: displayName }));
+    throw new OversizedComposerFileError(
+      t('{{name}}: inline text is too large after decoding.', { name: displayName })
+    );
   }
   return {
     id,

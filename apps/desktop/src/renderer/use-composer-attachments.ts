@@ -12,8 +12,10 @@ import type { RecordValue } from './desktop-types';
 import { absolutePathsForDragPayload, localFilesFromPaths } from './file-drag';
 import {
   attachmentFromFile,
+  attachmentPolicy,
   attachmentPolicyError,
   isSupportedComposerImagePath,
+  OversizedComposerFileError,
   RejectedComposerFileError,
   UnsupportedComposerFileError,
 } from './composer-attachments';
@@ -68,6 +70,8 @@ interface IngestContext {
   attachmentSequence: RefObject<number>;
   recoveryScope: string;
   setAttachmentError: Dispatch<SetStateAction<string>>;
+  /** What happened to a file that is no failure (it went by its path). */
+  setAttachmentInfo: Dispatch<SetStateAction<string>>;
   insertAttachment(attachment: ComposerAttachment): boolean;
   insertAbsolutePaths(paths: string[]): void;
   reportDroppedFiles(files: File[]): void;
@@ -90,6 +94,7 @@ async function ingestComposerFiles(
     return;
   }
   setAttachmentError('');
+  ctx.setAttachmentInfo('');
   const fallbackPaths: string[] = [];
   const appendError = (message: string) =>
     setAttachmentError((current) => [current, message].filter(Boolean).join('\n'));
@@ -115,6 +120,8 @@ async function ingestComposerFiles(
       return;
     }
     let unsupported = false;
+    // The limit an attachable file is over, in words: with a path it goes by that path instead.
+    let oversized = '';
     try {
       if (attachmentsRef.current.length >= MAX_COMPOSER_ATTACHMENTS) {
         throw new Error(`Attach up to ${MAX_COMPOSER_ATTACHMENTS} items at a time.`);
@@ -137,7 +144,9 @@ async function ingestComposerFiles(
               metadataText: [inline.metadataText, `[Uploaded to the server: ${serverPath}]`].filter(Boolean).join('\n'),
             }
           : inline;
-      if (insertAttachment(attachment)) continue;
+      const policy = attachmentPolicy(attachmentsRef.current, attachment);
+      if (policy.oversized) oversized = policy.error;
+      else if (insertAttachment(attachment)) continue;
     } catch (reason) {
       if (abandoned()) {
         reportDroppedFiles(list.slice(index));
@@ -149,6 +158,8 @@ async function ingestComposerFiles(
       }
       if (reason instanceof UnsupportedComposerFileError) {
         unsupported = true;
+      } else if (reason instanceof OversizedComposerFileError) {
+        oversized = reason.message;
       } else {
         setAttachmentError(reason instanceof Error ? reason.message : String(reason));
       }
@@ -164,11 +175,25 @@ async function ingestComposerFiles(
       fallbackPaths.push(path);
       if (unsupported) {
         appendError(
-          t("{{name}}: this file type can't be attached; its path was inserted so the AI can open it.", { name })
+          t("{{name}}: this file type can't be attached. Its path was added, but the AI can't read this type directly.", {
+            name,
+          })
+        );
+      } else if (oversized) {
+        // Not a failure: the read tool opens these types from disk, whatever their size.
+        ctx.setAttachmentInfo((current) =>
+          [
+            current,
+            t('{{name}}: too large to attach, so its path was added. The AI reads the file from this computer.', { name }),
+          ]
+            .filter(Boolean)
+            .join('\n')
         );
       }
     } else if (unsupported) {
       appendError(t("{{name}}: this file type can't be attached.", { name }));
+    } else if (oversized) {
+      appendError(oversized);
     } else {
       setAttachmentError((current) => `${current} ${name}: local file path is unavailable.`);
     }
@@ -199,6 +224,7 @@ export function useComposerAttachments({
 }) {
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState('');
+  const [attachmentInfo, setAttachmentInfo] = useState('');
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const attachmentSequence = useRef(1);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -366,6 +392,7 @@ export function useComposerAttachments({
           attachmentSequence,
           recoveryScope,
           setAttachmentError,
+          setAttachmentInfo,
           insertAttachment,
           insertAbsolutePaths,
           reportDroppedFiles,
@@ -516,6 +543,7 @@ export function useComposerAttachments({
     setPendingLoadCount(0);
     replaceAttachments([]);
     setAttachmentError('');
+    setAttachmentInfo('');
     setDraggingFiles(false);
   }, [replaceAttachments, setDraggingFiles]);
 
@@ -526,6 +554,8 @@ export function useComposerAttachments({
     pendingLoadCount,
     attachmentError,
     setAttachmentError,
+    attachmentInfo,
+    setAttachmentInfo,
     draggingFiles,
     setDraggingFiles,
     attachmentSequence,

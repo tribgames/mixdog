@@ -159,7 +159,7 @@ test('unsupported native selections insert their real quoted path at the selecti
   assert.equal(harness.current.attachments.length, 0);
   assert.equal(
     harness.current.attachmentError,
-    "pelican_bicycle.svg: this file type can't be attached; its path was inserted so the AI can open it."
+    "pelican_bicycle.svg: this file type can't be attached. Its path was added, but the AI can't read this type directly."
   );
 });
 
@@ -176,7 +176,7 @@ test('native file-item drops fall back without needing a Files transfer entry', 
   assert.equal(harness.current.attachments.length, 0);
   assert.match(
     harness.current.attachmentError,
-    /pelican\.svg: this file type can't be attached; its path was inserted/
+    /pelican\.svg: this file type can't be attached\. Its path was added/
   );
 });
 
@@ -204,7 +204,7 @@ test('internal directory drops clear an earlier error and insert only the path',
   });
   await harness.attach([new File(['<svg/>'], 'missing.svg', { type: 'image/svg+xml' })]);
   assert.match(harness.current.attachmentError, /missing\.svg: this file type can't be attached\./);
-  assert.doesNotMatch(harness.current.attachmentError, /path was inserted|unavailable/);
+  assert.doesNotMatch(harness.current.attachmentError, /path was added|unavailable/);
   await harness.drop(pathTransfer([path]));
   assert.equal(harness.current.draft, `${path} `);
   assert.equal(harness.current.attachments.length, 0);
@@ -234,8 +234,8 @@ test('mixed files retain successful image, PDF and text attachments and every re
   assert.equal(harness.current.draft.match(/C:\/files\/vector\.svg/g)?.length, 1);
   assert.equal(harness.current.draft.match(/C:\/files\/data\.bin/g)?.length, 1);
   assert.doesNotMatch(harness.current.draft, /C:\/files\/(?:photo\.png|report\.pdf|notes\.txt)/);
-  assert.match(harness.current.attachmentError, /vector\.svg: this file type can't be attached; its path was inserted/);
-  assert.match(harness.current.attachmentError, /data\.bin: this file type can't be attached; its path was inserted/);
+  assert.match(harness.current.attachmentError, /vector\.svg: this file type can't be attached\. Its path was added/);
+  assert.match(harness.current.attachmentError, /data\.bin: this file type can't be attached\. Its path was added/);
 });
 
 test('files without an accessible local path show the limitation without inventing a path', async (t) => {
@@ -322,7 +322,8 @@ test('Office files count toward the attachment limit and the combined file budge
   );
   await harness.attach([new File(['PK'], 'more.pptx')]);
   assert.equal(harness.current.attachments.length, 1);
-  assert.match(harness.current.attachmentError, /too large together/);
+  assert.equal(harness.current.attachmentError, '');
+  assert.match(harness.current.attachmentInfo, /more\.pptx: too large to attach, so its path was added/);
   assert.match(harness.current.draft, /C:\/o\/more\.pptx/);
 
   await act(async () =>
@@ -342,14 +343,9 @@ test('Office files count toward the attachment limit and the combined file budge
   assert.match(harness.current.attachmentError, /Attach up to 8 items/);
 });
 
-test('Office size cap, legacy formats, empty files and fake PDFs get clear rejections', async (t) => {
+test('legacy formats, empty files and fake PDFs get clear rejections', async (t) => {
   const harness = await mountComposer(t, { api: { folderPathForFile: (file) => `C:/r/${file.name}` } });
   const cases = [
-    [
-      { name: 'huge.docx', type: '', size: MAX_OFFICE_FILE_BYTES + 1 },
-      /huge\.docx: Office files must be under 20 MB/,
-      true,
-    ],
     [new File([], 'empty.xls'), /empty\.xls: the file is empty\./, false],
     [new File([], 'empty.txt', { type: 'text/plain' }), /empty\.txt: the file is empty\./, false],
     [new File([], 'empty.docx'), /empty\.docx: the file is empty\./, false],
@@ -364,17 +360,42 @@ test('Office size cap, legacy formats, empty files and fake PDFs get clear rejec
   }
 });
 
-test('oversized files fall back before reading their contents', async (t) => {
+const OVERSIZED_FILES = [
+  { name: 'large.png', type: 'image/png', size: 12_000_001 },
+  { name: 'large.pdf', type: 'application/pdf', size: MAX_PDF_FILE_BYTES + 1 },
+  { name: 'large.docx', type: '', size: MAX_OFFICE_FILE_BYTES + 1 },
+  { name: 'large.txt', type: 'text/plain', size: MAX_INLINE_FILE_BYTES + 1 },
+];
+
+test('oversized files on this computer go by their path, told as information and not as a failure', async (t) => {
   const harness = await mountComposer(t, {
     api: { folderPathForFile: (file) => `C:/large/${file.name}` },
   });
-  await harness.attach([
-    { name: 'large.png', type: 'image/png', size: 12_000_001 },
-    { name: 'large.pdf', type: 'application/pdf', size: MAX_PDF_FILE_BYTES + 1 },
-    { name: 'large.txt', type: 'text/plain', size: MAX_INLINE_FILE_BYTES + 1 },
-  ]);
-  assert.equal(harness.current.draft, 'C:/large/large.png C:/large/large.pdf C:/large/large.txt ');
+  await harness.attach(OVERSIZED_FILES);
+  assert.equal(
+    harness.current.draft,
+    'C:/large/large.png C:/large/large.pdf C:/large/large.docx C:/large/large.txt '
+  );
   assert.equal(harness.current.attachments.length, 0);
+  assert.equal(harness.current.attachmentError, '');
+  for (const { name } of OVERSIZED_FILES) {
+    assert.ok(
+      harness.current.attachmentInfo.includes(`${name}: too large to attach, so its path was added.`),
+      name
+    );
+  }
+});
+
+test('oversized files without a local path keep their size limit as the error', async (t) => {
+  const harness = await mountComposer(t, { draft: 'keep this' });
+  await harness.attach(OVERSIZED_FILES);
+  assert.equal(harness.current.draft, 'keep this');
+  assert.equal(harness.current.attachments.length, 0);
+  assert.equal(harness.current.attachmentInfo, '');
+  assert.match(harness.current.attachmentError, /large\.png: use PNG, JPEG, GIF, or WebP under 12 MB/);
+  assert.match(harness.current.attachmentError, /large\.pdf: PDFs must be under 20 MB/);
+  assert.match(harness.current.attachmentError, /large\.docx: Office files must be under 20 MB/);
+  assert.match(harness.current.attachmentError, /large\.txt: text files must be under 750 KB/);
 });
 
 test('image processing failures preserve both the source path and the failure', async (t) => {
@@ -419,7 +440,8 @@ test('aggregate attachment budget rejection also falls back to the path', async 
   await harness.attach([new File(['more'], 'notes.txt', { type: 'text/plain' })]);
   assert.equal(harness.current.draft, '/tmp/notes.txt ');
   assert.equal(harness.current.attachments.length, 1);
-  assert.match(harness.current.attachmentError, /Inline text attachments are too large together/);
+  assert.equal(harness.current.attachmentError, '');
+  assert.match(harness.current.attachmentInfo, /notes\.txt: too large to attach, so its path was added/);
 });
 
 test('internal absolute drops preserve source paths even for files with identical names', async (t) => {
@@ -436,7 +458,7 @@ test('internal absolute drops preserve source paths even for files with identica
   assert.equal(harness.current.attachments.length, 0);
   assert.match(
     harness.current.attachmentError,
-    /pelican\.svg: this file type can't be attached; its path was inserted/
+    /pelican\.svg: this file type can't be attached\. Its path was added/
   );
 });
 
