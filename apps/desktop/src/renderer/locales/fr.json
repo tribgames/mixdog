@@ -335,7 +335,7 @@
   "{{name}}: this file is not a valid PDF.": "{{name}} : ce fichier n’est pas un PDF valide.",
   "{{name}}: this file type can't be attached.": "{{name}} : ce type de fichier ne peut pas être joint.",
   "{{name}}: this file type can't be attached. Its path was added, but the AI can't read this type directly.": "{{name}} : ce type de fichier ne peut pas être joint. Son chemin a été ajouté, mais l’IA ne peut pas lire ce type directement.",
-  "{{name}}: too large to attach, so its path was added. The AI reads the file from this computer.": "{{name}} : trop volumineux pour être joint, son chemin a donc été ajouté. L’IA lit le fichier depuis cet ordinateur.",
+  "{{name}}: too large to attach, so its path was added. The AI reads the file from that path.": "{{name}} : trop volumineux pour être joint, son chemin a donc été ajouté. L’IA lit le fichier à partir de ce chemin.",
   "{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.": "{{name}} : utilisez un PNG, JPEG, GIF ou WebP de moins de 12 Mo.",
   "{{names}}: not attached — the conversation changed while it was loading.": "{{names}} : non joint — la conversation a changé pendant le chargement.",
   "{{objective}} ({{status}}) will be replaced by the new goal.": "{{objective}} ({{status}}) sera remplacé par le nouvel objectif.",

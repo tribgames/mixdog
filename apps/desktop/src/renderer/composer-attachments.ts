@@ -95,7 +95,6 @@ export function remoteAttachmentSizeError(
   });
 }
 
-/** Empty when the attachment fits the per-turn budget, else the user message. */
 /** Why `attachment` cannot join `currentAttachments` ('' when it can), and whether the reason is its size: a file that is
  *  only too large can still go by its path. */
 export function attachmentPolicy(
@@ -133,6 +132,7 @@ export function attachmentPolicy(
   return refused('', false);
 }
 
+/** Empty when the attachment fits the per-turn budget, else the user message. */
 export function attachmentPolicyError(
   currentAttachments: ComposerAttachment[],
   attachment: ComposerAttachment

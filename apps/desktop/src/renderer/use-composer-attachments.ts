@@ -184,7 +184,7 @@ async function ingestComposerFiles(
         ctx.setAttachmentInfo((current) =>
           [
             current,
-            t('{{name}}: too large to attach, so its path was added. The AI reads the file from this computer.', { name }),
+            t('{{name}}: too large to attach, so its path was added. The AI reads the file from that path.', { name }),
           ]
             .filter(Boolean)
             .join('\n')

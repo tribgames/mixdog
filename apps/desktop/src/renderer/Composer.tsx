@@ -603,8 +603,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   );
   // Attachment, slash-usage and submission failures surface as error toasts;
   // the state is consumed so the same failure can raise a toast again.
-  // A file that went by its path instead is told as information; beside a
-  // failure of the same batch it rides the one error toast.
+  // A file that went by its path instead is told as information, or inside
+  // the error toast when a failure arrives with it.
   useEffect(() => {
     if (!attachmentError && !attachmentInfo) return;
     showComposerNotice([attachmentError, attachmentInfo].filter(Boolean).join('\n'), attachmentError ? 'error' : 'info');

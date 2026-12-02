@@ -334,7 +334,7 @@
   "{{name}}: this file is not a valid PDF.": "{{name}}: questo file non è un PDF valido.",
   "{{name}}: this file type can't be attached.": "{{name}}: questo tipo di file non può essere allegato.",
   "{{name}}: this file type can't be attached. Its path was added, but the AI can't read this type directly.": "{{name}}: questo tipo di file non può essere allegato. Il suo percorso è stato aggiunto, ma l’IA non può leggere direttamente questo tipo.",
-  "{{name}}: too large to attach, so its path was added. The AI reads the file from this computer.": "{{name}}: troppo grande per essere allegato, quindi è stato aggiunto il percorso. L’IA legge il file da questo computer.",
+  "{{name}}: too large to attach, so its path was added. The AI reads the file from that path.": "{{name}}: troppo grande per essere allegato, quindi è stato aggiunto il percorso. L’IA legge il file da quel percorso.",
   "{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.": "{{name}}: usa PNG, JPEG, GIF o WebP inferiori a 12 MB.",
   "{{names}}: not attached — the conversation changed while it was loading.": "{{names}}: non allegato, la conversazione è cambiata durante il caricamento.",
   "{{objective}} ({{status}}) will be replaced by the new goal.": "{{objective}} ({{status}}) verrà sostituito dal nuovo obiettivo.",

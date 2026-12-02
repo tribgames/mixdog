@@ -257,7 +257,7 @@
   "{{name}}: this file is not a valid PDF.": "{{name}}：这不是有效的 PDF 文件。",
   "{{name}}: this file type can't be attached.": "{{name}}：无法附加此文件类型。",
   "{{name}}: this file type can't be attached. Its path was added, but the AI can't read this type directly.": "{{name}}：无法附加此文件类型。已添加其路径，但 AI 无法直接读取此类型。",
-  "{{name}}: too large to attach, so its path was added. The AI reads the file from this computer.": "{{name}}：文件过大，无法附加，已添加其路径。AI 会从这台电脑读取该文件。",
+  "{{name}}: too large to attach, so its path was added. The AI reads the file from that path.": "{{name}}：文件过大，无法附加，已添加其路径。AI 会从该路径读取文件。",
   "{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.": "{{name}}：请使用小于 12 MB 的 PNG、JPEG、GIF 或 WebP 图片。",
   "{{names}}: not attached — the conversation changed while it was loading.": "{{names}}：未附加，加载期间会话已切换。",
   "{{objective}} ({{status}}) will be replaced by the new goal.": "{{objective}}（{{status}}）将被新目标替换。",

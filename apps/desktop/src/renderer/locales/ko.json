@@ -257,7 +257,7 @@
   "{{name}}: this file is not a valid PDF.": "{{name}}: 올바른 PDF 파일이 아닙니다.",
   "{{name}}: this file type can't be attached.": "{{name}}: 이 파일 형식은 첨부할 수 없습니다.",
   "{{name}}: this file type can't be attached. Its path was added, but the AI can't read this type directly.": "{{name}}: 이 파일 형식은 첨부할 수 없습니다. 경로를 넣었지만 AI가 이 형식을 바로 읽지는 못합니다.",
-  "{{name}}: too large to attach, so its path was added. The AI reads the file from this computer.": "{{name}}: 첨부하기에는 커서 경로를 넣었습니다. AI가 이 컴퓨터에서 파일을 읽습니다.",
+  "{{name}}: too large to attach, so its path was added. The AI reads the file from that path.": "{{name}}: 첨부하기에는 커서 경로를 넣었습니다. AI가 그 경로에서 파일을 읽습니다.",
   "{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.": "{{name}}: PNG, JPEG, GIF, WebP 형식의 12MB 미만 이미지를 사용하세요.",
   "{{names}}: not attached — the conversation changed while it was loading.": "{{names}}: 첨부되지 않았습니다. 불러오는 중에 대화가 바뀌었습니다.",
   "{{objective}} ({{status}}) will be replaced by the new goal.": "{{objective}}({{status}}) 목표가 새 목표로 교체됩니다.",

@@ -374,7 +374,7 @@
   "{{name}}: this file is not a valid PDF.": "{{name}}: некорректный PDF-файл.",
   "{{name}}: this file type can't be attached.": "{{name}}: этот тип файла нельзя прикрепить.",
   "{{name}}: this file type can't be attached. Its path was added, but the AI can't read this type directly.": "{{name}}: этот тип файла нельзя прикрепить. Путь добавлен, но ИИ не может прочитать этот тип напрямую.",
-  "{{name}}: too large to attach, so its path was added. The AI reads the file from this computer.": "{{name}}: файл слишком большой для вложения, поэтому добавлен его путь. ИИ прочитает файл с этого компьютера.",
+  "{{name}}: too large to attach, so its path was added. The AI reads the file from that path.": "{{name}}: файл слишком большой для вложения, поэтому добавлен его путь. ИИ прочитает файл по этому пути.",
   "{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.": "{{name}}: используйте PNG, JPEG, GIF или WebP размером меньше 12 МБ.",
   "{{names}}: not attached — the conversation changed while it was loading.": "{{names}}: не прикреплено — беседа сменилась во время загрузки.",
   "{{objective}} ({{status}}) will be replaced by the new goal.": "{{objective}} ({{status}}) будет заменена новой целью.",
