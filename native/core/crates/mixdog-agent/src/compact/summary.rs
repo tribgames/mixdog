@@ -20,6 +20,10 @@ use super::text_utils::tool_result_id;
 use super::text_utils::truncate_middle;
 use crate::message::AgentMessage;
 
+/// Hard UTF-16 ceiling on one isolated summary request's composed input
+/// (system prompt + user prompt).
+pub const SUMMARY_INPUT_MAX_UTF16_UNITS: usize = 160_000;
+
 pub const COMPACTION_SYSTEM_PROMPT: &str = "You are an anchored context summarization assistant for coding sessions.
 
 Summarize only the conversation history you are given. The newest turns may be kept verbatim outside your summary, so focus on the older context that still matters for continuing the work.
@@ -55,7 +59,7 @@ const SUMMARY_TEMPLATE: &str = "Output exactly the Markdown structure shown insi
 - [ordered next actions or \"(none)\"]
 
 ## Critical Context
-- [important technical facts, errors, open questions, or \"(none)\"]
+- [`path` / symbol — what this result confirmed or ruled out; label hypotheses with the evidence still missing; technical facts, errors, open questions, or \"(none)\"]
 
 ## Relevant Files
 - [file or directory path: why it matters, or \"(none)\"]
@@ -67,6 +71,7 @@ Rules:
 - Preserve exact file paths, commands, error strings, and identifiers when known.
 - Use the same language as the active user thread when it is clear.
 - Record work as Done or In Progress only when a tool call and its result in the history show it (an agent spawn/send result, an edit, a command outcome). An assistant's stated intent with no matching tool call is not started: list it under Next Steps as \"announced, not started\".
+- Under Critical Context, record findings as \"`path` / symbol — what this result confirmed or ruled out\", label hypotheses with the evidence still missing, and keep reading a file distinct from establishing a fact and from implementing a change.
 - Attribute every decision, answer, and version/choice to its source: the user (message or ask_user answer), a named agent's report, or the assistant. Never credit an agent or the assistant with a user's answer.
 - Do not mention the summary process or that context was compacted.";
 
@@ -109,8 +114,8 @@ fn transcript_line(m: &AgentMessage, index: usize, per_message_chars: usize) -> 
 }
 
 /// The user prompt of one summary call over `head`, with an optional earlier
-/// summary to update.
-pub fn build_compaction_prompt(head: &[AgentMessage], previous_summary: Option<&str>) -> String {
+/// summary to update and an optional active request for orientation.
+pub fn build_compaction_prompt_with_active_request(head: &[AgentMessage], previous_summary: Option<&str>, active_request: Option<&str>) -> String {
     let mut lines: Vec<String> = vec![
         if previous_summary.is_some() {
             "Update the anchored summary below using the conversation history that follows. Preserve still-true details, remove stale details, and merge in the new facts."
@@ -123,6 +128,15 @@ pub fn build_compaction_prompt(head: &[AgentMessage], previous_summary: Option<&
     if let Some(previous) = previous_summary {
         lines.extend(["".to_owned(), "<previous-summary>".to_owned(), previous.to_owned(), "</previous-summary>".to_owned()]);
     }
+    if let Some(active) = active_request.filter(|s| !js_trim(s).is_empty()) {
+        lines.extend([
+            "".to_owned(),
+            "<active-request>".to_owned(),
+            "Orientation only: the active user request below is kept verbatim after your summary. Do not answer it or repeat it verbatim; use it to judge which facts in the conversation history matter.".to_owned(),
+            active.to_owned(),
+            "</active-request>".to_owned(),
+        ]);
+    }
     lines.extend(["".to_owned(), "<conversation-history>".to_owned()]);
     if head.is_empty() {
         lines.push("[No additional older messages before the preserved recent tail.]".to_owned());
@@ -133,11 +147,34 @@ pub fn build_compaction_prompt(head: &[AgentMessage], previous_summary: Option<&
     lines.join("\n")
 }
 
-/// The complete prompt when it (with the system prompt) fits `target_tokens`.
-pub fn fit_complete_compaction_prompt(meter: &MessageMeter<'_>, head: &[AgentMessage], previous_summary: Option<&str>, target_tokens: u64) -> Option<String> {
-    let prompt = build_compaction_prompt(head, previous_summary);
+/// The user prompt of one summary call over `head`, with an optional earlier
+/// summary to update.
+pub fn build_compaction_prompt(head: &[AgentMessage], previous_summary: Option<&str>) -> String {
+    build_compaction_prompt_with_active_request(head, previous_summary, None)
+}
+
+/// The complete prompt when it (with the system prompt) fits both `target_tokens`
+/// and `max_utf16_units`.
+pub fn fit_compaction_prompt(
+    meter: &MessageMeter<'_>,
+    head: &[AgentMessage],
+    previous_summary: Option<&str>,
+    active_request: Option<&str>,
+    target_tokens: u64,
+    max_utf16_units: usize,
+) -> Option<String> {
+    let prompt = build_compaction_prompt_with_active_request(head, previous_summary, active_request);
+    if utf16_len(COMPACTION_SYSTEM_PROMPT) + utf16_len(&prompt) > max_utf16_units {
+        return None;
+    }
     let messages = [system_message(COMPACTION_SYSTEM_PROMPT), AgentMessage::user(prompt.clone())];
     (meter.messages(&messages) <= target_tokens).then_some(prompt)
+}
+
+/// The complete prompt when it (with the system prompt) fits `target_tokens`
+/// and [`SUMMARY_INPUT_MAX_UTF16_UNITS`].
+pub fn fit_complete_compaction_prompt(meter: &MessageMeter<'_>, head: &[AgentMessage], previous_summary: Option<&str>, target_tokens: u64) -> Option<String> {
+    fit_compaction_prompt(meter, head, previous_summary, None, target_tokens, SUMMARY_INPUT_MAX_UTF16_UNITS)
 }
 
 /// The text of a provider answer, trimmed.

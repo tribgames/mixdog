@@ -172,6 +172,11 @@ fn the_summary_instructions_ask_for_every_section_in_order_and_forbid_talking_ab
     assert!(COMPACTION_SYSTEM_PROMPT.contains("<previous-summary>"), "the system prompt explains the previous-summary block");
     assert!(prompt.contains("Attribute every decision"), "decisions must be credited to their source");
     assert!(prompt.contains("announced, not started"), "an announced but unstarted step is not recorded as done");
+    for text in [&prompt, &forked] {
+        assert!(text.contains("`path` / symbol — what this result confirmed or ruled out"), "Critical Context asks for findings: {text}");
+        assert!(text.contains("hypotheses with the evidence still missing"), "hypotheses must name missing evidence: {text}");
+        assert!(text.contains("reading a file distinct from establishing a fact and from implementing a change"), "read vs fact vs change: {text}");
+    }
 }
 
 #[test]
@@ -486,6 +491,67 @@ fn secrets_in_kept_tool_calls_are_redacted_by_key_and_by_shape_and_nothing_else_
     let as_text = asks(vec![call("c3", "bash", json!("{\"password\":\"hunter2\",\"cwd\":\"/tmp\"}"))]);
     let [text] = <[AgentMessage; 1]>::try_from(redact_tool_call_secrets(std::slice::from_ref(&as_text))).unwrap();
     assert_eq!(text.tool_calls()[0].arguments, json!("{\"password\":\"[redacted]\",\"cwd\":\"/tmp\"}"), "arguments sent as JSON text keep their shape");
+
+    let code_paths = asks(vec![call("c4", "shell", json!({ "command": "cargo test auth::refresh && git clone ssh://git@github.com/org/repo.git" }))]);
+    let [untouched] = <[AgentMessage; 1]>::try_from(redact_tool_call_secrets(std::slice::from_ref(&code_paths))).unwrap();
+    assert_eq!(untouched, code_paths, "path separators (::) and user-only ssh URLs are not secrets");
+
+    let mixed = asks(vec![call(
+        "c5",
+        "shell",
+        json!({
+            "command": "cargo test auth::refresh api_key==sk-live-abc123def456 token===\"ghp_1234567890abcdef123456\" token=s3cr3t"
+        }),
+    )]);
+    let [mixed_out] = <[AgentMessage; 1]>::try_from(redact_tool_call_secrets(std::slice::from_ref(&mixed))).unwrap();
+    assert_eq!(
+        mixed_out.tool_calls()[0].arguments,
+        json!({
+            "command": "cargo test auth::refresh api_key=[redacted] token=[redacted] token=[redacted]"
+        }),
+        ":: stays intact while ==, ===, and = keep redacting"
+    );
+
+    let by_shape = asks(vec![call(
+        "c6",
+        "shell",
+        json!({
+            "command": "psql postgres://svc:dbpass123@db.internal:5432/app && echo sk-proj-abcdef1234567890 ghp_abcdefghijklmnopqrstuvwx AKIAIOSFODNN7EXAMPLE Basic dXNlcjpwYXNz Basic authentication",
+            "key_body": "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecretline\n-----END RSA PRIVATE KEY-----",
+            "truncated_pem": "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\n  MIIEowIBAAKCAQEA_cut_line_1\n  AgMBAAECggEA==\nnext_field: keep_me",
+            "json_pem": "{\"pem\":\"-----BEGIN OPENSSH PRIVATE KEY-----\\nb3BlbnNzaC1rZXktdjE_cut\\nQyNTUxOQAAACB\",\"ok\":true}"
+        }),
+    )]);
+    let [shape_out] = <[AgentMessage; 1]>::try_from(redact_tool_call_secrets(std::slice::from_ref(&by_shape))).unwrap();
+    assert_eq!(
+        shape_out.tool_calls()[0].arguments,
+        json!({
+            "command": "psql postgres://[redacted]@db.internal:5432/app && echo [redacted] [redacted] [redacted] Basic [redacted] Basic authentication",
+            "key_body": "[redacted]",
+            "truncated_pem": "[redacted]\nnext_field: keep_me",
+            "json_pem": "{\"pem\":\"[redacted]\",\"ok\":true}"
+        }),
+        "shape-based secrets redact without touching plain English or harmless URLs"
+    );
+
+    let ordinary = json!({
+        "content": "const BEGIN: &str = \"-----BEGIN PRIVATE KEY-----\";\nfn parse(pem: &str) -> Key { decode(pem) }\nconst END: &str = \"-----END PRIVATE KEY-----\";",
+        "note": "Basic src/compact/redact.rs and basic rust-analyzer, Basic HTTP-handling",
+        "ids": "sk-learn-compatible-api pk-users-email-unique-idx rk-cluster-node-pool-a",
+        "image": "docker://ubuntu:22.04@sha256:0123abcd"
+    });
+    let kept = asks(vec![call("c7", "write", ordinary.clone())]);
+    let [kept_out] = <[AgentMessage; 1]>::try_from(redact_tool_call_secrets(std::slice::from_ref(&kept))).unwrap();
+    assert_eq!(
+        kept_out.tool_calls()[0].arguments,
+        json!({
+            "content": "const BEGIN: &str = \"[redacted]\";\nfn parse(pem: &str) -> Key { decode(pem) }\nconst END: &str = \"-----END PRIVATE KEY-----\";",
+            "note": ordinary["note"],
+            "ids": ordinary["ids"],
+            "image": ordinary["image"]
+        }),
+        "code between two key markers, prose after Basic, kebab-case ids and image digests survive"
+    );
 }
 
 // ---- which user turns are the person's own instruction ---------------------------------------------------

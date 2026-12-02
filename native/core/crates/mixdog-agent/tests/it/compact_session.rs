@@ -240,3 +240,25 @@ async fn only_a_pass_inside_a_turn_adds_the_active_turn_continuation() {
     assert_eq!(inside.messages.len(), messages.len() + 1);
     assert_eq!(inside.messages.last().and_then(|m| m.source.clone()), Some(mixdog_agent::message::Source::ActiveTurnContinuation));
 }
+
+#[tokio::test]
+async fn a_read_heavy_conversation_under_the_cheap_threshold_stays_rule_only() {
+    use mixdog_agent::message::ToolKind;
+    use mixdog_core_api::domain::provider::ToolCall;
+    let asked = Arc::new(Asked::default());
+    // Cheap projection keeps 200/300 units per call (~150 tokens total for 4 calls), whereas the
+    // isolated summary projection keeps 5,000 units per call (~5,000+ tokens). A 2,000-token
+    // threshold must stay under-threshold and never invoke the summary writer.
+    let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), Some(2_000), asked.clone())).expect("a compactor");
+    let mut messages = vec![AgentMessage::user("inspect the four files".to_owned())];
+    for i in 0..4 {
+        let id = format!("r{i}");
+        messages.push(AgentMessage::assistant(
+            String::new(),
+            vec![ToolCall { id: id.clone(), name: "read".into(), arguments: serde_json::json!({ "path": format!("src/f{i}.rs") }), native_type: None }],
+        ));
+        messages.push(AgentMessage::tool_text(&id, "let finding_line = 42;\n".repeat(200), ToolKind::Normal));
+    }
+    compactor.compact(request(&messages)).await.expect("rules-only compaction");
+    assert!(asked.0.lock().unwrap().is_empty(), "cheap threshold projection unchanged: no summary route asked");
+}

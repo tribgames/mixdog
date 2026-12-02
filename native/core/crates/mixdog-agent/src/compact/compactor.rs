@@ -11,6 +11,7 @@ use mixdog_protocol::ProviderId;
 use mixdog_protocol::message_class::user_text::UserText;
 
 use super::conversation::conversation_compaction_input;
+use super::conversation::conversation_summary_input;
 use super::dropped::Redactor;
 use super::dropped::dropped_summary;
 use super::estimate::MediaMeter;
@@ -446,7 +447,7 @@ impl PlannedHandoff {
     pub async fn summarize(&self, messages: &[AgentMessage], budget_tokens: u64) -> Result<(RouteStep, Generated), CompactError> {
         let meter = self.parts.meter();
         let ctx = self.parts.context(&meter, false);
-        let input = conversation_compaction_input(&ctx, messages, true).await?;
+        let input = conversation_summary_input(&ctx, messages).await?;
         let hard = 1.max((self.config.context_window as f64 / self.calibration()).floor() as u64);
         let mode = self.config.mode;
         let warm = self.fork.warm();
@@ -458,7 +459,8 @@ impl PlannedHandoff {
             compact_budget_tokens: budget_tokens,
             hard_budget_tokens: hard,
             context_window: self.config.context_window,
-            conversation_input: &input,
+            conversation_input: &input.messages,
+            active_request: input.active_request.as_deref(),
             timeout_ms: self.config.timeout_ms,
         };
         summarize_on_plan(&cx, &plan(mode, warm)).await
