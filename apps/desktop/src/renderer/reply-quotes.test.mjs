@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
+import React, { act } from 'react';
+import { installTestDom } from './test-support/test-dom.mjs';
 import {
   addReplyQuote,
   consumeReplyQuotes,
@@ -26,10 +28,81 @@ test('a sent message gives back the passages it quoted and the text after them',
   assert.deepEqual(splitLeadingQuotes('plain\n> later'), { quotes: [], rest: 'plain\n> later' });
 });
 
-test('a passage with blank lines stays one quote', () => {
-  addReplyQuote('s1', 'first\n\n  second  \n');
-  assert.deepEqual(replyQuotesFor('s1'), ['first\nsecond']);
-  assert.deepEqual(splitLeadingQuotes(draftWithReplyQuotes(replyQuotesFor('s1'), 'q')).quotes, ['first\nsecond']);
+test('a passage with blank lines stays one quote, its indented lines as they were', () => {
+  addReplyQuote('s1', '  first\n\n  second  \n');
+  assert.deepEqual(replyQuotesFor('s1'), ['first\n  second']);
+  assert.deepEqual(splitLeadingQuotes(draftWithReplyQuotes(replyQuotesFor('s1'), 'q')).quotes, ['first\n  second']);
+});
+
+test('a refused send gives the quote back as its block, not as text; an accepted one sends it once', async () => {
+  const { restore, document } = installTestDom(null, {
+    html: '<!doctype html><html><body><div id="root"></div></body></html>',
+    jsdom: { url: 'https://mixdog.test/' },
+    expose: ['Element', 'HTMLElement', 'Node', 'Event', 'CustomEvent'],
+  });
+  try {
+    const { createRoot } = await import('react-dom/client');
+    const { useComposerSubmission } = await import('./use-composer-submission.ts');
+    const { takeRejectedComposerSubmissionRecoveries } = await import('./composer-draft.ts');
+    const sent = [];
+    let accept = false;
+    let send;
+    function Harness() {
+      ({ send } = useComposerSubmission({
+        turnBusy: false,
+        commandBusy: false,
+        recoveryScope: 'quote-scope',
+        sessionId: 's1',
+        textarea: { current: { value: 'why?' } },
+        draftRef: { current: 'why?' },
+        attachmentsRef: { current: [] },
+        pendingLoads: { current: 0 },
+        transitioningRef: { current: false },
+        composingRef: { current: false },
+        submittingRef: { current: false },
+        submissionRetryRef: { current: null },
+        mountedRef: { current: true },
+        historyNavigation: { current: { index: -1, seed: '' } },
+        setDraft() {},
+        setSubmitting() {},
+        setSubmissionRecoveryVersion() {},
+        clearNotice() {},
+        setAttachmentError() {},
+        removeAttachments() {},
+        mergeRestoredAttachments: (_restored, text) => text,
+        restoredAttachments: (_value, text) => ({ attachments: [], text }),
+        executeSlash: async () => false,
+        rememberPrompt() {},
+        submit: async (content) => {
+          sent.push(content);
+          return accept;
+        },
+        abort: async () => ({}),
+      }));
+      return null;
+    }
+    const root = createRoot(document.getElementById('root'));
+    await act(async () => root.render(React.createElement(Harness)));
+    addReplyQuote('s1', 'the passage');
+    await act(async () => {
+      await send('', 'form-submit');
+    });
+    assert.deepEqual(sent, ['> the passage\n\nwhy?']);
+    assert.deepEqual(replyQuotesFor('s1'), ['the passage']);
+    assert.deepEqual(
+      takeRejectedComposerSubmissionRecoveries('quote-scope').map((recovery) => recovery.text),
+      ['why?']
+    );
+    accept = true;
+    await act(async () => {
+      await send('', 'form-submit');
+    });
+    assert.deepEqual(sent, ['> the passage\n\nwhy?', '> the passage\n\nwhy?']);
+    assert.deepEqual(replyQuotesFor('s1'), []);
+    await act(async () => root.unmount());
+  } finally {
+    restore();
+  }
 });
 
 test('quotes are kept per session, once each, up to the limit', () => {

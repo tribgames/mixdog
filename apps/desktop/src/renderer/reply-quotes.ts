@@ -31,13 +31,14 @@ export function useReplyQuotes(sessionId: string | undefined): readonly string[]
   );
 }
 
-/** Blank lines inside a quote would end its `> ` run, so a passage is kept as its non-empty lines. */
+/** Blank lines inside a quote would end its `> ` run, so a passage is kept as its non-empty lines (code keeps its indent). */
 export function quotedPassage(text: string): string {
   return text
     .split('\n')
-    .map((line) => line.trim())
+    .map((line) => line.trimEnd())
     .filter(Boolean)
-    .join('\n');
+    .join('\n')
+    .trimStart();
 }
 
 /** Adds a passage; one already held is not added twice. False: nothing to add, or the list is full. */
@@ -56,12 +57,18 @@ export function removeReplyQuote(sessionId: string, index: number): void {
   );
 }
 
-/** Drops the passages a message carried; one added while it was being sent stays. */
+/** Drops the passages a message carries as it leaves the composer; one added afterwards stays. */
 export function consumeReplyQuotes(sessionId: string, sent: readonly string[]): void {
   publish(
     sessionId,
     replyQuotesFor(sessionId).filter((passage) => !sent.includes(passage))
   );
+}
+
+/** Puts back the passages of a message that was not sent, ahead of any added since. */
+export function restoreReplyQuotes(sessionId: string, unsent: readonly string[]): void {
+  const held = replyQuotesFor(sessionId);
+  publish(sessionId, [...unsent.filter((passage) => !held.includes(passage)), ...held]);
 }
 
 export function resetReplyQuotes(): void {

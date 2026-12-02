@@ -20,7 +20,7 @@ import { t } from './i18n';
 import { composerSubmitErrorText } from './composer-submit-error';
 import { requestOpenModelPicker } from './model-picker-event';
 import { recognisedAgentRoomSlash, recognisedSlashSpan } from './slash-commands';
-import { consumeReplyQuotes, draftWithReplyQuotes, replyQuotesFor } from './reply-quotes';
+import { consumeReplyQuotes, draftWithReplyQuotes, replyQuotesFor, restoreReplyQuotes } from './reply-quotes';
 import { registerSentImages } from './transcript-metrics';
 import { MAX_SUBMIT_TEXT_LENGTH, type ComposerAttachment } from './composer-support';
 import {
@@ -454,10 +454,12 @@ export function useComposerSubmission({
         retainComposerSubmissionRecovery({
           id: submissionId,
           scope: recoveryScope,
-          text: submittedDraft,
+          // The quotes go back to their blocks on a failed send, never into the text.
+          text: typedDraft,
           attachments: committedAttachments,
         });
         setDraft((current) => (current === editorDraft ? '' : current));
+        if (quotes.length && sessionId) consumeReplyQuotes(sessionId, quotes);
         // Only the chips that went out: same id and the same content as was
         // sent (one edited meanwhile stays in the editor).
         const sentContent = new Map(committedAttachments.map((sent) => [sent.id, sent.data]));
@@ -471,6 +473,7 @@ export function useComposerSubmission({
         submitted?.settle(true);
         historyNavigation.current = { index: -1, seed: '' };
         const restoreSubmitted = () => {
+          if (quotes.length && sessionId) restoreReplyQuotes(sessionId, quotes);
           rejectComposerSubmissionRecovery(submissionId);
           if (mountedRef.current) setSubmissionRecoveryVersion((current) => current + 1);
         };
@@ -497,7 +500,6 @@ export function useComposerSubmission({
         if (accepted === true) {
           // Sent: the chips go, and the pages drop their markers.
           if (hasFeedback && sessionId) consumeVisualizeFeedback(sessionId, feedback);
-          if (quotes.length && sessionId) consumeReplyQuotes(sessionId, quotes);
           registerSentAttachments(submissionId, sentAttachmentData(committedAttachments));
           if (selectedSkill) onSkillSubmitted?.(selectedSkill);
           resolveComposerSubmissionRecovery(submissionId);
