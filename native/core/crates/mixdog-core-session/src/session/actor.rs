@@ -1276,6 +1276,7 @@ pub(crate) enum JobDone {
         place: u64,
         turn: TurnId,
         item: ItemCommit,
+        turn_final: bool,
         facts: RowFacts,
         ack: oneshot::Sender<Result<(), RunError>>,
     },
@@ -2590,6 +2591,10 @@ impl SessionActor {
     /// [`Self::accept_record`], answering the outbox entry the record took, for a view that stands on it
     /// ([`Self::accept_view_after`]).
     fn accept_record_entry(&mut self, record: Record, class: Class, display: Display, notes: Vec<Note>, effects: Vec<Effect>) -> u64 {
+        self.accept_record_with_final(record, class, display, notes, effects, false)
+    }
+
+    fn accept_record_with_final(&mut self, record: Record, class: Class, display: Display, notes: Vec<Note>, effects: Vec<Effect>, turn_final: bool) -> u64 {
         let record = Arc::new(record);
         // Rows leave the model context with a compaction or a rewind; a call enters it with the assistant row that makes it.
         let rows_leave = matches!(&*record, Record::Compacted(_) | Record::Rewind(_));
@@ -2630,7 +2635,7 @@ impl SessionActor {
         if self.outbox.has_unsaved() || self.outbox.awaits_retry() {
             self.retry_due = true;
         }
-        self.submit_encode(entry, record, shown);
+        self.submit_encode(entry, record, shown, turn_final);
         self.follow_header_moves(entry, &moves, &window_before);
         self.receipts_due();
         if rows_leave {
@@ -2925,7 +2930,7 @@ impl SessionActor {
     }
 
     /// `shown`: whether the record's items show live (a suppressed row shows none).
-    fn submit_encode(&mut self, entry: u64, record: Arc<Record>, shown: bool) {
+    fn submit_encode(&mut self, entry: u64, record: Arc<Record>, shown: bool, turn_final: bool) {
         let deps = self.deps.clone();
         let jobs = self.jobs_tx.clone();
         let thread = self.id.clone();
@@ -2995,6 +3000,12 @@ impl SessionActor {
                         }
                     }
                 }
+                if live
+                    && turn_final
+                    && let Some(ThreadItem::AgentMessage { meta, .. }) = unit.iter_mut().rev().find(|item| matches!(item, ThreadItem::AgentMessage { .. }))
+                {
+                    meta.ext.insert("turnFinal".into(), json!(true));
+                }
                 if !shown {
                     return (encoded, Vec::new(), unit);
                 }
@@ -3002,7 +3013,7 @@ impl SessionActor {
                 // message a running turn commits shows none, whatever completion it carries (its own, an earlier
                 // attempt's, a marker's) and however its turn stores its end. A sealed reply recovery commits has no
                 // close: its end shows as history shows it.
-                let shown: Vec<Shown> = deps
+                let mut shown: Vec<Shown> = deps
                     .transcript
                     .items_as(lane, row, end)
                     .into_iter()
@@ -3040,6 +3051,13 @@ impl SessionActor {
                         }
                     })
                     .collect();
+                if live
+                    && turn_final
+                    && let Some(Shown::Item(ThreadItem::AgentMessage { meta, .. })) =
+                        shown.iter_mut().rev().find(|item| matches!(item, Shown::Item(ThreadItem::AgentMessage { .. })))
+                {
+                    meta.ext.insert("turnFinal".into(), json!(true));
+                }
                 (encoded, shown, unit)
             });
             result.map(|(encoded, shown, unit)| (encoded, shown, stored, unit))
@@ -3149,7 +3167,7 @@ impl SessionActor {
                     self.early_shown(&turn, &record, shown);
                 }
             }
-            JobDone::CommitFacts { turn, item, facts, ack, .. } => {
+            JobDone::CommitFacts { turn, item, turn_final, facts, ack, .. } => {
                 if self.active(&turn) {
                     // A response commits as one message under its first segment's id, whose rows are its segments'
                     // (`meta.segments`): each of them is this commit's.
@@ -3158,7 +3176,7 @@ impl SessionActor {
                     self.committed_texts.extend(std::iter::once(item.iid.clone()).chain(named));
                 }
                 self.mark_committing(&turn, &item);
-                self.commit_with_facts(turn, item, facts, ack);
+                self.commit_with_facts(turn, item, turn_final, facts, ack);
             }
             JobDone::RecoveryDone(done) => {
                 if let Err(error) = done {
@@ -4568,7 +4586,7 @@ impl SessionActor {
     }
 
     /// A run's committed row, its facts read.
-    fn commit_with_facts(&mut self, turn: TurnId, mut item: ItemCommit, facts: RowFacts, ack: oneshot::Sender<Result<(), RunError>>) {
+    fn commit_with_facts(&mut self, turn: TurnId, mut item: ItemCommit, turn_final: bool, facts: RowFacts, ack: oneshot::Sender<Result<(), RunError>>) {
         if !self.active(&turn) {
             let _ = ack.send(Err(RunError::NotApplied));
             return;
@@ -4612,7 +4630,7 @@ impl SessionActor {
                 {
                     run.last_model = Some(row.clone());
                 }
-                let entry = self.accept_record_entry(record, Class::Normal, display, Vec::new(), vec![Effect::ItemAck(ack)]);
+                let entry = self.accept_record_with_final(record, Class::Normal, display, Vec::new(), vec![Effect::ItemAck(ack)], turn_final);
                 if let Some(call) = drafted {
                     self.draft_results.insert(entry, (turn.as_str().to_owned(), call));
                 }

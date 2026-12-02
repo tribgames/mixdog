@@ -72,8 +72,8 @@ impl Observed {
 }
 
 pub(super) enum Job {
-    /// A row, with its place among the run's shown reports.
-    Commit(u64, ItemCommit, Option<RowPlace>),
+    /// A row, with whether it is the turn's final assistant reply and its place among the run's shown reports.
+    Commit(u64, ItemCommit, bool, Option<RowPlace>),
     Compact(u64, mixdog_core_session::session::run::Compaction),
     /// A rewrite that is not a compaction: the model context restarts at these rows, with no divider.
     Rewound(u64, Vec<(ItemId, Value)>),
@@ -198,7 +198,7 @@ impl Jobs {
     }
 
     /// Queues a row of the run (an assistant message's ends its draft), after the seal of the turn's reply if any.
-    pub(super) fn row(&self, assistant: bool, sealed: Option<Value>, item: ItemCommit) -> u64 {
+    pub(super) fn row(&self, assistant: bool, turn_final: bool, sealed: Option<Value>, item: ItemCommit) -> u64 {
         let mut observed = lock(&self.observed);
         if assistant {
             observed.message_committed();
@@ -207,7 +207,7 @@ impl Jobs {
             self.queue(&mut observed, |n| Job::Draft(n, sealed));
         }
         let place = self.place();
-        self.queue(&mut observed, |n| Job::Commit(n, item, place))
+        self.queue(&mut observed, |n| Job::Commit(n, item, turn_final, place))
     }
 
     /// Queues the settle of a cut attempt's shown output for display only (`RunEvent::AttemptDisplaySettled`), which ends the
@@ -268,9 +268,10 @@ impl PortSink {
             turn_task(async move {
                 while let Some(job) = turn_input(queue.recv()).await {
                     let (n, queued, failed) = match job {
-                        Job::Commit(n, item, place) => {
+                        Job::Commit(n, item, turn_final, place) => {
                             let handover = row_handover(place).await;
-                            let queued = handover.port(&worker, &unheld).queue_item(item).await;
+                            let target = handover.port(&worker, &unheld);
+                            let queued = if turn_final { target.queue_final_item(item).await } else { target.queue_item(item).await };
                             handover.handed();
                             (n, queued, "[session] message save failed")
                         }
@@ -546,9 +547,10 @@ impl TranscriptSink for PortSink {
         };
         // The turn's final reply seals its draft first (`sealed` checkpoint), durable before the row is sent: a turn whose
         // reply row then fails to land is still recovered finished.
-        let sealed = terminal.is_some().then(|| json!({ "sealed": row.clone() }));
+        let turn_final = terminal.is_some();
+        let sealed = turn_final.then(|| json!({ "sealed": row.clone() }));
         let item = ItemCommit { iid: shown.unwrap_or_else(|| self.iid_of(message)), role: Some(role.to_owned()), model: true, visible, body: row, prompt };
-        Ok(Ticket(self.jobs.row(message.role() == Role::Assistant, sealed, item)))
+        Ok(Ticket(self.jobs.row(message.role() == Role::Assistant, turn_final, sealed, item)))
     }
 
     fn replace(&self, messages: &[AgentMessage], rewrite: &mixdog_agent::env::Rewrite) {

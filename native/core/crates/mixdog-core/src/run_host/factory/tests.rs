@@ -2198,7 +2198,8 @@ async fn turn_world_routed(
     } else {
         super::super::compaction_world::tests::services(workspace.path(), json!({}), Arc::default()).await
     };
-    let hook_bus = mixdog_mcp::hook_bus::HookBus::new(data.clone(), tokens.maintenance_io, processes.clone(), None, None, None);
+    let hook_processes = outside_tests::HOOK_PROCESSES.with(|slot| slot.borrow_mut().take()).unwrap_or_else(|| processes.clone());
+    let hook_bus = mixdog_mcp::hook_bus::HookBus::new(data.clone(), tokens.maintenance_io, hook_processes, None, None, None);
     let next = super::super::next_request_source::NextRequestSource::new();
     let (kept, side_store, side_next) = (store.clone(), store.clone(), next.clone());
     let liveness =

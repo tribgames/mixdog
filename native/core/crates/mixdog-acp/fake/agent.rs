@@ -1670,6 +1670,10 @@ impl Agent {
             }
             // A CLI that hangs: the request is never answered.
             "session/new" if setting("FAKE_AGENT_SILENT_NEW").is_some() => {}
+            // `FAKE_AGENT_FAIL_NEW`: fails `session/new` with an RPC error.
+            "session/new" if setting("FAKE_AGENT_FAIL_NEW").is_some() => {
+                send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": "session/new failed" } }));
+            }
             // `FAKE_AGENT_SILENT_CLOSE`: a close of a session that took a prompt is never answered.
             "session/close" if setting("FAKE_AGENT_SILENT_CLOSE").is_some() && self.session().prompted => {}
             // `FAKE_AGENT_HOLDS_CLOSE` (a prompt appendix): a close of a session opened with that appendix is never answered.
@@ -1695,7 +1699,11 @@ impl Agent {
             "session/new" => {
                 wait_for("FAKE_AGENT_NEW_UNTIL");
                 self.numbered += 1;
-                self.current = format!("sess-{}", self.numbered);
+                self.current = if setting("FAKE_AGENT_UNIQUE_SESSION_ID").is_some() {
+                    format!("sess-{}-{}", std::process::id(), self.numbered)
+                } else {
+                    format!("sess-{}", self.numbered)
+                };
                 self.session().model = "m1".to_owned();
                 self.opened(params);
                 // `FAKE_AGENT_EARLY_UPDATE`: the new session's first report, sent ahead of the answer that names it.
@@ -1954,6 +1962,23 @@ pub fn run(args: Vec<String>) {
         Some("idle") => loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
         },
+        // A helper child that holds an unpacked file open and outlives the parent server after EOF.
+        Some("idle-hold") => {
+            let hold_path = args.get(1).expect("hold path");
+            let eof_marker = args.get(2).expect("eof marker");
+            let mode = args.get(3).map(String::as_str).unwrap_or("hang");
+            let _held = std::fs::File::open(hold_path).ok();
+            while !std::path::Path::new(eof_marker).exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if let Some(ms) = mode.strip_prefix("delay:").and_then(|value| value.parse::<u64>().ok()) {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                return;
+            }
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
         // The stdio end of a session's tool server, as the daemon's own program runs it.
         Some("mcp-bridge") => return mixdog_acp::mcp_bridge::run().unwrap(),
         Some("update") => return update(),
@@ -1968,13 +1993,18 @@ pub fn run(args: Vec<String>) {
     }
     // The official server's build unpacks itself into its temporary folder, and leaves what it unpacked when it is ended
     // by force. Only a folder of Mixdog's own is unpacked into: a check runs the server in the system's.
+    let mut unpacked_file = None;
+    let mut eof_marker = None;
     if official() {
         let temp = std::env::var("TEMP").unwrap_or_default();
         log(&format!("official temp={temp}"));
         let temp = std::path::Path::new(&temp);
         if temp.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("pid-")) {
             std::fs::create_dir_all(temp.join("_MEIfake")).unwrap();
-            std::fs::write(temp.join("_MEIfake").join("base_library.zip"), "unpacked").unwrap();
+            let packed = temp.join("_MEIfake").join("base_library.zip");
+            std::fs::write(&packed, "unpacked").unwrap();
+            unpacked_file = Some(packed);
+            eof_marker = Some(temp.join("_eof_marker"));
         }
     }
     // `FAKE_AGENT_CHILD_PID_FILE`: the agent has a child of its own, whose pid it writes there.
@@ -1982,6 +2012,22 @@ pub fn run(args: Vec<String>) {
         let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("idle").spawn().unwrap();
         std::fs::write(file, child.id().to_string()).unwrap();
     }
+    // `FAKE_AGENT_CHILD_PID_DIR`: each server process spawns an idle helper child (like `localharness_external.exe`),
+    // writes `<server_pid>:<child_pid>` into `<dir>/<server_pid>.pid`, and reaps the helper on clean stdin EOF exit
+    // unless `FAKE_AGENT_ORPHAN_HELPER` asks the root to exit leaving the helper alive holding its unpacked file.
+    let orphan_mode = setting("FAKE_AGENT_ORPHAN_HELPER");
+    let mut managed_helper = setting("FAKE_AGENT_CHILD_PID_DIR").map(|dir| {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        if let (Some(mode), Some(packed), Some(marker)) = (orphan_mode.as_deref(), unpacked_file.as_ref(), eof_marker.as_ref()) {
+            cmd.arg("idle-hold").arg(packed).arg(marker).arg(mode);
+        } else {
+            cmd.arg("idle");
+        }
+        let child = cmd.spawn().unwrap();
+        let path = std::path::Path::new(&dir).join(format!("{}.pid", std::process::id()));
+        std::fs::write(path, format!("{}:{}", std::process::id(), child.id())).unwrap();
+        child
+    });
     let mut agent = Agent::default();
     let mut input = std::io::stdin().lock();
     let mut holds_long = setting("FAKE_AGENT_HOLD_LONG").is_some();
@@ -1992,9 +2038,22 @@ pub fn run(args: Vec<String>) {
     }
     if official() {
         log("eof");
+        if setting("FAKE_AGENT_HOLD_EOF").is_some() {
+            told(&format!("held eof {}", std::process::id()), true);
+        }
         // `FAKE_AGENT_LINGERS`: a server that goes on for a while after the end of its input.
         if setting("FAKE_AGENT_LINGERS").is_some() {
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
+    }
+    if orphan_mode.is_some() {
+        if let Some(marker) = eof_marker {
+            let _ = std::fs::write(marker, "eof");
+        }
+        // Intentionally leave the helper child running after the root exits so tests cover post-root tree reaping.
+        let _ = managed_helper.take();
+    } else if let Some(mut helper) = managed_helper.take() {
+        let _ = helper.kill();
+        let _ = helper.wait();
     }
 }

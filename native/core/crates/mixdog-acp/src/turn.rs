@@ -145,6 +145,9 @@ pub struct TurnContext {
     pub output_produced: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Live automatic compaction policy for mid-turn `usage_update` readings; `None` when mid-turn compaction is off.
     pub mid_turn_compaction: Option<MidTurnCompaction>,
+    /// Slot for an outer turn loop that may continue after this round (steers, completion reminder, Stop hook):
+    /// a normal completion hands its trailing assistant commit here instead of committing before the outer loop decides.
+    pub defer_final: Option<Arc<std::sync::Mutex<Option<ItemCommit>>>>,
     /// The lane the images of the turn's tool results are fitted on.
     pub fit: Arc<dyn mixdog_core_api::domain::ext::ToolImageFitter>,
 }
@@ -914,6 +917,34 @@ impl Reply<'_> {
         self.blank.clear();
         let Some((item, text)) = self.text.take() else { return Ok(()) };
         self.commit_assistant(surface, item, &text, Vec::new()).await
+    }
+
+    /// Closes trailing text at turn end: plain commit on error/cancel/compact/refusal/cut-short, final commit when the
+    /// turn ends here, or deferred into `context.defer_final` when an outer loop still decides whether to continue.
+    async fn end_text_close(&mut self, surface: &dyn TurnSurface, mode: TextClose) -> Result<(), RunError> {
+        self.blank.clear();
+        let Some((item, text)) = self.text.take() else { return Ok(()) };
+        self.mark_output();
+        self.draft.message_committed();
+        if !text.trim().is_empty() {
+            self.last_text = text.to_owned();
+        }
+        let commit = rows::assistant(item, &text, Vec::new());
+        if matches!(mode, TextClose::FinalOrDefer)
+            && let Some(slot) = &self.context.defer_final
+        {
+            *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(commit);
+            return Ok(());
+        }
+        let res = match mode {
+            TextClose::Plain => surface.commit(commit.clone()).await,
+            TextClose::FinalOrDefer => surface.commit_final(commit.clone()).await,
+        };
+        if matches!(res, Err(RunError::Cancelled)) {
+            let _ = surface.closing().commit(commit).await;
+            return Err(RunError::Cancelled);
+        }
+        res
     }
 
     /// Writes the turn's progress record of what it streamed since the last one, when that is due or `now`.
@@ -1929,7 +1960,7 @@ impl Reply<'_> {
     /// calls it closed that way are returned by the agent's id of each. Every close step is attempted even after an
     /// earlier write failure, and the first error (if any) is returned so normal completion can fail honestly instead
     /// of silently dropping the terminal reply.
-    async fn close(&mut self, surface: &dyn TurnSurface, open_calls: (&str, bool)) -> Result<Vec<(String, Background)>, RunError> {
+    async fn close(&mut self, surface: &dyn TurnSurface, open_calls: (&str, bool), text: TextClose) -> Result<Vec<(String, Background)>, RunError> {
         let mut first_err: Option<RunError> = None;
         if let Some((item, text)) = self.reasoning.take()
             && let Err(err) = surface.reasoning_completed(item, text).await
@@ -1945,7 +1976,8 @@ impl Reply<'_> {
                 first_err = Some(err);
             }
         }
-        if let Err(err) = self.end_text(surface).await
+        let text_mode = if first_err.is_some() { TextClose::Plain } else { text };
+        if let Err(err) = self.end_text_close(surface, text_mode).await
             && first_err.is_none()
         {
             first_err = Some(err);
@@ -1957,6 +1989,12 @@ impl Reply<'_> {
             None => Ok(background),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum TextClose {
+    Plain,
+    FinalOrDefer,
 }
 
 enum Ended {
@@ -2183,7 +2221,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             session.cancel(prompt);
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
-            let _ = reply.close(closing.as_ref(), ("Cancelled", true)).await;
+            let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
             context.mark(|progress, now| progress.settle("done", now, false));
             return TurnEnd::Interrupted;
@@ -2427,7 +2465,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             reply.launches_ended(surface.as_ref(), &stop, &mut launched_rows).await;
             reply.report_tool_exclusions().await;
             let _ = reply.show_held().await;
-            let _ = reply.close(surface.as_ref(), ("The agent's turn failed before this call ended.", true)).await;
+            let _ = reply.close(surface.as_ref(), ("The agent's turn failed before this call ended.", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
             if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, &context, timing, tool_calls) {
@@ -2452,20 +2490,27 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             let stop_reason = answer.as_ref().and_then(|answer| answer.get("stopReason").and_then(Value::as_str)).map(str::to_owned);
             let short = cut_short(stop_reason.as_deref());
             reply.report_tool_exclusions().await;
+            let refuses = |said: &str| {
+                let said = said.to_lowercase();
+                quirks.account_refusals.iter().any(|refusal| said.contains(&refusal.to_lowercase()))
+            };
+            let refused_by_text = notice.is_none() && tool_calls == 0 && refuses(&reply.said);
             // A call still open when the agent closes its turn normally is work it keeps running in its own process;
             // on a refusal, token/request limit, or failure notice, open calls are closed with why it stopped.
             let (background, close_err) = if let Some(why) = short {
                 reply.launches_ended(surface.as_ref(), &stop, &mut launched_rows).await;
                 let text = format!("{} stopped before this call ended ({why}).", session.preset.label);
-                let close_err = reply.close(surface.as_ref(), (&text, true)).await.err();
+                // The "stopped early" notice follows the reply below, so this reply is committed unmarked.
+                let close_err = reply.close(surface.as_ref(), (&text, true), TextClose::Plain).await.err();
                 (Vec::new(), close_err)
             } else if notice.is_some() {
                 reply.launches_ended(surface.as_ref(), &stop, &mut launched_rows).await;
-                let _ = reply.close(surface.as_ref(), ("The agent's turn failed before this call ended.", true)).await;
+                let _ = reply.close(surface.as_ref(), ("The agent's turn failed before this call ended.", true), TextClose::Plain).await;
                 (Vec::new(), None)
             } else {
                 reply.launches_ended(surface.as_ref(), &release, &mut launched_rows).await;
-                match reply.close(surface.as_ref(), ("Still running in the agent's background.", false)).await {
+                let mode = if refused_by_text { TextClose::Plain } else { TextClose::FinalOrDefer };
+                match reply.close(surface.as_ref(), ("Still running in the agent's background.", false), mode).await {
                     Ok(background) => (background, None),
                     Err(err) => (Vec::new(), Some(err)),
                 }
@@ -2478,15 +2523,12 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             }
             // A reply, or a notice, that is the agent's word that the account may not use it is no answer to the
             // prompt: the turn is refused, in the agent's own words. A notice of another failure fails the turn.
-            let refuses = |said: &str| {
-                let said = said.to_lowercase();
-                quirks.account_refusals.iter().any(|refusal| said.contains(&refusal.to_lowercase()))
-            };
             match (notice, close_err) {
                 (Some(notice), _) if refuses(&notice) => TurnEnd::Refused { message: notice },
                 (Some(notice), _) => failure(quirks, notice, None, None),
+                (None, Some(RunError::Cancelled)) => TurnEnd::Interrupted,
                 (None, Some(err)) => TurnEnd::Failed { message: format!("The turn's final reply could not be saved: {err:?}"), code: None, reported: false },
-                (None, None) if tool_calls == 0 && refuses(&reply.said) => TurnEnd::Refused { message: reply.said.trim().to_owned() },
+                (None, None) if refused_by_text => TurnEnd::Refused { message: reply.said.trim().to_owned() },
                 (None, None) => {
                     if let Some(why) = short {
                         let _ = surface.notice(format!("{} stopped early: {why}.", session.preset.label), true).await;
@@ -2498,7 +2540,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
         Ended::Compact(due, effective_window, answer) => {
             reply.launches_ended(surface.as_ref(), &stop, &mut launched_rows).await;
             let _ = reply.show_held().await;
-            let _ = reply.close(surface.as_ref(), ("Cancelled", true)).await;
+            let _ = reply.close(surface.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
             if let Some(usage) = usage_of(&answer, reported, reply.cost, &context, timing, tool_calls) {
@@ -2509,7 +2551,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
         Ended::Gone => {
             reply.launches_ended(surface.as_ref(), &stop, &mut launched_rows).await;
             let _ = reply.show_held().await;
-            let _ = reply.close(surface.as_ref(), ("The agent's process ended before this call did.", true)).await;
+            let _ = reply.close(surface.as_ref(), ("The agent's process ended before this call did.", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
             TurnEnd::Failed { message: session.closed().to_string(), code: None, reported: false }
         }
@@ -2518,7 +2560,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             let answer = answer.and_then(Result::ok).unwrap_or(Value::Null);
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
-            let _ = reply.close(closing.as_ref(), ("Cancelled", true)).await;
+            let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
             if let Some(usage) = usage_of(&answer, reported, reply.cost, &context, timing, tool_calls) {
@@ -2532,7 +2574,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             session.cancel(prompt);
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), &stop, &mut launched_rows).await;
-            let _ = reply.close(closing.as_ref(), ("Cancelled", true)).await;
+            let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
             if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, &context, timing, tool_calls) {
@@ -3013,6 +3055,7 @@ mod tests {
             transcript: None,
             output_produced: None,
             mid_turn_compaction: None,
+            defer_final: None,
             fit: crate::mcp::in_process_fit(),
         }
     }
@@ -4156,5 +4199,151 @@ mod tests {
         // On the "default" route with no live model yet, a Gemini-only preset declares Normalized1000; others keep FramePixels.
         assert_eq!(coordinate_space_for(None, crate::agents::DEFAULT_MODEL, &gemini_only), CoordinateSpace::Normalized1000);
         assert_eq!(coordinate_space_for(None, crate::agents::DEFAULT_MODEL, &non_gemini), CoordinateSpace::FramePixels);
+    }
+
+    #[derive(Clone)]
+    struct CloseProbeSurface {
+        events: Arc<std::sync::Mutex<Vec<String>>>,
+        fail_reasoning: Option<RunError>,
+        fail_commit: Option<RunError>,
+        closing: bool,
+    }
+
+    impl CloseProbeSurface {
+        fn new(fail_reasoning: Option<RunError>, fail_commit: Option<RunError>) -> Self {
+            Self { events: Arc::default(), fail_reasoning, fail_commit, closing: false }
+        }
+
+        fn events(&self) -> Vec<String> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl TurnSurface for CloseProbeSurface {
+        async fn item_started(&self, _: ThreadItem) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn delta(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn text_settled(&self, _: ItemId) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn reasoning_delta(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn reasoning_completed(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            if !self.closing
+                && let Some(err) = self.fail_reasoning.clone()
+            {
+                return Err(err);
+            }
+            Ok(())
+        }
+        async fn commit(&self, item: mixdog_core_session::session::ItemCommit) -> Result<(), RunError> {
+            if !self.closing
+                && let Some(err) = self.fail_commit.clone()
+            {
+                return Err(err);
+            }
+            let text = item.body["content"].as_str().unwrap_or_default();
+            let prefix = if self.closing { "closing_commit" } else { "commit" };
+            self.events.lock().unwrap().push(format!("{prefix}:{text}"));
+            Ok(())
+        }
+        async fn commit_final(&self, item: mixdog_core_session::session::ItemCommit) -> Result<(), RunError> {
+            if !self.closing
+                && let Some(err) = self.fail_commit.clone()
+            {
+                return Err(err);
+            }
+            let text = item.body["content"].as_str().unwrap_or_default();
+            let prefix = if self.closing { "closing_commit_final" } else { "commit_final" };
+            self.events.lock().unwrap().push(format!("{prefix}:{text}"));
+            Ok(())
+        }
+        async fn notice(&self, text: String, _: bool) -> Result<(), RunError> {
+            self.events.lock().unwrap().push(format!("notice:{text}"));
+            Ok(())
+        }
+        async fn usage(&self, _: TurnUsage) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn draft(&self, _: Value) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn save_header(&self, _: HeaderChange) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn approve(&self, _: ApprovalAsk) -> ApprovalResolution {
+            ApprovalResolution::Unavailable { at: 0 }
+        }
+        async fn stage(&self, _: &str) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn compact_event(&self, _: crate::surface::CompactEvent) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn call_mark(&self, _: CallMark) -> Result<(), RunError> {
+            Ok(())
+        }
+        fn call_epoch(&self) -> u64 {
+            0
+        }
+        fn closing(&self) -> Arc<dyn TurnSurface> {
+            Arc::new(Self { closing: true, ..self.clone() })
+        }
+    }
+
+    #[tokio::test]
+    async fn close_error_commits_trailing_text_unmarked_instead_of_deferring() {
+        let gated = gated_session().await;
+        let text = agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "partial answer" } }));
+        let thought = agent_says(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "thinking" } }));
+        let feeder = gated.reply_to_next_prompt(vec![text, thought, prompt_ends(1, "end_turn")]);
+        let probe = CloseProbeSurface::new(Some(RunError::NotApplied), None);
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.defer_final = Some(slot.clone());
+
+        let end = run(&gated.session, Arc::new(probe.clone()), hi(), ctx).await;
+        feeder.await.expect("feeder");
+        assert!(matches!(end, TurnEnd::Failed { .. }), "expected close error failure, got {end:?}");
+        assert!(slot.lock().unwrap().is_none(), "failed close must not leave trailing text stranded in defer_final");
+        assert_eq!(probe.events(), vec!["commit:partial answer"]);
+    }
+
+    #[tokio::test]
+    async fn close_cancelled_persists_trailing_text_on_closing_and_ends_interrupted() {
+        let gated = gated_session().await;
+        let text = agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "saved on cancel" } }));
+        let feeder = gated.reply_to_next_prompt(vec![text, prompt_ends(1, "end_turn")]);
+        let probe = CloseProbeSurface::new(None, Some(RunError::Cancelled));
+
+        let end = run(&gated.session, Arc::new(probe.clone()), hi(), test_context(CancellationToken::new())).await;
+        feeder.await.expect("feeder");
+        assert!(matches!(end, TurnEnd::Interrupted), "cancelled close must end Interrupted, got {end:?}");
+        assert_eq!(probe.events(), vec!["closing_commit:saved on cancel"]);
+    }
+
+    #[tokio::test]
+    async fn max_tokens_commits_unmarked_before_stopped_early_notice() {
+        let gated = gated_session().await;
+        let text = agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "cut off text" } }));
+        let feeder = gated.reply_to_next_prompt(vec![text, prompt_ends(1, "max_tokens")]);
+        let probe = CloseProbeSurface::new(None, None);
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.defer_final = Some(slot.clone());
+
+        let end = run(&gated.session, Arc::new(probe.clone()), hi(), ctx).await;
+        feeder.await.expect("feeder");
+        assert!(matches!(end, TurnEnd::Completed { .. }), "expected completed cut-short turn, got {end:?}");
+        assert!(slot.lock().unwrap().is_none(), "cut-short turn must not leave reply in defer_final");
+        let events = probe.events();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0], "commit:cut off text", "cut-short reply must commit unmarked before the stopped-early notice");
+        assert!(events[1].starts_with("notice:") && events[1].contains("stopped early"), "{events:?}");
     }
 }

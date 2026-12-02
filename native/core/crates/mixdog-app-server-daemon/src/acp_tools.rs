@@ -234,6 +234,13 @@ impl TurnSurface for Accounted {
         self.inner.commit(item).await
     }
 
+    async fn commit_final(&self, item: ItemCommit) -> Result<(), RunError> {
+        if item.visible {
+            self.report.mark_output();
+        }
+        self.inner.commit_final(item).await
+    }
+
     async fn notice(&self, text: String, warn: bool) -> Result<(), RunError> {
         self.inner.notice(text, warn).await
     }
@@ -493,6 +500,7 @@ impl OutsideAgents for AgentTurns {
             return RunOutcome::Failed(TurnError { message: "The session's route names no agent.".to_owned(), data: Value::Null, provider_error: None });
         };
         let output_produced = report.output_produced.clone();
+        let defer_final = report.pending_final.clone();
         let surface = Accounted {
             inner: Arc::new(port),
             ledger: self.ledger.clone(),
@@ -519,6 +527,7 @@ impl OutsideAgents for AgentTurns {
                     as mixdog_acp::turn::ToolResultHook
             }),
             output_produced: Some(output_produced),
+            defer_final,
         };
         mixdog_acp::runs::drive(&self.agents, &preset, self.now_ms.clone(), begun).await
     }

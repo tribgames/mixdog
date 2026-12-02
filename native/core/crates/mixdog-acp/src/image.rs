@@ -627,6 +627,33 @@ impl AgentImageGen {
                     };
                     AgentSession::open(self.agents.parts.processes.clone(), no_read_files, open, wake, Box::new(|| {})).await.map(OwnedSession::new)
                 }
+                ProcessScope::PerSessionServer => {
+                    self.agents.await_ephemeral_stops(&preset.id).await;
+                    let open = Open {
+                        preset: image_preset,
+                        program: &program,
+                        cwd,
+                        definitions: &self.agents.parts.definitions,
+                        stored: None,
+                        rules: Some(IMAGE_ONLY_RULES.to_owned()),
+                        held: None,
+                        grants: Arc::default(),
+                        handed: None,
+                        temp: None,
+                    };
+                    self.agents
+                        .open_own_server(
+                            preset,
+                            &program,
+                            crate::host::OwnHostOwner::Ephemeral(Some(thread_id.clone())),
+                            Some(opening.token()),
+                            no_read_files,
+                            open,
+                            wake,
+                            Box::new(|| {}),
+                        )
+                        .await
+                }
                 // An open that fails says why, and leaves the server as it is: only the server's exit ends it.
                 ProcessScope::Shared => match self.agents.shared_server(preset, &program).await {
                     Ok((lease, _)) => {

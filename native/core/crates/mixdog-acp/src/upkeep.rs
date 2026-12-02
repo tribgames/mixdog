@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use mixdog_core_api::domain::common::AbsPath;
-use mixdog_protocol::ThreadId;
 use mixdog_rt::TaskClass;
 use serde_json::Value;
 use serde_json::json;
@@ -718,8 +717,9 @@ impl Agents {
     pub(crate) fn begin_update(&self, preset: &AgentPreset, check: u64) -> bool {
         let in_use = lock(&self.sessions).values().any(|session| session.preset.id == preset.id && !session.connection.exited().is_cancelled())
             || lock(&self.shared).contains_key(&preset.id)
+            || self.has_own_server_of(&preset.id)
             || self.draining_of(&preset.id)
-            || lock(&self.stops).iter().any(|stop| !stop.is_finished());
+            || lock(&self.stops).iter().any(|stop| !stop.handle.is_finished() && stop.preset.as_deref().is_none_or(|id| id == preset.id));
         let mut slots = lock(&self.slots);
         let Some(slot) = slots.get_mut(&preset.id) else { return false };
         if in_use || slot.starting > 0 {
@@ -1417,10 +1417,16 @@ impl Agents {
         if !self.enabled() {
             return Err("ACP agents are turned off in Settings.".to_owned());
         }
-        // One sign-out of an agent at a time; no session opens on it, and so no server starts for it, until the sign-in's
-        // files are gone.
-        if !lock(&self.signing_out).insert(preset.id.clone()) {
-            return Err(format!("{} is already signing out.", preset.label));
+        // One sign-out of an agent at a time; taken under `shared`'s lock so every concurrent open either fails
+        // `may_open` or is already registered in `shared` / `own_servers` before `stop_preset` reaps them.
+        {
+            let _shared = lock(&self.shared);
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err("ACP agents are stopping.".to_owned());
+            }
+            if !lock(&self.signing_out).insert(preset.id.clone()) {
+                return Err(format!("{} is already signing out.", preset.label));
+            }
         }
         let gate = SigningOut { agents: self.as_ref(), preset: &preset.id };
         // Held against an update of the CLI, as a session's start is.
@@ -1435,27 +1441,32 @@ impl Agents {
             (slot.program.clone().unwrap_or_else(|| Program::at(preset.command.clone())), Starting { agents: self.clone(), preset: preset.id.clone() })
         };
         let Some(cwd) = AbsPath::new(self.parts.probe_cwd.clone()) else { return Err("ACP agents have no folder to start in.".to_owned()) };
-        // A shared server that runs is asked itself, held open for it however its sessions leave it; else a process of
-        // the agent's own, which on such a preset runs in a temporary folder of its own and is closed as the end of its
-        // input closes it.
-        let running = match preset.scope {
+        // A running shared or dedicated server is asked itself, held open for it however its sessions leave it; else a
+        // short-lived process of the agent's own, which on a server-lifecycle preset runs in a temporary folder of its
+        // own and is closed as the end of its input closes it.
+        let running_shared = match preset.scope {
             ProcessScope::Shared => self.lease_shared(&preset.id),
-            ProcessScope::PerSession => None,
+            ProcessScope::PerSession | ProcessScope::PerSessionServer => None,
+        };
+        let running_own = match preset.scope {
+            ProcessScope::PerSessionServer => self.hold_running_own_server(&preset.id),
+            ProcessScope::PerSession | ProcessScope::Shared => None,
         };
         let asked = async {
-            if let Some(held) = &running {
+            if let Some(held) = &running_shared {
                 return held.server().connection.request("logout", json!({})).await.map(drop);
             }
-            let temp = match preset.scope {
-                ProcessScope::Shared => Some(Temp { folder: self.server_temp().await?, files: self.parts.files.clone() }),
-                ProcessScope::PerSession => None,
-            };
-            let graceful = temp.is_some();
-            let (connection, _incoming) = Connection::start_in(self.parts.processes.clone(), launch(preset, &program, cwd), temp).await?;
+            if let Some(held) = &running_own {
+                return held.connection().request("logout", json!({})).await.map(drop);
+            }
+            let host = self.start_logout_server(preset, &program, cwd).await?;
+            let connection = host.connection().clone();
             let mut lines = connection.stderr_lines();
             let link = preset.login.as_ref().and_then(Login::link_line);
             let done = tokio::select! {
                 biased;
+                () = self.stop_token.cancelled() => Err(Fault::Start("ACP agents are stopping".to_owned())),
+                () = host.closing().cancelled() => Err(Fault::Start("ACP agents are stopping".to_owned())),
                 // An agent that asks for a sign-in has none to leave.
                 () = asks_sign_in(&mut lines, link) => Ok(()),
                 () = mixdog_rt::time::sleep(PROBE_LIMIT) => Err(Fault::Start(format!("it did not sign out within {} s", PROBE_LIMIT.as_secs()))),
@@ -1464,32 +1475,26 @@ impl Agents {
                     connection.request("logout", json!({})).await.map(drop)
                 } => done,
             };
-            if graceful {
-                connection.close_gracefully(crate::shared::grace(0)).await;
-            } else {
-                connection.kill();
-            }
+            drop(host);
+            self.await_preset_stops(&preset.id).await;
             done
         };
         asked.await.map_err(|fault: Fault| fault.to_string())?;
         drop(starting);
+        drop(running_own);
         // Nothing a server or a check started before learns of the account left is kept from here.
         self.hand_over(preset, None).await;
         self.account_left(&preset.id, AccountEvent::Left);
-        // The agents that ran under the account hold a session of it no longer. A shared server leaves use before its
-        // sessions leave it, and the files of the sign-in go only once the server asked has exited.
-        if preset.scope == ProcessScope::Shared {
-            self.stop_shared(&preset.id).await;
-        }
-        if let Some(held) = running {
+        // Every opening, running, and already-stopping tree of the old account exits before its credentials go.
+        self.stop_preset(&preset.id).await;
+        if let Some(held) = running_shared {
             held.server().connection.exited().cancelled().await;
-        }
-        let ran: Vec<ThreadId> = lock(&self.sessions).iter().filter(|(_, session)| session.preset.id == preset.id).map(|(thread, _)| thread.clone()).collect();
-        for thread in &ran {
-            self.end_process(thread);
         }
         self.forget_sign_in(preset).await;
         drop(gate);
+        if self.stopping.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         // Whoever signs in next is not the account the agent refused.
         self.answered(preset).await;
         self.look(preset).await;
@@ -1609,6 +1614,8 @@ impl Agents {
             }
             // A read the server answers ends with that server's account as well.
             if let Some((server, _)) = server
+                && server.id != preset.id
+                && server.id != source.id
                 && let Some(asked) = slots.get_mut(&server.id)
             {
                 asked.usage_reads.push((read, cancel.clone()));

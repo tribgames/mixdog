@@ -1037,3 +1037,37 @@ async fn unresolved_launcher_child_is_refused_with_no_child_processes_on_windows
 
     assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tree_alive_wait_tree_gone_and_kill_tree_reap_descendant_outliving_root() {
+    let m = manager_with(ProcessConfig { output_drain: Duration::from_millis(50), ..ProcessConfig::default() });
+    let h = handle("root-exits-child-lives");
+    // Root spawns a sleeping grandchild and exits immediately; the containment still holds the surviving grandchild.
+    m.spawn(request(&h, orphan_pipe_script())).await.unwrap();
+    let grandchild = child_pid(&m, &h).await;
+    let (_, exit) = tokio::time::timeout(WAIT, collect(&m, &h)).await.unwrap();
+    assert_eq!(exit.status, ExitStatus::Code(0), "root exited cleanly while child survives");
+    assert_eq!(exit.killed, None, "drain bound does not kill the tree");
+    assert_eq!(m.kill(&h), Err(ProcessError::AlreadyExited), "kill() keeps AlreadyExited contract after root exit");
+    assert!(pid_alive(grandchild), "grandchild outlived root");
+    assert!(m.tree_alive(&h), "containment must report surviving descendant after root exit");
+
+    // Aborting wait_tree_gone before the survivor exits returns false and leaves the tree alive.
+    let abort = tokio_util::sync::CancellationToken::new();
+    let mut wait = Box::pin(m.wait_tree_gone(&h, &abort));
+    assert!(poll_once(&mut wait).await.is_pending(), "wait_tree_gone stays pending while survivor lives");
+    abort.cancel();
+    assert!(!tokio::time::timeout(WAIT, wait).await.unwrap(), "aborted wait_tree_gone returns false");
+    assert!(pid_alive(grandchild), "aborting wait_tree_gone does not kill survivor");
+
+    // kill_tree reaps the surviving descendant even after the root has exited and releases the containment.
+    assert!(tokio::time::timeout(WAIT, m.kill_tree(&h)).await.unwrap(), "kill_tree reaps survivor and empties containment");
+    assert!(!pid_alive(grandchild), "grandchild is gone after kill_tree");
+    assert!(!m.tree_alive(&h), "containment is empty after kill_tree");
+    assert!(
+        tokio::time::timeout(WAIT, m.wait_tree_gone(&h, &tokio_util::sync::CancellationToken::new())).await.unwrap(),
+        "wait_tree_gone resolves true immediately once empty"
+    );
+
+    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
+}

@@ -618,6 +618,7 @@ pub(crate) enum ProducerMsg {
     Commit {
         turn: TurnId,
         item: ItemCommit,
+        turn_final: bool,
         ack: oneshot::Sender<Result<(), RunError>>,
     },
     /// One step of the run's draft (the `draft` record's body).
@@ -641,6 +642,7 @@ pub(crate) enum ProducerMsg {
         request: DrainRequest,
         qids: Vec<QueuedId>,
         now_ms: i64,
+        before: Option<Box<ItemCommit>>,
         cancel: CancellationToken,
         gate: Arc<SteerConsumeGate>,
         reply: SteerConsumeReply,
@@ -652,7 +654,10 @@ pub(crate) enum ProducerMsg {
         now_ms: i64,
         cancel: CancellationToken,
         gate: Arc<SteerConsumeGate>,
-        prepared: Result<Vec<(Vec<QueuedId>, Value, mixdog_protocol::message_class::RowFacts)>, CoreError>,
+        prepared: Result<
+            (Option<Box<(ItemCommit, mixdog_protocol::message_class::RowFacts)>>, Vec<(Vec<QueuedId>, Value, mixdog_protocol::message_class::RowFacts)>),
+            CoreError,
+        >,
         reply: SteerConsumeReply,
     },
     /// The skills the turn's own prompt loaded (`recordAppliedSkills`): stamped on its input row.
@@ -1134,11 +1139,26 @@ impl RunPort {
         self.saved(queued).await
     }
 
+    /// Appends the assistant row committed as this turn's final word and resolves once it is durable (or failed).
+    pub async fn commit_final_item(&self, item: ItemCommit) -> Result<(), RunError> {
+        let queued = self.queue_final_item(item).await?;
+        self.saved(queued).await
+    }
+
     /// Hands a history row of this run to the session, which shows it in order with everything the run sends after it;
     /// its save is told by [`Self::saved`].
     pub async fn queue_item(&self, item: ItemCommit) -> Result<Queued, RunError> {
+        self.queue_item_as(item, false).await
+    }
+
+    /// Hands the turn's final assistant row to the session; its live message carries `meta.ext.turnFinal`.
+    pub async fn queue_final_item(&self, item: ItemCommit) -> Result<Queued, RunError> {
+        self.queue_item_as(item, true).await
+    }
+
+    async fn queue_item_as(&self, item: ItemCommit, turn_final: bool) -> Result<Queued, RunError> {
         let (ack, rx) = oneshot::channel();
-        self.send(ProducerMsg::Commit { turn: self.turn.clone(), item, ack }).await?;
+        self.send(ProducerMsg::Commit { turn: self.turn.clone(), item, turn_final, ack }).await?;
         Ok(Queued { rx, scoped: false })
     }
 
@@ -1202,6 +1222,18 @@ impl RunPort {
         self.consume_steers_until(request, qids, now_ms, self.cancel.clone()).await
     }
 
+    /// [`Self::consume_steers`], additionally committing `before` unmarked immediately ahead of the
+    /// steer rows in the same atomic unit only when at least one steer is claimed.
+    pub async fn consume_steers_after(
+        &self,
+        request: DrainRequest,
+        qids: Vec<QueuedId>,
+        now_ms: i64,
+        before: Option<ItemCommit>,
+    ) -> Result<Vec<SteerInput>, RunError> {
+        self.consume_steers_inner(request, qids, now_ms, self.cancel.clone(), before.map(Box::new)).await
+    }
+
     /// [`Self::consume_steers`], additionally cancellable prior to state mutation by `cancel`.
     /// Once the actor crosses the commit gate and queues the dequeue outbox unit, cancellation
     /// never discards the committed steers: it completes the durability wait and returns them.
@@ -1212,6 +1244,17 @@ impl RunPort {
         now_ms: i64,
         cancel: CancellationToken,
     ) -> Result<Vec<SteerInput>, RunError> {
+        self.consume_steers_inner(request, qids, now_ms, cancel, None).await
+    }
+
+    async fn consume_steers_inner(
+        &self,
+        request: DrainRequest,
+        qids: Vec<QueuedId>,
+        now_ms: i64,
+        cancel: CancellationToken,
+        before: Option<Box<ItemCommit>>,
+    ) -> Result<Vec<SteerInput>, RunError> {
         if qids.is_empty() {
             return Ok(Vec::new());
         }
@@ -1220,7 +1263,7 @@ impl RunPort {
         }
         let gate = Arc::new(SteerConsumeGate::new());
         let (reply, mut rx) = oneshot::channel();
-        let msg = ProducerMsg::ConsumeSteers { turn: self.turn.clone(), request, qids, now_ms, cancel: cancel.clone(), gate: gate.clone(), reply };
+        let msg = ProducerMsg::ConsumeSteers { turn: self.turn.clone(), request, qids, now_ms, before, cancel: cancel.clone(), gate: gate.clone(), reply };
         tokio::select! {
             biased;
             () = self.cancel.cancelled() => return Err(RunError::Cancelled),
@@ -1260,7 +1303,7 @@ impl RunPort {
     ) -> Result<Vec<SteerInput>, RunError> {
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(ProducerMsg::FinishConsumeSteers { turn: self.turn.clone(), request, qids, now_ms, cancel, gate, prepared: Ok(Vec::new()), reply })
+            .send(ProducerMsg::FinishConsumeSteers { turn: self.turn.clone(), request, qids, now_ms, cancel, gate, prepared: Ok((None, Vec::new())), reply })
             .await
             .map_err(|_| RunError::Closed)?;
         let (inputs, durable) = rx.await.map_err(|_| RunError::Closed)??;

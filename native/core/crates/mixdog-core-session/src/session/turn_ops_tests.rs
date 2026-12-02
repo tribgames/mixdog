@@ -4141,3 +4141,101 @@ async fn finish_consume_steers_rejects_cancelled_token_even_while_gate_is_pendin
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.queue.load().is_empty()).then_some(())).await;
     directory.shutdown().await;
 }
+
+/// `consume_steers_after` commits its prefix assistant row unmarked immediately ahead of claimed steer rows in the
+/// same atomic unit, and leaves the prefix uncommitted when no steer is claimed.
+#[tokio::test]
+async fn consume_steers_after_commits_prefix_atomically_only_when_claimed() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    use super::run::DrainRequest;
+    use super::run::DrainStage;
+    use super::run::ItemCommit;
+    use super::run::Priority;
+    use mixdog_core_api::ids::QueuedId;
+
+    let rig = Rig::new();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let done = Arc::new(tokio::sync::Notify::new());
+    let release_turn = Arc::new(tokio::sync::Notify::new());
+    let empty_claim_len = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+    let real_claim_len = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let prefix_iid = super::run::new_item_id();
+
+    rig.set_script(Arc::new({
+        let (ready, done, release_turn, empty_claim_len, real_claim_len, prefix_iid) =
+            (ready.clone(), done.clone(), release_turn.clone(), empty_claim_len.clone(), real_claim_len.clone(), prefix_iid.clone());
+        move |run| {
+            let (ready, done, release_turn, empty_claim_len, real_claim_len, prefix_iid) =
+                (ready.clone(), done.clone(), release_turn.clone(), empty_claim_len.clone(), real_claim_len.clone(), prefix_iid.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                ready.notified().await;
+                let req = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
+                let prefix = ItemCommit {
+                    iid: prefix_iid,
+                    role: Some("assistant".into()),
+                    model: true,
+                    visible: true,
+                    body: json!({ "role": "assistant", "content": "round 1 reply" }),
+                    prompt: None,
+                };
+                // 1. Withdrawn/nonexistent qid: nothing claimed, so prefix must NOT be committed.
+                let empty = run.port.consume_steers_after(req, vec![QueuedId::from("q-withdrawn")], 1_000, Some(prefix.clone())).await.expect("empty claim ok");
+                empty_claim_len.store(empty.len(), SeqCst);
+
+                // 2. Real queued steer: prefix commits atomically immediately before the steer row.
+                let peeked = run.port.peek_steers(req).await.expect("peek steers");
+                let qids: Vec<QueuedId> = peeked.into_iter().flat_map(|s| s.queued_ids).collect();
+                let claimed = run.port.consume_steers_after(req, qids, 1_000, Some(prefix)).await.expect("real claim ok");
+                real_claim_len.store(claimed.len(), SeqCst);
+                done.notify_one();
+
+                release_turn.notified().await;
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || handle.turn_busy().then_some(())).await;
+    assert_eq!(turn(&handle, "follow-up steer", "op-2").await["kind"], json!("queued"));
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+
+    ready.notify_one();
+    done.notified().await;
+    assert_eq!(empty_claim_len.load(SeqCst), 0);
+    assert_eq!(real_claim_len.load(SeqCst), 1);
+
+    release_turn.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+
+    let completed: Vec<(String, String, Option<Value>)> = rig
+        .feeds
+        .frames(handle.id.as_str())
+        .into_iter()
+        .filter(|(_, method, _)| method == "item/completed")
+        .filter_map(|(_, _, params)| {
+            let kind = params["item"]["type"].as_str()?.to_owned();
+            let text = params["item"]["text"]
+                .as_str()
+                .or_else(|| params["item"]["content"].as_array().and_then(|arr| arr.first()).and_then(|p| p["text"].as_str()))
+                .unwrap_or_default()
+                .to_owned();
+            let turn_final = params["item"].pointer("/meta/ext/turnFinal").cloned();
+            Some((kind, text, turn_final))
+        })
+        .collect();
+    let assistant_pos = completed.iter().position(|(k, t, _)| k == "agentMessage" && t == "round 1 reply").expect("prefix assistant row");
+    let steer_pos = completed.iter().position(|(k, t, _)| k == "userMessage" && t == "follow-up steer").expect("steer user row");
+    assert!(assistant_pos < steer_pos, "prefix assistant row must precede claimed steer row: {completed:?}");
+    assert_eq!(
+        completed.iter().filter(|(k, t, _)| k == "agentMessage" && t == "round 1 reply").count(),
+        1,
+        "prefix must be committed exactly once (never on empty claim): {completed:?}"
+    );
+    assert_eq!(completed[assistant_pos].2, None, "prefix ahead of claimed steer must be unmarked: {completed:?}");
+    directory.shutdown().await;
+}

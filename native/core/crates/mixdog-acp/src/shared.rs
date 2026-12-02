@@ -311,7 +311,7 @@ impl SharedServer {
             capabilities = initialize_with(&connection, preset.quirks.fs_read_text_file) => match capabilities {
                 Ok(capabilities) => capabilities,
                 Err(fault) => {
-                    agents.kill_and_track("acp.shared.init_fail", connection);
+                    agents.kill_and_track(Some(preset.id.clone()), "acp.shared.init_fail", connection);
                     return Err(fault);
                 }
             },
@@ -778,9 +778,9 @@ impl Agents {
         }
     }
 
-    /// Whether a session may open on `preset`'s shared server now: the feature is on, the app is not stopping, and the
+    /// Whether a session may open on `preset`'s server now: the feature is on, the app is not stopping, and the
     /// preset is not being signed out. Asked under the servers' lock.
-    fn may_open(&self, preset: &AgentPreset) -> Result<(), Fault> {
+    pub(crate) fn may_open(&self, preset: &AgentPreset) -> Result<(), Fault> {
         if !self.enabled() || self.stopping.load(Ordering::SeqCst) {
             return Err(Fault::Start("ACP agents are turned off, or the app is stopping".to_owned()));
         }
@@ -851,7 +851,7 @@ impl Agents {
         if matches!(shared.get(preset_id), Some(SharedSlot::Starting { id: slot, .. }) if *slot == id)
             && let Some(slot) = shared.remove(preset_id)
         {
-            drop(self.stop_slot(&mut shared, slot));
+            drop(self.stop_slot(&mut shared, Some(preset_id.to_owned()), slot));
         }
     }
 
@@ -903,7 +903,7 @@ impl Agents {
         {
             let mut shared = lock(&self.shared);
             self.forget_in(&mut shared, server);
-            self.track_stop(mixdog_rt::spawn("acp.shared.retire", TaskClass::Work, closed));
+            self.track_stop_for(Some(server.preset.clone()), "acp.shared.retire", closed);
         }
         self.reopen_held(server);
     }
@@ -924,24 +924,34 @@ impl Agents {
         }
     }
 
-    /// A stop of a shared server under way: the app's stop waits for it. A server's stop is tracked under the servers' lock
-    /// it leaves them under (taken before this one).
-    pub(crate) fn track_stop(&self, stopping: JoinHandle<()>) {
+    /// Tracks one server stop entry in `stops`: app stop, sign-out, updates and per-thread replacements wait on it.
+    pub(crate) fn track_stop_entry(&self, stop: crate::host::TrackedStop) {
         let mut stops = lock(&self.stops);
-        stops.retain(|stop| !stop.is_finished());
-        stops.push(stopping);
+        stops.retain(|stop| !stop.done.is_cancelled() || !stop.handle.is_finished());
+        stops.push(stop);
+    }
+
+    /// Spawns and tracks a stop task associated with `preset` (if any).
+    pub(crate) fn track_stop_for(&self, preset: Option<String>, task: &'static str, work: impl Future<Output = ()> + Send + 'static) {
+        let done = CancellationToken::new();
+        let stop_done = done.clone();
+        let handle = mixdog_rt::spawn(task, TaskClass::Work, async move {
+            let _signal = stop_done.drop_guard();
+            work.await;
+        });
+        self.track_stop_entry(crate::host::TrackedStop { preset, owner: None, done, handle });
     }
 
     /// Closes `slot`'s server, which just left `_shared` (the servers, whose lock the caller holds), in a task the app's stop
     /// waits for: one still starting is stopped where it waits for the agent's answer; the receiver is told once it has exited.
-    fn stop_slot(&self, _shared: &mut HashMap<String, SharedSlot>, slot: SharedSlot) -> tokio::sync::oneshot::Receiver<()> {
+    fn stop_slot(&self, _shared: &mut HashMap<String, SharedSlot>, preset_id: Option<String>, slot: SharedSlot) -> tokio::sync::oneshot::Receiver<()> {
         // It takes no session from here, and the last of its sessions to leave it does not close it a second time.
         if let SharedSlot::Running(server) = &slot {
             lock(&server.state).retired = true;
             server.retiring.cancel();
         }
         let (done, stopped) = tokio::sync::oneshot::channel();
-        self.track_stop(mixdog_rt::spawn("acp.shared.stop", TaskClass::Work, async move {
+        self.track_stop_for(preset_id, "acp.shared.stop", async move {
             let server = match slot {
                 SharedSlot::Running(server) => Some(server),
                 SharedSlot::Starting { tell, stop, .. } => {
@@ -959,44 +969,34 @@ impl Agents {
                 server.stop().await;
             }
             let _ = done.send(());
-        }));
+        });
         stopped
     }
 
     /// Closes every shared server, each as the end of its input closes it, in tasks the app's stop waits for.
     pub(crate) fn close_shared(&self) {
         let mut shared = lock(&self.shared);
-        let mut slots: Vec<SharedSlot> = shared.drain().map(|(_, slot)| slot).collect();
-        slots.extend(lock(&self.draining).drain(..).map(SharedSlot::Running));
-        for slot in slots {
-            drop(self.stop_slot(&mut shared, slot));
+        let mut slots: Vec<(Option<String>, SharedSlot)> = shared.drain().map(|(id, slot)| (Some(id), slot)).collect();
+        slots.extend(lock(&self.draining).drain(..).map(|server| (Some(server.preset.clone()), SharedSlot::Running(server))));
+        for (preset_id, slot) in slots {
+            drop(self.stop_slot(&mut shared, preset_id, slot));
         }
     }
 
-    fn kill_and_track(&self, task: &'static str, connection: Arc<Connection>) {
+    fn kill_and_track(&self, preset: Option<String>, task: &'static str, connection: Arc<Connection>) {
         connection.kill();
-        self.track_stop(mixdog_rt::spawn(task, TaskClass::Work, async move {
+        self.track_stop_for(preset, task, async move {
             connection.exited().cancelled().await;
-        }));
+        });
     }
 
-    fn end_sessions(&self, mut matches: impl FnMut(&AgentSession) -> bool) {
-        let victims: Vec<Arc<AgentSession>> = {
-            let mut sessions = lock(&self.sessions);
-            let threads: Vec<ThreadId> = sessions.iter().filter(|(_, session)| matches(session)).map(|(thread, _)| thread.clone()).collect();
-            threads.into_iter().filter_map(|thread| sessions.remove(&thread)).collect()
-        };
-        for session in victims {
-            session.end();
-        }
-    }
-
-    /// Takes `preset_id`'s shared servers (the one that takes sessions, and those that serve only their own) out of use
-    /// and their sessions off them, and begins closing them in tasks the app's stop waits for: they hold an account the
-    /// user left. The next session starts a new server. Each receiver is told once its server has exited.
-    pub(crate) fn retire_shared(&self, preset_id: &str) -> Vec<tokio::sync::oneshot::Receiver<()>> {
+    /// Takes every server of `preset_id` (shared, draining, and dedicated per-session trees, opening or running) out of
+    /// use and ends its sessions, tracking each graceful stop in `stops`.
+    pub(crate) fn retire_preset(&self, preset_id: &str) -> Vec<tokio::sync::oneshot::Receiver<()>> {
         // Out of use before their sessions leave them: the last to leave does not close one apart from this stop.
-        let stopped = {
+        // Cancel `Starting` and collect `Running` dedicated trees under the same `shared` lock so a `Starting` slot
+        // transitioning to `Running` cannot slip past a one-shot retirement (such as `adopt_sign_in`).
+        let (stopped, running_own) = {
             let mut shared = lock(&self.shared);
             let mut slots: Vec<SharedSlot> = shared.remove(preset_id).into_iter().collect();
             lock(&self.draining).retain(|server| {
@@ -1006,21 +1006,50 @@ impl Agents {
                 }
                 !of_preset
             });
-            slots.into_iter().map(|slot| self.stop_slot(&mut shared, slot)).collect()
+            let stopped: Vec<_> = slots.into_iter().map(|slot| self.stop_slot(&mut shared, Some(preset_id.to_owned()), slot)).collect();
+            let (_, running_own) = self.collect_matching_own_servers(&shared, |slot| slot.preset() == preset_id);
+            (stopped, running_own)
         };
-        self.end_sessions(|session| session.preset.id == preset_id);
+        for host in running_own {
+            host.close();
+        }
+        let victims: Vec<Arc<AgentSession>> = {
+            let mut sessions = lock(&self.sessions);
+            let threads: Vec<ThreadId> = sessions.iter().filter(|(_, session)| session.preset.id == preset_id).map(|(thread, _)| thread.clone()).collect();
+            threads.into_iter().filter_map(|thread| sessions.remove(&thread)).collect()
+        };
+        for session in victims {
+            let own = session.own_connection();
+            session.end();
+            if let Some(connection) = own {
+                self.track_stop_for(Some(preset_id.to_owned()), "acp.session.kill", async move {
+                    connection.exited().cancelled().await;
+                });
+            }
+        }
         stopped
     }
 
-    /// [`Self::retire_shared`], resolving once every one of its servers has exited.
-    pub(crate) async fn stop_shared(&self, preset_id: &str) {
-        for stopped in self.retire_shared(preset_id) {
+    /// [`Self::retire_preset`], resolving once every opening, running, and already-stopping tree of `preset_id` has exited.
+    pub(crate) async fn stop_preset(&self, preset_id: &str) {
+        for stopped in self.retire_preset(preset_id) {
             let _ = stopped.await;
+        }
+        loop {
+            let starting_done = self.close_preset_own_servers(preset_id);
+            for done in &starting_done {
+                done.cancelled().await;
+            }
+            self.await_preset_stops(preset_id).await;
+            if starting_done.is_empty() && !self.has_own_server_of(preset_id) {
+                return;
+            }
         }
     }
 
-    /// The app stops: every running agent session (per-session or shared, including idle-unloaded threads) and shared
-    /// server is closed and none starts from here on. Resolves once every agent process whose stop began has exited.
+    /// The app stops: every running or opening agent session (per-session, dedicated server, or shared, including
+    /// idle-unloaded threads) and shared server is closed and none starts from here on. Resolves once every agent
+    /// process whose stop began has exited and removed its temporary unpack folder.
     pub async fn shutdown(&self) {
         // Set under the servers' lock, which every start and lease checks it under, and every stop that began is tracked
         // under: from here none starts, and each one stopping is in `stops`.
@@ -1029,21 +1058,27 @@ impl Agents {
             self.stopping.store(true, Ordering::SeqCst);
             self.stop_token.cancel();
         }
+        let held = std::mem::take(&mut *lock(&self.ahead));
+        drop(held);
         let sessions: Vec<_> = {
             let mut sessions = lock(&self.sessions);
+            lock(&self.unloaded).clear();
+            lock(&self.resuming).clear();
             lock(&self.opening).clear();
             lock(&self.grants).clear();
+            lock(&self.carried).clear();
             sessions.drain().collect()
         };
         for (_, session) in sessions {
             let own = session.own_connection();
             session.end();
             if let Some(connection) = own {
-                self.track_stop(mixdog_rt::spawn("acp.session.kill", TaskClass::Work, async move {
+                self.track_stop_for(Some(session.preset.id.clone()), "acp.session.kill", async move {
                     connection.exited().cancelled().await;
-                }));
+                });
             }
         }
+        drop(self.close_own_servers(true));
         self.close_shared();
         self.forget_checks();
         let logins: Vec<_> = lock(&self.logins).drain().collect();
@@ -1051,12 +1086,26 @@ impl Agents {
             login.cancel();
         }
         loop {
-            let stops: Vec<JoinHandle<()>> = lock(&self.stops).drain(..).collect();
-            if stops.is_empty() {
+            let starting_done = self.close_own_servers(true);
+            for done in &starting_done {
+                done.cancelled().await;
+            }
+            // Keep unfinished stops in `self.stops` while awaiting them so concurrent waiters (such as `sign_out`'s
+            // `stop_preset`) still observe every old-account tree until it has actually exited.
+            let pending: Vec<CancellationToken> = {
+                let mut stops = lock(&self.stops);
+                stops.retain(|stop| !stop.done.is_cancelled() || !stop.handle.is_finished());
+                stops.iter().filter(|stop| !stop.done.is_cancelled()).map(|stop| stop.done.clone()).collect()
+            };
+            if starting_done.is_empty() && pending.is_empty() && lock(&self.own_servers).is_empty() {
+                let finished: Vec<JoinHandle<()>> = lock(&self.stops).drain(..).map(|stop| stop.handle).collect();
+                for stop in finished {
+                    let _ = stop.await;
+                }
                 return;
             }
-            for stop in stops {
-                let _ = stop.await;
+            for done in pending {
+                done.cancelled().await;
             }
         }
     }

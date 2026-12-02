@@ -2554,3 +2554,66 @@ async fn stop_after_hidden_skill_preload_reclaims_unanswered_prompt() {
         "hidden preloaded skill row must not block prompt reclamation on interrupt: {records:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_final_assistant_commit_carries_turn_final() {
+    let provider = Arc::new(Scripted {
+        id: ProviderId::from("scripted"),
+        policy: RetryPolicy::codex_default(),
+        keepalive: KeepaliveSchedule::SPEC,
+        codec: MockCodec,
+        script: Mutex::new(VecDeque::from([
+            // 1. Interim note with a tool call -> continued, must not carry turnFinal.
+            vec![
+                StreamEvent::TextDelta("checking files".into()),
+                StreamEvent::ToolCallDone(ToolCall { id: "c1".into(), name: "list".into(), arguments: json!({ "path": "." }), native_type: None }),
+                StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+            ],
+            // 2. Text-only continuation (pause_turn, no tool call) -> continued, must not carry turnFinal.
+            vec![
+                StreamEvent::TextDelta("still working".into()),
+                StreamEvent::Completed { stop: Some(StopReason::ContinueTurn), pricing_model: None, request_ms: None },
+            ],
+            // 3. Turn's final reply -> must carry meta.ext.turnFinal == true.
+            vec![StreamEvent::TextDelta("all done".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }],
+        ])),
+        requests: Mutex::new(Vec::new()),
+        fail_first: std::sync::atomic::AtomicBool::new(false),
+    });
+    let world = turn_world(provider).await;
+    let (id, handle) = started_thread(&world, json!({ "provider": "scripted", "model": "m" })).await;
+    let covered_before = handle.header_snapshot().get("turnCoverage").cloned();
+    let started = handle
+        .request(request("turn/start", json!({ "threadId": id, "opId": "op-final", "input": { "prompt": "go" } }), "op-final"))
+        .await
+        .expect("turn/start");
+    let Reply::Value(started) = started else { panic!("turn/start answers a value") };
+    assert_eq!(started["kind"], "started");
+    settled_turns(&world, &id, &handle, 1, covered_before).await;
+
+    let assistant_frames: Vec<(String, Option<Value>)> = world
+        .rig
+        .feeds
+        .frames(id.as_str())
+        .into_iter()
+        .filter(|(_, method, params)| method == "item/completed" && params["item"]["type"] == "agentMessage")
+        .map(|(_, _, params)| {
+            let text = params["item"]["text"].as_str().unwrap_or_default().to_owned();
+            let turn_final = params["item"].pointer("/meta/ext/turnFinal").cloned();
+            (text, turn_final)
+        })
+        .collect();
+    assert!(
+        assistant_frames.iter().any(|(text, tf)| text == "checking files" && tf.is_none()),
+        "interim tool-call note must not carry turnFinal: {assistant_frames:?}"
+    );
+    assert!(
+        assistant_frames.iter().any(|(text, tf)| text == "still working" && tf.is_none()),
+        "text-only continued reply must not carry turnFinal: {assistant_frames:?}"
+    );
+    assert!(
+        assistant_frames.iter().any(|(text, tf)| text == "all done" && *tf == Some(json!(true))),
+        "final reply must carry meta.ext.turnFinal == true: {assistant_frames:?}"
+    );
+    assert_eq!(assistant_frames.iter().filter(|(_, tf)| tf.is_some()).count(), 1, "only the final assistant reply carries turnFinal: {assistant_frames:?}");
+}

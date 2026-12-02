@@ -172,6 +172,19 @@ fn input_from_steers(steers: &[SteerInput], extras: &[String]) -> Value {
     }
 }
 
+pub(super) async fn flush_pending_final(port: &RunPort, end_port: &RunPort, report: &OutsideReport, turn_final: bool) -> Result<(), RunError> {
+    let item = report.pending_final.as_ref().and_then(|slot| lock(slot).take());
+    let Some(item) = item else { return Ok(()) };
+    let res = if turn_final { port.commit_final_item(item.clone()).await } else { port.commit_item(item.clone()).await };
+    if matches!(res, Err(RunError::Cancelled)) {
+        // The send was cancelled before reaching the producer lane: persist unmarked on the closing port so
+        // the reply is never lost, while still reporting `Cancelled` so the caller ends the turn Interrupted.
+        let _ = end_port.commit_item(item).await;
+        return Err(RunError::Cancelled);
+    }
+    res
+}
+
 async fn commit_hidden_message(port: &RunPort, rows: &StoredRows, message: &AgentMessage) -> Result<(ItemId, Value), RunError> {
     let iid = new_item_id();
     let body = row_of(message);
@@ -306,6 +319,9 @@ pub struct OutsideReport {
     pub usage: Mutex<Option<(mixdog_core_api::domain::provider::Usage, bool)>>,
     /// Set once the outside agent emits any visible output (text, reasoning, tool call, image card, or visible row).
     pub output_produced: Arc<std::sync::atomic::AtomicBool>,
+    /// Trailing assistant row deferred by a completed round until the outer turn loop decides whether the turn continues
+    /// (queued steers, completion reminder, Stop hook) or ends with it.
+    pub pending_final: Option<Arc<Mutex<Option<ItemCommit>>>>,
 }
 
 impl OutsideReport {
@@ -1214,7 +1230,7 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
     handover.reached.store(true, Ordering::SeqCst);
     // What the turn leaves is saved whenever its token fires, before or after the agent's turn ends.
     let end_port = port.closing();
-    let report = Arc::new(OutsideReport::default());
+    let report = Arc::new(OutsideReport { pending_final: prompts_turn.then(|| Arc::new(Mutex::new(None))), ..OutsideReport::default() });
     let preloaded_ids: std::collections::HashSet<ItemId> = committed_after_input.iter().map(|(iid, _)| iid.clone()).collect();
     let turn_input = (input_item.clone(), input_body.clone());
     let mut initial_history = Some(History {
@@ -1312,7 +1328,18 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                 completed_rounds += 1;
                 total_tool_calls += result.tool_calls_total;
                 total_iterations += result.iterations.max(1);
-                if cancel.is_cancelled() || result.termination.is_some() {
+                if cancel.is_cancelled() {
+                    let _ = flush_pending_final(&end_port, &end_port, &report, false).await;
+                    result.tool_calls_total = total_tool_calls;
+                    result.iterations = total_iterations;
+                    break RunOutcome::Completed(result);
+                }
+                if result.termination.is_some() {
+                    match flush_pending_final(&port, &end_port, &report, true).await {
+                        Ok(()) => {}
+                        Err(RunError::Cancelled) => break 'outer RunOutcome::Interrupted,
+                        Err(err) => break 'outer failed(format!("The turn's final reply could not be saved: {err:?}"), Value::Null),
+                    }
                     result.tool_calls_total = total_tool_calls;
                     result.iterations = total_iterations;
                     break RunOutcome::Completed(result);
@@ -1324,14 +1351,27 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                     () = cancel.cancelled() => Err(RunError::Cancelled),
                     res = port.peek_steers(drain_req) => res,
                 };
+                if matches!(peeked, Err(RunError::Cancelled)) {
+                    let _ = flush_pending_final(&end_port, &end_port, &report, false).await;
+                    break 'outer RunOutcome::Interrupted;
+                }
                 if let Ok(ready) = peeked
                     && !ready.is_empty()
                 {
                     let qids: Vec<_> = ready.iter().flat_map(|s| s.queued_ids.iter().cloned()).collect();
-                    let claimed = port.consume_steers(drain_req, qids, clock.now_ms()).await;
-                    if let Ok(claimed) = claimed
-                        && !claimed.is_empty()
-                    {
+                    let prefix = report.pending_final.as_ref().and_then(|slot| lock(slot).clone());
+                    let claimed = match port.consume_steers_after(drain_req, qids, clock.now_ms(), prefix).await {
+                        Ok(claimed) => claimed,
+                        Err(RunError::Cancelled) => {
+                            let _ = flush_pending_final(&end_port, &end_port, &report, false).await;
+                            break 'outer RunOutcome::Interrupted;
+                        }
+                        Err(RunError::Closed | RunError::NotApplied) => Vec::new(),
+                    };
+                    if !claimed.is_empty() {
+                        if let Some(slot) = &report.pending_final {
+                            lock(slot).take();
+                        }
                         let mut extras: Vec<String> = Vec::new();
                         for steer in &claimed {
                             if steer.mode == mixdog_agent::env::SteerMode::Prompt {
@@ -1364,9 +1404,8 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                     }
                 }
                 if cancel.is_cancelled() {
-                    result.tool_calls_total = total_tool_calls;
-                    result.iterations = total_iterations;
-                    break RunOutcome::Completed(result);
+                    let _ = flush_pending_final(&end_port, &end_port, &report, false).await;
+                    break 'outer RunOutcome::Interrupted;
                 }
                 // 2. Turn-completion Todo and Goal reminder audit.
                 if !hidden_agent {
@@ -1376,6 +1415,13 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                         reminder = guards.completion_reminder(calls.turn_limit_noticed()) => reminder,
                     };
                     if let Some(reminder) = completion {
+                        match flush_pending_final(&port, &end_port, &report, false).await {
+                            Ok(()) => {}
+                            Err(RunError::Cancelled) => break 'outer RunOutcome::Interrupted,
+                            Err(RunError::Closed | RunError::NotApplied) => {
+                                break 'outer failed("the assistant reply could not be stored", Value::Null);
+                            }
+                        }
                         let msg = AgentMessage::user(reminder.clone());
                         match commit_hidden_message(&port, &stored_rows, &msg).await {
                             Ok(_) => {}
@@ -1389,9 +1435,8 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                     }
                 }
                 if cancel.is_cancelled() {
-                    result.tool_calls_total = total_tool_calls;
-                    result.iterations = total_iterations;
-                    break RunOutcome::Completed(result);
+                    let _ = flush_pending_final(&end_port, &end_port, &report, false).await;
+                    break 'outer RunOutcome::Interrupted;
                 }
                 // 3. Stop / SubagentStop hook enforcement.
                 if let Some(hooks) = &hooks {
@@ -1402,6 +1447,7 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                         verdict = hooks.on_stop(active) => Some(verdict),
                     };
                     let Some(verdict) = verdict else {
+                        let _ = flush_pending_final(&end_port, &end_port, &report, false).await;
                         break RunOutcome::Interrupted;
                     };
                     let continued = matches!(verdict, StopVerdict::Continue(_)) && stop_continuations < STOP_CONTINUATION_LIMIT;
@@ -1409,9 +1455,19 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                     match verdict {
                         StopVerdict::Proceed => {}
                         StopVerdict::Ignored(warning) => {
+                            match flush_pending_final(&port, &end_port, &report, false).await {
+                                Ok(()) => {}
+                                Err(RunError::Cancelled) => break 'outer RunOutcome::Interrupted,
+                                Err(err) => break 'outer failed(format!("The turn's final reply could not be saved: {err:?}"), Value::Null),
+                            }
                             let _ = port.notice(warning, Tone::Warn).await;
                         }
                         StopVerdict::Continue(_) if stop_continuations >= STOP_CONTINUATION_LIMIT => {
+                            match flush_pending_final(&port, &end_port, &report, false).await {
+                                Ok(()) => {}
+                                Err(RunError::Cancelled) => break 'outer RunOutcome::Interrupted,
+                                Err(err) => break 'outer failed(format!("The turn's final reply could not be saved: {err:?}"), Value::Null),
+                            }
                             let _ = port
                                 .notice(
                                     format!("A Stop hook blocked the stop again after {STOP_CONTINUATION_LIMIT} continuations in this turn; the turn ends."),
@@ -1421,6 +1477,13 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                         }
                         StopVerdict::Continue(reason) => {
                             stop_continuations += 1;
+                            match flush_pending_final(&port, &end_port, &report, false).await {
+                                Ok(()) => {}
+                                Err(RunError::Cancelled) => break 'outer RunOutcome::Interrupted,
+                                Err(RunError::Closed | RunError::NotApplied) => {
+                                    break 'outer failed("the assistant reply could not be stored", Value::Null);
+                                }
+                            }
                             let text = format!("<system-reminder>\nStop hook: {reason}\n</system-reminder>");
                             let msg = AgentMessage::sourced(Source::Hook, text.clone());
                             match commit_hidden_message(&port, &stored_rows, &msg).await {
@@ -1435,11 +1498,24 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                         }
                     }
                 }
+                if cancel.is_cancelled() {
+                    let _ = flush_pending_final(&end_port, &end_port, &report, false).await;
+                    break 'outer RunOutcome::Interrupted;
+                }
+                match flush_pending_final(&port, &end_port, &report, true).await {
+                    Ok(()) => {}
+                    Err(RunError::Cancelled) => break 'outer RunOutcome::Interrupted,
+                    Err(err) => break 'outer failed(format!("The turn's final reply could not be saved: {err:?}"), Value::Null),
+                }
                 result.tool_calls_total = total_tool_calls;
                 result.iterations = total_iterations;
                 break RunOutcome::Completed(result);
             }
             RunOutcome::Failed(mut error) => {
+                if report.pending_final.as_ref().is_some_and(|slot| lock(slot).is_some()) {
+                    report.mark_output();
+                    let _ = flush_pending_final(&end_port, &end_port, &report, false).await;
+                }
                 if completed_rounds == 0
                     && !loop_produced
                     && !cancel.is_cancelled()
@@ -1573,7 +1649,10 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                 }
                 break RunOutcome::Failed(error);
             }
-            RunOutcome::Interrupted => break RunOutcome::Interrupted,
+            RunOutcome::Interrupted => {
+                let _ = flush_pending_final(&end_port, &end_port, &report, false).await;
+                break RunOutcome::Interrupted;
+            }
         }
     };
     drop(watchdog);
@@ -1669,6 +1748,7 @@ async fn finish_outside_turn(completion: OutsideCompletion, outcome: RunOutcome)
         preloaded_ids,
         loop_produced,
     } = completion;
+    let _ = flush_pending_final(&end_port, &end_port, &report, false).await;
     // The watchdog's stop is a stalled failure, as the loop's is: its sentence is the error, and the shells the turn
     // registered while it unwound are swept.
     let outcome = if !matches!(outcome, RunOutcome::Completed(_)) && signal.is_aborted() && is_watchdog_abort(&signal.reason()) {

@@ -64,7 +64,7 @@ impl SessionActor {
                     let _ = jobs.send(JobDone::EarlyShown { place, turn, shown: shown.ok() });
                 });
             }
-            ProducerMsg::Commit { turn, mut item, ack } => {
+            ProducerMsg::Commit { turn, mut item, turn_final, ack } => {
                 if !self.active(&turn) {
                     let _ = ack.send(Err(RunError::NotApplied));
                     return;
@@ -72,7 +72,7 @@ impl SessionActor {
                 let place = self.producers.reserve();
                 let body = std::mem::take(&mut item.body);
                 self.with_facts(body, move |read| match read {
-                    Ok((body, facts)) => JobDone::CommitFacts { place, turn, item: ItemCommit { body, ..item }, facts, ack },
+                    Ok((body, facts)) => JobDone::CommitFacts { place, turn, item: ItemCommit { body, ..item }, turn_final, facts, ack },
                     Err(error) => JobDone::CommitUnread { place, turn, item, ack, error },
                 });
             }
@@ -315,8 +315,8 @@ impl SessionActor {
             ProducerMsg::PeekSteers { turn, request, reply } => {
                 self.peek_steers(turn, request, reply);
             }
-            ProducerMsg::ConsumeSteers { turn, request, qids, now_ms, cancel, gate, reply } => {
-                self.prepare_consume_steers(turn, request, qids, now_ms, cancel, gate, reply);
+            ProducerMsg::ConsumeSteers { turn, request, qids, now_ms, before, cancel, gate, reply } => {
+                self.prepare_consume_steers(turn, request, qids, now_ms, before, cancel, gate, reply);
             }
             ProducerMsg::FinishConsumeSteers { turn, request, qids, now_ms, cancel, gate, prepared, reply } => {
                 self.finish_consume_steers(turn, request, qids, now_ms, cancel, gate, prepared, reply);
@@ -536,6 +536,7 @@ impl SessionActor {
         request: DrainRequest,
         qids: Vec<QueuedId>,
         now_ms: i64,
+        before: Option<Box<ItemCommit>>,
         cancel: CancellationToken,
         gate: Arc<super::super::run::SteerConsumeGate>,
         reply: super::super::run::SteerConsumeReply,
@@ -571,8 +572,17 @@ impl SessionActor {
                 Some((input.queued_ids, body, unseen_card))
             })
             .collect();
-        if work.is_empty() {
-            self.finish_consume_steers(turn, request, qids, now_ms, cancel, gate, Ok(Vec::new()), reply);
+        let before_work = before.map(|item| {
+            let unseen_card = item
+                .body
+                .pointer(CARD_ID)
+                .and_then(Value::as_str)
+                .filter(|card| !self.projected.window.iter().any(|row| row.item.id().as_str() == *card))
+                .map(str::to_owned);
+            (*item, unseen_card)
+        });
+        if work.is_empty() && before_work.is_none() {
+            self.finish_consume_steers(turn, request, qids, now_ms, cancel, gate, Ok((None, Vec::new())), reply);
             return;
         }
         let (store, records, thread, prod_tx) = (self.deps.attachments.clone(), self.deps.store.clone(), self.id.clone(), self.ch.prod_tx.clone());
@@ -582,7 +592,19 @@ impl SessionActor {
             "steer-facts",
             &job_cancel,
             move |lane| {
-                work.into_iter()
+                let before_prepared = before_work.map(|(mut item, unseen_card)| {
+                    let facts = store.facts(lane, &mut item.body);
+                    if let Some(card) = unseen_card
+                        && !matches!(records.history_row(lane, &thread, &card), Ok(Some(_)))
+                        && let Some(transcript) = item.body.pointer_mut("/meta/transcript").and_then(Value::as_object_mut)
+                    {
+                        transcript.shift_remove("cardId");
+                        transcript.insert("cardCut".into(), Value::Bool(true));
+                    }
+                    Box::new((item, facts))
+                });
+                let rows = work
+                    .into_iter()
                     .map(|(queued_ids, mut body, unseen_card)| {
                         let facts = store.facts(lane, &mut body);
                         if let Some(card) = unseen_card
@@ -594,7 +616,8 @@ impl SessionActor {
                         }
                         (queued_ids, body, facts)
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (before_prepared, rows)
             },
             move |read| {
                 let msg = ProducerMsg::FinishConsumeSteers { turn, request, qids, now_ms, cancel, gate, prepared: read, reply };
@@ -607,7 +630,7 @@ impl SessionActor {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn finish_consume_steers(
         &mut self,
         turn: TurnId,
@@ -616,7 +639,7 @@ impl SessionActor {
         now_ms: i64,
         cancel: CancellationToken,
         gate: Arc<super::super::run::SteerConsumeGate>,
-        prepared: Result<Vec<(Vec<QueuedId>, Value, RowFacts)>, CoreError>,
+        prepared: Result<(Option<Box<(ItemCommit, RowFacts)>>, Vec<(Vec<QueuedId>, Value, RowFacts)>), CoreError>,
         reply: super::super::run::SteerConsumeReply,
     ) {
         if !self.active(&turn) {
@@ -633,8 +656,9 @@ impl SessionActor {
             let _ = reply.send(Err(RunError::Cancelled));
             return;
         }
-        let mut prepared: std::collections::HashMap<Vec<QueuedId>, (Value, RowFacts)> = match prepared {
-            Ok(rows) => rows.into_iter().map(|(ids, body, facts)| (ids, (body, facts))).collect(),
+        let (prepared_before, mut prepared): (Option<Box<(ItemCommit, RowFacts)>>, std::collections::HashMap<Vec<QueuedId>, (Value, RowFacts)>) = match prepared
+        {
+            Ok((before, rows)) => (before, rows.into_iter().map(|(ids, body, facts)| (ids, (body, facts))).collect()),
             Err(error) => {
                 tracing::warn!(thread = %self.id, "steered rows were not committed: facts could not be read ({error:?})");
                 let _ = reply.send(Err(RunError::NotApplied));
@@ -723,10 +747,41 @@ impl SessionActor {
             let _ = reply.send(Ok((Vec::new(), None)));
             return;
         }
-        // Commit all dequeue records and their transcript rows in one atomic outbox unit so a crash
-        // can never leave a submission dequeued without its transcript row.
+        if let Some(before) = prepared_before.as_ref() {
+            let segments = before.0.body.pointer("/meta/segments").and_then(Value::as_array).into_iter().flatten();
+            let named = segments.filter_map(|segment| segment.get("id").and_then(Value::as_str)).map(mixdog_core_api::ids::ItemId::from);
+            self.committed_texts.extend(std::iter::once(before.0.iid.clone()).chain(named));
+            self.mark_committing(&turn, &before.0);
+        }
+        // Commit any deferred assistant reply, all dequeue records, and steer transcript rows in one atomic outbox unit
+        // so a crash can never leave a submission dequeued without its transcript row or out of order with the reply.
         let first = self.outbox.next_id();
         self.outbox.begin_unit(false);
+        if let Some(before) = prepared_before {
+            let (mut before_item, before_facts) = *before;
+            let is_assistant = before_item.role.as_deref() == Some("assistant");
+            if is_assistant {
+                self.stamp_provisional_tool_identities(&mut before_item.body);
+            }
+            let display = self.row_display(before_item.role.as_deref(), &before_item.body);
+            if before_item.model
+                && matches!(before_item.role.as_deref(), Some("user" | "assistant"))
+                && let Some(active) = self.cell.run.load().as_ref()
+            {
+                active.unsaved_messages.fetch_add(1, SeqCst);
+            }
+            if let Ok(record) = self.item_record(&turn, before_item, before_facts, None) {
+                if let (Record::Item(row), Some(run)) = (&record, self.run.as_mut())
+                    && row.model
+                {
+                    run.last_model = Some(row.clone());
+                }
+                self.accept_record(record, Class::Normal, display, Vec::new(), Vec::new());
+                if is_assistant {
+                    self.withdraw_live_tool_calls(&turn);
+                }
+            }
+        }
         self.finish_steers(&taken, &[]);
         for input in &out {
             let Some((body, facts)) = prepared.remove(&input.queued_ids) else {

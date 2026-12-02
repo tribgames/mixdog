@@ -118,7 +118,7 @@ fn a_draft_taken_while_its_message_commits_is_queued_before_the_row() {
                 body: json!({ "content": "reading" }),
                 prompt: None,
             };
-            committer.row(true, None, item);
+            committer.row(true, false, None, item);
         };
         if free {
             commit();
@@ -134,7 +134,7 @@ fn a_draft_taken_while_its_message_commits_is_queued_before_the_row() {
     while let Ok(job) = rx.try_recv() {
         order.push(match job {
             Job::Draft(_, body) => format!("draft {}", body["text"].as_str().unwrap_or_default()),
-            Job::Commit(_, item, _) => format!("row {}", item.iid.as_str()),
+            Job::Commit(_, item, _, _) => format!("row {}", item.iid.as_str()),
             Job::Compact(..) => "compact".to_owned(),
             Job::Rewound(..) => "rewound".to_owned(),
             Job::Settle(..) => "settle".to_owned(),

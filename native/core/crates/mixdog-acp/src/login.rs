@@ -882,7 +882,7 @@ impl Agents {
     /// held before is taken out of use, its sessions off it, and closed in the background. Every file is read before
     /// any is written: a sign-in that cannot be read whole leaves the home as it was. Returns the sign-in's id and the
     /// hand-over's number, under which what its server tells of the account is kept.
-    async fn adopt_sign_in(&self, preset: &AgentPreset, staging: &AbsPath) -> Result<(u64, u64), String> {
+    pub(crate) async fn adopt_sign_in(&self, preset: &AgentPreset, staging: &AbsPath) -> Result<(u64, u64), String> {
         let home = self.home(preset);
         let sign_in_files = match &preset.distribution {
             Distribution::Registry { sign_in_files, .. } => sign_in_files.as_slice(),
@@ -902,9 +902,9 @@ impl Agents {
         // account left stands no longer.
         let sign_in = self.next_check.fetch_add(1, Ordering::Relaxed);
         let epoch = self.hand_over(preset, Some(sign_in)).await;
-        // Its server is out of use from here; it ends in the background, within the grace its input's end gives it. A
-        // session opened from here starts a server on the new account.
-        drop(self.retire_shared(&preset.id));
+        // Its servers are out of use from here; each ends in the background, within the grace its input's end gives it.
+        // A session opened from here starts a server on the new account.
+        drop(self.retire_preset(&preset.id));
         Ok((sign_in, epoch))
     }
 

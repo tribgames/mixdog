@@ -392,8 +392,13 @@ pub struct Connection {
     next_id: AtomicU64,
     /// Live (`waiting`, `sent`) and `abandoned` request maps guarded by one lock so transitions are atomic.
     requests: Mutex<Requests>,
-    /// Fired by the reader once the process has exited, before it fails the waiting requests.
+    /// Fired by the reader as soon as the root process exits, failing waiting requests immediately.
+    root_exited: CancellationToken,
+    /// Fired by the reader once the entire process tree has exited and its temporary folder has been removed.
     exited: CancellationToken,
+    /// Earliest graceful-close deadline set by [`Connection::close_gracefully`], observed by the reader when
+    /// descendants outlive the root process.
+    close_deadline: Mutex<Option<mixdog_rt::time::Instant>>,
     stderr: Mutex<String>,
     /// Who is told each whole line the process writes to stderr.
     stderr_lines: Mutex<Vec<mpsc::UnboundedSender<String>>>,
@@ -512,30 +517,45 @@ impl Connection {
         mut launch: Launch,
         temp: Option<Temp>,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>), Fault> {
+        struct PendingTemp(Option<Temp>);
+        impl Drop for PendingTemp {
+            fn drop(&mut self) {
+                let Some(temp) = self.0.take() else { return };
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    drop(mixdog_rt::spawn("acp.temp.drop", TaskClass::Work, async move {
+                        remove_folder(temp.files.as_ref(), temp.folder, TEMP_FOLDER).await;
+                    }));
+                }
+            }
+        }
         launch.env.extend(temp.iter().flat_map(Temp::env));
+        let mut pending_temp = PendingTemp(temp);
         let (handle, events) = match spawn_logged(&processes, launch, true).await {
             Ok(started) => started,
             Err(error) => {
-                if let Some(temp) = temp {
+                if let Some(temp) = pending_temp.0.take() {
                     remove_folder(temp.files.as_ref(), temp.folder, TEMP_FOLDER).await;
                 }
                 return Err(start_fault(error));
             }
         };
+        let temp = pending_temp.0.take();
         let (tx, rx) = mpsc::unbounded_channel();
         let connection = Arc::new(Self {
-            processes,
-            handle,
+            processes: processes.clone(),
+            handle: handle.clone(),
             next_id: AtomicU64::new(1),
             requests: Mutex::default(),
+            root_exited: CancellationToken::new(),
             exited: CancellationToken::new(),
+            close_deadline: Mutex::default(),
             stderr: Mutex::default(),
             stderr_lines: Mutex::default(),
             broken: Mutex::default(),
             outbox: Arc::default(),
             incoming: tx.downgrade(),
         });
-        drop(mixdog_rt::spawn("acp.read", TaskClass::Work, read(Arc::downgrade(&connection), events, tx, temp)));
+        drop(mixdog_rt::spawn("acp.read", TaskClass::Work, read(Arc::downgrade(&connection), processes, handle, events, tx, temp)));
         Ok((connection, rx))
     }
 
@@ -558,7 +578,7 @@ impl Connection {
             let _ = tx.send(line.to_owned());
         }
         let mut told = lock(&self.stderr_lines);
-        if !self.exited.is_cancelled() {
+        if !self.root_exited.is_cancelled() {
             told.push(tx);
         }
         drop(told);
@@ -599,14 +619,14 @@ impl Connection {
     /// process is ended by its exit only. The line goes in after every line written before it ([`Self::put`]); a caller
     /// that leaves while it waits its turn behind them has it never written.
     async fn write(&self, message: Value) -> Result<(), Fault> {
-        if self.exited.is_cancelled() {
+        if self.root_exited.is_cancelled() {
             return Err(self.closed());
         }
         let (waiter, written) = oneshot::channel();
         match self.put(line_of(&message), Some(waiter), None) {
             Ok(Written::Behind) => tokio::select! {
                 biased;
-                () = self.exited.cancelled() => Err(self.closed()),
+                () = self.root_exited.cancelled() => Err(self.closed()),
                 written = written => written.unwrap_or(Err(ProcessError::StdinClosed)).map_err(|error| self.input_fault(error)),
             },
             Ok(_) => Ok(()),
@@ -616,7 +636,7 @@ impl Connection {
 
     /// What a write the agent's input refused with `error` fails with: the end of the process, where it has ended.
     fn input_fault(&self, error: ProcessError) -> Fault {
-        if self.exited.is_cancelled() { self.closed() } else { Fault::Input(error.to_string()) }
+        if self.root_exited.is_cancelled() { self.closed() } else { Fault::Input(error.to_string()) }
     }
 
     /// Gives the agent's input the line `bytes`, after every line this client gave it before. Where nothing of those waits
@@ -713,7 +733,7 @@ impl Connection {
         {
             let mut requests = lock(&self.requests);
             // The reader fails what waits only after it fired the token: a request entered after that is failed here.
-            if self.exited.is_cancelled() {
+            if self.root_exited.is_cancelled() {
                 return Err(self.closed());
             }
             requests.waiting.insert(id, tx);
@@ -756,7 +776,7 @@ impl Connection {
     /// unanswered cancelled prompts never accumulate and late answers never break off sibling sessions.
     pub(crate) fn forget_sent(&self, id: u64) {
         let mut requests = lock(&self.requests);
-        if requests.sent.remove(&id) && !self.exited.is_cancelled() {
+        if requests.sent.remove(&id) && !self.root_exited.is_cancelled() {
             requests.abandoned.insert(id);
         }
     }
@@ -786,14 +806,23 @@ impl Connection {
         let _ = self.processes.kill(&self.handle);
     }
 
-    /// Ends the process as the end of its input ends it, so it clears away what it made: its stdin is closed, and a
-    /// process still running after `grace` is ended by force. Resolves once it has exited.
+    /// Ends the process tree as the end of its input ends it, so it clears away what it made: its stdin is closed, and
+    /// any process (root or descendant) still running after `grace` is ended by force. Resolves once the entire tree
+    /// has exited and its temporary folder has been removed.
     pub async fn close_gracefully(&self, grace: std::time::Duration) {
         if !self.exited.is_cancelled() {
-            let _ = self.processes.close_stdin(&self.handle);
-            if mixdog_rt::time::timeout(grace, self.exited.cancelled()).await.is_err() {
-                tracing::warn!("[acp] the agent's process did not end within {} s of the end of its input: it is ended", grace.as_secs());
-                self.kill();
+            let deadline = mixdog_rt::time::Instant::now() + grace;
+            {
+                let mut stored = lock(&self.close_deadline);
+                *stored = Some(stored.map_or(deadline, |prev| prev.min(deadline)));
+            }
+            if !self.root_exited.is_cancelled() {
+                let _ = self.processes.close_stdin(&self.handle);
+                let remaining = deadline.saturating_duration_since(mixdog_rt::time::Instant::now());
+                if mixdog_rt::time::timeout(remaining, self.root_exited.cancelled()).await.is_err() {
+                    tracing::warn!("[acp] the agent's process did not end within {} s of the end of its input: it is ended", grace.as_secs());
+                    let _ = self.processes.kill_tree(&self.handle).await;
+                }
             }
         }
         self.exited.cancelled().await;
@@ -843,20 +872,30 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        if !self.exited.is_cancelled() {
+        if !self.root_exited.is_cancelled() {
             self.kill();
         }
     }
 }
 
-/// Reads the process to its exit, then clears away its temporary folder. It holds the connection only while it handles
-/// an event: a connection nobody holds any more is dropped, which ends the process, and the exit ends this.
-async fn read(connection: std::sync::Weak<Connection>, events: Box<dyn EventSource<ProcessEvent>>, out: mpsc::UnboundedSender<Incoming>, temp: Option<Temp>) {
-    read_with_limit(connection, events, out, temp, MAX_STDOUT_LINE_BYTES).await;
+/// Reads the process to its exit, waits for or ends any surviving descendants, then clears away its temporary folder.
+/// It holds the connection only while it handles an event: a connection nobody holds any more is dropped, which ends
+/// the process, and the exit ends this.
+async fn read(
+    connection: std::sync::Weak<Connection>,
+    processes: Arc<dyn ProcessManager>,
+    handle: ProcessHandle,
+    events: Box<dyn EventSource<ProcessEvent>>,
+    out: mpsc::UnboundedSender<Incoming>,
+    temp: Option<Temp>,
+) {
+    read_with_limit(connection, processes, handle, events, out, temp, MAX_STDOUT_LINE_BYTES).await;
 }
 
 async fn read_with_limit(
     connection: std::sync::Weak<Connection>,
+    processes: Arc<dyn ProcessManager>,
+    handle: ProcessHandle,
     mut events: Box<dyn EventSource<ProcessEvent>>,
     out: mpsc::UnboundedSender<Incoming>,
     temp: Option<Temp>,
@@ -898,25 +937,53 @@ async fn read_with_limit(
             connection.stdout_line(&line, &out);
         }
         tell_line(&mut lock(&connection.stderr_lines), &err_line);
+        connection.root_exited.cancel();
+        lock(&connection.stderr_lines).clear();
+        let waiting: Vec<_> = {
+            let mut requests = lock(&connection.requests);
+            requests.sent.clear();
+            requests.abandoned.clear();
+            requests.waiting.drain().collect()
+        };
+        for (_, waiter) in waiting {
+            let _ = waiter.send(Err(connection.closed()));
+        }
     }
-    // A source that ended without the exit tells nothing of the process: it is ended here.
-    if let Some(connection) = connection.as_ref().filter(|_| !exited) {
-        connection.kill();
+    // A source that ended without the exit tells nothing of the process: end the whole tree.
+    if !exited {
+        let _ = processes.kill_tree(&handle).await;
+    } else if processes.tree_alive(&handle) {
+        let deadline = connection.as_ref().and_then(|c| *lock(&c.close_deadline));
+        let gone = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(mixdog_rt::time::Instant::now());
+                if remaining.is_zero() {
+                    false
+                } else {
+                    let abort = CancellationToken::new();
+                    match mixdog_rt::time::timeout(remaining, processes.wait_tree_gone(&handle, &abort)).await {
+                        Ok(gone) => gone,
+                        Err(_) => {
+                            abort.cancel();
+                            false
+                        }
+                    }
+                }
+            }
+            None => false,
+        };
+        if !gone {
+            if deadline.is_some() {
+                tracing::warn!("[acp] descendants of the agent's process did not end within the close grace: ending the process tree");
+            }
+            let _ = processes.kill_tree(&handle).await;
+        }
     }
     if let Some(temp) = temp {
         remove_folder(temp.files.as_ref(), temp.folder, TEMP_FOLDER).await;
     }
-    let Some(connection) = connection else { return };
-    connection.exited.cancel();
-    lock(&connection.stderr_lines).clear();
-    let waiting: Vec<_> = {
-        let mut requests = lock(&connection.requests);
-        requests.sent.clear();
-        requests.abandoned.clear();
-        requests.waiting.drain().collect()
-    };
-    for (_, waiter) in waiting {
-        let _ = waiter.send(Err(connection.closed()));
+    if let Some(connection) = connection {
+        connection.exited.cancel();
     }
 }
 

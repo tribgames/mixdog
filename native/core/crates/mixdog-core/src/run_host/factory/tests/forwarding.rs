@@ -69,8 +69,8 @@ async fn a_dead_forwarder_holds_back_no_row_and_leaves_no_preparation() {
         body: json!({ "content": "x" }),
         prompt: None,
     };
-    jobs.row(true, None, item("held"));
-    let Some(Job::Commit(_, _, Some(held))) = jobs_rx.recv().await else { panic!("the row with its place") };
+    jobs.row(true, false, None, item("held"));
+    let Some(Job::Commit(_, _, _, Some(held))) = jobs_rx.recv().await else { panic!("the row with its place") };
     let within = std::time::Duration::from_secs(30);
     let mut started = compaction.prepare_started.subscribe();
     tokio::time::timeout(within, started.wait_for(|started| *started > started_before)).await.expect("the preparation held within 30 s").expect("the counter");
@@ -87,8 +87,8 @@ async fn a_dead_forwarder_holds_back_no_row_and_leaves_no_preparation() {
     send_prepared(&shown_tx, &port, check());
     tokio::task::yield_now().await;
     assert_eq!(*compaction.prepare_started.borrow(), started_after, "no preparation starts once the forwarding is gone");
-    jobs.row(true, None, item("after"));
-    let Some(Job::Commit(_, _, Some(after))) = jobs_rx.recv().await else { panic!("the row with its place") };
+    jobs.row(true, false, None, item("after"));
+    let Some(Job::Commit(_, _, _, Some(after))) = jobs_rx.recv().await else { panic!("the row with its place") };
     assert!(matches!(tokio::time::timeout(within, row_handover(Some(after))).await.expect("the later row goes within 30 s"), Handover::Gone));
     compaction.prepare_held.send_replace(false);
     let _ = done_tx.send(());

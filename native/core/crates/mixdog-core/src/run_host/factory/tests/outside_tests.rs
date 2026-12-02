@@ -10,6 +10,8 @@ thread_local! {
     pub(super) static OUTSIDE: RefCell<Option<Arc<dyn OutsideAgents>>> = const { RefCell::new(None) };
     /// The liveness the next world of this thread is composed with, where a test reads what the pool would.
     pub(super) static LIVENESS: RefCell<Option<Arc<mixdog_services::task_reports::runtime_state::RuntimeLiveness>>> = const { RefCell::new(None) };
+    /// Optional process manager used by `HookBus` in the next world (for fast in-memory Stop hook tests).
+    pub(super) static HOOK_PROCESSES: RefCell<Option<Arc<dyn mixdog_core_api::domain::process::ProcessManager>>> = const { RefCell::new(None) };
 }
 
 /// The agent of the route `outside`: it keeps what it is handed, makes `call` of the session's tools and ends the turn.
@@ -61,6 +63,18 @@ struct Agent {
     mid_turn_compact_window: Option<u64>,
     seen_auto_triggers: Mutex<Vec<Option<u64>>>,
     mid_turn_compacted: Mutex<Vec<Result<Option<String>, String>>>,
+    /// Per-round assistant texts deferred into `turn.report.pending_final`, matching ACP's `end_text_close`.
+    defer_replies: Mutex<VecDeque<String>>,
+    /// Invoked when the second round runs (e.g. to clear a todo completion reminder).
+    on_round2: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// When true, returns `RunOutcome::Failed` after storing the deferred reply in `pending_final`.
+    fail_after_defer: bool,
+    /// Captures the turn's cancel token so a hook fixture can cancel the turn deterministically.
+    seen_cancel: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    /// Optional gate held on round 1 before returning so a test can enqueue durable steers mid-round.
+    round1_gate: Option<Arc<tokio::sync::Notify>>,
+    /// Optional signal notified once round 1 has reached `round1_gate`.
+    round1_ready: Option<Arc<tokio::sync::Notify>>,
 }
 
 /// The header key the stand-in agent's own session is kept under.
@@ -164,6 +178,39 @@ impl OutsideAgents for Agent {
             lock(&self.results).push((handed.message.text(), handed.failed));
         }
         let _ = turn.port.input_durable().await;
+        *lock(&self.seen_cancel) = Some(turn.cancel.clone());
+        let round = lock(&self.turns).len();
+        if round == 1
+            && let Some(gate) = &self.round1_gate
+        {
+            if let Some(ready) = &self.round1_ready {
+                ready.notify_one();
+            }
+            gate.notified().await;
+        }
+        let next_reply = lock(&self.defer_replies).pop_front();
+        if let Some(text) = next_reply {
+            let on_round2 = if round >= 2 { lock(&self.on_round2).take() } else { None };
+            if let Some(callback) = on_round2 {
+                callback();
+            }
+            let commit = mixdog_core_session::session::ItemCommit {
+                iid: new_item_id(),
+                role: Some("assistant".into()),
+                model: true,
+                visible: true,
+                body: json!({ "role": "assistant", "content": text }),
+                prompt: None,
+            };
+            if let Some(slot) = &turn.report.pending_final {
+                *lock(slot) = Some(commit);
+            } else {
+                let _ = turn.port.commit_final_item(commit).await;
+            }
+        }
+        if self.fail_after_defer {
+            return RunOutcome::Failed(mixdog_protocol::TurnError { message: "close failed after defer".into(), data: Value::Null, provider_error: None });
+        }
         if self.stopped_as_it_ends {
             turn.cancel.cancel();
         }
@@ -1585,4 +1632,428 @@ async fn outside_turn_mid_turn_compaction_compacts_live_context_and_clamps_stale
     let stored = records.iter().position(|(_, record)| matches!(record, Record::Compacted(_)));
     let (left, stored) = (left.expect("agentSession unset write"), stored.expect("Record::Compacted write"));
     assert!(left < stored, "agentSession must be unset before Record::Compacted is committed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_turn_marks_turn_final_only_when_outer_loop_ends() {
+    use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoTask};
+
+    let agent =
+        Arc::new(Agent { defer_replies: Mutex::new(VecDeque::from(["first round reply".to_owned(), "final round reply".to_owned()])), ..Agent::default() });
+    OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    let world = turn_world_at(
+        scripted(&[]),
+        Arc::new(NoMcp),
+        Vec::new(),
+        false,
+        None,
+        None,
+        Arc::new(MockFileService::default()),
+        false,
+        Arc::new(Fixed),
+        Arc::new(HeaderCompactConfig),
+        false,
+        None,
+    )
+    .await;
+    let todos = world.rig.todos.clone();
+    *lock(&agent.on_round2) = Some(Box::new(move || {
+        *lock(&todos.0) = TodoList::default();
+    }));
+    *lock(&world.rig.todos.0) = TodoList {
+        phases: vec![TodoPhase {
+            name: "Work".to_owned(),
+            tasks: vec![TodoTask { content: "finish task".to_owned(), status: TodoStatus::Pending, note: None }],
+        }],
+        updated_at_ms: 1,
+    };
+    let (id, handle) = started_thread(&world, json!({ "provider": "outside", "model": "default" })).await;
+    let covered_before = handle.header_snapshot().get("turnCoverage").cloned();
+    start_turn(&id, &handle, "do the work").await;
+    settled_turns(&world, &id, &handle, 1, covered_before).await;
+
+    let assistant_frames: Vec<(String, Option<Value>)> = world
+        .rig
+        .feeds
+        .frames(id.as_str())
+        .into_iter()
+        .filter(|(_, method, params)| method == "item/completed" && params["item"]["type"] == "agentMessage")
+        .map(|(_, _, params)| {
+            let text = params["item"]["text"].as_str().unwrap_or_default().to_owned();
+            let turn_final = params["item"].pointer("/meta/ext/turnFinal").cloned();
+            (text, turn_final)
+        })
+        .collect();
+    assert_eq!(
+        assistant_frames,
+        vec![("first round reply".to_owned(), None), ("final round reply".to_owned(), Some(json!(true)))],
+        "continued outside round commits unmarked; only the ending round commits turnFinal"
+    );
+}
+
+/// In-memory `ProcessManager` that returns scripted stdout lines for `HookBus` Stop hooks without spawning OS shells.
+struct ScriptedHookProcesses {
+    outputs: Mutex<VecDeque<String>>,
+    on_spawn: Option<Arc<dyn Fn() + Send + Sync>>,
+    next_pid: std::sync::atomic::AtomicU32,
+    events: Mutex<std::collections::HashMap<mixdog_protocol::ids::ProcessHandle, Vec<mixdog_core_api::domain::process::ProcessEvent>>>,
+}
+
+impl ScriptedHookProcesses {
+    fn new(outputs: impl IntoIterator<Item = String>, on_spawn: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+        Self { outputs: Mutex::new(outputs.into_iter().collect()), on_spawn, next_pid: std::sync::atomic::AtomicU32::new(100), events: Mutex::default() }
+    }
+}
+
+#[async_trait]
+impl mixdog_core_api::domain::process::ProcessManager for ScriptedHookProcesses {
+    async fn spawn(
+        &self,
+        request: mixdog_core_api::domain::process::SpawnRequest,
+    ) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
+        use mixdog_core_api::domain::process::{ExitStatus, OutputStream, ProcessEvent, ProcessExit, SpawnedProcess};
+        if let Some(cb) = &self.on_spawn {
+            cb();
+        }
+        let pid = self.next_pid.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let out = lock(&self.outputs).pop_front().unwrap_or_default();
+        let mut seq = 0u64;
+        let mut evs = Vec::new();
+        if !out.is_empty() {
+            seq += 1;
+            evs.push(ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: out.into_bytes() });
+        }
+        seq += 1;
+        evs.push(ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+        lock(&self.events).insert(request.handle.clone(), evs);
+        Ok(SpawnedProcess { handle: request.handle, pid })
+    }
+
+    fn subscribe_holding(
+        &self,
+        handle: &mixdog_protocol::ids::ProcessHandle,
+        from_seq: Option<u64>,
+    ) -> Result<
+        Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+        mixdog_core_api::domain::process::ProcessError,
+    > {
+        self.subscribe(handle, from_seq)
+    }
+
+    fn subscribe(
+        &self,
+        handle: &mixdog_protocol::ids::ProcessHandle,
+        from_seq: Option<u64>,
+    ) -> Result<
+        Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+        mixdog_core_api::domain::process::ProcessError,
+    > {
+        let evs = lock(&self.events).get(handle).cloned().ok_or(mixdog_core_api::domain::process::ProcessError::UnknownHandle)?;
+        let from = from_seq.unwrap_or(0) as usize;
+        Ok(Box::new(mixdog_core_api::domain::mock::VecSource::new(evs.into_iter().skip(from))))
+    }
+
+    async fn write_stdin(&self, _: &mixdog_protocol::ids::ProcessHandle, _: Vec<u8>) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+        Ok(())
+    }
+
+    fn close_stdin(&self, _: &mixdog_protocol::ids::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+        Ok(())
+    }
+
+    fn resize_pty(
+        &self,
+        _: &mixdog_protocol::ids::ProcessHandle,
+        _: mixdog_core_api::domain::process::PtySize,
+    ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+        Ok(())
+    }
+
+    fn kill(&self, _: &mixdog_protocol::ids::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+        Ok(())
+    }
+
+    fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
+        Vec::new()
+    }
+}
+
+#[allow(clippy::disallowed_methods, reason = "Test-only fixture setup: Stop hooks configuration file.")]
+fn write_stop_hook_config(workspace: &std::path::Path) {
+    let data = workspace.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let config = json!({
+        "hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": "mock-stop", "timeout": 10}]}]
+        }
+    });
+    std::fs::write(data.join("hooks.json"), config.to_string()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_failed_outcome_flushes_pending_final_unmarked() {
+    let agent = Arc::new(Agent { defer_replies: Mutex::new(VecDeque::from(["reply before failure".to_owned()])), fail_after_defer: true, ..Agent::default() });
+    let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
+    start_turn(&id, &handle, "go").await;
+    until(&world, &handle, "failed run", || {
+        world.rig.store.records(&id).iter().any(|(_, r)| matches!(r, Record::Run(run) if run.phase != mixdog_store::schema::record::RunPhase::Started))
+    })
+    .await;
+
+    let assistant_frames: Vec<(String, Option<Value>)> = world
+        .rig
+        .feeds
+        .frames(id.as_str())
+        .into_iter()
+        .filter(|(_, method, params)| method == "item/completed" && params["item"]["type"] == "agentMessage")
+        .map(|(_, _, params)| {
+            let text = params["item"]["text"].as_str().unwrap_or_default().to_owned();
+            let turn_final = params["item"].pointer("/meta/ext/turnFinal").cloned();
+            (text, turn_final)
+        })
+        .collect();
+    assert_eq!(assistant_frames, vec![("reply before failure".to_owned(), None)], "Failed outcome must flush pending_final once unmarked");
+    let run_phases: Vec<_> = world
+        .rig
+        .store
+        .records(&id)
+        .into_iter()
+        .filter_map(|(_, r)| match r {
+            Record::Run(run) if run.phase != mixdog_store::schema::record::RunPhase::Started => Some(run.phase),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(run_phases, vec![mixdog_store::schema::record::RunPhase::Failed]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flush_pending_final_on_cancelled_port_persists_reply_unmarked_and_reports_cancelled() {
+    use mixdog_core_session::session::run::{ItemCommit, RunError};
+
+    for turn_final in [false, true] {
+        let rig = mixdog_core_session::session::testing::Rig::new();
+        let done = Arc::new(tokio::sync::Notify::new());
+        let seen_err = Arc::new(Mutex::new(None));
+        rig.set_script(Arc::new({
+            let (done, seen_err) = (done.clone(), seen_err.clone());
+            move |run| {
+                let (done, seen_err) = (done.clone(), seen_err.clone());
+                Box::pin(async move {
+                    run.port.input_durable().await.expect("input durable");
+                    let end_port = run.port.closing();
+                    let report = super::super::outside::OutsideReport {
+                        pending_final: Some(Arc::new(Mutex::new(Some(ItemCommit {
+                            iid: new_item_id(),
+                            role: Some("assistant".into()),
+                            model: true,
+                            visible: true,
+                            body: json!({ "role": "assistant", "content": format!("reply final={turn_final}") }),
+                            prompt: None,
+                        })))),
+                        ..Default::default()
+                    };
+                    // Cancel fires right before flush_pending_final sends on `run.port`.
+                    run.cancel.cancel();
+                    let res = super::super::outside::flush_pending_final(&run.port, &end_port, &report, turn_final).await;
+                    *lock(&seen_err) = Some(res);
+                    done.notify_one();
+                    RunOutcome::Interrupted
+                })
+            }
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let reply =
+            directory.request(request("thread/start", json!({ "opId": "op-s", "kind": "task", "projectPath": "/ws" }), "op-s")).await.expect("thread/start");
+        let Reply::Subscribe(sub) = reply else { panic!("subscribe") };
+        let id = ThreadId::from(sub.result["thread"]["id"].as_str().unwrap());
+        let handle = directory.handle(&id).expect("handle");
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "go" } }), "op-1")).await.expect("turn/start");
+        done.notified().await;
+        eventually_on_awaiting(|| "turn idle".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+
+        assert_eq!(*lock(&seen_err), Some(Err(RunError::Cancelled)), "turn_final={turn_final}");
+        let assistant_frames: Vec<(String, Option<Value>)> = rig
+            .feeds
+            .frames(id.as_str())
+            .into_iter()
+            .filter(|(_, method, params)| method == "item/completed" && params["item"]["type"] == "agentMessage")
+            .map(|(_, _, params)| (params["item"]["text"].as_str().unwrap_or_default().to_owned(), params["item"].pointer("/meta/ext/turnFinal").cloned()))
+            .collect();
+        assert_eq!(
+            assistant_frames,
+            vec![(format!("reply final={turn_final}"), None)],
+            "cancelled flush must persist the reply exactly once unmarked (turn_final={turn_final})"
+        );
+        directory.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_cancel_during_stop_hook_preserves_reply_and_ends_interrupted() {
+    let agent = Arc::new(Agent { defer_replies: Mutex::new(VecDeque::from(["reply before hook cancel".to_owned()])), ..Agent::default() });
+    let cancel_agent = agent.clone();
+    HOOK_PROCESSES.with(|slot| {
+        *slot.borrow_mut() = Some(Arc::new(ScriptedHookProcesses::new(
+            [String::new()],
+            Some(Arc::new(move || {
+                if let Some(cancel) = lock(&cancel_agent.seen_cancel).clone() {
+                    cancel.cancel();
+                }
+            })),
+        )));
+    });
+    let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
+    write_stop_hook_config(world.workspace.path());
+    start_turn(&id, &handle, "go").await;
+    until(&world, &handle, "interrupted run", || {
+        world.rig.store.records(&id).iter().any(|(_, r)| matches!(r, Record::Run(run) if run.phase != mixdog_store::schema::record::RunPhase::Started))
+    })
+    .await;
+
+    let assistant_frames: Vec<(String, Option<Value>)> = world
+        .rig
+        .feeds
+        .frames(id.as_str())
+        .into_iter()
+        .filter(|(_, method, params)| method == "item/completed" && params["item"]["type"] == "agentMessage")
+        .map(|(_, _, params)| (params["item"]["text"].as_str().unwrap_or_default().to_owned(), params["item"].pointer("/meta/ext/turnFinal").cloned()))
+        .collect();
+    assert_eq!(assistant_frames, vec![("reply before hook cancel".to_owned(), None)]);
+    let run_phases: Vec<_> = world
+        .rig
+        .store
+        .records(&id)
+        .into_iter()
+        .filter_map(|(_, r)| match r {
+            Record::Run(run) if run.phase != mixdog_store::schema::record::RunPhase::Started => Some(run.phase),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(run_phases, vec![mixdog_store::schema::record::RunPhase::Interrupted]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_steer_flushes_pending_final_atomically_ahead_of_claimed_steer() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let agent = Arc::new(Agent {
+        defer_replies: Mutex::new(VecDeque::from(["round 1 reply".to_owned(), "round 2 final".to_owned()])),
+        round1_gate: Some(gate.clone()),
+        round1_ready: Some(ready.clone()),
+        ..Agent::default()
+    });
+    let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
+    let covered_before = handle.header_snapshot().get("turnCoverage").cloned();
+    start_turn(&id, &handle, "first prompt").await;
+    ready.notified().await;
+
+    // Enqueue a steer while round 1 is active and wait for it to be durable and acked in the actor's queue
+    // (without requiring `!handle.turn_busy()`, since round 1 is held open on `gate`).
+    let queued = handle
+        .request(request("turn/start", json!({ "threadId": id, "opId": "op-steer", "input": { "prompt": "steered follow-up" } }), "op-steer"))
+        .await
+        .expect("queued steer");
+    assert!(matches!(queued, Reply::Value(ref v) if v["kind"] == "queued"), "{queued:?}");
+    eventually_on_awaiting(
+        || "durable queued steer".to_owned(),
+        &[&world.rig.store.committed, handle.stepped()],
+        || {
+            world
+                .rig
+                .feeds
+                .frames(id.as_str())
+                .iter()
+                .any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(|q| !q.is_empty()))
+                .then_some(())
+        },
+    )
+    .await;
+    gate.notify_one();
+    settled_turns(&world, &id, &handle, 1, covered_before).await;
+
+    let completed: Vec<(String, String, Option<Value>)> = world
+        .rig
+        .feeds
+        .frames(id.as_str())
+        .into_iter()
+        .filter(|(_, method, _)| method == "item/completed")
+        .filter_map(|(_, _, params)| {
+            let kind = params["item"]["type"].as_str()?.to_owned();
+            let text = params["item"]["text"]
+                .as_str()
+                .or_else(|| params["item"]["content"].as_array().and_then(|arr| arr.first()).and_then(|p| p["text"].as_str()))
+                .unwrap_or_default()
+                .to_owned();
+            let turn_final = params["item"].pointer("/meta/ext/turnFinal").cloned();
+            Some((kind, text, turn_final))
+        })
+        .collect();
+    let r1 = completed.iter().position(|(k, t, _)| k == "agentMessage" && t == "round 1 reply").expect("round 1 reply");
+    let steer = completed.iter().position(|(k, t, _)| k == "userMessage" && t == "steered follow-up").expect("steer row");
+    let r2 = completed.iter().position(|(k, t, _)| k == "agentMessage" && t == "round 2 final").expect("round 2 reply");
+    assert!(r1 < steer && steer < r2, "expected round 1 reply -> steer -> round 2 final, got {completed:?}");
+    assert_eq!(completed[r1].2, None, "continued round 1 reply must be unmarked");
+    assert_eq!(completed[r2].2, Some(json!(true)), "ending round 2 reply must be marked turnFinal");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_stop_hook_notices_follow_unmarked_reply() {
+    fn notice_text(p: &Value) -> Option<&str> {
+        (p["item"]["type"] == "statusRow" && p["item"]["kind"] == "notice").then(|| p["item"].pointer("/meta/ext/text").and_then(Value::as_str)).flatten()
+    }
+
+    // 1. StopVerdict::Ignored (block without reason): reply (unmarked) precedes the warning notice.
+    {
+        let agent = Arc::new(Agent { defer_replies: Mutex::new(VecDeque::from(["reply before ignored stop".to_owned()])), ..Agent::default() });
+        HOOK_PROCESSES.with(|slot| {
+            *slot.borrow_mut() = Some(Arc::new(ScriptedHookProcesses::new([r#"{"decision":"block"}"#.to_owned()], None)));
+        });
+        let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
+        write_stop_hook_config(world.workspace.path());
+        let covered_before = handle.header_snapshot().get("turnCoverage").cloned();
+        start_turn(&id, &handle, "go").await;
+        settled_turns(&world, &id, &handle, 1, covered_before).await;
+
+        let frames = world.rig.feeds.frames(id.as_str());
+        let reply_pos = frames
+            .iter()
+            .position(|(_, m, p)| m == "item/completed" && p["item"]["type"] == "agentMessage" && p["item"]["text"] == "reply before ignored stop")
+            .expect("assistant reply");
+        let notice_pos = frames
+            .iter()
+            .position(|(_, m, p)| m == "item/completed" && notice_text(p).is_some_and(|t| t.contains("without a reason")))
+            .expect("StopVerdict::Ignored warning notice");
+        assert!(reply_pos < notice_pos, "StopVerdict::Ignored warning must follow the reply: {frames:?}");
+        assert_eq!(frames[reply_pos].2["item"].pointer("/meta/ext/turnFinal"), None, "reply followed by notice must be unmarked");
+    }
+
+    // 2. STOP_CONTINUATION_LIMIT (9 blocks with reason): final round's reply (unmarked) precedes the limit notice.
+    {
+        let replies: VecDeque<String> = (1..=9).map(|i| format!("round {i} reply")).collect();
+        let hook_outputs: Vec<String> = (1..=9).map(|_| r#"{"decision":"block","reason":"keep going"}"#.to_owned()).collect();
+        let agent = Arc::new(Agent { defer_replies: Mutex::new(replies), ..Agent::default() });
+        HOOK_PROCESSES.with(|slot| {
+            *slot.borrow_mut() = Some(Arc::new(ScriptedHookProcesses::new(hook_outputs, None)));
+        });
+        let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
+        write_stop_hook_config(world.workspace.path());
+        let covered_before = handle.header_snapshot().get("turnCoverage").cloned();
+        start_turn(&id, &handle, "go").await;
+        settled_turns(&world, &id, &handle, 1, covered_before).await;
+
+        let frames = world.rig.feeds.frames(id.as_str());
+        let reply9_pos = frames
+            .iter()
+            .position(|(_, m, p)| m == "item/completed" && p["item"]["type"] == "agentMessage" && p["item"]["text"] == "round 9 reply")
+            .expect("round 9 reply");
+        let limit_notice_pos = frames
+            .iter()
+            .position(|(_, m, p)| m == "item/completed" && notice_text(p).is_some_and(|t| t.contains("continuations in this turn")))
+            .expect("Stop continuation limit notice");
+        assert!(reply9_pos < limit_notice_pos, "Stop continuation limit notice must follow round 9 reply: {frames:?}");
+        assert!(
+            !frames.iter().any(|(_, m, p)| m == "item/completed" && p["item"].pointer("/meta/ext/turnFinal") == Some(&json!(true))),
+            "no reply may be marked turnFinal when followed by the continuation-limit notice"
+        );
+    }
 }

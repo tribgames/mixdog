@@ -692,13 +692,19 @@ export function agentTypingLead(
 }
 
 /** Whether the live band at `rows[index]` shows the typing bubble: not once
- *  the reply right above it is complete (that bubble is the reply, whole),
- *  nor while that reply part carries the turn's hand-off lines (it shows the
- *  typing bubble itself, above them, and the reply replaces it in place). */
+ *  its turn's final reply right above it is complete (that bubble is the
+ *  reply, whole), nor while that reply part carries the turn's hand-off lines
+ *  (it shows the typing bubble itself, above them, and the reply replaces it in
+ *  place). For a settled same-turn message, only the one the core committed as
+ *  the turn's last word (`turnFinal`) hides the bubble; unmarked means unknown
+ *  and keeps it. An earlier turn's reply above a turn that opened with no
+ *  prompt stands for nothing of this one. */
 export function agentTypingShown(rows: readonly TranscriptRowModel[], index: number): boolean {
   const above = rows[index - 1];
-  if (above?._tag !== 'AssistantPart' || !above.live || above.item.kind !== 'assistant') return true;
-  return agentReplyUnfinished(above.live, above.item) && !handoffLinesAt(rows, index - 1).length;
+  if (above?._tag !== 'AssistantPart' || above.item.kind !== 'assistant' || above.turnKey !== rows[index].turnKey)
+    return true;
+  if (handoffLinesAt(rows, index - 1).length) return false;
+  return above.live ? agentReplyUnfinished(above.live, above.item) : above.item.turnFinal !== true;
 }
 
 /** A live reply part that is not complete yet: still streaming, or with no

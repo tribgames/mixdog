@@ -510,6 +510,12 @@ impl TurnSurface for TrackedSurface {
         }
         self.inner.commit(item).await
     }
+    async fn commit_final(&self, item: mixdog_core_session::session::ItemCommit) -> Result<(), mixdog_core_session::session::run::RunError> {
+        if item.visible {
+            self.mark_output();
+        }
+        self.inner.commit_final(item).await
+    }
     async fn notice(&self, text: String, warn: bool) -> Result<(), mixdog_core_session::session::run::RunError> {
         self.inner.notice(text, warn).await
     }
@@ -573,6 +579,7 @@ fn clone_turn_context(base: &TurnContext, record: Option<HeaderChange>, mid_turn
         transcript: base.transcript.clone(),
         output_produced: base.output_produced.clone(),
         mid_turn_compaction,
+        defer_final: base.defer_final.clone(),
         fit: base.fit.clone(),
     }
 }
@@ -677,10 +684,13 @@ async fn serve_with_refusal(
     let mut after_rollover = false;
     let mut needs_settle: bool;
     let left_behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let caller_owns_defer = context.defer_final.is_some();
+    let defer_slot = context.defer_final.clone().unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
     let end = loop {
         let reports = session.reported_context_reports();
         let compaction = Some(mid_turn_compaction_for(&conversation, after_rollover, &left_behind));
-        let segment_context = clone_turn_context(&context, record.take(), compaction);
+        let mut segment_context = clone_turn_context(&context, record.take(), compaction);
+        segment_context.defer_final = Some(defer_slot.clone());
         let segment_end = crate::turn::run(&session, surface.clone(), Ask::Prompt(prompt), segment_context).await;
         // Only a window the agent reported in this turn is the turn's model's.
         if let Some(reported) = session.context_use().filter(|_| session.reported_context_reports() > reports) {
@@ -819,18 +829,65 @@ async fn serve_with_refusal(
         }
     };
     drop(session_use);
-    if needs_settle {
-        context.settle_progress(&end);
-    }
+    let mut end = end;
+    let take_deferred = || defer_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     // The agent connects to the session's tool server while it opens the session, or after it when that attempt took
     // too long: one that has not by the end of a turn it answered works with its own tools only.
-    if matches!(end, TurnEnd::Completed { .. }) && session.take_unconnected() {
-        let _ = surface
-            .notice(
-                format!("{} did not take Mixdog's tools: it never connected to the session's tool server, and works with its own tools only.", preset.label),
-                true,
-            )
-            .await;
+    let unconnected = matches!(end, TurnEnd::Completed { .. }) && session.take_unconnected();
+    if unconnected {
+        // Flush any deferred reply unmarked before the notice so the notice still follows the reply and nothing
+        // follows a marked final.
+        if let Some(item) = take_deferred() {
+            match surface.commit(item.clone()).await {
+                Ok(()) => {}
+                Err(mixdog_core_session::session::run::RunError::Cancelled) => {
+                    let _ = surface.closing().commit(item).await;
+                    end = TurnEnd::Interrupted;
+                    needs_settle = true;
+                }
+                Err(err) => {
+                    end = TurnEnd::Failed { message: format!("The turn's final reply could not be saved: {err:?}"), code: None, reported: false };
+                    needs_settle = true;
+                }
+            }
+        }
+        if matches!(end, TurnEnd::Completed { .. }) {
+            let _ = surface
+                .notice(
+                    format!(
+                        "{} did not take Mixdog's tools: it never connected to the session's tool server, and works with its own tools only.",
+                        preset.label
+                    ),
+                    true,
+                )
+                .await;
+        }
+    } else if !caller_owns_defer {
+        if let Some(item) = take_deferred() {
+            if matches!(end, TurnEnd::Completed { .. }) {
+                match surface.commit_final(item.clone()).await {
+                    Ok(()) => {}
+                    Err(mixdog_core_session::session::run::RunError::Cancelled) => {
+                        let _ = surface.closing().commit(item).await;
+                        end = TurnEnd::Interrupted;
+                        needs_settle = true;
+                    }
+                    Err(err) => {
+                        end = TurnEnd::Failed { message: format!("The turn's final reply could not be saved: {err:?}"), code: None, reported: false };
+                        needs_settle = true;
+                    }
+                }
+            } else {
+                let _ = surface.closing().commit(item).await;
+            }
+        }
+    } else if !matches!(end, TurnEnd::Completed { .. })
+        && let Some(item) = take_deferred()
+    {
+        let _ = surface.closing().commit(item).await;
+    }
+    if needs_settle {
+        context.settle_progress(&end);
     }
     account_learned(agents, preset, &end).await;
     // The agent's session is gone: the conversation stops naming it, and the next turn starts a new one with the
@@ -1006,7 +1063,7 @@ async fn begin(
             if let Some(running) = agents.running(&thread).filter(|running| running.holds_cancelled_prompt()) {
                 agents.abandon_shared(preset, &running.session_id);
                 agents.end_process(&thread);
-                if preset.scope == ProcessScope::Shared && stored.is_some() {
+                if preset.scope.uses_server_lifecycle() && stored.is_some() {
                     unset_session(surface).await;
                 }
             } else if preset.scope == ProcessScope::Shared && stored.as_ref().is_some_and(|stored| agents.is_abandoned(preset, &stored.session_id)) {
@@ -1222,6 +1279,8 @@ pub struct AgentTurn {
     pub on_tool_result: Option<crate::turn::ToolResultHook>,
     /// Set once the turn emits any visible output (text, reasoning, tool call, image card, or visible row).
     pub output_produced: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Slot for an outer turn loop that decides after this round whether the turn continues or ends.
+    pub defer_final: Option<Arc<std::sync::Mutex<Option<mixdog_core_session::session::ItemCommit>>>>,
 }
 
 /// The folders the agent writes what it makes in: the home Mixdog keeps for an agent it installs, and the agent/user
@@ -1256,6 +1315,7 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
         attachments,
         on_tool_result,
         output_produced,
+        defer_final,
     } = turn;
     let Some(cwd) = header.get("cwd").and_then(Value::as_str).and_then(AbsPath::new) else {
         return failed("The session has no working folder to start the agent in.".to_owned(), "acpAgent");
@@ -1293,6 +1353,7 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
         transcript: transcript.clone(),
         output_produced,
         mid_turn_compaction: None,
+        defer_final,
         fit: agents.parts.fit.clone(),
     };
     let stop = context.cancel.clone();
@@ -1385,25 +1446,6 @@ impl TurnSurface for Unshown {
     }
 }
 
-/// Ends the process of a question's own session when the question is over, however it ends: a server whose preset shares
-/// one among its sessions as the end of its input closes it, so it clears away what it unpacked; a CLI by force.
-/// The app's stop waits for such a close.
-struct Ended(Arc<crate::session::AgentSession>, Arc<Agents>);
-
-impl Drop for Ended {
-    fn drop(&mut self) {
-        match self.0.preset.scope {
-            ProcessScope::PerSession => self.0.connection.kill(),
-            ProcessScope::Shared => {
-                let connection = self.0.connection.clone();
-                self.1.track_stop(mixdog_rt::spawn("acp.question.close", mixdog_rt::TaskClass::Work, async move {
-                    connection.close_gracefully(crate::shared::grace(1)).await;
-                }));
-            }
-        }
-    }
-}
-
 /// The model a one-off question runs on: a bare model id (no effort) or `(model, effort)` for a route carrying an effort tier.
 pub trait AskModel<'a> {
     fn into_model_effort(self) -> (&'a str, Option<&'a str>);
@@ -1444,12 +1486,6 @@ pub async fn ask_once<'a>(
     let cwd = AbsPath::new(agents.parts.probe_cwd.clone()).ok_or_else(|| "the agents have no folder to start a question's session in".to_owned())?;
     // Held to the answer: the CLI is not replaced under a process no session holds.
     let (program, _starting) = agents.ready_program(preset).await.map_err(|refusal| refusal.message(preset))?;
-    // A question has a short-lived process of its own, never the preset's shared server: on such a preset it has a
-    // temporary folder of its own as the server has.
-    let temp = match preset.scope {
-        ProcessScope::PerSession => None,
-        ProcessScope::Shared => Some(agents.server_temp().await.map_err(|fault| Refusal::Fault(fault).message(preset))?),
-    };
     let open = crate::session::Open {
         preset,
         program: &program,
@@ -1460,17 +1496,35 @@ pub async fn ask_once<'a>(
         held: None,
         grants: Arc::default(),
         handed: None,
-        temp,
+        temp: None,
     };
-    let opened = crate::session::AgentSession::open(agents.parts.processes.clone(), agents.parts.files.clone(), open, Arc::new(|| {}), Box::new(|| {})).await;
-    let session = match opened {
-        Ok(session) => session,
+    let opened = if preset.scope.uses_server_lifecycle() {
+        agents.await_ephemeral_stops(&preset.id).await;
+        agents
+            .open_own_server(
+                preset,
+                &program,
+                crate::host::OwnHostOwner::Ephemeral(None),
+                None,
+                agents.parts.files.clone(),
+                open,
+                Arc::new(|| {}),
+                Box::new(|| {}),
+            )
+            .await
+    } else {
+        crate::session::AgentSession::open(agents.parts.processes.clone(), agents.parts.files.clone(), open, Arc::new(|| {}), Box::new(|| {}))
+            .await
+            .map(crate::session::OwnedSession::new)
+    };
+    let owned = match opened {
+        Ok(owned) => owned,
         Err(fault) => {
             agents.open_failed(preset, &fault).await;
             return Err(Refusal::Fault(fault).message(preset));
         }
     };
-    let _ended = Ended(session.clone(), agents.clone());
+    let session = owned.session().clone();
     let answered = async {
         if model != DEFAULT_MODEL {
             let model = crate::tiers::agent_model(&session.models(), &preset.quirks.effort_tiers, model, effort);
@@ -1494,6 +1548,7 @@ pub async fn ask_once<'a>(
             transcript: None,
             output_produced: None,
             mid_turn_compaction: None,
+            defer_final: None,
             fit: agents.parts.fit.clone(),
         };
         let end = crate::turn::run(&session, Arc::new(surface.clone()), Ask::Prompt(blocks), context).await;

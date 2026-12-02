@@ -460,19 +460,87 @@ test('a bot chat shows one typing bubble and none of the words while a reply str
   }
 });
 
-test('a bot chat shows a completed reply whole, without dots', async (t) => {
-  // A settled reply is drawn parsed in the commit that mounts it once the page's parser is loaded, as the app loads
-  // it at boot (lazy-widgets.ts). Unloaded, the reply stands pending for as long as the import takes.
+test('a bot chat: the finished reply takes the typing bubble’s place, and the turn’s end moves no row', async (t) => {
   await preloadSyncMarkdownParser();
+  const { sessionReducer, desktopSessionState } = await import(
+    '../../../../packages/protocol-client/src/session-state.ts'
+  );
+  const { useStreamingTail, useTranscriptRows } = await import('./use-conversation-rows.ts');
+  // The Rust core's notifications for one turn (a note, a read, a note, an edit, the reply, the turn's end), each
+  // published as its own frame. The recording leaves out the runtime's busy at the turn's start; it is told here.
+  const recorded = JSON.parse(
+    readFileSync(new URL('../../../../packages/protocol-client/test/live-turn-items.json', import.meta.url), 'utf8')
+  );
+  const idle = recorded.findLast((frame) => frame.method === 'thread/runtime/updated');
+  const frames = recorded.flatMap((frame) =>
+    frame.method === 'turn/started'
+      ? [frame, { ...idle, params: { ...idle.params, value: { ...idle.params.value, busy: true } } }]
+      : [frame]
+  );
+  const replyAt = frames.findLastIndex(
+    (frame) => frame.method === 'item/completed' && frame.params.item.type === 'agentMessage'
+  );
+  const busyAt = frames.findIndex((frame) => frame.method === 'thread/runtime/updated' && frame.params.value.busy);
+  // The recording predates the core's mark on the turn's final assistant commit; the core's own test holds the mark,
+  // and here only the final reply carries it while interim messages stay unmarked.
+  frames[replyAt] = structuredClone(frames[replyAt]);
+  frames[replyAt].params.item.meta.ext = { ...(frames[replyAt].params.item.meta.ext ?? {}), turnFinal: true };
+  const session = 'sess_home_turn-end';
+  function Chat({ snapshot }) {
+    const settledItems = snapshot.items;
+    const { activeStreamingTail, settledRowItems } = useStreamingTail(snapshot.streamingTail, settledItems);
+    const { settledTurnKeys, transcriptRows } = useTranscriptRows({
+      identity: session,
+      sessionKey: session,
+      settledItems,
+      settledRowItems,
+      failedTurnKeys: snapshot.failedTurnKeys,
+      precomputedTurnKeys: snapshot.transcriptTurnKeys,
+      pendingItems: [],
+      liveItem: activeStreamingTail,
+      busy: snapshot.busy,
+      commandBusy: snapshot.commandBusy,
+      commandActivityVisible: false,
+      optimisticActivityStartedAt: 0,
+    });
+    const { renderTranscriptRow } = useConversationRowRenderer(
+      rowOptions(session, { snapshot, readOnly: true, settledItems, settledTurnKeys })
+    );
+    return transcriptRows.map((row, index) =>
+      React.createElement('div', { key: row.key, 'data-row': row.key }, renderTranscriptRow(row, index, transcriptRows))
+    );
+  }
   const render = rowHarness(t);
-  const whole = await showRows(render, HOME, [
-    user('u1', DAY1),
-    streamingTail('Hello there, how are you?', false),
-    THINKING,
-  ]);
-  assert.match(whole, /Hello there, how are you\?/);
-  assert.equal(dots(whole), 0);
-  assert.equal(agentBubbles(whole), 1);
+  const box = document.createElement('div');
+  let fold = sessionReducer.initial({ thread: { id: session }, state: {}, items: [] });
+  let before = [];
+  for (const [step, frame] of frames.entries()) {
+    fold = sessionReducer.apply(fold, { jsonrpc: '2.0', ...frame });
+    const snapshot = { ...desktopSessionState(fold, []), sessionId: session };
+    const html = await render(React.createElement(Chat, { snapshot }));
+    box.innerHTML = html;
+    const painted = [...box.children].filter((node) => node.innerHTML !== '').map((node) => node.dataset.row);
+    // From the first busy frame to the reply, more of the turn is to come: one bubble, through each note and tool.
+    if (step > busyAt && step < replyAt)
+      assert.equal(dots(html), 1, `one typing bubble at frame ${step} (${frame.method} ${frame.params.item?.type ?? ''})`);
+    if (step === replyAt) {
+      assert.match(html, /I changed hello\.txt\./);
+      assert.equal(dots(html), 0, 'the reply lands in the typing bubble’s place');
+    }
+    // The chat follows its end: a row moves down when the bubbles painted below it become fewer (a painted bubble is
+    // never shorter than the typing bubble).
+    for (const key of before) {
+      if (!painted.includes(key)) continue;
+      const below = (rows) => rows.length - 1 - rows.indexOf(key);
+      assert.ok(
+        below(painted) >= below(before),
+        `${key} moved down at frame ${step} (${frame.method} ${frame.params.item?.type ?? ''})`
+      );
+    }
+    before = painted;
+  }
+  assert.equal(dots(box.innerHTML), 0);
+  assert.match(box.innerHTML, /I changed hello\.txt\./);
 });
 
 test("a turn's earlier message stays whole above the next one's typing bubble", async (t) => {

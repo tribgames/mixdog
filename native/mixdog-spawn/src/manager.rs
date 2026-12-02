@@ -1933,6 +1933,43 @@ impl ProcessManager for LocalProcessManager {
         self.kill_with(handle, KillReason::Requested)
     }
 
+    fn tree_alive(&self, handle: &ProcessHandle) -> bool {
+        match self.inner.survivor_containment(handle) {
+            Some((containment, _)) => !containment.release_if_empty(),
+            None => false,
+        }
+    }
+
+    async fn wait_tree_gone(&self, handle: &ProcessHandle, abort: &CancellationToken) -> bool {
+        match self.inner.survivor_containment(handle) {
+            Some((containment, _)) => {
+                let gone = containment.wait_gone(abort).await == crate::contain::Waited::Gone;
+                if gone {
+                    containment.release_if_empty();
+                }
+                gone
+            }
+            None => true,
+        }
+    }
+
+    async fn kill_tree(&self, handle: &ProcessHandle) -> bool {
+        let _ = self.kill_with(handle, KillReason::Requested);
+        match self.inner.survivor_containment(handle) {
+            Some((containment, _)) => {
+                if containment.release_if_empty() {
+                    return true;
+                }
+                let gone = containment.cancel().await;
+                if gone {
+                    containment.release_if_empty();
+                }
+                gone
+            }
+            None => true,
+        }
+    }
+
     fn terminate(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
         self.inner.lookup(handle)?.terminate(KillReason::Requested)
     }

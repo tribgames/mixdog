@@ -252,8 +252,10 @@ pub struct Background {
 
 /// Where a session runs.
 enum Host {
-    /// A process of its own.
+    /// A process of its own, ended by force.
     Own,
+    /// A managed server process tree of its own: private unpack folder, graceful EOF, tracked stop.
+    OwnServer(Arc<crate::host::OwnServer>),
     /// The preset's one server, beside the preset's other sessions.
     Shared(Arc<SharedServer>),
 }
@@ -630,6 +632,38 @@ impl AgentSession {
         Ok(session)
     }
 
+    /// Opens a session on its own dedicated managed server tree ([`crate::host::OpeningHost`]): private unpack folder,
+    /// graceful EOF, tracked exit. Disarms `server` into an RAII [`OwnedSession`] before any further `.await` so
+    /// cancellation or failure always closes the tree cleanly.
+    pub(crate) async fn open_own_server(
+        server: crate::host::OpeningHost,
+        mut incoming: mpsc::UnboundedReceiver<Incoming>,
+        files: Arc<dyn TextFiles>,
+        open: Open<'_>,
+        wake: Wake,
+        on_exit: Box<dyn FnOnce() + Send>,
+    ) -> Result<OwnedSession, Fault> {
+        let started = start_tools(open.handed.as_ref()).await;
+        let (servers, tools) = handed_entry(server.capabilities(), open.handed.as_ref(), started);
+        let own = server.server().clone();
+        let on = On {
+            connection: own.connection.clone(),
+            capabilities: server.capabilities(),
+            host: Host::OwnServer(own.clone()),
+            gone: own.closing().child_token(),
+            server: tools.as_ref().map(|(server, _)| server),
+            servers,
+            replayed: Some(&mut incoming),
+            shared: None,
+        };
+        let (session, answer) = Self::open_session(open, on, wake).await?;
+        let (own, capabilities) = server.disarm();
+        let owned = OwnedSession::new(session.clone());
+        drop(mixdog_rt::spawn("acp.route.own", mixdog_rt::TaskClass::Work, route_own(session.clone(), incoming, tools, files, on_exit)));
+        own.first_answered(&session.preset, &capabilities, &answer).await;
+        Ok(owned)
+    }
+
     /// Opens the session on the preset's shared server the lease holds, beside the sessions it already serves: the stored
     /// one where there is one, else a new one. The session's tool server is its own, and so are its folder and settings.
     /// Returns an RAII [`OwnedSession`] so dropping the returned value before registration/adoption ends the session
@@ -703,7 +737,7 @@ impl AgentSession {
         };
         let shared_host = match &host {
             Host::Shared(shared) => Some(shared.clone()),
-            Host::Own => None,
+            Host::Own | Host::OwnServer(_) => None,
         };
         let remote_open = async {
             let mut restarted = false;
@@ -824,11 +858,16 @@ impl AgentSession {
         self.handoff_pending.store(false, Ordering::SeqCst);
     }
 
-    /// Ends the session's own process, or takes the session alone off the shared server it runs on, which goes on serving
-    /// the others: nothing more of it arrives, and its tool server closes.
+    /// Ends the session's own process, closes its dedicated managed server tree via stdin EOF, or takes the session
+    /// alone off the shared server it runs on, which goes on serving the others: nothing more of it arrives, and its
+    /// tool server closes.
     pub fn end(&self) {
         match &self.host {
             Host::Own => self.connection.kill(),
+            Host::OwnServer(server) => {
+                self.gone.cancel();
+                server.close();
+            }
             Host::Shared(shared) => shared.detach(self),
         }
     }
@@ -864,7 +903,7 @@ impl AgentSession {
             return None;
         }
         match &self.host {
-            Host::Own => None,
+            Host::Own | Host::OwnServer(_) => None,
             Host::Shared(shared) => shared.lease(),
         }
     }
@@ -876,7 +915,7 @@ impl AgentSession {
     /// The shared server the session runs on; `None` on a process of its own.
     pub(crate) fn shared_server(&self) -> Option<Arc<SharedServer>> {
         match &self.host {
-            Host::Own => None,
+            Host::Own | Host::OwnServer(_) => None,
             Host::Shared(server) => Some(server.clone()),
         }
     }
@@ -884,7 +923,7 @@ impl AgentSession {
     pub(crate) fn own_connection(&self) -> Option<Arc<Connection>> {
         match &self.host {
             Host::Own => Some(self.connection.clone()),
-            Host::Shared(_) => None,
+            Host::OwnServer(_) | Host::Shared(_) => None,
         }
     }
 
@@ -912,6 +951,7 @@ impl AgentSession {
     pub(crate) fn try_enter_use(&self) -> Result<Option<crate::shared::SessionUse>, ()> {
         match &self.host {
             Host::Own => Ok(None),
+            Host::OwnServer(server) => (!server.is_closing()).then_some(None).ok_or(()),
             Host::Shared(shared) => shared.enter_use().map(Some).ok_or(()),
         }
     }
@@ -1302,7 +1342,7 @@ impl AgentSession {
         // As an open finds it: what the server it runs on said of itself.
         let closes = match &host {
             Host::Shared(shared) => offered(shared.capabilities.pointer("/agentCapabilities/sessionCapabilities/close")),
-            Host::Own => false,
+            Host::Own | Host::OwnServer(_) => false,
         };
         Arc::new(Self {
             preset,
@@ -1462,6 +1502,70 @@ impl AgentSession {
     }
 }
 
+/// Handles one incoming message for a dedicated process (`Host::Own` or `Host::OwnServer`), returning `Some` if it
+/// should be handed to `session.take`.
+async fn route_own_message(session: &AgentSession, files: &Arc<dyn TextFiles>, message: Incoming) -> Option<Incoming> {
+    match message {
+        Incoming::Request { id, method, params } if method == "fs/read_text_file" => {
+            if !session.preset.quirks.fs_read_text_file {
+                session.connection.respond(id, Err(not_offered(&method))).await;
+            } else if params.get("sessionId").and_then(Value::as_str) == Some(session.session_id.as_str()) {
+                let (connection, files, cwd) = (session.connection.clone(), files.clone(), session.cwd.clone());
+                let allowed = session.attached_files();
+                drop(mixdog_rt::spawn("acp.read_file", mixdog_rt::TaskClass::Work, async move {
+                    connection.respond(id, read_text_file_with(files.as_ref(), &cwd, &allowed, &params).await).await;
+                }));
+            } else {
+                session.connection.respond(id, unheld(&method)).await;
+            }
+            None
+        }
+        Incoming::Request { id, method, .. } if method != "session/request_permission" => {
+            session.connection.respond(id, Err(not_offered(&method))).await;
+            None
+        }
+        other => Some(other),
+    }
+}
+
+/// Hands what a dedicated managed server sends to its session, with its tool server's calls, until the process ends or
+/// [`AgentSession::end`] cancels `session.gone`.
+async fn route_own(
+    session: Arc<AgentSession>,
+    mut incoming: mpsc::UnboundedReceiver<Incoming>,
+    tools: Option<Tools>,
+    files: Arc<dyn TextFiles>,
+    on_exit: Box<dyn FnOnce() + Send>,
+) {
+    let (server, mut calls) = tools.unzip();
+    while !session.gone.is_cancelled() {
+        let message = tokio::select! {
+            biased;
+            () = session.gone.cancelled() => break,
+            message = incoming.recv() => match message {
+                Some(message) => message,
+                None => break,
+            },
+            Some(ask) = async { calls.as_mut()?.recv().await } => Incoming::Tool(ask),
+        };
+        if let Some(other) = route_own_message(&session, &files, message).await {
+            let routed = session.take(other);
+            session.act(routed).await;
+        }
+    }
+    drop(server);
+    if let Some(mut calls) = calls {
+        calls.close();
+        while let Ok(ask) = calls.try_recv() {
+            ask.refuse(LEFT);
+        }
+    }
+    session.gone.cancel();
+    session.routing_ended();
+    session.abandon_waiting(LEFT);
+    on_exit();
+}
+
 /// Hands what a session's own process sends to the session, with the calls of its tool server, until the process ends.
 async fn route(
     session: Arc<AgentSession>,
@@ -1480,31 +1584,10 @@ async fn route(
             },
             Some(ask) = async { calls.as_mut()?.recv().await } => Incoming::Tool(ask),
         };
-        let message = match message {
-            // A read of the session's own is answered from its folder in a task of its own: what the agent sends next does
-            // not wait for the file.
-            Incoming::Request { id, method, params } if method == "fs/read_text_file" => {
-                if !session.preset.quirks.fs_read_text_file {
-                    session.connection.respond(id, Err(not_offered(&method))).await;
-                } else if params.get("sessionId").and_then(Value::as_str) == Some(session.session_id.as_str()) {
-                    let (connection, files, cwd) = (session.connection.clone(), files.clone(), session.cwd.clone());
-                    let allowed = session.attached_files();
-                    drop(mixdog_rt::spawn("acp.read_file", mixdog_rt::TaskClass::Work, async move {
-                        connection.respond(id, read_text_file_with(files.as_ref(), &cwd, &allowed, &params).await).await;
-                    }));
-                } else {
-                    session.connection.respond(id, unheld(&method)).await;
-                }
-                continue;
-            }
-            Incoming::Request { id, method, .. } if method != "session/request_permission" => {
-                session.connection.respond(id, Err(not_offered(&method))).await;
-                continue;
-            }
-            other => other,
-        };
-        let routed = session.take(message);
-        session.act(routed).await;
+        if let Some(other) = route_own_message(&session, &files, message).await {
+            let routed = session.take(other);
+            session.act(routed).await;
+        }
     }
     // The process ended: a running turn sees its stream close, and so does every turn that attaches later.
     session.routing_ended();

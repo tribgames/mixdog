@@ -150,6 +150,10 @@ pub trait TurnSurface: Send + Sync {
     async fn reasoning_delta(&self, item: ItemId, text: String) -> Result<(), RunError>;
     async fn reasoning_completed(&self, item: ItemId, text: String) -> Result<(), RunError>;
     async fn commit(&self, item: ItemCommit) -> Result<(), RunError>;
+    /// Commits the assistant row that ends this turn; its live message carries `meta.ext.turnFinal`.
+    async fn commit_final(&self, item: ItemCommit) -> Result<(), RunError> {
+        self.commit(item).await
+    }
     async fn notice(&self, text: String, warn: bool) -> Result<(), RunError>;
     async fn usage(&self, usage: TurnUsage) -> Result<(), RunError>;
     /// The agent reported its context mid-turn (`usage.context`, no tokens of the turn): the session's reading follows it
@@ -255,6 +259,10 @@ impl TurnSurface for RunPort {
 
     async fn commit(&self, item: ItemCommit) -> Result<(), RunError> {
         self.commit_item(item).await
+    }
+
+    async fn commit_final(&self, item: ItemCommit) -> Result<(), RunError> {
+        self.commit_final_item(item).await
     }
 
     async fn notice(&self, text: String, warn: bool) -> Result<(), RunError> {

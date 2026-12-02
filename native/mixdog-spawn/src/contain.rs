@@ -444,6 +444,7 @@ mod imp {
                 self.kill();
                 let _ = tokio::time::timeout(KILL_WAIT, self.until_gone()).await;
                 if !self.occupied() {
+                    self.release_if_empty();
                     return true;
                 }
             }

@@ -12,10 +12,12 @@ use mixdog_core_api::domain::common::AbsPath;
 use mixdog_rt::TaskClass;
 use serde_json::Value;
 use serde_json::json;
+use tokio::sync::mpsc;
 
 use crate::agents::Agents;
 use crate::agents::lock;
 use crate::connection::Incoming;
+use crate::connection::RpcError;
 use crate::preset::AgentPreset;
 use crate::session::AgentSession;
 use crate::session::Open;
@@ -112,30 +114,7 @@ impl Agents {
         let session = match held {
             // The kept session is asked on a server that takes no new one as well.
             Some(session) => session,
-            None => {
-                let lease = server.lease()?;
-                let program = lock(&self.slots).get(&preset.id).and_then(|slot| slot.program.clone()).unwrap_or_else(|| Program::at(preset.command.clone()));
-                let cwd = AbsPath::new(self.parts.probe_cwd.clone())?;
-                let open = Open {
-                    preset,
-                    program: &program,
-                    cwd,
-                    definitions: &self.parts.definitions,
-                    stored: None,
-                    rules: None,
-                    held: None,
-                    grants: Arc::default(),
-                    handed: None,
-                    temp: None,
-                };
-                match AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), Box::new(|| {})).await {
-                    Ok(owned) => owned.into_parts().0,
-                    Err(fault) => {
-                        tracing::warn!("[usage] {}'s server opened no session to read the quota on: {fault}", preset.label);
-                        return None;
-                    }
-                }
-            }
+            None => self.open_quota_session(preset, &server).await?,
         };
         let mut asking = Asking { kept: &mut kept, session: session.clone(), open: false, prompt: None };
         let Ok(_in_use) = session.try_enter_use() else { return None };
@@ -145,39 +124,11 @@ impl Agents {
         }
         unlisted.armed = false;
         let (waiting, mut stream) = session.attach(true);
-        let mut queue: VecDeque<Incoming> = waiting.into();
         asking.open = true;
         let prompt = session.prompt(vec![json!({ "type": "text", "text": format!("/{command}") })]).await.ok()?;
         asking.prompt = Some(prompt);
         let mut said = String::new();
-        let answer = loop {
-            let next = match queue.pop_front() {
-                Some(next) => Some(next),
-                None => tokio::select! {
-                    biased;
-                    () = session.gone().cancelled() => None,
-                    next = stream.recv() => next,
-                },
-            };
-            let incoming = next?;
-            match incoming {
-                Incoming::Notification { method, params, .. } if method == "session/update" => {
-                    let update = &params["update"];
-                    if update["sessionUpdate"] == "agent_message_chunk"
-                        && let Some(chunk) = update["content"]["text"].as_str()
-                    {
-                        said.push_str(chunk);
-                    }
-                }
-                Incoming::Request { id, method, .. } if method == "session/request_permission" => session.refuse(id),
-                Incoming::Request { id, method, .. } => {
-                    session.answer(id, Err(not_offered(&method)));
-                }
-                Incoming::Tool(ask) => ask.refuse(NO_TURN),
-                Incoming::Response { id, result } if id == prompt => break result,
-                Incoming::Notification { .. } | Incoming::Response { .. } => {}
-            }
-        };
+        let answer = collect_command_answer(&session, prompt, waiting, &mut stream, &mut said).await?;
         (asking.open, asking.prompt) = (false, None);
         session.detach_quiet(stream).await;
         match answer {
@@ -198,6 +149,68 @@ impl Agents {
             }
         }
     }
+
+    async fn open_quota_session(&self, preset: &AgentPreset, server: &Arc<SharedServer>) -> Option<Arc<AgentSession>> {
+        let lease = server.lease()?;
+        let program = lock(&self.slots).get(&preset.id).and_then(|slot| slot.program.clone()).unwrap_or_else(|| Program::at(preset.command.clone()));
+        let cwd = AbsPath::new(self.parts.probe_cwd.clone())?;
+        let open = Open {
+            preset,
+            program: &program,
+            cwd,
+            definitions: &self.parts.definitions,
+            stored: None,
+            rules: None,
+            held: None,
+            grants: Arc::default(),
+            handed: None,
+            temp: None,
+        };
+        match AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), Box::new(|| {})).await {
+            Ok(owned) => Some(owned.into_parts().0),
+            Err(fault) => {
+                tracing::warn!("[usage] {}'s server opened no session to read the quota on: {fault}", preset.label);
+                None
+            }
+        }
+    }
+}
+
+async fn collect_command_answer(
+    session: &AgentSession,
+    prompt: u64,
+    waiting: Vec<Incoming>,
+    stream: &mut mpsc::UnboundedReceiver<Incoming>,
+    said: &mut String,
+) -> Option<Result<Value, RpcError>> {
+    let mut queue: VecDeque<Incoming> = waiting.into();
+    loop {
+        let next = match queue.pop_front() {
+            Some(next) => Some(next),
+            None => tokio::select! {
+                biased;
+                () = session.gone().cancelled() => None,
+                next = stream.recv() => next,
+            },
+        };
+        match next? {
+            Incoming::Notification { method, params, .. } if method == "session/update" => {
+                let update = &params["update"];
+                if update["sessionUpdate"] == "agent_message_chunk"
+                    && let Some(chunk) = update["content"]["text"].as_str()
+                {
+                    said.push_str(chunk);
+                }
+            }
+            Incoming::Request { id, method, .. } if method == "session/request_permission" => session.refuse(id),
+            Incoming::Request { id, method, .. } => {
+                session.answer(id, Err(not_offered(&method)));
+            }
+            Incoming::Tool(ask) => ask.refuse(NO_TURN),
+            Incoming::Response { id, result } if id == prompt => return Some(result),
+            Incoming::Notification { .. } | Incoming::Response { .. } => {}
+        }
+    }
 }
 
 /// The server's quota answer as the CLI's report (`groups` of `buckets`, each with an `id`, a `window`, a
@@ -205,9 +218,9 @@ impl Agents {
 /// per `- **name**` and a bucket per `- **label:** N% remaining (resets …)` under it. An answer that is not that, in
 /// any line it would be read from, is an error: nothing is guessed from a reply the server's model may have written.
 pub(crate) fn report_of(said: &str) -> Result<Value, String> {
-    let mut lines = said.lines().skip_while(|line| line.trim() != "### Quota Limits").skip(1).take_while(|line| !line.trim_start().starts_with('#'));
+    let lines = said.lines().skip_while(|line| line.trim() != "### Quota Limits").skip(1).take_while(|line| !line.trim_start().starts_with('#'));
     let mut groups: Vec<(String, &str, Vec<Value>)> = Vec::new();
-    for line in &mut lines {
+    for line in lines {
         let (indented, line) = (line.starts_with(char::is_whitespace), line.trim());
         let Some(item) = line.strip_prefix("- **") else { continue };
         let (label, rest) = item.split_once("**").ok_or_else(|| format!("an unclosed name in {line:?}"))?;

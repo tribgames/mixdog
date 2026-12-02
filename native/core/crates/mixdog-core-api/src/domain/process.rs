@@ -349,6 +349,24 @@ pub trait ProcessManager: Send + Sync {
     fn resize_pty(&self, handle: &ProcessHandle, size: PtySize) -> Result<(), ProcessError>;
     /// Tree kill; returns once the kill is issued, the exit follows as an event.
     fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError>;
+    /// Whether any process in `handle`'s containment (root or surviving descendant) may still be
+    /// running. Default is `false` for managers without containment tracking.
+    fn tree_alive(&self, handle: &ProcessHandle) -> bool {
+        let _ = handle;
+        false
+    }
+    /// Waits until `handle`'s containment (root and every descendant) is empty, or `abort` fires
+    /// first. Returns `true` when empty or unknown, `false` when `abort` fired first.
+    async fn wait_tree_gone(&self, handle: &ProcessHandle, abort: &tokio_util::sync::CancellationToken) -> bool {
+        let _ = (handle, abort);
+        true
+    }
+    /// Ends `handle`'s entire process tree (including descendants that outlived the root) and waits
+    /// until the containment is empty. Returns `true` when nothing remains.
+    async fn kill_tree(&self, handle: &ProcessHandle) -> bool {
+        let _ = self.kill(handle);
+        true
+    }
     /// The gentle first stop of the tree, for a caller that escalates to [`kill`](Self::kill) when
     /// the exit does not come (Node's `child.kill()` and then `child.kill('SIGKILL')`): SIGTERM to
     /// the process group on Unix. Where the platform has no gentle stop (a Windows job object) it
