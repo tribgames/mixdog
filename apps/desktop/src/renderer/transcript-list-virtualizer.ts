@@ -201,7 +201,7 @@ export function useTranscriptVirtualizer({
   virtualizerRefForEstimates.current = virtualizer;
   // Wrapped before the resize patch captures resizeItem.
   const provisionalFrame = useProvisionalRowResize({ virtualizer, virtualizerRef, heldEstimates, fallbackEstimates });
-  endPinForEstimates.current = requestEndPin;
+  endPinForEstimates.current = pinEndNow;
   return { virtualizer, virtualizerRef, relearnFrame, provisionalFrame };
 }
 

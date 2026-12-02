@@ -38,6 +38,58 @@ test('back to New Task from a session: the draft is shown in the frame of the sw
   assertStill(again, shown, 'back to the session');
 });
 
+// ───────────────────────────── row sizes learned as a session is shown ─────────────────────────────
+
+/** Every frame that shows the session `to` paints its end: `last` is the last row, on the dock where it rests. */
+function assertEndOnDock(frames, to, last, label) {
+  const rested = frames.at(-1);
+  assert.equal(rested.last?.key, last, `${label}: at rest (${describe(rested)})`);
+  const shown = frames.filter((view) => view.session === to && view.shown !== null);
+  assert.ok(shown.length > 1, `${label}: ${to} is shown`);
+  for (const [index, view] of shown.entries()) {
+    assert.equal(
+      view.last?.key,
+      last,
+      `${label}: shown frame ${index + 1} ends on ${view.last?.key} (${describe(view)})`
+    );
+    assert.equal(
+      view.last.bottom,
+      rested.last.bottom,
+      `${label}: shown frame ${index + 1} leaves a gap under the last row`
+    );
+  }
+}
+
+test('a session opened for the first time, its rows teaching the list their sizes: every frame shows its last row on the dock', async (t) => {
+  const p = await rig(t);
+  await p.run(() => window.rig.core.seed('A', 300, { tools: 1 }));
+  const frames = paneFrames(await p.frames(open('A'), { count: 12 }));
+  assertEndOnDock(frames, 'A', 'A:A-r300', 'first open');
+});
+
+test('back to a session after one whose cards taught the list other sizes: every frame shows its last row on the dock', async (t) => {
+  const p = await rig(t);
+  await p.run(() => {
+    const { core } = window.rig;
+    core.seed('A', 40, {
+      tools: 1,
+      writes: { 38: ['src/app.ts'], 39: ['src/page.html'], 40: ['src/app.ts', 'src/page.html'] },
+    });
+    core.seed('B', 20, { tools: 1, writes: { 19: ['src/b.ts'], 20: ['site/index.html'] } });
+    core.changes('A-u38', ['src/app.ts']);
+    core.changes('A-u40', ['src/app.ts', 'src/page.html']);
+    core.changes('B-u19', ['src/b.ts']);
+  });
+  // Each visit's change cards answer a few frames after it is shown.
+  const visit = async (id) => {
+    await p.run(() => window.rig.core.holdReads());
+    return paneFrames(await p.frames(open(id), { count: 20, at: { 14: ({ core }) => core.answerReads() } }));
+  };
+  await visit('A');
+  await visit('B');
+  assertEndOnDock(await visit('A'), 'A', 'A:A-r40', 'back to A');
+});
+
 // ───────────────────────────── a return ─────────────────────────────
 
 for (const scroll of [0, -3000]) {

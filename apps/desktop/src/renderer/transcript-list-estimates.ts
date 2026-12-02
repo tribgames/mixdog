@@ -133,8 +133,9 @@ export function useTranscriptRowEstimates({
       const core = instance as unknown as { pendingMin: number | null; itemSizeCacheVersion: number };
       core.pendingMin = 0;
       core.itemSizeCacheVersion += 1;
-      coreScrollState(instance).notify(false);
+      // Pinned first: the notify writes the rows in range at the offset the frame paints, not the one before the pin.
       endPinForEstimates.current?.();
+      coreScrollState(instance).notify(false);
     });
   }, [hasScrollGestureRef, viewport]);
   const measureRowSize = useCallback(
