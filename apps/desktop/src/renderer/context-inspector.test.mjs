@@ -12,9 +12,11 @@ import { parseStreamingMarkdownAst } from './markdown-worker-client.ts';
 import { t } from './i18n.ts';
 import { requiredDesktopCapabilityRequest } from '../main/ipc-capability-request.ts';
 
-test('a category counted with the model\'s vocabulary is listed as a count, an estimated one with the approximation mark', () => {
+test("a category counted with the model's vocabulary is listed as a count, an estimated one with the approximation mark", () => {
   assert.equal(shownTokens({ tokens: 12, tokenSource: 'tokenizer' }), '12');
-  for (const tokenSource of [undefined, 'tokenizer_approx', 'mixed']) assert.equal(shownTokens({ tokens: 12, tokenSource }), '≈12');
+  for (const tokenSource of [undefined, 'tokenizer_approx', 'mixed']) {
+    assert.equal(shownTokens({ tokens: 12, tokenSource }), '≈12');
+  }
   const status = {
     contextWindow: 10000,
     measurement: { source: 'last_api_request', tokens: 300 },

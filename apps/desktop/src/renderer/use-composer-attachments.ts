@@ -175,9 +175,12 @@ async function ingestComposerFiles(
       fallbackPaths.push(path);
       if (unsupported) {
         appendError(
-          t("{{name}}: this file type can't be attached. Its path was added, but the AI can't read this type directly.", {
-            name,
-          })
+          t(
+            "{{name}}: this file type can't be attached. Its path was added, but the AI can't read this type directly.",
+            {
+              name,
+            }
+          )
         );
       } else if (oversized) {
         // Not a failure: the read tool opens these types from disk, whatever their size.

@@ -1647,7 +1647,7 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
           ))
         )}
         {chromeTab && ((zoomable && zoomBarVisible) || paneCount > 1) && (
-          <VisualizeZoomPill tab={tab} solo={solo} zoom={zoom} setZoom={setZoom} showSolo={showSolo} />
+          <VisualizeZoomPill tab={chromeTab} solo={solo} zoom={zoom} setZoom={setZoom} showSolo={showSolo} />
         )}
       </section>
     </SurfaceActiveContext.Provider>

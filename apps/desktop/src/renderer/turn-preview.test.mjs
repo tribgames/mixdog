@@ -1163,7 +1163,9 @@ test('before the authoritative turn-changes read arrives, a fallback tile for an
       checkpointId: 'cp',
       revision: 1,
       root: ROOT,
-      files: [file(worktreeFile, 'A', { revertable: false, outside: true, reason: 'file is outside the recorded root' })],
+      files: [
+        file(worktreeFile, 'A', { revertable: false, outside: true, reason: 'file is outside the recorded root' }),
+      ],
       canUndo: false,
       canReapply: false,
     })
@@ -1171,7 +1173,9 @@ test('before the authoritative turn-changes read arrives, a fallback tile for an
   await settle();
   commands.length = 0;
   await act(async () => {
-    document.querySelector('.transcript-visualize-tile').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    document
+      .querySelector('.transcript-visualize-tile')
+      .dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
   });
   assert.deepEqual(commands, [
     { sessionId: 's1', tabId: 'preview', action: 'reopen', targets: [worktreeFile], label: 'preview.html' },

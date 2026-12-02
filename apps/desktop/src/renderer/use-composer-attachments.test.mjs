@@ -379,10 +379,7 @@ test('oversized files on this computer go by their path, told as information and
   assert.equal(harness.current.attachments.length, 0);
   assert.equal(harness.current.attachmentError, '');
   for (const { name } of OVERSIZED_FILES) {
-    assert.ok(
-      harness.current.attachmentInfo.includes(`${name}: too large to attach, so its path was added.`),
-      name
-    );
+    assert.ok(harness.current.attachmentInfo.includes(`${name}: too large to attach, so its path was added.`), name);
   }
 });
 

@@ -441,11 +441,23 @@ test('outside-root exact targets never match a relative lead tab of the same suf
     true,
     'exact matches the same Windows path regardless of drive case or separators'
   );
-  assert.equal(sameTarget('.//tmp/report.html', '/tmp/report.html', true), false, 'a relative spelling is never an absolute file');
-  assert.equal(sameTarget('preview.html', worktreeTarget, true), false, 'the host matches an outside file by its full path only');
+  assert.equal(
+    sameTarget('.//tmp/report.html', '/tmp/report.html', true),
+    false,
+    'a relative spelling is never an absolute file'
+  );
+  assert.equal(
+    sameTarget('preview.html', worktreeTarget, true),
+    false,
+    'the host matches an outside file by its full path only'
+  );
   globalThis.window = { mixdogRemoteServer: 'pc' };
   try {
-    assert.equal(sameTarget('preview.html', worktreeTarget, true), true, 'a remote client sees an outside file by its bare name');
+    assert.equal(
+      sameTarget('preview.html', worktreeTarget, true),
+      true,
+      'a remote client sees an outside file by its bare name'
+    );
     assert.equal(sameTarget('docs/preview.html', worktreeTarget, true), false, 'never by a folder path of the session');
   } finally {
     delete globalThis.window;

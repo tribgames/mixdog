@@ -405,7 +405,9 @@ fn side_question_prompt(question: &str) -> String {
 /// `askSideQuestion`: the answer text. Rejects with Node's messages.
 pub async fn ask_side_question(side: &dyn SideQuestions, thread: &ThreadId, question: &str, idle: bool) -> Result<String, CoreError> {
     let text = mixdog_js::js_trim(question);
-    let reply = ask_fork(side, thread, text, &side_question_prompt(text), idle, true).await?.expect("a user's question takes the side run");
+    validate_side_question(side, thread, text).await?;
+    let run = side.begin(thread);
+    let reply = send_side_question(side, thread, &side_question_prompt(text), idle, run).await?;
     if reply.tool_call {
         return Ok(SIDE_QUESTION_TOOL_ATTEMPT.to_owned());
     }
@@ -418,20 +420,13 @@ pub async fn ask_side_question(side: &dyn SideQuestions, thread: &ThreadId, ques
 /// that is no answer (a tool call, nothing, no run to ask it on) is the empty text instead of words for the user.
 pub async fn ask_in_background(side: &dyn SideQuestions, thread: &ThreadId, prompt: &str) -> Result<String, CoreError> {
     let text = mixdog_js::js_trim(prompt);
-    let reply = ask_fork(side, thread, text, text, false, false).await?;
-    Ok(reply.filter(|reply| !reply.tool_call).map_or_else(String::new, |reply| mixdog_js::js_trim(&reply.content).to_owned()))
+    validate_side_question(side, thread, text).await?;
+    let Some(run) = side.begin_free(thread) else { return Ok(String::new()) };
+    let reply = send_side_question(side, thread, text, false, run).await?;
+    Ok(if reply.tool_call { String::new() } else { mixdog_js::js_trim(&reply.content).to_owned() })
 }
 
-/// The reply of the session's fork to `prompt`, the form `question` is sent in. `preempt`: the question in flight is
-/// ended for this one; without it this one is not asked beside another (`None`).
-async fn ask_fork(
-    side: &dyn SideQuestions,
-    thread: &ThreadId,
-    question: &str,
-    prompt: &str,
-    idle: bool,
-    preempt: bool,
-) -> Result<Option<SideReply>, CoreError> {
+async fn validate_side_question(side: &dyn SideQuestions, thread: &ThreadId, question: &str) -> Result<(), CoreError> {
     if question.is_empty() {
         return Err(failure("Side question is empty."));
     }
@@ -441,19 +436,17 @@ async fn ask_fork(
     if !side.has_request(thread).await {
         return Err(failure(SIDE_QUESTION_NO_REQUEST));
     }
-    let run = if preempt {
-        side.begin(thread)
-    } else {
-        let Some(run) = side.begin_free(thread) else { return Ok(None) };
-        run
-    };
+    Ok(())
+}
+
+async fn send_side_question(side: &dyn SideQuestions, thread: &ThreadId, prompt: &str, idle: bool, run: SideRun) -> Result<SideReply, CoreError> {
     let sent = side.send(thread, prompt, SIDE_QUESTION_TOOL_STUB, idle, &run.cancel).await;
     // A cancel that raced the reply wins over it (`if (run.signal.aborted) throw ...`).
     if run.cancel.is_cancelled() || matches!(sent, Err(SideFailure::Aborted)) {
         return Err(failure(SIDE_QUESTION_CANCELED));
     }
     match sent {
-        Ok(reply) => Ok(Some(reply)),
+        Ok(reply) => Ok(reply),
         Err(SideFailure::Failed(message)) => Err(failure(&message)),
         Err(SideFailure::Aborted) => unreachable!("handled above"),
     }

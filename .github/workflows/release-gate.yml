@@ -2384,7 +2384,7 @@ jobs:
   #
   # `mixdogd-linux` builds on the project's own runner (`mixdog-pc-linux`, core-select.mjs `mixdogd_matrix_linux`) on pushes
   # and non-fork runs while that runner is online and not already used by `core-build-linux` (keeping its build folder across
-  # runs as `core-build-linux` does); `mixdogd-windows` stays on `windows-2022`: the PC's Windows side builds the archive
+  # runs as `core-build-linux` does); `mixdogd-windows` stays on `windows-2022`: the PC's Windows side runs `core-tests-windows`
   # (`mixdog-pc`) and `mixdogd-build.yml` (`mixdog-pc2`). On GitHub-hosted runners each restores its own `mixdogd-deps-<os>-*` cache first
   # (falling back to `core-deps-<os>-*`) and saves pruned third-party dependencies on `main` under `mixdogd-deps-<os>-*` so no
   # `core-build` or `core-doctests` job can ever take a partial entry as a hit.
@@ -2570,8 +2570,8 @@ jobs:
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # A hosted runner's entry only: the project's own machine keeps its registry and build folder on disk. Uses its own
-      # `mixdogd-deps-windows-*` key family (never an exact hit for `core-build` or `core-doctests`, whose own entries are the
-      # full-workspace `core-deps-*`; `core-build` falls back to it by prefix) and falls back to `core-deps-windows-*` when no
+      # `mixdogd-deps-windows-*` key family (never an exact hit for `core-tests-windows` or `core-doctests`, whose own entries are the
+      # full-workspace `core-deps-*`; `core-tests-windows` falls back to it by prefix) and falls back to `core-deps-windows-*` when no
       # `mixdogd-deps-windows-*` entry exists.
       - name: Resolve the version-neutral Cargo cache key
         id: cargo-key

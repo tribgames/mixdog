@@ -3,12 +3,17 @@ import test from 'node:test';
 
 import { RECONCILE_STEP, provesFull, stampProblems } from './gate-proof.mjs';
 
-const patch = (path, ...lines) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1 +1 @@', ...lines].join('\n');
+const patch = (path, ...lines) =>
+  [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1 +1 @@', ...lines].join('\n');
 
 test('a release stamp is version lines and dated changelog headings, and nothing else', () => {
   const stamp = [
     patch('package.json', '-  "version": "1.5.2",', '+  "version": "1.5.3",'),
-    patch('native/core/Cargo.toml', '-version = "1.5.2" # == root package.json version', '+version = "1.5.3" # == root package.json version'),
+    patch(
+      'native/core/Cargo.toml',
+      '-version = "1.5.2" # == root package.json version',
+      '+version = "1.5.3" # == root package.json version'
+    ),
     patch('native/core/Cargo.lock', '-version = "1.5.2"', '+version = "1.5.3"'),
     patch('CHANGELOG.md', '+', '+## v1.5.3 - 2026-12-02'),
     patch('changelog/ko.md', '+', '+## v1.5.3 - 2026-12-02'),
@@ -34,7 +39,10 @@ test('a release stamp is version lines and dated changelog headings, and nothing
 
 test('only a successful run whose complete job passed the reconciliation is a full gate', () => {
   const run = { status: 'completed', conclusion: 'success', event: 'push' };
-  const complete = (steps, conclusion = 'success') => [{ name: 'changes', conclusion: 'success' }, { name: 'complete', conclusion, steps }];
+  const complete = (steps, conclusion = 'success') => [
+    { name: 'changes', conclusion: 'success' },
+    { name: 'complete', conclusion, steps },
+  ];
   const reconciled = [{ name: RECONCILE_STEP, conclusion: 'success' }];
   assert.equal(provesFull(run, complete(reconciled)), true);
   assert.equal(provesFull({ ...run, event: 'workflow_dispatch' }, complete(reconciled)), true);

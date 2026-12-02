@@ -395,7 +395,7 @@ pub struct AiRouteFacts {
 /// whatever is connected: its scope only starts, and a server that answers slowly does not hold the thread's first turn.
 async fn scope_taken(scopes: &dyn McpScopes, scope: &str, thread: &str, header: &Header) -> bool {
     let cwd = header.get("cwd").and_then(Value::as_str).map(std::path::PathBuf::from).unwrap_or_default();
-    if is_agent_owner(&Value::Object(header.clone())) { scopes.open(scope, thread, &cwd).await.is_ok() } else { scopes.start(scope, thread, &cwd).is_ok() }
+    if super::compaction_world::is_agent_owner(header) { scopes.open(scope, thread, &cwd).await.is_ok() } else { scopes.start(scope, thread, &cwd).is_ok() }
 }
 
 /// The header a resumed thread is prepared from, with its MCP scope taken: the scope it names, else

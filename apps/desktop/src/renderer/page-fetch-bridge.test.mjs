@@ -312,20 +312,32 @@ test('in the page, many images wait their turn and leave room for the page own f
   const { inner, toParent, answer } = bridgedFrame('gallery/index.html');
   inner.URL.createObjectURL = (blob) => `blob:page/${blob.size}`;
   const count = PAGE_FETCH_MAX_INFLIGHT + 4;
-  inner.document.body.innerHTML = Array.from({ length: count }, (_, index) => `<img src="shots/${index}.png">`).join('');
+  inner.document.body.innerHTML = Array.from(
+    { length: count },
+    (_, index) => `<img src="shots/${index}.png">`
+  ).join('');
   await tick();
   const data = inner.fetch('data.json');
   assert.equal(toParent.length, PAGE_FETCH_MAX_INFLIGHT / 2 + 1, 'half of what is served at once, and the fetch');
   // Every image is read as the ones before it are answered.
   for (let read = 0; read < toParent.length; read += 1) {
     const { id, reference } = toParent[read];
-    if (reference === '/gallery/data.json') answer({ id, ok: true, status: 200, mime: 'application/json', body: new TextEncoder().encode('{}').buffer });
-    else answer({ id, ok: true, status: 200, mime: 'image/png', body: new Uint8Array(read + 1).buffer });
+    if (reference === '/gallery/data.json') {
+      answer({
+        id,
+        ok: true,
+        status: 200,
+        mime: 'application/json',
+        body: new TextEncoder().encode('{}').buffer,
+      });
+    } else answer({ id, ok: true, status: 200, mime: 'image/png', body: new Uint8Array(read + 1).buffer });
     await tick();
   }
   assert.equal((await data).status, 200);
   assert.equal(toParent.length, count + 1);
-  assert.ok([...inner.document.querySelectorAll('img')].every((image) => image.getAttribute('src').startsWith('blob:page/')));
+  assert.ok(
+    [...inner.document.querySelectorAll('img')].every((image) => image.getAttribute('src').startsWith('blob:page/'))
+  );
 });
 
 test('the bridge goes first in the page head', () => {

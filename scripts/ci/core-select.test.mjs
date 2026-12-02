@@ -294,7 +294,10 @@ test('the full gate (a call, a manual full run) selects every crate on the three
   // a system whose own build runner is online builds its archive there, and mixdog-m4-gate never builds an archive
   const buildRunners = (ownMachines) => {
     const run = select([], { all: true, ownMachines });
-    return [...['linux', 'macos'].map((os) => JSON.parse(run[`build_matrix_${os}`]).include[0].runner), run.windows_build];
+    return [
+      ...['linux', 'macos'].map((os) => JSON.parse(run[`build_matrix_${os}`]).include[0].runner),
+      run.windows_build,
+    ];
   };
   assert.deepEqual(buildRunners([]), ['ubuntu-22.04', 'macos-15', 'windows-2022']);
   assert.deepEqual(buildRunners(['mixdog-m4-gate']), ['ubuntu-22.04', 'macos-15', 'windows-2022']);
@@ -337,7 +340,10 @@ test('the full gate (a call, a manual full run) selects every crate on the three
   );
   // a release commit whose base passed the full gate: no crate, and the shipped mixdogd of every system
   const shipped = select([], { shipped: true });
-  assert.deepEqual([shipped.core, shipped.core_build, shipped.mixdogd_linux, shipped.mixdogd_windows], [false, false, false, false]);
+  assert.deepEqual(
+    [shipped.core, shipped.core_build, shipped.mixdogd_linux, shipped.mixdogd_windows],
+    [false, false, false, false]
+  );
   assert.deepEqual(
     JSON.parse(shipped.core_real_matrix).include.map((entry) => entry.os),
     ['linux', 'macos', 'windows']
@@ -468,7 +474,7 @@ test('the Windows boot asks for the Windows dev daemon alone, beside the archive
   assert.deepEqual(JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc', 'mixdog-pc2'] }).mixdogd_matrix_windows).include, [
     { os: 'windows', runner: 'windows-2022', exe: '.exe' },
   ]);
-  // The archive builds on mixdog-pc; the dev daemon stays hosted, and mixdog-pc2 builds release mixdogd alone
+  // core-tests-windows builds on mixdog-pc; the dev daemon stays hosted, and mixdog-pc2 builds release mixdogd alone
   const fullOnOwn = select([], { all: true, mixdogdWindows: true, ownMachines: ['mixdog-pc', 'mixdog-pc2'] });
   assert.equal(fullOnOwn.windows_build, 'mixdog-pc');
   assert.deepEqual(JSON.parse(fullOnOwn.mixdogd_matrix_windows).include, [

@@ -437,8 +437,13 @@ impl std::fmt::Display for Steps {
             ("promoted", self.promoted),
         ];
         for (index, (name, at)) in steps.into_iter().enumerate() {
-            let at = at.map_or_else(|| "-".to_owned(), |at| at.to_string());
-            write!(f, "{}{name}:{at}", if index == 0 { "" } else { "," })?;
+            if index > 0 {
+                f.write_str(",")?;
+            }
+            match at {
+                Some(at) => write!(f, "{name}:{at}")?,
+                None => write!(f, "{name}:-")?,
+            }
         }
         Ok(())
     }

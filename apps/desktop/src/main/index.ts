@@ -2021,7 +2021,15 @@ function installRendererHangPrompt(window: BrowserWindow, reloadInterface: () =>
   let open: AbortController | null = null;
   window.on('unresponsive', () => {
     // A renderer paused in the developer tools is not hung.
-    if (open || quitApproved || quitAfterDispose || window.isDestroyed() || window.webContents.isDevToolsOpened()) return;
+    if (
+      open ||
+      quitApproved ||
+      quitAfterDispose ||
+      window.isDestroyed() ||
+      window.webContents.isDevToolsOpened()
+    ) {
+      return;
+    }
     const prompt = new AbortController();
     open = prompt;
     void dialog

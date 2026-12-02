@@ -509,7 +509,9 @@ export async function touchInstance(root, portOrName) {
  *  and keeps until the instance ends. */
 export async function phoneBrowserEndpoint(lease, command) {
   const res = await querySupervisor(lease, '/browser/phone', { method: 'POST', body: { command } });
-  if (!res?.endpoint) throw new Error(`The supervisor of ${lease.name} started no phone browser with ${command.join(' ')}.`);
+  if (!res?.endpoint) {
+    throw new Error(`The supervisor of ${lease.name} started no phone browser with ${command.join(' ')}.`);
+  }
   return res.endpoint;
 }
 

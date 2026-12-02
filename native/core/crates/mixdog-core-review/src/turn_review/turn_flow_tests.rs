@@ -767,32 +767,29 @@ async fn outside_file_in_tracked_turn_returns_its_patch_when_asked_by_listed_pat
 /// name never reads or blames a same-named file inside the lead's root.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worker_edit_in_another_folder_records_absolute_path_and_keeps_in_root_flows_working() {
+    async fn record_worker_outside_file(rig: &Rig, dir_name: &str, worker_id: &str, body: &str) -> (PathBuf, String) {
+        let wt = rig.ws.parent().unwrap().join(dir_name);
+        std::fs::create_dir_all(wt.join("docs")).unwrap();
+        let file = wt.join("docs").join("preview.html");
+        let expected_abs = plain(&file).replace('\\', "/");
+        let worker = rig.review.begin_agent_review("s1", worker_id, "worker", "wt").expect("worker bound");
+        std::fs::write(&file, body).unwrap();
+        rig.review
+            .record_tool_changes(
+                worker_id,
+                &plain(&wt),
+                vec![CallChange { path: plain(&file), new_path: None, before: ReviewContent::Absent, after: ReviewContent::bytes(body.as_bytes().to_vec()) }],
+            )
+            .await;
+        assert!(worker.complete(Vec::new()));
+        (file, expected_abs)
+    }
+
     // 1. Git lead turn + worker in a sibling folder (git worktree cwd).
     let (rig, _gated, _bases) = gated_git_rig(usize::MAX);
-    let agent_wt = rig.ws.parent().unwrap().join("agent-worktree");
-    std::fs::create_dir_all(agent_wt.join("docs")).unwrap();
-    let agent_wt_text = plain(&agent_wt);
-    let worker_file = agent_wt.join("docs").join("preview.html");
-    let expected_abs = plain(&worker_file).replace('\\', "/");
-
     rig.begin("cp1").await;
     rig.edit("s1", "a.txt", Some("two\n")).await;
-
-    let worker = rig.review.begin_agent_review("s1", "worker-wt", "worker", "wt").expect("worker bound");
-    std::fs::write(&worker_file, "<h1>hello</h1>\n").unwrap();
-    rig.review
-        .record_tool_changes(
-            "worker-wt",
-            &agent_wt_text,
-            vec![CallChange {
-                path: plain(&worker_file),
-                new_path: None,
-                before: ReviewContent::Absent,
-                after: ReviewContent::bytes(b"<h1>hello</h1>\n".to_vec()),
-            }],
-        )
-        .await;
-    assert!(worker.complete(Vec::new()));
+    let (worker_file, expected_abs) = record_worker_outside_file(&rig, "agent-worktree", "worker-wt", "<h1>hello</h1>\n").await;
     rig.seal(1, "cp1").await;
 
     let listed = rig.changes("cp1").await;
@@ -831,30 +828,9 @@ async fn worker_edit_in_another_folder_records_absolute_path_and_keeps_in_root_f
     //    `find_change_file` / `turn_review_file_patch` find it, and per-file undo of in-root works.
     let mut tracked = Rig::new();
     tracked.write("a.txt", "one\n");
-    let tracked_wt = tracked.ws.parent().unwrap().join("tracked-wt");
-    std::fs::create_dir_all(tracked_wt.join("docs")).unwrap();
-    let tracked_wt_text = plain(&tracked_wt);
-    let tracked_worker_file = tracked_wt.join("docs").join("preview.html");
-    let tracked_abs = plain(&tracked_worker_file).replace('\\', "/");
-
     tracked.begin("cp1").await;
     tracked.edit("s1", "a.txt", Some("two\n")).await;
-    let worker2 = tracked.review.begin_agent_review("s1", "worker-2", "worker", "wt").expect("worker bound");
-    std::fs::write(&tracked_worker_file, "<p>wt</p>\n").unwrap();
-    tracked
-        .review
-        .record_tool_changes(
-            "worker-2",
-            &tracked_wt_text,
-            vec![CallChange {
-                path: plain(&tracked_worker_file),
-                new_path: None,
-                before: ReviewContent::Absent,
-                after: ReviewContent::bytes(b"<p>wt</p>\n".to_vec()),
-            }],
-        )
-        .await;
-    assert!(worker2.complete(Vec::new()));
+    let (_, tracked_abs) = record_worker_outside_file(&tracked, "tracked-wt", "worker-2", "<p>wt</p>\n").await;
     tracked.seal(1, "cp1").await;
 
     let tracked_listed = tracked.changes("cp1").await;

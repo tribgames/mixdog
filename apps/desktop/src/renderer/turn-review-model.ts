@@ -155,23 +155,15 @@ export type TurnReviewDiffSegment =
   | { row: TurnReviewRowRef; summary: UiDiffSummary; cwd?: string };
 
 function analyzeSegment(segment: TurnReviewDiffSegment): AnalyzedFile[] {
-  if (typeof segment === 'string') {
-    try {
-      return analyzeTurnReviewPatch(segment);
-    } catch {
-      /* malformed/non-diff payload — skip */
-      return [];
-    }
+  if (typeof segment !== 'string' && !('patch' in segment)) {
+    return segment.summary.sections.flatMap((section) => section.files.map((file) => ({ ...file, row: segment.row })));
   }
-  if ('patch' in segment) {
-    try {
-      return analyzeTurnReviewPatch(segment.patch);
-    } catch {
-      /* malformed/non-diff payload — skip */
-      return [];
-    }
+  try {
+    return analyzeTurnReviewPatch(typeof segment === 'string' ? segment : segment.patch);
+  } catch {
+    /* malformed/non-diff payload — skip */
+    return [];
   }
-  return segment.summary.sections.flatMap((section) => section.files.map((file) => ({ ...file, row: segment.row })));
 }
 
 /** Diffs in transcript order, summarized as one change. Each is analyzed on its
@@ -412,12 +404,16 @@ function normalizePathSegments(path: string): string {
       else if (!abs && !unc && !/^[a-z]:\//i.test(clean)) parts.push('..');
     } else parts.push(part);
   }
-  return `${unc ? '//' : abs ? '/' : ''}${parts.join('/')}`;
+  let prefix = '';
+  if (unc) prefix = '//';
+  else if (abs) prefix = '/';
+  return `${prefix}${parts.join('/')}`;
 }
 
 function joinUnderFolder(folder: string, rel: string): string {
-  const base = folder.replace(/\\/g, '/').replace(/\/+$/, '');
-  if (!base) return folder.replace(/\\/g, '/').startsWith('/') ? normalizePathSegments(`/${rel}`) : rel;
+  const slashFolder = folder.replace(/\\/g, '/');
+  const base = slashFolder.replace(/\/+$/, '');
+  if (!base) return slashFolder.startsWith('/') ? normalizePathSegments(`/${rel}`) : rel;
   return normalizePathSegments(`${base}/${rel}`);
 }
 

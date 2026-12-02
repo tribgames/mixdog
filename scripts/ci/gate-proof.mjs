@@ -48,15 +48,15 @@ const CHANGELOG_LINE = /^(?:|## Unreleased|## v\d+\.\d+\.\d+ - \d{4}-\d{2}-\d{2}
 /**
  * Why the difference between two commits is more than a release stamp; none when it is one.
  * @param {string} nameStatus `git diff --name-status --no-renames <base> <head>`
- * @param {string} patch `git diff -U0 --no-renames --no-color <base> <head>`
+ * @param {string} patch `git diff -U0 --text --no-renames --no-color <base> <head>` (`--text`: a file git takes for binary
+ *   would otherwise show no lines to judge)
  */
 export function stampProblems(nameStatus, patch) {
   const problems = [];
   for (const line of nameStatus.split(/\r?\n/).filter(Boolean)) {
     const [status, path] = line.split('\t');
     if (status !== 'M') problems.push(`${path} is ${status}, not a changed file`);
-    else if (!VERSIONED.has(path) && !CHANGELOG.test(path))
-      problems.push(`${path} is not a file the deploy stamps`);
+    else if (!VERSIONED.has(path) && !CHANGELOG.test(path)) problems.push(`${path} is not a file the deploy stamps`);
   }
   let path = null;
   let hunk = false;
@@ -122,20 +122,26 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 28 });
   let reason;
   try {
-    if (!/^[0-9a-f]{40}$/.test(base ?? '') || !/^[0-9a-f]{40}$/.test(head ?? '')) throw new Error('BASE and HEAD are commit SHAs');
+    if (!/^[0-9a-f]{40}$/.test(base ?? '') || !/^[0-9a-f]{40}$/.test(head ?? ''))
+      throw new Error('BASE and HEAD are commit SHAs');
     // The release commit is the base, or one or two commits on it (the native commit, the app commit).
     git('fetch', '--no-tags', '--depth=4', 'origin', head);
     if (git('rev-parse', 'HEAD').trim() !== head) throw new Error(`the checkout is not ${head}`);
-    if (!git('rev-list', '--first-parent', '-n', '4', head).split('\n').includes(base)) reason = `${head} is not ${base} with the deploy's commits on it`;
+    if (!git('rev-list', '--first-parent', '-n', '4', head).split('\n').includes(base))
+      reason = `${head} is not ${base} with the deploy's commits on it`;
     else {
       const problems = stampProblems(
         git('diff', '--name-status', '--no-renames', base, head),
-        git('diff', '-U0', '--no-renames', '--no-color', base, head)
+        git('diff', '-U0', '--text', '--no-renames', '--no-color', base, head)
       );
-      if (problems.length) reason = `the release commit differs from ${base} by more than the stamp:\n  ${problems.join('\n  ')}`;
+      if (problems.length)
+        reason = `the release commit differs from ${base} by more than the stamp:\n  ${problems.join('\n  ')}`;
       else {
         const run = await fullGateOf(base);
-        if (run) console.log(`[gate-proof] ${base} passed the full gate (${run}) and ${head} is that commit with the release stamp`);
+        if (run)
+          console.log(
+            `[gate-proof] ${base} passed the full gate (${run}) and ${head} is that commit with the release stamp`
+          );
         else reason = `no run of the full gate passed for ${base}`;
       }
     }

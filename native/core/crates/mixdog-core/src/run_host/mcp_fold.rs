@@ -33,11 +33,16 @@ fn is_mcp(name: &str) -> bool {
 }
 
 /// The MCP tools the session held as connected at its last reconcile; before its first one, those its catalogs name.
-pub(super) fn connected_before(session: &Value) -> Vec<String> {
+pub(super) fn connected_before(session: &serde_json::Map<String, Value>) -> Vec<String> {
     let snapshot: Option<Vec<String>> =
         session.get("deferredMcpToolNames").and_then(Value::as_array).map(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect());
     unique(snapshot.unwrap_or_else(|| {
-        list(session, "deferredToolCatalog").iter().chain(list(session, "deferredLateToolCatalog")).map(tool_name).filter(|name| is_mcp(name)).collect()
+        ["deferredToolCatalog", "deferredLateToolCatalog"]
+            .into_iter()
+            .flat_map(|key| session.get(key).and_then(Value::as_array).into_iter().flatten())
+            .map(tool_name)
+            .filter(|name| is_mcp(name))
+            .collect()
     }))
 }
 
@@ -267,7 +272,7 @@ impl ToolSurface<'_> {
         let now = clock.now_ms();
         let live = filter_disallowed_tools(live_mcp, &clean_list(session, "disallowedTools"));
         let had_snapshot = session.get("deferredMcpToolNames").is_some_and(Value::is_array);
-        let previous = connected_before(session);
+        let previous = session.as_object().map(connected_before).unwrap_or_default();
         let connected = unique(live.iter().map(tool_name).filter(|name| is_mcp(name)));
         map_mut(session).insert("deferredMcpToolNames".into(), names_value(&connected));
         if fixed_surface_session(session) {

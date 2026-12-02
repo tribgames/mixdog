@@ -9,7 +9,6 @@ function harness() {
   const controller = createSuggestionController(
     (request) => {
       calls.push(request);
-      if (request.capability === 'cancelSide') return Promise.resolve({ value: {} });
       return new Promise((resolve, reject) => pending.push({ resolve, reject }));
     },
     (text) => shown.push(text)

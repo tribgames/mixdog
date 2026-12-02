@@ -1031,8 +1031,7 @@ fn build(
     coverage: Option<&Coverage>,
     coverage_key: String,
 ) -> Reading {
-    let counter = facts.counter;
-    let mut drafts = message_drafts(messages, input, counter);
+    let mut drafts = message_drafts(messages, input, facts.counter);
     let deferred_catalog = deferred_catalog_names(input.session);
     let (tool_drafts, schema_tokens, shared) = tool_drafts(tools, &deferred_catalog, facts.annotations_of);
     drafts.extend(tool_drafts);

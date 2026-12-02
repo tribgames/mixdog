@@ -236,9 +236,18 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
   assert.equal(gate.jobs['core-build-windows'], undefined);
   const nextest = stepsOf(windows).filter((step) => /cargo nextest|run-nextest\.mjs/.test(step.run ?? ''));
   const builds = nextest.filter((step) => !/--binaries-metadata /.test(step.run));
-  assert.deepEqual(builds.map((step) => step.name), ['Build the test binaries once']);
-  assert.match(builds[0].run, /cargo nextest list .*--list-type binaries-only --message-format json > target\/nextest\/binaries-metadata\.json/);
-  assert.ok(nextest.indexOf(builds[0]) === 0 && nextest.length === 4, 'the build, the listing, the tests and the hand-off');
+  assert.deepEqual(
+    builds.map((step) => step.name),
+    ['Build the test binaries once']
+  );
+  assert.match(
+    builds[0].run,
+    /cargo nextest list .*--list-type binaries-only --message-format json > target\/nextest\/binaries-metadata\.json/
+  );
+  assert.ok(
+    nextest.indexOf(builds[0]) === 0 && nextest.length === 4,
+    'the build, the listing, the tests and the hand-off'
+  );
   assert.doesNotMatch(JSON.stringify(windows), /core-tests\.tar\.zst|download-artifact/);
 });
 
@@ -310,10 +319,17 @@ test('release-gate.yml: only a push to main writes the Rust dependency cache', (
           .split(/\r?\n/)
           .map((line) => line.trim())
           .filter(Boolean);
-        assert.ok(!inFamily(step.with.key), `${otherName} (${step.name ?? step.id}) could take ${jobName} cache as its own`);
+        assert.ok(
+          !inFamily(step.with.key),
+          `${otherName} (${step.name ?? step.id}) could take ${jobName} cache as its own`
+        );
         const reads = fallbacks.filter(inFamily);
         if ((otherName.startsWith('core-build-') || otherName === 'core-tests-windows') && step.id === 'deps') {
-          assert.deepEqual(reads, [fallbacks.at(-1)], `${otherName} reads ${jobName} cache last, after its own family`);
+          assert.deepEqual(
+            reads,
+            [fallbacks.at(-1)],
+            `${otherName} reads ${jobName} cache last, after its own family`
+          );
           assert.ok(fallbacks.length > 1 && fallbacks[0].startsWith('core-deps-'));
         } else {
           assert.deepEqual(reads, [], `${otherName} (${step.name ?? step.id}) could restore ${jobName} cache`);
@@ -1087,7 +1103,11 @@ test('every workflow: a build in a kept build folder is preceded by the removal 
         const label = `${ref} step ${JSON.stringify(step.name ?? step.uses ?? String(at + 1))}`;
         // nextest runs the binaries of an archive, or of a build named by its two metadata files, as they are: it compiles
         // nothing into the folder
-        if (/--(?:archive-file|binaries-metadata)\b/.test(step.run ?? '') && !/\bnextest\s+archive\b/.test(step.run)) return [];
+        if (
+          /--(?:archive-file|binaries-metadata)\b/.test(step.run ?? '') &&
+          !/\bnextest\s+archive\b/.test(step.run)
+        )
+          return [];
         const own = cargoBuilds(step.run, step['working-directory'] ?? base);
         const scripts = scriptBuilds(step);
         if (!own.length && !scripts.length) return [];
@@ -1607,7 +1627,10 @@ test('the core inputs cover every path outside native/core that a tracked core s
 test('release-gate.yml: the core runs on Linux for a pull request, on three systems in the full gate, which every push and call is', () => {
   assert.equal(gate.on.schedule, undefined, 'a release is gated once: no nightly run repeats it');
   assert.equal(gate.on.workflow_dispatch.inputs.full_gate.type, 'boolean');
-  assert.equal(gate.jobs.changes.outputs.full, "${{ inputs.ref != '' && steps.proof.outputs.proven != 'true' && 'true' || steps.paths.outputs.full }}");
+  assert.equal(
+    gate.jobs.changes.outputs.full,
+    "${{ inputs.ref != '' && steps.proof.outputs.proven != 'true' && 'true' || steps.paths.outputs.full }}"
+  );
   const core = stepsOf(gate.jobs.changes).find((step) => step.id === 'core');
   assert.equal(
     core.env.FULL,

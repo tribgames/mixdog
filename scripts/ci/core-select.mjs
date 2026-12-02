@@ -349,7 +349,8 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
     build[system.os] = on ? [{ os: system.os, runner }] : [];
     // An own test runner runs every test of its system in one leg: it is one runner, so more legs would only queue.
     const testOwn = Boolean(testRunner) && ownMachines.includes(testRunner);
-    const legs = !on || !maxLegs ? 0 : testOwn ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
+    let legs = 0;
+    if (on && maxLegs) legs = testOwn ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
     test[system.os] = Array.from({ length: legs }, (_, index) => ({
       ...system,
       runner: testOwn ? testRunner : system.runner,
@@ -367,7 +368,10 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
     return [
       {
         os: system.os,
-        runner: !archiveOnOwn && system.daemonRunner && ownMachines.includes(system.daemonRunner) ? system.daemonRunner : system.runner,
+        runner:
+          !archiveOnOwn && system.daemonRunner && ownMachines.includes(system.daemonRunner)
+            ? system.daemonRunner
+            : system.runner,
         exe: system.exe,
       },
     ];

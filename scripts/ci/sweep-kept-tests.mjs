@@ -42,5 +42,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     bytes += statSync(path).size;
     unlinkSync(path);
   }
-  console.log(`[sweep-kept-tests] removed ${stale.length} test programs of earlier builds, ${(bytes / 2 ** 30).toFixed(1)} GB`);
+  console.log(
+    `[sweep-kept-tests] removed ${stale.length} test programs of earlier builds, ${(bytes / 2 ** 30).toFixed(1)} GB`
+  );
 }

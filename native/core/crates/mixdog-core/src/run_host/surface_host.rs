@@ -1012,7 +1012,7 @@ impl LeadSurfaceHost {
             let initial = first_turn && truthy(header.get("deferredInitialRefreshPending"));
             if !initial && connecting {
                 let connected: HashSet<String> = live.iter().map(tool_name).collect();
-                if super::mcp_fold::connected_before(&Value::Object(header.clone())).iter().any(|held| !connected.contains(held)) {
+                if super::mcp_fold::connected_before(&header).iter().any(|held| !connected.contains(held)) {
                     return Ok(header);
                 }
             }

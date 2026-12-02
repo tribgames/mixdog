@@ -240,7 +240,12 @@ test('tool calls in another cwd resolve relative paths against their own cwd, ne
   );
   assert.deepEqual(
     [...summary.files.keys()].sort(),
-    ['D:/worktrees/feat/docs/other.html', 'D:/worktrees/feat/docs/preview.html', 'D:/worktrees/feat/src/app.ts', 'packages/ui/card.html'],
+    [
+      'D:/worktrees/feat/docs/other.html',
+      'D:/worktrees/feat/docs/preview.html',
+      'D:/worktrees/feat/src/app.ts',
+      'packages/ui/card.html',
+    ],
     'worktree edits stay absolute outside the lead root; subfolder edits strip the lead root'
   );
 });
