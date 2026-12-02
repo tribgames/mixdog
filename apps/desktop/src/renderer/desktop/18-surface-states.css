@@ -246,6 +246,12 @@
   margin: 0;
   padding: 16px;
   text-align: center;
+  overflow-wrap: anywhere;
+}
+/* Hangul wraps between words, as Markdown prose does (22-markdown.css); Han
+   and Kana keep their own line breaking. */
+.mx-empty-state:lang(ko) {
+  word-break: keep-all;
 }
 /* A loading state keeps its spinner beside its line, on one row, so the line
    itself sits on the centre instead of under a stacked spinner. */

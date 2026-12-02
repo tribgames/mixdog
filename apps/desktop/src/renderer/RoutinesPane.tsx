@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react';
+import { type KeyboardEvent, type ReactNode, useId, useState } from 'react';
 
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import type { DesktopApi } from '../shared/contract';
@@ -8,6 +8,7 @@ import { type AgentProfileApi, AgentProfilePane } from './AgentProfilePane';
 // The panel's chunk warms the profile when a bot tab turns active (use-app-workbench-views).
 export { prefetchAgentProfile } from './AgentProfilePane';
 import { setAgentPanelTab, useAgentPanelTab } from './agent-panel-tab';
+import { wrappedNavigationIndex } from './list-navigation';
 import { showDesktopToast } from './notifications';
 import { scheduleErrorText } from './schedule-error-text';
 import { codedErrorCode } from '../shared/coded-error';
@@ -25,6 +26,7 @@ import './routines.css';
 type RoutinesApi = Partial<Pick<DesktopApi, 'invokeCapability'>>;
 
 const ROUTINES_REFERENCE_KEYS = ['channelSetup'] as const;
+const AGENT_PANEL_TABS = ['profile', 'routines'] as const;
 
 function scheduleDetail(row: RoutineRow): string {
   const cadence = describeSchedule(row.source);
@@ -95,17 +97,44 @@ export function AgentPanel({
   leafId?: string;
 }) {
   const tab = useAgentPanelTab();
+  const ids = useId();
+  // One Tab stop on the selected tab; the arrows, Home and End switch tabs and carry focus along.
+  const switchByKey = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (!delta && event.key !== 'Home' && event.key !== 'End') return;
+    event.preventDefault();
+    const index = wrappedNavigationIndex(event.key, AGENT_PANEL_TABS.indexOf(tab), AGENT_PANEL_TABS.length, delta);
+    const next = AGENT_PANEL_TABS[index];
+    setAgentPanelTab(next);
+    document.getElementById(`${ids}-${next}-tab`)?.focus();
+  };
   return (
     <div className="agent-panel" hidden={!active || undefined}>
       <div className="agent-panel-tabs" role="tablist" aria-label={t('Bot')}>
-        {(['profile', 'routines'] as const).map((id) => (
-          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setAgentPanelTab(id)}>
+        {AGENT_PANEL_TABS.map((id) => (
+          <button
+            key={id}
+            id={`${ids}-${id}-tab`}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            aria-controls={`${ids}-${id}`}
+            tabIndex={tab === id ? 0 : -1}
+            onClick={() => setAgentPanelTab(id)}
+            onKeyDown={switchByKey}
+          >
             {id === 'profile' ? t('Profile') : t('Routines')}
           </button>
         ))}
       </div>
       {/* Both tabs stay mounted (and loaded): switching only flips `hidden`. */}
-      <div className="agent-panel-view" hidden={tab !== 'profile' || undefined}>
+      <div
+        id={`${ids}-profile`}
+        role="tabpanel"
+        aria-labelledby={`${ids}-profile-tab`}
+        className="agent-panel-view"
+        hidden={tab !== 'profile' || undefined}
+      >
         <AgentProfilePane
           key={sessionId}
           sessionId={sessionId}
@@ -115,7 +144,13 @@ export function AgentPanel({
           leafId={leafId}
         />
       </div>
-      <div className="agent-panel-view" hidden={tab !== 'routines' || undefined}>
+      <div
+        id={`${ids}-routines`}
+        role="tabpanel"
+        aria-labelledby={`${ids}-routines-tab`}
+        className="agent-panel-view"
+        hidden={tab !== 'routines' || undefined}
+      >
         <RoutinesPane sessionId={sessionId} active={active} api={api} />
       </div>
     </div>

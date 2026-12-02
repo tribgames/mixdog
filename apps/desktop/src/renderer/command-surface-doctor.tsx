@@ -6,14 +6,34 @@ import { emptyStateHost } from './empty-state-host';
 
 type DoctorLevel = 'ok' | 'warn' | 'fail';
 
+/** One clause of a check as the core states it: its English text, which is the catalog key, and its slots' values. */
+interface DoctorPhrase {
+  text: string;
+  args: Record<string, string>;
+}
+
 interface DoctorCheck {
   id: string;
   label: string;
   level: DoctorLevel;
   detail: string;
+  /** The detail's clauses; a core that sends none has only the English detail. */
+  phrases: DoctorPhrase[];
   command: string;
   hint: string;
+  hintPhrase: DoctorPhrase | null;
 }
+
+function doctorPhrase(value: unknown): DoctorPhrase | null {
+  const source = record(value);
+  if (typeof source.text !== 'string' || !source.text) return null;
+  const args = Object.entries(record(source.args)).filter(
+    (entry): entry is [string, string] => typeof entry[1] === 'string'
+  );
+  return { text: source.text, args: Object.fromEntries(args) };
+}
+
+const phraseText = (phrase: DoctorPhrase) => t(phrase.text, phrase.args);
 
 interface DoctorReport {
   busy: boolean;
@@ -42,8 +62,10 @@ export function doctorReport(value: unknown): DoctorReport | null {
         label: String(entry.label || entry.id),
         level,
         detail: String(entry.detail || ''),
+        phrases: (Array.isArray(entry.phrases) ? entry.phrases : []).flatMap((phrase) => doctorPhrase(phrase) ?? []),
         command: typeof fix.command === 'string' ? fix.command : '',
         hint: typeof fix.hint === 'string' ? fix.hint : '',
+        hintPhrase: doctorPhrase(fix.hintPhrase),
       };
     })
     // Problems first; the runtime's order is kept within each level.
@@ -154,13 +176,15 @@ export function DoctorBody({
           <ul className="doctor-surface-list">
             {report.checks.map((check) => {
               const section = fixSection(check);
-              const hint = check.hint || (!section && check.command) || '';
+              const hint =
+                (check.hintPhrase ? phraseText(check.hintPhrase) : check.hint) || (!section && check.command) || '';
+              const detail = check.phrases.length ? check.phrases.map(phraseText).join(' · ') : check.detail;
               return (
                 <li key={check.id} className="doctor-check" data-level={check.level}>
                   <LevelIcon level={check.level} />
                   <div className="doctor-check-text">
                     <span className="doctor-check-label">{checkLabel(check)}</span>
-                    <span className="doctor-check-detail">{check.detail}</span>
+                    <span className="doctor-check-detail">{detail}</span>
                     {hint && <span className="doctor-check-hint">{hint}</span>}
                   </div>
                   {section && onOpenSettings && (

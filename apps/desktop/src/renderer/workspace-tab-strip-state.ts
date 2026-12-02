@@ -14,6 +14,7 @@ import { flushSync } from 'react-dom';
 import { clampOverlayIntoView } from './anchored-panel';
 import { closeOnUserScroll } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
+import { ENABLED_MENU_ITEM_SELECTOR } from './ScmContextMenu';
 import type { WorkspaceTab } from './nav-types';
 import {
   acceptPaneDrag,
@@ -82,12 +83,24 @@ export function useTabRename(
 
 /** Tab context menu (Close / Close Others / Close to the Right / Keep Open)
  *  with standard outside-click, Escape, resize, scroll and hardware-back
- *  dismissal, kept on screen by its measured box. */
+ *  dismissal, kept on screen by its measured box. It takes focus on its first
+ *  item; closing it from inside (Escape, Tab or a chosen item: the returned
+ *  close) hands focus back to its tab (`tabButton`), so the next key acts
+ *  from there. */
 export function useTabMenuDismiss(
   tabMenu: TabMenuAnchor | null,
   tabMenuNode: RefObject<HTMLDivElement | null>,
-  setTabMenu: SetTabMenu
-): void {
+  setTabMenu: SetTabMenu,
+  tabButton: (key: string) => HTMLElement | null | undefined,
+  /** A phone's bottom sheet takes its place from the stylesheet, not from its measured box. */
+  sheet: boolean
+): () => void {
+  const closeFromMenu = useCallback(() => {
+    if (tabMenu && tabMenuNode.current?.contains(document.activeElement)) {
+      tabButton(tabMenu.key)?.focus({ preventScroll: true });
+    }
+    setTabMenu(null);
+  }, [tabMenu, tabMenuNode, setTabMenu, tabButton]);
   useEffect(() => {
     if (!tabMenu) return undefined;
     const closeOutside = (event: PointerEvent) => {
@@ -96,28 +109,30 @@ export function useTabMenuDismiss(
       setTabMenu(null);
     };
     const closeMenu = () => setTabMenu(null);
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setTabMenu(null);
+    const closeOnKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' || event.key === 'Tab') closeFromMenu();
     };
     document.addEventListener('pointerdown', closeOutside);
-    document.addEventListener('keydown', closeOnEscape);
+    document.addEventListener('keydown', closeOnKey);
     window.addEventListener('resize', closeMenu);
     const stopScrollDismiss = closeOnUserScroll(closeMenu, (target) => Boolean(tabMenuNode.current?.contains(target)));
+    queueMicrotask(() => tabMenuNode.current?.querySelector<HTMLElement>(ENABLED_MENU_ITEM_SELECTOR)?.focus());
     return () => {
       document.removeEventListener('pointerdown', closeOutside);
-      document.removeEventListener('keydown', closeOnEscape);
+      document.removeEventListener('keydown', closeOnKey);
       window.removeEventListener('resize', closeMenu);
       stopScrollDismiss();
     };
-  }, [tabMenu, tabMenuNode, setTabMenu]);
+  }, [tabMenu, tabMenuNode, setTabMenu, closeFromMenu]);
   // ABB: the context menu closes on hardware back like every other layer.
   useMobileBack(Boolean(tabMenu), () => setTabMenu(null));
   // Menus can anchor hard against the window's right edge; the measured box
   // is what keeps them on screen.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the menu box is re-clamped whenever a menu opens or moves
   useLayoutEffect(() => {
-    clampOverlayIntoView(tabMenuNode.current);
-  }, [tabMenu]);
+    if (!sheet) clampOverlayIntoView(tabMenuNode.current);
+  }, [tabMenu, sheet]);
+  return closeFromMenu;
 }
 
 /** Layout INPUT: the width the tab run may spend — the shell minus the home

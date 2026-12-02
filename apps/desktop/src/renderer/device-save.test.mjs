@@ -7,7 +7,7 @@ import { act } from 'react';
 
 import { NATIVE_FILE_SAVE_MAX_CHUNK_BYTES } from '../shared/native-file-save.ts';
 import { blobFromUrl, FileSaveError, saveBlobWithSink } from './file-download-transfer.ts';
-import { readMediaClip, readMediaStill } from './generated-media-fallback.ts';
+import { readMediaStill } from './generated-media-fallback.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 function nativeSink(overrides = {}) {
@@ -121,23 +121,24 @@ test('"Open image" on a paired browser opens the in-app lightbox, not a blob tab
   assert.deepEqual(opened, []);
 });
 
-test('generated media without a media lane reads a still (and a clip) over RPC', async () => {
+test('generated media without a media lane reads only stills over RPC, never original clips', async () => {
   const reads = [];
   const read = async (id, options) => {
     reads.push([id, options]);
-    return { base64: 'AA==', mime: options.variant === 'original' ? 'video/mp4' : 'image/webp' };
+    return { base64: 'AA==', mime: 'image/webp' };
   };
   assert.equal(await readMediaStill(read, 'a1', 'image'), 'data:image/webp;base64,AA==');
   assert.equal(await readMediaStill(read, 'v1', 'video'), 'data:image/webp;base64,AA==');
+  assert.equal(await readMediaStill(read, 's1', 'audio'), '');
   assert.deepEqual(reads, [
     ['a1', { variant: 'display', allowOriginal: true }],
-    ['v1', { variant: 'thumb' }],
+    ['v1', { variant: 'thumb', allowOriginal: false }],
   ]);
-  // A host that could only return the clip gives no still to draw.
+  // A host that could only return the clip or a downgraded reply gives no still to draw.
   assert.equal(await readMediaStill(async () => ({ base64: 'AA==', mime: 'video/mp4' }), 'v1', 'video'), '');
+  assert.equal(
+    await readMediaStill(async () => ({ base64: 'AA==', mime: 'image/webp', downgraded: true }), 'v1', 'video'),
+    ''
+  );
   assert.equal(await readMediaStill(async () => null, 'a1', 'image'), '');
-  const url = await readMediaClip(read, 'v1');
-  assert.match(url, /^blob:/);
-  URL.revokeObjectURL(url);
-  await assert.rejects(readMediaClip(async () => null, 'v1'));
 });

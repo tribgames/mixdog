@@ -26,15 +26,15 @@ html[data-mixdog-mobile-tabs] .conn-link-stack {
 .conn-link-stack > .mx-toast {
   width: auto;
   max-width: none;
+  /* A narrow window or a long translation moves the buttons under the
+     message instead of squeezing the message to a word per line. */
+  flex-wrap: wrap;
   align-items: center;
   pointer-events: auto;
 }
-.conn-link-banner[data-state="lost"] {
-  box-shadow: inset 3px 0 0 var(--mx-danger);
-}
 .conn-link-copy {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 14em;
   display: grid;
   gap: 4px;
 }
@@ -55,13 +55,14 @@ html[data-mixdog-mobile-tabs] .conn-link-stack {
   overflow-wrap: anywhere;
 }
 .conn-link-actions {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-}
-.conn-link-notice[data-tone="error"] {
-  box-shadow: inset 3px 0 0 var(--mx-danger);
+  margin-left: auto;
 }
 /* The composer takes no input while the server window's link is down. */
 html[data-connection-down] .composer {

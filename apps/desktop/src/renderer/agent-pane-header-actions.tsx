@@ -1,4 +1,5 @@
 import { Plus, Search } from 'lucide-react';
+import type { RefObject } from 'react';
 import { AgentGroupsMenu } from './agent-group-visibility';
 import { AgentPaneAddMenu } from './AgentRoomsSection';
 import type { PaneToggleId, RetainChoice } from './bot-order-store';
@@ -8,6 +9,7 @@ import { t } from './i18n';
  *  "+" is rightmost, as on every page: search, ⋯, +. */
 export function AgentPaneHeaderActions({
   searching,
+  searchButton,
   mixyEmpty,
   onToggleSearch,
   hiddenGroups,
@@ -23,6 +25,8 @@ export function AgentPaneHeaderActions({
   retain: RetainChoice;
   onRetain(choice: RetainChoice): void;
   searching: boolean;
+  /** The Search button, which takes focus back when the search field closes. */
+  searchButton?: RefObject<HTMLButtonElement | null>;
   /** No representative bot yet: "+" creates it. */
   mixyEmpty: boolean;
   onToggleSearch(): void;
@@ -33,6 +37,7 @@ export function AgentPaneHeaderActions({
   return (
     <>
       <button
+        ref={searchButton}
         type="button"
         className="session-panel-action"
         aria-label={t('Search')}

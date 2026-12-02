@@ -17,39 +17,64 @@ export const SESSION_RAIL_DEFAULT_WIDTH = SESSION_RAIL_MIN_WIDTH;
 export const SESSION_RAIL_MAX_WIDTH = 560;
 /** The panel's two 4px edges beside its width (session-rail.css). */
 export const SESSION_RAIL_GAP = 8;
+/** What the tab strip keeps left of a floating panel: its new task slot
+ *  (04-workspace-tabs.css .workspace-tab-new) and its end buttons' zone, the
+ *  panel's toggle among them (22-markdown.css .workspace-tabs-trailing). */
+export const SESSION_RAIL_STRIP_CONTROLS_WIDTH = 30 + 116;
 
 export function clampSessionRailWidth(width: number): number {
   const value = Number.isFinite(width) ? width : SESSION_RAIL_DEFAULT_WIDTH;
   return Math.round(Math.max(SESSION_RAIL_MIN_WIDTH, Math.min(SESSION_RAIL_MAX_WIDTH, value)));
 }
 
-export type SessionRailFit = { width: number; reserve: number; presentation: PaneSidePresentation };
+export type SessionRailFit = {
+  width: number;
+  reserve: number;
+  presentation: PaneSidePresentation;
+  composerReserve: number;
+};
 
 /** The panel in a pane cell `cellWidth` wide (the cell's width, not the
  *  window's), on the ladder every side-dock surface takes, with the same room
  *  and floor (paneSidePresentation): its `width`, the `reserve` the
- *  conversation gives up on its right for it, and its `presentation`. Beside
- *  the conversation while the conversation keeps its floor: the panel takes
- *  what the conversation leaves it there, never under its own minimum, which
- *  its rows need and which is above the ladder's floor. Beside it, the
- *  conversation gives up the panel's whole band at every pane width, so its
- *  column is centred between the pane's left edge and the panel's. Without
- *  that room it floats over the conversation at its own width, and in a pane
- *  too narrow for that it takes all of it. */
+ *  conversation gives up on its right for it, its `presentation`, and the
+ *  `composerReserve` the composer alone gives up. Beside the conversation
+ *  while the conversation keeps its floor: the panel takes what the
+ *  conversation leaves it there, never under its own minimum, which its rows
+ *  need and which is above the ladder's floor. Beside it, the conversation
+ *  gives up the panel's whole band at every pane width, so its column is
+ *  centred between the pane's left edge and the panel's. Without that room it
+ *  floats over the conversation at its own width, from the pane's top, short
+ *  of the tab strip's controls, which end at its edge: the composer then gives
+ *  up the band, so its input and send button end at the panel's edge, while
+ *  what is left beside the panel still holds a column (the ladder's floor); in
+ *  a narrower pane it keeps its whole row under the panel, where it still
+ *  takes typing. In a pane too narrow for floating, or for the strip's
+ *  controls beside the panel at its minimum, the panel takes all of it. */
 export function sessionRailFit({ cellWidth, railPref }: { cellWidth: number; railPref: number }): SessionRailFit {
-  const { presentation, avail } = paneSidePresentation({
+  const { presentation } = paneSidePresentation({
     cellWidth,
     room: paneSideRoom(cellWidth, PANE_SIDE_DOCK_SHEET_FRAME_WIDTH),
     columnMin: PANE_SIDE_DOCK_MIN_WIDTH,
     inlineFloor: PANE_SIDE_DOCK_MIN_WIDTH,
   });
-  if (presentation === 'full') return { width: Math.max(0, cellWidth - SESSION_RAIL_GAP), reserve: 0, presentation };
+  const floatRoom = cellWidth - SESSION_RAIL_STRIP_CONTROLS_WIDTH - SESSION_RAIL_GAP;
+  if (presentation === 'full' || (presentation === 'overlay' && floatRoom < SESSION_RAIL_MIN_WIDTH)) {
+    return { width: Math.max(0, cellWidth - SESSION_RAIL_GAP), reserve: 0, presentation: 'full', composerReserve: 0 };
+  }
   const pref = clampSessionRailWidth(railPref);
   if (presentation === 'overlay') {
-    return { width: Math.max(SESSION_RAIL_MIN_WIDTH, Math.min(pref, avail)), reserve: 0, presentation };
+    const width = Math.min(pref, floatRoom);
+    const band = width + SESSION_RAIL_GAP;
+    return {
+      width,
+      reserve: 0,
+      presentation,
+      composerReserve: cellWidth - band >= PANE_SIDE_DOCK_MIN_WIDTH ? band : 0,
+    };
   }
   const width = Math.max(SESSION_RAIL_MIN_WIDTH, Math.min(pref, paneSideRoom(cellWidth, SESSION_RAIL_GAP)));
-  return { width, reserve: width + SESSION_RAIL_GAP, presentation };
+  return { width, reserve: width + SESSION_RAIL_GAP, presentation, composerReserve: 0 };
 }
 
 // ── The one width every pane's panel takes, live ─────────────────────────

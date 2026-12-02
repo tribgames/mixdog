@@ -14,6 +14,7 @@ import { type DesktopNotice, readDesktopNotice } from '../shared/desktop-notice'
 import { useSectionEntries } from './section-store';
 import { customProviderDisplayNames } from './model-catalog';
 import { readSidebarReference } from './sidebar-reference-cache';
+import { Button } from './ui/primitives';
 
 function toastTitle(tone: string): string {
   if (tone === 'success') return t('Completed');
@@ -368,6 +369,11 @@ export function DesktopToastRegion({
           if (entry.ids.includes('host:desktop-bridge')) onDismissBridgeError();
         };
         const ToastGlyph = entry.tone === 'success' ? Check : Sparkles;
+        const action = entry.action;
+        const runAction = () => {
+          dismiss();
+          action?.run();
+        };
         return (
           <article className="mx-toast" data-tone={entry.tone} key={entry.key}>
             {entry.tone === 'error' ? (
@@ -376,15 +382,9 @@ export function DesktopToastRegion({
                 count={entry.count}
                 summary={entry.headline ? entry.text : undefined}
                 action={
-                  entry.action ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        dismiss();
-                        entry.action?.run();
-                      }}
-                    >
-                      {entry.action.label}
+                  action ? (
+                    <button type="button" onClick={runAction}>
+                      {action.label}
                     </button>
                   ) : undefined
                 }
@@ -397,6 +397,11 @@ export function DesktopToastRegion({
                   <b>{toastTitle(entry.tone)}</b>
                   <span>{entry.text}</span>
                 </span>
+                {action ? (
+                  <Button className="mx-toast-action" onClick={runAction}>
+                    {action.label}
+                  </Button>
+                ) : null}
                 <button
                   type="button"
                   className="mx-toast-close"

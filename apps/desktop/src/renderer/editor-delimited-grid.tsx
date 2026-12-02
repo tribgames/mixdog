@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ClipboardEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { DataGrid, type Column, type DataGridHandle } from 'react-data-grid';
 import 'react-data-grid/lib/styles.css';
 import {
@@ -23,6 +24,7 @@ import {
 } from './editor-delimited';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 
 type Row = string[];
 interface Loaded {
@@ -295,8 +297,8 @@ function GridNotices({
   );
 }
 
-/** Row/column context menu at the pointer; pointerdown elsewhere, Escape or a
- *  window blur dismisses it. */
+/** Row/column context menu at the pointer (a bottom sheet on a phone);
+ *  pointerdown elsewhere, Escape or a window blur dismisses it. */
 function GridContextMenu({
   menu,
   items,
@@ -307,6 +309,7 @@ function GridContextMenu({
   onClose(): void;
 }) {
   useMobileBack(true, onClose);
+  const sheet = usePhoneSheet(true, onClose);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
     window.addEventListener('pointerdown', onClose);
@@ -318,13 +321,19 @@ function GridContextMenu({
       window.removeEventListener('blur', onClose);
     };
   }, [onClose]);
-  return (
+  const panel = (
     <div
       className="editor-table-menu"
       role="menu"
-      style={{ left: Math.min(menu.x, window.innerWidth - 190), top: Math.min(menu.y, window.innerHeight - 180) }}
+      data-phone-sheet={sheet ? '' : undefined}
+      style={
+        sheet
+          ? undefined
+          : { left: Math.min(menu.x, window.innerWidth - 190), top: Math.min(menu.y, window.innerHeight - 180) }
+      }
       onPointerDown={(event) => event.stopPropagation()}
     >
+      {sheet && <PhoneSheetHead />}
       {items.map((item) => (
         <button
           key={item.label}
@@ -341,6 +350,8 @@ function GridContextMenu({
       ))}
     </div>
   );
+  // The grid sits inside its pane: a sheet goes to the body to span the screen.
+  return sheet ? createPortal(panel, document.body) : panel;
 }
 
 /** Editable spreadsheet of a CSV/TSV file; row 0 of the file is the sticky

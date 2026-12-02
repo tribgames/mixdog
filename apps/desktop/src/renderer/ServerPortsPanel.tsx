@@ -287,7 +287,8 @@ export function ServerPortsPanel({ active }: { active: boolean }) {
     void Promise.resolve(forwardServerPort(port)).catch((reason: unknown) => setError(serverPortErrorText(reason)));
   };
   const dismiss = (port: number) => {
-    void Promise.resolve(dismissServerPort(port)).catch(() => undefined);
+    setError('');
+    void Promise.resolve(dismissServerPort(port)).catch((reason: unknown) => setError(serverPortErrorText(reason)));
   };
   const detected = view.detected ?? [];
   return (

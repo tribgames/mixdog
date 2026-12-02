@@ -1,7 +1,6 @@
 import { emptyStateHost } from './empty-state-host';
 import { useEffect, useRef, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
 import type { DesktopModelSelection } from '../shared/contract';
 import type { CommandSurface as CommandSurfaceName, SettingsSection } from './slash-commands';
 import { ErrorNotice } from './ErrorNotice';
@@ -18,6 +17,7 @@ import { commandSurfaceDisplaySnapshot } from './command-surface-state';
 import { ContextReading } from './ContextBody';
 import { UsageModeTabs } from './UsageSurface';
 import { usageRequestsSupported, useUsageSurfaceMode } from './usage-surface-mode';
+import { DialogCloseGlyphs } from './ui/primitives';
 import './settings/settings.css';
 
 export function commandSurfaceTitle(surface: CommandSurfaceName): string {
@@ -184,7 +184,7 @@ export function CommandSurface({
                 onClick={onClose}
                 aria-label={t('Close {{title}}', { title })}
               >
-                <X size={16} />
+                <DialogCloseGlyphs />
               </button>
             </div>
           </header>

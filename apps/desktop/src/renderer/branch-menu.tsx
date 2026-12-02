@@ -19,9 +19,11 @@ import { t } from './i18n';
 import { scrimDismiss } from './scrim-dismiss';
 import { BranchRowActions } from './branch-row-actions';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { IslandPanelFoot, IslandPanelHead, TidyButton } from './IslandPanelFoot';
 import { ProgressSpinner } from './ProgressSpinner';
 import { containDialogTab, PaneDialogLayer } from './sidebar-dialog';
+import { DialogBackButton } from './ui/primitives';
 import { useSurfaceActive } from './surface-activity';
 import { touchPrimaryPointer } from './surface-input-focus';
 import { clampOverlayIntoView } from './anchored-panel';
@@ -436,6 +438,7 @@ export function BranchNameDialog({
         onKeyDown={containDialogTab}
       >
         <header>
+          <DialogBackButton onClick={close} disabled={busy} />
           <h2 id={titleId}>{t('New branch')}</h2>
         </header>
         <form
@@ -929,6 +932,7 @@ function CreateBranchButton({
 function BranchMenuFoot({
   contents,
   actions,
+  pruneAtEnd = true,
   onCreate,
 }: {
   contents: Pick<
@@ -936,10 +940,12 @@ function BranchMenuFoot({
     'busy' | 'locked' | 'intent' | 'pending' | 'worktreeUnavailable' | 'onPickWorktree' | 'management'
   >;
   actions?: ReactNode;
+  /** Clean up ends the foot; a phone sheet holds it in its head instead (BranchSheetHead). */
+  pruneAtEnd?: boolean;
   onCreate(): void;
 }) {
   const disabled = contents.busy || Boolean(contents.locked);
-  const prune = contents.management?.prune;
+  const prune = pruneAtEnd ? contents.management?.prune : undefined;
   return (
     <IslandPanelFoot
       className="branch-menu-foot"
@@ -998,12 +1004,30 @@ function useOneLineFoot(panel: RefObject<HTMLElement | null>) {
   });
 }
 
+/** A phone's branch sheet leads with its name and holds Clean up at the head's end, leaving the foot to the two ways
+ *  to start a branch. */
+function BranchSheetHead({ contents }: { contents: Pick<BranchMenuContentsProps, 'busy' | 'management'> }) {
+  const prune = contents.management?.prune;
+  return (
+    <PhoneSheetHead title={t('Select branch')}>
+      {prune && (
+        <PruneWorktreesButton
+          busy={contents.busy}
+          empty={contents.management?.nothingToClean === true}
+          onPrune={prune}
+        />
+      )}
+    </PhoneSheetHead>
+  );
+}
+
 /** The New Task chip's popup: search · branches, then "New branch" ·
  *  "New worktree" · "Clean up". */
 function BranchMenuPanel({
   panel,
   panelId,
   position,
+  sheet,
   onCreateBranch,
   onEscape,
   ...contents
@@ -1011,6 +1035,8 @@ function BranchMenuPanel({
   panel: RefObject<HTMLDivElement | null>;
   panelId: string;
   position: CSSProperties;
+  /** A phone's bottom sheet (usePhoneSheet) in place of the popup over the chip. */
+  sheet: boolean;
   onCreateBranch(): void;
   onEscape(): void;
 }) {
@@ -1018,8 +1044,8 @@ function BranchMenuPanel({
   // placement assumed: pull it back inside the visible viewport once measured.
   // biome-ignore lint/correctness/useExhaustiveDependencies: position is the trigger; the effect reads the DOM it produced
   useLayoutEffect(() => {
-    clampOverlayIntoView(panel.current);
-  }, [position, panel]);
+    if (!sheet) clampOverlayIntoView(panel.current);
+  }, [position, panel, sheet]);
   useOneLineFoot(panel);
   return (
     <div
@@ -1028,11 +1054,13 @@ function BranchMenuPanel({
       className="branch-menu"
       role="dialog"
       aria-label={t('Branch and worktree')}
-      style={position}
+      style={sheet ? undefined : position}
+      data-phone-sheet={sheet ? 'tall' : undefined}
       onKeyDown={(event) => moveMenuFocus(event, panel.current, onEscape)}
     >
+      {sheet && <BranchSheetHead contents={contents} />}
       <BranchMenuContents {...contents} autoFocusSearch={!touchPrimaryPointer()} onCreateFromSearch={onCreateBranch} />
-      <BranchMenuFoot contents={contents} onCreate={onCreateBranch} />
+      <BranchMenuFoot contents={contents} pruneAtEnd={!sheet} onCreate={onCreateBranch} />
     </div>
   );
 }
@@ -1048,6 +1076,7 @@ export function BranchIslandPanel({
   title,
   meta = '',
   worktreeActions,
+  sheet = false,
   onCreateBranch,
   onClose,
   ...contents
@@ -1057,6 +1086,8 @@ export function BranchIslandPanel({
   /** The header chip: the branch glyph and name. No header without it (a
    *  popup under a row that names the branch). */
   title?: ReactNode;
+  /** Hosted as a phone's bottom sheet (BranchTabHost `sheet`): the sheet's head leads it. */
+  sheet?: boolean;
   /** The branch's status beside the chip, muted ("Modified 3 · ↑2"). */
   meta?: ReactNode;
   worktreeActions?: ReactNode;
@@ -1080,7 +1111,11 @@ export function BranchIslandPanel({
       data-locked={contents.locked || undefined}
       onKeyDown={(event) => moveMenuFocus(event, panel.current, onClose)}
     >
-      {title && <IslandPanelHead chip={title} meta={meta} onClose={onClose} />}
+      {sheet ? (
+        <BranchSheetHead contents={contents} />
+      ) : (
+        title && <IslandPanelHead chip={title} meta={meta} onClose={onClose} />
+      )}
       <div className="composer-island-pbody branch-menu-body">
         <BranchMenuContents
           {...contents}
@@ -1089,7 +1124,7 @@ export function BranchIslandPanel({
           onCreateFromSearch={worktreeActions ? undefined : onCreateBranch}
         />
       </div>
-      <BranchMenuFoot contents={contents} actions={worktreeActions} onCreate={onCreateBranch} />
+      <BranchMenuFoot contents={contents} actions={worktreeActions} pruneAtEnd={!sheet} onCreate={onCreateBranch} />
     </section>
   );
 }
@@ -1286,10 +1321,13 @@ export function startNewBranch({
  *  React), and the dialogs it opens over itself. */
 export function BranchTabHost({
   anchor,
+  sheet = false,
   onClose,
   children,
 }: {
   anchor: RefObject<HTMLElement | null>;
+  /** A phone's bottom sheet (usePhoneSheet) in place of the popup under the row. */
+  sheet?: boolean;
   onClose(): void;
   children: ReactNode;
 }) {
@@ -1323,7 +1361,8 @@ export function BranchTabHost({
     <div
       ref={host}
       className="branch-tab-host"
-      style={style}
+      style={sheet ? undefined : style}
+      data-phone-sheet={sheet ? 'tall' : undefined}
       onPointerDownCapture={(event) => insidePresses.current.add(event.nativeEvent)}
     >
       {children}
@@ -1375,6 +1414,7 @@ export function BranchMenuLayer({
   close(): void;
 }) {
   const { busy, pending, pickWorktree, pickRow, createBranch, carry } = actions;
+  const sheet = usePhoneSheet(visible && !namingBranch, close);
   const closeToTrigger = () => {
     close();
     trigger.current?.focus();
@@ -1411,12 +1451,12 @@ export function BranchMenuLayer({
             onClose={close}
           />
         ) : hosted ? (
-          <BranchTabHost anchor={trigger} onClose={close}>
-            <BranchIslandPanel {...contents} panel={panel} onClose={closeToTrigger} />
+          <BranchTabHost anchor={trigger} sheet={sheet} onClose={close}>
+            <BranchIslandPanel {...contents} panel={panel} sheet={sheet} onClose={closeToTrigger} />
           </BranchTabHost>
         ) : (
           createPortal(
-            <BranchMenuPanel {...contents} panel={panel} position={position} onEscape={closeToTrigger} />,
+            <BranchMenuPanel {...contents} panel={panel} position={position} sheet={sheet} onEscape={closeToTrigger} />,
             document.body
           )
         ))}

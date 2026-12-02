@@ -1726,7 +1726,9 @@ html[data-mixdog-mobile-tabs]
     inset 2px 0 0 color-mix(in srgb, var(--mx-success) 55%, transparent),
     inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
 }
-@media (max-width: 560px) {
+/* By the conversation's own width, not the window's: a split pane or an open
+   side panel narrows it in a wide window too. */
+@container chat-pane (max-width: 560px) {
   .tool-activity-replacement {
     grid-template-columns: minmax(0, 1fr);
   }

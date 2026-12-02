@@ -2,6 +2,7 @@ import { Info, Plus } from 'lucide-react';
 import { SidebarUsageMenu } from './SidebarUsageMenu';
 import { useEffect, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react';
 import { invalidateSidebarReferenceForMutation } from './sidebar-reference-cache';
+import { showErrorToast } from './desktop-toasts';
 
 import { PaneSurfaceGate } from './PaneSurfaceGate';
 import { InitialSurface } from './InitialSurface';
@@ -218,7 +219,7 @@ function useCreditSwitch(api: UsageApi | undefined) {
       invalidateSidebarReferenceForMutation('updateProviderAccounts');
       await refreshUsageDashboard(api, { force: true });
     } catch (cause) {
-      console.error('Provider credits toggle failed:', cause);
+      showErrorToast(t('Could not save the setting.'), cause);
     }
     setCreditSwitch((current) => {
       const { [provider]: _settled, ...rest } = current;
@@ -557,6 +558,22 @@ export function SidebarUsage({
               );
             })}
           </div>
+          {/* Every provider comes back as a row, connected or not: no row at all is a read that failed. */}
+          {rowsPresent && !anyConnected && (
+            <div className="utility-dock-empty mx-empty-state">
+              <span>{t('No usage limits to show')}</span>
+              {onAddProviders && (
+                <button type="button" className="mx-button is-md" onClick={onAddProviders}>
+                  {t('Connect a provider')}
+                </button>
+              )}
+            </div>
+          )}
+          {!rowsPresent && snapshot.status === 'unavailable' && (
+            <div className="utility-dock-empty mx-empty-state">
+              <span>{t("Couldn't load usage.")}</span>
+            </div>
+          )}
           {reset.notice && (
             <p className="sidebar-usage-reset-notice" role="status">
               {reset.notice}

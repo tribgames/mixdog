@@ -1101,8 +1101,19 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
 .utility-dock .agent-chat-row[data-kind="contact"] .agent-contact-aside > .agent-chat-status[data-kind="error"] {
   background: var(--mx-danger);
 }
-/* A group room's member count beside its name, quiet. */
+/* A group room's member count beside its name, quiet; a long name ellipsizes
+   before it, so the count always shows. */
+.utility-dock .agent-room-title {
+  display: flex;
+  align-items: baseline;
+}
+.utility-dock .agent-room-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .utility-dock .agent-room-member-count {
+  flex: none;
   margin-left: 4px;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
@@ -2033,11 +2044,6 @@ html[data-mixdog-mobile-tabs]
    4px rhythm; only the trailing item sits on the trailing centerline. */
 .session-panel-header-actions > .row-overflow:not(:last-child) .row-overflow-trigger {
   margin-right: 0;
-}
-.row-overflow-menu button[data-action-id$="-order-label"]:disabled {
-  color: var(--mx-text-muted);
-  opacity: 1;
-  cursor: default;
 }
 .project-group-more .session-row-copy b {
   color: var(--mx-text-muted);

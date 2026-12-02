@@ -250,3 +250,68 @@ export function localizeErrorRecovery(presentation: {
 export function localizeErrorCopy(text: string): string {
   return copy.get(text)?.() ?? localizedFailureHeadline(text);
 }
+
+const DREAMINA_OVER_LIMIT_WITH_COST_RE =
+  /^This (generation|promotion|rework) costs up to (\d+) credits, above the limit of (\d+) credits per generation\. Nothing was spent\. Raise the limit in (?:Extensions|Settings) → Connectors → Dreamina\.$/;
+const DREAMINA_OVER_LIMIT_RE =
+  /^This (generation|promotion|rework) costs more than the limit of (\d+) credits per generation\. Nothing was spent\. Raise the limit in (?:Extensions|Settings) → Connectors → Dreamina\.$/;
+const DREAMINA_TRANSPARENT_OVER_LIMIT_RE =
+  /^This transparent generation costs up to (\d+) credits plus background removal, which leaves no room under the limit of (\d+) credits per generation\. Nothing was spent\. Raise the limit in (?:Extensions|Settings) → Connectors → Dreamina\.$/;
+
+/** Dreamina's per-run credit-limit refusal (check_credit_limit / credit_limit_failure) in the UI language;
+ *  null for any other failure. */
+export function localizeDreaminaCreditLimitError(details: string): { summary: string; recovery: string } | null {
+  const text = details
+    .replace(/^(?:Error invoking remote method ['"][^'"]+['"]:\s*)?(?:Error:\s*)?/i, '')
+    .trim();
+  const recovery = () => t('Raise the limit in Extensions → Connectors → Dreamina.');
+  const withCost = DREAMINA_OVER_LIMIT_WITH_COST_RE.exec(text);
+  if (withCost) {
+    const [, subject, cost, limit] = withCost;
+    if (subject === 'promotion') {
+      return {
+        summary: t('Full render up to {{cost}} credits (limit {{limit}}). Nothing spent.', { cost, limit }),
+        recovery: recovery(),
+      };
+    }
+    if (subject === 'rework') {
+      return {
+        summary: t('Edit up to {{cost}} credits (limit {{limit}}). Nothing spent.', { cost, limit }),
+        recovery: recovery(),
+      };
+    }
+    return {
+      summary: t('Up to {{cost}} credits (limit {{limit}}). Nothing spent.', { cost, limit }),
+      recovery: recovery(),
+    };
+  }
+  const overLimit = DREAMINA_OVER_LIMIT_RE.exec(text);
+  if (overLimit) {
+    const [, subject, limit] = overLimit;
+    if (subject === 'promotion') {
+      return {
+        summary: t('Full render over {{limit}}-credit limit. Nothing spent.', { limit }),
+        recovery: recovery(),
+      };
+    }
+    if (subject === 'rework') {
+      return {
+        summary: t('Edit over {{limit}}-credit limit. Nothing spent.', { limit }),
+        recovery: recovery(),
+      };
+    }
+    return {
+      summary: t('Over {{limit}}-credit limit. Nothing spent.', { limit }),
+      recovery: recovery(),
+    };
+  }
+  const transparent = DREAMINA_TRANSPARENT_OVER_LIMIT_RE.exec(text);
+  if (transparent) {
+    const [, cost, limit] = transparent;
+    return {
+      summary: t('Up to {{cost}} credits + cutout (limit {{limit}}). Nothing spent.', { cost, limit }),
+      recovery: recovery(),
+    };
+  }
+  return null;
+}

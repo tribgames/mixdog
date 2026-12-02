@@ -17,6 +17,7 @@ import { sideFileKey, type PaneSideDockFile } from './side-file-tabs';
 import { EditorViewSwitch, type EditorViewControls } from './editor-view-switch';
 import { DockHeaderRow, type DockAction } from './pane-dock-chrome';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { useZoomBarVisible, zoomBarAction } from './zoom-bar-pref';
 import { markTabStripFades, scrollTabStripByWheel, useTabStripFades } from './tab-strip-fades';
@@ -166,6 +167,7 @@ function SideFileTabMenu({
 }) {
   const menu = useRef<HTMLDivElement | null>(null);
   useMobileBack(true, onDismiss);
+  const sheet = usePhoneSheet(true, onDismiss);
   useEffect(() => {
     menu.current?.querySelector<HTMLButtonElement>('button')?.focus();
     const dismiss = (event: PointerEvent) => {
@@ -187,7 +189,15 @@ function SideFileTabMenu({
     run();
   };
   return createPortal(
-    <div ref={menu} className="dock-header-menu" role="menu" aria-label={t('File tab')} style={{ left: x, top: y }}>
+    <div
+      ref={menu}
+      className="dock-header-menu"
+      role="menu"
+      aria-label={t('File tab')}
+      data-phone-sheet={sheet ? '' : undefined}
+      style={sheet ? undefined : { left: x, top: y }}
+    >
+      {sheet && <PhoneSheetHead title={t('File tab')} />}
       {preview && (
         <button type="button" role="menuitem" onClick={choose(onKeepOpen)}>
           <span className="dock-header-menu-glyph" />

@@ -705,8 +705,23 @@ async function mountControlledResize(t) {
     Object.defineProperty(event, 'pointerId', { value: 1 });
     handle.dispatchEvent(event);
   };
-  return { calls, fire };
+  return { calls, fire, handle, window };
 }
+
+test('the resize edge is a focusable separator the arrow keys move: the arrow away from the panel widens it', async (t) => {
+  const { calls, handle, window } = await mountControlledResize(t);
+  assert.equal(handle.tabIndex, 0);
+  const press = (key) =>
+    handle.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  await act(async () => {
+    press('ArrowLeft');
+    press('ArrowRight');
+  });
+  assert.deepEqual(calls, [
+    [416, 'commit'],
+    [384, 'commit'],
+  ]);
+});
 
 test('a controlled resize aborted by pointercancel reports preview then cancel', async (t) => {
   const { calls, fire } = await mountControlledResize(t);

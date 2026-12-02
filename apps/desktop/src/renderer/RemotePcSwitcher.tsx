@@ -1,12 +1,16 @@
 import { Check, ChevronDown, ExternalLink, Monitor, Plus, SlidersHorizontal, Terminal } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 
 import type { DesktopRemoteHost, DesktopSshHost } from '../shared/contract';
 import { nativeAppInfo } from '../shared/native-app';
 import { remoteWindowInfo, remoteWindowSwitcher } from '../shared/remote-window';
 import { t } from './i18n';
+import { useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { OPEN_CONNECTION_SETTINGS_EVENT } from './remote-claim-events';
+import { ENABLED_MENU_ITEM_SELECTOR, moveMenuItemFocus } from './ScmContextMenu';
 import {
   type ConnectionDialogRequest,
   requestConnectionDialog,
@@ -321,16 +325,49 @@ function PcMenuItems({
 }
 
 /** Top of the phone session drawer: the PC being driven with its link state;
- *  with several saved PCs, tapping opens the PC list. */
-export function RemotePcCard() {
+ *  with several saved PCs, tapping opens the PC list, which a tap outside it
+ *  closes and which goes with the drawer. The list takes focus on its first
+ *  item and moves with the arrow keys; Escape and Tab hand focus back. */
+export function RemotePcCard({ drawerOpen }: { drawerOpen: boolean }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!drawerOpen) setOpen(false);
+  }, [drawerOpen]);
+  useEffect(() => {
+    if (open) menu.current?.querySelector<HTMLElement>(ENABLED_MENU_ITEM_SELECTOR)?.focus({ preventScroll: true });
+  }, [open]);
+  useMenuDismiss({ open, close: () => setOpen(false), trigger, panels: () => [menu.current] });
   useMobileBack(open, () => setOpen(false));
+  const sheet = usePhoneSheet(open, () => setOpen(false));
   const { remote, pcs, others, name, connected, connectAnother, switchTo } = useRemotePcs(open);
   if (!remote) return null;
   const connectFromMenu = (): void => {
     setOpen(false);
     connectAnother();
   };
+  const pcMenu = (
+    <div
+      ref={menu}
+      className="remote-pc-card-menu"
+      role="menu"
+      data-phone-sheet={sheet ? '' : undefined}
+      onKeyDown={moveMenuItemFocus}
+    >
+      {sheet && <PhoneSheetHead title={t('Switch PC')} />}
+      <PcMenuItems
+        pcs={pcs}
+        onSwitch={(pc) => {
+          setOpen(false);
+          switchTo(pc);
+        }}
+        onOpenPc={connectFromMenu}
+        onConnectDevice={connectFromMenu}
+        onSettings={connectFromMenu}
+      />
+    </div>
+  );
   const head = (
     <>
       <span className="remote-pc-card-name">
@@ -348,6 +385,7 @@ export function RemotePcCard() {
         </div>
       ) : (
         <button
+          ref={trigger}
           type="button"
           className="remote-pc-card-head"
           aria-haspopup="menu"
@@ -357,20 +395,8 @@ export function RemotePcCard() {
           {head}
         </button>
       )}
-      {open && (
-        <div className="remote-pc-card-menu" role="menu">
-          <PcMenuItems
-            pcs={pcs}
-            onSwitch={(pc) => {
-              setOpen(false);
-              switchTo(pc);
-            }}
-            onOpenPc={connectFromMenu}
-            onConnectDevice={connectFromMenu}
-            onSettings={connectFromMenu}
-          />
-        </div>
-      )}
+      {/* The drawer slides by a transform, which would pin a fixed sheet to the drawer: the sheet goes to the body. */}
+      {open && (sheet ? createPortal(pcMenu, document.body) : pcMenu)}
     </div>
   );
 }

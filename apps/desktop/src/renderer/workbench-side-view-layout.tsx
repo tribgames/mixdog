@@ -685,6 +685,19 @@ function useRetainedRoots(
   return retainedRoots;
 }
 
+/** One arrow press on a resize edge, as the session sidebar's and the session panel's edges move. */
+const WIDTH_STEP = 16;
+
+/** The resize edge's keys: the arrow away from the panel's outer edge widens
+ *  it, the other narrows it; Home and End go to the least and the most. */
+function sidePanelWidthForKey(key: string, side: WorkbenchSide, width: number, min: number, max: number) {
+  if (key === (side === 'left' ? 'ArrowRight' : 'ArrowLeft')) return width + WIDTH_STEP;
+  if (key === (side === 'left' ? 'ArrowLeft' : 'ArrowRight')) return width - WIDTH_STEP;
+  if (key === 'Home') return min;
+  if (key === 'End') return max;
+  return null;
+}
+
 export function useSidePanelWidth({
   side,
   widthStorageKey,
@@ -729,6 +742,19 @@ export function useSidePanelWidth({
     }
     setWidth(value);
   };
+  const commitWidth = (value: number) => {
+    const next = Math.max(widthMin, Math.min(widthMax, value));
+    if (onWidthDrag) {
+      onWidthDrag(next, 'commit');
+      return;
+    }
+    setWidth(next);
+    try {
+      window.localStorage.setItem(widthKey, String(next));
+    } catch {
+      // A width that cannot persist only resets on the next launch.
+    }
+  };
   const resizeGesture = useResizeGesture((commit) => {
     cancelLayoutFrame(previewFrameKey.current);
     frameScheduled.current = false;
@@ -749,16 +775,7 @@ export function useSidePanelWidth({
       else setWidth(start.width);
       return;
     }
-    if (onWidthDrag) {
-      onWidthDrag(pending, 'commit');
-      return;
-    }
-    setWidth(pending);
-    try {
-      window.localStorage.setItem(widthKey, String(pending));
-    } catch {
-      // A width that cannot persist only resets on the next launch.
-    }
+    commitWidth(pending);
   });
   const resizeHandleProps = {
     onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
@@ -791,7 +808,7 @@ export function useSidePanelWidth({
     },
     ...resizeGesture.handlers,
   };
-  return { effectiveWidth, widthMin, widthMax, resizeHandleProps };
+  return { effectiveWidth, widthMin, widthMax, resizeHandleProps, commitWidth };
 }
 
 export function WorkbenchSidePanel({
@@ -827,7 +844,7 @@ export function WorkbenchSidePanel({
   const [splitSizesByKey, setSplitSizesByKey] = useState<Record<string, number[]>>({});
   const splitSizes = splitSizesByKey[splitKey] ?? readSideSplitSizes(splitKey, selectedGroup.length);
   const panelRef = useRef<HTMLElement | null>(null);
-  const { effectiveWidth, widthMin, widthMax, resizeHandleProps } = useSidePanelWidth({
+  const { effectiveWidth, widthMin, widthMax, resizeHandleProps, commitWidth } = useSidePanelWidth({
     side,
     widthStorageKey,
     widthRange,
@@ -881,11 +898,23 @@ export function WorkbenchSidePanel({
       }
     >
       {resizable && (
-        // biome-ignore lint/a11y/useSemanticElements: a draggable resize handle, not a thematic break; <hr> brings its own border and margins.
+        // biome-ignore lint/a11y/useSemanticElements: a focusable, draggable resize handle, not a thematic break; <hr> brings its own border and margins.
         <div
           className="workbench-side-panel-resize"
           role="separator"
+          tabIndex={0}
+          aria-label={side === 'left' ? t('Resize session sidebar') : t('Resize utility panel')}
           aria-orientation="vertical"
+          aria-valuemin={widthMin}
+          aria-valuemax={widthMax}
+          aria-valuenow={effectiveWidth}
+          aria-valuetext={t('{{width}} pixels', { width: effectiveWidth })}
+          onKeyDown={(event) => {
+            const next = sidePanelWidthForKey(event.key, side, effectiveWidth, widthMin, widthMax);
+            if (next === null) return;
+            event.preventDefault();
+            commitWidth(next);
+          }}
           {...resizeHandleProps}
         />
       )}

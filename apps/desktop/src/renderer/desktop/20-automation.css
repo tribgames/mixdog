@@ -439,11 +439,11 @@
 }
 /* A straight 1px rule: a box-shadow inset on the button follows its rounded
    corners and curls at the ends. */
-.row-overflow-menu button.menu-separator {
+.row-overflow-menu .menu-separator {
   position: relative;
   margin-top: 5px;
 }
-.row-overflow-menu button.menu-separator::before {
+.row-overflow-menu .menu-separator::before {
   content: "";
   position: absolute;
   top: -3px;
@@ -468,6 +468,21 @@
   width: var(--mx-icon-md);
   height: var(--mx-icon-md);
   stroke-width: 1.75px;
+}
+/* A group's name over its choices: smaller and quieter than any choice, on
+   the choices' label edge, and never a target. */
+.row-overflow-menu > .row-overflow-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 2px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-semibold);
+  line-height: var(--mx-line-meta);
+}
+.row-overflow-heading > .row-overflow-check {
+  height: auto;
 }
 .row-overflow-menu button:is([role="menuitemcheckbox"], [role="menuitemradio"])[aria-checked="false"] {
   color: var(--mx-text-muted);

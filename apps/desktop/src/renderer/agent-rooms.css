@@ -316,10 +316,13 @@ html[data-mixdog-mobile-tabs] .agent-room-picks {
   text-align: left;
   cursor: pointer;
 }
-.agent-room-pick:hover,
-.agent-room-pick:focus-visible {
+.agent-room-pick:hover {
   background: var(--mx-hover);
+}
+/* Focus is the list's ring, so a focused bot never reads as picked. */
+.agent-room-pick:focus-visible {
   outline: none;
+  box-shadow: var(--mx-list-focus-ring);
 }
 .agent-room-pick[aria-pressed="true"] {
   background: var(--mx-hover);

@@ -6,6 +6,7 @@ import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immedia
 import { t } from './i18n';
 import { closeOnUserScroll, useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { captureRowMenuAnchor, positionRowMenu, useRowMenuClamp } from './row-menu-geometry';
 import type { UsageRailBars, UsageRailSlots } from './SidebarUsage';
 
@@ -15,21 +16,41 @@ function RadioItem({
   checked,
   disabled,
   label,
+  hint,
+  twoLine,
   attrs,
   onSelect,
 }: {
   checked: boolean;
   disabled: boolean;
   label: string;
+  /** The choice's tooltip, and its second line where `twoLine` (a phone sheet). */
+  hint?: string;
+  twoLine: boolean;
   attrs: Record<string, string>;
   onSelect(): void;
 }) {
   return (
-    <button type="button" role="menuitemradio" aria-checked={checked} disabled={disabled} {...attrs} onClick={onSelect}>
+    <button
+      type="button"
+      role="menuitemradio"
+      aria-checked={checked}
+      disabled={disabled}
+      data-tooltip={hint}
+      {...attrs}
+      onClick={onSelect}
+    >
       <span className="row-overflow-check" aria-hidden="true">
         {checked && <Check size={14} />}
       </span>
-      <span className="row-overflow-label">{label}</span>
+      {hint && twoLine ? (
+        <span className="row-overflow-label mx-menu-item-copy">
+          <span>{label}</span>
+          <small>{hint}</small>
+        </span>
+      ) : (
+        <span className="row-overflow-label">{label}</span>
+      )}
     </button>
   );
 }
@@ -66,6 +87,7 @@ export function SidebarUsageMenu({
   const anchorBounds = useRef<ReturnType<typeof captureRowMenuAnchor> | null>(null);
   const clickGuard = useImmediateOverlayClickGuard();
   useMobileBack(open, () => setOpen(false));
+  const phoneSheet = usePhoneSheet(open, () => setOpen(false));
 
   useMenuDismiss({ open, close: () => setOpen(false), trigger, panels: () => [panel.current] });
   useEffect(() => {
@@ -109,7 +131,9 @@ export function SidebarUsageMenu({
       checked={railBars === value}
       disabled={!pinned}
       label={label}
-      attrs={{ 'data-rail-bars': value, 'data-tooltip': hint }}
+      hint={hint}
+      twoLine={phoneSheet}
+      attrs={{ 'data-rail-bars': value }}
       onSelect={() => onRailBarsChange?.(value)}
     />
   );
@@ -119,13 +143,16 @@ export function SidebarUsageMenu({
       checked={railSlots === value}
       disabled={!pinned}
       label={label}
+      twoLine={phoneSheet}
       attrs={{ 'data-rail-slots': value }}
       onSelect={() => onRailSlotsChange?.(value)}
     />
   );
 
-  const placement = positionRowMenu(open ? anchorBounds.current : null, 8, 1, window.innerWidth, window.innerHeight);
-  useRowMenuClamp(open, panel);
+  const placement = phoneSheet
+    ? undefined
+    : positionRowMenu(open ? anchorBounds.current : null, 8, 1, window.innerWidth, window.innerHeight);
+  useRowMenuClamp(open && !phoneSheet, panel);
   return (
     <>
       <button
@@ -160,9 +187,11 @@ export function SidebarUsageMenu({
             data-usage-menu-overlay
             role="menu"
             aria-label={t('Usage menu')}
+            data-phone-sheet={phoneSheet ? '' : undefined}
             onKeyDown={onKeyDown}
             style={placement}
           >
+            {phoneSheet && <PhoneSheetHead title={t('Usage menu')} />}
             <button type="button" role="menuitemcheckbox" aria-checked={pinned} onClick={onTogglePin}>
               <span className="row-overflow-check" aria-hidden="true">
                 {pinned && <Check size={14} />}

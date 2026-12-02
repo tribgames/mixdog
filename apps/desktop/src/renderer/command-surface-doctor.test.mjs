@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
@@ -90,6 +91,40 @@ test('doctor dialog re-runs the diagnostics and disables the button while they r
     assert.equal(container.querySelector('.doctor-surface-actions button').disabled, true);
   } finally {
     await close();
+  }
+});
+
+test("a check's clauses and hint read in the UI's language", async () => {
+  const { default: i18n } = await import('./i18n.ts');
+  const ko = JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'));
+  i18n.addResourceBundle('ko', 'translation', ko);
+  await i18n.changeLanguage('ko');
+  const { container, render, close } = await mountDoctor();
+  const fill = (text, args) => text.replace(/\{\{(\w+)\}\}/g, (_, name) => args[name]);
+  const requires = {
+    text: 'v{{version}} · requires node {{engines}}',
+    args: { version: '20.1.0', engines: '>=22.0.0' },
+  };
+  const install = { text: 'install Node.js {{engines}}', args: { engines: '>=22.0.0' } };
+  try {
+    await render({
+      summary: { ok: 0, warn: 0, fail: 1 },
+      checks: [
+        {
+          id: 'node',
+          label: 'node',
+          level: 'fail',
+          detail: 'v20.1.0 · requires node >=22.0.0',
+          phrases: [requires],
+          fix: { hint: 'install Node.js >=22.0.0', hintPhrase: install },
+        },
+      ],
+    });
+    assert.equal(container.querySelector('.doctor-check-detail').textContent, fill(ko[requires.text], requires.args));
+    assert.equal(container.querySelector('.doctor-check-hint').textContent, fill(ko[install.text], install.args));
+  } finally {
+    await close();
+    await i18n.changeLanguage('en');
   }
 });
 

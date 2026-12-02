@@ -404,14 +404,14 @@ export function sessionOrderMenuItems(
       checked: showAgents,
       onSelect: () => updateShowAgents(true),
     },
-    { id: 'sessions-order-label', label: t('Session order'), disabled: true },
+    { id: 'sessions-order-label', label: t('Session order'), heading: true, separatorBefore: true },
     ...(['recent', 'custom'] as const).map((mode) => ({
       id: `sessions-order-${mode}`,
       label: mode === 'recent' ? t('Recent activity') : t('Custom'),
       checked: orderPrefs.sessions === mode,
       onSelect: () => updateOrderPrefs({ sessions: mode }),
     })),
-    { id: 'favorites-order-label', label: t('Favorites order'), disabled: true, separatorBefore: true },
+    { id: 'favorites-order-label', label: t('Favorites order'), heading: true, separatorBefore: true },
     ...(['recent', 'custom'] as const).map((mode) => ({
       id: `favorites-order-${mode}`,
       label: mode === 'recent' ? t('Recent activity') : t('Custom'),

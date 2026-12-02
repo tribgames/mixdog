@@ -905,7 +905,12 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       diffPref,
     },
   });
-  const { width: railWidth, reserve: railReserve, presentation: railPresentation } = layout.rail;
+  const {
+    width: railWidth,
+    reserve: railReserve,
+    presentation: railPresentation,
+    composerReserve: railComposerReserve,
+  } = layout.rail;
   // A dock open at the pane's side covers the panel (paneDockRailLayout): it
   // stays mounted under it, so it comes back as the reader left it.
   const railCovered = openNow && !bottom;
@@ -1062,6 +1067,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
           width={railWidth}
           reserve={railReserve}
           presentation={railPresentation}
+          composerReserve={railComposerReserve}
           covered={railCovered}
           onFocusPane={focused ? undefined : onFocusPane}
         />

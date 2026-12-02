@@ -39,6 +39,36 @@ test('a notice from main shows as one toast that says what to do', async () => {
   assert.equal(notify, null, 'unmounting unsubscribes');
 });
 
+test('a notice toast with an action offers it, and pressing it runs the action and closes the toast', async () => {
+  const { installTestDom } = await import('./test-support/test-dom.mjs');
+  const React = (await import('react')).default;
+  const { act } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { restore } = installTestDom(null, {
+    html: '<!doctype html><html><body><main id="root"></main></body></html>',
+    expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'CustomEvent', 'MutationObserver'],
+  });
+  const { DesktopToastRegion, showDesktopToast } = await import('./desktop-toasts.tsx');
+  const root = createRoot(document.getElementById('root'));
+  let undone = 0;
+  try {
+    await act(async () =>
+      root.render(React.createElement(DesktopToastRegion, { toasts: [], bridgeError: '', onDismissBridgeError() {} }))
+    );
+    await act(async () => {
+      showDesktopToast('Deleted an image', 'info', { action: { label: 'Undo', run: () => (undone += 1) } });
+    });
+    const undo = [...document.querySelectorAll('.mx-toast button')].find((button) => button.textContent === 'Undo');
+    assert.ok(undo, 'the notice offers its Undo');
+    await act(async () => undo.click());
+    assert.equal(undone, 1, 'Undo runs once');
+    assert.equal(document.querySelectorAll('.mx-toast').length, 0, 'the toast closes');
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
 test('the toast lane sits beside the main panel, 16px under its top', async () => {
   const { installTestDom } = await import('./test-support/test-dom.mjs');
   const React = (await import('react')).default;

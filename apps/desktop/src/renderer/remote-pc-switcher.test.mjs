@@ -152,7 +152,7 @@ test('phone: the drawer PC card shows name and state; with several PCs it opens 
   const { root, document, window } = installTestDom(t, { rootId: 'root' });
   const calls = [];
   installBridge(window, [{ id: 'a', name: 'Home PC', online: true, lastConnectedAt: 1, current: true }], calls);
-  await act(async () => root.render(React.createElement(RemotePcCard)));
+  await act(async () => root.render(React.createElement(RemotePcCard, { drawerOpen: true })));
   assert.match(document.querySelector('.remote-pc-card').textContent, /Home PC/);
   assert.equal(document.querySelector('.remote-pc-card-state'), null);
   assert.ok(document.querySelector('.remote-pc-card .remote-pc-dot:not(.off)'));
@@ -167,7 +167,7 @@ test('phone: the drawer PC card shows name and state; with several PCs it opens 
     ],
     calls
   );
-  await act(async () => root.render(React.createElement(RemotePcCard, { key: 'several' })));
+  await act(async () => root.render(React.createElement(RemotePcCard, { key: 'several', drawerOpen: true })));
   await act(async () => document.querySelector('button.remote-pc-card-head').click());
   const items = [...document.querySelectorAll('.remote-pc-card-menu [role="menuitem"]')];
   assert.equal(items.length, 5);
@@ -179,6 +179,64 @@ test('phone: the drawer PC card shows name and state; with several PCs it opens 
   assert.deepEqual(calls, [['open', 'b']]);
 });
 
+test('phone: the drawer PC list closes on a tap outside it and with the drawer, and is not open again when the drawer reopens', async (t) => {
+  const { root, document, window } = installTestDom(t, { rootId: 'root' });
+  installBridge(
+    window,
+    [
+      { id: 'a', name: 'Home PC', online: true, lastConnectedAt: 1, current: true },
+      { id: 'b', name: 'Studio PC', online: false, lastConnectedAt: 2, current: false },
+    ],
+    []
+  );
+  const card = (drawerOpen) => React.createElement(RemotePcCard, { drawerOpen });
+  const head = () => document.querySelector('button.remote-pc-card-head');
+  const menu = () => document.querySelector('.remote-pc-card-menu');
+  await act(async () => root.render(card(true)));
+  await act(async () => head().click());
+  assert.ok(menu());
+  await act(async () => document.body.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true })));
+  assert.equal(menu(), null, 'a tap outside the card closes the list');
+  await act(async () => head().click());
+  assert.ok(menu());
+  await act(async () => root.render(card(false)));
+  await act(async () => root.render(card(true)));
+  assert.equal(menu(), null, 'the list went with the drawer');
+});
+
+test('phone: the drawer PC list is reached by keyboard: focus lands on its first item, the arrows move it, Escape hands it back', async (t) => {
+  const { root, document, window } = installTestDom(t, { rootId: 'root' });
+  installBridge(
+    window,
+    [
+      { id: 'a', name: 'Home PC', online: true, lastConnectedAt: 1, current: true },
+      { id: 'b', name: 'Studio PC', online: false, lastConnectedAt: 2, current: false },
+    ],
+    []
+  );
+  await act(async () => root.render(React.createElement(RemotePcCard, { drawerOpen: true })));
+  const head = document.querySelector('button.remote-pc-card-head');
+  await act(async () => {
+    head.focus();
+    head.click();
+  });
+  const items = [...document.querySelectorAll('.remote-pc-card-menu [role="menuitem"]')];
+  const press = (key) =>
+    act(async () => {
+      document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
+    });
+  assert.equal(document.activeElement, items[1], 'the first PC it can switch to (the one in use is disabled)');
+  await press('ArrowDown');
+  assert.equal(document.activeElement, items[2]);
+  await press('End');
+  assert.equal(document.activeElement, items[4]);
+  await press('ArrowDown');
+  assert.equal(document.activeElement, items[1], 'the arrows wrap past the PC in use');
+  await press('Escape');
+  assert.equal(document.querySelector('.remote-pc-card-menu'), null);
+  assert.equal(document.activeElement, head);
+});
+
 test('without a saved-PC entry the name announced by the connected PC is used everywhere, "PC" last', async (t) => {
   const { root, document, window } = installTestDom(t, { rootId: 'root' });
   const { setRemoteHostName } = await import('./remote-host-access.ts');
@@ -188,7 +246,7 @@ test('without a saved-PC entry the name announced by the connected PC is used ev
     manageConnections: () => Promise.resolve(true),
   };
   try {
-    await act(async () => root.render(React.createElement(RemotePcCard)));
+    await act(async () => root.render(React.createElement(RemotePcCard, { drawerOpen: true })));
     assert.equal(document.querySelector('.remote-pc-card-name').textContent, 'PC');
     await act(async () => setRemoteHostName('DESKTOP-IBLP835'));
     assert.equal(document.querySelector('.remote-pc-card-name').textContent, 'DESKTOP-IBLP835');

@@ -12,6 +12,10 @@
   font-size: var(--mx-font-minor);
   line-height: var(--mx-line-ui);
 }
+/* Hangul wraps between words, never inside one; Han and Kana keep their own breaking. */
+.error-notice:lang(ko) {
+  word-break: keep-all;
+}
 .error-notice-summary {
   display: flex;
   align-items: flex-start;
@@ -158,12 +162,14 @@
     min-width: 36px;
   }
 }
-/* A phone toast reads its whole sentence, and its dismiss takes the 44px tier
-   hung into the toast's 12px padding, so the copy keeps its line. */
-html[data-mixdog-mobile-tabs] .mx-toast .error-notice-copy > span {
+/* A toast reads its whole sentence: it offers no "Show details" when the
+   details are its headline, so a clamp would hide the fix the notice names. */
+.mx-toast .error-notice-copy > span {
   display: block;
   overflow: visible;
 }
+/* A phone toast's dismiss takes the 44px tier hung into the toast's 12px
+   padding, so the copy keeps its line. */
 html[data-mixdog-mobile-tabs] .mx-toast .error-notice .error-notice-dismiss {
   min-width: var(--mx-touch);
   min-height: var(--mx-touch);

@@ -1,9 +1,11 @@
 import { Check, ChevronDown, Minus, Plus } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 import { BROWSER_ZOOM_PRESETS, BROWSER_ZOOM_RANGE, stepZoom, type ZoomRange } from './zoom-range';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import './zoom-pill.css';
 
 interface ZoomPillLead {
@@ -37,8 +39,10 @@ export function ZoomPill({
   lead?: ZoomPillLead;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const percentRef = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
+  const sheet = usePhoneSheet(open, () => setOpen(false));
   const percent = Math.round(level * 100);
   const head: ZoomPillLead = lead ?? {
     label: t('Zoom to {{value0}}%', { value0: 100 }),
@@ -51,7 +55,8 @@ export function ZoomPill({
   useEffect(() => {
     if (!open) return undefined;
     const close = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
     };
     document.addEventListener('pointerdown', close, true);
     return () => document.removeEventListener('pointerdown', close, true);
@@ -73,7 +78,7 @@ export function ZoomPill({
       return;
     }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    const items = [...(rootRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+    const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
     if (!open && event.target === percentRef.current) {
       event.preventDefault();
       setOpen(true);
@@ -89,6 +94,50 @@ export function ZoomPill({
   // Buttons never take focus from a press, so the pill does not stay "focused"
   // (and therefore revealed) after a mouse click.
   const keepFocus = (event: { preventDefault(): void }) => event.preventDefault();
+
+  const menu = (
+    <div
+      ref={menuRef}
+      className="browser-zoom-menu"
+      role="menu"
+      aria-label={t('Zoom options')}
+      data-phone-sheet={sheet ? '' : undefined}
+    >
+      {sheet && <PhoneSheetHead title={t('Zoom options')} />}
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={head.checked}
+        className="browser-zoom-menu-item"
+        onMouseDown={keepFocus}
+        onClick={(event) => choose(head.onSelect, event)}
+      >
+        <span className="browser-zoom-menu-check" aria-hidden="true">
+          {head.checked && <Check size={12} />}
+        </span>
+        {head.label}
+      </button>
+      {presets.map((preset) => {
+        const checked = !head.checked && Math.abs(level - preset) < SAME_SCALE;
+        return (
+          <button
+            key={preset}
+            type="button"
+            role="menuitemradio"
+            aria-checked={checked}
+            className="browser-zoom-menu-item"
+            onMouseDown={keepFocus}
+            onClick={(event) => choose(() => onChange(preset), event)}
+          >
+            <span className="browser-zoom-menu-check" aria-hidden="true">
+              {checked && <Check size={12} />}
+            </span>
+            {Math.round(preset * 100)}%
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: a <fieldset> brings its own border, padding and min-width into the floating pill.
@@ -134,42 +183,8 @@ export function ZoomPill({
           <span>{percent}%</span>
           <ChevronDown size={12} aria-hidden="true" />
         </button>
-        {open && (
-          <div className="browser-zoom-menu" role="menu" aria-label={t('Zoom options')}>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={head.checked}
-              className="browser-zoom-menu-item"
-              onMouseDown={keepFocus}
-              onClick={(event) => choose(head.onSelect, event)}
-            >
-              <span className="browser-zoom-menu-check" aria-hidden="true">
-                {head.checked && <Check size={12} />}
-              </span>
-              {head.label}
-            </button>
-            {presets.map((preset) => {
-              const checked = !head.checked && Math.abs(level - preset) < SAME_SCALE;
-              return (
-                <button
-                  key={preset}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={checked}
-                  className="browser-zoom-menu-item"
-                  onMouseDown={keepFocus}
-                  onClick={(event) => choose(() => onChange(preset), event)}
-                >
-                  <span className="browser-zoom-menu-check" aria-hidden="true">
-                    {checked && <Check size={12} />}
-                  </span>
-                  {Math.round(preset * 100)}%
-                </button>
-              );
-            })}
-          </div>
-        )}
+        {/* The pill floats inside its pane: a sheet goes to the body to span the screen. */}
+        {open && (sheet ? createPortal(menu, document.body) : menu)}
       </div>
       <button
         type="button"

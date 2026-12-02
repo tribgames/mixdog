@@ -603,6 +603,7 @@ export function AgentActivityPane({
   const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
   const [leadLookOpen, setLeadLookOpen] = useState(false);
   const [searching, setSearching] = useState(false);
+  const searchButton = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState('');
   // The new-agent dialog, open with the model it starts on.
   const [creating, setCreating] = useState<{ route: DesktopModelSelection | null } | null>(null);
@@ -699,6 +700,7 @@ export function AgentActivityPane({
   const headerActions = (
     <AgentPaneHeaderActions
       searching={searching}
+      searchButton={searchButton}
       mixyEmpty={mixyFirst.empty}
       onToggleSearch={() => {
         setSearching((value) => !value);
@@ -731,7 +733,10 @@ export function AgentActivityPane({
           aria-label={t('Search')}
           onChange={(event) => setQuery(event.currentTarget.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Escape') setSearching(false);
+            if (event.key !== 'Escape') return;
+            // The field goes with its focus: the button that opened it takes it back.
+            setSearching(false);
+            searchButton.current?.focus();
           }}
         />
       )}
@@ -792,10 +797,13 @@ export function AgentActivityPane({
               {divider && workCount > 0 && <hr className="agent-chat-divider" aria-hidden="true" />}
               {/* Work sessions follow the contacts after a hairline, no heading. With
           contacts present, no work shows nothing at all; the centred empty
-          state is only for a pane with neither. */}
-              {visibleGroups.length === 0 && contacts.length === 0 && !mixyFirst.empty && (
+          state is only for a pane with neither, or for a search no row of any
+          section matches. */}
+              {(needle
+                ? !present.bots && !present.rooms && !present.agents
+                : visibleGroups.length === 0 && contacts.length === 0 && !mixyFirst.empty) && (
                 <p className="utility-dock-empty agent-activity-empty mx-empty-state" ref={emptyStateHost}>
-                  <span>{t('No bots.')}</span>
+                  <span>{needle ? t('No results') : t('No bots.')}</span>
                 </p>
               )}
               {visibleGroups.map((group) => (

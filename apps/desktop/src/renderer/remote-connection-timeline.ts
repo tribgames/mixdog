@@ -385,7 +385,8 @@ function clockTime(wallMs: number): string {
   return [at.getHours(), at.getMinutes(), at.getSeconds()].map((part) => String(part).padStart(2, '0')).join(':');
 }
 
-/** One copyable block: path, start wall time, outcome, then each phase's delta and its time since the start. */
+/** One copyable block: path, start wall time, outcome, then a line per phase with its delta and its time since the
+ *  start, in columns that line up. */
 export function formatConnectionTimeline(record: ConnectionTimelineRecord): string {
   const unit = record.retries === 1 ? 'retry' : 'retries';
   const retries =
@@ -395,6 +396,15 @@ export function formatConnectionTimeline(record: ConnectionTimelineRecord): stri
     ? `ended (${record.endedReason}) · ${record.totalMs}ms`
     : `total ${record.totalMs}ms`;
   const header = `${heading} · ${clockTime(record.startedWallMs)} · ${outcome}`;
-  const steps = record.phases.map(({ phase, deltaMs, atMs }) => `${phase} +${deltaMs}ms (${atMs})`).join(' · ');
-  return steps ? `${header}\n${steps}` : header;
+  const deltas = record.phases.map(({ deltaMs }) => `+${deltaMs}ms`);
+  const sinceStart = record.phases.map(({ atMs }) => `(${atMs})`);
+  const widest = (values: readonly string[]) => Math.max(0, ...values.map((value) => value.length));
+  const phaseWidth = widest(record.phases.map(({ phase }) => phase));
+  const deltaWidth = widest(deltas);
+  const sinceWidth = widest(sinceStart);
+  const steps = record.phases.map(
+    ({ phase }, index) =>
+      `${phase.padEnd(phaseWidth)}  ${deltas[index].padStart(deltaWidth)}  ${sinceStart[index].padStart(sinceWidth)}`
+  );
+  return [header, ...steps].join('\n');
 }

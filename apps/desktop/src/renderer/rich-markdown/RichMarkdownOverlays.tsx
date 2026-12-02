@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, CaseSensitive, Copy, ExternalLink, Pencil, Unlink, X } from 'lucide-react';
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
@@ -210,12 +210,25 @@ export function RichMarkdownLinkBubble({
   onPointerLeave(): void;
 }) {
   const mod = /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
+  const bubble = useRef<HTMLDivElement>(null);
+  // The bubble's width follows the link, so unlike the fixed-width menus above it is measured: near the editor's
+  // right edge it moves left by what its own width needs to stay inside.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: href and readOnly change the bubble's width, which the effect measures
+  useLayoutEffect(() => {
+    const node = bubble.current;
+    if (!node) return;
+    // Measured from the left edge: at the previous link's place its width would be squeezed.
+    node.style.left = '0px';
+    const room = node.offsetParent?.clientWidth ?? Number.POSITIVE_INFINITY;
+    node.style.left = `${Math.max(0, Math.min(point.left, room - node.offsetWidth))}px`;
+  }, [point.left, href, readOnly]);
   return (
     <div
+      ref={bubble}
       className="rich-markdown-popover rich-markdown-link-bubble"
       role="dialog"
       aria-label={t('Link')}
-      style={{ top: point.top, left: point.left }}
+      style={{ top: point.top }}
       onMouseEnter={onPointerEnter}
       onMouseLeave={onPointerLeave}
       onMouseDown={(event) => event.preventDefault()}

@@ -193,6 +193,11 @@ html[data-resizing="true"] webview {
     border-radius: var(--mx-radius-sheet) var(--mx-radius-sheet) 0 0;
     box-shadow: var(--mx-overlay);
   }
+  /* The PC's Activity Rail stays docked beside the sheet, as beside the ≤760px
+     side sheet (shell-overrides.css): Usage and Settings stay in reach. */
+  :root:not([data-mixdog-mobile-tabs]) .bottom-panel {
+    left: 48px;
+  }
   .bottom-panel:not([data-settled="true"]) {
     animation: bottom-sheet-in var(--mx-sheet-motion);
   }
@@ -791,7 +796,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-side-dock-heade
 .pane-side-dock .workbench-side-panel-resize::after {
   background: transparent;
 }
-.pane-side-dock .workbench-side-panel-resize:is(:hover, :active)::after,
+.pane-side-dock .workbench-side-panel-resize:is(:hover, :active, :focus-visible)::after,
 .pane-dock-diff-resize:is(:hover, :active)::after {
   width: 3px;
   background: var(--mx-focus);
@@ -1508,30 +1513,30 @@ html[data-window-material="mica"][data-mixdog-theme="light"] {
   }
   :root:not([data-mixdog-mobile-tabs])
     .workbench-side-panel[data-side="left"]
-    > .workbench-side-panel-resize:is(:hover, :active)::after,
+    > .workbench-side-panel-resize:is(:hover, :active, :focus-visible)::after,
   :root:not([data-mixdog-mobile-tabs])
     .pane-side-dock
     .pane-dock-diff-column:not([hidden])
     ~ .workbench-side-panel[data-side="right"]
-    > .workbench-side-panel-resize:is(:hover, :active)::after {
+    > .workbench-side-panel-resize:is(:hover, :active, :focus-visible)::after {
     left: calc(50% - 1.5px);
     width: 3px;
   }
   :root:not([data-mixdog-mobile-tabs])
     .pane-side-dock
     .workbench-side-panel[data-side="right"]
-    > .workbench-side-panel-resize:is(:hover, :active)::after,
+    > .workbench-side-panel-resize:is(:hover, :active, :focus-visible)::after,
   :root:not([data-mixdog-mobile-tabs]) .pane-dock-diff-resize:is(:hover, :active)::after {
     background: var(--mx-focus);
   }
   :root:not([data-mixdog-mobile-tabs])
     .workbench-side-panel[data-side="left"]
-    > .workbench-side-panel-resize:is(:hover, :active)::after,
+    > .workbench-side-panel-resize:is(:hover, :active, :focus-visible)::after,
   :root:not([data-mixdog-mobile-tabs])
     .pane-side-dock
     .pane-dock-diff-column:not([hidden])
     ~ .workbench-side-panel[data-side="right"]
-    > .workbench-side-panel-resize:is(:hover, :active)::after {
+    > .workbench-side-panel-resize:is(:hover, :active, :focus-visible)::after {
     background: var(--mx-focus);
   }
   :root:not([data-mixdog-mobile-tabs]) .pane-split-row > .pane-resize-handle::before {

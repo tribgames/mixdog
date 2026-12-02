@@ -131,6 +131,26 @@ test('the ⋯ menu Show sections submenu toggles section visibility and persists
   assert.deepEqual(labels(), ['Recent sessions']);
 });
 
+test('each order choice in the ⋯ menu is described by the order it sets, and no choice after a separator is', async (t) => {
+  const document = await mount(t, [row('fav', { favorite: true }), row('plain')]);
+  await act(async () => document.querySelector('button[aria-label="Session order"]').click());
+  const items = [...document.querySelectorAll('[role^="menuitem"]')];
+  const description = (item) => document.getElementById(item.getAttribute('aria-describedby'))?.textContent;
+  assert.deepEqual(
+    items
+      .filter((item) => item.textContent === 'Recent activity' || item.textContent === 'Custom')
+      .map((item) => [item.textContent, description(item)]),
+    [
+      ['Recent activity', 'Session order'],
+      ['Custom', 'Session order'],
+      ['Recent activity', 'Favorites order'],
+      ['Custom', 'Favorites order'],
+    ]
+  );
+  const showSections = items.find((item) => item.textContent === 'Show sections');
+  assert.equal(showSections.getAttribute('aria-describedby'), null);
+});
+
 test('hidden sections persist across a remount', async (t) => {
   const { root, document } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement', 'CustomEvent'] });
   document.defaultView.localStorage.setItem('mixdog:session-sidebar-hidden-sections', '["recent","bogus"]');

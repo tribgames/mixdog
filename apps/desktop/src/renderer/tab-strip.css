@@ -434,6 +434,21 @@ html[data-mixdog-mobile-tabs] .visualize-pane .visualize-tabs > .dock-header-chi
 html[data-mixdog-mobile-tabs] .dock-header-row .browser-tab-new {
   min-width: var(--mx-touch);
 }
+/* A phone never hovers: the selected tab shows its X with a touch-sized hit
+   frame, and the others carry none, so a tap at a tab's end selects that tab
+   instead of closing it unseen. */
+html[data-mixdog-mobile-tabs] .browser-tab.is-active .browser-tab-close {
+  position: relative;
+  opacity: 1;
+}
+html[data-mixdog-mobile-tabs] .browser-tab.is-active .browser-tab-close::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((100% - var(--mx-touch-min)) / 2));
+}
+html[data-mixdog-mobile-tabs] .browser-tab:not(.is-active) .browser-tab-close {
+  display: none;
+}
 /* Side-dock file tabs: a preview tab (the next link replaces it) is italic,
    like a preview tab in the pane workspace strip. */
 .browser-tab.is-preview .browser-tab-select > span:not(.progress-spinner-turn) {

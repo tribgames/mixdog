@@ -273,7 +273,15 @@ html[data-mixdog-mobile-tabs] .settings-model-check,
 html[data-mixdog-mobile-tabs] .agent-instruction-head > button,
 html[data-mixdog-mobile-tabs] .settings-feedback-attach,
 html[data-mixdog-mobile-tabs] .settings-feedback-kinds label,
-html[data-mixdog-mobile-tabs] .settings-changelog-list button[aria-expanded] {
+html[data-mixdog-mobile-tabs] .settings-changelog-list button[aria-expanded],
+html[data-mixdog-mobile-tabs] .mx-routine-older button,
+html[data-mixdog-mobile-tabs] .dock-scm-branch-main,
+html[data-mixdog-mobile-tabs] .workbench-search-name-row,
+html[data-mixdog-mobile-tabs] .workbench-search-file > summary,
+html[data-mixdog-mobile-tabs] .workbench-search-file > button,
+html[data-mixdog-mobile-tabs] .quota-window,
+html[data-mixdog-mobile-tabs] .visualize-elements-row,
+html[data-mixdog-mobile-tabs] button.inline-diff-fold {
   min-height: var(--mx-touch-min);
 }
 /* Controls that own their row in a sheet take the 44px touch tier: the context
@@ -295,7 +303,9 @@ html[data-mixdog-mobile-tabs]
     .browser-pane-nav-button,
     .dock-scm-context-pin,
     .changes-file-open,
-    .starter-guide-close
+    .starter-guide-close,
+    .stats-period-arrow,
+    .dock-scm-branch-action
   ) {
   min-width: var(--mx-touch-min);
   min-height: var(--mx-touch-min);
@@ -306,31 +316,79 @@ html[data-mixdog-mobile-tabs]
 html[data-mixdog-mobile-tabs]
   :is(
     .settings-action,
+    .extensions-action,
     .settings-form-controls button,
     .settings-provider-secret button,
-    .provider-account-add-button
+    .provider-account-add-button,
+    .mx-routine-more,
+    .mx-routine-trigger-name,
+    .mx-routine-action,
+    .mx-chat-routine-failed > button,
+    .approval-link,
+    .approval-close,
+    .quiet-cue-stop,
+    .thinking-disclosure summary,
+    .transcript-visualize-page,
+    .server-transfer-cancel,
+    .visualize-media-bar > button,
+    .visualize-region-note-delete,
+    .visualize-region-note-row button,
+    .visualize-tweaks-hide,
+    .visualize-tweak-reset,
+    .visualize-tweaks-actions button,
+    .visualize-problem-badge,
+    .visualize-source-copy,
+    .visualize-elements-head button
   ) {
   position: relative;
 }
 html[data-mixdog-mobile-tabs]
   :is(
     .settings-action,
+    .extensions-action,
     .settings-form-controls button,
     .settings-provider-secret button,
-    .provider-account-add-button
-  )::after {
+    .provider-account-add-button,
+    .mx-routine-more,
+    .mx-routine-trigger-name,
+    .mx-routine-action,
+    .mx-chat-routine-failed > button,
+    .approval-link,
+    .approval-close,
+    .quiet-cue-stop,
+    .thinking-disclosure summary,
+    .transcript-visualize-page,
+    .server-transfer-cancel,
+    .visualize-media-bar > button,
+    .visualize-region-note-delete,
+    .visualize-region-note-row button,
+    .visualize-tweaks-hide,
+    .visualize-tweak-reset,
+    .visualize-tweaks-actions button,
+    .visualize-problem-badge,
+    .visualize-source-copy,
+    .visualize-elements-head button
+  )::after,
+/* Controls placed absolutely keep their own position; only the frame hangs past them. */
+html[data-mixdog-mobile-tabs] :is(.visualize-media-pin, .session-outputs-close)::after {
   content: "";
   position: absolute;
   inset: min(0px, calc((100% - var(--mx-touch-min)) / 2));
 }
-/* On the Settings page a row's own action and an account's + own their slot:
-   there the face itself takes the 44px touch tier. */
-html[data-mixdog-mobile-tabs] .mixdog-settings .settings-action {
-  min-height: var(--mx-touch);
+/* The live band's reasoning line ends 4px above the dock's edge, where the
+   transcript is clipped: its frame reaches up over the band's label instead. */
+html[data-mixdog-mobile-tabs] .live-activity-reasoning .thinking-disclosure summary::after {
+  inset: calc(100% + 4px - var(--mx-touch-min)) min(0px, calc((100% - var(--mx-touch-min)) / 2)) -4px;
 }
-html[data-mixdog-mobile-tabs] .mixdog-settings .provider-account-add-button {
-  width: var(--mx-touch);
-  height: var(--mx-touch);
+/* On the Settings page a row's action, an icon action and an account's + sit
+   beside the row's content: the face takes the 36px row tier (the icons
+   square), the frame above the 40dp hit. */
+html[data-mixdog-mobile-tabs] .mixdog-settings :is(.settings-action, .extensions-action) {
+  min-height: var(--mx-touch-row);
+}
+html[data-mixdog-mobile-tabs] .mixdog-settings :is(.provider-account-add-button, .extensions-action[data-tooltip]) {
+  width: var(--mx-touch-row);
+  height: var(--mx-touch-row);
 }
 html[data-mixdog-mobile-tabs] .browser-tab-new,
 html[data-mixdog-mobile-tabs] .settings-feedback-attach {

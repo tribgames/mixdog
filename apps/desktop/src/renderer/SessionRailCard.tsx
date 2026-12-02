@@ -36,7 +36,8 @@ function applyRailDom(
   covered: boolean,
   nextWidth: number,
   nextReserve: number,
-  nextPresentation: PaneSidePresentation
+  nextPresentation: PaneSidePresentation,
+  nextComposerReserve: number
 ): void {
   const cell = aside?.parentElement;
   if (!aside || !cell || covered) return;
@@ -50,6 +51,7 @@ function applyRailDom(
   // The panel's whole width: the tab strip ends at its edge, its toggle beside the panel; over the whole pane the
   // panel stands under the strip.
   cell.style.setProperty('--session-rail-band', `${nextFull ? 0 : taken}px`);
+  cell.style.setProperty('--session-rail-composer-reserve', `${nextComposerReserve}px`);
 }
 
 /** The session panel in a pane cell, a band at its right edge from the pane's
@@ -68,6 +70,7 @@ export function SessionRailCard({
   width,
   reserve,
   presentation = 'beside',
+  composerReserve = 0,
   covered = false,
   onFocusPane,
 }: {
@@ -80,6 +83,8 @@ export function SessionRailCard({
   /** The width the conversation gives up on its right and re-centres left of. */
   reserve: number;
   presentation?: PaneSidePresentation;
+  /** What the composer alone gives up on its right while the panel floats over the conversation (sessionRailFit). */
+  composerReserve?: number;
   /** A dock open at the pane's side covers the panel (paneDockRailLayout). */
   covered?: boolean;
   /** Present while the pane is not the focused one: a press in the panel selects it, as a press in the dock does. */
@@ -98,16 +103,18 @@ export function SessionRailCard({
   // The column's position, for its edge fades (session-rail.css).
   useEffect(() => (body && !hidden ? bindScrollProgress(body) : undefined), [body, hidden]);
   const full = presentation === 'full';
-  // What the conversation gives up on its right (spent in session-rail.css); nothing while the panel floats over it.
+  // What the conversation gives up on its right (spent in session-rail.css); while the panel floats over it, only what
+  // its composer gives up.
   useLayoutEffect(() => {
     const cell = root.current?.parentElement;
     if (!cell || covered) return undefined;
-    applyRailDom(root.current, covered, width, reserve, presentation);
+    applyRailDom(root.current, covered, width, reserve, presentation, composerReserve);
     return () => {
       cell.style.removeProperty('--session-rail-reserve');
       cell.style.removeProperty('--session-rail-band');
+      cell.style.removeProperty('--session-rail-composer-reserve');
     };
-  }, [reserve, width, presentation, covered]);
+  }, [reserve, width, presentation, composerReserve, covered]);
   // Over the whole pane the conversation under it is out of reach: no Tab stop, no typing into a hidden composer.
   const overPane = full && !covered;
   useLayoutEffect(() => {
@@ -128,13 +135,15 @@ export function SessionRailCard({
     storageKey: SESSION_RAIL_WIDTH_KEY,
     preview: (next) => {
       if (next === null) {
-        applyRailDom(root.current, covered, width, reserve, presentation);
+        applyRailDom(root.current, covered, width, reserve, presentation, composerReserve);
         return;
       }
       const cellWidth = root.current?.parentElement?.clientWidth ?? 0;
       const fitted =
-        cellWidth > 0 ? sessionRailFit({ cellWidth, railPref: next }) : { width: next, reserve, presentation };
-      applyRailDom(root.current, covered, fitted.width, fitted.reserve, fitted.presentation);
+        cellWidth > 0
+          ? sessionRailFit({ cellWidth, railPref: next })
+          : { width: next, reserve, presentation, composerReserve };
+      applyRailDom(root.current, covered, fitted.width, fitted.reserve, fitted.presentation, fitted.composerReserve);
     },
   });
   const { resizeHandleProps } = useSidePanelWidth({

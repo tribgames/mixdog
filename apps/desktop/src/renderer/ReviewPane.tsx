@@ -1,11 +1,13 @@
 import { ChevronDown, FileDiff, MoreHorizontal } from 'lucide-react';
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { confirmAction } from './app-confirm';
 import { t, uiFormatLocale } from './i18n';
 import { isSshConnectionWindow } from './desktop-connection';
 import { downloadAndOpenServerFile, revealFileFromWindow } from './server-transfers';
 import { useMobileBack } from './mobile-back';
 import { useMobileRemoteSurface } from './mobile-surface';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { DiffBoundary } from './transcript-diff';
 import { REVIEW_DIFF_STYLE_KEY } from './desktop-types';
 import { DiffView } from './lazy-widgets';
@@ -309,8 +311,15 @@ function ReviewFileMenu({
   onClose(): void;
   onRevert(file: GitReviewFile): Promise<unknown> | undefined;
 }) {
-  return (
-    <div className="review-context-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+  const sheet = usePhoneSheet(true, onClose);
+  const body = (
+    <div
+      className="review-context-menu"
+      role="menu"
+      data-phone-sheet={sheet ? '' : undefined}
+      style={sheet ? undefined : { left: menu.x, top: menu.y }}
+    >
+      {sheet && <PhoneSheetHead title={menu.file.path.split('/').at(-1)} />}
       {isRemoteHostRenderer() ? (
         <button
           type="button"
@@ -381,6 +390,8 @@ function ReviewFileMenu({
       </button>
     </div>
   );
+  // In its pane a fixed sheet would sit in the dock's own box: it goes to the body.
+  return sheet ? createPortal(body, document.body) : body;
 }
 export function ReviewPane({ cwd }: { cwd: string | null }) {
   const sessionId = useContext(DownloadSessionContext);

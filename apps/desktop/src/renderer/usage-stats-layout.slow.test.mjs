@@ -163,9 +163,9 @@ test('token usage stays centered and scrollable with titlebar insets, empty resu
       );
       // Centered in what the caption leaves, inside margins that grow with
       // the window and never close, however short it is; with content it
-      // fills them.
+      // fills them. A phone keeps no margin: the dialog is the screen.
       const caption = viewport.mobile ? 0 : 35;
-      const margin = viewport.mobile ? 12 : Math.min(72, Math.max(16, viewport.height * 0.06));
+      const margin = viewport.mobile ? 0 : Math.min(72, Math.max(16, viewport.height * 0.06));
       assert.ok(
         Math.abs(layout.top - caption - (viewport.height - layout.bottom)) <= 1,
         `vertical center below the caption: ${label}, top=${layout.top}, bottom inset=${viewport.height - layout.bottom}`
@@ -175,8 +175,7 @@ test('token usage stays centered and scrollable with titlebar insets, empty resu
       assert.ok(layout.bottom <= viewport.height - margin + 1, `bottom clearance: ${label}, ${place}`);
       if (state !== 'empty') {
         // With content the card fills its margins; a desktop window stops it
-        // at 760px and its body scrolls, while the
-        // phone sheet keeps filling the screen.
+        // at 760px and its body scrolls, while the phone fills the screen.
         const room = viewport.height - caption - 2 * margin;
         const height = viewport.mobile ? room : Math.min(760, room);
         assert.ok(

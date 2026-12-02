@@ -352,6 +352,29 @@ test('DiffHeaderControls: only the ⋯ menu with Unified/Split; no scope text or
     await view.done();
   }
 });
+test('the diff ⋯ menu closes on Escape, handing focus back to ⋯, and on a press outside it', async () => {
+  const view = await mount(h(DiffHeaderControls, { viewMode: 'unified', onViewModeChange() {} }));
+  try {
+    const win = view.container.ownerDocument.defaultView;
+    const more = view.container.querySelector('.diff-more-button');
+    const menu = () => view.container.querySelector('[role="menu"]');
+    await view.click(more);
+    assert.ok(menu());
+    await act(async () => {
+      win.document.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    assert.equal(menu(), null);
+    assert.equal(win.document.activeElement, more);
+    await view.click(more);
+    assert.ok(menu());
+    await act(async () => {
+      win.document.body.dispatchEvent(new win.Event('pointerdown', { bubbles: true }));
+    });
+    assert.equal(menu(), null);
+  } finally {
+    await view.done();
+  }
+});
 test('Changes view: Unified/Split live in the ⋯ menu of the one DockHeaderRow', async () => {
   const picked = [];
   const actions = [
