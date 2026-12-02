@@ -5556,6 +5556,68 @@
     },
     {
       "class": "C1",
+      "method": "media/getMediaPrice",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "MediaGetMediaPriceParams",
+      "result": "JsonValue",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "media/getDreaminaConnector",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh"
+      ],
+      "params": "MediaGetDreaminaConnectorParams",
+      "result": "JsonValue",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "media/setDreaminaConnector",
+      "mutation": {
+        "domain": "media",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "media",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh"
+      ],
+      "params": "MediaSetDreaminaConnectorParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C1",
       "method": "mcp/getMcpServerConfig",
       "mutation": {
         "kind": "none"

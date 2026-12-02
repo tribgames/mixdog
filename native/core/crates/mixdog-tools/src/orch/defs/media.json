@@ -1,7 +1,7 @@
 {
   "name": "media",
   "title": "Mixdog Media Studio",
-  "description": "Generate image/video via signed-in Media Studio lanes and save to file. Load image/video skill first. generate needs kind, prompt, path; waits by default, returning status:running + job/nextAction if wait:false or wait deadline hits.",
+  "description": "Make, edit, manage image/video/audio on signed-in Media Studio lanes; results join the gallery. Load image/video skill first. generate waits unless wait:false or deadline, then returns job and nextAction.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -11,82 +11,172 @@
         "enum": [
           "list",
           "generate",
+          "price",
           "status",
-          "cancel"
+          "cancel",
+          "jobs",
+          "assets",
+          "delete_assets",
+          "boards",
+          "create_board",
+          "rename_board",
+          "delete_board",
+          "set_board",
+          "dreamina"
         ],
-        "description": "list: signed-in lanes (kind adds models + active default controls; +model for other controls); generate: create media; status/cancel: job id (status also takes assetId)."
+        "description": "list: signed-in lanes (+kind: models, defaults, Dreamina reworks; +model: controls, edits; +voices: voice list). price: credits for a generate. delete_assets: permanent, only when asked. delete_board keeps assets. dreamina: connection, credits, per-run limit."
       },
       "kind": {
         "type": "string",
         "enum": [
           "image",
-          "video"
+          "video",
+          "audio"
         ],
-        "description": "generate: required; list: filter + default controls."
+        "description": "generate/price (an edit is image); list/assets: filter."
       },
       "lane": {
         "type": "string",
-        "description": "From list; pass if user names source. Default: pinned→last-used→default lane (model-only uses pinned or sole lane listing it)."
+        "description": "From list; omit for default. Dreamina only when named or pinned in Settings."
       },
       "model": {
         "type": "string",
-        "description": "From list; default: pinned/remembered→lane default. list: return controls."
+        "description": "From list; omit for lane default. Dreamina rework: model from list reworks, source in references/clips."
       },
       "prompt": {
         "type": "string",
-        "description": "generate: brief (<=8,000 chars) per image/video skill."
+        "description": "generate: <=8,000 chars; an edit or rework defaults to its source's."
+      },
+      "options": {
+        "type": "object",
+        "description": "Model controls from list: aspectRatio, resolution, size, quality, background, thinking, search, audio, format, frames, duration, count, referenceMode/videoOperation, voice (speech), voices (video), fps (rework). Omit for defaults."
       },
       "path": {
         "type": "string",
-        "description": "generate: output file (png/jpg/webp/mp4; ext auto-matched), project-relative. status: copy finished asset here."
+        "description": "generate/status: project-relative path; real format sets extension, batches write name-1, name-2…. Omit to keep in gallery."
       },
       "overwrite": {
         "type": "boolean",
-        "description": "generate/status: replace existing path (default false; re-copying same asset allowed)."
-      },
-      "aspect": {
-        "type": "string",
-        "description": "e.g. 16:9, 1:1; omit unless model lists aspectRatio."
-      },
-      "resolution": {
-        "type": "string",
-        "description": "e.g. 1k, 2k, 720p, 1080p; omit unless listed."
-      },
-      "duration": {
-        "type": "number",
-        "description": "video seconds within model's listed durations."
-      },
-      "quality": {
-        "type": "string",
-        "description": "Omit unless model lists it."
-      },
-      "background": {
-        "type": "string",
-        "enum": [
-          "auto",
-          "transparent",
-          "opaque"
-        ],
-        "description": "image: transparent for alpha; omit unless listed."
+        "description": "Replace an existing path."
       },
       "references": {
         "type": "array",
         "items": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "assetId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "assetId"
+              ]
+            }
+          ]
+        },
+        "description": "Pictures in order: paths or {assetId}."
+      },
+      "clips": {
+        "type": "array",
+        "items": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "assetId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "assetId"
+              ]
+            }
+          ]
+        },
+        "description": "Video/audio: paths or {assetId}."
+      },
+      "edit": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "cutout",
+              "upscale",
+              "area",
+              "retouch",
+              "expand"
+            ]
+          },
+          "assetId": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "ratio": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "mask": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "assetId"
+        ],
+        "additionalProperties": false,
+        "description": "generate: edit gallery image assetId: cutout, upscale (resolution), area (instruction + mask, opaque pixels mark it), retouch (instruction), expand (ratio); listed in model edits."
+      },
+      "boardId": {
+        "type": "string",
+        "description": "generate: target board; assets: filter; rename_board/delete_board/set_board: board (set_board \"\" removes)."
+      },
+      "name": {
+        "type": "string",
+        "description": "create_board/rename_board."
+      },
+      "ids": {
+        "type": "array",
+        "items": {
           "type": "string"
         },
-        "description": "Reference image paths; capped by model."
+        "description": "delete_assets/set_board: asset ids."
+      },
+      "voices": {
+        "type": "boolean",
+        "description": "list: include voices (paged)."
+      },
+      "limit": {
+        "type": "integer",
+        "description": "assets/jobs/boards/list(voices): page size (default 60, max 200)."
+      },
+      "offset": {
+        "type": "integer",
+        "description": "assets/jobs/boards/list(voices): rows skipped."
       },
       "wait": {
         "type": "boolean",
-        "description": "generate: default true; false returns job id."
+        "description": "generate: false returns the job at once."
       },
       "job": {
         "type": "string",
-        "description": "status/cancel id."
+        "description": "status/cancel."
       },
       "assetId": {
         "type": "string",
-        "description": "status: saved Studio asset id (works after job expiry)."
+        "description": "status: saved asset file and metadata."
       }
     },
     "required": [

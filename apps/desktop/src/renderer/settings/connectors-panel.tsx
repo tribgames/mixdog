@@ -6,15 +6,24 @@ import {
   announceConnectorsChanged,
   appPasswordAccount,
   CONNECTORS_CHANGED_EVENT,
+  OPEN_CONNECTORS_EVENT,
   connectCatalogConnector,
   needsOwnGoogleClient,
   ownGoogleClientNote,
   disconnectConnector,
   invoke as invokeCapability,
   startConnectorLogin,
+  takeDreaminaSettingsRequest,
 } from '../connector-connect';
 import { ConnectorLoginDialogs } from '../connector-login-dialogs';
-import { connectorAccountOwners, connectorAccountRows, groupConnectors, serverNameOf } from '../connectors-model';
+import {
+  compareConnectorNames,
+  connectorAccountOwners,
+  connectorAccountRows,
+  groupConnectors,
+  serverNameOf,
+} from '../connectors-model';
+import { useDreaminaConnector } from '../dreamina-connector';
 import { errorMessage } from '../editor-pane-session-errors';
 import { usesGoogleOwnKey } from '../google-own-key';
 import { t } from '../i18n';
@@ -30,6 +39,7 @@ import { capabilityBlockedRemotely, manageOnHostNote } from './remote-capability
 import type { RecordValue as Row } from './capability-data';
 import { ConnectorRow, CatalogRow, CustomServerRow, serverActions } from './connector-rows';
 import { ConnectorDetail } from './connector-detail';
+import { DREAMINA_NAME, DreaminaConnectorDetail, DreaminaConnectorRow } from './dreamina-connector';
 import {
   ConnectorKeySheet,
   ConnectorPluginDialog,
@@ -39,12 +49,18 @@ import {
   PluginRemovalDialog,
 } from './connector-dialogs';
 
-type DetailTarget = { kind: 'catalog'; id: string } | { kind: 'server'; name: string } | { kind: 'plugin'; id: string };
+type DetailTarget =
+  | { kind: 'catalog'; id: string }
+  | { kind: 'server'; name: string }
+  | { kind: 'plugin'; id: string }
+  | { kind: 'dreamina' };
 
 export function ConnectorsPanel(context: PanelContext) {
   const { data, pending, run, confirm, refreshExtensions, createOpen, closeCreate } = context;
   const busy = Boolean(pending);
   useRemoteHostOpenAccess();
+  const dreamina = useDreaminaConnector(context.active !== false);
+  const dreaminaLocked = capabilityBlockedRemotely('setDreaminaConnector');
   // The host refuses these lanes to an older paired client: manage there.
   const connectLocked = capabilityBlockedRemotely('beginMcpOAuthLogin');
   const editLocked = capabilityBlockedRemotely('getMcpServerConfig') || capabilityBlockedRemotely('saveMcpServer');
@@ -53,7 +69,17 @@ export function ConnectorsPanel(context: PanelContext) {
   const groups = groupConnectors(servers, plugins);
   // Server and account names share one space (an account's name addresses it).
   const takenNames = connectorAccountRows(servers).map((server) => String(server.name));
-  const [detail, setDetail] = useState<DetailTarget | null>(null);
+  const [detail, setDetail] = useState<DetailTarget | null>(() =>
+    takeDreaminaSettingsRequest() ? { kind: 'dreamina' } : null
+  );
+  // Studio's "Change limit" asks for Dreamina's dialog, opening this panel or reaching it already open.
+  useEffect(() => {
+    const open = () => {
+      if (takeDreaminaSettingsRequest()) setDetail({ kind: 'dreamina' });
+    };
+    window.addEventListener(OPEN_CONNECTORS_EVENT, open);
+    return () => window.removeEventListener(OPEN_CONNECTORS_EVENT, open);
+  }, []);
   const [keyEntry, setKeyEntry] = useState<{ entry: ConnectorCatalogEntry; add: boolean } | null>(null);
   // "내 Google 키 사용": `null` closed, else whether a Google server already runs on the user's key.
   const [googleKey, setGoogleKey] = useState<boolean | null>(null);
@@ -223,6 +249,17 @@ export function ConnectorsPanel(context: PanelContext) {
         />
       );
     }
+  } else if (detail?.kind === 'dreamina') {
+    dialog =
+      dreamina.status || dreamina.error ? (
+        <DreaminaConnectorDetail state={dreamina} locked={dreaminaLocked} onClose={() => setDetail(null)} />
+      ) : (
+        <SidebarLoadingDialog
+          title={DREAMINA_NAME}
+          onClose={() => setDetail(null)}
+          dataAttributes={{ 'data-extension-loading': 'dreamina' }}
+        />
+      );
   } else if (detail?.kind === 'plugin') {
     const entry = packageOf(detail.id);
     if (entry) {
@@ -245,22 +282,32 @@ export function ConnectorsPanel(context: PanelContext) {
   const editorRow = editorName ? serverByName(editorName) : null;
   const removingId = removing ? String(removing.id || removing.name) : '';
   const loaded = mcpLoaded;
+  const catalogRows: ReactNode[] = groups.catalog.map(({ entry, server, servers: accounts }) => (
+    <CatalogRow
+      key={entry.id}
+      entry={entry}
+      server={server}
+      hasAccounts={accounts.length > 0}
+      locked={connectLocked}
+      onConnect={() => connectCatalog(entry, server)}
+      onOpen={() => setDetail({ kind: 'catalog', id: entry.id })}
+    />
+  ));
+  const dreaminaAt = groups.catalog.findIndex(({ entry }) => compareConnectorNames(entry.name, DREAMINA_NAME) > 0);
+  catalogRows.splice(
+    dreaminaAt < 0 ? catalogRows.length : dreaminaAt,
+    0,
+    <DreaminaConnectorRow
+      key="dreamina"
+      state={dreamina}
+      locked={dreaminaLocked}
+      onOpen={() => setDetail({ kind: 'dreamina' })}
+    />
+  );
 
   return (
     <>
-      <Group title={t('Connectors')}>
-        {groups.catalog.map(({ entry, server, servers: accounts }) => (
-          <CatalogRow
-            key={entry.id}
-            entry={entry}
-            server={server}
-            hasAccounts={accounts.length > 0}
-            locked={connectLocked}
-            onConnect={() => connectCatalog(entry, server)}
-            onOpen={() => setDetail({ kind: 'catalog', id: entry.id })}
-          />
-        ))}
-      </Group>
+      <Group title={t('Connectors')}>{catalogRows}</Group>
       <Group title={t('Custom connectors')}>
         {!loaded && <ListEmpty text={t('Loading MCP servers…')} />}
         {groups.custom.map((server) => (

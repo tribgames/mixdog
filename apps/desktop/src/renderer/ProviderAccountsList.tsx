@@ -15,6 +15,7 @@ import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps, Worded
 import { t, uiFormatLocale } from './i18n';
 import { closeOnUserScroll } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { record } from './record-utils';
 import { captureRowMenuAnchor, positionRowMenu, useRowMenuClamp } from './row-menu-geometry';
 import { displayUsagePercent, usageToneClass } from './usage-percent';
@@ -199,7 +200,8 @@ function AccountPolicyMenu({
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const anchor = useRef<ReturnType<typeof captureRowMenuAnchor> | null>(null);
-  useRowMenuClamp(open, panel);
+  const sheet = usePhoneSheet(open, () => setOpen(false));
+  useRowMenuClamp(open && !sheet, panel);
   useMobileBack(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return undefined;
@@ -287,8 +289,10 @@ function AccountPolicyMenu({
             role="menu"
             aria-label={t('Account switching')}
             onKeyDown={onKeyDown}
-            style={positionRowMenu(anchor.current, 7, 1, window.innerWidth, window.innerHeight)}
+            data-phone-sheet={sheet ? '' : undefined}
+            style={sheet ? undefined : positionRowMenu(anchor.current, 7, 1, window.innerWidth, window.innerHeight)}
           >
+            {sheet && <PhoneSheetHead title={t('Account switching')} />}
             {options.map(([value, title, description]) => (
               <button
                 key={value}

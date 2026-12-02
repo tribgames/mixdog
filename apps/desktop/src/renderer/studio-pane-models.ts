@@ -1,5 +1,5 @@
 import type { StudioModelEntry } from './StudioRouteMenu';
-import { laneCatalogStatus, type MediaKind, type MediaLane } from './studio-support';
+import { laneCatalogStatus, laneSpec, type MediaKind, type MediaLane } from './studio-support';
 
 /** The anchored model picker's rows: every authenticated lane's models for the
  *  active kind, grouped by provider, then each signed-in lane whose catalog is
@@ -11,7 +11,7 @@ export function studioModelEntries(
 ): StudioModelEntry[] {
   return [
     ...available.flatMap((entry) => {
-      const kindSpec = kind === 'video' ? entry.video : entry.image;
+      const kindSpec = laneSpec(entry, kind);
       return (kindSpec?.models || []).map((option) => ({
         lane: entry.id,
         laneLabel: entry.label,
@@ -19,6 +19,7 @@ export function studioModelEntries(
         model: option.id,
         label: option.label,
         description: option.description,
+        brand: option.brand,
       }));
     }),
     // A signed-in lane whose catalog is still loading or failed is listed

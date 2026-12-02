@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { containDialogTab, PaneDialogLayer } from './sidebar-dialog';
 import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
-import { MxIcon } from './MxIcon';
 import { t } from './i18n';
+import { DialogCloseGlyphs } from './ui/primitives';
 import type { GoalSnapshot } from './desktop-types';
 
 type GoalEditorValue = { objective: string; timeLimitMinutes: number };
@@ -50,7 +50,7 @@ export function ComposerGoalDialog({
           <h2 id={titleId}>{t(initialGoal ? 'Edit goal' : 'Set a goal')}</h2>
           <div className="schedules-dialog-header-actions">
             <button type="button" disabled={busy} aria-label={t('Close')} onClick={close}>
-              <MxIcon name="close-small" size={16} />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>

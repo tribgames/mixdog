@@ -77,13 +77,20 @@ function server(overrides = {}) {
   };
 }
 
-async function mountMcp({ servers, run, createOpen = false, refreshExtensions = async () => {}, closeCreate }) {
+async function mountMcp({
+  servers,
+  run,
+  createOpen = false,
+  refreshExtensions = async () => {},
+  closeCreate,
+  category = 'mcp',
+}) {
   const host = document.body.appendChild(document.createElement('main'));
   const root = createRoot(host);
   await act(async () =>
     root.render(
       React.createElement(CategoryPanel, {
-        category: 'mcp',
+        category,
         context: {
           api: {},
           data: { mcp: { servers }, __loadedSections: ['mcp'] },
@@ -145,6 +152,49 @@ test('mcpStatus never shows a raw runtime status', () => {
   });
   assert.equal(mcpStatus({ name: 'a', enabled: true, status: 'pending' }).label, 'Pending');
   assert.equal(mcpStatus({ name: 'a', enabled: true, status: 'weird-new-state' }).label, 'Not connected');
+});
+
+test("Studio's Change limit opens Dreamina's dialog, whether Connectors opens with it or is already open", async () => {
+  const { openDreaminaSettings } = await import('../connector-connect.ts');
+  const connected = { installed: true, signedIn: true, connected: true, account: { credits: 5 }, creditLimit: 100 };
+  let answer = () => {};
+  window.mixdogDesktop.invokeCapability = ({ capability }) =>
+    capability === 'getDreaminaConnector'
+      ? new Promise((resolve) => {
+          answer = () => resolve({ value: connected });
+        })
+      : Promise.resolve({ value: null });
+  const dreamina = () =>
+    [...document.querySelectorAll('[role="dialog"]')].find((dialog) => dialog.querySelector('h2')?.textContent === 'Dreamina');
+  const limitField = () => dreamina()?.querySelector('input[type="number"]');
+  try {
+    const alreadyOpen = await mountMcp({ category: 'connectors', servers: [], run: async () => undefined });
+    try {
+      assert.equal(dreamina(), undefined);
+      await act(async () => openDreaminaSettings());
+      // Until the connection is read, the dialog only acknowledges the press and claims no connection state.
+      assert.ok(dreamina()?.querySelector('[role="status"]'));
+      assert.ok(!limitField());
+      await act(async () => answer());
+      await waitFor(() => limitField());
+      assert.equal(limitField()?.value, '100');
+    } finally {
+      await alreadyOpen.cleanup();
+    }
+
+    openDreaminaSettings();
+    const openedWithIt = await mountMcp({ category: 'connectors', servers: [], run: async () => undefined });
+    try {
+      assert.ok(dreamina());
+      await act(async () => answer());
+      await waitFor(() => limitField());
+      assert.equal(limitField()?.value, '100');
+    } finally {
+      await openedWithIt.cleanup();
+    }
+  } finally {
+    delete window.mixdogDesktop.invokeCapability;
+  }
 });
 
 test('mcpErrorSummary words a refused connection without naming a provider', () => {

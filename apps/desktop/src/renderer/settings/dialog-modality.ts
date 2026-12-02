@@ -121,20 +121,77 @@ export function openModal(host: HTMLElement): () => void {
   };
 }
 
+const DOCUMENT_POSITION_FOLLOWING = 4;
+
+function isTabbableControl(control: HTMLElement, root: HTMLElement): boolean {
+  if (!control.isConnected || control.inert || control.hidden || control.closest('[inert], [hidden]')) {
+    return false;
+  }
+  const view = control.ownerDocument?.defaultView;
+  if (view?.getComputedStyle) {
+    const controlStyle = view.getComputedStyle(control);
+    if (
+      controlStyle.display === 'none' ||
+      controlStyle.visibility === 'hidden' ||
+      controlStyle.visibility === 'collapse'
+    ) {
+      return false;
+    }
+    for (let node = control.parentElement; node && node !== root.parentElement; node = node.parentElement) {
+      if (node.inert || node.hidden || view.getComputedStyle(node).display === 'none') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /** Wraps Tab / Shift+Tab inside `root`; `controls` is its tab order. */
 export function trapTab(event: KeyboardEvent, root: HTMLElement, controls: HTMLElement[]): void {
-  if (!controls.length) {
+  const activeControls = controls.filter((control) => isTabbableControl(control, root));
+  if (!activeControls.length) {
     event.preventDefault();
     root.focus();
     return;
   }
-  const first = controls[0];
-  const last = controls[controls.length - 1];
-  if (event.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) {
+  const first = activeControls[0];
+  const last = activeControls[activeControls.length - 1];
+  const ownerDoc = root.ownerDocument || document;
+  const active =
+    ownerDoc.activeElement && ownerDoc.activeElement.nodeType === 1 ? (ownerDoc.activeElement as HTMLElement) : null;
+  if (!active || !root.contains(active) || active === root || !isTabbableControl(active, root)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+    return;
+  }
+  if (event.shiftKey && active === first) {
     event.preventDefault();
     last.focus();
-  } else if (!event.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) {
+    return;
+  }
+  if (!event.shiftKey && active === last) {
     event.preventDefault();
     first.focus();
+    return;
+  }
+  const index = activeControls.indexOf(active);
+  // When `controls` differs from DOM order (e.g. a hoisted header button),
+  // wrap at DOM boundaries too so native Tab/Shift+Tab cannot escape `root`.
+  if (event.shiftKey) {
+    const hasPrecedingInDom = activeControls.some(
+      (other) => other !== active && Boolean(other.compareDocumentPosition(active) & DOCUMENT_POSITION_FOLLOWING)
+    );
+    if (!hasPrecedingInDom) {
+      event.preventDefault();
+      (index > 0 ? activeControls[index - 1] : last).focus();
+    }
+  } else {
+    const hasFollowingInDom = activeControls.some(
+      (other) => other !== active && Boolean(active.compareDocumentPosition(other) & DOCUMENT_POSITION_FOLLOWING)
+    );
+    if (!hasFollowingInDom) {
+      event.preventDefault();
+      (index >= 0 && index + 1 < activeControls.length ? activeControls[index + 1] : first).focus();
+    }
   }
 }

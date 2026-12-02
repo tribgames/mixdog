@@ -89,7 +89,7 @@ change timing, or diagnosing MCP, plugin, or built-in failures.
 - `add_hook_rule` — Add a before-tool hook rule
 - `set_hook_rule_enabled` — Enable or disable a hook rule by its `status hooks` index
 - `delete_hook_rule` — Delete a hook rule by its `status hooks` index
-- `set_media_default` — Settings "Default generator" pin per kind (image/video): lane, model, account; `lane: ""` clears it (Auto)
+- `set_media_default` — Settings "Default generator" pin per kind (image/video/audio): lane, model, account; `lane: ""` clears it (Auto); connector-credit lanes (such as `dreamina`) cannot be pinned by an agent
 - `set_activity_rail_pins` — Which activity rail items are pinned, in order (current list in `status desktop`)
 - `save_project` — Register a Project and optionally set its display alias
 - `remove_project` — Unregister a Project without deleting its files
@@ -326,7 +326,9 @@ markers are read with `status desktop`.
   the pin, else the remembered one. `set_media_default` takes
   `{kind, lane, model?, accountId?}` and accepts only a signed-in lane that
   offers the kind (and the model, when given) in the live media catalog; the
-  media tool's `list` reads that catalog. `lane: ""` clears the pin (Auto).
+  media tool's `list` reads that catalog. Connector-credit lanes (such as
+  `dreamina`) cannot be pinned by an agent — the user pins them in Extensions →
+  Media generation. `lane: ""` clears the pin (Auto).
 
 ## Skills, MCP, and plugins
 

@@ -42,10 +42,27 @@ fn grok_rows_keep_the_imagine_models_of_both_kinds_newest_first_and_skip_the_res
     ];
     let projected = project_media_models("xai", &rows);
     assert_eq!(ids(&projected.image), ["grok-imagine-image-pro", "grok-imagine-image"], "the newer first, a repeated id once");
-    assert_eq!(ids(&projected.video), ["grok-imagine-video"], "the version that needs a start image is left out");
-    assert_eq!(projected.video[0].controls, json!({"resolution": ["480p", "720p"]}));
+    assert_eq!(ids(&projected.video), ["grok-imagine-video-1.5", "grok-imagine-video"], "the newer first; both make a clip from a prompt alone");
     assert_eq!(projected.image[1].label, "Grok Imagine Image");
     assert_eq!(project_media_models("grok-oauth", &rows), projected, "both Grok lanes read the same rows alike");
+}
+
+#[test]
+fn each_grok_model_publishes_what_it_renders_and_how_many_pictures_it_takes() {
+    let rows = ["grok-imagine-image", "grok-imagine-image-2.0", "grok-imagine-video", "grok-imagine-video-1.5", "grok-imagine-video-1.5-lite"]
+        .map(|id| json!({"id": id}));
+    let projected = project_media_models("grok-oauth", &rows);
+    let control = |models: &[mixdog_services::media::catalog::Model], id: &str, key: &str| models.iter().find(|m| m.id == id).unwrap().controls[key].clone();
+    assert_eq!(control(&projected.image, "grok-imagine-image-2.0", "quality"), json!(["auto", "low", "medium"]));
+    assert_eq!(control(&projected.image, "grok-imagine-image", "quality"), Value::Null, "only Image 2.0 pins a quality");
+    assert_eq!(control(&projected.video, "grok-imagine-video", "resolution"), json!(["480p", "720p"]));
+    assert_eq!(control(&projected.video, "grok-imagine-video-1.5", "resolution"), json!(["480p", "720p", "1080p"]));
+    assert_eq!(control(&projected.video, "grok-imagine-video-1.5", "maxReferences"), json!(14));
+    assert_eq!(control(&projected.video, "grok-imagine-video-1.5", "referenceModes"), json!(["first_last_frame", "references"]));
+    assert_eq!(control(&projected.video, "grok-imagine-video-1.5-lite", "maxReferences"), json!(1), "Lite takes a first frame only");
+    assert_eq!(control(&projected.video, "grok-imagine-video-1.5-lite", "referenceModes"), json!(["first_last_frame"]));
+    assert_eq!(control(&projected.video, "grok-imagine-video", "referenceModes"), json!(["first_last_frame", "references"]));
+    assert_eq!(control(&projected.video, "grok-imagine-video", "maxFrames"), json!(1), "the original pins a first frame only");
 }
 
 #[test]
@@ -59,31 +76,139 @@ fn google_rows_need_their_methods_and_put_stable_models_before_previews() {
         json!({"name": "models/veo-2.0-generate-001", "supportedGenerationMethods": ["predictLongRunning"]}),
         json!({"name": "models/gemini-omni-flash"}),
         json!({"name": "models/gemini-2.5-pro"}),
+        json!({"name": "models/gemini-nano-banana-2.1", "supportedGenerationMethods": ["generateContent"]}),
     ];
     let projected = project_media_models("gemini", &rows);
-    assert_eq!(ids(&projected.image), ["gemini-2.5-flash-image", "gemini-3.1-flash-image-preview"]);
+    assert_eq!(ids(&projected.image), ["gemini-2.5-flash-image", "gemini-nano-banana-2.1", "gemini-3.1-flash-image-preview"]);
     assert_eq!(ids(&projected.video), ["gemini-omni-flash", "veo-3.1-generate-preview"]);
-    assert_eq!(projected.image[0].label, "Nano Banana · Gemini 2.5 Flash Image");
-    assert_eq!(projected.image[1].label, "Nano Banana 2 · Gemini 3.1 Flash Image (Preview)");
-    assert_eq!(projected.video[0].controls, json!({"resolution": [], "durations": [], "maxReferences": 3}));
+    let image = |id: &str| projected.image.iter().find(|m| m.id == id).unwrap();
+    assert_eq!(image("gemini-2.5-flash-image").label, "Nano Banana · Gemini 2.5 Flash Image");
+    assert_eq!(image("gemini-3.1-flash-image-preview").label, "Nano Banana 2 · Gemini 3.1 Flash Image (Preview)");
+    assert_eq!(image("gemini-nano-banana-2.1").label, "Nano Banana 2.1");
+    let omni = &projected.video[0].controls;
+    assert_eq!(omni["resolution"], json!(["720p", "1080p", "4k", "360p"]), "Omni renders 720p unless asked");
+    assert_eq!((omni["durationRange"].clone(), omni["maxReferences"].clone()), (json!([3, 15]), json!(6)));
+    assert_eq!(omni["maxFrames"], 2, "a first and a last frame");
+    let flash = &image("gemini-3.1-flash-image-preview").controls;
+    assert_eq!(flash["resolution"], json!(["auto", "512", "1K", "2K", "4K"]), "Auto, the model's own size, comes before 512 to 4K");
+    assert!(flash["aspectRatio"].as_array().unwrap().contains(&json!("8:1")));
+    assert_eq!((flash["maxReferences"].clone(), flash["thinking"].clone()), (json!(14), json!(["auto", "minimal", "high"])));
+    let banana = &image("gemini-nano-banana-2.1").controls;
+    assert_eq!((banana["resolution"].clone(), banana["thinking"].clone()), (json!(["auto", "1K", "2K", "4K"]), json!(["auto", "minimal", "medium", "high"])));
     let antigravity = project_media_models("antigravity-oauth", &rows);
     assert_eq!(ids(&antigravity.image), ids(&projected.image));
+    assert!(antigravity.image.iter().all(|m| m.controls.get("thinking").is_none()), "the gateway is not asked to think");
     assert!(antigravity.video.is_empty(), "the gateway lists image models only");
 }
 
 #[test]
-fn the_chatgpt_account_exposes_one_automatic_image_engine_routed_through_a_listed_model() {
+fn new_generations_of_each_google_family_are_listed_with_what_their_line_takes() {
+    let rows = [
+        json!({"name": "models/gemini-4.0-flash-image", "supportedGenerationMethods": ["generateContent"]}),
+        json!({"name": "models/gemini-3-pro-image", "supportedGenerationMethods": ["generateContent"]}),
+        json!({"name": "models/gemini-omni-2.0-pro"}),
+        json!({"name": "models/veo-4.0-generate-001", "supportedGenerationMethods": ["predictLongRunning"]}),
+        json!({"name": "models/gemini-3.8-flash-tts", "supportedGenerationMethods": ["generateContent"]}),
+        json!({"name": "models/lyria-3.5-clip", "supportedGenerationMethods": ["generateContent"]}),
+        json!({"name": "models/lyria-3-clip", "supportedGenerationMethods": ["generateContent"]}),
+        json!({"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]}),
+    ];
+    let projected = project_media_models("gemini", &rows);
+    let controls = |models: &[mixdog_services::media::catalog::Model], id: &str| models.iter().find(|m| m.id == id).unwrap().controls.clone();
+    let flash = controls(&projected.image, "gemini-4.0-flash-image");
+    assert_eq!((flash["maxReferences"].clone(), flash["search"].clone()), (json!(14), json!(["off", "web", "image"])), "a newer Flash takes what 3.1 takes");
+    assert_eq!(controls(&projected.image, "gemini-3-pro-image")["search"], json!(["off", "web"]), "Pro grounds in the web, not its pictures");
+    assert_eq!(ids(&projected.video), ["gemini-omni-2.0-pro", "veo-4.0-generate-001"]);
+    assert_eq!(controls(&projected.video, "gemini-omni-2.0-pro")["videoOperations"], json!(["edit", "extend"]));
+    assert_eq!(ids(&projected.audio), ["gemini-3.8-flash-tts", "lyria-3.5-clip", "lyria-3-clip"]);
+    let speech = controls(&projected.audio, "gemini-3.8-flash-tts");
+    assert_eq!((speech["voices"].as_array().map(Vec::len), speech["voices"][0].clone()), (Some(30), json!({"id": "Zephyr", "label": "Zephyr · Bright"})));
+    assert_eq!(controls(&projected.audio, "lyria-3.5-clip")["maxReferences"], 10, "Lyria 3.5 also composes from pictures");
+    assert_eq!(controls(&projected.audio, "lyria-3-clip")["maxReferences"], 10, "Lyria 3 also composes from pictures");
+    assert!(project_media_models("antigravity-oauth", &rows).audio.is_empty(), "the gateway lists image models only");
+}
+
+#[test]
+fn grok_speaks_in_the_accounts_voices_and_its_newer_video_lends_them_to_its_people() {
+    let voices = json!([{"voice_id": "eve", "name": "Eve"}, {"voice_id": "rex"}]);
+    let rows = [json!({"id": "grok-imagine-video"}), json!({"id": "grok-imagine-video-1.5"}), json!({"id": "grok-tts", "voices": voices})];
+    let projected = project_media_models("xai", &rows);
+    assert_eq!((projected.audio[0].id.as_str(), projected.audio[0].label.as_str()), ("grok-tts", "Grok Speech"));
+    let listed = json!([{"id": "eve", "label": "Eve"}, {"id": "rex", "label": "rex"}]);
+    assert_eq!(projected.audio[0].controls, json!({"voices": listed, "maxReferences": 0}));
+    let video = |id: &str| projected.video.iter().find(|m| m.id == id).unwrap().controls.clone();
+    assert_eq!((video("grok-imagine-video-1.5")["voices"].clone(), video("grok-imagine-video-1.5")["maxVoices"].clone()), (listed, json!(3)));
+    assert_eq!(video("grok-imagine-video-1.5")["maxFrames"], 6, "a first, four keyframes and a last");
+    let original = video("grok-imagine-video");
+    assert_eq!((original["videoOperations"].clone(), original["extendRange"].clone()), (json!(["edit", "extend"]), json!([2, 10])));
+    assert!(project_media_models("xai", &rows[..2]).audio.is_empty(), "no voices listed, no speech");
+}
+
+#[test]
+fn the_chatgpt_account_exposes_its_image_engines_routed_through_a_listed_model() {
     let rows = [json!({"id": "gpt-4o"}), json!({"id": "gpt-5-codex"}), json!({"id": "gpt-5.1"}), json!({"id": "custom-x", "supportsImageGeneration": true})];
     let projected = project_media_models("openai-oauth", &rows);
-    assert_eq!(projected.image.len(), 1);
+    assert_eq!(ids(&projected.image), ["gpt-image-2", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare"]);
     let engine = &projected.image[0];
     assert_eq!((engine.id.as_str(), engine.label.as_str()), ("gpt-image-2", "GPT Image 2"));
-    assert!(engine.request_model.as_deref().is_some_and(|m| m == "gpt-5.1" || m == "custom-x"));
-    assert_eq!(engine.controls, json!({"maxReferences": 5, "background": ["auto", "transparent", "opaque"]}));
+    assert!(
+        projected.image.iter().all(|e| e.request_model.as_deref().is_some_and(|m| m == "gpt-5.1" || m == "custom-x")),
+        "every engine runs under one orchestrator"
+    );
+    assert_eq!(engine.controls["background"], json!(["auto", "transparent", "opaque"]));
+    assert_eq!(engine.controls["quality"], json!(["auto", "low", "medium", "high"]));
+    assert!(projected.image.iter().all(|e| e.controls.get("maxCount").is_none()), "the ChatGPT subscription backend draws one image per call");
+    let newest = &projected.image[1].controls;
+    assert_eq!((newest["format"].clone(), newest["frameRange"].clone()), (json!(["png", "jpeg", "webp", "gif"]), json!([2, 16])));
+    assert_eq!(newest["background"], Value::Null, "2.6 draws no transparent background");
+    assert_eq!(projected.image[3].controls["quality"], json!(["auto", "low", "medium", "high", "xhigh", "max"]));
     assert!(
         project_media_models("openai-oauth", &[json!({"id": "gpt-4o"}), json!({"id": "gpt-5-chat"})]).image.is_empty(),
         "no usable orchestrator, no engine"
     );
+}
+
+#[test]
+fn an_openai_key_offers_every_gpt_image_engine_it_lists_with_the_engines_settings() {
+    let rows = [
+        json!({"id": "gpt-image-2", "created": 1}),
+        json!({"id": "gpt-image-2.6-flare", "created": 3}),
+        json!({"id": "gpt-5.5", "created": 4}),
+        json!({"id": "dall-e-3", "created": 2}),
+        json!({"id": "gpt-image-3", "created": 5}),
+    ];
+    let projected = project_media_models("openai", &rows);
+    assert_eq!(ids(&projected.image), ["gpt-image-3", "gpt-image-2.6-flare", "gpt-image-2"], "newest first; chat and DALL·E models draw nothing here");
+    let newest = &projected.image[0];
+    assert_eq!(
+        (newest.label.as_str(), newest.controls["maxReferences"].clone(), newest.controls["maxCount"].clone()),
+        ("gpt-image-3", json!(16), json!(10)),
+        "an engine the key lists before any update"
+    );
+    let flare = &projected.image[1];
+    assert_eq!((flare.label.as_str(), flare.description.as_deref()), ("GPT Image 2.6 Flare", Some("The fast GPT Image 2.6; draws animated GIFs.")));
+    assert_eq!((flare.controls["format"].clone(), flare.controls["maxReferences"].clone()), (json!(["png", "jpeg", "webp", "gif"]), json!(16)));
+    assert_eq!(projected.image[2].controls["background"], json!(["auto", "transparent", "opaque"]));
+    assert!(projected.image.iter().all(|engine| engine.request_model.is_none()), "a key draws with the engine itself");
+    assert!(projected.video.is_empty() && projected.audio.is_empty());
+}
+
+#[tokio::test]
+async fn openai_oauth_never_offers_multiple_images_while_openai_api_key_keeps_max_count() {
+    let sources = Arc::new(Sources::default());
+    sources.sign_in("openai-oauth", rows(json!([{"id": "gpt-5.1"}])));
+    sources.sign_in("openai", rows(json!([{"id": "gpt-image-2"}])));
+    let views = MediaLanes::new(sources).list(None).await;
+
+    let chatgpt = view_of(&views, "openai-oauth");
+    assert!(chatgpt["image"]["controls"].get("maxCount").is_none(), "openai-oauth lane must not offer count > 1");
+    let chatgpt_models = chatgpt["image"]["models"].as_array().unwrap();
+    assert!(!chatgpt_models.is_empty());
+    assert!(chatgpt_models.iter().all(|m| m["controls"].get("maxCount").is_none()), "no openai-oauth engine may offer maxCount");
+
+    let api = view_of(&views, "openai");
+    assert_eq!(api["image"]["controls"]["maxCount"], json!(10));
+    assert_eq!(api["image"]["models"][0]["controls"]["maxCount"], json!(10));
 }
 
 #[test]
@@ -101,6 +226,103 @@ fn a_gateway_model_publishes_its_own_enums_and_reference_limit() {
     assert_eq!(by_id("vendor/ranged").controls, json!({"maxReferences": 16}), "a limit above sixteen is sixteen");
     assert!(projected.video.is_empty());
     assert_eq!(project_media_models("nano-gpt", &rows[..1]).image.len(), 1);
+}
+
+#[tokio::test]
+async fn a_gateway_model_is_listed_under_the_maker_its_listing_names() {
+    let image = |row: Value| {
+        let mut row = row;
+        row["architecture"] = json!({"output_modalities": ["image"]});
+        row
+    };
+    let sources = Arc::new(Sources::default());
+    sources.sign_in(
+        "openrouter",
+        rows(json!([
+            image(json!({"id": "bytedance-seed/seedream-5-5", "name": "ByteDance Seed: Seedream 5.5"})),
+            image(json!({"id": "vendor/plain", "name": "Plain"})),
+        ])),
+    );
+    let views = MediaLanes::new(sources).list(None).await;
+    let models = view_of(&views, "openrouter")["image"]["models"].as_array().unwrap().clone();
+    let brand = |id: &str| models.iter().find(|m| m["id"] == id).unwrap()["brand"].clone();
+    assert_eq!((brand("bytedance-seed/seedream-5-5"), brand("vendor/plain")), (json!("ByteDance Seed"), Value::Null));
+    let nano_gpt = project_media_models("nano-gpt", &[image(json!({"id": "kling-image-v4", "name": "Kling Image V4", "owned_by": "kling"}))]);
+    assert_eq!(nano_gpt.image[0].brand.as_deref(), Some("kling"));
+    let grok = project_media_models("xai", &[json!({"id": "grok-imagine-image", "owned_by": "xai"})]);
+    assert_eq!(grok.image[0].brand, None, "a lane of one maker's models names none");
+}
+
+/// A gateway video model offers what its own listing names, Auto first where the setting is the model's to
+/// leave; a model that needs a source clip, a voice or any field Studio does not fill is not offered.
+#[test]
+fn a_gateway_video_model_publishes_what_its_listing_names() {
+    let video = |row: Value| {
+        let mut row = row;
+        row["studioKind"] = json!("video");
+        row
+    };
+    let openrouter = [
+        video(json!({
+            "id": "google/veo-3.1", "supported_durations": [4, 6, 8], "supported_resolutions": ["720p", "1080p", "4K"],
+            "supported_aspect_ratios": ["16:9", "9:16"], "supported_frame_images": ["first_frame", "last_frame"], "generate_audio": true
+        })),
+        video(json!({"id": "bytedance/seedance", "supported_durations": [-1, 4, 5, 6, 7], "supported_frame_images": ["first_frame"], "generate_audio": false})),
+        video(json!({"id": "vendor/video-edit", "supported_durations": null, "supported_resolutions": ["720p"]})),
+        json!({"id": "vendor/img", "architecture": {"output_modalities": ["image"]}}),
+    ];
+    let projected = project_media_models("openrouter", &openrouter);
+    assert_eq!(ids(&projected.image), ["vendor/img"]);
+    assert_eq!(ids(&projected.video).len(), 2, "an edit takes its length from a source clip");
+    let by_id = |id: &str| projected.video.iter().find(|m| m.id == id).unwrap().controls.clone();
+    assert_eq!(
+        by_id("google/veo-3.1"),
+        json!({
+            "aspectRatio": ["auto", "16:9", "9:16"], "resolution": ["auto", "720p", "1080p", "4K"], "durations": [4, 6, 8],
+            "maxReferences": 2, "referenceModes": ["first_last_frame"], "maxFrames": 2, "audio": ["on", "off"]
+        })
+    );
+    assert_eq!(
+        by_id("bytedance/seedance"),
+        json!({"durationRange": [4, 7], "maxReferences": 1, "referenceModes": ["first_last_frame"], "maxFrames": 1, "audio": ["off", "on"]})
+    );
+
+    let nano_gpt = [
+        video(json!({
+            "id": "veo3", "capabilities": {"text_to_video": true, "image_to_video": true},
+            "supported_parameters": {"parameters": {
+                "aspect_ratio": {"type": "select", "options": [{"value": ""}, {"value": "16:9"}, {"value": "9:16"}]},
+                "resolution": {"type": "select", "required": true, "options": [{"value": "720p"}, {"value": "1080p"}]},
+                "duration": {"type": "select", "options": [{"value": "5"}, {"value": "10"}, {"value": "auto"}]},
+                "generateAudio": {"type": "switch", "default": true},
+                "prompt": {"type": "string", "required": true}
+            }}
+        })),
+        video(json!({
+            "id": "wan-i2v", "capabilities": {"text_to_video": false, "image_to_video": true},
+            "supported_parameters": {"parameters": {"duration": {"type": "number", "min": 2, "max": 30, "step": 1}}}
+        })),
+        video(
+            json!({"id": "upscaler", "capabilities": {"video_to_video": true, "text_to_video": true}, "supported_parameters": {"parameters": {"videoUrl": {"required": true}}}}),
+        ),
+        video(json!({"id": "nothing", "capabilities": {"video_to_video": true}})),
+    ];
+    let projected = project_media_models("nano-gpt", &nano_gpt);
+    let by_id = |id: &str| projected.video.iter().find(|m| m.id == id).map(|m| m.controls.clone());
+    assert_eq!(
+        by_id("veo3"),
+        Some(json!({
+            "aspectRatio": ["auto", "16:9", "9:16"], "resolution": ["720p", "1080p"], "durations": [5, 10], "maxReferences": 1,
+            "referenceModes": ["first_last_frame"], "maxFrames": 1, "audio": ["on", "off"]
+        })),
+        "a required setting has no Auto"
+    );
+    assert_eq!(
+        by_id("wan-i2v"),
+        Some(json!({"durationRange": [2, 30], "maxReferences": 1, "referenceModes": ["first_last_frame"], "maxFrames": 1, "minReferences": 1})),
+        "it starts from a picture"
+    );
+    assert_eq!(projected.video.len(), 2);
 }
 
 #[test]
@@ -176,10 +398,20 @@ fn view_of<'a>(views: &'a [Value], id: &str) -> &'a Value {
 async fn a_lane_that_is_signed_out_lists_its_kinds_and_loads_nothing() {
     let sources = Arc::new(Sources::default());
     let views = MediaLanes::new(sources.clone()).list(None).await;
-    assert_eq!(views.len(), 8);
+    assert_eq!(views.len(), 10);
+    let dreamina = view_of(&views, "dreamina");
+    assert_eq!(
+        (dreamina["authType"].clone(), dreamina["supportedKinds"].clone(), dreamina["authenticated"].clone()),
+        (json!("connector"), json!(["image", "video", "audio"]), json!(false))
+    );
     let grok = view_of(&views, "xai");
-    assert_eq!((grok["authenticated"].clone(), grok["supportedKinds"].clone(), grok["kinds"].clone()), (json!(false), json!(["image", "video"]), json!([])));
-    assert_eq!(view_of(&views, "openrouter")["supportedKinds"], json!(["image"]));
+    assert_eq!(
+        (grok["authenticated"].clone(), grok["supportedKinds"].clone(), grok["kinds"].clone()),
+        (json!(false), json!(["image", "video", "audio"]), json!([]))
+    );
+    assert_eq!(view_of(&views, "openrouter")["supportedKinds"], json!(["image", "video"]));
+    let openai = view_of(&views, "openai");
+    assert_eq!((openai["authType"].clone(), openai["supportedKinds"].clone()), (json!("api-key"), json!(["image"])));
     let acp = view_of(&views, "acp-antigravity");
     assert_eq!((acp["authType"].clone(), acp["supportedKinds"].clone(), acp["authenticated"].clone()), (json!("acp"), json!(["image"]), json!(false)));
     assert_eq!(sources.asked.load(Ordering::SeqCst), 0, "no catalog is asked for a signed-out lane");
@@ -220,7 +452,7 @@ async fn a_catalog_that_failed_is_reported_without_the_providers_words_and_a_blo
         "OpenAI Images (Account): Model catalog request timed out. Retry after checking the connection."
     );
     assert!(views.iter().all(|v| v["id"] != "gemini"), "an unpaid lane is absent");
-    assert_eq!(views.len(), 7);
+    assert_eq!(views.len(), 9);
 }
 
 #[tokio::test]
@@ -236,9 +468,9 @@ async fn a_request_resolves_to_the_default_or_a_named_model_or_says_why_not() {
     assert_eq!((resolved.model.as_str(), resolved.kind.as_str()), ("grok-imagine-image-pro", "image"), "the first listed is the default");
     assert_eq!(lanes.resolve("xai", "image", "grok-imagine-image").await.unwrap().model, "grok-imagine-image");
     let cases = [
-        (lanes.resolve("xai", "audio", "").await, "unsupported media kind \"audio\"", "MEDIA_KIND_UNSUPPORTED", 400),
+        (lanes.resolve("xai", "3d", "").await, "unsupported media kind \"3d\"", "MEDIA_KIND_UNSUPPORTED", 400),
         (lanes.resolve("zzz", "image", "").await, "unknown media lane \"zzz\"", "MEDIA_LANE_UNKNOWN", 400),
-        (lanes.resolve("openrouter", "video", "").await, "openrouter does not support video", "MEDIA_KIND_UNSUPPORTED", 400),
+        (lanes.resolve("openai-oauth", "video", "").await, "openai-oauth does not support video", "MEDIA_KIND_UNSUPPORTED", 400),
         (
             lanes.resolve("gemini", "image", "").await,
             "Google Gemini is not authenticated — sign in from Settings → Providers first",
@@ -468,6 +700,7 @@ fn rig(keys: &[(&str, &str)], env: &[(&str, &str)], providers: Value, developer:
         http: net.clone(),
         revision: Arc::new(|| "r1".to_owned()),
         acp_image: None,
+        dreamina: None,
     };
     Rig { probe: AccountedProbe(Arc::new(FileAccountProbe::new(parts))), net, data }
 }
@@ -564,25 +797,27 @@ async fn grok_needs_both_tokens_and_antigravity_a_project_and_the_developer_opti
 
 #[tokio::test]
 async fn a_lanes_catalog_is_fetched_with_its_key_cached_per_credential_and_served_from_the_cache() {
-    let net = Net::with(vec![ok(json!({"data": [{"id": "grok-imagine-image"}]}))]);
+    let no_voices = ok(json!({"voices": []}));
+    let net = Net::with(vec![ok(json!({"data": [{"id": "grok-imagine-image"}]})), no_voices]);
     let r = rig(&[("xai", "xk")], &[], json!({}), false, net);
     let first = r.probe.models("xai", None).await.unwrap();
-    assert_eq!(first.rows, vec![json!({"id": "grok-imagine-image"})]);
+    assert_eq!(first.rows, vec![json!({"id": "grok-imagine-image"})], "an account with no voices is offered no speech");
     let asked = r.net.asked.lock().unwrap().clone();
     assert_eq!(
         (asked[0].0.as_str(), asked[0].1.clone(), asked[0].2),
         ("https://api.x.ai/v1/models", vec![("Authorization".to_owned(), "Bearer xk".to_owned())], Duration::from_secs(10))
     );
+    assert_eq!(asked[1].0, "https://api.x.ai/v1/tts/voices");
     let scope: String = Sha256::digest(b"xk").iter().map(|b| format!("{b:02x}")).collect::<String>().chars().take(24).collect();
     let file = r.data.path().join(format!("studio-models-xai-{scope}.json"));
     let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(
         (saved["version"].clone(), saved["fetchedAt"].clone(), saved["models"].clone()),
-        (json!(1), json!(1_800_000_000_000i64), json!([{"id": "grok-imagine-image"}]))
+        (json!(2), json!(1_800_000_000_000i64), json!([{"id": "grok-imagine-image"}]))
     );
     assert!(!std::fs::read_to_string(&file).unwrap().contains("xk"), "the key is never in the cache file");
     assert_eq!(r.probe.models("xai", None).await.unwrap().rows, first.rows);
-    assert_eq!(r.net.asked.lock().unwrap().len(), 1, "the second listing is the cache's");
+    assert_eq!(r.net.asked.lock().unwrap().len(), 2, "the second listing is the cache's");
 }
 
 #[tokio::test]
@@ -597,11 +832,13 @@ async fn a_lane_without_credentials_fails_at_once_without_asking_the_network() {
 
 #[tokio::test]
 async fn an_account_catalog_comes_from_the_provider_layer_and_the_image_gateways_from_their_own_address() {
-    let r = rig(&[("openrouter", "ok")], &[], json!({}), false, Net::with(vec![ok(json!({"data": [{"id": "vendor/img"}]}))]));
+    let net = Net::with(vec![ok(json!({"data": [{"id": "vendor/img"}]})), ok(json!({"data": [{"id": "vendor/clip"}]}))]);
+    let r = rig(&[("openrouter", "ok")], &[], json!({}), false, net);
     assert_eq!(r.probe.models("openai-oauth", None).await.unwrap().rows, vec![json!({"id": "gpt-5.1"})]);
-    assert_eq!(r.probe.models("openrouter", None).await.unwrap().rows, vec![json!({"id": "vendor/img"})]);
+    assert_eq!(r.probe.models("openrouter", None).await.unwrap().rows, vec![json!({"id": "vendor/img"}), json!({"id": "vendor/clip", "studioKind": "video"})]);
     let asked = r.net.asked.lock().unwrap().clone();
     assert_eq!((asked[0].0.as_str(), asked[0].2), ("https://openrouter.ai/api/v1/images/models", Duration::from_secs(60)), "a gateway gets the longer budget");
+    assert_eq!(asked[1].0, "https://openrouter.ai/api/v1/videos/models");
 }
 
 #[tokio::test]
@@ -639,15 +876,47 @@ async fn gemini_models_are_read_page_by_page_with_the_key_in_a_header() {
 
 #[tokio::test]
 async fn other_lanes_read_a_data_list_from_their_models_route() {
-    let net = Net::with(vec![ok(json!({"data": [{"id": "m"}]})), ok(json!({"data": [{"id": "i"}]})), ok(json!({"data": "no"})), ok(json!([]))]);
-    assert_eq!(fetch_media_model_rows(net.as_ref(), "xai", &gateway()).await.unwrap(), json!([{"id": "m"}]));
-    assert_eq!(fetch_media_model_rows(net.as_ref(), "nano-gpt", &gateway()).await.unwrap(), json!([{"id": "i"}]));
+    let voices = json!([{"voice_id": "eve", "name": "Eve"}]);
+    let net = Net::with(vec![
+        ok(json!({"data": [{"id": "m"}]})),
+        ok(json!({"voices": voices})),
+        ok(json!({"data": [{"id": "i"}]})),
+        ok(json!({"data": [{"id": "v"}]})),
+        ok(json!({"data": [{"id": "i"}]})),
+        Ok(HttpReply { status: 500, body: String::new() }),
+        ok(json!({"data": "no"})),
+        ok(json!([])),
+    ]);
+    assert_eq!(
+        fetch_media_model_rows(net.as_ref(), "xai", &gateway()).await.unwrap(),
+        json!([{"id": "m"}, {"id": "grok-tts", "voices": voices}]),
+        "the account's voices stand for its speech model"
+    );
+    assert_eq!(
+        fetch_media_model_rows(net.as_ref(), "nano-gpt", &gateway()).await.unwrap(),
+        json!([{"id": "i"}, {"id": "v", "studioKind": "video"}]),
+        "a gateway's video models come from its own list"
+    );
+    assert_eq!(
+        fetch_media_model_rows(net.as_ref(), "nano-gpt", &gateway()).await.unwrap(),
+        json!({"__studioPartialCatalog": true, "rows": [{"id": "i"}], "side": "video", "code": "MEDIA_CATALOG_UNAVAILABLE", "timedOut": false}),
+        "a failed video list yields a partial catalog instead of an authoritative array"
+    );
     for _ in 0..2 {
         assert_eq!(fetch_media_model_rows(net.as_ref(), "xai", &gateway()).await.unwrap_err().message, "Invalid media catalog response");
     }
     let asked = net.asked.lock().unwrap().clone();
-    assert_eq!((asked[0].0.as_str(), asked[1].0.as_str()), ("https://gw.example/v1/models", "https://gw.example/v1/images/models"));
-    assert_eq!(asked[0].1, vec![("Authorization".to_owned(), "Bearer tok".to_owned())]);
+    let urls: Vec<&str> = asked.iter().take(4).map(|(url, _, _)| url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://gw.example/v1/models",
+            "https://gw.example/v1/tts/voices",
+            "https://gw.example/v1/images/models",
+            "https://gw.example/v1/video-models?detailed=true"
+        ]
+    );
+    assert_eq!((asked[0].1.clone(), asked[1].1.clone()), (vec![("Authorization".to_owned(), "Bearer tok".to_owned())], asked[0].1.clone()));
     assert_eq!(
         (media_catalog_timeout("openrouter"), media_catalog_timeout("nano-gpt"), media_catalog_timeout("xai")),
         (Duration::from_secs(60), Duration::from_secs(60), Duration::from_secs(10))
@@ -697,9 +966,9 @@ async fn the_catalog_file_is_valid_for_a_day_and_a_stale_read_ignores_the_age_bu
     assert_eq!(cache.load("k", false).await, None, "older than a day");
     assert_eq!(cache.load("k", true).await, Some(vec![json!({"id": "m"})]), "a stale read takes any age");
     for (doc, why) in [
-        (json!({"version": 2, "fetchedAt": 1, "models": []}), "another version"),
-        (json!({"version": 1, "models": []}), "no time"),
-        (json!({"version": 1, "fetchedAt": 1}), "no models"),
+        (json!({"version": 1, "fetchedAt": 1, "models": []}), "another version"),
+        (json!({"version": 2, "models": []}), "no time"),
+        (json!({"version": 2, "fetchedAt": 1}), "no models"),
     ] {
         std::fs::write(dir.path().join("studio-models-k.json"), doc.to_string()).unwrap();
         assert_eq!(cache.load("k", true).await, None, "{why}");
@@ -746,8 +1015,10 @@ async fn acp_antigravity_lane_lists_image_only_and_uses_agent_label_on_catalog_e
     );
     let lanes = MediaLanes::new(sources.clone());
     let views = lanes.list(None).await;
-    // Placed last so existing OpenRouter/NanoGPT fallbacks are unchanged for unnamed calls.
-    assert_eq!(views.last().and_then(|v| v["id"].as_str()), Some("acp-antigravity"), "acp-antigravity must stay last in lane order");
+    // After the HTTP lanes so existing OpenRouter/NanoGPT fallbacks are unchanged for unnamed calls; only the
+    // credit-spending Dreamina connector comes later.
+    let order: Vec<&str> = views.iter().filter_map(|v| v["id"].as_str()).collect();
+    assert_eq!(order[order.len() - 2..], ["acp-antigravity", "dreamina"], "acp-antigravity must stay behind the HTTP lanes");
     let acp = view_of(&views, "acp-antigravity");
     assert_eq!(acp["authenticated"], json!(true));
     assert_eq!(acp["authType"], json!("acp"));
@@ -801,6 +1072,7 @@ async fn acp_antigravity_lane_lists_image_only_and_uses_agent_label_on_catalog_e
             unavailable: None,
             rows: Ok(vec![json!({ "id": "antigravity-image", "displayName": "Antigravity Image", "imageGeneration": true })]),
         })),
+        dreamina: None,
     })));
     assert!(probe_with_acp.authenticated("acp-antigravity", None).await);
     assert_eq!(probe_with_acp.unavailable_reason("acp-antigravity", None).await, None);
@@ -821,6 +1093,7 @@ async fn acp_antigravity_lane_lists_image_only_and_uses_agent_label_on_catalog_e
             unavailable: Some("Antigravity 1.0.0 is too old; 1.5.2 or later is needed. Update it in Settings.".into()),
             rows: Ok(Vec::new()),
         })),
+        dreamina: None,
     })));
     assert!(!probe_unavailable.authenticated("acp-antigravity", None).await);
     assert_eq!(

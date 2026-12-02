@@ -60,8 +60,9 @@ const HARNESS = `
   function Shell({ sessionId }) {
     const props = useSyncExternalStore(store.subscribe, store.get);
     const { items, busy, liveItem = null, steerItems = [], activityAt = 0, failedTurnKeys = [], approval = null } = props;
-    // What the core publishes of the running work: the turn's (spinner) and a command's (commandStatus).
-    const { spinner = null, commandStatus = null, commandBusy = false } = props;
+    // What the core publishes of the running work: the turn's (spinner), a command's (commandStatus) and the turn's
+    // public reasoning summary (thinking).
+    const { spinner = null, commandStatus = null, commandBusy = false, thinking = null } = props;
     // A waiting question is the live card the pane builds from the pending approval (use-conversation-approvals.tsx).
     const questions = approval?.kind === 'question' ? approvalQuestions(approval.args) : null;
     const draftsRef = useRef([]);
@@ -86,7 +87,7 @@ const HARNESS = `
         ? runningTurnKeyOf(items, settledTurnKeys, settledTurnKeys.at(-1) ?? '') : '',
     });
     const { renderTranscriptRow } = useConversationRowRenderer({
-      snapshot: { sessionId, busy, commandBusy, toolApproval: approval, spinner, commandStatus }, disclosureScope: sessionId, readOnly: false,
+      snapshot: { sessionId, busy, commandBusy, toolApproval: approval, spinner, commandStatus, thinking }, disclosureScope: sessionId, readOnly: false,
       transitioning: false, onOpenSettings: noop, settledItems: items, settledTurnKeys, optimisticActivityStartedAt: 0,
       submit: async () => true, questionCard, agentMode: false,
     });
@@ -1298,3 +1299,49 @@ for (const [surface, options] of [
       assert.equal(after.height, before.height, `${what} is ${after.height - before.height}px taller than its bubble`);
     }
   });
+
+// A queued message's 44px tap row hangs 14px over the row under it; showing reasoning raises that live band over
+// what follows it, and the tap row's bottom must still be the message's.
+test('touch: a queued message keeps its whole tap row over a live band that shows reasoning', async (t) => {
+  const { page } = await openPage(t, { touch: true });
+  const state = running([tool('t1')], {
+    steerItems: [queued('q1', 'Also the docs')],
+    spinner: working('requesting'),
+    thinking: { publicSummary: 'Checking the docs first' },
+  });
+  const mounted = await page.evaluate((s) => window.fixture.mount(s), state);
+  assert.equal(mounted.unsettled, '', 'the mounted pane settles');
+  const tap = await page.evaluate(() => {
+    const cancel = document.querySelector('.message-steer[data-touch] .message-steer-cancel');
+    const box = cancel.getBoundingClientRect();
+    return {
+      reasoning: Boolean(document.querySelector('.live-activity-reasoning')),
+      height: Math.round(box.height),
+      takesTap: cancel.contains(document.elementFromPoint(box.left + box.width / 2, box.bottom - 2)),
+    };
+  });
+  assert.equal(tap.reasoning, true, 'the band shows its reasoning');
+  assert.equal(tap.height, 44, 'the ✕ keeps its 44px tap box');
+  assert.equal(tap.takesTap, true, 'the bottom of the ✕ tap box takes the tap, not the band under it');
+});
+
+// The live band's reasoning line ends 4px above the list's end, the edge the dock clips the transcript at.
+test('phone: the live band’s reasoning toggle takes taps over its whole 40px frame', async (t) => {
+  const { page } = await openPage(t, { phone: true });
+  const state = running([tool('t1')], {
+    spinner: working('requesting'),
+    thinking: { publicSummary: 'Checking the docs first' },
+  });
+  const mounted = await page.evaluate((s) => window.fixture.mount(s), state);
+  assert.equal(mounted.unsettled, '', 'the mounted pane settles');
+  const reach = await page.evaluate(() => {
+    const summary = document.querySelector('.live-activity-reasoning summary');
+    const box = summary.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    let rows = 0;
+    for (let y = Math.floor(box.top) - 30; y < box.bottom + 30; y += 1)
+      if (summary.contains(document.elementFromPoint(x, y))) rows += 1;
+    return rows;
+  });
+  assert.equal(reach, 40, 'a tap anywhere in the 40px touch tier opens the reasoning');
+});

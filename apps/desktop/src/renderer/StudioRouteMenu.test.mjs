@@ -115,6 +115,100 @@ test('the model pane groups by lane, filters by query, clears and reports no mat
   }
 });
 
+const GATEWAY = { lane: 'gw', laneLabel: 'Gateway', authType: 'api-key' };
+const BRANDED = [
+  ...ENTRIES.slice(0, 2),
+  { ...GATEWAY, model: 'seedance', label: 'Seedance', brand: 'bytedance' },
+  { ...GATEWAY, model: 'veo', label: 'Veo', brand: 'google' },
+  { ...GATEWAY, model: 'kling-a', label: 'Kling A', brand: 'kling' },
+  { ...GATEWAY, model: 'seedance-pro', label: 'Seedance Pro', brand: 'bytedance' },
+  { ...GATEWAY, model: 'kling-b', label: 'Kling B', brand: 'kling' },
+  { ...GATEWAY, model: 'kling-c', label: 'Kling C', brand: 'kling' },
+];
+const BRAND_ROWS = ['Alpha One', 'Alpha Two', 'bytedance', 'Veo', 'kling'];
+const KLING = ['Kling A', 'Kling B', 'Kling C'];
+const brandRow = (name) =>
+  [...document.querySelectorAll('.studio-brand-row')].find((row) => row.querySelector('strong').textContent === name);
+const titlesIn = (selector) =>
+  [...document.querySelectorAll(`${selector} .model-option-row strong`)].map((node) => node.textContent);
+const pressEscape = () =>
+  act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+
+test('a lane naming brands lists one row per brand whose models open beside the catalog, and a search lists them all', async () => {
+  const picked = [];
+  const view = await mount({ entries: BRANDED, lane: 'gw', model: 'kling-b', onSelect: (entry) => picked.push(entry.model) });
+  const catalog = '.route-sheet-flyout--model:not(.studio-brand-flyout)';
+  try {
+    await click(view.trigger());
+    await click(sheetRow('Model'));
+    assert.deepEqual(
+      titles(),
+      BRAND_ROWS,
+      'the lane’s order holds: a brand stands where its first model is listed, a brand of one model is its model’s row'
+    );
+    assert.equal(brandRow('kling').querySelector('.studio-brand-count').textContent, '3');
+    assert.ok(brandRow('kling').querySelector('.route-selection-check'), 'the brand holding the chosen model is marked');
+    assert.equal(brandRow('bytedance').querySelector('.route-selection-check'), null);
+
+    await hover(brandRow('kling'));
+    await wait(REST);
+    assert.deepEqual(titlesIn('.studio-brand-flyout'), KLING, 'resting on a brand opens its models');
+    assert.deepEqual(titlesIn(catalog), BRAND_ROWS, 'the catalog stays beside them');
+    await pressEscape();
+    await wait(10);
+    assert.equal(document.querySelector('.studio-brand-flyout'), null, 'Escape closes the brand first');
+    assert.deepEqual(titlesIn(catalog), BRAND_ROWS, 'the catalog stays open');
+    assert.equal(document.activeElement, brandRow('kling'));
+
+    const search = document.querySelector('.model-search input');
+    await act(async () => {
+      search.value = 'bytedance';
+      search.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    assert.deepEqual(titles(), ['Seedance', 'Seedance Pro'], 'a search reaches a brand’s models directly');
+    await click(document.querySelector('[aria-label="Clear picker search"]'));
+    await click(brandRow('bytedance'));
+    await click(document.querySelector('.studio-brand-flyout .model-option-row'));
+    assert.deepEqual(picked, ['seedance']);
+  } finally {
+    await view.dispose();
+  }
+});
+
+test('where no side has room a brand opens its models in the catalog’s place; Escape and Back return to its row', async () => {
+  const innerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 300 });
+  const view = await mount({ entries: BRANDED, lane: 'gw', model: 'kling-b' });
+  try {
+    view.trigger().getBoundingClientRect = () => ({
+      left: 10,
+      right: 110,
+      top: 600,
+      bottom: 632,
+      width: 100,
+      height: 32,
+    });
+    await click(view.trigger());
+    await click(sheetRow('Model'));
+    await click(brandRow('kling'));
+    assert.equal(document.querySelector('.studio-brand-flyout'), null);
+    assert.deepEqual(titles(), KLING);
+    assert.equal(document.activeElement, document.querySelector('.studio-brand-back'));
+    await pressEscape();
+    assert.deepEqual(titles(), BRAND_ROWS, 'Escape steps back to the brands, not out of the catalog');
+    assert.equal(document.activeElement, brandRow('kling'));
+
+    await click(brandRow('kling'));
+    await click(document.querySelector('.studio-brand-back'));
+    assert.deepEqual(titles(), BRAND_ROWS);
+    assert.equal(document.activeElement, brandRow('kling'), 'Back lands on the brand it left');
+  } finally {
+    await view.dispose();
+    if (innerWidth) Object.defineProperty(window, 'innerWidth', innerWidth);
+    else delete window.innerWidth;
+  }
+});
+
 function aspectAndSizeRows(picks) {
   return [
     {
@@ -247,7 +341,7 @@ test('a narrow surface drills the pane into the sheet; Back returns to the rows 
     assert.equal(sheet.getAttribute('aria-label'), 'Duration');
     assert.equal(document.querySelector('.route-sheet-flyout'), null);
     const range = sheet.querySelector('input[type="range"]');
-    assert.equal(range.getAttribute('aria-label'), 'Duration seconds');
+    assert.equal(range.getAttribute('aria-label'), 'Duration');
     await act(async () => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(range, '7');
       range.dispatchEvent(new window.Event('input', { bubbles: true }));

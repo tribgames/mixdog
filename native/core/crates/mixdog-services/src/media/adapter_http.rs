@@ -26,6 +26,13 @@ pub struct PostReply {
     pub body: String,
 }
 
+/// The answer to a POST whose body is a file (speech): its status, headers and bytes as they came.
+pub struct BytesReply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
 #[async_trait]
 pub trait JsonPost: Send + Sync {
     /// `fetch(url, { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error', signal })`.
@@ -44,6 +51,16 @@ pub trait JsonPost: Send + Sync {
 
     /// The same for a GET (a job's status poll).
     async fn get(&self, url: &str, headers: &[(String, String)], timeout: Duration, cancel: &CancellationToken) -> Result<PostReply, HttpFailure>;
+
+    /// [`post`](Self::post) answered with a file: the body is kept as bytes, never read as text.
+    async fn post_for_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &Value,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<BytesReply, HttpFailure>;
 }
 
 pub struct RoutedJsonPost {
@@ -107,6 +124,18 @@ impl RoutedJsonPost {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<PostReply, HttpFailure> {
+        let reply = self.exchange(url, headers, body, timeout, cancel).await?;
+        Ok(PostReply { status: reply.status, headers: reply.headers, body: String::from_utf8_lossy(&reply.body).into_owned() })
+    }
+
+    async fn exchange(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&Value>,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<BytesReply, HttpFailure> {
         let client = self.clients.client_for(url).await.map_err(|error| http_failure_from_client(&error))?;
         let mut request = match body {
             Some(body) => client.post(url).body(mixdog_js::json_stringify(body)),
@@ -127,11 +156,11 @@ impl RoutedJsonPost {
         }
         let status = response.status().as_u16();
         let headers = response.headers().iter().map(|(name, value)| (name.to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
-        let text = tokio::select! {
+        let bytes = tokio::select! {
             () = cancel.cancelled() => return Err(aborted()),
-            text = response.text() => text.map_err(|error| http_failure_from_reqwest(&error))?,
+            bytes = response.bytes() => bytes.map_err(|error| http_failure_from_reqwest(&error))?,
         };
-        Ok(PostReply { status, headers, body: text })
+        Ok(BytesReply { status, headers, body: bytes.to_vec() })
     }
 }
 
@@ -150,6 +179,17 @@ impl JsonPost for RoutedJsonPost {
 
     async fn get(&self, url: &str, headers: &[(String, String)], timeout: Duration, cancel: &CancellationToken) -> Result<PostReply, HttpFailure> {
         self.send(url, headers, None, timeout, cancel).await
+    }
+
+    async fn post_for_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &Value,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<BytesReply, HttpFailure> {
+        self.exchange(url, headers, Some(body), timeout, cancel).await
     }
 }
 

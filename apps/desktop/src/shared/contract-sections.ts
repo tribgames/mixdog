@@ -8,6 +8,8 @@ export interface DesktopSectionEntry {
   readonly key: string | null;
   readonly revision: number;
   readonly value: unknown;
+  /** True when this entry came from a scoped feed's `feed/snapshot` rather than a live update. */
+  readonly fromSnapshot?: true;
 }
 
 /** Every section of the protocol's closed registry (`SectionName`); main's open-core.ts fails to compile when the
@@ -114,7 +116,8 @@ export const RENDERER_PROTOCOL_METHODS = [
   'fs/watch',
   'fs/unwatch',
 ] as const;
-/** The scoped feeds a window may watch for their sections (`media:<jobId>` carries section `mediaJobs`). */
+/** The scoped feeds a window may watch for their sections (`media:jobs` carries every live `mediaJobs` entry). */
+export const MEDIA_JOBS_FEED_ID = 'media:jobs';
 export const SCOPED_SECTION_FEED_PREFIXES = ['media:'] as const;
 export const isScopedSectionFeed = (feedId: unknown): feedId is string =>
   typeof feedId === 'string' && SCOPED_SECTION_FEED_PREFIXES.some((prefix) => feedId.startsWith(prefix));

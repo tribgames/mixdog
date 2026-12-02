@@ -372,3 +372,40 @@ test('all four hidden: a short hint instead of a blank pane; a search still find
   assert.equal(roomCount(m), 1, 'search looks through hidden groups');
   assert.doesNotMatch(m.document.querySelector('.agent-activity-page').textContent, /All groups are hidden/);
 });
+
+test('a search no row matches says so instead of leaving a blank pane', async (t) => {
+  const m = mount(t);
+  await m.render();
+  assert.deepEqual(m.layout(), ['bots', 'hr', 'rooms', 'hr', 'agents']);
+  await act(async () => m.document.querySelector('.agent-activity-page [aria-label="Search"]').click());
+  const input = m.document.querySelector('.agent-pane-search');
+  const setter = Object.getOwnPropertyDescriptor(m.window.HTMLInputElement.prototype, 'value').set;
+  await act(async () => {
+    setter.call(input, 'nothing is called this');
+    input.dispatchEvent(new m.window.Event('input', { bubbles: true }));
+  });
+  assert.deepEqual(m.layout(), []);
+  assert.match(m.document.querySelector('.agent-activity-page').textContent, /No results/);
+});
+
+test('Escape closes the search field and hands focus back to the Search button', async (t) => {
+  const m = mount(t);
+  await m.render();
+  const button = m.document.querySelector('.agent-activity-page [aria-label="Search"]');
+  await act(async () => button.click());
+  const input = m.document.querySelector('.agent-pane-search');
+  await act(async () => {
+    input.dispatchEvent(new m.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  assert.equal(m.document.querySelector('.agent-pane-search'), null);
+  assert.equal(m.document.activeElement, button);
+});
+
+test('a room whose members are speaking says only that, without the last speaker', async (t) => {
+  const running = { ...ROOM, agentRoom: { ...ROOM.agentRoom, running: true } };
+  const m = mount(t, { sessions: [running, CODING] });
+  await m.render();
+  const row = m.document.querySelector('[data-agent-room]').textContent;
+  assert.match(row, /Members are speaking/);
+  assert.doesNotMatch(row, /You/);
+});

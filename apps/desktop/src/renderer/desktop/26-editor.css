@@ -1265,15 +1265,41 @@ html[data-mixdog-mobile-tabs] .side-file-header .editor-view-switch button::afte
     max-height: calc(100vh - 76px);
   }
 }
+/* On a phone the palettes fill the screen: a back arrow takes the leading
+   glyph's place and the results run to the bottom edge. */
 html[data-mixdog-mobile-tabs] .workbench-quick-access-layer {
-  padding: calc(max(8px, env(safe-area-inset-top, 0px)) + 8px) 16px 16px;
+  bottom: auto;
+  height: var(--mx-visible-height);
+  align-items: stretch;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
+  background: var(--mx-bg-layer-1);
+}
+html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"] .workbench-quick-access-layer {
+  padding-bottom: 0;
 }
 html[data-mixdog-mobile-tabs] .workbench-quick-access {
-  width: calc(100vw - 32px);
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+html[data-mixdog-mobile-tabs] .workbench-quick-input {
+  height: 56px;
+  flex: none;
+  gap: 4px;
+  padding: 0 16px 0 4px;
+}
+html[data-mixdog-mobile-tabs] .workbench-quick-input > svg {
+  display: none;
 }
 html[data-mixdog-mobile-tabs] .workbench-quick-results,
 html[data-mixdog-mobile-tabs] .session-search > .workbench-quick-results {
-  max-height: calc(var(--mx-visible-height, 100dvh) - 130px);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
 }
 html[data-mixdog-mobile-tabs] .editor-call-hierarchy {
   grid-template-rows: var(--mx-touch, 44px) minmax(0, 1fr) 4px;
@@ -1569,10 +1595,11 @@ html[data-mixdog-mobile-tabs] .terminal-key-bar-key[aria-pressed="true"] {
   .panel-backdrop {
     left: 48px;
   }
-  /* ≤760px merges the rail INTO the drawer frame — no standing rail to
-     carve out, so the scrim runs from the window edge again. */
+  /* A phone ≤760px carries the rail INSIDE the drawer frame — no standing
+     rail to carve out, so its scrim runs from the window edge again. A PC
+     window keeps its rail docked here too (shell-overrides.css). */
   @media (max-width: 760px) {
-    .panel-backdrop {
+    html[data-mixdog-mobile-tabs] .panel-backdrop {
       left: 0;
     }
   }

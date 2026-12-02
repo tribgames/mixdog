@@ -220,7 +220,7 @@ pub fn picture_result(kept: &KeptImage, prompt: &str, (lane, model): (&str, &str
 pub fn picture_card(kept: &KeptImage, prompt: &str, aspect: Option<&str>, (lane, model): (&str, &str)) -> (String, Value, String) {
     let mut arguments = json!({ "action": "generate", "kind": "image", "prompt": prompt });
     if let Some(aspect) = aspect {
-        arguments["aspect"] = json!(aspect);
+        arguments["options"] = json!({ "aspectRatio": aspect });
     }
     ("media".to_owned(), arguments, picture_result(kept, prompt, (lane, model)))
 }
@@ -270,7 +270,7 @@ impl AgentTool {
             let (prompt, aspect) = self.picture_request();
             let mut arguments = json!({ "action": "generate", "kind": "image", "prompt": prompt });
             if let Some(aspect) = aspect {
-                arguments["aspect"] = json!(aspect);
+                arguments["options"] = json!({ "aspectRatio": aspect });
             }
             return ("media".to_owned(), arguments);
         }

@@ -5,6 +5,7 @@ import { displayEffortLabel, formatAutoEffortLabel } from './auto-effort-store';
 import { t } from './i18n';
 import { ModelCatalog } from './model-catalog';
 import { ROUTE_SPEED_NAMES, type RouteSpeed, routeSpeed } from './model-route-utils';
+import { PhoneSheetHead } from './phone-sheet';
 import { DAYBREAK_PARAMETER_ID, routeDaybreakBlue } from './provider-display';
 import { useSurfaceActive } from './surface-activity';
 import { useRouteDismissal, useRouteFontWarmup } from './route-editor-effects';
@@ -255,7 +256,7 @@ export function RouteEditor({
     surfaceActive,
     onOpenSheet,
   });
-  const { closing, visible, mounted, pane, setPane, drill, sheetBox, flyoutBox, refs } = sheetState;
+  const { closing, visible, mounted, pane, setPane, drill, phoneSheet, sheetBox, flyoutBox, refs } = sheetState;
   const { layout, layoutFor, paneDrills, show, toggle, closeAll, closePane } = sheetState;
   const { trigger, sheet, optionFlyout, modelFlyout, rowButtons, morphFrom } = refs;
   const { modelCatalogReady, openPane, focusPane } = useRoutePaneNavigation({
@@ -395,13 +396,15 @@ export function RouteEditor({
             className="route-sheet"
             role="menu"
             aria-label={drilled && pane ? paneLabel(pane) : t('Choose model')}
-            style={routeMorphStyle(panelBox, morphFrom.current)}
+            style={phoneSheet ? undefined : routeMorphStyle(panelBox, morphFrom.current)}
             data-placement={panelBox.placement}
             data-align={align}
             data-drilled={drilled ? '' : undefined}
             data-dropdown={dropdown ? '' : undefined}
             data-state={closing ? 'closing' : 'open'}
+            data-phone-sheet={phoneSheet ? (drilled && pane === 'model' ? 'tall' : '') : undefined}
           >
+            {phoneSheet && !(drilled && pane) && <PhoneSheetHead title={t('Choose model')} />}
             {drilled && pane && (
               <div className="route-sheet-pane" key={`pane:${pane}`}>
                 {paneHeader(paneLabel(pane), pane)}

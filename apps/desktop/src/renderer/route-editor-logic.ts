@@ -17,6 +17,9 @@ export interface RoutePanelBox {
   height: number;
   maxHeight: number;
   placement?: 'above' | 'below' | 'left' | 'right';
+  /** The trigger edge an anchored sheet lines up with; a drilled pane that
+   *  widens keeps that edge. */
+  align?: 'start' | 'end';
   /** A side flyout sizes to its content: the row top it hangs from and the
    *  band it must stay inside, so a measured height can re-place it. */
   fit?: { anchorTop: number; minTop: number; maxBottom: number };
@@ -135,6 +138,7 @@ function anchoredRouteBox(
     height,
     maxHeight: height,
     placement: geometry.placement,
+    align: geometry.align,
   };
 }
 
@@ -184,10 +188,18 @@ export function routeDrillHeight(preferredHeight: number, viewport: RouteViewpor
   return ROUTE_DRILL_HEADER_HEIGHT + Math.min(preferredHeight, comfortable);
 }
 
-/** Drill-down box: the pane REPLACES the sheet inside its own footprint and
- *  keeps the edge that faces the trigger pinned, so the menu grows and
- *  shrinks in place like a phone settings screen instead of stacking. */
-export function routeDrillBox(sheet: RoutePanelBox, preferredHeight: number, viewport: RouteViewport): RoutePanelBox {
+/** Drill-down box: the pane REPLACES the sheet in place and keeps the edge
+ *  that faces the trigger pinned, so the menu grows and shrinks in place like
+ *  a phone settings screen instead of stacking. A pane that needs more width
+ *  than the sheet (the model catalog) widens away from the edge the sheet
+ *  shares with its trigger, shifted only as far as the viewport requires. */
+export function routeDrillBox(
+  sheet: RoutePanelBox,
+  preferredHeight: number,
+  viewport: RouteViewport,
+  preferredWidth = sheet.width
+): RoutePanelBox {
+  const viewportLeft = viewport.left ?? 0;
   const viewportTop = viewport.top ?? 0;
   const viewportBottom = viewportTop + viewport.height;
   const above = sheet.placement !== 'below';
@@ -195,10 +207,16 @@ export function routeDrillBox(sheet: RoutePanelBox, preferredHeight: number, vie
   const room = above ? pinned - viewportTop - ROUTE_PANEL_EDGE : viewportBottom - pinned - ROUTE_PANEL_EDGE;
   // One row is the floor only while the surface has room for it.
   const height = Math.max(Math.min(ROUTE_SHEET_ROW_HEIGHT, Math.max(1, room)), Math.min(preferredHeight, room));
+  const width = Math.max(sheet.width, Math.min(preferredWidth, viewport.width - ROUTE_PANEL_EDGE * 2));
+  const idealLeft = sheet.align === 'end' ? sheet.left + sheet.width - width : sheet.left;
+  const left =
+    width > sheet.width
+      ? clamp(idealLeft, viewportLeft + ROUTE_PANEL_EDGE, viewportLeft + viewport.width - ROUTE_PANEL_EDGE - width)
+      : sheet.left;
   return {
-    left: sheet.left,
+    left,
     top: above ? pinned - height : pinned,
-    width: sheet.width,
+    width,
     height,
     maxHeight: height,
     placement: above ? 'above' : 'below',

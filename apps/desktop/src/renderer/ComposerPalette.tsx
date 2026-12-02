@@ -1,5 +1,6 @@
 import { useLayoutEffect, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { PhoneSheetHead } from './phone-sheet';
 import { useScrollProgress } from './scroll-progress';
 import { useSurfaceActive } from './surface-activity';
 
@@ -12,6 +13,7 @@ export function ComposerPalette({
   label,
   className = '',
   role = 'listbox',
+  sheet = false,
   children,
 }: {
   anchor: RefObject<HTMLElement | null>;
@@ -20,6 +22,8 @@ export function ComposerPalette({
   label: string;
   className?: string;
   role?: 'listbox' | 'menu';
+  /** A phone's bottom sheet titled by `label` (usePhoneSheet), instead of a panel over the input. */
+  sheet?: boolean;
   children: ReactNode;
 }) {
   const active = useSurfaceActive();
@@ -27,7 +31,7 @@ export function ComposerPalette({
   useLayoutEffect(() => {
     const input = anchor.current;
     const menu = panel.current;
-    if (!active || !input || !menu) return;
+    if (!active || sheet || !input || !menu) return;
     const visual = window.visualViewport;
     const probe = document.createElement('div');
     probe.style.cssText =
@@ -77,11 +81,19 @@ export function ComposerPalette({
       visual?.removeEventListener('resize', place);
       visual?.removeEventListener('scroll', place);
     };
-  }, [active, anchor, panel]);
+  }, [active, anchor, panel, sheet]);
   if (!active) return null;
   return createPortal(
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: role is a caller-supplied prop (menu/listbox) and the label names that popup
-    <div ref={panel} id={id} className={`slash-palette ${className}`.trim()} role={role} aria-label={label}>
+    <div
+      ref={panel}
+      id={id}
+      className={`slash-palette ${className}`.trim()}
+      role={role}
+      aria-label={label}
+      data-phone-sheet={sheet ? '' : undefined}
+    >
+      {sheet && <PhoneSheetHead title={label} />}
       {children}
     </div>,
     document.body

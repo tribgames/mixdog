@@ -81,6 +81,65 @@ test('consecutive closes keep the closing tabs and the survivors on their nodes'
   }
 });
 
+test('the tab menu takes focus, moves with the arrow keys and gives focus back to its tab on Escape', async () => {
+  const { render, nodes, unmount } = mount();
+  const press = (key) =>
+    act(async () =>
+      document.activeElement.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      )
+    );
+  try {
+    const [a, b, c] = tabs;
+    await render([a, b, c], a.key);
+    const tab = nodes()
+      .find((node) => node.dataset.tabKey === b.key)
+      .querySelector('.workspace-tab-main');
+    tab.focus();
+    await act(async () => tab.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+    await act(async () => {});
+    const focused = () => document.activeElement.textContent;
+    assert.equal(focused(), 'Close');
+    await press('ArrowDown');
+    assert.equal(focused(), 'Close Others');
+    await press('End');
+    assert.equal(focused(), 'Close to the Right');
+    await press('ArrowDown');
+    assert.equal(focused(), 'Close', 'the arrows wrap');
+    await press('Escape');
+    assert.equal(document.querySelector('.workspace-tab-context-menu'), null);
+    assert.equal(document.activeElement, tab);
+  } finally {
+    await unmount();
+  }
+});
+
+test('choosing a tab menu item hands focus back to its tab', async () => {
+  const { calls, render, nodes, unmount } = mount();
+  try {
+    const [a, b, c] = tabs;
+    await render([a, b, c], a.key);
+    const tab = nodes()
+      .find((node) => node.dataset.tabKey === b.key)
+      .querySelector('.workspace-tab-main');
+    tab.focus();
+    await act(async () => tab.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+    await act(async () => {});
+    const closeOthers = [...document.querySelectorAll('.workspace-tab-context-menu [role="menuitem"]')].find(
+      (item) => item.textContent === 'Close Others'
+    );
+    await act(async () => {
+      closeOthers.focus();
+      closeOthers.click();
+    });
+    assert.deepEqual(calls.closed, [a.key, c.key]);
+    assert.equal(document.querySelector('.workspace-tab-context-menu'), null);
+    assert.equal(document.activeElement, tab);
+  } finally {
+    await unmount();
+  }
+});
+
 test('a closing tab cannot be focused, selected, closed again, dragged or opened as a menu', async () => {
   const { host, calls, render, nodes, unmount } = mount();
   const fire = (node, event) => act(async () => node.dispatchEvent(event));

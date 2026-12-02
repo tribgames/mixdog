@@ -15,6 +15,7 @@ import { useMobileBack } from '../mobile-back';
 import { scrimDismiss } from '../scrim-dismiss';
 import { ScmContextMenu, type ScmContextMenuState } from '../ScmContextMenu';
 import { BrowserImportDialog } from '../BrowserImportDialog';
+import { DialogBackButton } from '../ui/primitives';
 import { ActionButton, Group, SettingsConfirmDialog, ToggleRow } from './capability-controls';
 import { BrowserPermissionsGroup } from './browser-permissions';
 import { CookieAutoImportGroup } from './cookie-auto-import';
@@ -485,8 +486,11 @@ function LoginDialog({
         data-settings-nested-dialog
       >
         <header>
-          <h3 id={titleId}>{login ? t('Edit saved login') : t('Add login')}</h3>
-          <p>{t('Use this login only on this site.')}</p>
+          <DialogBackButton onClick={onClose} disabled={busy} />
+          <div>
+            <h3 id={titleId}>{login ? t('Edit saved login') : t('Add login')}</h3>
+            <p>{t('Use this login only on this site.')}</p>
+          </div>
         </header>
         <div className="conn-stack">
           <label className="conn-field">

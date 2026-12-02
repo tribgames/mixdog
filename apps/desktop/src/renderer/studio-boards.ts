@@ -111,22 +111,55 @@ export function useStudioBoards(api: StudioApi | undefined, active: boolean): St
   return current;
 }
 
-/** Re-reads the counts when the core publishes a `mediaJobs` change (every
- *  writer's job ends there; desktop-services.md §15 P9) and when the window
- *  regains focus or becomes visible. */
+function isCompletedMediaJob(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const job = value as { status?: unknown; state?: unknown };
+  return job.status === 'done' || job.state === 'done';
+}
+
+/** Re-reads the counts when a `mediaJobs` entry reaches `done` (every writer's
+ *  job ends there; desktop-services.md §15 P9) and when the window regains
+ *  focus or becomes visible. */
 export function useStudioBoardsWatch(api: StudioApi | undefined, active: boolean): void {
   useEffect(() => {
     if (!active) return undefined;
-    const read = () => {
-      if (document.visibilityState === 'visible') void refreshStudioBoards(api, { join: true }).catch(() => {});
+    // A finished run needs a read that starts after it; one already under way may return the old count.
+    const read = (join: boolean) => {
+      if (document.visibilityState === 'visible') void refreshStudioBoards(api, { join }).catch(() => {});
     };
-    const stopJobs = sectionStoreFor(api)?.subscribe('mediaJobs', read);
-    window.addEventListener('focus', read);
-    document.addEventListener('visibilitychange', read);
+    const readShown = () => read(true);
+    const store = sectionStoreFor(api);
+    const seenDone = new Map<string, number>();
+    if (store) {
+      for (const entry of store.list('mediaJobs')) {
+        if (isCompletedMediaJob(entry.value)) seenDone.set(entry.key ?? '', entry.revision);
+      }
+    }
+    const onJobsChange = () => {
+      if (!store) return;
+      let changed = false;
+      const present = new Set<string>();
+      for (const entry of store.list('mediaJobs')) {
+        const key = entry.key ?? '';
+        present.add(key);
+        if (!isCompletedMediaJob(entry.value)) continue;
+        if (seenDone.get(key) !== entry.revision) {
+          seenDone.set(key, entry.revision);
+          changed = true;
+        }
+      }
+      for (const key of seenDone.keys()) {
+        if (!present.has(key)) seenDone.delete(key);
+      }
+      if (changed) read(false);
+    };
+    const stopJobs = store?.subscribe('mediaJobs', onJobsChange);
+    window.addEventListener('focus', readShown);
+    document.addEventListener('visibilitychange', readShown);
     return () => {
       stopJobs?.();
-      window.removeEventListener('focus', read);
-      document.removeEventListener('visibilitychange', read);
+      window.removeEventListener('focus', readShown);
+      document.removeEventListener('visibilitychange', readShown);
     };
   }, [active, api]);
 }

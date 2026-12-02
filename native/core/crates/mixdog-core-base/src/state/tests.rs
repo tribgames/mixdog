@@ -286,3 +286,115 @@ fn a_scoped_section_is_routed_to_its_feed_only_while_it_is_open() {
     publish(change_of(&json!({ "id": "j1", "progress": 5 })));
     assert!(app.state.current(SectionName::MediaJobs, Some("j1")).is_none());
 }
+
+#[test]
+fn open_section_routes_every_key_of_a_scoped_section_to_one_feed() {
+    use mixdog_core_api::mock::MockScopedFeeds;
+    let limits = MockLimits::default();
+    let app = Rig::new(limits);
+    let routes = Arc::new(ScopedRouteTable::default());
+    let hub = StateHub::new(app.state.clone(), routes.clone());
+    let scoped = ScopedSections::new(Arc::new(MockScopedFeeds::new(limits)), routes);
+
+    let section = scoped.open_section(FeedId::from("media:jobs"), SectionName::MediaJobs);
+    hub.publish(SectionName::MediaJobs, Some("j1".into()), change_of(&json!({ "id": "j1", "progress": 10 })));
+    hub.publish(SectionName::MediaJobs, Some("j2".into()), change_of(&json!({ "id": "j2", "progress": 40 })));
+    assert!(app.state.current(SectionName::MediaJobs, Some("j1")).is_none());
+    assert!(app.state.current(SectionName::MediaJobs, Some("j2")).is_none());
+
+    let conn = MockConnection::new(ConnectionId(1), limits);
+    let attached = subscribe(&section.source(), SubscriptionId::from("sub"), Window::Fixed, None, &conn).unwrap();
+    conn.send_control_release(Bytes::from_static(b"{}"), attached.release).unwrap();
+    let snapshot = frame_where(&conn, |frame| frame["method"] == "feed/snapshot");
+    assert_eq!(snapshot["params"]["feedId"], "media:jobs");
+    let entries = snapshot["params"]["state"]["sections"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["key"], "j1");
+    assert_eq!(entries[1]["key"], "j2");
+
+    hub.publish(SectionName::MediaJobs, Some("j3".into()), change_of(&json!({ "id": "j3", "progress": 0 })));
+    let live = frame_where(&conn, |frame| frame["method"] == "media/job/updated" && frame["params"]["key"] == "j3");
+    assert_eq!(live["params"]["value"]["progress"], 0);
+
+    hub.publish(SectionName::MediaJobs, Some("j1".into()), SectionChange::Removed);
+    let removed = frame_where(&conn, |frame| frame["params"]["removed"] == true);
+    assert_eq!(removed["params"]["key"], "j1");
+}
+
+#[test]
+fn removed_keys_do_not_accumulate_as_tombstones_and_keep_monotonic_revisions() {
+    let rig = Rig::new(MockLimits::default());
+    for i in 0..500u64 {
+        let key = format!("job-{i}");
+        set(&rig.state, SectionName::MediaJobs, Some(&key), json!({ "id": key, "status": "running" }));
+        rig.state.publish(SectionName::MediaJobs, Some(key), SectionChange::Removed);
+    }
+    let (live, removed) = rig.state.entry_counts();
+    assert_eq!(live, 0, "removed keys must not remain in the live entries map");
+    assert!(removed <= MAX_REMOVED_REVISIONS, "removed revision cache must stay bounded (got {removed})");
+
+    // Re-creating a key whose per-key tombstone was already evicted still gets a strictly higher revision.
+    set(&rig.state, SectionName::MediaJobs, Some("job-0"), json!({ "id": "job-0", "status": "running" }));
+    let (rev, _) = rig.state.current(SectionName::MediaJobs, Some("job-0")).unwrap();
+    assert!(rev > 2, "re-created key must exceed its prior removal revision (got {rev})");
+}
+
+#[test]
+fn media_jobs_snapshot_keeps_finished_jobs_and_drops_the_stalest_finished_ones_past_its_budget() {
+    use mixdog_core_api::mock::MockScopedFeeds;
+    let limits = MockLimits::default();
+    let app = Rig::new(limits);
+    let routes = Arc::new(ScopedRouteTable::default());
+    let hub = StateHub::new(app.state.clone(), routes.clone());
+    let scoped = ScopedSections::new(Arc::new(MockScopedFeeds::new(limits)), routes);
+
+    let section = scoped.open_section(FeedId::from("media:jobs"), SectionName::MediaJobs);
+    let keys = |snapshot: &Value| -> Vec<String> {
+        snapshot["params"]["state"]["sections"].as_array().unwrap().iter().map(|entry| entry["key"].as_str().unwrap().to_owned()).collect()
+    };
+    // A job queued first, then a failed one: a window attaching later still reads why it failed.
+    hub.publish(SectionName::MediaJobs, Some("queued-1".into()), change_of(&json!({ "id": "queued-1", "status": "queued" })));
+    hub.publish(SectionName::MediaJobs, Some("failed-1".into()), change_of(&json!({ "id": "failed-1", "status": "failed", "error": "Content flagged." })));
+
+    let conn = MockConnection::new(ConnectionId(1), limits);
+    let attached = subscribe(&section.source(), SubscriptionId::from("sub"), Window::Fixed, None, &conn).unwrap();
+    conn.send_control_release(Bytes::from_static(b"{}"), attached.release).unwrap();
+    let snapshot = frame_where(&conn, |frame| frame["method"] == "feed/snapshot");
+    let mut seen = keys(&snapshot);
+    seen.sort();
+    assert_eq!(seen, ["failed-1", "queued-1"]);
+    let failed = snapshot["params"]["state"]["sections"].as_array().unwrap().iter().find(|entry| entry["key"] == "failed-1").cloned().unwrap();
+    assert_eq!(failed["value"]["error"], "Content flagged.");
+
+    // Past the 3 MiB reservation the stalest finished jobs go first, while the queued one, older than all, stays.
+    for i in 0..40u32 {
+        let id = format!("done-{i}");
+        let pad = "d".repeat(120_000);
+        hub.publish(SectionName::MediaJobs, Some(id.clone()), change_of(&json!({ "id": id, "status": "done", "prompt": pad })));
+    }
+    let conn2 = MockConnection::new(ConnectionId(2), limits);
+    let attached2 = subscribe(&section.source(), SubscriptionId::from("sub2"), Window::Fixed, None, &conn2).unwrap();
+    conn2.send_control_release(Bytes::from_static(b"{}"), attached2.release).unwrap();
+    let mut budgeted = None;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        for text in conn2.drain_text() {
+            if let Some((_, frame)) = text.split_once(':')
+                && let Ok(parsed) = serde_json::from_str::<Value>(frame)
+                && parsed["method"] == "feed/snapshot"
+            {
+                budgeted = Some((frame.len(), parsed));
+                break;
+            }
+        }
+        if budgeted.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (len, snapshot) = budgeted.expect("budgeted feed/snapshot arrived without lagging");
+    assert!(len <= MAX_SCOPED_SNAPSHOT_BYTES, "snapshot exceeded 3 MiB budget: {len}");
+    let kept = keys(&snapshot);
+    assert!(kept.iter().any(|key| key == "queued-1"), "a queued job is never dropped for finished ones: {kept:?}");
+    assert!(kept.iter().any(|key| key == "done-39") && !kept.iter().any(|key| key == "done-0"), "the stalest finished jobs go first: {kept:?}");
+}

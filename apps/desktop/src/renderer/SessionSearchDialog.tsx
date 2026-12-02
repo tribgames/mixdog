@@ -17,6 +17,7 @@ import {
 } from './session-search';
 import { emptyStateHost } from './empty-state-host';
 import { requestTranscriptJump } from './transcript-jump';
+import { DialogBackButton } from './ui/primitives';
 
 interface SessionSearchProps {
   sessions: readonly DesktopSessionSummary[];
@@ -159,6 +160,7 @@ function SessionSearchDialog({ sessions, onOpenSession, onClose }: SessionSearch
         aria-label={t('Search sessions')}
       >
         <div className="workbench-quick-input">
+          <DialogBackButton onClick={onClose} />
           <Search size={16} aria-hidden="true" />
           <input
             ref={inputRef}
@@ -197,7 +199,7 @@ function SessionSearchDialog({ sessions, onOpenSession, onClose }: SessionSearch
           <CatalogIndexSearchNote />
           {rows.length === 0 && !contentPending && (
             <p className="mx-empty-state" ref={emptyStateHost} role="status">
-              {t('No matching sessions')}
+              {query.trim() ? t('No matching sessions') : t('No sessions.')}
             </p>
           )}
           {rows.length > 0 && (

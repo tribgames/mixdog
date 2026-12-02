@@ -53,13 +53,11 @@ async function buildAssets() {
             daily: [], hourly: [], coverage: {},
           };
           const api = { invokeCapability: () => Promise.resolve({ value }) };
-          window.tapLog = [];
           function App() {
             const [open, setOpen] = useState(false);
             return (
               <div className="app-shell">
                 <button id="open-usage" type="button" onClick={() => setOpen(true)}>usage</button>
-                <button id="behind" type="button" onClick={() => window.tapLog.push("behind")}>behind</button>
                 {open && <CommandSurface surface="stats" open onClose={() => setOpen(false)} api={api} />}
               </div>
             );
@@ -162,7 +160,7 @@ const shot = (page, name, label) =>
   shots ? page.screenshot({ path: join(shots, `${name}-${label}.png`) }) : undefined;
 
 phoneTest(
-  'the usage dialog and its close button clear the notch and home indicator on a phone',
+  'the usage dialog fills a phone screen and keeps its content and back button clear of the notch and home indicator',
   async ({ page, label, open }) => {
     await open();
     await shot(page, 'open', label);
@@ -177,6 +175,7 @@ phoneTest(
       return {
         close: rect('.mixdog-settings__close'),
         dialog: rect('.command-surface'),
+        panel: rect('.command-surface > .mixdog-settings__panel'),
         closeHit: close === hit || close.contains(hit),
         vh: window.innerHeight,
         vw: window.innerWidth,
@@ -186,8 +185,13 @@ phoneTest(
     assert.ok(layout.close.top >= 59, `close button sits below the notch inset: ${label} top=${layout.close.top}`);
     assert.ok(layout.close.bottom <= layout.vh - 34, `close button above the home indicator: ${label}`);
     assert.ok(layout.close.right <= layout.vw && layout.close.left >= 0, `close button on screen: ${label}`);
-    assert.ok(layout.dialog.top >= 59, `dialog clears the notch inset: ${label} top=${layout.dialog.top}`);
-    assert.ok(layout.dialog.bottom <= layout.vh - 34, `dialog clears the home indicator: ${label}`);
+    assert.deepEqual(
+      layout.dialog,
+      { left: 0, top: 0, right: layout.vw, bottom: layout.vh },
+      `dialog fills the screen: ${label}`
+    );
+    assert.ok(layout.panel.top >= 59, `content clears the notch inset: ${label} top=${layout.panel.top}`);
+    assert.ok(layout.panel.bottom <= layout.vh - 34, `content clears the home indicator: ${label}`);
   }
 );
 
@@ -197,25 +201,6 @@ phoneTest('the usage dialog closes by its close button on a phone', async ({ pag
   await page.waitForFunction(() => !document.querySelector('.command-surface'));
   assert.equal(await isOpen(), false, `close button dismisses: ${label}`);
 });
-
-phoneTest(
-  'the usage dialog closes by an outside tap that raises no mouse events',
-  async ({ page, label, viewport, open, isOpen }) => {
-    // iOS synthesizes no mouse events for a tap on a plain div (only pointer
-    // and click events), so none may be needed to dismiss.
-    await page.evaluate(() => {
-      for (const type of ['mousedown', 'mouseup']) {
-        document.addEventListener(type, (event) => event.stopImmediatePropagation(), true);
-      }
-    });
-    await open();
-    // Tap the scrim above the card, inside the notch band.
-    await page.touchscreen.tap(viewport.width / 2, 8);
-    await page.waitForFunction(() => !document.querySelector('.command-surface'), { timeout: 3000 }).catch(() => {});
-    assert.equal(await isOpen(), false, `outside tap dismisses: ${label}`);
-    assert.deepEqual(await page.evaluate(() => window.tapLog), [], `the tap does not reach the shell: ${label}`);
-  }
-);
 
 phoneTest(
   'the usage dialog restores the last tab whole, with its close button reachable',

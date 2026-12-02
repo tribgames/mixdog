@@ -34,6 +34,7 @@ const MIME_TYPES: Readonly<Record<string, string>> = Object.freeze({
   wav: 'audio/wav',
   ogg: 'audio/ogg',
   m4a: 'audio/mp4',
+  aac: 'audio/aac',
   flac: 'audio/flac',
   mp4: 'video/mp4',
   m4v: 'video/x-m4v',

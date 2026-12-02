@@ -16,6 +16,7 @@ import {
   type EditorOutlineItem,
 } from './editor-language-store';
 import { t } from './i18n';
+import { DialogBackButton } from './ui/primitives';
 import { scrimDismiss } from './scrim-dismiss';
 import { ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { isPhoneSurfaceMarked } from './mobile-surface';
@@ -474,6 +475,7 @@ export function WorkbenchQuickAccess({
         aria-label={commandMode ? t('Command Palette') : t('Quick Open')}
       >
         <div className="workbench-quick-input">
+          <DialogBackButton onClick={onClose} />
           {commandMode ? <CommandIcon size={16} aria-hidden="true" /> : <Search size={16} aria-hidden="true" />}
           <input
             ref={inputRef}

@@ -11,7 +11,7 @@ import { toolActivityResultValue } from './transcript-tool-result';
 
 export interface TranscriptArtifact {
   key: string;
-  kind: 'image' | 'video' | 'document';
+  kind: 'image' | 'video' | 'audio' | 'document';
   name: string;
   path: string;
   assetId?: string;
@@ -111,8 +111,13 @@ function mediaArtifact(
     return null;
   }
   const path = typeof result.output === 'string' ? result.output : '';
-  const kind = result.kind === 'video' || args?.kind === 'video' || /\.(mp4|webm|mov)$/i.test(path) ? 'video' : 'image';
-  const aspect = requestedAspect(args?.aspect);
+  let kind: TranscriptArtifact['kind'] = 'image';
+  if (result.kind === 'video' || args?.kind === 'video' || /\.(mp4|webm|mov)$/i.test(path)) kind = 'video';
+  else if (result.kind === 'audio' || args?.kind === 'audio' || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(path)) {
+    kind = 'audio';
+  }
+  // Calls recorded before the settings moved into options name the ratio at the top.
+  const aspect = requestedAspect(asRecord(args?.options)?.aspectRatio ?? args?.aspect);
   return {
     key: `media:${result.assetId}`,
     kind,

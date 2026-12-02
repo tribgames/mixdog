@@ -172,7 +172,7 @@ pub struct Pictures {
     pub homes: Vec<AbsPath>,
 }
 
-/// The largest picture file of the agent's that is kept, matching `MediaStore::MAX_INLINE_BYTES`.
+/// The largest picture file of the agent's that is kept: the attachment intake's encoded image limit.
 pub const PICTURE_MAX_BYTES: u64 = 48 * 1024 * 1024;
 
 fn hex_val(byte: u8) -> Option<u8> {

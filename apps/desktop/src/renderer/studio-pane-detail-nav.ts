@@ -13,13 +13,19 @@ export function useStudioDetailKeyboardNav(
   useEffect(() => {
     if (!selected) return undefined;
     const navigate = (event: KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented) return;
+      const pane = paneRef.current;
+      // The area editor overlays the detail viewer and owns keyboard input while open.
+      if (pane?.querySelector('.studio-paint')) return;
+      const target = event.target;
+      const viewer = pane?.querySelector('.studio-detail');
+      const isNode = target !== null && typeof target === 'object' && 'nodeType' in target;
+      const inViewer = Boolean(viewer && isNode && viewer.contains(target as Node));
+      const onPage =
+        target === window || target === document || target === document.documentElement || target === document.body;
+      const owned = inViewer || (onPage && ownsPageRef.current);
       if (event.key === 'Escape') {
-        if (event.isComposing || event.defaultPrevented) return;
-        const target = event.target;
-        const viewer = paneRef.current?.querySelector('.studio-detail');
-        const inViewer = Boolean(viewer && target && viewer.contains(target as Node));
-        const onPage = target === document.body || target === document.documentElement || target === document;
-        if (!inViewer && !(onPage && ownsPageRef.current)) return;
+        if (!owned) return;
         event.preventDefault();
         setSelected(null);
         return;
@@ -30,17 +36,15 @@ export function useStudioDetailKeyboardNav(
         event.ctrlKey ||
         event.metaKey ||
         event.shiftKey ||
-        event.isComposing ||
-        event.defaultPrevented
+        !owned
       )
         return;
-      const target = event.target;
       if (
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement ||
-        target instanceof HTMLVideoElement ||
-        (target instanceof HTMLElement && target.isContentEditable)
+        (target instanceof HTMLElement &&
+          (target.isContentEditable || target.tagName === 'VIDEO' || target.tagName === 'AUDIO'))
       )
         return;
       const index = visibleAssets.findIndex((asset) => asset.id === selected.id);

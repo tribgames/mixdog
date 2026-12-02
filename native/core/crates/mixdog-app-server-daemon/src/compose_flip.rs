@@ -2457,6 +2457,16 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     ));
     let acp_image: Arc<dyn mixdog_services::media::AcpImageBackend> =
         Arc::new(crate::acp_tools::AcpImageAdapter(mixdog_acp::image::AgentImageGen::new(acp_agents.clone())));
+    // The Dreamina connector: the lane's sign-in check and catalog, its generations, and the connector settings.
+    let dreamina = mixdog_services::media::Dreamina::new(
+        Arc::new(mixdog_services::media::ProcessCli::new(
+            b.tidy_processes.clone(),
+            (b.env)("USERPROFILE").or_else(|| (b.env)("HOME")).filter(|home| !home.is_empty()).map(std::path::PathBuf::from),
+            b.data_dir.clone(),
+        )),
+        &b.data_dir,
+        b.tokens.durability_io,
+    );
     let file_probe = Arc::new(mixdog_services::media::FileAccountProbe::new(mixdog_services::media::ProbeParts {
         data_dir: b.data_dir.clone(),
         lane: b.tokens.durability_io,
@@ -2483,6 +2493,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         http: Arc::new(mixdog_services::media::RoutedCatalogHttp::new(routed_clients.clone())),
         revision: mixdog_services::media::provider_layer::catalog_revision(registry.clone()),
         acp_image: Some(acp_image.clone()),
+        dreamina: Some(dreamina.clone()),
     }));
     let probe = Arc::new(mixdog_services::media::AccountedProbe(file_probe.clone()));
     // The layer's late cell: it asks this probe whether a login exists. Bound once, right here; `verify_bound` checks it.
@@ -2529,6 +2540,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             codex: codex_sessions,
             antigravity: antigravity_sessions,
             acp_image: Some(acp_image),
+            dreamina: Some(dreamina.clone()),
         }));
     let media_ledger: Arc<dyn mixdog_services::media::MediaUsageLedger> = Arc::new(mixdog_services::media::QueuedLedger {
         sink: usage_sink.clone(),
@@ -2617,6 +2629,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         local: crate::compose_domains::LocalSeams {
             media_generator,
             media_ledger,
+            dreamina: Some(dreamina.clone()),
             voice_installer,
             // wp-svc-misc-31: the hint line of the thread that asked for `voice/toggleVoice` (Node `setProgressHint`); published through the directory's ThreadState (late form here).
             voice_progress: Arc::new(crate::domain_seams::thread_progress_hints::ThreadProgressHints::new(Arc::new(
@@ -3225,6 +3238,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                     selected: selected_accounts.clone(),
                     probe: probe.clone(),
                 })),
+                dreamina: Some(dreamina),
             }),
             b.tokens.durability_io,
             // `getSession(sessionId)?.sourceType`: the loaded session's header (a session that is not loaded has none).

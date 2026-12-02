@@ -349,6 +349,10 @@
    left those buttons on the platform default. The built-in feature card's
    Install/Retry (.extensions-action) shares that group and keeps its own
    plate; the 28px square would clip its label. */
+/* The back arrow is a phone's face for a dialog that fills the screen (07-mobile-chrome.css). */
+.dialog-close-back {
+  display: none;
+}
 .schedules-dialog > header button:not(.extensions-action),
 .settings-confirm-dialog > header > button,
 .settings-oauth-dialog > header > button,
@@ -985,12 +989,15 @@ html:not([data-mixdog-mobile-tabs]) .workbench-side-panel[data-side="left"] .uti
    A phone has no room for a second column beside the sheet, and the stacked
    fallback left the submenu pinned against the viewport top, detached from
    the pill. Below that
-   width the pane REPLACES the sheet inside the same footprint — the edge
+   width the pane REPLACES the sheet in place (wider only where the pane needs
+   it) — the edge
    facing the pill stays put, the root steps aside, and a back header walks
    one level up, exactly like a phone settings screen. */
 .route-sheet {
   transition:
+    left var(--mx-motion-slow) var(--mx-ease-emphasized),
     top var(--mx-motion-slow) var(--mx-ease-emphasized),
+    width var(--mx-motion-slow) var(--mx-ease-emphasized),
     height var(--mx-motion-slow) var(--mx-ease-emphasized),
     max-height var(--mx-motion-slow) var(--mx-ease-emphasized);
 }

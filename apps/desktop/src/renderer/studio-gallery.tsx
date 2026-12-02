@@ -1,7 +1,27 @@
-import { Ban, Check, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  AudioLines,
+  Ban,
+  Check,
+  Download,
+  Ellipsis,
+  Hourglass,
+  Image as ImageIcon,
+  ImagePlus,
+  Paperclip,
+  RotateCcw,
+  SquareCheck,
+  Trash2,
+  Video,
+  Zap,
+} from 'lucide-react';
+import { openConnectorsTab, openDreaminaSettings } from './connector-connect';
+import { openProviderSettings } from './open-provider-settings-event';
 import { ErrorNotice } from './ErrorNotice';
+import { studioNoProviderText } from './studio-composer-notice';
 import {
   type CSSProperties,
+  type DragEvent,
   Fragment,
   type ReactNode,
   type RefObject,
@@ -19,15 +39,27 @@ import {
   type ScmContextMenuState,
 } from './ScmContextMenu';
 import { useScrollProgress } from './scroll-progress';
+import { usePhoneSurfaceMarked } from './mobile-surface';
+import { isSshConnectionWindow } from './desktop-connection';
 import type { StudioBoard } from './studio-boards';
 import type { StudioGridSection } from './studio-pane-layout';
 
 import { ProgressSpinner } from './ProgressSpinner';
 import { BrandTile } from './WorkspaceEmptyState';
 import { t } from './i18n';
-import { StudioThumbnail } from './studio-media-components';
-import type { StudioMediaJob } from './studio-media-state';
-import { assetLabel, mediaFrameRatio, type JustifiedTile, type MediaAsset, type MediaKind } from './studio-support';
+import { type JustifiedTile, mediaFrameRatio } from './studio-gallery-layout';
+import type { StudioMediaJob } from './studio-media-types';
+import type { StudioActionState } from './studio-pane-asset-routes';
+import {
+  assetLabel,
+  mediaCountLabel,
+  mediaJobCount,
+  mediaKindLabel,
+  studioClock,
+  type MediaAsset,
+  type MediaKind,
+} from './studio-support';
+import { StudioThumbnail } from './studio-thumbnail';
 
 function tileStyle(tile: JustifiedTile, lastRow: boolean, gridWidth: number): CSSProperties {
   // Flex ratios make every tile follow a live pane resize in the same frame;
@@ -57,7 +89,7 @@ function jobProgress(entry: StudioMediaJob): number {
 
 function jobElapsed(entry: StudioMediaJob): string {
   const seconds = Math.floor(Math.max(0, entry.startedAt ? Date.now() - entry.startedAt : 0) / 1_000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  return studioClock(seconds);
 }
 
 function PendingTile({
@@ -82,13 +114,17 @@ function PendingTile({
   const box = pendingBox(tile, pending, rowHeight);
   const progress = jobProgress(pending);
   const determinate = progress > 0;
-  const elapsed = jobElapsed(pending);
+  // A run waiting for its provider's free slot has no clock and no rail yet.
+  const waiting = pending.status === 'queued';
+  const timing = waiting ? t('Queued') : jobElapsed(pending);
   const queuedReference = pending.request?.references[0];
-  const queuedPrompt = pending.request?.prompt || '';
+  const queuedPrompt = pending.request?.prompt || pending.prompt || '';
+  const count = mediaJobCount(pending);
+  const stateLabel = waiting ? t('Queued') : t('Generating');
   return (
     <figure
       aria-live="polite"
-      className={`studio-tile studio-tile--pending${pending.status === 'failed' ? ' studio-tile--failed' : ''}`}
+      className={`studio-tile studio-tile--pending${pending.status === 'failed' ? ' studio-tile--failed' : ''}${waiting ? ' studio-tile--waiting' : ''}`}
       data-studio-asset-id={pending.id}
       data-studio-prompt={queuedPrompt || undefined}
       data-size={box.size}
@@ -100,7 +136,15 @@ function PendingTile({
             {...(pending.error && !pending.errorWorded
               ? { error: pending.error }
               : { summary: pending.error || t('Generation failed') })}
-            onRetry={() => onRetry(pending)}
+            recovery={pending.errorCode === 'MEDIA_CREDIT_LIMIT' ? '' : undefined}
+            onRetry={pending.request ? () => onRetry(pending) : undefined}
+            action={
+              pending.errorCode === 'MEDIA_CREDIT_LIMIT' ? (
+                <button type="button" onClick={openDreaminaSettings}>
+                  {t('Change limit')}
+                </button>
+              ) : undefined
+            }
             onDismiss={() => onDismiss(pending.id)}
           />
         </div>
@@ -110,19 +154,28 @@ function PendingTile({
           <div
             className="studio-tile-open"
             role="img"
-            aria-label={queuedPrompt ? `${t('Generating')}: ${queuedPrompt}` : t('Generating')}
+            aria-label={queuedPrompt ? `${stateLabel}: ${queuedPrompt}` : stateLabel}
           >
             {queuedReference ? <img className="studio-pending-reference" src={queuedReference.url} alt="" /> : null}
+            {/* One plate per result the run returns, side by side as they will land. */}
+            {count > 1 ? (
+              <span className="studio-pending-slots" aria-hidden="true">
+                {Array.from({ length: count }, (_, index) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: the plates are interchangeable positions
+                  <span key={index} />
+                ))}
+              </span>
+            ) : null}
             {queuedPrompt ? <p className="studio-pending-prompt">{queuedPrompt}</p> : null}
             {/* A lane-reported percentage gets a determinate rail;
               everything else remains honestly indeterminate. */}
             <div className="studio-pending-foot">
               <span className="studio-pending-meta">
-                <span>{elapsed}</span>
+                <span>{count > 1 ? `${mediaCountLabel(pending.kind, count)} · ${timing}` : timing}</span>
                 {determinate ? <span>{progress}%</span> : null}
               </span>
               <span
-                className={`studio-pending-bar${determinate ? '' : ' studio-pending-bar--idle'}`}
+                className={`studio-pending-bar${determinate || waiting ? '' : ' studio-pending-bar--idle'}`}
                 role="progressbar"
                 aria-valuenow={determinate ? progress : undefined}
                 aria-valuemin={0}
@@ -137,12 +190,18 @@ function PendingTile({
               className="studio-pending-chip"
               role="img"
               aria-label={
-                determinate
-                  ? t('Generating, {{progress}}%, {{elapsed}} elapsed', { progress, elapsed })
-                  : t('Generating, {{elapsed}} elapsed', { elapsed })
+                waiting
+                  ? stateLabel
+                  : determinate
+                    ? t('Generating, {{progress}}%, {{elapsed}} elapsed', { progress, elapsed: timing })
+                    : t('Generating, {{elapsed}} elapsed', { elapsed: timing })
               }
             >
-              <ProgressSpinner size={14} className="studio-spinner" aria-hidden="true" />
+              {waiting ? (
+                <Hourglass size={14} aria-hidden="true" />
+              ) : (
+                <ProgressSpinner size={14} className="studio-spinner" aria-hidden="true" />
+              )}
             </span>
             <button
               type="button"
@@ -160,21 +219,55 @@ function PendingTile({
   );
 }
 
+/** A tile's place among the results of one run that sit side by side in its row. */
+function bundlePlace(row: readonly JustifiedTile[], index: number): 'start' | 'mid' | 'end' | undefined {
+  const runOf = (at: number) => {
+    const asset = row[at]?.asset;
+    return asset?.jobId && asset.outputIndex !== undefined ? asset.jobId : '';
+  };
+  const run = runOf(index);
+  if (!run) return undefined;
+  const before = runOf(index - 1) === run;
+  const after = runOf(index + 1) === run;
+  if (before && after) return 'mid';
+  if (after) return 'start';
+  return before ? 'end' : undefined;
+}
+
+const KIND_ICONS = { image: ImageIcon, video: Video, audio: AudioLines } as const;
+
+/** An open board that holds results of other kinds only. */
+function boardLacksText(kind: MediaKind, name: string): string {
+  if (kind === 'video') return t('No videos in “{{name}}” yet', { name });
+  return kind === 'audio' ? t('No audio in “{{name}}” yet', { name }) : t('No images in “{{name}}” yet', { name });
+}
+
 function StudioTopbar({
+  balance,
   kind,
+  kindCounts,
   kindsOffered,
+  selecting,
+  selectable,
   tileSize,
   tileSizes,
   cleanup,
   onKindChange,
+  onSelectMode,
   onTileSizeChange,
 }: {
+  balance: number | string | null;
   kind: MediaKind;
+  /** How many results each kind holds in the open board, once its first page is read. */
+  kindCounts: Partial<Record<MediaKind, number>>;
   kindsOffered: MediaKind[];
+  selecting: boolean;
+  selectable: boolean;
   tileSize: number;
   tileSizes: readonly number[];
   cleanup: ReactNode;
   onKindChange: (kind: MediaKind) => void;
+  onSelectMode: () => void;
   onTileSizeChange: (size: number) => void;
 }) {
   return (
@@ -189,20 +282,30 @@ function StudioTopbar({
         aria-label={t('Media kind')}
         aria-hidden={kindsOffered.length > 1 ? undefined : true}
       >
-        {(['image', 'video'] as const).map((value) => (
-          <button
-            key={value}
-            type="button"
-            className={kind === value ? 'active' : ''}
-            disabled={!kindsOffered.includes(value)}
-            aria-pressed={kind === value}
-            onClick={() => onKindChange(value)}
-          >
-            {t(value)}
-          </button>
-        ))}
+        {kindsOffered.map((value) => {
+          const Icon = KIND_ICONS[value];
+          return (
+            <button
+              key={value}
+              type="button"
+              className={kind === value ? 'active' : ''}
+              aria-pressed={kind === value}
+              onClick={() => onKindChange(value)}
+            >
+              <Icon size={14} aria-hidden="true" />
+              {mediaKindLabel(value)}
+              {kindCounts[value] !== undefined && <span className="studio-kind-count">{kindCounts[value]}</span>}
+            </button>
+          );
+        })}
       </div>
       <div className="studio-topbar-tools">
+        {balance !== null && (
+          <span className="studio-balance" data-tooltip={t('Dreamina credits left')}>
+            <Zap size={13} aria-hidden="true" />
+            {Number.isFinite(Number(balance)) ? Number(balance).toLocaleString() : balance}
+          </span>
+        )}
         <label className="studio-density" aria-label={t('Thumbnail size')}>
           <input
             type="range"
@@ -217,6 +320,18 @@ function StudioTopbar({
             }}
           />
         </label>
+        {!selecting && (
+          <button
+            type="button"
+            className="studio-select-mode"
+            aria-label={t('Select')}
+            data-tooltip={t('Select')}
+            disabled={!selectable}
+            onClick={onSelectMode}
+          >
+            <SquareCheck size={16} aria-hidden="true" />
+          </button>
+        )}
         {cleanup}
       </div>
     </div>
@@ -238,19 +353,27 @@ function StudioAssetTile({
   mediaForeground,
   hovering,
   assetUrl,
-  fullUrl,
   thumb,
   thumbFailed,
   duration,
+  bundle,
+  modelLabel,
+  referenceAction,
+  menuOpen,
   onDelete,
   onHoverEnd,
   onHoverStart,
   onOpen,
   onOpenMenu,
+  onRegenerate,
+  onSave,
   onThumbnailError,
   onThumbnailLoad,
   onThumbnailStall,
   onToggleChecked,
+  onUseAsReference,
+  dragging,
+  onDragStart,
 }: {
   asset: MediaAsset;
   tile: JustifiedTile;
@@ -266,38 +389,58 @@ function StudioAssetTile({
   mediaForeground: boolean;
   hovering: boolean;
   assetUrl: (assetId: string, variant: 'thumb' | 'original') => string;
-  fullUrl: string | undefined;
   thumb: string | undefined;
   thumbFailed: boolean;
   duration: number | undefined;
+  /** Its place among the results of one run shown side by side in its row. */
+  bundle: 'start' | 'mid' | 'end' | undefined;
+  modelLabel: string;
+  referenceAction: StudioActionState;
+  /** Its menu is open. */
+  menuOpen: boolean;
   onDelete: (asset: MediaAsset) => void;
   onHoverEnd: () => void;
   onHoverStart: (asset: MediaAsset) => void;
   onOpen: (asset: MediaAsset) => void;
-  onOpenMenu: (asset: MediaAsset, point: { x: number; y: number }) => void;
+  onOpenMenu: (asset: MediaAsset, point: { x: number; y: number }, alignEnd?: boolean) => void;
+  onRegenerate: (asset: MediaAsset) => void;
+  onSave: (asset: MediaAsset) => void;
   onThumbnailError: (assetId: string) => void;
   onThumbnailLoad: (asset: MediaAsset) => void;
   onThumbnailStall: (assetId: string) => void;
-  onToggleChecked: (asset: MediaAsset) => void;
+  /** `extend`: Shift was held, checking every work from the last one clicked. */
+  onToggleChecked: (asset: MediaAsset, extend: boolean) => void;
+  onUseAsReference: (asset: MediaAsset) => void;
+  dragging: boolean;
+  onDragStart?: (event: DragEvent<HTMLElement>, asset: MediaAsset) => void;
 }) {
   // Mount at most one local decoder. Remote hover previews would
   // stream originals repeatedly, and narrow panes keep the still
   // to avoid the renderer GPU exhaustion this guard fixed.
   const hoverPreview = !narrowPane && asset.kind === 'video' && localTransport;
   const eagerLocalImage = localTransport && asset.kind === 'image' && assetIndex < eagerThumbnailCount;
+  const seconds = asset.durationSeconds || duration;
   return (
     <figure
-      key={asset.id}
       className={`studio-tile ${selected ? 'selected' : ''}${checked ? ' checked' : ''}`}
       data-studio-asset-id={asset.id}
+      data-size={tileSizeBucket(tile.width)}
+      data-bundle={bundle}
+      data-source={dragging ? '' : undefined}
       style={tileStyle(tile, lastRow, gridWidth)}
+      draggable={Boolean(onDragStart)}
+      onDragStart={onDragStart && ((event) => onDragStart(event, asset))}
     >
       <button
         type="button"
         className="studio-tile-open"
-        onClick={() => (selecting ? onToggleChecked(asset) : onOpen(asset))}
+        onClick={(event) => (selecting ? onToggleChecked(asset, event.shiftKey) : onOpen(asset))}
         aria-pressed={selecting ? checked : undefined}
-        aria-label={t('Open {{kind}}: {{prompt}}', { kind: t(asset.kind), prompt: asset.prompt })}
+        aria-label={
+          selecting
+            ? t('Select {{kind}}: {{prompt}}', { kind: t(asset.kind), prompt: asset.prompt })
+            : t('Open {{kind}}: {{prompt}}', { kind: t(asset.kind), prompt: asset.prompt })
+        }
         onContextMenu={
           selecting
             ? undefined
@@ -318,11 +461,13 @@ function StudioAssetTile({
         onMouseEnter={hoverPreview ? () => onHoverStart(asset) : undefined}
         onMouseLeave={hoverPreview ? onHoverEnd : undefined}
       >
-        {mediaForeground && hoverPreview && hovering && (assetUrl(asset.id, 'original') || fullUrl) ? (
-          <video src={assetUrl(asset.id, 'original') || fullUrl} muted loop autoPlay playsInline preload="metadata" />
+        {mediaForeground && hoverPreview && hovering && assetUrl(asset.id, 'original') ? (
+          <video src={assetUrl(asset.id, 'original')} muted loop autoPlay playsInline preload="metadata" />
         ) : null}
+        {/* A sound has no picture: its tile reads the words it speaks or the music it describes. */}
+        {asset.kind === 'audio' ? <span className="studio-tile-audio-text">{asset.prompt}</span> : null}
         <StudioThumbnail
-          src={thumb || (eagerLocalImage ? '' : assetUrl(asset.id, 'thumb'))}
+          src={asset.kind === 'audio' ? '' : thumb || (eagerLocalImage ? '' : assetUrl(asset.id, 'thumb'))}
           kind={asset.kind}
           eager={assetIndex < eagerThumbnailCount}
           pending={eagerLocalImage && !thumb && !thumbFailed}
@@ -341,9 +486,18 @@ function StudioAssetTile({
           }
           onLoad={() => onThumbnailLoad(asset)}
         />
-        {asset.durationSeconds || duration ? (
-          <span className="studio-tile-badge">{asset.durationSeconds || duration}s</span>
+        {asset.warning ? (
+          <span
+            className="studio-tile-warning"
+            role="note"
+            aria-label={t('Warning: {{warning}}', { warning: asset.warning })}
+            data-tooltip={asset.warning}
+          >
+            <AlertTriangle size={12} aria-hidden="true" />
+            <span>{t('Warning')}</span>
+          </span>
         ) : null}
+        {seconds ? <span className="studio-tile-badge">{seconds}s</span> : null}
       </button>
       {selecting ? (
         <span className="studio-tile-check" aria-hidden="true">
@@ -353,14 +507,79 @@ function StudioAssetTile({
         <div className="studio-tile-actions">
           <button
             type="button"
+            aria-label={t('Use as reference')}
+            aria-busy={referenceAction.busy || undefined}
+            data-tooltip={
+              referenceAction.busy
+                ? referenceAction.reason
+                : referenceAction.enabled
+                  ? t('Use as reference')
+                  : referenceAction.reason || t('Use as reference')
+            }
+            disabled={!referenceAction.enabled || Boolean(referenceAction.busy)}
+            onClick={() => onUseAsReference(asset)}
+          >
+            {referenceAction.busy ? (
+              <ProgressSpinner size={15} className="studio-spinner" aria-hidden="true" />
+            ) : asset.kind === 'image' ? (
+              <ImagePlus size={15} aria-hidden="true" />
+            ) : (
+              <Paperclip size={15} aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            aria-label={t('Regenerate')}
+            data-tooltip={t('Regenerate')}
+            disabled={!asset.prompt.trim()}
+            onClick={() => onRegenerate(asset)}
+          >
+            <RotateCcw size={15} aria-hidden="true" />
+          </button>
+          <button type="button" aria-label={t('Download')} data-tooltip={t('Download')} onClick={() => onSave(asset)}>
+            <Download size={15} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             className="studio-tile-remove"
-            aria-label={t('Delete asset')}
-            title={assetLabel(asset)}
+            aria-label={t('Delete')}
+            data-tooltip={t('Delete')}
             onClick={() => onDelete(asset)}
           >
-            <Trash2 size={16} aria-hidden="true" />
+            <Trash2 size={15} aria-hidden="true" />
+          </button>
+          {/* Every action of the work, in a menu (a sheet on a phone): where the row above does not fit or
+              nothing hovers, it is the only control on the tile. */}
+          <button
+            type="button"
+            className="studio-tile-more"
+            aria-label={t('More actions')}
+            data-tooltip={t('More actions')}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={(event) => {
+              const box = event.currentTarget.getBoundingClientRect();
+              onOpenMenu(asset, { x: box.right, y: box.bottom + 4 }, true);
+            }}
+          >
+            <Ellipsis size={15} aria-hidden="true" />
           </button>
         </div>
+      )}
+      {!selecting && (
+        <span className="studio-tile-label" aria-hidden="true">
+          <span className="studio-tile-label-text">
+            {[seconds ? `${seconds}s` : '', modelLabel, String(asset.options?.aspectRatio || '')]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+          {asset.credits ? (
+            <span className="studio-tile-label-credits">
+              <Zap size={12} aria-hidden="true" />
+              {asset.credits.toLocaleString()}
+            </span>
+          ) : null}
+        </span>
       )}
     </figure>
   );
@@ -368,20 +587,28 @@ function StudioAssetTile({
 
 export function StudioGallery({
   assetUrl,
+  balance,
   boards,
+  openBoard,
   onMoveToBoard,
+  onNewBoard,
+  makeVideoState,
+  onMakeVideo,
+  onCopyPrompt,
+  onOpenFolder,
+  onSelectFrom,
   checkedIds,
   cleanup,
   durations,
   eagerThumbnailCount,
   failedThumbs,
-  fullUrls,
   gridMotionReady,
   gridRef,
   gridWidth,
   hasAvailableLane,
   hoverId,
   kind,
+  kindCounts,
   kindsOffered,
   layoutSections,
   loading,
@@ -402,32 +629,53 @@ export function StudioGallery({
   onDismiss,
   onHoverEnd,
   onHoverStart,
+  modelLabel,
   onKindChange,
   onOpen,
+  onRegenerate,
   onResultsScroll,
   onRetry,
+  onSave,
+  onSelectMode,
   onThumbnailError,
   onThumbnailLoad,
   onThumbnailStall,
   onTileSizeChange,
   onToggleChecked,
+  onUseAsReference,
+  referenceActionState,
+  draggingId = '',
+  onTileDragStart,
 }: {
   assetUrl: (assetId: string, variant: 'thumb' | 'original') => string;
+  /** The credits a connector account has left, shown over the gallery. */
+  balance: number | string | null;
   boards: readonly StudioBoard[];
+  /** The open board, null when every result shows. */
+  openBoard: StudioBoard | null;
   /** Moves `asset` into board `boardId` ('' = out of its board). */
   onMoveToBoard: (asset: MediaAsset, boardId: string) => void;
+  /** Asks for a new board's name and moves `asset` into it. */
+  onNewBoard: (asset: MediaAsset) => void;
+  /** Whether a lane makes a video from this work, and why not when it cannot. */
+  makeVideoState: (asset: MediaAsset) => StudioActionState;
+  onMakeVideo: (asset: MediaAsset) => void;
+  onCopyPrompt: (asset: MediaAsset) => void;
+  onOpenFolder: (asset: MediaAsset) => void;
+  /** Starts selecting with `asset` checked. */
+  onSelectFrom: (asset: MediaAsset) => void;
   checkedIds: ReadonlySet<string>;
   cleanup: ReactNode;
   durations: Record<string, number>;
   eagerThumbnailCount: number;
   failedThumbs: Record<string, boolean>;
-  fullUrls: Record<string, string>;
   gridMotionReady: boolean;
   gridRef: RefObject<HTMLDivElement | null>;
   gridWidth: number;
   hasAvailableLane: boolean;
   hoverId: string;
   kind: MediaKind;
+  kindCounts: Partial<Record<MediaKind, number>>;
   kindsOffered: MediaKind[];
   layoutSections: StudioGridSection[];
   loading: boolean;
@@ -448,15 +696,28 @@ export function StudioGallery({
   onDismiss: (id: string) => void;
   onHoverEnd: () => void;
   onHoverStart: (asset: MediaAsset) => void;
+  /** The model's name as its lane lists it. */
+  modelLabel: (asset: MediaAsset) => string;
   onKindChange: (kind: MediaKind) => void;
   onOpen: (asset: MediaAsset) => void;
+  onRegenerate: (asset: MediaAsset) => void;
   onResultsScroll: (event: UIEvent<HTMLDivElement>) => void;
   onRetry: (entry: StudioMediaJob) => void;
+  onSave: (asset: MediaAsset) => void;
+  onSelectMode: () => void;
   onThumbnailError: (assetId: string) => void;
   onThumbnailLoad: (asset: MediaAsset) => void;
   onThumbnailStall: (assetId: string) => void;
   onTileSizeChange: (size: number) => void;
-  onToggleChecked: (asset: MediaAsset) => void;
+  /** `range`: the works in gallery order when Shift was held, to check every one from the last clicked. */
+  onToggleChecked: (asset: MediaAsset, range?: readonly MediaAsset[]) => void;
+  onUseAsReference: (asset: MediaAsset) => void;
+  /** Shared availability, disabled reason, and busy state for "Use as reference". */
+  referenceActionState?: (asset: MediaAsset) => StudioActionState;
+  /** The work being dragged toward the slots. */
+  draggingId?: string;
+  /** A work dragged toward the slots, where it joins as Use as reference adds it. */
+  onTileDragStart?: (event: DragEvent<HTMLElement>, asset: MediaAsset) => void;
 }) {
   useScrollProgress(resultsRef, ':scope > .transcript-scroll-fade');
   const pendingById = useMemo(() => new Map(pendingJobs.map((entry) => [entry.id, entry])), [pendingJobs]);
@@ -464,16 +725,18 @@ export function StudioGallery({
     () => new Map(visibleAssets.map((asset, index) => [asset.id, index])),
     [visibleAssets]
   );
-  const [contextMenu, setContextMenu] = useState<ScmContextMenuState | null>(null);
-  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+  const [openMenu, setOpenMenu] = useState<{ asset: MediaAsset; x: number; y: number; alignEnd?: boolean } | null>(
+    null
+  );
+  const closeContextMenu = useCallback(() => setOpenMenu(null), []);
+  const phone = usePhoneSurfaceMarked();
+  // A work moves into any board, a new one named on the spot, or out of the one it is in.
   const boardMenu = (asset: MediaAsset): ScmContextMenuItem[] => {
     const current = boards.some((board) => board.id === asset.boardId) ? asset.boardId : '';
-    if (!boards.length) return [];
     return [
       {
         id: 'board',
         label: current ? t('Move to board') : t('Add to board'),
-        separatorBefore: true,
         children: [
           ...boards.map((board) => ({
             id: `board:${board.id}`,
@@ -481,6 +744,12 @@ export function StudioGallery({
             checked: board.id === current,
             onSelect: () => onMoveToBoard(asset, board.id),
           })),
+          {
+            id: 'board:new',
+            label: t('New board…'),
+            separatorBefore: boards.length > 0,
+            onSelect: () => onNewBoard(asset),
+          },
           ...(current
             ? [
                 {
@@ -495,32 +764,125 @@ export function StudioGallery({
       },
     ];
   };
-  const openAssetMenu = (asset: MediaAsset, point: { x: number; y: number }) =>
-    setContextMenu({
-      label: assetLabel(asset),
-      ...point,
-      items: [
-        { id: 'open', label: t('Open'), onSelect: () => onOpen(asset) },
-        ...boardMenu(asset),
-        {
-          id: 'delete',
-          label: t('Delete asset'),
-          danger: true,
-          separatorBefore: true,
-          onSelect: () => onDelete(asset),
-        },
-      ],
-    });
+  const resolveReferenceAction = useCallback(
+    (asset: MediaAsset): StudioActionState =>
+      referenceActionState ? referenceActionState(asset) : { enabled: true, reason: '' },
+    [referenceActionState]
+  );
+  const openAssetMenu = useCallback((asset: MediaAsset, point: { x: number; y: number }, alignEnd?: boolean) => {
+    setOpenMenu({ asset, x: point.x, y: point.y, alignEnd });
+  }, []);
+  const contextMenu: ScmContextMenuState | null = openMenu
+    ? (() => {
+        const liveAsset = visibleAssets.find((entry) => entry.id === openMenu.asset.id) ?? openMenu.asset;
+        const refState = resolveReferenceAction(liveAsset);
+        const videoState = liveAsset.kind === 'video' ? null : makeVideoState(liveAsset);
+        const look = liveAsset.kind === 'audio' ? '' : thumbs[liveAsset.id] || assetUrl(liveAsset.id, 'thumb');
+        return {
+          label: assetLabel(liveAsset),
+          // A phone's sheet names the work by what made it, after its picture.
+          heading: phone
+            ? [modelLabel(liveAsset), String(liveAsset.options?.aspectRatio || '')].filter(Boolean).join(' · ') ||
+              undefined
+            : undefined,
+          headingLeading: look ? <img className="studio-sheet-thumb" src={look} alt="" draggable={false} /> : undefined,
+          x: openMenu.x,
+          y: openMenu.y,
+          alignEnd: openMenu.alignEnd,
+          items: [
+            { id: 'open', label: t('Open'), onSelect: () => onOpen(liveAsset) },
+            {
+              id: 'use-as-reference',
+              label: refState.busy ? t('Loading original…') : t('Use as reference'),
+              disabled: !refState.enabled || Boolean(refState.busy),
+              title: refState.enabled ? undefined : refState.reason,
+              onSelect: () => onUseAsReference(liveAsset),
+            },
+            ...(videoState
+              ? [
+                  {
+                    id: 'to-video',
+                    label: t('To video'),
+                    disabled: !videoState.enabled || Boolean(videoState.busy),
+                    title: videoState.enabled ? undefined : videoState.reason,
+                    onSelect: () => onMakeVideo(liveAsset),
+                  },
+                ]
+              : []),
+            {
+              id: 'regenerate',
+              label: t('Regenerate'),
+              disabled: !liveAsset.prompt.trim(),
+              onSelect: () => onRegenerate(liveAsset),
+            },
+            {
+              id: 'save',
+              label: localTransport ? t('Download') : t('Save'),
+              separatorBefore: true,
+              onSelect: () => onSave(liveAsset),
+            },
+            // The file's folder is at hand only where the file is: this computer, or a server's Files tree.
+            ...(localTransport
+              ? [
+                  {
+                    id: 'open-folder',
+                    label: isSshConnectionWindow() ? t('Reveal in Files') : t('Open folder'),
+                    onSelect: () => onOpenFolder(liveAsset),
+                  },
+                ]
+              : []),
+            {
+              id: 'copy-prompt',
+              label: t('Copy prompt'),
+              disabled: !liveAsset.prompt.trim(),
+              onSelect: () => onCopyPrompt(liveAsset),
+            },
+            { id: 'select', label: t('Select'), onSelect: () => onSelectFrom(liveAsset) },
+            ...boardMenu(liveAsset),
+            {
+              id: 'delete',
+              label: t('Delete'),
+              danger: true,
+              separatorBefore: true,
+              onSelect: () => onDelete(liveAsset),
+            },
+          ],
+        };
+      })()
+    : null;
+  const toggleChecked = useCallback(
+    (asset: MediaAsset, extend: boolean) => onToggleChecked(asset, extend ? visibleAssets : undefined),
+    [onToggleChecked, visibleAssets]
+  );
+
+  const noProviderNotice = !hasAvailableLane ? (
+    <>
+      <p>{studioNoProviderText(kind)}</p>
+      <span className="studio-blank-links">
+        <button type="button" onClick={openProviderSettings}>
+          {t('Connect providers')}
+        </button>
+        <button type="button" onClick={openConnectorsTab}>
+          {t('Set up connectors')}
+        </button>
+      </span>
+    </>
+  ) : null;
 
   return (
     <>
       <StudioTopbar
+        balance={balance}
         kind={kind}
+        kindCounts={kindCounts}
         kindsOffered={kindsOffered}
+        selecting={selecting}
+        selectable={visibleAssets.length > 0}
         tileSize={tileSize}
         tileSizes={tileSizes}
         cleanup={cleanup}
         onKindChange={onKindChange}
+        onSelectMode={onSelectMode}
         onTileSizeChange={onTileSizeChange}
       />
       {/* The session transcript's top fade (12-transcript.css), driven by the
@@ -528,7 +890,28 @@ export function StudioGallery({
       <div className="transcript-scroll-fade" aria-hidden="true" />
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: label names the results region without adding a role, which would change screen-reader semantics */}
       <div className="studio-results" aria-label={t('Generated media')} ref={resultsRef} onScroll={onResultsScroll}>
-        {visibleAssets.length === 0 && pendingJobs.length === 0 && !loading && (
+        {visibleAssets.length === 0 && pendingJobs.length === 0 && loading && (
+          <div className="studio-blank" role="status" aria-label={t('Loading…')}>
+            <ProgressSpinner size={20} className="studio-spinner" aria-hidden="true" />
+          </div>
+        )}
+        {visibleAssets.length === 0 && pendingJobs.length === 0 && !loading && openBoard && (
+          <div className="studio-blank studio-blank--board">
+            {/* A board holding other kinds only lacks this one; the provider gap still shows under it. */}
+            <strong>
+              {openBoard.count > 0
+                ? boardLacksText(kind, openBoard.name)
+                : t('“{{name}}” is empty', { name: openBoard.name })}
+            </strong>
+            <p>
+              {t(
+                'Move items here from their menu or selection mode. New generations here are added automatically.'
+              )}
+            </p>
+            {noProviderNotice}
+          </div>
+        )}
+        {visibleAssets.length === 0 && pendingJobs.length === 0 && !loading && !openBoard && (
           <div className="studio-blank">
             {/* Quiet brand watermark: empty secondary surfaces carry only the
             centered letterpress. The provider gap stays visible because it is
@@ -536,13 +919,7 @@ export function StudioGallery({
             <span className="welcome-logo" aria-hidden="true">
               <BrandTile crop />
             </span>
-            {!hasAvailableLane && (
-              <p>
-                {t(
-                  'No provider supports this mode yet — sign in to Grok/ChatGPT or add a Gemini key in Settings → Providers.'
-                )}
-              </p>
-            )}
+            {noProviderNotice}
           </div>
         )}
         <div className="studio-grid" ref={gridRef} data-motion-ready={gridMotionReady ? 'true' : undefined}>
@@ -568,13 +945,20 @@ export function StudioGallery({
                       />
                     );
                   })}
-                  {row.map((tile) => {
+                  {row.map((tile, tileIndex) => {
                     const asset = tile.asset;
                     if (pendingById.has(asset.id)) return null;
                     return (
                       <StudioAssetTile
                         key={asset.id}
                         asset={asset}
+                        bundle={bundlePlace(row, tileIndex)}
+                        modelLabel={modelLabel(asset)}
+                        referenceAction={resolveReferenceAction(asset)}
+                        menuOpen={openMenu?.asset.id === asset.id}
+                        onRegenerate={onRegenerate}
+                        onSave={onSave}
+                        onUseAsReference={onUseAsReference}
                         tile={tile}
                         lastRow={rowIndex === section.rows.length - 1}
                         gridWidth={gridWidth}
@@ -588,7 +972,6 @@ export function StudioGallery({
                         mediaForeground={mediaForeground}
                         hovering={hoverId === asset.id}
                         assetUrl={assetUrl}
-                        fullUrl={fullUrls[asset.id]}
                         thumb={thumbs[asset.id]}
                         thumbFailed={Boolean(failedThumbs[asset.id])}
                         duration={durations[asset.id]}
@@ -600,7 +983,9 @@ export function StudioGallery({
                         onThumbnailError={onThumbnailError}
                         onThumbnailLoad={onThumbnailLoad}
                         onThumbnailStall={onThumbnailStall}
-                        onToggleChecked={onToggleChecked}
+                        onToggleChecked={toggleChecked}
+                        dragging={draggingId === asset.id}
+                        onDragStart={selecting ? undefined : onTileDragStart}
                       />
                     );
                   })}

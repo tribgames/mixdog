@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { containDialogTab, EditorDialogFooter, PaneDialogLayer } from './sidebar-dialog';
-import { MxIcon } from './MxIcon';
 import { t } from './i18n';
+import { DialogCloseGlyphs } from './ui/primitives';
 
 /** Full-text editor behind a folded paste chip. Saving folds the edited text
  *  back into the same chip; saving it empty drops the chip. */
@@ -44,7 +44,7 @@ export function ComposerPastedTextDialog({
           <h2 id={titleId}>{t('Edit pasted text')}</h2>
           <div className="schedules-dialog-header-actions">
             <button type="button" aria-label={t('Close')} onClick={onClose}>
-              <MxIcon name="close-small" size={16} />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>

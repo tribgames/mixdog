@@ -1,26 +1,130 @@
 // The Studio pane's own state groups (StudioView.tsx): the composer draft that
 // survives restarts, the open detail viewer, and the gallery grid's width and
 // entry motion.
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useMobileBack } from './mobile-back';
-import { readStudioDraftMetadata, writeStudioDraftMetadata } from './studio-draft-cache';
+import { recordOrNull as record } from './record-utils';
+import {
+  readStudioDraftMetadata,
+  readStudioRoutePreference,
+  type StudioKindRoute,
+  writeStudioDraftMetadata,
+  writeStudioRoutePreference,
+} from './studio-draft-cache';
 import { useStudioDetailKeyboardNav } from './studio-pane-detail-nav';
 import { useStudioGridWidth } from './studio-pane-geometry';
+import { STUDIO_GRID_MAX_WIDTH } from './studio-gallery-layout';
 import {
+  callCapability,
   DEFAULT_STUDIO_OPTIONS,
-  STUDIO_GRID_MAX_WIDTH,
+  MEDIA_KINDS,
   type MediaAsset,
   type MediaKind,
+  type StudioApi,
   type StudioOptions,
 } from './studio-support';
 
-/** The composer draft — mode, lane, model, options, prompt — restored from
+/** The composer draft — mode, per-kind lane and model, options, prompt — restored from
  *  the last session and saved while the pane is active. */
-export function useStudioDraft(active: boolean) {
+export function useStudioDraft(active: boolean, api?: StudioApi) {
   const [restoredDraft] = useState(() => readStudioDraftMetadata());
-  const [kind, setKind] = useState<MediaKind>(restoredDraft?.kind || 'image');
-  const [laneId, setLaneId] = useState(restoredDraft?.laneId || '');
-  const [model, setModel] = useState(restoredDraft?.model || '');
+  const [route, setRoute] = useState<{
+    kind: MediaKind;
+    routes: Partial<Record<MediaKind, StudioKindRoute>>;
+  }>(() => {
+    const restoredRoute = readStudioRoutePreference();
+    const draftRoutes: Partial<Record<MediaKind, StudioKindRoute>> = { ...(restoredDraft?.routes ?? {}) };
+    if (restoredDraft && (restoredDraft.laneId || restoredDraft.model) && !draftRoutes[restoredDraft.kind]) {
+      draftRoutes[restoredDraft.kind] = { laneId: restoredDraft.laneId, model: restoredDraft.model };
+    }
+    const routes: Partial<Record<MediaKind, StudioKindRoute>> = {
+      ...draftRoutes,
+      ...(restoredRoute?.routes ?? {}),
+    };
+    const kind = restoredRoute?.kind ?? restoredDraft?.kind ?? 'image';
+    return { kind, routes };
+  });
+  const kind = route.kind;
+  const laneId = route.routes[kind]?.laneId ?? '';
+  const model = route.routes[kind]?.model ?? '';
+  const routesRef = useRef(route.routes);
+  routesRef.current = route.routes;
+  const hydratedDefaultsForApi = useRef<StudioApi | null>(null);
+  useEffect(() => {
+    if (!active || !api || hydratedDefaultsForApi.current === api) return;
+    const missingKinds = MEDIA_KINDS.filter(
+      (entry) => !routesRef.current[entry]?.laneId && !routesRef.current[entry]?.model
+    );
+    if (!missingKinds.length) {
+      hydratedDefaultsForApi.current = api;
+      return;
+    }
+    let cancelled = false;
+    void Promise.all(
+      missingKinds.map(async (entry) => {
+        try {
+          const value = await callCapability(api, 'getMediaDefault', [entry]);
+          const raw = record(value);
+          const lane = typeof raw?.lane === 'string' ? raw.lane.trim() : '';
+          const modelName = typeof raw?.model === 'string' ? raw.model.trim() : '';
+          return lane ? ([entry, { laneId: lane, model: modelName }] as const) : null;
+        } catch {
+          return null;
+        }
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      hydratedDefaultsForApi.current = api;
+      const recovered = results.filter((item): item is readonly [MediaKind, StudioKindRoute] => item !== null);
+      if (!recovered.length) return;
+      setRoute((current) => {
+        let changed = false;
+        const nextRoutes = { ...current.routes };
+        for (const [entry, saved] of recovered) {
+          if (!nextRoutes[entry]?.laneId && !nextRoutes[entry]?.model) {
+            nextRoutes[entry] = saved;
+            changed = true;
+          }
+        }
+        return changed ? { ...current, routes: nextRoutes } : current;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [active, api]);
+  const setKind = useCallback((next: MediaKind) => {
+    setRoute((current) => (current.kind === next ? current : { ...current, kind: next }));
+  }, []);
+  const setLaneId = useCallback((nextLaneId: string) => {
+    setRoute((current) => {
+      const entry = current.routes[current.kind];
+      if (entry?.laneId === nextLaneId) return current;
+      return {
+        ...current,
+        routes: {
+          ...current.routes,
+          [current.kind]: { laneId: nextLaneId, model: entry?.model ?? '' },
+        },
+      };
+    });
+  }, []);
+  const setModel = useCallback((nextModel: string) => {
+    setRoute((current) => {
+      const entry = current.routes[current.kind];
+      if (entry?.model === nextModel) return current;
+      return {
+        ...current,
+        routes: {
+          ...current.routes,
+          [current.kind]: { laneId: entry?.laneId ?? '', model: nextModel },
+        },
+      };
+    });
+  }, []);
+  const setRoutes = useCallback((nextRoutes: Partial<Record<MediaKind, StudioKindRoute>>) => {
+    setRoute((current) => ({ ...current, routes: { ...nextRoutes } }));
+  }, []);
   const [options, setOptions] = useState<StudioOptions>(() => ({
     ...DEFAULT_STUDIO_OPTIONS,
     ...(restoredDraft?.options || {}),
@@ -28,9 +132,23 @@ export function useStudioDraft(active: boolean) {
   const [prompt, setPrompt] = useState(restoredDraft?.prompt || '');
   useEffect(() => {
     if (!active) return;
-    writeStudioDraftMetadata({ kind, laneId, model, options, prompt });
-  }, [active, kind, laneId, model, options, prompt]);
-  return { kind, setKind, laneId, setLaneId, model, setModel, options, setOptions, prompt, setPrompt };
+    writeStudioRoutePreference({ kind, routes: route.routes });
+    writeStudioDraftMetadata({ kind, laneId, model, routes: route.routes, options, prompt });
+  }, [active, kind, laneId, model, options, prompt, route.routes]);
+  return {
+    kind,
+    setKind,
+    laneId,
+    setLaneId,
+    model,
+    setModel,
+    routes: route.routes,
+    setRoutes,
+    options,
+    setOptions,
+    prompt,
+    setPrompt,
+  };
 }
 
 /** The media detail viewer: the opened asset, arrow-key paging, and its

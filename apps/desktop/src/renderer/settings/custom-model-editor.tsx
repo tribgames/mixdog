@@ -1,10 +1,10 @@
 import { type ReactNode, useEffect, useId, useState } from 'react';
-import { X } from 'lucide-react';
 
 import { t } from '../i18n';
 import { scrimDismiss } from '../scrim-dismiss';
 import { OpenSelect } from '../OpenSelect';
 import { CompactSwitch } from './capability-controls';
+import { DialogCloseGlyphs } from '../ui/primitives';
 import type { RecordValue } from './capability-data';
 import { record } from '../record-utils';
 import { useMobileBack } from '../mobile-back';
@@ -334,7 +334,7 @@ export function CustomModelEditor({
             <h3 id={`${idp}title`}>{t('Edit model {{name}}', { name: modelId })}</h3>
           </div>
           <button type="button" aria-label={t('Close')} data-settings-nested-close disabled={saving} onClick={close}>
-            <X size={16} aria-hidden="true" />
+            <DialogCloseGlyphs />
           </button>
         </header>
         <div className="settings-custom-provider-form settings-model-form">

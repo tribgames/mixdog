@@ -259,6 +259,7 @@ test('the session panel stands right of the reading column: the conversation re-
     width: SESSION_RAIL_MIN_WIDTH,
     reserve: SESSION_RAIL_MIN_WIDTH + SESSION_RAIL_GAP,
     presentation: 'beside',
+    composerReserve: 0,
   });
   const tight = await at(pane, fit.width, fit.reserve);
   near(tight.panel.right, tight.cell.right, "the panel on the pane's edge");

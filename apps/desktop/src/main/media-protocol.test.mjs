@@ -109,6 +109,7 @@ test('an asset URL streams the resolved file, with byte ranges', async () => {
   const ranged = await fetch(`mixdog-media://asset/${id}?variant=thumb`, { headers: { range: 'bytes=2-4' } });
   assert.equal(ranged.status, 206);
   assert.equal(await ranged.text(), '234');
+  assert.equal(ranged.headers.get('access-control-allow-origin'), '*');
 });
 
 test('unknown hosts, malformed ids, unresolved assets and unknown preview tokens answer 404', async () => {

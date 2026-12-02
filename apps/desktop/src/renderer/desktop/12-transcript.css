@@ -831,6 +831,14 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   height: 44px;
   margin: -6px 0 -14px;
 }
+/* Those 14px hang past the message's row, whose clip would cut them off the
+   tap row: the row's clip reaches past them, and the row stands over the next
+   one's top (above the live band's raised reasoning row too), so the whole
+   44px takes the tap. */
+.transcript-virtual-row:has(.message-steer[data-touch]) {
+  overflow-clip-margin: 14px;
+  z-index: 3;
+}
 .message-steer-action:hover:not(:disabled),
 .message-steer-action:focus-visible,
 .message-steer-cancel:hover,

@@ -1,8 +1,8 @@
 import { PanelLeft } from 'lucide-react';
 import type { DragEvent } from 'react';
-import { dataTransferHasLocalFiles } from './file-drag';
+import { dataTransferHasDroppableFiles } from './file-drag';
 import { t } from './i18n';
-import type { MediaLane } from './studio-support';
+import { type StudioDragHub, studioDropRefusedAnywhere } from './studio-attach-drag';
 
 /** Desktop already names this surface in its workspace tab. Phones keep only
  *  the drawer reopen control because their tab strip is hidden. */
@@ -27,63 +27,39 @@ export function StudioHeader({ sidebarOpen, onToggleSidebar }: { sidebarOpen: bo
   );
 }
 
-/** The lane catalogs' Retry control and their warnings, above the composer. */
-export function StudioCatalogNotices({
-  lanes,
-  loading,
-  onRetry,
-}: {
-  lanes: readonly MediaLane[];
-  loading: boolean;
-  onRetry(): void;
-}) {
-  return (
-    <>
-      {lanes.some((entry) => entry.catalogError || entry.catalogWarning) && (
-        <button type="button" disabled={loading} onClick={onRetry}>
-          {t('Retry')}
-        </button>
-      )}
-      {lanes
-        .filter((entry) => entry.catalogWarning)
-        .map((entry) => (
-          <p className="studio-status" role="status" key={entry.id}>
-            {entry.label}: {entry.catalogWarning}
-          </p>
-        ))}
-    </>
-  );
-}
-
-/** The Studio root as a drop target for local files (references). */
-export function studioDropHandlers(
-  setDropping: (dropping: boolean) => void,
-  addDroppedFiles: (transfer: DataTransfer) => unknown
-) {
+/** The Studio root as a drop target for files (references). A file no way of the model takes, or with no room left,
+ *  is refused while it is dragged, and letting go leaves it out. */
+export function studioDropHandlers(setDropping: (dropping: boolean) => void, hub: StudioDragHub) {
+  const hover = (event: DragEvent<HTMLDivElement>) => {
+    if (!dataTransferHasDroppableFiles(event.dataTransfer)) return;
+    const source = hub.sense(event);
+    if (source?.from !== 'files') return;
+    // A slot under the pointer that takes them is the one place lit.
+    const taken = event.defaultPrevented;
+    event.preventDefault();
+    event.stopPropagation();
+    if (taken) {
+      setDropping(false);
+      return;
+    }
+    // No slot took this event: nothing under the pointer is lit.
+    hub.mark(null, null);
+    // With no room left the files only replace a held one, which only its slot does.
+    const refused = studioDropRefusedAnywhere(hub.fitFor(source));
+    event.dataTransfer.dropEffect = refused ? 'none' : 'copy';
+    setDropping(!refused);
+  };
   return {
-    onDragEnter: (event: DragEvent<HTMLDivElement>) => {
-      if (!dataTransferHasLocalFiles(event.dataTransfer)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setDropping(true);
-    },
-    onDragOver: (event: DragEvent<HTMLDivElement>) => {
-      if (!dataTransferHasLocalFiles(event.dataTransfer)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.dataTransfer.dropEffect = 'copy';
-      setDropping(true);
-    },
+    onDragEnter: hover,
+    onDragOver: hover,
     onDragLeave: (event: DragEvent<HTMLDivElement>) => {
       if (event.currentTarget.contains(event.relatedTarget as Node)) return;
       setDropping(false);
     },
     onDrop: (event: DragEvent<HTMLDivElement>) => {
-      if (!dataTransferHasLocalFiles(event.dataTransfer)) return;
-      event.preventDefault();
-      event.stopPropagation();
+      if (!dataTransferHasDroppableFiles(event.dataTransfer)) return;
       setDropping(false);
-      void addDroppedFiles(event.dataTransfer);
+      hub.drop(event, null);
     },
   };
 }

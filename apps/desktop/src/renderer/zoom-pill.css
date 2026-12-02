@@ -127,6 +127,11 @@ html[data-mixdog-mobile-tabs] .browser-zoom-pill {
   padding: 0 6px 0 2px;
   opacity: var(--mx-op-soft);
 }
+/* The open menu lives inside the pill: the pill is solid while it is open,
+   so the page does not show through the menu. */
+html[data-mixdog-mobile-tabs] .browser-zoom-pill:has(> .browser-zoom-percent-wrap > .browser-zoom-menu) {
+  opacity: 1;
+}
 html[data-mixdog-mobile-tabs] .browser-zoom-step {
   width: var(--mx-touch);
   height: var(--mx-touch);

@@ -15,6 +15,7 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   deepseek: 'DeepSeek API',
   'deepseek-api': 'DeepSeek API',
   default: 'Default',
+  dreamina: 'Dreamina',
   gemini: 'Gemini API',
   'gemini-api': 'Gemini API',
   'grok-oauth': 'Grok OAuth',

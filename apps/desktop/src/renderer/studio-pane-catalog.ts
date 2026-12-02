@@ -2,13 +2,14 @@
 // pane's load (gallery and catalog, each committing on arrival), and which
 // kind, lane and model the composer runs on.
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { CONNECTORS_CHANGED_EVENT } from './connector-connect';
 import { reportStudioLoadStage } from './renderer-load-metrics';
-import type { MediaAsset } from './studio-support';
 import {
   laneSpec,
   listMediaLanes,
   MEDIA_CATALOG_POLL_MS,
   MEDIA_KINDS,
+  type MediaAsset,
   type MediaKind,
   type MediaLane,
   resolveStudioModel,
@@ -42,8 +43,18 @@ export function useStudioLaneCatalog(api: StudioApi, active: boolean, setError: 
     }, MEDIA_CATALOG_POLL_MS);
     return () => window.clearTimeout(timer);
   }, [active, catalogPending, lanes, loadLanes]);
+  // A connector lane (Dreamina) opens or closes with its connection.
+  useEffect(() => {
+    const reload = () => void loadLanes().catch((reason) => setError(rawNotice(reason)));
+    window.addEventListener(CONNECTORS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(CONNECTORS_CHANGED_EVENT, reload);
+  }, [loadLanes, setError]);
   return { lanes, loadLanes, catalogErrorText: catalogErrorsText(lanes) };
 }
+
+/** What the pane loads: the gallery's works and the lanes' model catalogs. */
+export type StudioLoadPart = 'gallery' | 'models';
+const STUDIO_LOAD_PARTS: readonly StudioLoadPart[] = ['gallery', 'models'];
 
 export function useStudioLoad({
   active,
@@ -64,19 +75,27 @@ export function useStudioLoad({
   const [loading, setLoading] = useState(true);
   const [gallerySettled, setGallerySettled] = useState(false);
   const [catalogSettled, setCatalogSettled] = useState(false);
+  // The notice the last load raised and what failed in it, so Retry loads only that again.
+  const [failure, setFailure] = useState<{ notice: ScreenNotice; parts: StudioLoadPart[] } | null>(null);
   const load = useCallback(
-    async (metricToken?: number) => {
-      resetThumbnails();
-      const gallery = Promise.all(MEDIA_KINDS.map((assetKind) => refreshAssetKind(assetKind)))
-        .then((pages) => {
-          const count = pages.reduce((total, rows) => total + rows.length, 0);
-          reportStudioLoadStage('assets', `count=${count}`, false, metricToken);
-        })
-        .finally(() => setGallerySettled(true));
-      const catalog = loadLanes().finally(() => setCatalogSettled(true));
+    async (metricToken?: number, parts: readonly StudioLoadPart[] = STUDIO_LOAD_PARTS) => {
+      const loadGallery = () => {
+        resetThumbnails();
+        return Promise.all(MEDIA_KINDS.map((assetKind) => refreshAssetKind(assetKind)))
+          .then((pages) => {
+            const count = pages.reduce((total, rows) => total + rows.length, 0);
+            reportStudioLoadStage('assets', `count=${count}`, false, metricToken);
+          })
+          .finally(() => setGallerySettled(true));
+      };
+      const gallery = parts.includes('gallery') ? loadGallery() : Promise.resolve();
+      const catalog = parts.includes('models') ? loadLanes().finally(() => setCatalogSettled(true)) : Promise.resolve();
       const settled = await Promise.allSettled([gallery, catalog]);
-      const failed = settled.find((result) => result.status === 'rejected');
-      setError(failed ? rawNotice((failed as PromiseRejectedResult).reason) : '');
+      const failedParts = STUDIO_LOAD_PARTS.filter((_, index) => settled[index].status === 'rejected');
+      const failed = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      const notice = failed ? rawNotice(failed.reason) : '';
+      setFailure(failedParts.length ? { notice, parts: failedParts } : null);
+      setError(notice);
       setLoading(false);
     },
     [loadLanes, refreshAssetKind, resetThumbnails, setError]
@@ -92,9 +111,11 @@ export function useStudioLoad({
     loading,
     gallerySettled,
     catalogSettled,
-    retry() {
+    failure,
+    /** Loads `parts` again, every part by default. */
+    retry(parts: readonly StudioLoadPart[] = STUDIO_LOAD_PARTS) {
       setLoading(true);
-      void load();
+      void load(undefined, parts);
     },
   };
 }
@@ -122,14 +143,29 @@ export function useStudioLaneChoice({
     () => MEDIA_KINDS.filter((entry) => lanes.some((lane) => lane.authenticated && lane.kinds.includes(entry))),
     [lanes]
   );
+  const kindPending = useMemo(
+    () => lanes.some((entry) => entry.authenticated && entry.catalogPending && entry.supportedKinds?.includes(kind)),
+    [kind, lanes]
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: setKind is a state setter
   useEffect(() => {
-    if (kindsOffered.length && !kindsOffered.includes(kind)) setKind(kindsOffered[0]);
-  }, [kindsOffered, kind]);
+    if (kindsOffered.length && !kindsOffered.includes(kind) && !kindPending) setKind(kindsOffered[0]);
+  }, [kind, kindPending, kindsOffered]);
+  const lanePending = useMemo(
+    () =>
+      Boolean(
+        laneId &&
+          lanes.some(
+            (entry) =>
+              entry.id === laneId && entry.authenticated && entry.catalogPending && entry.supportedKinds?.includes(kind)
+          )
+      ),
+    [kind, laneId, lanes]
+  );
   const lane = useMemo(
     () => available.find((entry) => entry.id === laneId) || available[0] || null,
     [available, laneId]
   );
   const spec = laneSpec(lane, kind);
-  return { available, kindsOffered, lane, spec, activeModel: resolveStudioModel(spec, model) };
+  return { available, kindsOffered, lane, lanePending, spec, activeModel: resolveStudioModel(spec, model) };
 }

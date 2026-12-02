@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
 import { t } from './i18n';
@@ -114,6 +114,8 @@ export function StudioRouteMenu({
     trigger: (id) => rowButtons.current[id],
   });
   const clickGuard = useImmediateOverlayClickGuard();
+  const brandPanel = useRef<HTMLDivElement>(null);
+  const brandEscape = useRef<(() => boolean) | null>(null);
 
   const current = entries.find((entry) => entry.lane === lane && entry.model === model);
   const modelLabel = triggerLabel ?? (current?.label || model || t('Select model'));
@@ -129,16 +131,16 @@ export function StudioRouteMenu({
   useMobileBack(open, () => closeAll());
 
   // Outside click, Escape and Tab: the shared popup contract (menu-dismiss.ts).
-  // Escape steps out of an open pane first, then closes the sheet.
+  // Escape steps out of an open brand, then an open pane, then closes the sheet.
   useMenuDismiss({
     open: mounted,
     close: closeAll,
     trigger,
-    panels: () => [sheet.current, flyout.current],
+    panels: () => [sheet.current, flyout.current, brandPanel.current],
     onEscape: (event) => {
       event.preventDefault();
       event.stopPropagation();
-      return submenu.escape();
+      return brandEscape.current?.() || submenu.escape();
     },
   });
 
@@ -193,6 +195,11 @@ export function StudioRouteMenu({
           setModelQuery={setModelQuery}
           onSelect={onSelect}
           closeAll={closeAll}
+          catalogBox={drill ? null : flyoutBox}
+          trigger={trigger}
+          brandPanel={brandPanel}
+          brandEscape={brandEscape}
+          closing={closing}
         />
       )}
       {activeRow && <StudioOptionPane row={activeRow} />}
@@ -260,7 +267,7 @@ export function StudioRouteMenu({
               <div className="route-sheet-rows" key="rows">
                 {row('model', t('Model'), modelLabel)}
                 {rows.map((entry) => row(entry.id, entry.label, entry.valueLabel, entry.disabled))}
-                {slider && row('slider', slider.label, `${slider.value}s`, slider.disabled)}
+                {slider && row('slider', slider.label, t('{{seconds}}s', { seconds: slider.value }), slider.disabled)}
               </div>
             )}
           </div>,

@@ -3,7 +3,9 @@ import type { CSSProperties, MutableRefObject, ReactNode, RefObject } from 'reac
 import type { DesktopModelOption } from '../shared/contract';
 import { t } from './i18n';
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
+import { usePhoneSurfaceMarked } from './mobile-surface';
 import type { RouteSpeed } from './model-route-utils';
+import { PhoneSheetHead } from './phone-sheet';
 import { DAYBREAK_PARAMETER_ID, formatContextWindow, ModelRouteLabel } from './provider-display';
 import { RouteDaybreakToggle } from './route-editor-auto-effort';
 import { type RoutePanelBox, type RouteSheetPane, routePanelStyle } from './route-editor-logic';
@@ -158,6 +160,28 @@ export function RoutePaneHeader({
   tune?: { editing: boolean; disabled: boolean; onToggle(): void };
   onBack(): void;
 }) {
+  const phoneSheet = usePhoneSurfaceMarked();
+  const tuneButton = tune && (
+    <button
+      type="button"
+      className="route-context-tune"
+      aria-label={t('Edit context size')}
+      aria-pressed={tune.editing}
+      disabled={tune.disabled}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={tune.onToggle}
+    >
+      <RouteContextTuneIcon />
+    </button>
+  );
+  // On a phone every pane is drilled into the bottom sheet, whose head is the back step.
+  if (drill && phoneSheet) {
+    return (
+      <PhoneSheetHead title={label} onBack={onBack}>
+        {tuneButton}
+      </PhoneSheetHead>
+    );
+  }
   const title = drill ? (
     <button type="button" className="route-sheet-back" aria-label={t('Back')} onClick={onBack}>
       <ChevronLeft size={14} aria-hidden="true" />
@@ -168,21 +192,11 @@ export function RoutePaneHeader({
       {label}
     </div>
   );
-  if (!tune) return title;
+  if (!tuneButton) return title;
   return (
     <div className="route-context-titlebar">
       {title}
-      <button
-        type="button"
-        className="route-context-tune"
-        aria-label={t('Edit context size')}
-        aria-pressed={tune.editing}
-        disabled={tune.disabled}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={tune.onToggle}
-      >
-        <RouteContextTuneIcon />
-      </button>
+      {tuneButton}
     </div>
   );
 }

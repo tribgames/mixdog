@@ -1,4 +1,4 @@
-import { LoaderCircle, X } from 'lucide-react';
+import { LoaderCircle } from 'lucide-react';
 import { useEffect, useId, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -6,7 +6,9 @@ import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice
 import { t } from './i18n';
 import { scrimDismiss } from './scrim-dismiss';
 import { useMobileBack } from './mobile-back';
+import { isPhoneSurfaceMarked } from './mobile-surface';
 import { acquireTitleBarDim } from './titlebar-dim';
+import { DialogCloseGlyphs } from './ui/primitives';
 
 /** The portaled scrim both dialog layers share: a backdrop press or Escape
  *  closes it. */
@@ -61,7 +63,8 @@ export function SidebarDialogLayer({ onClose, children }: { onClose(): void; chi
 /** A dialog scoped to the PANE that raised it. The card portals into the anchor's `.pane-cell`
  *  and centers there; the scrim covers only that pane, so sibling panes stay
  *  visible and usable, and the title bar is not dimmed. Falls back to the
- *  window-level layer when the anchor is not inside a pane. */
+ *  window-level layer when the anchor is not inside a pane, and on a phone,
+ *  which shows one pane and fills the screen with the dialog. */
 export function PaneDialogLayer({
   anchor,
   onClose,
@@ -71,7 +74,9 @@ export function PaneDialogLayer({
   onClose(): void;
   children: ReactNode;
 }) {
-  const [pane] = useState<HTMLElement | null>(() => anchor.current?.closest<HTMLElement>('.pane-cell') ?? null);
+  const [pane] = useState<HTMLElement | null>(() =>
+    isPhoneSurfaceMarked() ? null : (anchor.current?.closest<HTMLElement>('.pane-cell') ?? null)
+  );
   useMobileBack(true, onClose);
   useEffect(() => (pane ? undefined : acquireTitleBarDim()), [pane]);
   return dialogLayerPortal(
@@ -158,7 +163,7 @@ export function SidebarLoadingDialog({
           <h2 id={titleId}>{title}</h2>
           <div className="schedules-dialog-header-actions">
             <button type="button" aria-label={t('Close')} onClick={onClose}>
-              <X size={16} aria-hidden="true" />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>

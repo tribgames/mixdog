@@ -456,7 +456,11 @@
 .workspace-tab-new-menu {
   position: fixed;
   z-index: calc(var(--mx-menu-z-index) + 10);
-  width: 184px;
+  /* As wide as its longest label in one line, within the window (the menu
+     is kept on screen by its measured box, clampOverlayIntoView). */
+  width: max-content;
+  min-width: 184px;
+  max-width: calc(100vw - 16px);
   padding: 5px;
   border: var(--mx-popup-border);
   border-radius: var(--mx-popup-radius);
@@ -485,6 +489,12 @@
 .workspace-tab-new-menu > button > svg {
   flex: 0 0 15px;
   color: var(--mx-icon-muted);
+}
+.workspace-tab-new-menu > button > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 /* Working tab: the tab glyph itself becomes a progress spinner. */
 .workspace-tab-main .workspace-tab-status {

@@ -15,12 +15,53 @@ use mixdog_rt::{DurabilityIo, LaneToken};
 use mixdog_statefile::{Opts, read_content, write_json};
 use serde_json::{Value, json};
 
-use super::catalog::{CatalogFailure, catalog_http_code, catalog_message, image_api_lane};
+use super::catalog::{CatalogFailure, STUDIO_KIND, catalog_http_code, catalog_message, image_api_lane};
 use super::loader::CatalogCache;
 use crate::lane::on_lane;
 
 const TTL_MS: f64 = 24.0 * 60.0 * 60_000.0;
-const CACHE_VERSION: f64 = 1.0;
+const CACHE_VERSION: u64 = 2;
+const PARTIAL_CATALOG_KEY: &str = "__studioPartialCatalog";
+
+/// A catalog response whose primary list succeeded while a side list (gateway videos, xAI voices) failed.
+pub(super) struct PartialCatalog {
+    pub rows: Vec<Value>,
+    pub side: String,
+    pub error: CatalogFailure,
+}
+
+fn encode_partial(rows: Vec<Value>, side: &str, error: &FetchError) -> Value {
+    json!({
+        PARTIAL_CATALOG_KEY: true,
+        "rows": rows,
+        "side": side,
+        "code": error.code,
+        "timedOut": error.timed_out,
+    })
+}
+
+pub(super) fn decode_partial(value: &Value) -> Option<PartialCatalog> {
+    if value.get(PARTIAL_CATALOG_KEY) != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let rows = value.get("rows").and_then(Value::as_array)?.clone();
+    let side = value.get("side").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let code = value.get("code").and_then(Value::as_str).map(str::to_owned);
+    let timed_out = value.get("timedOut").and_then(Value::as_bool).unwrap_or(false);
+    Some(PartialCatalog { rows, side, error: CatalogFailure { code, timed_out, message: None } })
+}
+
+impl PartialCatalog {
+    /// The rows just read, with the side list that failed taken from `previous`, the last full catalog.
+    pub(super) fn completed_from(&self, previous: Vec<Value>) -> Vec<Value> {
+        let from_side = |row: &Value| match self.side.as_str() {
+            "video" => row.get(STUDIO_KIND).and_then(Value::as_str) == Some("video"),
+            "voices" => row.get("id").and_then(Value::as_str) == Some(super::catalog::XAI_SPEECH_MODEL),
+            _ => false,
+        };
+        self.rows.iter().cloned().chain(previous.into_iter().filter(from_side)).collect()
+    }
+}
 
 /// `mediaCatalogTimeoutMs(lane)`: gateway image catalogs can sit behind a slow edge (nano-gpt
 /// answered after ~44 s), so they get the custom-provider discovery budget.
@@ -120,6 +161,14 @@ async fn get_json(http: &dyn CatalogHttp, url: &str, headers: &[(String, String)
     serde_json::from_str(&reply.body).map_err(|e| FetchError::plain(e.to_string()))
 }
 
+fn gateway_video_route(lane: &str) -> Option<&'static str> {
+    match lane {
+        "openrouter" => Some("videos/models"),
+        "nano-gpt" => Some("video-models?detailed=true"),
+        _ => None,
+    }
+}
+
 /// `fetchMediaModelRows({ lane, auth })` for every lane but Antigravity.
 pub async fn fetch_media_model_rows(http: &dyn CatalogHttp, lane: &str, auth: &Auth) -> Result<Value, FetchError> {
     let timeout = media_catalog_timeout(lane);
@@ -146,15 +195,44 @@ pub async fn fetch_media_model_rows(http: &dyn CatalogHttp, lane: &str, auth: &A
     let path = if image_api_lane(lane) { "images/models" } else { "models" };
     let headers = [("Authorization".to_owned(), format!("Bearer {}", auth.token))];
     let data = get_json(http, &format!("{}/{path}", auth.base_url), &headers, timeout).await?;
-    match data.get("data") {
-        Some(rows @ Value::Array(_)) => Ok(rows.clone()),
-        _ => Err(FetchError::plain("Invalid media catalog response")),
+    let Some(Value::Array(mut rows)) = data.get("data").cloned() else {
+        return Err(FetchError::plain("Invalid media catalog response"));
+    };
+    // A gateway lists its video models apart from its image models. A failed video list yields a
+    // partial catalog so the loader preserves a good cache and warns instead of caching it for 24 h.
+    if let Some(route) = gateway_video_route(lane) {
+        match get_json(http, &format!("{}/{route}", auth.base_url), &headers, timeout).await {
+            Ok(listed) => match listed.get("data").and_then(Value::as_array) {
+                Some(videos) => rows.extend(videos.iter().filter_map(Value::as_object).map(|row| {
+                    let mut row = row.clone();
+                    row.insert(STUDIO_KIND.to_owned(), json!("video"));
+                    Value::Object(row)
+                })),
+                None => return Ok(encode_partial(rows, "video", &FetchError::plain("Invalid media video catalog response"))),
+            },
+            Err(error) => return Ok(encode_partial(rows, "video", &error)),
+        }
     }
+    // xAI speech is no listed model: the account's voices stand for it. A failed voices lookup yields
+    // a partial catalog so the loader preserves a good cache and warns instead of caching it for 24 h.
+    if lane == "xai" || lane == "grok-oauth" {
+        match get_json(http, &format!("{}/tts/voices", auth.base_url), &headers, timeout).await {
+            Ok(listed) => match listed.get("voices").and_then(Value::as_array) {
+                Some(voices) if !voices.is_empty() => {
+                    rows.push(json!({ "id": super::catalog::XAI_SPEECH_MODEL, "voices": voices }));
+                }
+                Some(_) => {}
+                None => return Ok(encode_partial(rows, "voices", &FetchError::plain("Invalid xAI voices response"))),
+            },
+            Err(error) => return Ok(encode_partial(rows, "voices", &error)),
+        }
+    }
+    Ok(Value::Array(rows))
 }
 
 // ── the catalog file ──────────────────────────────────────────────────────
 
-/// `sourceCache(key)`: `<data>/studio-models-<key>.json` = `{ version: 1, fetchedAt, models }`,
+/// `sourceCache(key)`: `<data>/studio-models-<key>.json` = `{ version, fetchedAt, models }`,
 /// valid for 24 h (`stale` reads ignore the age, not the version).
 pub struct FileCatalogCache {
     pub data_dir: PathBuf,
@@ -184,7 +262,7 @@ impl CatalogCache for FileCatalogCache {
         let path = self.path(key);
         let bytes = on_lane(self.lane, move || read_content(&path)).await.ok()?.ok()??;
         let raw: Value = serde_json::from_slice(&bytes).ok()?;
-        if raw.get("version").and_then(Value::as_f64) != Some(CACHE_VERSION) {
+        if raw.get("version").and_then(Value::as_f64) != Some(CACHE_VERSION as f64) {
             return None;
         }
         let models = raw.get("models").and_then(Value::as_array)?;
@@ -199,7 +277,7 @@ impl CatalogCache for FileCatalogCache {
 
     async fn save(&self, key: &str, rows: &[Value]) {
         let path = self.path(key);
-        let record = json!({ "version": 1, "fetchedAt": (self.now)(), "models": rows });
+        let record = json!({ "version": CACHE_VERSION, "fetchedAt": (self.now)(), "models": rows });
         // Best-effort, as Node: a full disk never fails the lane.
         let queued = self
             .lane

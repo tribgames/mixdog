@@ -179,8 +179,11 @@
 }
 .settings-import-empty {
   /* Filters (~44) + select-all (~38) + reserved list (330): the empty result
-     takes the loading layout's height instead of collapsing the dialog. */
-  min-height: 412px;
+     takes the loading layout's height instead of collapsing the dialog. In a
+     short window it gives that height back and scrolls, so the footer stays. */
+  flex: 0 1 412px;
+  min-height: 0;
+  overflow-y: auto;
   border-top: 1px solid var(--mx-border-muted);
 }
 .settings-import-empty > b {
@@ -221,7 +224,7 @@ html[data-mixdog-mobile-tabs] .settings-import-result {
   padding: var(--mx-dialog-inset);
 }
 html[data-mixdog-mobile-tabs] .settings-import-empty {
-  min-height: 0;
+  flex-basis: auto;
 }
 html[data-mixdog-mobile-tabs] .settings-import-seg > button {
   min-height: var(--mx-touch);

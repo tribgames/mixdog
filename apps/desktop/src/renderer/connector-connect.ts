@@ -35,6 +35,21 @@ export function openConnectorsTab(): void {
   window.dispatchEvent(new Event(OPEN_CONNECTORS_EVENT));
 }
 
+let dreaminaRequested = false;
+
+/** Opens Extensions → 커넥터 with Dreamina's dialog, where its per-run credit limit is set. */
+export function openDreaminaSettings(): void {
+  dreaminaRequested = true;
+  openConnectorsTab();
+}
+
+/** Whether Dreamina's dialog is waiting to open, once. */
+export function takeDreaminaSettingsRequest(): boolean {
+  const requested = dreaminaRequested;
+  dreaminaRequested = false;
+  return requested;
+}
+
 export type { ConnectorLoginMode, ConnectorLoginPhase } from './connectors-model';
 
 export interface ConnectorLoginState {

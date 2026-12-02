@@ -3708,6 +3708,22 @@
     },
     {
       "list": "actions",
+      "name": "getMediaPrice",
+      "target": {
+        "kind": "method",
+        "target": "media/getMediaPrice"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "getDreaminaConnector",
+      "target": {
+        "kind": "method",
+        "target": "media/getDreaminaConnector"
+      }
+    },
+    {
+      "list": "actions",
       "name": "getMcpServerConfig",
       "target": {
         "kind": "method",
@@ -5444,6 +5460,14 @@
       "target": {
         "kind": "method",
         "target": "media/setMediaPin"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "setDreaminaConnector",
+      "target": {
+        "kind": "method",
+        "target": "media/setDreaminaConnector"
       }
     },
     {

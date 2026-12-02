@@ -1,13 +1,17 @@
 import type { ProtocolClient, SessionFold } from '../../../../../packages/protocol-client/src/index.ts';
-import type {
-  DesktopProtocolStatus,
-  DesktopSectionChange,
-  DesktopSectionsSnapshot,
-} from '../../shared/contract-sections.ts';
+import type { DesktopProtocolStatus, DesktopSectionsSnapshot } from '../../shared/contract-sections.ts';
 import { isScopedSectionFeed, SECTION_NAMES } from '../../shared/contract-sections.ts';
 import type { DesktopCoreLink } from '../../shared/contract-sections.ts';
 import { closedLink, linkOfStatus, UP } from './link-state.ts';
-import { scopedSectionChanges, type ScopedFeedRoute } from '../../shared/core-lanes/scoped-sections.ts';
+import {
+  filterScopedRemovals,
+  scopedFeedPush,
+  scopedHeldEntries,
+  scopedNotificationFeedId,
+  scopedRemovalsExcluding,
+  scopedSectionUpdate,
+  type ScopedFeedRoute,
+} from '../../shared/core-lanes/scoped-sections.ts';
 import {
   LOGIN_CANCEL_METHODS,
   LOGIN_START_METHODS,
@@ -43,28 +47,9 @@ const isAbsentFeed = (error: unknown): boolean => {
 /** The core answered the request with a refusal; any other failure (the connection ended first) brought no answer. */
 const isRefusal = (error: unknown): boolean =>
   (error as { detail?: { kind?: unknown } } | null)?.detail?.kind === 'rpc';
-const removalsOf = (route: ScopedFeedRoute): DesktopSectionChange[] =>
-  [...route.held.values()].map(({ section, key }) => ({ section, key, entry: null }));
 const toStatus = (state: string): DesktopProtocolStatus => {
   if (state === 'ready' || state === 'closed') return state;
   return 'reconnecting';
-};
-const notificationFeedId = (notification: {
-  method: string;
-  params?: unknown;
-  feed?: { id: string };
-}): string | undefined => {
-  if (notification.feed?.id !== undefined) return notification.feed.id;
-  const { method, params } = notification;
-  if (
-    (method === 'feed/snapshot' || method === 'feed/closed' || method === 'feed/ended') &&
-    params &&
-    typeof params === 'object' &&
-    typeof (params as { feedId?: unknown }).feedId === 'string'
-  ) {
-    return (params as { feedId: string }).feedId;
-  }
-  return undefined;
 };
 const listenSet = <T>(listeners: Set<T>, listener: T): (() => void) => {
   listeners.add(listener);
@@ -187,8 +172,8 @@ export function createRendererConnection({
   >();
   const loginFeeds = new Map<string, LoginFeedState>();
   // Scoped feeds that carry sections (`media:<jobId>`), by feed id: who watches them and the sections each holds. The
-  // client's store folds no scoped feed, so this connection folds them (scopedSectionChanges) and pushes the changes.
-  const feedWatches = new Map<string, ScopedFeedRoute>();
+  // client's store folds no scoped feed, so this connection folds them (scopedSectionUpdate) and pushes the changes.
+  const feedWatches = new Map<string, ScopedFeedRoute<RendererWindow>>();
   let raw: ProtocolClient<SessionFold> | null = null;
   let client: ConnectionClient | null = null;
   let status: DesktopProtocolStatus = 'reconnecting';
@@ -267,7 +252,7 @@ export function createRendererConnection({
     const { store } = live;
     // The store folds no scoped feed: what the watched feeds hold is part of the window's state, so a mirror replaced
     // from this snapshot keeps it (the main connection put it into the replace itself).
-    const held = [...feedWatches.values()].flatMap((route) => [...route.held.values()]);
+    const held = scopedHeldEntries(feedWatches.values());
     return {
       status,
       link,
@@ -361,6 +346,8 @@ export function createRendererConnection({
       );
     }
     for (const [feedId, route] of [...feedWatches]) {
+      route.snapshotApplied = false;
+      for (const window of [...route.windows]) window.push(scopedFeedPush([], { feedId, event: 'reset' }));
       tally.push(
         restored.call('feed/subscribe', { feedId }).then(
           () => {
@@ -386,15 +373,26 @@ export function createRendererConnection({
       note('core-scoped-feeds-restore-settled', { epoch: owner, attempted, ...settled })
     );
   };
-  /** Forgets a feed the core no longer has and removes the sections it held from its watchers. */
+  const otherRoutesFor = (window: RendererWindow, excludeFeedId: string): ScopedFeedRoute<RendererWindow>[] => {
+    const routes: ScopedFeedRoute<RendererWindow>[] = [];
+    for (const [id, route] of feedWatches) {
+      if (id !== excludeFeedId && route.windows.has(window)) routes.push(route);
+    }
+    return routes;
+  };
+  /** Forgets a feed the core no longer has and removes the sections it held from its watchers unless another watched feed holds them. */
   const dropFeed = (feedId: string, skipNotifyWindow?: RendererWindow): void => {
     const route = feedWatches.get(feedId);
     feedWatches.delete(feedId);
     if (!route) return;
-    const changes = removalsOf(route);
     for (const window of [...route.windows]) {
-      if (changes.length) window.push({ kind: 'sections', changes });
-      if (window !== skipNotifyWindow) window.feedLost?.(feedId);
+      const changes = scopedRemovalsExcluding(route, otherRoutesFor(window, feedId));
+      if (window !== skipNotifyWindow) {
+        window.push(scopedFeedPush(changes, { feedId, event: 'absent' }));
+        window.feedLost?.(feedId);
+      } else if (changes.length) {
+        window.push({ kind: 'sections', changes });
+      }
     }
   };
   const watchFeed = async (
@@ -415,12 +413,14 @@ export function createRendererConnection({
     if (known && !refresh) {
       known.windows.add(window);
       const changes = [...known.held.values()].map((entry) => ({ section: entry.section, key: entry.key, entry }));
-      if (changes.length) window.push({ kind: 'sections', changes });
+      if (changes.length || known.snapshotApplied) {
+        window.push(scopedFeedPush(changes, known.snapshotApplied ? { feedId, event: 'snapshot' } : undefined));
+      }
       return { absent: false };
     }
-    const route: ScopedFeedRoute = known
-      ? { windows: new Set([...known.windows, window]), held: known.held }
-      : { windows: new Set([window]), held: new Map() };
+    const route: ScopedFeedRoute<RendererWindow> = known
+      ? { windows: new Set([...known.windows, window]), held: known.held, snapshotApplied: false }
+      : { windows: new Set([window]), held: new Map(), snapshotApplied: false };
     feedWatches.set(feedId, route);
     try {
       await live.call('feed/subscribe', { feedId });
@@ -434,7 +434,7 @@ export function createRendererConnection({
       throw directError(error);
     }
   };
-  const leaveFeed = (window: RendererWindow, feedId: string): ScopedFeedRoute | undefined => {
+  const leaveFeed = (window: RendererWindow, feedId: string): ScopedFeedRoute<RendererWindow> | undefined => {
     const route = feedWatches.get(feedId);
     if (!route?.windows.delete(window)) return undefined;
     if (route.windows.size === 0) {
@@ -512,6 +512,7 @@ export function createRendererConnection({
           syncDraftProviders(loose);
         }
         if (next !== 'ready') {
+          for (const route of feedWatches.values()) route.snapshotApplied = false;
           sentDraftProviders = null;
           for (const [flowId, feed] of loginFeeds) loseLoginFeed(flowId, feed);
         }
@@ -525,14 +526,21 @@ export function createRendererConnection({
         const followed = login ? loginFeeds.get(login.flowId) : undefined;
         if (login && followed) followed.state = login.state;
         for (const window of [...windows]) window.notification(method, params);
-        const feedId = notificationFeedId(notification);
+        const feedId = scopedNotificationFeedId(notification);
         const route = feedId === undefined ? undefined : feedWatches.get(feedId);
         if (route && feedId !== undefined) {
           if (method === 'feed/closed' || method === 'feed/ended') {
             dropFeed(feedId);
           } else {
-            const changes = scopedSectionChanges(route, method, params);
-            if (changes.length) for (const window of [...route.windows]) window.push({ kind: 'sections', changes });
+            const { changes, snapshot } = scopedSectionUpdate(route, method, params);
+            if (changes.length || snapshot) {
+              for (const window of [...route.windows]) {
+                const windowChanges = filterScopedRemovals(changes, otherRoutesFor(window, feedId));
+                if (windowChanges.length || snapshot) {
+                  window.push(scopedFeedPush(windowChanges, snapshot ? { feedId, event: 'snapshot' } : undefined));
+                }
+              }
+            }
           }
         }
       }
@@ -652,7 +660,7 @@ export function createRendererConnection({
     watchFeed,
     async unwatchFeed(window, feedId) {
       const route = leaveFeed(window, feedId);
-      const changes = route ? removalsOf(route) : [];
+      const changes = route ? scopedRemovalsExcluding(route, otherRoutesFor(window, feedId)) : [];
       if (changes.length) window.push({ kind: 'sections', changes });
     },
     async call(method, params) {

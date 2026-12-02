@@ -5,7 +5,7 @@ import { showDesktopToast } from './desktop-toasts';
 import { fileDownloadFailureNotice, saveBlobOnDevice } from './file-download-transfer';
 import { downloadAndOpenServerFile, revealFileFromWindow } from './server-transfers';
 import { base64Bytes, type MediaBytes, mediaFile } from './studio-pane-support';
-import { callCapability, type MediaAsset, type MediaAssetRead, type StudioApi } from './studio-support';
+import { callCapability, mediaUrl, type MediaAsset, type MediaAssetRead, type StudioApi } from './studio-support';
 import { rawNotice, type ScreenNotice, WordedError } from './ErrorNotice';
 
 type AssetUrl = (id: string, variant: 'original') => string;
@@ -19,10 +19,10 @@ async function serverMediaEntry(api: MediaOpenApi, assetId: string) {
     path?: unknown;
   } | null;
   if (file?.available !== true || typeof file.path !== 'string' || !file.path) {
-    throw new Error(t('Could not read this media file.'));
+    throw new Error(t("Couldn't read media file."));
   }
   const [entry] = (await window.mixdogDesktop?.resolveLocalPaths?.([file.path])) ?? [];
-  if (!entry?.projectPath || !entry.relPath) throw new Error(t('Could not read this media file.'));
+  if (!entry?.projectPath || !entry.relPath) throw new Error(t("Couldn't read media file."));
   return { path: file.path, project: entry.projectPath, rel: entry.relPath, accessToken: entry.accessToken };
 }
 
@@ -49,11 +49,36 @@ export async function openMediaFolderFromWindow(api: MediaOpenApi, assetId: stri
       return;
     }
     await navigator.clipboard.writeText(path);
-    showDesktopToast(t('Copied the server path: {{path}}', { path }), 'success');
+    showDesktopToast(t('Copied server path: {{path}}', { path }), 'success');
     return;
   }
   if (api?.openMediaFolder) await api.openMediaFolder(assetId);
   else await callCapability(api, 'openMediaFolder', [assetId]);
+}
+
+type CopySetter = Dispatch<SetStateAction<string>>;
+type CopyPromptAction = (asset: MediaAsset) => Promise<void>;
+const copyTimers = new WeakMap<CopySetter, number>();
+const copyGenerations = new WeakMap<CopySetter, number>();
+const copySetters = new WeakMap<CopyPromptAction, CopySetter>();
+
+function clearPendingCopyTimer(setCopiedAssetId: CopySetter): void {
+  const pending = copyTimers.get(setCopiedAssetId);
+  if (pending !== undefined) {
+    window.clearTimeout(pending);
+    copyTimers.delete(setCopiedAssetId);
+  }
+}
+
+function cancelCopyPromptSetter(setCopiedAssetId: CopySetter): void {
+  copyGenerations.set(setCopiedAssetId, (copyGenerations.get(setCopiedAssetId) ?? 0) + 1);
+  clearPendingCopyTimer(setCopiedAssetId);
+}
+
+/** Cancels any pending prompt-copied reset timer owned by `copyPrompt`'s Studio pane. */
+export function clearStudioCopyPromptTimer(copyPrompt: CopyPromptAction): void {
+  const setter = copySetters.get(copyPrompt);
+  if (setter) cancelCopyPromptSetter(setter);
 }
 
 // Per-asset actions of the detail viewer and the tile hover: reading original
@@ -61,38 +86,43 @@ export async function openMediaFolderFromWindow(api: MediaOpenApi, assetId: stri
 export function createStudioMediaActions({
   api,
   assetUrl,
-  fullUrls,
-  localTransport,
-  setCopied,
+  setCopiedAssetId,
   setError,
-  setFullUrls,
   setHoverId,
 }: {
   api: StudioApi | undefined;
   assetUrl: AssetUrl;
-  fullUrls: Record<string, string>;
-  localTransport: boolean;
-  setCopied: (copied: boolean) => void;
+  /** The work whose prompt was just copied ('' = none). */
+  setCopiedAssetId: CopySetter;
   setError: (notice: ScreenNotice) => void;
-  setFullUrls: Dispatch<SetStateAction<Record<string, string>>>;
   setHoverId: (id: string) => void;
 }) {
-  /** Original bytes: the web app's byte lane when it answers, else the RPC
-   *  read (always on the desktop, where it rides local IPC). */
+  /** Original bytes: the byte lane (`mixdog-media://` on desktop, encrypted
+   *  HTTP on a paired device) whenever it answers; only images may fall back
+   *  to inline RPC because whole clips can exceed the core WebSocket cap.
+   *  A playback codec error marks `assetUrl` broken, so fall back to the direct
+   *  byte-lane URL here rather than letting unplayable video block saving. */
   const readOriginalMedia = async (asset: MediaAsset): Promise<MediaBytes> => {
-    const url = localTransport ? '' : assetUrl(asset.id, 'original');
+    const url = assetUrl(asset.id, 'original') || mediaUrl(api, asset.id, 'original');
     if (url) {
-      const response = await fetch(url);
-      if (response.ok) {
-        const mime = (response.headers.get('content-type') || '').split(';')[0]?.trim();
-        return { bytes: await response.arrayBuffer(), mime: mime || asset.mime };
+      try {
+        const response = await fetch(url);
+        if (response.ok) {
+          const mime = (response.headers.get('content-type') || '').split(';')[0]?.trim();
+          return { bytes: await response.arrayBuffer(), mime: mime || asset.mime };
+        }
+      } catch {
+        // Images fall through to RPC below; clips fail instead of pulling an original over RPC.
       }
+    }
+    if (asset.kind !== 'image') {
+      throw new WordedError(t("Couldn't read media file."));
     }
     const result = (await callCapability(api, 'readMediaAsset', [
       asset.id,
       { variant: 'original' },
     ])) as MediaAssetRead | null;
-    if (!result?.base64) throw new WordedError(t('Could not read this media file.'));
+    if (!result?.base64) throw new WordedError(t("Couldn't read media file."));
     return { bytes: base64Bytes(result.base64), mime: result.mime || asset.mime };
   };
 
@@ -103,7 +133,7 @@ export function createStudioMediaActions({
       const file = mediaFile(asset, await readOriginalMedia(asset));
       await saveBlobOnDevice(file, file.name);
     } catch (reason) {
-      setError(fileDownloadFailureNotice(reason, t("Couldn't save this file.")));
+      setError(fileDownloadFailureNotice(reason, t("Couldn't save file.")));
     }
   };
 
@@ -123,33 +153,39 @@ export function createStudioMediaActions({
     }
   };
 
-  /** Play the hovered clip inline. With a byte lane the <video> streams it
-   *  itself (ranges, no full download); without one the clip has to arrive as
-   *  an RPC payload, which is only affordable on local transport. */
+  /** Play the hovered clip inline through the byte lane; without one the
+   *  still stays in place instead of pulling the full clip over RPC. */
   const hoverPreview = async (asset: MediaAsset) => {
     setHoverId(asset.id);
-    if (assetUrl(asset.id, 'original') || !localTransport || fullUrls[asset.id]) return;
-    try {
-      const result = (await callCapability(api, 'readMediaAsset', [asset.id])) as MediaAssetRead | null;
-      if (!result?.base64) return;
-      setFullUrls((current) => ({
-        ...current,
-        [asset.id]: `data:${result.mime || 'video/mp4'};base64,${result.base64}`,
-      }));
-    } catch {
-      // Preview is a nicety; the still stays in place.
-    }
   };
 
-  const copyPrompt = async (asset: MediaAsset) => {
+  const copyPrompt: CopyPromptAction = async (asset) => {
+    const generation = (copyGenerations.get(setCopiedAssetId) ?? 0) + 1;
+    copyGenerations.set(setCopiedAssetId, generation);
+    clearPendingCopyTimer(setCopiedAssetId);
     try {
-      await navigator.clipboard?.writeText(asset.prompt);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1_500);
+      if (typeof navigator.clipboard?.writeText !== 'function') {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(asset.prompt);
+      if (copyGenerations.get(setCopiedAssetId) !== generation) return;
+      clearPendingCopyTimer(setCopiedAssetId);
+      setCopiedAssetId(asset.id);
+      const timer = window.setTimeout(() => {
+        if (copyTimers.get(setCopiedAssetId) === timer) copyTimers.delete(setCopiedAssetId);
+        setCopiedAssetId((current) => (current === asset.id ? '' : current));
+      }, 1_500);
+      copyTimers.set(setCopiedAssetId, timer);
     } catch {
-      // Clipboard denial is silent; the prompt text stays selectable.
+      if (copyGenerations.get(setCopiedAssetId) !== generation) return;
+      clearPendingCopyTimer(setCopiedAssetId);
+      setCopiedAssetId('');
+      showDesktopToast(t("Couldn't copy prompt."), 'error');
     }
   };
+  copySetters.set(copyPrompt, setCopiedAssetId);
 
-  return { copyPrompt, hoverPreview, openAsset, openAssetFolder, readOriginalMedia, saveAsset };
+  const dispose = () => cancelCopyPromptSetter(setCopiedAssetId);
+
+  return { copyPrompt, dispose, hoverPreview, openAsset, openAssetFolder, readOriginalMedia, saveAsset };
 }

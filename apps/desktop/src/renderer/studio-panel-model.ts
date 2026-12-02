@@ -1,35 +1,5 @@
-import { t } from './i18n';
 import { navigationKey } from './text-format';
 import type { PaneLeaf } from './pane-layout';
-import type { MediaAsset } from './studio-support';
-
-export interface StudioAssetGroup {
-  id: 'today' | 'yesterday' | 'week' | 'earlier';
-  label: string;
-  assets: MediaAsset[];
-}
-
-const DAY_MS = 86_400_000;
-
-/** Works (newest first) grouped by local calendar day: Today, Yesterday, the
- *  rest of the last seven days, Earlier. Empty groups are left out. */
-export function groupStudioAssets(assets: readonly MediaAsset[], now = Date.now()): StudioAssetGroup[] {
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
-  const today = startOfToday.getTime();
-  const groups: StudioAssetGroup[] = [
-    { id: 'today', label: t('Today'), assets: [] },
-    { id: 'yesterday', label: t('Yesterday'), assets: [] },
-    { id: 'week', label: t('This week'), assets: [] },
-    { id: 'earlier', label: t('Earlier'), assets: [] },
-  ];
-  for (const asset of assets) {
-    const created = Number(asset.createdAt) || 0;
-    const index = [today, today - DAY_MS, today - 6 * DAY_MS].findIndex((start) => created >= start);
-    groups[index < 0 ? 3 : index]?.assets.push(asset);
-  }
-  return groups.filter((group) => group.assets.length > 0);
-}
 
 /** The Studio tab a rail click brings forward: the focused pane's active
  *  Studio tab, else a pane's active one, else the focused pane's newest, else

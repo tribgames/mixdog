@@ -7,7 +7,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::adapter_http::{JsonPost, PostReply};
+use super::adapter_http::{BytesReply, JsonPost, PostReply};
 use super::antigravity_image::{self, AntigravityAuth, AntigravitySession};
 use super::catalog::{CatalogFailure, catalog_http_code, project_media_models};
 use super::catalog_fetch::{Auth, HttpFailure};
@@ -47,6 +47,10 @@ impl JsonPost for ScriptedHttp {
 
     async fn get(&self, _: &str, _: &[(String, String)], _: Duration, _: &CancellationToken) -> Result<PostReply, HttpFailure> {
         unreachable!("unexpected GET")
+    }
+
+    async fn post_for_bytes(&self, _: &str, _: &[(String, String)], _: &Value, _: Duration, _: &CancellationToken) -> Result<BytesReply, HttpFailure> {
+        unreachable!("an image answers in JSON")
     }
 }
 
@@ -134,9 +138,10 @@ async fn picks_last_non_thought_image_part_and_supports_snake_case() {
         {"inline_data": {"mime_type": "image/jpeg", "data": b64(final_img)}}
     ]}}]});
     let gemini_http = ScriptedHttp::with(vec![reply(200, gemini_body)]);
-    let gemini_img = gemini_image::generate_image(&gemini_http, "key", "gemini-3-pro-image", "a mountain", &json!({}), &none_refs(), &CancellationToken::new())
-        .await
-        .unwrap();
+    let (gemini_img, _) =
+        gemini_image::generate_image(&gemini_http, "key", "gemini-3-pro-image", "a mountain", &json!({}), &none_refs(), &CancellationToken::new())
+            .await
+            .unwrap();
     assert_eq!(gemini_img.bytes, final_img);
     assert_eq!(gemini_img.mime, "image/jpeg");
 
@@ -322,7 +327,7 @@ async fn capacity_503_reports_google_capacity_without_retry() {
 }
 
 #[tokio::test]
-async fn gemini_and_antigravity_controls_include_3_2_and_2_3_only() {
+async fn gemini_and_antigravity_controls_list_the_ratios_and_sizes_each_model_draws() {
     let mut sources = MockSources::default();
     sources
         .models
@@ -335,8 +340,12 @@ async fn gemini_and_antigravity_controls_include_3_2_and_2_3_only() {
     for lane_id in ["antigravity-oauth", "gemini"] {
         let lane = views.iter().find(|v| v["id"] == lane_id).unwrap();
         let controls = &lane["image"]["controls"];
-        assert_eq!(controls["aspectRatio"], json!(["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]), "{lane_id}");
+        assert_eq!(controls["aspectRatio"], json!(["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "4:5", "5:4", "21:9"]), "{lane_id}");
     }
+    let pro = &views.iter().find(|v| v["id"] == "antigravity-oauth").unwrap()["image"]["models"][0]["controls"];
+    assert_eq!(pro["resolution"], json!(["auto", "1K", "2K", "4K"]), "Pro Image renders 1K, 2K and 4K, or leaves the size to the model");
+    let flash = &views.iter().find(|v| v["id"] == "gemini").unwrap()["image"]["models"][0]["controls"];
+    assert!(flash.get("resolution").is_none(), "2.5 Flash Image has no size setting");
 }
 
 #[tokio::test]
@@ -397,7 +406,7 @@ async fn non_thought_text_becomes_revised_prompt_and_thought_text_is_excluded() 
         {"inlineData": {"mimeType": "image/png", "data": b64(b"fox")}}
     ]}}]});
     let gemini_http = ScriptedHttp::with(vec![reply(200, gemini_body)]);
-    let gemini_img =
+    let (gemini_img, _) =
         gemini_image::generate_image(&gemini_http, "key", "gemini-2.5-flash-image", "fox", &json!({}), &none_refs(), &CancellationToken::new()).await.unwrap();
     assert_eq!(gemini_img.revised_prompt.as_deref(), Some("Polished watercolor fox."));
 

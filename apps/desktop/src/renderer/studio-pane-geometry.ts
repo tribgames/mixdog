@@ -1,6 +1,6 @@
 import { type MutableRefObject, type RefObject, useLayoutEffect } from 'react';
 import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
-import { STUDIO_GRID_MAX_WIDTH } from './studio-support';
+import { STUDIO_GRID_MAX_WIDTH } from './studio-gallery-layout';
 import { STUDIO_NARROW_PANE } from './studio-pane-support';
 
 // Tile hover chrome follows the Studio PANE width.

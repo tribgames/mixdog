@@ -1,6 +1,5 @@
 import type {
   DesktopProtocolStatus,
-  DesktopSectionChange,
   DesktopSectionEntry,
   DesktopSectionsPush,
   DesktopSectionsSnapshot,
@@ -15,7 +14,14 @@ import {
   MAX_FOLLOWED_LOGINS,
   type LoginFeedState,
 } from './login-feed';
-import { scopedSectionChanges, type ScopedFeedRoute } from './scoped-sections';
+import {
+  filterScopedRemovals,
+  scopedFeedPush,
+  scopedNotificationFeedId,
+  scopedRemovalsExcluding,
+  scopedSectionUpdate,
+  type ScopedFeedRoute,
+} from './scoped-sections';
 
 export { MAX_FOLLOWED_LOGINS, SECTION_NAMES };
 export type { LoginFeedState };
@@ -220,7 +226,7 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
     { window: ProtocolWindow; params: { watchId: string } & Record<string, unknown> }
   >();
   // Scoped feeds that carry sections, by feed id: who watches them and the sections each holds.
-  const feedWatches = new Map<string, ScopedFeedRoute>();
+  const feedWatches = new Map<string, ScopedFeedRoute<ProtocolWindow>>();
   let unsubscribeStore: (() => void) | null = null;
   let client: ConnectionClient | null = null;
   let status: DesktopProtocolStatus = 'reconnecting';
@@ -354,7 +360,9 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
         )
       );
     }
-    for (const feedId of [...feedWatches.keys()]) {
+    for (const [feedId, route] of [...feedWatches]) {
+      route.snapshotApplied = false;
+      for (const window of [...route.windows]) window.push(scopedFeedPush([], { feedId, event: 'reset' }));
       tally.push(
         restored.call('feed/subscribe', { feedId }).then(
           () => {
@@ -364,13 +372,14 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
             // Only a feed the core does not hold is gone; any other failure keeps what the windows hold and tells them.
             if (isAbsentFeed(error)) {
               settled.lost += 1;
-              dropFeed(feedId);
+              if (feedWatches.get(feedId) === route) dropFeed(feedId);
               return;
             }
             settled.failed += 1;
             const message = error instanceof Error ? error.message : String(error);
-            for (const window of [...(feedWatches.get(feedId)?.windows ?? [])])
-              window.push({ kind: 'feedError', feedId, message });
+            if (feedWatches.get(feedId) === route) {
+              for (const window of [...route.windows]) window.push({ kind: 'feedError', feedId, message });
+            }
           }
         )
       );
@@ -379,15 +388,23 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
       note('core-scoped-feeds-restore-settled', { epoch: owner, attempted, ...settled })
     );
   };
-  const removalsOf = (route: ScopedFeedRoute): DesktopSectionChange[] =>
-    [...route.held.values()].map(({ section, key }) => ({ section, key, entry: null }));
-  /** Forgets a feed the core no longer has and removes the sections it held from its watchers. */
-  const dropFeed = (feedId: string): void => {
+  const otherRoutesFor = (window: ProtocolWindow, excludeFeedId: string): ScopedFeedRoute<ProtocolWindow>[] => {
+    const routes: ScopedFeedRoute<ProtocolWindow>[] = [];
+    for (const [id, route] of feedWatches) {
+      if (id !== excludeFeedId && route.windows.has(window)) routes.push(route);
+    }
+    return routes;
+  };
+  /** Forgets a feed the core no longer has and removes the sections it held from its watchers unless another watched feed holds them. */
+  const dropFeed = (feedId: string, skipNotifyWindow?: ProtocolWindow): void => {
     const route = feedWatches.get(feedId);
     feedWatches.delete(feedId);
     if (!route) return;
-    const changes = removalsOf(route);
-    if (changes.length) for (const window of [...route.windows]) window.push({ kind: 'sections', changes });
+    for (const window of [...route.windows]) {
+      const changes = scopedRemovalsExcluding(route, otherRoutesFor(window, feedId));
+      if (window !== skipNotifyWindow) window.push(scopedFeedPush(changes, { feedId, event: 'absent' }));
+      else if (changes.length) window.push({ kind: 'sections', changes });
+    }
   };
   const watchFeed = async (window: ProtocolWindow, feedId: string): Promise<{ absent: boolean }> => {
     const live = usable() ?? (await connectedAfterFirstOpen());
@@ -395,20 +412,31 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
     if (known) {
       known.windows.add(window);
       const changes = [...known.held.values()].map((entry) => ({ section: entry.section, key: entry.key, entry }));
-      if (changes.length) window.push({ kind: 'sections', changes });
+      if (changes.length || known.snapshotApplied) {
+        window.push(scopedFeedPush(changes, known.snapshotApplied ? { feedId, event: 'snapshot' } : undefined));
+      }
       return { absent: false };
     }
-    feedWatches.set(feedId, { windows: new Set([window]), held: new Map() });
+    const route: ScopedFeedRoute<ProtocolWindow> = {
+      windows: new Set([window]),
+      held: new Map(),
+      snapshotApplied: false,
+    };
+    feedWatches.set(feedId, route);
     try {
       await live.call('feed/subscribe', { feedId });
+      if (!feedWatches.has(feedId)) {
+        void live.call('feed/unsubscribe', { feedId }).catch(() => undefined);
+      }
       return { absent: false };
     } catch (error) {
-      feedWatches.delete(feedId);
+      // Windows that joined while the core was asked learn it from a push; this one from the answer.
+      if (feedWatches.get(feedId) === route) dropFeed(feedId, window);
       if (isAbsentFeed(error)) return { absent: true };
       throw error;
     }
   };
-  const leaveFeed = (window: ProtocolWindow, feedId: string): ScopedFeedRoute | undefined => {
+  const leaveFeed = (window: ProtocolWindow, feedId: string): ScopedFeedRoute<ProtocolWindow> | undefined => {
     const route = feedWatches.get(feedId);
     if (!route?.windows.delete(window)) return undefined;
     if (route.windows.size === 0) {
@@ -496,20 +524,34 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
           syncDraftProviders(opened);
         }
         if (next !== 'ready') {
+          for (const route of feedWatches.values()) route.snapshotApplied = false;
           sentDraftProviders = null;
           logins.loseAll();
         }
         if (subscribed && next === 'closed') settleAppSnapshot(undefined, new Error('The core connection is closed.'));
       } else if (event.type === 'notification') {
-        const { method, params } = (event as { notification: { method: string; params?: unknown } }).notification;
+        const notification = (event as { notification: { method: string; params?: unknown; feed?: { id: string } } })
+          .notification;
+        const { method, params } = notification;
         const login = loginUpdateOf(method, params);
         if (login) logins.record(login.flowId, login.state);
         for (const window of [...windows]) window.notification(method, params);
-        const feedId = (event as { notification: { feed?: { id: string } } }).notification.feed?.id;
+        const feedId = scopedNotificationFeedId(notification);
         const route = feedId === undefined ? undefined : feedWatches.get(feedId);
-        if (route) {
-          const changes = scopedSectionChanges(route, method, params);
-          if (changes.length) for (const window of [...route.windows]) window.push({ kind: 'sections', changes });
+        if (route && feedId !== undefined) {
+          if (method === 'feed/closed' || method === 'feed/ended') {
+            dropFeed(feedId);
+          } else {
+            const { changes, snapshot } = scopedSectionUpdate(route, method, params);
+            if (changes.length || snapshot) {
+              for (const window of [...route.windows]) {
+                const windowChanges = filterScopedRemovals(changes, otherRoutesFor(window, feedId));
+                if (windowChanges.length || snapshot) {
+                  window.push(scopedFeedPush(windowChanges, snapshot ? { feedId, event: 'snapshot' } : undefined));
+                }
+              }
+            }
+          }
         }
       }
     });
@@ -629,7 +671,7 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
     watchFeed,
     async unwatchFeed(window, feedId) {
       const route = leaveFeed(window, feedId);
-      const changes = route ? removalsOf(route) : [];
+      const changes = route ? scopedRemovalsExcluding(route, otherRoutesFor(window, feedId)) : [];
       if (changes.length) window.push({ kind: 'sections', changes });
     },
     async unwatchFiles(watchId) {

@@ -232,6 +232,7 @@ pub const ACTION_NAMESPACES: &[(&str, &[&str])] = &[
             "getMediaDefault",
             "getMediaJob",
             "getMediaPins",
+            "getMediaPrice",
             "listMediaAssets",
             "listMediaBoards",
             "listMediaLanes",
@@ -250,6 +251,8 @@ pub const ACTION_NAMESPACES: &[(&str, &[&str])] = &[
             "cacheMediaThumbnail",
             "openMediaAsset",
             "openMediaFolder",
+            "getDreaminaConnector",
+            "setDreaminaConnector",
         ],
     ),
     (

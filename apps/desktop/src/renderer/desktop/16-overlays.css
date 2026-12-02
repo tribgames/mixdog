@@ -2,6 +2,7 @@
    Loaded in fixed order from ../desktop.css; the cascade depends on that
    order, so rules must never move between layers or be re-sorted. */
 @import "./menu-items.css";
+@import "./menu-sheets.css";
 
 .mx-menu {
   position: fixed;
@@ -47,6 +48,33 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* OpenSelect `tiles`: the options as a grid, each its picture above its label. */
+.mx-menu[data-layout="tiles"] {
+  display: grid;
+  grid-template-columns: repeat(var(--mx-menu-columns), minmax(0, 1fr));
+  align-content: start;
+  gap: 2px;
+  max-height: min(320px, calc(var(--vvh, 100vh) - 16px));
+}
+.mx-menu-tile {
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  min-height: 60px;
+  padding: 8px 4px 6px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.mx-menu-tile > .mx-select-leading {
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+}
+.mx-menu-tile > span:not(.mx-select-leading) {
+  flex: none;
+  max-width: 100%;
 }
 
 /* The menu a selection inside a reply opens (ReplySelectionMenu). */
@@ -267,6 +295,14 @@ html[data-mixdog-mobile-tabs] .remote-claim-notice button {
 }
 .mx-toast-close {
   cursor: pointer;
+}
+/* A toast's action (Undo) sits between its words and its close button. */
+.mx-toast-action {
+  flex: none;
+  align-self: center;
+}
+html[data-mixdog-mobile-tabs] .mx-toast-action {
+  min-height: var(--mx-touch, 44px);
 }
 
 /* Tooltips. */

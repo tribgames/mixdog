@@ -4,7 +4,7 @@
 //! a field the provider did not report stays absent. An explicit output zero is evidence, not a charge.
 
 use mixdog_js::{json_number, to_number_of, value_to_string};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 const TICKS_PER_USD: f64 = 1e10;
 
@@ -152,6 +152,22 @@ pub fn image_api_usage(body: &Value) -> Option<Value> {
             Some(Value::Object(out))
         }
     }
+}
+
+/// A gateway video job: the cost it reported in USD, and the length and size asked for, which price it
+/// when it reports none.
+pub fn video_job_usage(cost: Option<&Value>, seconds: Option<i64>, resolution: Option<&str>) -> Value {
+    let mut out = Map::new();
+    if let Some(cost) = reported_cost(cost) {
+        out.insert("costUsd".to_owned(), cost.clone());
+    }
+    if let Some(seconds) = seconds {
+        out.insert("seconds".to_owned(), json!(seconds));
+    }
+    if let Some(resolution) = resolution {
+        out.insert("resolution".to_owned(), json!(resolution));
+    }
+    Value::Object(out)
 }
 
 /// True when the provider reported something billable for the request. Seconds are only attached

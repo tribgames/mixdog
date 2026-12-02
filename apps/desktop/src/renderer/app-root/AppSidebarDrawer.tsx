@@ -178,7 +178,7 @@ export function AppSidebarDrawer({
     >
       {/* Phone drawer: the PC being driven sits above the rail and whichever
           side panel is active (renders nothing off a remote surface). */}
-      {phone && <RemotePcCard />}
+      {phone && <RemotePcCard drawerOpen={sidebarOpen} />}
       <ActivityRail
         settingsOpen={settingsOpen}
         onOpenSettings={openRailSettings}

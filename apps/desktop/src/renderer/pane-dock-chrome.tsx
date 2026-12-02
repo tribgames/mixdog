@@ -20,6 +20,7 @@ import { createPortal } from 'react-dom';
 import { anchoredPanelGeometry, anchoredPanelStyle, paneBounds } from './anchored-panel';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { useRowMenuClamp } from './row-menu-geometry';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { commitImmediateOverlay } from './immediate-overlay';
@@ -152,10 +153,11 @@ function menuNavigationTarget(key: string, enabled: HTMLButtonElement[], index: 
   return undefined;
 }
 
-function DockMenuItemButton({ item, onPick }: { item: DockAction; onPick(): void }) {
+/** On a phone sheet (`sheet`) the check stands at the row's end and the row keeps its glyph. */
+function DockMenuItemButton({ item, sheet, onPick }: { item: DockAction; sheet: boolean; onPick(): void }) {
   const Glyph = item.icon;
   let glyph: ReactNode = null;
-  if (item.checked) glyph = <Check size={14} aria-hidden={true} />;
+  if (item.checked && !sheet) glyph = <Check size={14} aria-hidden={true} />;
   else if (Glyph) glyph = <Glyph size={15} aria-hidden={true} />;
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is menuitemcheckbox/menuitemradio whenever `checked` is set.
@@ -179,6 +181,7 @@ function DockMenuItemButton({ item, onPick }: { item: DockAction; onPick(): void
       {(item.detail || item.badge) && (
         <small className="dock-header-menu-detail">{item.detail || String(item.badge)}</small>
       )}
+      {sheet && item.checked && <Check className="dock-header-menu-check" size={20} aria-hidden={true} />}
     </button>
   );
 }
@@ -231,7 +234,8 @@ export function DockOverflowMenu({
   const root = useRef<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const menu = useRef<HTMLDivElement | null>(null);
-  useRowMenuClamp(open, menu);
+  const sheet = usePhoneSheet(open, () => commitImmediateOverlay(() => setOpen(false)));
+  useRowMenuClamp(open && !sheet, menu);
   const place = useCallback(() => {
     const button = trigger.current;
     if (!button) return;
@@ -344,9 +348,17 @@ export function DockOverflowMenu({
       </button>
       {open &&
         createPortal(
-          <div ref={menu} className="dock-header-menu" role="menu" aria-label={triggerLabel} style={placement}>
+          <div
+            ref={menu}
+            className="dock-header-menu"
+            role="menu"
+            aria-label={triggerLabel}
+            data-phone-sheet={sheet ? '' : undefined}
+            style={sheet ? undefined : placement}
+          >
+            {sheet && <PhoneSheetHead title={triggerLabel} />}
             {items.map((item) => (
-              <DockMenuItemButton key={item.id} item={item} onPick={close} />
+              <DockMenuItemButton key={item.id} item={item} sheet={sheet} onPick={close} />
             ))}
           </div>,
           document.body

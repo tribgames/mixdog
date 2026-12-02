@@ -29,6 +29,7 @@ import { DownloadSessionContext, startFolderDownload, startProjectFileDownload }
 import { isSshConnectionWindow } from './desktop-connection';
 import { confirmServerDelete } from './server-transfers';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 import { SetiFileIcon } from './SetiFileIcon';
 import { useSurfaceActive } from './surface-activity';
@@ -97,6 +98,7 @@ function onTreeBackground(event: { target: EventTarget; currentTarget: EventTarg
 function explorerContextMenu({
   sessionId,
   menu,
+  sheet,
   api,
   projectPath,
   selected,
@@ -114,6 +116,8 @@ function explorerContextMenu({
   /** The conversation that owns the pane: a paired device downloads as it. */
   sessionId: string;
   menu: ExplorerMenu;
+  /** A phone's bottom sheet (useExplorerMenu), named by its row, in place of the menu at the pointer. */
+  sheet: boolean;
   api: typeof window.mixdogDesktop;
   projectPath: string;
   selected: ReadonlySet<string>;
@@ -170,12 +174,13 @@ function explorerContextMenu({
     <div
       className="dock-file-menu"
       role="menu"
-      style={{ left: menu.x, top: menu.y }}
+      data-phone-sheet={sheet ? '' : undefined}
+      style={sheet ? undefined : { left: menu.x, top: menu.y }}
       ref={(element) => {
         menuRef.current = element;
         // Clamp into the viewport: near the bottom/right edge the menu
         // flips inward instead of clipping off-screen.
-        if (!element) return;
+        if (!element || sheet) return;
         const rect = element.getBoundingClientRect();
         element.style.left = `${Math.max(4, Math.min(menu.x, window.innerWidth - rect.width - 4))}px`;
         element.style.top = `${Math.max(4, Math.min(menu.y, window.innerHeight - rect.height - 4))}px`;
@@ -201,6 +206,7 @@ function explorerContextMenu({
         entries[next]?.focus();
       }}
     >
+      {sheet && <PhoneSheetHead title={menu.background ? t('Files') : menu.name} />}
       {menu.background ? (
         <>
           {item('New file…', () => beginCreate(false, ''))}
@@ -416,7 +422,8 @@ function useExplorerMenu() {
   }, [visibleMenu]);
   // ABB: hardware back closes the menu instead of leaving the PWA.
   useMobileBack(Boolean(visibleMenu), () => setMenu(null));
-  return { setMenu, visibleMenu, menuRef };
+  const sheet = usePhoneSheet(Boolean(visibleMenu), () => setMenu(null));
+  return { setMenu, visibleMenu, menuRef, sheet };
 }
 
 /** Fills a row drag: the dragged paths as plain text and as the composer's
@@ -594,7 +601,7 @@ export const FilesRootPane = memo(function FilesRootPane({
   // Declared BEFORE the empty-project early return below: a hook after it
   // changes the hook count when projectPath flips (pane focus swaps between
   // draft/EMPTY and session snapshots) and crashes the renderer.
-  const { setMenu, visibleMenu, menuRef } = useExplorerMenu();
+  const { setMenu, visibleMenu, menuRef, sheet: menuSheet } = useExplorerMenu();
   useExplorerReveal({
     active,
     projectPath,
@@ -1069,6 +1076,7 @@ export const FilesRootPane = memo(function FilesRootPane({
           explorerContextMenu({
             sessionId,
             menu: visibleMenu,
+            sheet: menuSheet,
             api,
             projectPath,
             selected,

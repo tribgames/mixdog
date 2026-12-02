@@ -280,7 +280,7 @@ fn defaults_and_pins_survive_a_new_store_and_a_pin_remembers_its_account() {
     assert_eq!(fresh.get_pins()["video"], json!({"kind": "video", "lane": "xai", "model": "v", "account": "acct"}));
     assert_eq!(fresh.get_default(Some(&json!("audio"))), Value::Null);
     assert!(matches!(r.store.set_default(&json!({"kind": "image"})), Err(MediaError::Invalid(m)) if m == "lane is required"));
-    assert!(matches!(r.store.set_pin(&json!({"kind": "audio", "lane": "x"})), Err(MediaError::Invalid(m)) if m == "kind must be one of image, video"));
+    assert!(matches!(r.store.set_pin(&json!({"kind": "3d", "lane": "x"})), Err(MediaError::Invalid(m)) if m == "kind must be one of image, video, audio"));
     assert_eq!(MediaError::BoardNotFound.code(), "boardNotFound");
     assert_eq!(MediaError::Invalid(String::new()).code(), "invalid");
 }

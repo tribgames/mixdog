@@ -13,6 +13,8 @@ use mixdog_core_api::feed::FeedSource;
 use mixdog_core_api::feed::ScopedFeed;
 use mixdog_core_api::feed::ScopedFeeds;
 use mixdog_core_api::ids::FeedId;
+use mixdog_core_api::state::SectionChange;
+use mixdog_core_api::state::StatePublisher;
 use mixdog_protocol::SectionName;
 
 use super::RouteGuard;
@@ -35,11 +37,21 @@ impl ScopedSections {
     /// The scoped feed `feed_id` carrying `section` for `key`. Its route lasts as long as the
     /// returned value.
     pub fn open(&self, feed_id: FeedId, section: SectionName, key: &str) -> ScopedSection {
+        self.open_route(feed_id, section, Some(key))
+    }
+
+    /// The scoped feed `feed_id` carrying every key of `section` that has no per-key route. Its
+    /// route lasts as long as the returned value.
+    pub fn open_section(&self, feed_id: FeedId, section: SectionName) -> ScopedSection {
+        self.open_route(feed_id, section, None)
+    }
+
+    fn open_route(&self, feed_id: FeedId, section: SectionName, key: Option<&str>) -> ScopedSection {
         let view = scoped_empty_view(&feed_id);
         let feed = if section.feed().ordered() { self.feeds.create_ordered(feed_id, view) } else { self.feeds.create(feed_id, view) };
         let state = Arc::new(SectionFeedState::scoped(feed.clone()));
-        let route = self.routes.register(section, Some(key), state);
-        ScopedSection { feed, _route: route }
+        let route = self.routes.register(section, key, state.clone());
+        ScopedSection { feed, state, _route: route }
     }
 }
 
@@ -50,10 +62,17 @@ impl ScopedSections {
 /// ends a feed whose scope itself ends.
 pub struct ScopedSection {
     feed: Arc<dyn ScopedFeed>,
+    state: Arc<SectionFeedState>,
     _route: RouteGuard,
 }
 
 impl ScopedSection {
+    /// Publishes directly to this feed's section state (used when a section-wide feed mirrors keys
+    /// whose primary route in `StateHub` is a per-key feed).
+    pub fn publish(&self, section: SectionName, key: Option<String>, change: SectionChange) {
+        self.state.publish(section, key, change);
+    }
+
     /// Ends the feed: every subscription is detached and its unwritten frames are released.
     pub fn close(&self) {
         self.feed.close();

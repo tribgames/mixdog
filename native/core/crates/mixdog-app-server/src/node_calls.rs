@@ -3,7 +3,7 @@
 //! each its own method. These are the methods the protocol table documents as "Today's session configure action" / "session read
 //! action" (`mixdog-app-protocol/src/methods.rs`), and the
 //! methods Node reached through an action the table names differently.
-const CONFIGURE_ACTIONS: [&str; 166] = [
+const CONFIGURE_ACTIONS: [&str; 167] = [
     "thread/rememberPromptHistory",
     "thread/restoreNewerTranscript",
     "thread/restoreOlderTranscript",
@@ -111,6 +111,7 @@ const CONFIGURE_ACTIONS: [&str; 166] = [
     "media/setMediaAssetBoard",
     "media/setMediaDefault",
     "media/setMediaPin",
+    "media/setDreaminaConnector",
     "media/cacheMediaThumbnail",
     "media/openMediaAsset",
     "media/openMediaFolder",
@@ -172,7 +173,7 @@ const CONFIGURE_ACTIONS: [&str; 166] = [
     "diagnostics/runDoctor",
 ];
 
-const READ_ACTIONS: [&str; 86] = [
+const READ_ACTIONS: [&str; 88] = [
     "config/getSettingsSnapshot",
     "thread/contextStatus",
     "thread/getSessionUsage",
@@ -233,6 +234,8 @@ const READ_ACTIONS: [&str; 86] = [
     "media/getMediaDefault",
     "media/getMediaJob",
     "media/getMediaPins",
+    "media/getMediaPrice",
+    "media/getDreaminaConnector",
     "media/listMediaAssets",
     "media/listMediaBoards",
     "media/listMediaLanes",

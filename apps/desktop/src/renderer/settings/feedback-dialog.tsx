@@ -14,6 +14,7 @@ import { t } from '../i18n';
 import { scrimDismiss } from '../scrim-dismiss';
 import { useMobileBack } from '../mobile-back';
 import { acquireTitleBarDim } from '../titlebar-dim';
+import { DialogCloseGlyphs } from '../ui/primitives';
 import './feedback-dialog.css';
 
 const FEEDBACK_MESSAGE_MAX = 8000;
@@ -268,7 +269,7 @@ export function FeedbackDialog({
             disabled={pending}
             onClick={close}
           >
-            <X aria-hidden="true" size={16} />
+            <DialogCloseGlyphs />
           </button>
         </header>
         <form id={formId} className="settings-feedback-form" noValidate onSubmit={send}>

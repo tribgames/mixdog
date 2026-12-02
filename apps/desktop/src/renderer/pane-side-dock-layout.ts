@@ -65,7 +65,7 @@ export function resolveDockLayout({
 
 type DockLayoutInput = Omit<Parameters<typeof resolveDockLayout>[0], 'room' | 'cellWidth'>;
 
-const SESSION_RAIL_OFF: SessionRailFit = { width: 0, reserve: 0, presentation: 'beside' };
+const SESSION_RAIL_OFF: SessionRailFit = { width: 0, reserve: 0, presentation: 'beside', composerReserve: 0 };
 
 /** The dock and the session panel decided together, from the pane cell's
  *  width: the dock as it lays out alone (resolveDockLayout), and the panel
@@ -94,7 +94,10 @@ export function paneDockRailLayout({
   const alone = resolveDockLayout({ ...dock, cellWidth, room: roomFor(cellWidth) });
   if (rail === null || (dock.openNow && !bottom)) return { dock: alone, rail: SESSION_RAIL_OFF };
   if (cellWidth <= 0) {
-    return { dock: alone, rail: { width: clampSessionRailWidth(rail), reserve: 0, presentation: 'beside' as const } };
+    return {
+      dock: alone,
+      rail: { width: clampSessionRailWidth(rail), reserve: 0, presentation: 'beside' as const, composerReserve: 0 },
+    };
   }
   return { dock: alone, rail: sessionRailFit({ cellWidth, railPref: rail }) };
 }

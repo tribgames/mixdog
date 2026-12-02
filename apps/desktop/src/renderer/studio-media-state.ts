@@ -1,449 +1,55 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 
-import { t } from './i18n';
-import { sectionStoreFor } from './section-store';
-import { writeStudioAssetReferences, type StudioReferenceStore } from './studio-draft-cache';
-import {
-  callCapability,
-  mediaTransportIsLocal,
-  mediaUrl,
-  mediaVariantKey,
-  probeMediaLane,
-  type MediaAsset,
-  type MediaJob,
-  type MediaKind,
-  type StudioApi,
-} from './studio-support';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
+import { sectionStoreFor } from './section-store';
+import type { StudioReferenceStore } from './studio-draft-cache';
+import {
+  cacheHostJobOutputs,
+  ensurePendingRequestWatcher,
+  hasRequestAssetMetadata,
+  mediaJobHostFor,
+  outputAssetIdsOf,
+} from './studio-media-job-host';
+import { subscribeMediaJobsFeed } from './studio-media-jobs-feed';
+import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
+import { readDismissedStudioJobs, updateDismissedStudioJobs } from './studio-pane-persisted';
+import { mediaJobInFlight, type MediaAsset, type MediaJob, type MediaKind, type StudioApi } from './studio-support';
 
-const ASSET_PAGE_SIZE = 60;
-/** Pages an external-change sync reads looking for the loaded set. */
-const SYNC_PAGE_LIMIT = 5;
-/** Node's job-status cadence: the gap between a first null read and the second that marks a job lost. */
-const MEDIA_RECHECK_MS = 1_500;
-type NullRead = 'absent' | 'removed';
-const MEDIA_KIND_LIST: readonly MediaKind[] = ['image', 'video'];
-
-interface MediaAssetPage {
-  /** The board the page was read for ('' = all). */
-  board: string;
-  assets: MediaAsset[];
-  total: number;
+function jobStatusRank(status: MediaJob['status']): number {
+  if (status === 'queued') return 0;
+  return status === 'running' ? 1 : 2;
 }
 
-interface MediaAssetPaging {
-  initialized: boolean;
-  loadingMore: boolean;
-  nextOffset: number;
-  total: number;
-}
-
-export interface StudioReference {
-  base64: string;
-  mime: string;
-  url: string;
-}
-
-export function studioReferenceChip(reference: Omit<StudioReference, 'url'>): StudioReference {
-  return { ...reference, url: `data:${reference.mime};base64,${reference.base64}` };
-}
-
-export interface QueuedMediaRequest {
-  lane: string;
-  kind: MediaKind;
-  model: string;
-  prompt: string;
-  options: Record<string, unknown>;
-  references: StudioReference[];
-  /** The board the result joins ('' = none); unset takes the open board. */
-  boardId?: string;
-}
-
-export type StudioMediaJob = MediaJob & {
-  request?: QueuedMediaRequest;
-};
-
-function initialMediaAssetPaging(): Record<MediaKind, MediaAssetPaging> {
-  return {
-    image: { initialized: false, loadingMore: false, nextOffset: 0, total: 0 },
-    video: { initialized: false, loadingMore: false, nextOffset: 0, total: 0 },
-  };
-}
-
-function mergeMediaAssets(current: MediaAsset[], incoming: MediaAsset[]): MediaAsset[] {
-  const byId = new Map(current.map((asset) => [asset.id, asset]));
-  for (const asset of incoming) byId.set(asset.id, asset);
-  return Array.from(byId.values()).sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0));
-}
-
-/** The gallery's pages: every result, or only board `boardId`'s ('' = all).
- *  Switching boards drops what was loaded; a page still in flight for the
- *  previous board is discarded when it lands. */
-export function useStudioAssetGallery(api: StudioApi, kind: MediaKind, boardId = '') {
-  const [assets, setAssets] = useState<MediaAsset[]>([]);
-  const assetsRef = useRef(assets);
-  assetsRef.current = assets;
-  const visibleAssets = useMemo(() => assets.filter((asset) => asset.kind === kind), [assets, kind]);
-  const pagingRef = useRef<Record<MediaKind, MediaAssetPaging>>(initialMediaAssetPaging());
-  const pageRequests = useRef<Map<string, Promise<MediaAssetPage>>>(new Map());
-  const boardRef = useRef(boardId);
-  if (boardRef.current !== boardId) {
-    boardRef.current = boardId;
-    pagingRef.current = initialMediaAssetPaging();
-    pageRequests.current = new Map();
+function mergeDuplicateJob(first: StudioMediaJob, duplicate: StudioMediaJob): StudioMediaJob {
+  const request = first.request ?? duplicate.request;
+  const firstRank = jobStatusRank(first.status);
+  const duplicateRank = jobStatusRank(duplicate.status);
+  const duplicateFresher =
+    duplicateRank > firstRank ||
+    (duplicateRank === firstRank && (Number(duplicate.progress) || 0) > (Number(first.progress) || 0));
+  const merged = duplicateFresher ? { ...first, ...duplicate } : { ...duplicate, ...first };
+  if (merged.status === 'failed' && merged.errorCode == null) {
+    const code = first.errorCode ?? duplicate.errorCode;
+    if (code) merged.errorCode = code;
   }
-  const [shownBoard, setShownBoard] = useState(boardId);
-  if (shownBoard !== boardId) {
-    setShownBoard(boardId);
-    setAssets([]);
-  }
-
-  const requestAssetPage = useCallback(
-    (assetKind: MediaKind, offset: number): Promise<MediaAssetPage> => {
-      const board = boardRef.current;
-      const key = `${board}:${assetKind}:${offset}`;
-      const existing = pageRequests.current.get(key);
-      if (existing) return existing;
-      const requests = pageRequests.current;
-      const request = (async () => {
-        const result = (await callCapability(api, 'listMediaAssets', [
-          {
-            kind: assetKind,
-            limit: ASSET_PAGE_SIZE,
-            offset,
-            ...(board ? { boardId: board } : {}),
-          },
-        ])) as { assets?: MediaAsset[]; total?: number } | undefined;
-        const rows = Array.isArray(result?.assets) ? result.assets : [];
-        const reportedTotal = Number(result?.total);
-        return {
-          board,
-          assets: rows,
-          total:
-            Number.isFinite(reportedTotal) && reportedTotal >= 0
-              ? Math.max(offset + rows.length, Math.trunc(reportedTotal))
-              : offset + rows.length,
-        };
-      })();
-      requests.set(key, request);
-      const cleanup = () => {
-        if (requests.get(key) === request) {
-          requests.delete(key);
-        }
-      };
-      void request.then(cleanup, cleanup);
-      return request;
-    },
-    [api]
-  );
-
-  const refreshAssetKind = useCallback(
-    async (assetKind: MediaKind): Promise<MediaAsset[]> => {
-      const page = await requestAssetPage(assetKind, 0);
-      if (page.board !== boardRef.current) return [];
-      const paging = pagingRef.current[assetKind];
-      setAssets((current) =>
-        mergeMediaAssets(
-          !paging.initialized || page.total === 0 ? current.filter((asset) => asset.kind !== assetKind) : current,
-          page.assets
-        )
-      );
-      const nextOffset = paging.initialized
-        ? Math.min(page.total, Math.max(paging.nextOffset, page.assets.length))
-        : Math.min(page.total, page.assets.length);
-      pagingRef.current = {
-        ...pagingRef.current,
-        [assetKind]: {
-          initialized: true,
-          loadingMore: false,
-          nextOffset,
-          total: page.total,
-        },
-      };
-      return page.assets;
-    },
-    [requestAssetPage]
-  );
-
-  const loadMoreAssets = useCallback(
-    async (assetKind: MediaKind): Promise<MediaAsset[]> => {
-      const paging = pagingRef.current[assetKind];
-      if (!paging.initialized) return refreshAssetKind(assetKind);
-      if (paging.loadingMore || paging.nextOffset >= paging.total) return [];
-      const offset = paging.nextOffset;
-      pagingRef.current = {
-        ...pagingRef.current,
-        [assetKind]: { ...paging, loadingMore: true },
-      };
-      try {
-        const page = await requestAssetPage(assetKind, offset);
-        if (page.board !== boardRef.current) return [];
-        setAssets((current) => mergeMediaAssets(current, page.assets));
-        const latest = pagingRef.current[assetKind];
-        const consumedOffset = page.assets.length ? offset + page.assets.length : page.total;
-        pagingRef.current = {
-          ...pagingRef.current,
-          [assetKind]: {
-            initialized: true,
-            loadingMore: false,
-            nextOffset: Math.min(page.total, Math.max(latest.nextOffset, consumedOffset)),
-            total: page.total,
-          },
-        };
-        return page.assets;
-      } catch (reason) {
-        pagingRef.current = {
-          ...pagingRef.current,
-          [assetKind]: {
-            ...pagingRef.current[assetKind],
-            loadingMore: false,
-          },
-        };
-        throw reason;
-      }
-    },
-    [refreshAssetKind, requestAssetPage]
-  );
-
-  const removeAsset = useCallback((asset: MediaAsset): void => {
-    setAssets((current) => current.filter((entry) => entry.id !== asset.id));
-    const paging = pagingRef.current[asset.kind];
-    pagingRef.current = {
-      ...pagingRef.current,
-      [asset.kind]: {
-        ...paging,
-        nextOffset: Math.max(0, paging.nextOffset - 1),
-        total: Math.max(0, paging.total - 1),
-      },
-    };
-  }, []);
-
-  /** After a bulk delete the loaded pages no longer line up with the store's
-   *  offsets, so the kind restarts from its first page. */
-  const reloadAssetKind = useCallback(
-    (assetKind: MediaKind, removedIds: readonly string[]): Promise<MediaAsset[]> => {
-      const gone = new Set(removedIds);
-      setAssets((current) => current.filter((asset) => !gone.has(asset.id)));
-      pagingRef.current = { ...pagingRef.current, [assetKind]: initialMediaAssetPaging()[assetKind] };
-      for (const key of pageRequests.current.keys()) {
-        if (key.startsWith(`${boardRef.current}:${assetKind}:`)) pageRequests.current.delete(key);
-      }
-      return refreshAssetKind(assetKind);
-    },
-    [refreshAssetKind]
-  );
-
-  /** Results moved to `boardId`: a board view drops the ones that left it
-   *  (and reloads to pick up arrivals); "전체" just records the new board. */
-  const moveAssets = useCallback(
-    (ids: readonly string[], boardId: string): void => {
-      const board = boardRef.current;
-      const moved = new Set(ids);
-      if (!board) {
-        setAssets((current) =>
-          current.map((asset) => (moved.has(asset.id) ? { ...asset, boardId: boardId || undefined } : asset))
-        );
-        return;
-      }
-      if (boardId === board) {
-        for (const assetKind of MEDIA_KIND_LIST) void reloadAssetKind(assetKind, []).catch(() => {});
-        return;
-      }
-      for (const asset of assetsRef.current) if (moved.has(asset.id)) removeAsset(asset);
-    },
-    [reloadAssetKind, removeAsset]
-  );
-
-  // Set on unmount: syncs then drop their queued follow-up and late results.
-  const disposedRef = useRef(false);
-  useEffect(() => {
-    disposedRef.current = false;
-    return () => {
-      disposedRef.current = true;
-    };
-  }, []);
-  const runAssetSync = useCallback(
-    async (assetKind: MediaKind): Promise<void> => {
-      const board = boardRef.current;
-      const known = new Set(assetsRef.current.filter((asset) => asset.kind === assetKind).map((asset) => asset.id));
-      if (!pagingRef.current[assetKind].initialized || !known.size) {
-        await refreshAssetKind(assetKind);
-        return;
-      }
-      const fetched: MediaAsset[] = [];
-      let total = 0;
-      let reachedEnd = false;
-      let anchored = false;
-      for (let offset = 0; offset < ASSET_PAGE_SIZE * SYNC_PAGE_LIMIT; offset += ASSET_PAGE_SIZE) {
-        const page = await requestAssetPage(assetKind, offset);
-        if (disposedRef.current || page.board !== boardRef.current) return;
-        fetched.push(...page.assets);
-        total = page.total;
-        reachedEnd = !page.assets.length || offset + page.assets.length >= page.total;
-        anchored = page.assets.some((asset) => known.has(asset.id));
-        if (anchored || reachedEnd) break;
-      }
-      if (board !== boardRef.current) return;
-      if (!anchored && !reachedEnd) {
-        await reloadAssetKind(assetKind, []);
-        return;
-      }
-      const fetchedIds = new Set(fetched.map((asset) => asset.id));
-      const floor = fetched.length ? Number(fetched[fetched.length - 1].createdAt || 0) : Number.POSITIVE_INFINITY;
-      const gone = new Set(
-        assetsRef.current
-          .filter(
-            (asset) =>
-              asset.kind === assetKind &&
-              !fetchedIds.has(asset.id) &&
-              (reachedEnd || Number(asset.createdAt || 0) > floor)
-          )
-          .map((asset) => asset.id)
-      );
-      const added = fetched.filter((asset) => !known.has(asset.id)).length;
-      const merge = (current: MediaAsset[]) =>
-        mergeMediaAssets(
-          current.filter((asset) => !gone.has(asset.id)),
-          fetched
-        );
-      // The next run snapshots the loaded rows before React re-renders.
-      assetsRef.current = merge(assetsRef.current);
-      setAssets(merge);
-      const latest = pagingRef.current[assetKind];
-      pagingRef.current = {
-        ...pagingRef.current,
-        [assetKind]: {
-          ...latest,
-          initialized: true,
-          total,
-          nextOffset: reachedEnd ? total : Math.min(total, Math.max(0, latest.nextOffset + added - gone.size)),
-        },
-      };
-    },
-    [refreshAssetKind, reloadAssetKind, requestAssetPage]
-  );
-
-  /** One sync per kind at a time: overlapping runs would each count the same
-   *  additions and push the paging offset past rows never loaded. A change
-   *  during a run queues one follow-up that reads again once it ends. */
-  const syncFlights = useRef(new Map<MediaKind, { running: Promise<void>; queued: Promise<void> | null }>());
-  const syncAssetKind = useCallback(
-    (assetKind: MediaKind): Promise<void> => {
-      // An unmounted gallery starts no read; a queued follow-up is dropped.
-      if (disposedRef.current) return Promise.resolve();
-      const flights = syncFlights.current;
-      const flight = flights.get(assetKind);
-      if (flight) {
-        flight.queued ??= flight.running.catch(() => {}).then(() => syncAssetKind(assetKind));
-        return flight.queued;
-      }
-      const running: Promise<void> = runAssetSync(assetKind).finally(() => {
-        if (flights.get(assetKind)?.running === running) flights.delete(assetKind);
-      });
-      flights.set(assetKind, { running, queued: null });
-      return running;
-    },
-    [runAssetSync]
-  );
-
-  /** The store's count behind the loaded pages (every kind), or null until
-   *  each kind has its first page. */
-  const loadedTotal = useCallback((): number | null => {
-    let sum = 0;
-    for (const assetKind of MEDIA_KIND_LIST) {
-      const paging = pagingRef.current[assetKind];
-      if (!paging.initialized) return null;
-      sum += paging.total;
-    }
-    return sum;
-  }, []);
-
-  return {
-    assets,
-    loadedTotal,
-    moveAssets,
-    loadMoreAssets,
-    reloadAssetKind,
-    removeAsset,
-    refreshAssetKind,
-    syncAssetKind,
-    visibleAssets,
-  };
+  return request ? { ...merged, request } : merged;
 }
 
-export function useStudioMediaUrls(api: StudioApi, active: boolean) {
-  const localTransport = useMemo(() => mediaTransportIsLocal(), []);
-  const [laneReady, setLaneReady] = useState<boolean | null>(localTransport ? true : null);
-  const [urlBroken, setUrlBroken] = useState<Record<string, boolean>>({});
-  const urlBrokenRef = useRef<Record<string, boolean>>({});
-  const failCounts = useRef<Record<string, number>>({});
-  const probing = useRef(false);
-
-  const assetUrl = useCallback(
-    (assetId: string, variant: string): string =>
-      laneReady === true && !urlBroken[mediaVariantKey(assetId, variant)] ? mediaUrl(api, assetId, variant) : '',
-    [api, laneReady, urlBroken]
-  );
-
-  const markUrlBroken = useCallback(
-    (assetId: string, variant: string): void => {
-      const key = mediaVariantKey(assetId, variant);
-      failCounts.current[key] = (failCounts.current[key] || 0) + 1;
-      if (!urlBrokenRef.current[key]) {
-        urlBrokenRef.current = { ...urlBrokenRef.current, [key]: true };
-        setUrlBroken(urlBrokenRef.current);
-      }
-      if (localTransport || probing.current) return;
-      probing.current = true;
-      void probeMediaLane(api).then((ok) => {
-        probing.current = false;
-        if (!ok) {
-          setLaneReady(false);
-          return;
-        }
-        const retry = Object.keys(urlBrokenRef.current).filter((failedKey) => (failCounts.current[failedKey] || 0) < 2);
-        if (!retry.length) return;
-        const next = { ...urlBrokenRef.current };
-        for (const failedKey of retry) delete next[failedKey];
-        urlBrokenRef.current = next;
-        setUrlBroken(next);
-      });
-    },
-    [api, localTransport]
-  );
-
-  useEffect(() => {
-    if (!active) return undefined;
-    // A broken byte-lane URL is one failed attempt, not a permanent verdict.
-    // Local IPC has no lane to probe, so re-entering Studio simply clears the
-    // record and lets those tiles request their rendition again.
-    if (localTransport) {
-      if (Object.keys(urlBrokenRef.current).length) {
-        failCounts.current = {};
-        urlBrokenRef.current = {};
-        setUrlBroken({});
-      }
-      return undefined;
+function dedupeJobs(list: StudioMediaJob[]): StudioMediaJob[] {
+  const indexById = new Map<string, number>();
+  let result: StudioMediaJob[] | null = null;
+  for (let index = 0; index < list.length; index++) {
+    const entry = list[index];
+    const existingIndex = indexById.get(entry.id);
+    if (existingIndex === undefined) {
+      indexById.set(entry.id, result ? result.length : index);
+      if (result) result.push(entry);
+      continue;
     }
-    let stopped = false;
-    void probeMediaLane(api)
-      .then((ok) => {
-        if (stopped) return;
-        setLaneReady(ok);
-        if (!ok || !Object.keys(urlBrokenRef.current).length) return;
-        failCounts.current = {};
-        urlBrokenRef.current = {};
-        setUrlBroken({});
-      })
-      .catch(() => {
-        if (!stopped) setLaneReady(false);
-      });
-    return () => {
-      stopped = true;
-    };
-  }, [active, api, localTransport]);
-
-  return { assetUrl, laneReady, localTransport, markUrlBroken };
+    if (!result) result = list.slice(0, index);
+    result[existingIndex] = mergeDuplicateJob(result[existingIndex], entry);
+  }
+  return result ?? list;
 }
 
 export function useStudioMediaJobs({
@@ -458,143 +64,154 @@ export function useStudioMediaJobs({
   api: StudioApi;
   assets: MediaAsset[];
   referenceStore?: StudioReferenceStore;
-  refreshAssetKind: (kind: MediaKind) => Promise<MediaAsset[]>;
+  refreshAssetKind: (kind: MediaKind, fresh?: boolean) => Promise<MediaAsset[]>;
   setError: Dispatch<SetStateAction<ScreenNotice>>;
 }) {
-  const [jobs, setJobs] = useState<StudioMediaJob[]>([]);
+  const [jobs, setJobsRaw] = useState<StudioMediaJob[]>([]);
   const jobsRef = useRef<StudioMediaJob[]>([]);
   jobsRef.current = jobs;
-  const trackRef = useRef({ announced: new Set<string>(), firstNullReads: new Map<string, NullRead>() });
+  const assetsRef = useRef(assets);
+  assetsRef.current = assets;
+  const [dismissed] = useState<Set<string>>(readDismissedStudioJobs);
+  const dismissedRef = useRef(dismissed);
+  const appliedRevisionsRef = useRef(new Map<string, number>());
+  const followRef = useRef<(() => void) | null>(null);
+  const ensureSubscribedRef = useRef<((retryAllJobs: boolean) => void) | null>(null);
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  const refreshAssetKindRef = useRef(refreshAssetKind);
+  refreshAssetKindRef.current = refreshAssetKind;
+  const referenceStoreRef = useRef(referenceStore);
+  referenceStoreRef.current = referenceStore;
+  const setErrorRef = useRef(setError);
+  setErrorRef.current = setError;
+
+  const cacheJobOutputs = useCallback(
+    async (
+      jobId: string,
+      assetIds: readonly string[],
+      request: QueuedMediaRequest | undefined,
+      whole: boolean
+    ): Promise<void> => {
+      const host = mediaJobHostFor(apiRef.current);
+      await cacheHostJobOutputs(host, jobId, assetIds, request, referenceStoreRef.current, whole);
+    },
+    []
+  );
+
+  const setJobs = useCallback<Dispatch<SetStateAction<StudioMediaJob[]>>>(
+    (action) => {
+      setJobsRaw((current) => {
+        const raw = typeof action === 'function' ? action(current) : action;
+        const next = dedupeJobs(raw);
+        const prevById = new Map(current.map((entry) => [entry.id, entry]));
+        const nextIds = new Set(next.map((entry) => entry.id));
+        const addedDismissed: string[] = [];
+        const removedDismissed: string[] = [];
+        for (const [id, entry] of prevById) {
+          if (!nextIds.has(id)) {
+            dismissedRef.current.add(id);
+            // Only recovered failures are re-adopted from snapshots across reopens/reloads;
+            // keeping ordinary cancellations out prevents them from evicting dismissed recoveries.
+            if (entry.status === 'failed' && entry.recovered === true) {
+              addedDismissed.push(id);
+            }
+          }
+        }
+        for (const id of nextIds) {
+          if (!prevById.has(id)) {
+            dismissedRef.current.delete(id);
+            removedDismissed.push(id);
+            appliedRevisionsRef.current.delete(id);
+          }
+        }
+        updateDismissedStudioJobs(addedDismissed, removedDismissed);
+        const host = mediaJobHostFor(apiRef.current);
+        const sections = sectionStoreFor(apiRef.current);
+        let registeredPending = false;
+        for (const entry of next) {
+          if (!entry.request || host.cachedReferenceJobs.has(entry.id)) continue;
+          const live = sections?.get('mediaJobs', entry.id)?.value as StudioMediaJob | undefined;
+          // Every result of the run, from its own answer or the feed; else the ones the gallery shows so far.
+          let assetIds = entry.status === 'done' ? outputAssetIdsOf(entry) : [];
+          if (!assetIds.length) assetIds = host.completedAssetIds.get(entry.id) ?? [];
+          if (!assetIds.length && live?.status === 'done') assetIds = outputAssetIdsOf(live);
+          const whole = assetIds.length > 0;
+          if (!whole) assetIds = assetsRef.current.filter((asset) => asset.jobId === entry.id).map((asset) => asset.id);
+          if (assetIds.length) {
+            void cacheJobOutputs(entry.id, assetIds, entry.request, whole).catch((reason: unknown) => {
+              setErrorRef.current(rawNotice(reason));
+            });
+          }
+          if (!whole && hasRequestAssetMetadata(entry.request) && (assetIds.length > 0 || mediaJobInFlight(entry))) {
+            host.pendingRequests.set(entry.id, {
+              request: entry.request,
+              referenceStore: referenceStoreRef.current,
+              startedAt: entry.startedAt,
+            });
+            registeredPending = true;
+          }
+        }
+        if (registeredPending) ensurePendingRequestWatcher(apiRef.current, host);
+        return next;
+      });
+    },
+    [cacheJobOutputs]
+  );
+
   const runningKey = jobs
-    .filter((entry) => entry.status === 'running')
+    .filter(mediaJobInFlight)
     .map((entry) => entry.id)
     .join(',');
 
   useEffect(() => {
-    if (!active || !runningKey) return undefined;
-    const ids = runningKey.split(',');
-    const sections = sectionStoreFor(api);
-    if (!sections) return undefined;
-    let stopped = false;
-    const { announced, firstNullReads } = trackRef.current;
-    const secondReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    const clearNullRead = (id: string) => {
-      firstNullReads.delete(id);
-      clearTimeout(secondReadTimers.get(id));
-      secondReadTimers.delete(id);
-    };
-    const settle = (landed: MediaJob[], lost: string[]) => {
-      void (async () => {
-        try {
-          if (stopped) return;
-          if (!landed.length && !lost.length) return;
-          const completed = landed.filter((entry) => entry.status === 'done');
-          if (completed.length) {
-            const landedKinds = Array.from(new Set(completed.map((entry) => entry.kind)));
-            const referenceWrites = completed.map((entry) => {
-              const queued = jobsRef.current.find((candidate) => candidate.id === entry.id);
-              return entry.assetId
-                ? writeStudioAssetReferences(entry.assetId, queued?.request?.references || [], referenceStore)
-                : Promise.resolve();
-            });
-            await Promise.all([...landedKinds.map((assetKind) => refreshAssetKind(assetKind)), ...referenceWrites]);
-            if (stopped) return;
-          }
-          setJobs((current) =>
-            current.map((entry) => {
-              const next = landed.find((candidate) => candidate.id === entry.id);
-              if (next) return { ...entry, ...next };
-              if (entry.status !== 'running' || !lost.includes(entry.id)) return entry;
-              return {
-                ...entry,
-                status: 'failed' as const,
-                error: t('Lost track of this run — the runtime restarted.'),
-                errorWorded: true,
-              };
-            })
-          );
-        } catch (reason) {
-          if (!stopped) setError(rawNotice(reason));
-        }
-      })();
-    };
-    const lose = (id: string) => {
-      clearNullRead(id);
-      announced.delete(id);
-      settle([], [id]);
-    };
-    const subscribeFeed = (id: string, second: boolean) => {
-      void Promise.resolve(api.sections?.call('feed/subscribe', { feedId: `media:${id}` })).then(
-        (answer) => {
-          if (stopped) return;
-          if (!(answer as { absent?: boolean } | undefined)?.absent) clearNullRead(id);
-          else if (second) lose(id);
-          else recordFirstNullRead(id, 'absent');
-        },
-        (reason: unknown) => {
-          if (!stopped) setError(rawNotice(reason));
-        }
-      );
-    };
-    const takeSecondRead = (id: string) => {
-      secondReadTimers.delete(id);
-      const firstRead = firstNullReads.get(id);
-      if (firstRead === undefined) return;
-      if (sections.get('mediaJobs', id)) clearNullRead(id);
-      else if (firstRead === 'absent') subscribeFeed(id, true);
-      else lose(id);
-    };
-    const armSecondRead = (id: string) =>
-      void secondReadTimers.set(
-        id,
-        setTimeout(() => takeSecondRead(id), MEDIA_RECHECK_MS)
-      );
-    const recordFirstNullRead = (id: string, how: NullRead) => {
-      if (firstNullReads.has(id)) return;
-      firstNullReads.set(id, how);
-      armSecondRead(id);
-    };
-    const follow = () => {
-      const landed: MediaJob[] = [];
-      for (const id of ids) {
-        const entry = sections.get('mediaJobs', id);
-        if (entry) {
-          announced.add(id);
-          clearNullRead(id);
-          landed.push(entry.value as MediaJob);
-        } else if (announced.has(id)) recordFirstNullRead(id, 'removed');
-      }
-      settle(landed, []);
-    };
-    for (const id of ids) subscribeFeed(id, false);
-    for (const id of ids) if (firstNullReads.has(id)) armSecondRead(id);
-    const unsubscribe = sections.subscribe('mediaJobs', follow);
-    const unsubscribeFeedErrors = sections.onFeedError((feedId, message) => {
-      if (!stopped && ids.some((id) => `media:${id}` === feedId)) setError(rawNotice(message));
+    if (!active) return undefined;
+    return subscribeMediaJobsFeed({
+      api,
+      apiRef,
+      appliedRevisionsRef,
+      cacheJobOutputs,
+      dismissedRef,
+      ensureSubscribedRef,
+      followRef,
+      jobsRef,
+      refreshAssetKindRef,
+      setErrorRef,
+      setJobsRaw,
     });
-    void sections.ready().then(follow, (reason: unknown) => {
-      if (!stopped) setError(rawNotice(reason));
-    });
-    return () => {
-      stopped = true;
-      for (const timeout of secondReadTimers.values()) clearTimeout(timeout);
-      unsubscribe();
-      unsubscribeFeedErrors();
-      // Leaving the feed removes its sections from this window's mirror: a job that has ended is not kept there.
-      for (const id of ids)
-        void Promise.resolve(api.sections?.call('feed/unsubscribe', { feedId: `media:${id}` })).catch(() => undefined);
-    };
-  }, [active, api, referenceStore, refreshAssetKind, runningKey, setError]);
+  }, [active, api, cacheJobOutputs]);
 
   useEffect(() => {
-    setJobs((current) => {
-      const next = current.filter(
-        (entry) =>
-          entry.status !== 'done' || Boolean(entry.assetId && !assets.some((asset) => asset.id === entry.assetId))
-      );
+    if (!active) return;
+    ensureSubscribedRef.current?.(Boolean(runningKey));
+    if (runningKey) followRef.current?.();
+  }, [active, runningKey]);
+
+  useEffect(() => {
+    const byJobId = new Map<string, string[]>();
+    const assetIds = new Set<string>();
+    for (const asset of assets) {
+      assetIds.add(asset.id);
+      if (!asset.jobId) continue;
+      const list = byJobId.get(asset.jobId);
+      if (list) list.push(asset.id);
+      else byJobId.set(asset.jobId, [asset.id]);
+    }
+    setJobsRaw((current) => {
+      const next = current.filter((entry) => {
+        const landedForJob = byJobId.get(entry.id);
+        if (landedForJob?.length) {
+          // The loaded pages may show only some of the run's results; the rest get theirs from the run's answer.
+          void cacheJobOutputs(entry.id, landedForJob, entry.request, false).catch((reason: unknown) => {
+            setErrorRef.current(rawNotice(reason));
+          });
+          return false;
+        }
+        return entry.status !== 'done' || Boolean(entry.assetId && !assetIds.has(entry.assetId));
+      });
       return next.length === current.length ? current : next;
     });
-  }, [assets]);
+  }, [assets, cacheJobOutputs]);
 
   return { jobs, runningKey, setJobs };
 }

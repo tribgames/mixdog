@@ -813,6 +813,29 @@ test('the dock panel switches 프로필 · 루틴, remembers the tab, and "프�
   assert.ok(view('.routines-pane').hidden);
 });
 
+test('the 프로필 · 루틴 tabs switch with the arrow keys and Home, focus following the selected tab', async (t) => {
+  const render = harness(t);
+  const { api } = fakeApi(WATCHER);
+  setAgentPanelTab('profile');
+  await render(React.createElement(AgentPanel, { sessionId: 'sess_home_github-watcher', active: true, api }));
+  await settle();
+  const tabs = () => [...document.querySelectorAll('.agent-panel-tabs > [role="tab"]')];
+  const press = (key) =>
+    act(async () => {
+      document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true }));
+    });
+  await act(async () => tabs()[0].focus());
+  await press('ArrowRight');
+  await settle();
+  assert.equal(agentPanelTab(), 'routines');
+  assert.equal(tabs()[1].getAttribute('aria-selected'), 'true');
+  assert.equal(document.activeElement, tabs()[1]);
+  await press('Home');
+  await settle();
+  assert.equal(agentPanelTab(), 'profile');
+  assert.equal(document.activeElement, tabs()[0]);
+});
+
 test('the bot profile model picker names a custom provider by its setup name, like the composer picker', async (t) => {
   const render = harness(t);
   const providerId = 'custom-a367f0c2-1111-4222-8333-944455556666';

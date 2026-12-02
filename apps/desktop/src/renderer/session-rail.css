@@ -65,6 +65,17 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
   box-sizing: border-box;
   padding-right: var(--session-rail-reserve, 0px);
 }
+/* Over the conversation the reading column runs on under the panel, and the
+   composer gives up what sessionRailFit leaves it (--session-rail-composer-
+   reserve): its input and send button end at the panel's edge while a column
+   is left there, and keep their whole row under the panel when not. */
+:root:not([data-mixdog-mobile-tabs])
+  .pane-cell:has(> .session-rail[data-presentation="overlay"]:not([hidden]))
+  > .pane-surface-stack
+  > .pane-conversation-slot
+  .composer-region {
+  padding-right: calc(var(--pane-inset) + var(--session-rail-composer-reserve, 0px));
+}
 /* The left rail's type ramp (30-dialogs.css "Rail type ramp"): names and
    items 14, supporting figures 13 and 12. */
 .session-rail {

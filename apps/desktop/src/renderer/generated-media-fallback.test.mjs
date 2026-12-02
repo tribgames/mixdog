@@ -1,5 +1,5 @@
-// The RPC fallback of a generated-media card: a clip whose read finishes after
-// the card has gone must not keep its object URL (the Blob) alive.
+// The RPC still fallback of a generated-media card: stills are revoked on
+// replace/unmount, and video/audio clips never pull inline originals over RPC.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
@@ -16,31 +16,14 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const created = [];
 const revoked = [];
 URL.createObjectURL = () => {
-  const url = `blob:test/clip-${created.length}`;
+  const url = `blob:test/still-${created.length}`;
   created.push(url);
   return url;
 };
 URL.revokeObjectURL = (url) => revoked.push(url);
 
-const { ClipLoadCancelled, useGeneratedMediaFallback } =await import('./generated-media-fallback.ts');
+const { useGeneratedMediaFallback } = await import('./generated-media-fallback.ts');
 
-async function mountFallback(api, wrap = (node) => node) {
-  const result = {};
-  const Probe = () => {
-    result.current = useGeneratedMediaFallback(api, 'a1', 'video', true);
-    return null;
-  };
-  const root = createRoot(document.getElementById('root'));
-  await act(async () => root.render(wrap(React.createElement(Probe))));
-  return { result, root };
-}
-
-const clipApi = (release) => ({
-  invokeCapability: async () => {
-    await release.promise;
-    return { value: { base64: 'AAAA', mime: 'video/mp4' } };
-  },
-});
 const deferred = () => {
   let resolve;
   const promise = new Promise((done) => {
@@ -49,108 +32,54 @@ const deferred = () => {
   return { promise, resolve };
 };
 
-test('a clip read that finishes after unmount revokes its object URL at once', async () => {
-  created.length = 0;
-  revoked.length = 0;
-  const release = deferred();
-  const { result, root } = await mountFallback(clipApi(release));
-  const pending = result.current.loadClip();
-  const outcome = pending.then(
-    () => 'loaded',
-    () => 'rejected'
-  );
-  await act(async () => root.unmount());
-  release.resolve();
-  assert.equal(await outcome, 'rejected');
-  await assert.rejects(pending, ClipLoadCancelled);
-  assert.equal(created.length, 1);
-  assert.deepEqual(revoked, created);
-});
-
-test('a clip loaded while mounted is kept until unmount, also under StrictMode', async () => {
-  created.length = 0;
-  revoked.length = 0;
-  const release = deferred();
-  release.resolve();
-  const { result, root } = await mountFallback(clipApi(release), (node) =>
-    React.createElement(React.StrictMode, null, node)
-  );
-  const url = await result.current.loadClip();
-  assert.equal(url, created[0]);
-  assert.deepEqual(revoked, []);
-  await act(async () => root.unmount());
-  assert.deepEqual(revoked, [url]);
-});
-
-test('a reloaded clip revokes the one it replaces, and an asset change revokes the last', async () => {
-  created.length = 0;
-  revoked.length = 0;
-  const release = deferred();
-  release.resolve();
+async function mountFallback(api, assetId = 'a1', kind = 'image', enabled = true) {
   const result = {};
-  const Probe = ({ id }) => {
-    result.current = useGeneratedMediaFallback(clipApi(release), id, 'video', true);
+  const Probe = ({ id, mediaKind, active }) => {
+    result.current = useGeneratedMediaFallback(api, id, mediaKind, active);
     return null;
   };
   const root = createRoot(document.getElementById('root'));
-  await act(async () => root.render(React.createElement(Probe, { id: 'a1' })));
-  const first = await result.current.loadClip();
-  const second = await result.current.loadClip();
-  assert.deepEqual(revoked, [first]);
-  await act(async () => root.render(React.createElement(Probe, { id: 'a2' })));
-  assert.deepEqual(revoked, [first, second]);
-  assert.equal(result.current.clip, '', 'a revoked clip is never handed out');
-  await act(async () => root.unmount());
-  assert.deepEqual(revoked, [first, second]);
-});
-
-test('the clip the hook shows is cleared with its revoke and loads again on the next click', async () => {
-  created.length = 0;
-  revoked.length = 0;
-  const release = deferred();
-  release.resolve();
-  const result = {};
-  const Probe = ({ enabled }) => {
-    result.current = useGeneratedMediaFallback(clipApi(release), 'a1', 'video', enabled);
-    return null;
+  await act(async () => root.render(React.createElement(Probe, { id: assetId, mediaKind: kind, active: enabled })));
+  return {
+    result,
+    root,
+    rerender: (id, mediaKind = kind, active = enabled) =>
+      act(async () => root.render(React.createElement(Probe, { id, mediaKind, active }))),
   };
-  const root = createRoot(document.getElementById('root'));
-  await act(async () => root.render(React.createElement(Probe, { enabled: true })));
-  await act(async () => {
-    await result.current.loadClip();
-  });
-  assert.equal(result.current.clip, created[0]);
-  await act(async () => root.render(React.createElement(Probe, { enabled: false })));
-  assert.equal(result.current.clip, '');
-  await act(async () => root.render(React.createElement(Probe, { enabled: true })));
-  assert.equal(result.current.clip, '');
-  await act(async () => {
-    await result.current.loadClip();
-  });
-  assert.equal(result.current.clip, created[1]);
-  assert.deepEqual(revoked, [created[0]]);
-  await act(async () => root.unmount());
-});
-
-async function mountStill(api, assetId = 'a1') {
-  const result = {};
-  const Probe = ({ id }) => {
-    result.current = useGeneratedMediaFallback(api, id, 'image', true);
-    return null;
-  };
-  const root = createRoot(document.getElementById('root'));
-  await act(async () => root.render(React.createElement(Probe, { id: assetId })));
-  return { result, root, rerender: (id) => act(async () => root.render(React.createElement(Probe, { id }))) };
 }
 
 const stillApi = {
   invokeCapability: async () => ({ value: { base64: 'AAAA', mime: 'image/webp' } }),
 };
 
+test('video and audio fallbacks never read original clips over readMediaAsset', async () => {
+  created.length = 0;
+  revoked.length = 0;
+  const reads = [];
+  const api = {
+    invokeCapability: async ({ capability, args = [] }) => {
+      reads.push([capability, args]);
+      return { value: { base64: 'AAAA', mime: 'image/webp', downgraded: true } };
+    },
+  };
+  const { result, root, rerender } = await mountFallback(api, 'v1', 'video', true);
+  await act(async () => {});
+  assert.deepEqual(reads, [['readMediaAsset', ['v1', { variant: 'thumb', allowOriginal: false }]]]);
+  assert.equal(result.current.still, '', 'a downgraded reply is not shown as a video poster');
+  assert.equal('loadClip' in result.current, false, 'no inline clip loader is exposed');
+
+  reads.length = 0;
+  await rerender('s1', 'audio', true);
+  await act(async () => {});
+  assert.deepEqual(reads, [], 'audio never calls readMediaAsset');
+  assert.equal(result.current.still, '');
+  await act(async () => root.unmount());
+});
+
 test('the still is an object URL over its bytes, revoked on replace and on unmount', async () => {
   created.length = 0;
   revoked.length = 0;
-  const { result, root, rerender } = await mountStill(stillApi);
+  const { result, root, rerender } = await mountFallback(stillApi);
   await act(async () => {});
   assert.equal(result.current.still, created[0]);
   assert.match(result.current.still, /^blob:/);
@@ -172,7 +101,7 @@ test('a still read that lands after unmount is revoked at once', async () => {
       return { value: { base64: 'AAAA', mime: 'image/png' } };
     },
   };
-  const { root } = await mountStill(api);
+  const { root } = await mountFallback(api);
   await act(async () => root.unmount());
   release.resolve();
   await new Promise((done) => setTimeout(done, 0));

@@ -37,7 +37,8 @@ export interface ConnectorGroups {
   packages: PluginConnectorRow[];
 }
 
-const byName = (a: string, b: string) => a.localeCompare(b, 'en', { sensitivity: 'base' });
+export const compareConnectorNames = (a: string, b: string) => a.localeCompare(b, 'en', { sensitivity: 'base' });
+const byName = compareConnectorNames;
 
 /**
  * The host's MCP rows with a multi-account connector's one server (Gmail,

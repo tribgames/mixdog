@@ -1,9 +1,10 @@
 import { MoreHorizontal } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DockAction } from './pane-dock-chrome';
 
 import { type DiffStyle, readDiffStyle, writeDiffStyle } from './desktop-types';
 import { t } from './i18n';
+import { useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { useMobileRemoteSurface } from './mobile-surface';
 
@@ -69,6 +70,14 @@ export type DiffHeaderControlsProps = Pick<DiffViewState, 'viewMode' | 'onViewMo
  *  where split is unavailable (the phone layout). */
 export function DiffHeaderControls({ viewMode, onViewModeChange, splitAvailable = true }: DiffHeaderControlsProps) {
   const [moreOpen, setMoreOpen] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const moreMenu = useRef<HTMLDivElement>(null);
+  useMenuDismiss({
+    open: moreOpen,
+    close: () => setMoreOpen(false),
+    trigger: moreButton,
+    panels: () => [moreMenu.current],
+  });
   useMobileBack(moreOpen, () => setMoreOpen(false));
   if (!splitAvailable) return null;
   return (
@@ -76,6 +85,7 @@ export function DiffHeaderControls({ viewMode, onViewModeChange, splitAvailable 
       <span className="diff-header-spacer" />
       <span className="diff-scope">
         <button
+          ref={moreButton}
           type="button"
           className="diff-icon-button diff-more-button"
           aria-label={t('More actions')}
@@ -87,7 +97,7 @@ export function DiffHeaderControls({ viewMode, onViewModeChange, splitAvailable 
           <MoreHorizontal size={14} aria-hidden="true" />
         </button>
         {moreOpen && (
-          <div className="diff-scope-menu diff-more-menu" role="menu">
+          <div ref={moreMenu} className="diff-scope-menu diff-more-menu" role="menu">
             {diffModeActions(viewMode, onViewModeChange).map((action) => (
               <button
                 key={action.id}

@@ -8,8 +8,19 @@ import { readGlobalCapabilities } from './global-capability-reads';
 import { t } from './i18n';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 
-export type MediaKind = 'image' | 'video';
-export const MEDIA_KINDS: MediaKind[] = ['image', 'video'];
+export type MediaKind = 'image' | 'video' | 'audio';
+export const MEDIA_KINDS: MediaKind[] = ['image', 'video', 'audio'];
+
+export function mediaKindLabel(kind: MediaKind): string {
+  if (kind === 'audio') return t('Audio');
+  return kind === 'video' ? t('Video') : t('Image');
+}
+
+/** How many results of a kind one run returns, in words. */
+export function mediaCountLabel(kind: MediaKind, count: number): string {
+  if (kind === 'audio') return t('{{count}} clips', { count });
+  return kind === 'video' ? t('{{count}} videos', { count }) : t('{{count}} images', { count });
+}
 export type StudioApi = Partial<
   Pick<
     DesktopApi,
@@ -29,20 +40,114 @@ interface MediaModel {
   label: string;
   description?: string;
   requestModel?: string;
+  /** The brand the lane lists the model under, where it lists several: a gateway's maker, a model line. */
+  brand?: string;
   /** Effective controls for this model (lane defaults + model overrides). */
   controls?: MediaControls;
+  /** The edits an image model makes of a finished picture. */
+  edits?: MediaModelEdits;
 }
 
-interface MediaControls {
+/** What an image model can do to a finished picture, as the runtime judges it from the model's controls. */
+export interface MediaModelEdits {
+  cutout?: Record<string, never>;
+  upscale?: { resolutions: string[] };
+  area?: Record<string, never>;
+  retouch?: Record<string, never>;
+  expand?: { ratios: string[] };
+}
+
+export type StudioEditId = keyof MediaModelEdits;
+
+/** One edit of a studio picture: the edit, the picture by its id, and what the edit takes. */
+export interface StudioEdit {
+  id: StudioEditId;
+  assetId: string;
+  /** The size an upscale reaches. */
+  resolution?: string;
+  /** The aspect ratio a widened frame takes. */
+  ratio?: string;
+  /** What changes, in words. */
+  instruction?: string;
+  /** The painted area as a PNG data URL: its opaque pixels are the area. */
+  mask?: string;
+}
+
+export interface MediaReferenceLimits {
+  resolution?: string[];
+  durationRange?: [number, number];
+}
+
+export interface MediaControls {
   aspectRatio?: string[];
   resolution?: string[];
   size?: string[];
   quality?: string[];
+  background?: string[];
+  /** Thinking levels a Gemini image model offers; Auto leaves it to the model. */
+  thinking?: string[];
+  /** Whether a video keeps the sound generated with it. */
+  audio?: string[];
   durationRange?: [number, number];
   durations?: number[];
+  /** Discrete clip lengths accepted at a specific resolution (e.g. Veo at 1080p takes 8 s only). */
+  durationsByResolution?: Record<string, number[]>;
+  /** Clip length range when pinning a first and a last frame (e.g. Gemini Omni: 3–10 s). */
+  firstLastFrameDurationRange?: [number, number];
+  /** Tighter resolution or length limits when a video uses references, multiple frames or voices. */
+  referenceLimits?: MediaReferenceLimits;
   /** How many reference images this model accepts. */
   maxReferences?: number;
+  /** The fewest pictures a run takes: the model starts from a picture. */
+  minReferences?: number;
+  /** How many results one generation may return at once. */
+  maxCount?: number;
+  /** How a video reads its pictures: as frames it pins, or as references it follows. */
+  referenceModes?: string[];
+  /** The most frames a video pins: a first, keyframes between and a last. */
+  maxFrames?: number;
+  /** The file formats an image engine writes; a GIF holds `frameRange` frames. */
+  format?: string[];
+  frameRange?: [number, number];
+  /** Google Search grounding: off, the web, or the web and its pictures. */
+  search?: string[];
+  /** The voices speech reads in, or a video lends its people (up to `maxVoices`). */
+  voices?: StudioVoice[];
+  maxVoices?: number;
+  /** The speech reads only in one of `voices`: there is no Auto. */
+  voiceRequired?: boolean;
+  /** Video and audio clips a generation can follow. */
+  maxVideoReferences?: number;
+  maxAudioReferences?: number;
+  /** How many references of all types a reference way takes together, when fewer than its types add up to. */
+  maxTotalReferences?: number;
+  /** What the model can do to one video it is given, and how many seconds an extension adds. */
+  videoOperations?: string[];
+  extendRange?: [number, number];
 }
+
+export interface StudioVoice {
+  id: string;
+  label: string;
+}
+
+/** A video or an audio clip a run follows or reworks: a studio work sent by its id, or a picked file. */
+export interface StudioClip {
+  kind: 'video' | 'audio';
+  mime: string;
+  name: string;
+  assetId?: string;
+  base64?: string;
+  /** What its slot shows: a video's first frame and the clip's length in seconds. */
+  poster?: string;
+  seconds?: number;
+}
+
+/** A file a run takes: a picture, or a video or an audio clip. */
+export type StudioInput = 'image' | StudioClip['kind'];
+
+/** How many of each input a run takes, and how many in all when that is fewer than they add up to. */
+export type StudioRoom = Record<StudioInput, number> & { total?: number };
 
 interface MediaKindSpec {
   models: MediaModel[];
@@ -68,6 +173,7 @@ export interface MediaLane {
   kinds: MediaKind[];
   image: MediaKindSpec | null;
   video: MediaKindSpec | null;
+  audio?: MediaKindSpec | null;
 }
 
 // How long one lane listing waits for a provider catalog before reporting it
@@ -93,18 +199,27 @@ export function laneCatalogStatus(lane: MediaLane, kind: MediaKind): string {
 
 export interface MediaJob {
   id: string;
-  status: 'running' | 'done' | 'failed' | 'canceled';
+  /** `queued`: waiting for a free slot of its provider, which runs a few generations at once. */
+  status: 'queued' | 'running' | 'done' | 'failed' | 'canceled';
   kind: MediaKind;
   lane: string;
   model: string;
   options?: Partial<StudioOptions>;
   progress: number;
   assetId: string | null;
+  /** Every result of the generation, the first being `assetId`. */
+  assetIds?: string[];
   error: string | null;
+  /** Structured failure code from the media runtime (e.g. `MEDIA_CREDIT_LIMIT`). */
+  errorCode?: string | null;
   /** `error` is the app's own sentence, not the runtime's failure text. */
   errorWorded?: boolean;
-  /** Epoch ms the runtime accepted the job; drives the elapsed-time rail. */
-  startedAt?: number;
+  /** Non-fatal caveat attached to a kept result (e.g. a doubtful expand border). */
+  warning?: string;
+  /** Resumed or recovered by the core after a restart. */
+  recovered?: boolean;
+  /** Epoch ms the run began, null while queued; drives the elapsed-time rail. */
+  startedAt?: number | null;
 }
 
 export interface MediaAsset {
@@ -120,6 +235,27 @@ export interface MediaAsset {
   durationSeconds?: number;
   /** The Studio board holding this result, absent when none. */
   boardId?: string;
+  /** The generation that made it: results of one generation share it. */
+  jobId?: string;
+  /** Its place among the results of a generation that returned several. */
+  outputIndex?: number;
+  /** Its share of the credits its generation spent. */
+  credits?: number;
+  revisedPrompt?: string;
+  /** The lyrics and structure a song came with. */
+  lyrics?: string;
+  /** The Google Search suggestions a grounded picture must be shown with (HTML Google renders). */
+  searchSuggestions?: string;
+  /** A Dreamina draft kept on its canvas, and the resolutions it can be rendered at in full. */
+  dreaminaDraft?: { projectId: string; nodeId: string; resolutions: string[] };
+  /** The edit that made this picture from another, all of it but a painted area. */
+  edit?: Omit<StudioEdit, 'mask'>;
+  /** Non-fatal caveat attached to a kept result (e.g. a doubtful expand border). */
+  warning?: string;
+  /** How many reference pictures the generation took; absent on assets created before this field. */
+  referenceCount?: number;
+  /** How many reference/rework clips the generation took; absent on assets created before this field. */
+  clipCount?: number;
 }
 
 export interface StudioOptions {
@@ -127,7 +263,21 @@ export interface StudioOptions {
   resolution: string;
   size: string;
   quality: string;
+  background: string;
+  thinking: string;
+  audio: string;
   duration: number;
+  /** Results one generation returns. */
+  count: number;
+  referenceMode: string;
+  /** The file format an image engine writes ('' = its first), and a GIF's frames. */
+  format: string;
+  frames: number;
+  search: string;
+  /** The voice speech reads in, or the one a video's people speak in ('' = the model's own). */
+  voice: string;
+  /** Edit or extend the one video attached instead of making a new one ('' = a new one). */
+  videoOperation: string;
 }
 
 /** `variant` is what the host produced, not what was asked: without sharp/ffmpeg it reports `available: false` or returns the original marked `downgraded`. */
@@ -177,39 +327,51 @@ export const DEFAULT_STUDIO_OPTIONS: StudioOptions = {
   resolution: '',
   size: 'auto',
   quality: 'auto',
+  background: 'auto',
+  thinking: 'auto',
+  audio: 'on',
   duration: 5,
+  count: 1,
+  referenceMode: '',
+  format: '',
+  frames: 9,
+  search: 'off',
+  voice: '',
+  videoOperation: '',
 };
 
-export function mediaFrameRatio(
-  media: Pick<MediaAsset, 'kind' | 'options'> | Pick<MediaJob, 'kind' | 'options'>
-): number {
-  return parseAspect(String(media.options?.aspectRatio || '')) || (media.kind === 'video' ? 16 / 9 : 1);
+/** Dreamina's reworks of a finished image or video, run as models of its lane with the work as the one source. */
+export const STUDIO_EDIT_UPSCALE = 'edit:upscale';
+export const STUDIO_EDIT_CUTOUT = 'edit:cutout';
+export const STUDIO_EDIT_INTERPOLATE = 'edit:interpolate';
+export const STUDIO_EDIT_DEPTH = 'edit:depth';
+export const STUDIO_EDIT_PROMOTE = 'edit:promote';
+
+/** A rework's name by the model id it ran under; null for any other model. */
+export function studioReworkLabel(model: string): string | null {
+  if (model === STUDIO_EDIT_UPSCALE) return t('Upscale');
+  if (model === STUDIO_EDIT_CUTOUT) return t('Remove background');
+  if (model === STUDIO_EDIT_INTERPOLATE) return t('Smooth motion');
+  if (model === STUDIO_EDIT_DEPTH) return t('Depth video');
+  if (model === STUDIO_EDIT_PROMOTE) return t('Full render');
+  return null;
+}
+
+/** How many results a run asked for. */
+export function mediaJobCount(job: Pick<MediaJob, 'options'>): number {
+  return Math.max(1, Math.round(Number(job.options?.count)) || 1);
+}
+
+/** A run that has not settled: waiting for its slot or generating. */
+export function mediaJobInFlight(job: Pick<MediaJob, 'status'>): boolean {
+  return job.status === 'queued' || job.status === 'running';
 }
 
 /** Keep the generation slot until its indexed asset can replace it in place. */
 export function shouldKeepMediaJobSlot(job: MediaJob | null, assets: MediaAsset[], kind: MediaKind): boolean {
   if (!job || job.kind !== kind) return false;
-  if (job.status === 'running' || job.status === 'failed') return true;
+  if (mediaJobInFlight(job) || job.status === 'failed') return true;
   return job.status === 'done' && (!job.assetId || !assets.some((asset) => asset.id === job.assetId));
-}
-
-/** Only send controls the selected MODEL actually declares. */
-export function requestOptions(controls: MediaControls, kind: MediaKind, options: StudioOptions): RecordValue {
-  const payload: RecordValue = {};
-  if (controls.aspectRatio?.length) payload.aspectRatio = options.aspectRatio;
-  if (controls.resolution?.length) payload.resolution = options.resolution || controls.resolution[0];
-  if (controls.size?.length) payload.size = options.size;
-  if (controls.quality?.length) payload.quality = options.quality;
-  if (kind === 'video' && (controls.durationRange || controls.durations?.length)) {
-    // Clamp at the boundary: the UI may still hold a value from another model.
-    if (controls.durations?.length) {
-      payload.duration = controls.durations.includes(options.duration) ? options.duration : controls.durations[0];
-    } else if (controls.durationRange) {
-      const [min, max] = controls.durationRange;
-      payload.duration = Math.min(max, Math.max(min, options.duration));
-    }
-  }
-  return payload;
 }
 
 /** Controls for the selected model, falling back to the lane defaults. */
@@ -220,7 +382,70 @@ export function modelControls(spec: MediaKindSpec | null, model: string): MediaC
 
 export function laneSpec(lane: MediaLane | null, kind: MediaKind): MediaKindSpec | null {
   if (!lane) return null;
+  if (kind === 'audio') return lane.audio ?? null;
   return kind === 'video' ? lane.video : lane.image;
+}
+
+/** A signed-in image model that edits finished pictures, with the edits it makes. */
+export interface StudioEditEngine {
+  lane: string;
+  laneLabel: string;
+  /** Its runs spend the account's connector credits (Dreamina). */
+  connector: boolean;
+  model: string;
+  label: string;
+  edits: MediaModelEdits;
+}
+
+export function studioEditEngineKey(engine: Pick<StudioEditEngine, 'lane' | 'model'>): string {
+  return `${engine.lane}/${engine.model}`;
+}
+
+/** Every signed-in image model that makes at least one edit, in catalog order. */
+export function studioEditEngines(lanes: readonly MediaLane[]): StudioEditEngine[] {
+  return lanes.flatMap((lane) => {
+    const spec = lane.authenticated ? laneSpec(lane, 'image') : null;
+    return (spec?.models ?? []).flatMap((model) =>
+      model.edits && Object.keys(model.edits).length
+        ? [
+            {
+              lane: lane.id,
+              laneLabel: lane.label,
+              connector: lane.authType === 'connector',
+              model: model.id,
+              label: model.label,
+              edits: model.edits,
+            },
+          ]
+        : []
+    );
+  });
+}
+
+/** An edit's name, as the detail panel and a result's model row show it. */
+export function studioEditLabel(id: StudioEditId): string {
+  switch (id) {
+    case 'cutout':
+      return t('Remove background');
+    case 'upscale':
+      return t('Upscale');
+    case 'area':
+      return t('Edit area');
+    case 'retouch':
+      return t('Edit with a prompt');
+    case 'expand':
+      return t('Expand image');
+  }
+}
+
+/** The engine an edit runs on: the one picked for edits before, else the model in use, else the first. */
+export function studioEditEngine(
+  engines: readonly StudioEditEngine[],
+  picked: string,
+  inUse: Pick<StudioEditEngine, 'lane' | 'model'>
+): StudioEditEngine | null {
+  const keyed = (key: string) => engines.find((engine) => studioEditEngineKey(engine) === key);
+  return keyed(picked) ?? keyed(studioEditEngineKey(inUse)) ?? engines[0] ?? null;
 }
 
 /** Resolve a model that belongs to the active media contract before paint. */
@@ -231,8 +456,10 @@ export function resolveStudioModel(spec: MediaKindSpec | null, model: string): s
   return spec.models[0]?.id || '';
 }
 
-/** Display casing for lane vocabulary: auto → Auto, 1k → 1K, 480p → 480p. */
+/** Lane vocabulary as it reads: auto in the user's words, 1k → 1K, xhigh → XHigh, 480p → 480p. */
 export function pillLabel(value: string): string {
+  if (value === 'auto') return t('Auto');
+  if (value === 'xhigh') return 'XHigh';
   if (/^\d+k$/i.test(value)) return value.toUpperCase();
   if (/^[a-z]/.test(value)) return value.charAt(0).toUpperCase() + value.slice(1);
   return value;
@@ -274,176 +501,8 @@ export async function callCapability(
   return result?.value;
 }
 
-/** '16:9' → 1.78; 'auto' or anything unparsable → 0 (caller picks a default). */
-function parseAspect(value: string): number {
-  const match = /^(\d+)\s*:\s*(\d+)$/.exec(String(value || '').trim());
-  if (!match) return 0;
-  const width = Number(match[1]);
-  const height = Number(match[2]);
-  return width > 0 && height > 0 ? width / height : 0;
-}
-
-export interface JustifiedTile {
-  asset: MediaAsset;
-  width: number;
-  height: number;
-}
-
-// Task uses an 800px outer column with a 32px composer inset on each side.
-// Studio tiles occupy that same inner line, rather than protruding to the
-// outer column edges.
-export const STUDIO_GRID_MAX_WIDTH = 736;
-export const STUDIO_GRID_GAP = 12;
-
-/** Exact target height for a gallery density step. Keeping the fractional
- *  pixel is important: rounding 3-up down by one third made three square
- *  tiles total 735px, so the row solver incorrectly admitted a fourth tile. */
-export function studioTargetRowHeight(columns: number, width = STUDIO_GRID_MAX_WIDTH, gap = STUDIO_GRID_GAP): number {
-  const count = Math.max(1, Math.trunc(columns) || 1);
-  return Math.max(1, (Math.max(1, width) - gap * (count - 1)) / count);
-}
-
-export function justifiedRows(
-  assets: MediaAsset[],
-  ratios: Record<string, number>,
-  containerWidth: number,
-  targetHeight: number,
-  gap = 12,
-  packingWidth = containerWidth
-): JustifiedTile[][] {
-  const width = Math.max(1, containerWidth);
-  const packWidth = Math.max(1, packingWidth);
-  const rows: JustifiedTile[][] = [];
-  let current: MediaAsset[] = [];
-  let ratioSum = 0;
-  // Height of the last SOLVED row: the trailing row matches it instead of the
-  // raw target, otherwise a short last row towers over the rows above it.
-  let solvedHeight = 0;
-
-  const flush = (isLast: boolean) => {
-    if (!current.length) return;
-    const gaps = gap * (current.length - 1);
-    let height = (width - gaps) / ratioSum;
-    if (isLast) {
-      const cap = solvedHeight || targetHeight;
-      if (height > cap) height = cap;
-    } else {
-      solvedHeight = height;
-    }
-    rows.push(
-      current.map((asset) => ({
-        asset,
-        width: (ratios[asset.id] || 1) * height,
-        height,
-      }))
-    );
-    current = [];
-    ratioSum = 0;
-  };
-
-  for (const asset of assets) {
-    current.push(asset);
-    ratioSum += ratios[asset.id] || 1;
-    const gaps = gap * (current.length - 1);
-    // A dock animation changes the solved width every frame. Packing against
-    // a stable width keeps the same assets in each row while their dimensions
-    // interpolate, instead of throwing a tile between rows mid-transition.
-    if (ratioSum * targetHeight + gaps >= packWidth) flush(false);
-  }
-  flush(true);
-  return rows;
-}
-
-interface VideoPoster {
-  url: string;
-  /** Clip length in seconds, read off the decoded metadata. */
-  duration: number;
-}
-
-/** Full-resolution stills held the grid in GPU memory and a repaint storm took the window down; tiles need ~420px. */
-export function thumbFromImage(dataUrl: string, maxEdge = 420, signal?: AbortSignal): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    const cleanup = () => {
-      image.onload = null;
-      image.onerror = null;
-      signal?.removeEventListener('abort', abort);
-    };
-    const abort = () => {
-      cleanup();
-      image.src = '';
-      reject(new Error('thumbnail decode cancelled'));
-    };
-    if (signal?.aborted) {
-      abort();
-      return;
-    }
-    signal?.addEventListener('abort', abort, { once: true });
-    image.crossOrigin = 'anonymous';
-    image.onerror = () => {
-      cleanup();
-      reject(new Error('thumbnail decode failed'));
-    };
-    image.onload = () => {
-      cleanup();
-      try {
-        const scale = Math.min(1, maxEdge / Math.max(image.naturalWidth, image.naturalHeight));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-        const context = canvas.getContext('2d');
-        if (!context) throw new Error('no 2d context');
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.78));
-      } catch (reason) {
-        reject(reason);
-      }
-    };
-    image.src = dataUrl;
-  });
-}
-
-/** A live <video> per tile kept a decoder alive and blacked out the window on Windows; a one-shot canvas grab leaves only images. */
-export function posterFromVideo(sourceUrl: string, maxEdge = 420): Promise<VideoPoster> {
-  return new Promise((resolve, reject) => {
-    const video = document.createElement('video');
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'auto';
-    video.crossOrigin = 'anonymous';
-    const cleanup = () => {
-      video.removeAttribute('src');
-      video.load();
-    };
-    const fail = (reason: unknown) => {
-      cleanup();
-      reject(reason instanceof Error ? reason : new Error('poster capture failed'));
-    };
-    video.onerror = () => fail(new Error('video decode failed'));
-    video.onloadeddata = () => {
-      try {
-        video.currentTime = Math.min(0.1, (video.duration || 1) / 2);
-      } catch (reason) {
-        fail(reason);
-      }
-    };
-    video.onseeked = () => {
-      try {
-        const scale = Math.min(1, maxEdge / Math.max(video.videoWidth || 1, video.videoHeight || 1));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round((video.videoWidth || maxEdge) * scale));
-        canvas.height = Math.max(1, Math.round((video.videoHeight || maxEdge) * scale));
-        const context = canvas.getContext('2d');
-        if (!context) throw new Error('canvas unavailable');
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const poster = canvas.toDataURL('image/jpeg', 0.72);
-        const duration = Number.isFinite(video.duration) ? Math.round(video.duration) : 0;
-        cleanup();
-        resolve({ url: poster, duration });
-      } catch (reason) {
-        fail(reason);
-      }
-    };
-    video.src = sourceUrl;
-  });
+/** A length as a clock reads it: 72 seconds is 1:12. */
+export function studioClock(seconds: number): string {
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 }

@@ -953,8 +953,35 @@
       "/model",
       "/boardId",
       "/references/*/base64",
-      "/references/*/mime"
+      "/references/*/mime",
+      "/mediaReferences/*/assetId",
+      "/mediaReferences/*/base64",
+      "/mediaReferences/*/mime",
+      "/mediaReferences/*/name"
      ]
+    }
+   },
+   "media/getMediaPrice": {
+    "/input": {
+     "source": "native/core/crates/mixdog-services/src/media/jobs.rs",
+     "fields": [
+      "/lane",
+      "/kind",
+      "/model",
+      "/prompt",
+      "/references/*/base64",
+      "/references/*/mime",
+      "/mediaReferences/*/assetId",
+      "/mediaReferences/*/base64",
+      "/mediaReferences/*/mime",
+      "/mediaReferences/*/name"
+     ]
+    }
+   },
+   "media/setDreaminaConnector": {
+    "/input": {
+     "source": "native/core/crates/mixdog-services/src/media/dreamina.rs",
+     "fields": []
     }
    },
    "media/deleteMediaAssets": {
@@ -2440,6 +2467,7 @@
     "request github/request /input/body",
     "request github/request /input/description",
     "request github/request /input/title",
+    "request media/getMediaPrice /input/prompt",
     "request media/startMediaJob /input/prompt",
     "request memory/memoryControl /args/element",
     "request memory/memoryControl /args/summary",
@@ -2730,6 +2758,8 @@
    "reason": "a file's name: compared with a folder's entries before a file is made or opened, or the name of a file the client read from disk; a name holding a lone unit names no file Node would have found (decisions.md \"frame-lone-surrogate\")",
    "fields": [
     "request feedback/upload /input/attachments/*/name",
+    "request media/getMediaPrice /input/mediaReferences/*/name",
+    "request media/startMediaJob /input/mediaReferences/*/name",
     "request modelProxy/run /call/request/messages/*/content/*/filename",
     "request projectFs/create /name",
     "request projectFs/rename /newName",
@@ -3028,6 +3058,7 @@
     "request mcp/saveMcpServer /input/type",
     "request media/deleteMediaAssets /filter/kind",
     "request media/getMediaDefault /kind",
+    "request media/getMediaPrice /input/kind",
     "request media/listMediaAssets /options/kind",
     "request media/readMediaAsset /options/variant",
     "request media/resolveMediaFile /options/variant",
@@ -3295,6 +3326,7 @@
     "request github/request /input/workflow",
     "request mcp/addMcpServer /input/connector",
     "request mcp/enablePluginMcp /plugin",
+    "request media/getMediaPrice /input/model",
     "request media/setMediaDefault /input/model",
     "request media/setMediaPin /input/model",
     "request media/startMediaJob /input/model",
@@ -4408,9 +4440,13 @@
     "request media/deleteMediaBoard /opId",
     "request media/deleteMediaBoard /threadId",
     "request media/getMediaDefault /threadId",
+    "request media/getDreaminaConnector /threadId",
     "request media/getMediaJob /id",
     "request media/getMediaJob /threadId",
     "request media/getMediaPins /threadId",
+    "request media/getMediaPrice /input/lane",
+    "request media/getMediaPrice /input/mediaReferences/*/assetId",
+    "request media/getMediaPrice /threadId",
     "request media/listMediaAssets /options/boardId",
     "request media/listMediaAssets /threadId",
     "request media/listMediaBoards /threadId",
@@ -4428,6 +4464,8 @@
     "request media/renameMediaBoard /threadId",
     "request media/resolveMediaFile /id",
     "request media/resolveMediaFile /threadId",
+    "request media/setDreaminaConnector /opId",
+    "request media/setDreaminaConnector /threadId",
     "request media/setMediaAssetBoard /boardId",
     "request media/setMediaAssetBoard /ids/*",
     "request media/setMediaAssetBoard /opId",
@@ -4440,6 +4478,7 @@
     "request media/setMediaPin /threadId",
     "request media/startMediaJob /input/boardId",
     "request media/startMediaJob /input/lane",
+    "request media/startMediaJob /input/mediaReferences/*/assetId",
     "request media/startMediaJob /input/sessionId",
     "request media/startMediaJob /opId",
     "request media/startMediaJob /threadId",
@@ -4908,6 +4947,12 @@
     "request host/state/set /value/state/tabs/*/thumbnail",
     "request media/cacheMediaThumbnail /input/base64",
     "request media/cacheMediaThumbnail /input/mime",
+    "request media/getMediaPrice /input/mediaReferences/*/base64",
+    "request media/getMediaPrice /input/mediaReferences/*/mime",
+    "request media/getMediaPrice /input/references/*/base64",
+    "request media/getMediaPrice /input/references/*/mime",
+    "request media/startMediaJob /input/mediaReferences/*/base64",
+    "request media/startMediaJob /input/mediaReferences/*/mime",
     "request media/startMediaJob /input/references/*/base64",
     "request media/startMediaJob /input/references/*/mime",
     "request modelProxy/run /call/request/messages/*/cacheTier",

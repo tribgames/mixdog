@@ -1,7 +1,7 @@
 // The Agents pane's group rooms: their rows under the contacts (same row look:
 // a tiled face, name, last speaker and line, time, unread), the pane's "+"
 // menu (new agent / new room) and the new-room dialog.
-import { Check, Plus, X } from 'lucide-react';
+import { Check, Plus } from 'lucide-react';
 import { type FormEvent, useId, useMemo, useRef, useState } from 'react';
 import {
   ROOM_MAX_MEMBERS,
@@ -18,6 +18,7 @@ import { ProgressSpinner } from './ProgressSpinner';
 import { agentRoomMenuItems } from './agent-profile-actions';
 import { ScmContextMenu, type ScmContextMenuState, contextMenuRowProps } from './ScmContextMenu';
 import { SidebarDialogLayer } from './sidebar-dialog';
+import { DialogCloseGlyphs } from './ui/primitives';
 
 type OpenSession = (sessionId: string, title: string, ownerSessionId: string) => void;
 
@@ -62,16 +63,22 @@ function RoomRow({
           <RoomAvatar members={members} />
         </span>
         <span className="agent-chat-body agent-contact-body">
-          <b className="agent-chat-title">
-            {row.name}
-            {/* The member count beside the name, as a messenger's group row. */}
+          <b className="agent-chat-title agent-room-title">
+            <span className="agent-room-name">{row.name}</span>
+            {/* The member count beside the name, as a messenger's group row; a long name ellipsizes before it. */}
             <span className="agent-room-member-count">
               <span aria-hidden="true">{row.room.members.length}</span>
             </span>
           </b>
           <span id={`${describedBy}-preview`} className="agent-chat-preview">
-            {row.speaker && <span className="agent-room-speaker">{row.speaker} </span>}
-            {indicator?.kind === 'running' ? t('Members are speaking') : row.preview}
+            {indicator?.kind === 'running' ? (
+              t('Members are speaking')
+            ) : (
+              <>
+                {row.speaker && <span className="agent-room-speaker">{row.speaker} </span>}
+                {row.preview}
+              </>
+            )}
           </span>
           {(row.at > 0 || indicator) && (
             <span
@@ -198,7 +205,7 @@ function NewRoomDialog({ onClose, onCreated }: { onClose(): void; onCreated?: Op
           <h2 id={titleId}>{t('New group room')}</h2>
           <div className="schedules-dialog-header-actions">
             <button type="button" aria-label={t('Close')} onClick={onClose}>
-              <X size={16} aria-hidden="true" />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>

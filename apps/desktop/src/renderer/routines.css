@@ -301,8 +301,11 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
   padding: 0;
   list-style: none;
 }
+/* In a narrow dock the buttons move under the label together, at the row's
+   end, instead of being clipped. */
 .agent-avatar-state {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 4px;
@@ -334,10 +337,16 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
 }
 .agent-avatar-state-text {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
   display: flex;
   align-items: baseline;
   gap: 6px;
+}
+.agent-avatar-state-actions {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
 }
 .agent-avatar-state-text > b {
   color: var(--mx-text);
@@ -350,7 +359,7 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
 }
-.agent-avatar-state > button:not(.agent-avatar-state-thumb) {
+.agent-avatar-state-actions > button {
   flex: none;
   min-height: 26px;
   padding: 0 10px;
@@ -552,6 +561,7 @@ html[data-mixdog-mobile-tabs] .agent-profile-conflict > button {
 }
 /* Phone: the panel is the dock's bottom sheet; every target is 44dp. */
 html[data-mixdog-mobile-tabs] .agent-panel-tabs > button,
+html[data-mixdog-mobile-tabs] .agent-avatar-state-actions > button,
 html[data-mixdog-mobile-tabs] .agent-profile input:where(:not([type="file"])),
 html[data-mixdog-mobile-tabs] .agent-profile .agent-create-segments > button,
 html[data-mixdog-mobile-tabs] .agent-profile .agent-instruction-head > button,
@@ -564,6 +574,10 @@ html[data-mixdog-mobile-tabs] .agent-profile-footer > button {
 }
 html[data-mixdog-mobile-tabs] .agent-profile-footer-note {
   flex-basis: 100%;
+}
+html[data-mixdog-mobile-tabs] .agent-avatar-state-thumb {
+  width: var(--mx-touch);
+  height: var(--mx-touch);
 }
 html[data-mixdog-mobile-tabs] .agent-panel {
   /* Buttons, padding, and the note's own line above them. */

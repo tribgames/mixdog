@@ -2242,6 +2242,33 @@ crate::client_request_definitions! {
         mutation: op(Media),
         origins: [Local, Ssh, Relay],
     },
+    /// Today's session read action `getMediaPrice`.
+    MediaGetMediaPrice => "media/getMediaPrice" {
+        params: MediaGetMediaPriceParams,
+        result: JsonValue,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Today's session read action `getDreaminaConnector`.
+    MediaGetDreaminaConnector => "media/getDreaminaConnector" {
+        params: MediaGetDreaminaConnectorParams,
+        result: JsonValue,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh],
+    },
+    /// Today's session configure action `setDreaminaConnector`.
+    MediaSetDreaminaConnector => "media/setDreaminaConnector" {
+        params: MediaSetDreaminaConnectorParams,
+        result: JsonValue,
+        scope: thread_or_none(thread_id),
+        class: C2,
+        mutation: op(Media),
+        origins: [Local, Ssh],
+    },
     /// Today's session read action `getMcpServerConfig`.
     McpGetMcpServerConfig => "mcp/getMcpServerConfig" {
         params: McpGetMcpServerConfigParams,

@@ -897,7 +897,7 @@ html:not([data-mixdog-mobile-tabs]) .composer .composer-primary-actions {
   padding: 0 8px;
   border: 0;
   border-radius: 12px;
-  color: #9fd2ff;
+  color: var(--mx-text-accent);
   background: color-mix(in srgb, var(--mx-accent) 18%, transparent);
   font: inherit;
   font-weight: var(--mx-weight-semibold);

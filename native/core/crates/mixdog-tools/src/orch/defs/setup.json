@@ -1288,7 +1288,7 @@
       },
       "lane": {
         "type": "string",
-        "description": "Media lane id; \"\" = Auto."
+        "description": "Media lane id; \"\" = Auto. Connector-credit lanes (such as dreamina) cannot be pinned by an agent."
       },
       "model": {
         "type": "string",

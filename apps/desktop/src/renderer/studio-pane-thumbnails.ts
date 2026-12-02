@@ -2,10 +2,11 @@
 // failures, renderer fallbacks, video durations and frame ratios, and the
 // hydration loop that fills them for the visible tiles.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { useStudioMediaUrls } from './studio-media-state';
+import type { posterFromVideo } from './studio-media-decode';
+import type { useStudioMediaUrls } from './studio-media-urls';
 import { useStudioThumbRatios } from './studio-pane-persisted';
 import { startStudioThumbnailHydration } from './studio-pane-support';
-import type { MediaAsset, posterFromVideo, StudioApi } from './studio-support';
+import type { MediaAsset, StudioApi } from './studio-support';
 
 type StudioMediaUrls = ReturnType<typeof useStudioMediaUrls>;
 

@@ -17,6 +17,10 @@
   width: 8px;
   cursor: col-resize;
 }
+/* Keyboard focus shows the edge's line, as a grab does (pane-layout.css). */
+.workbench-side-panel-resize:focus-visible {
+  outline: none;
+}
 .workbench-side-panel[data-side="left"] > .workbench-side-panel-resize {
   right: -4px;
 }

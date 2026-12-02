@@ -15,6 +15,7 @@ import { t } from './i18n';
 import { revealFileFromWindow } from './server-transfers';
 import { prefetchSurfaceForSelection } from './lazy-widgets';
 import { useMobileRemoteSurface } from './mobile-surface';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { ProgressSpinner } from './ProgressSpinner';
 import { RemotePcBrandDot } from './RemotePcSwitcher';
 import { MixdogMark } from './mixdog-mark';
@@ -22,6 +23,7 @@ import { isAgentChatSession } from './agent-chat-mode';
 import { AgentChatTabFace } from './agent-chat-header';
 import { useTabStripReveal } from './use-tab-strip-reveal';
 import { calculateChromeTabWidths, type TabMenuAnchor, type SetTabMenu, tabMenuAnchorAt } from './workspace-tab-layout';
+import { moveMenuItemFocus } from './ScmContextMenu';
 import {
   type TabRename,
   useNewTaskTap,
@@ -465,14 +467,18 @@ function workspaceTabContextMenu({
   tabMenu,
   tabs,
   tabMenuNode,
-  setTabMenu,
+  sheet,
+  close,
   onCloseTab,
   onPinTab,
 }: {
   tabMenu: TabMenuAnchor;
   tabs: WorkspaceTab[];
   tabMenuNode: React.RefObject<HTMLDivElement | null>;
-  setTabMenu: SetTabMenu;
+  /** A phone's bottom sheet named by its tab, in place of the menu at the anchor. */
+  sheet: boolean;
+  /** Closes the menu, handing focus back to its tab. */
+  close(): void;
   onCloseTab(tab: WorkspaceTab): void;
   onPinTab?(tab: WorkspaceTab): void;
 }) {
@@ -533,8 +539,11 @@ function workspaceTabContextMenu({
       className="workspace-tab-new-menu workspace-tab-context-menu"
       role="menu"
       aria-label={t('{{title}} tab actions', { title: menuTab.title })}
-      style={{ left: tabMenu.left, top: tabMenu.top }}
+      data-phone-sheet={sheet ? '' : undefined}
+      style={sheet ? undefined : { left: tabMenu.left, top: tabMenu.top }}
+      onKeyDown={moveMenuItemFocus}
     >
+      {sheet && <PhoneSheetHead title={menuTab.title} />}
       {items.map((item) => (
         <button
           type="button"
@@ -542,7 +551,7 @@ function workspaceTabContextMenu({
           key={item.label}
           disabled={item.disabled}
           onClick={() => {
-            setTabMenu(null);
+            close();
             item.run();
           }}
         >
@@ -611,7 +620,12 @@ export function WorkspaceTabStrip({
   // Needs-you and failure signals; working and unread come in as props.
   const attentionIndex = useSessionAttentionIndex();
   const stripAvailable = useTabRunWidth(shellNode, tabs.length, Boolean(trailing));
-  useTabMenuDismiss(tabMenu, tabMenuNode, setTabMenu);
+  const tabButton = useCallback(
+    (key: string) => tabNodes.current.get(key)?.querySelector<HTMLElement>('.workspace-tab-main'),
+    []
+  );
+  const tabMenuSheet = usePhoneSheet(Boolean(tabMenu), () => setTabMenu(null));
+  const closeTabMenu = useTabMenuDismiss(tabMenu, tabMenuNode, setTabMenu, tabButton, tabMenuSheet);
   const { displayTabs, enteringKeys } = useTabMotion(tabs, activeKey);
   const setTabNode = useCallback((key: string, node: HTMLDivElement | null) => {
     if (node) tabNodes.current.set(key, node);
@@ -782,7 +796,8 @@ export function WorkspaceTabStrip({
           tabMenu,
           tabs,
           tabMenuNode,
-          setTabMenu,
+          sheet: tabMenuSheet,
+          close: closeTabMenu,
           onCloseTab,
           onPinTab,
         })}

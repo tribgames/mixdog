@@ -35,7 +35,8 @@ import { useRemoteHostOpenAccess } from '../remote-host-access';
 import { t } from '../i18n';
 import { isImeKey } from '../question-card-keys';
 import { scrimDismiss } from '../scrim-dismiss';
-import { useMobileRemoteSurface } from '../mobile-surface';
+import { useMobileRemoteSurface, usePhoneSurfaceMarked } from '../mobile-surface';
+import { useMobileBack } from '../mobile-back';
 import { acquireTitleBarDim, refreshTitleBarDim } from '../titlebar-dim';
 import { CapabilitySettings, getCachedCapabilitySettings, preloadCapabilitySettings } from './CapabilitySettings';
 import { preloadConnectionInfo } from './connection-info';
@@ -243,25 +244,37 @@ export const SettingsView = memo(function SettingsView({
   };
   const startCategory = (): SettingsCategory => (initialSection ? categoryForSettingsItem(initialSection) : 'general');
   const [category, setCategory] = useState<SettingsCategory>(surfaceCategory(startCategory()));
+  // A phone shows one screen at a time: the named category list, then the page a row opens. A page opened from the
+  // list goes back to it; one opened straight to a section (a link elsewhere) leaves Settings.
+  const phoneLayout = usePhoneSurfaceMarked();
+  const [listShown, setListShown] = useState(!initialSection);
+  const [pageFromList, setPageFromList] = useState(false);
+  const listView = phoneLayout && listShown;
+  const pageView = phoneLayout && !listShown;
+  const dialogRef = useRef<HTMLElement>(null);
+  const railRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const priorFocus = useRef<HTMLElement | null>(null);
+  const lastListCategoryRef = useRef<SettingsCategory | null>(null);
+  const pendingPhoneFocusRef = useRef<'page' | 'list' | null>(null);
   const openCategory = useCallback(
     (next: SettingsCategory) => {
       const resolved = settingsCategoryForSurface(next, remoteSettings, hostOpenAccess);
+      if (phoneLayout) pendingPhoneFocusRef.current = 'page';
       setCategory(
         (serverWindow && (resolved === 'connection' || resolved === 'auth' || resolved === 'notifications')) ||
           (remoteSettings && resolved === 'auth')
           ? 'general'
           : resolved
       );
+      setListShown(false);
     },
-    [remoteSettings, hostOpenAccess, serverWindow]
+    [phoneLayout, remoteSettings, hostOpenAccess, serverWindow]
   );
   // A failed provider check links to the System page's Network proxy group.
   useEffect(() => onOpenNetworkProxyRequest(() => openCategory('system')), [openCategory]);
   const deviceCategory = category === 'display' || category === 'skin';
-  const dialogRef = useRef<HTMLElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const priorFocus = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!open || getCachedCapabilitySettings(api)) return;
     void preloadCapabilitySettings(api).catch(() => undefined);
@@ -271,8 +284,16 @@ export const SettingsView = memo(function SettingsView({
   // the kept-mounted dialog must not resume the last-visited page.
   // biome-ignore lint/correctness/useExhaustiveDependencies: remoteSettings is the trigger (surfaceCategory depends on it); surfaceCategory is recreated every render.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      lastListCategoryRef.current = null;
+      pendingPhoneFocusRef.current = null;
+      return;
+    }
     setCategory(surfaceCategory(startCategory()));
+    setListShown(!initialSection);
+    setPageFromList(false);
+    lastListCategoryRef.current = null;
+    pendingPhoneFocusRef.current = null;
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [open, initialSection, remoteSettings, hostOpenAccess]);
   // Windows caption controls are native chrome, outside the DOM backdrop.
@@ -300,6 +321,12 @@ export const SettingsView = memo(function SettingsView({
     onClose();
     queueMicrotask(restoreFocus);
   };
+  const backToList = phoneLayout && !listShown && pageFromList;
+  const returnToList = useCallback(() => {
+    pendingPhoneFocusRef.current = 'list';
+    setListShown(true);
+  }, []);
+  useMobileBack(open && backToList, returnToList);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: restoreFocus only reads refs, so one registration per open is enough.
   useLayoutEffect(() => {
@@ -313,6 +340,30 @@ export const SettingsView = memo(function SettingsView({
       restoreFocus();
     };
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open || !phoneLayout) {
+      pendingPhoneFocusRef.current = null;
+      return;
+    }
+    const target = pendingPhoneFocusRef.current;
+    if (target === 'page' && !listShown) {
+      pendingPhoneFocusRef.current = null;
+      closeRef.current?.focus();
+      return;
+    }
+    if (target === 'list' && listShown) {
+      pendingPhoneFocusRef.current = null;
+      const trigger = lastListCategoryRef.current ?? category;
+      const row = railRef.current?.querySelector<HTMLButtonElement>(`button[data-settings-category="${trigger}"]`);
+      (row ?? closeRef.current)?.focus();
+      return;
+    }
+    const active = document.activeElement;
+    if ((pageView && railRef.current?.contains(active)) || (listView && bodyRef.current?.contains(active))) {
+      closeRef.current?.focus();
+    }
+  }, [open, phoneLayout, listShown, pageView, listView, category]);
 
   useSettingsOpenPaintLog(open);
 
@@ -337,6 +388,10 @@ export const SettingsView = memo(function SettingsView({
           nestedDialog.querySelector<HTMLButtonElement>('[data-settings-nested-close], [aria-label^="Close"]')?.click();
           return;
         }
+        if (backToList) {
+          returnToList();
+          return;
+        }
         requestClose();
         return;
       }
@@ -352,7 +407,7 @@ export const SettingsView = memo(function SettingsView({
     };
     document.addEventListener('keydown', handleKey, true);
     return () => document.removeEventListener('keydown', handleKey, true);
-  }, [open, onClose]);
+  }, [open, onClose, backToList, returnToList]);
 
   const railButton = (item: { value: SettingsCategory; label: string }) => {
     const Icon = CATEGORY_ICONS[item.value];
@@ -360,10 +415,19 @@ export const SettingsView = memo(function SettingsView({
       <button
         type="button"
         key={item.value}
+        data-settings-category={item.value}
         className={category === item.value ? 'active' : ''}
         aria-label={t(item.label)}
         aria-current={category === item.value ? 'page' : undefined}
-        onClick={() => setCategory(item.value)}
+        onClick={() => {
+          if (phoneLayout) {
+            lastListCategoryRef.current = item.value;
+            pendingPhoneFocusRef.current = 'page';
+          }
+          setCategory(item.value);
+          setListShown(false);
+          setPageFromList(true);
+        }}
       >
         <Icon aria-hidden="true" size={16} />
         <span>{t(item.label)}</span>
@@ -385,12 +449,19 @@ export const SettingsView = memo(function SettingsView({
       <section
         ref={dialogRef}
         className="mixdog-settings mixdog-settings-v2"
+        data-settings-view={phoneLayout ? (listShown ? 'list' : 'page') : undefined}
         role="dialog"
         aria-modal={open ? 'true' : 'false'}
         aria-labelledby="mixdog-settings-title"
         tabIndex={-1}
       >
-        <aside className="mixdog-settings__rail" aria-label={t('Settings categories')}>
+        <aside
+          ref={railRef}
+          className="mixdog-settings__rail"
+          aria-label={t('Settings categories')}
+          inert={pageView ? true : undefined}
+          aria-hidden={pageView ? true : undefined}
+        >
           <nav>
             {/* The PC's pages run in sections (Basics, AI behavior,
               Integrations, Support), each opened by its heading (user
@@ -427,12 +498,14 @@ export const SettingsView = memo(function SettingsView({
           <header className="mixdog-settings__header">
             <div className="mixdog-settings__header-title">
               <h1 id="mixdog-settings-title">
-                {t(
-                  [...visibleCategories, ...DEVICE_SETTINGS_CATEGORIES].find((item) => item.value === category)
-                    ?.label || 'Settings'
-                )}
+                {listView
+                  ? t('Settings')
+                  : t(
+                      [...visibleCategories, ...DEVICE_SETTINGS_CATEGORIES].find((item) => item.value === category)
+                        ?.label || 'Settings'
+                    )}
               </h1>
-              {remoteSettings && (
+              {remoteSettings && !listView && (
                 <span className="mixdog-settings__where" data-settings-where={deviceCategory ? 'device' : 'pc'}>
                   {deviceCategory ? (
                     <>
@@ -449,14 +522,19 @@ export const SettingsView = memo(function SettingsView({
               ref={closeRef}
               type="button"
               className="mixdog-settings__close"
-              onClick={requestClose}
-              aria-label={t('Close settings')}
+              onClick={backToList ? returnToList : requestClose}
+              aria-label={backToList ? t('Back') : t('Close settings')}
             >
               <X aria-hidden="true" size={16} className="mixdog-settings__close-x" />
               <ArrowLeft aria-hidden="true" size={16} className="mixdog-settings__close-back" />
             </button>
           </header>
-          <div ref={bodyRef} className="mixdog-settings__body">
+          <div
+            ref={bodyRef}
+            className="mixdog-settings__body"
+            inert={listView ? true : undefined}
+            aria-hidden={listView ? true : undefined}
+          >
             <div className="mixdog-settings__category-stage">
               {serverWindow && <ServerSettingsScope />}
               <CapabilitySettings

@@ -1,12 +1,12 @@
 // "Appearance" of the Leads: the bots' own pixel-face picker (kind, accessory,
 // colour) over the one face every Lead row wears. A pick applies at once.
-import { X } from 'lucide-react';
 import { useId } from 'react';
 import { AgentAvatar, AgentAvatarPicker } from './agent-avatar';
 import { t } from './i18n';
 import { setLeadAvatar, useLeadAvatar } from './lead-avatar-store';
 import './lead-appearance.css';
 import { SidebarDialogLayer } from './sidebar-dialog';
+import { DialogCloseGlyphs } from './ui/primitives';
 
 export function LeadAppearanceDialog({ onClose }: { onClose(): void }) {
   const titleId = useId();
@@ -24,7 +24,7 @@ export function LeadAppearanceDialog({ onClose }: { onClose(): void }) {
           <h2 id={titleId}>{t('Appearance')}</h2>
           <div className="schedules-dialog-header-actions">
             <button type="button" aria-label={t('Close')} onClick={onClose}>
-              <X size={16} aria-hidden="true" />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>

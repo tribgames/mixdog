@@ -14,6 +14,7 @@ use futures::future::{BoxFuture, Shared};
 use serde_json::Value;
 
 use super::catalog::{CatalogFailure, catalog_diagnostic};
+use super::catalog_fetch::{PartialCatalog, decode_partial};
 use super::lanes::CatalogRows;
 
 const RETRY_MS: i64 = 60_000;
@@ -44,10 +45,13 @@ pub trait CatalogCache: Send + Sync + 'static {
 }
 type Flight = Shared<BoxFuture<'static, Result<CatalogRows, CatalogFailure>>>;
 
+#[derive(Clone)]
 struct Retry {
     revision: String,
     at: i64,
     error: CatalogFailure,
+    /// What a load answered from a partial catalog, answered again until the window ends.
+    answer: Option<CatalogRows>,
 }
 
 #[derive(Default)]
@@ -80,6 +84,22 @@ fn stale(rows: Vec<Value>, error: &CatalogFailure) -> CatalogRows {
     CatalogRows { rows, warning: Some(format!("Using the last successful model catalog. {}", catalog_diagnostic(error).1)) }
 }
 
+/// Revoked credentials and exhausted billing must not look available merely because this account
+/// had a successful catalog in the past.
+fn allows_stale_fallback(error: &CatalogFailure) -> bool {
+    !matches!(error.code.as_deref(), Some("MEDIA_AUTH_REJECTED" | "MEDIA_ACCESS_DENIED" | "MEDIA_BILLING_BLOCKED"))
+}
+
+fn partial_warning(partial: &PartialCatalog, kept: bool) -> String {
+    let subject = match partial.side.as_str() {
+        "video" => "Video models could not be loaded.",
+        "voices" => "Speech voices could not be loaded.",
+        _ => "Some models could not be loaded.",
+    };
+    let shown = if kept { " The last ones loaded are shown." } else { "" };
+    format!("{subject}{shown} {}", catalog_diagnostic(&partial.error).1)
+}
+
 impl ModelLoader {
     pub fn new(source: Arc<dyn CatalogSource>, cache: Arc<dyn CatalogCache>, now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
         Self { source, cache, now, state: Arc::default() }
@@ -95,7 +115,7 @@ impl ModelLoader {
                 (flight, None)
             } else {
                 let changed = state.revisions.get(&key).is_some_and(|known| *known != revision);
-                let retry = state.retry_after.get(&key).filter(|retry| retry.revision == revision).map(|retry| (retry.at, retry.error.clone()));
+                let retry = state.retry_after.get(&key).filter(|retry| retry.revision == revision).cloned();
                 let (source, cache, now, shared) = (self.source.clone(), self.cache.clone(), self.now.clone(), self.state.clone());
                 let (lane, key_owned) = (lane.to_owned(), key.clone());
                 let flight: Flight =
@@ -118,14 +138,17 @@ impl ModelLoader {
         revision: String,
         cached: bool,
         changed: bool,
-        retry: Option<(i64, CatalogFailure)>,
+        retry: Option<Retry>,
     ) -> Result<CatalogRows, CatalogFailure> {
         if cached {
-            // A lane that fell back is not asked again until its window ends.
-            if let Some((_, error)) = retry.filter(|(at, _)| now() < *at)
-                && let Some(previous) = cache.load(key, true).await
-            {
-                return Ok(stale(previous, &error));
+            // A lane that fell back is not asked again until its window ends, and answers as it did then.
+            if let Some(retry) = retry.filter(|retry| now() < retry.at) {
+                if let Some(answer) = retry.answer {
+                    return Ok(answer);
+                }
+                if let Some(previous) = cache.load(key, true).await {
+                    return Ok(stale(previous, &retry.error));
+                }
             }
             if !changed && let Some(rows) = cache.load(key, false).await {
                 shared.lock().unwrap().revisions.insert(key.to_owned(), revision);
@@ -135,13 +158,21 @@ impl ModelLoader {
         // The request starts on the next turn (`Promise.resolve().then(fetch)`), so a call made
         // right behind this one joins it instead of starting its own.
         tokio::task::yield_now().await;
+        enum FetchOutcome {
+            Full(Vec<Value>),
+            Partial(PartialCatalog),
+            Failed(CatalogFailure),
+        }
         let outcome = match source.fetch(lane).await {
-            Ok(Value::Array(rows)) => Ok(rows),
-            Ok(_) => Err(CatalogFailure::default()),
-            Err(error) => Err(error),
+            Ok(Value::Array(rows)) => FetchOutcome::Full(rows),
+            Ok(value) => match decode_partial(&value) {
+                Some(partial) => FetchOutcome::Partial(partial),
+                None => FetchOutcome::Failed(CatalogFailure::default()),
+            },
+            Err(error) => FetchOutcome::Failed(error),
         };
         match outcome {
-            Ok(rows) => {
+            FetchOutcome::Full(rows) => {
                 if cached {
                     cache.save(key, &rows).await;
                 }
@@ -150,20 +181,152 @@ impl ModelLoader {
                 state.retry_after.remove(key);
                 Ok(CatalogRows { rows, warning: None })
             }
+            FetchOutcome::Partial(partial) => {
+                let previous = if cached { cache.load(key, true).await } else { None };
+                // Only the side list that failed comes from the last full catalog; the rest is what was just read.
+                let previous = previous.filter(|_| allows_stale_fallback(&partial.error));
+                let warning = Some(partial_warning(&partial, previous.is_some()));
+                let rows = match previous {
+                    Some(previous) => partial.completed_from(previous),
+                    None => partial.rows.clone(),
+                };
+                let answer = CatalogRows { rows, warning };
+                shared
+                    .lock()
+                    .unwrap()
+                    .retry_after
+                    .insert(key.to_owned(), Retry { revision, at: now() + RETRY_MS, error: partial.error.clone(), answer: Some(answer.clone()) });
+                Ok(answer)
+            }
             // Only this credential's last successful catalog is a safe offline fallback. A
             // successful empty catalog is authoritative, not an outage.
-            Err(error) => {
+            FetchOutcome::Failed(error) => {
                 let previous = if cached { cache.load(key, true).await } else { None };
                 match previous {
-                    // Revoked credentials and exhausted billing must not look available merely
-                    // because this account had a successful catalog in the past.
-                    Some(previous) if !matches!(error.code.as_deref(), Some("MEDIA_AUTH_REJECTED" | "MEDIA_ACCESS_DENIED" | "MEDIA_BILLING_BLOCKED")) => {
-                        shared.lock().unwrap().retry_after.insert(key.to_owned(), Retry { revision, at: now() + RETRY_MS, error: error.clone() });
+                    Some(previous) if allows_stale_fallback(&error) => {
+                        shared.lock().unwrap().retry_after.insert(key.to_owned(), Retry { revision, at: now() + RETRY_MS, error: error.clone(), answer: None });
                         Ok(stale(previous, &error))
                     }
                     _ => Err(error),
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::media::catalog_fetch::{Auth, CatalogHttp, HttpFailure, HttpReply, fetch_media_model_rows};
+
+    struct SeqHttp(Mutex<VecDeque<Result<HttpReply, HttpFailure>>>);
+
+    #[async_trait]
+    impl CatalogHttp for SeqHttp {
+        async fn get(&self, _url: &str, _headers: &[(String, String)], _timeout: std::time::Duration) -> Result<HttpReply, HttpFailure> {
+            self.0.lock().unwrap().pop_front().expect("unexpected http get")
+        }
+    }
+
+    struct StubWorld {
+        lane: &'static str,
+        http: Arc<SeqHttp>,
+        fetches: AtomicUsize,
+        saved: Mutex<HashMap<String, Vec<Value>>>,
+        expired: Mutex<bool>,
+    }
+
+    #[async_trait]
+    impl CatalogSource for StubWorld {
+        async fn target(&self, _lane: &str) -> Result<Target, CatalogFailure> {
+            Ok(Target { key: "k".into(), revision: "r1".into(), cached: true })
+        }
+
+        async fn fetch(&self, _lane: &str) -> Result<Value, CatalogFailure> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            let auth = Auth { token: "tok".into(), base_url: "https://gw.example/v1".into(), ..Auth::default() };
+            fetch_media_model_rows(self.http.as_ref(), self.lane, &auth).await.map_err(|e| e.failure())
+        }
+    }
+
+    #[async_trait]
+    impl CatalogCache for StubWorld {
+        async fn load(&self, key: &str, stale: bool) -> Option<Vec<Value>> {
+            if !stale && *self.expired.lock().unwrap() {
+                return None;
+            }
+            self.saved.lock().unwrap().get(key).cloned()
+        }
+
+        async fn save(&self, key: &str, rows: &[Value]) {
+            self.saved.lock().unwrap().insert(key.to_owned(), rows.to_vec());
+            *self.expired.lock().unwrap() = false;
+        }
+    }
+
+    fn ok_json(body: Value) -> Result<HttpReply, HttpFailure> {
+        Ok(HttpReply { status: 200, body: body.to_string() })
+    }
+
+    #[tokio::test]
+    async fn a_failed_side_list_comes_from_the_cache_while_the_rest_is_read_fresh() {
+        let http = Arc::new(SeqHttp(Mutex::new(VecDeque::from([
+            ok_json(json!({"data": [{"id": "img-1"}]})),
+            ok_json(json!({"data": [{"id": "vid-1"}]})),
+            ok_json(json!({"data": [{"id": "img-2"}]})),
+            Err(HttpFailure::new("timeout", true)),
+        ]))));
+        let world = Arc::new(StubWorld { lane: "nano-gpt", http, fetches: AtomicUsize::new(0), saved: Mutex::default(), expired: Mutex::new(false) });
+        let loader = ModelLoader::new(world.clone(), world.clone(), Arc::new(|| 1_000_000));
+
+        let initial = loader.load("nano-gpt").await.unwrap();
+        assert_eq!(initial.rows.len(), 2);
+        assert!(initial.warning.is_none());
+
+        *world.expired.lock().unwrap() = true;
+        let degraded = loader.load("nano-gpt").await.unwrap();
+        let ids: Vec<&str> = degraded.rows.iter().filter_map(|row| row["id"].as_str()).collect();
+        assert_eq!(ids, ["img-2", "vid-1"], "the image list just read, with the last video list");
+        assert!(
+            degraded
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("Video models could not be loaded. The last ones loaded are shown.") && w.contains("timed out"))
+        );
+        assert_eq!(world.saved.lock().unwrap()["k"], initial.rows, "cache is not overwritten with partial rows");
+
+        let fetches = world.fetches.load(Ordering::SeqCst);
+        assert_eq!(loader.load("nano-gpt").await.unwrap().rows, degraded.rows, "the retry window answers as the fallback did");
+        assert_eq!(world.fetches.load(Ordering::SeqCst), fetches, "nothing is read again inside the window");
+    }
+
+    #[tokio::test]
+    async fn failed_xai_voices_without_cache_warns_and_is_not_cached() {
+        let http = Arc::new(SeqHttp(Mutex::new(VecDeque::from([
+            ok_json(json!({"data": [{"id": "grok-imagine-image"}]})),
+            Ok(HttpReply { status: 503, body: String::new() }),
+            ok_json(json!({"data": [{"id": "grok-imagine-image"}]})),
+            ok_json(json!({"voices": [{"voice_id": "eve", "name": "Eve"}]})),
+        ]))));
+        let world = Arc::new(StubWorld { lane: "xai", http, fetches: AtomicUsize::new(0), saved: Mutex::default(), expired: Mutex::new(false) });
+        let clock = Arc::new(AtomicI64::new(1_000_000));
+        let now = clock.clone();
+        let loader = ModelLoader::new(world.clone(), world.clone(), Arc::new(move || now.load(Ordering::SeqCst)));
+
+        let partial = loader.load("xai").await.unwrap();
+        assert_eq!(partial.rows, vec![json!({"id": "grok-imagine-image"})]);
+        assert!(partial.warning.as_deref().is_some_and(|w| w.contains("Speech voices could not be loaded")));
+        assert!(!world.saved.lock().unwrap().contains_key("k"), "partial catalog must not be cached");
+
+        clock.fetch_add(RETRY_MS, Ordering::SeqCst);
+        let recovered = loader.load("xai").await.unwrap();
+        assert_eq!(recovered.rows.len(), 2);
+        assert!(recovered.warning.is_none());
+        assert_eq!(world.saved.lock().unwrap()["k"].len(), 2);
     }
 }

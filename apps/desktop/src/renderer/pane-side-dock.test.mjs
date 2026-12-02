@@ -2216,13 +2216,13 @@ test("the strip's last toggle hides the session panel and shows it again, on a s
 
 test("in every pane width the session panel shows, beside, over the conversation or over the pane, and the strip's toggle hides and shows it", async () => {
   const { setSessionPanelShown, getSessionPanelShown } = await import('./side-panel-preferences.ts');
-  const { resetSessionRailWidth } = await import('./session-rail-layout.ts');
-  const { PANE_SIDE_DOCK_MIN_WIDTH, PANE_SIDE_DOCK_SHEET_FRAME_WIDTH, PANE_SIDE_OVERLAY_INSET } = await import(
-    './pane-side-dock-model.ts'
-  );
+  const { resetSessionRailWidth, SESSION_RAIL_GAP, SESSION_RAIL_MIN_WIDTH, SESSION_RAIL_STRIP_CONTROLS_WIDTH } =
+    await import('./session-rail-layout.ts');
+  const { PANE_SIDE_DOCK_MIN_WIDTH, PANE_SIDE_DOCK_SHEET_FRAME_WIDTH } = await import('./pane-side-dock-model.ts');
   const { DESKTOP_WORKSPACE_MIN_WIDTH } = await import('../shared/window-layout.ts');
   const beside = DESKTOP_WORKSPACE_MIN_WIDTH + PANE_SIDE_DOCK_SHEET_FRAME_WIDTH + PANE_SIDE_DOCK_MIN_WIDTH;
-  const overlay = PANE_SIDE_OVERLAY_INSET + PANE_SIDE_DOCK_MIN_WIDTH;
+  // The narrowest pane the panel floats in: the tab strip keeps its controls beside it at its minimum.
+  const overlay = SESSION_RAIL_STRIP_CONTROLS_WIDTH + SESSION_RAIL_GAP + SESSION_RAIL_MIN_WIDTH;
   const toggle = () => document.querySelector('.workspace-tabs-trailing [data-view="session-panel"]');
   const panel = () => document.querySelector('.session-rail')?.dataset.presentation ?? null;
   const cases = [
@@ -2255,7 +2255,7 @@ test("in every pane width the session panel shows, beside, over the conversation
   }
 });
 
-test('the session panel changes presentation at the pane widths every side-dock surface does, for the same width', async () => {
+test('the session panel changes presentation at the pane widths every side-dock surface does, for the same width, floating only where the tab strip keeps its controls beside it', async () => {
   const { paneDockRailLayout } = await import('./pane-side-dock.tsx');
   const {
     PANE_SIDE_DOCK_DEFAULT_WIDTH,
@@ -2263,6 +2263,9 @@ test('the session panel changes presentation at the pane widths every side-dock 
     PANE_SIDE_DOCK_SHEET_FRAME_WIDTH,
     PANE_SIDE_OVERLAY_INSET,
   } = await import('./pane-side-dock-model.ts');
+  const { SESSION_RAIL_GAP, SESSION_RAIL_MIN_WIDTH, SESSION_RAIL_STRIP_CONTROLS_WIDTH } = await import(
+    './session-rail-layout.ts'
+  );
   const { DESKTOP_WORKSPACE_MIN_WIDTH } = await import('../shared/window-layout.ts');
   const besideFrom = DESKTOP_WORKSPACE_MIN_WIDTH + PANE_SIDE_DOCK_SHEET_FRAME_WIDTH + PANE_SIDE_DOCK_MIN_WIDTH;
   const overlayFrom = PANE_SIDE_OVERLAY_INSET + PANE_SIDE_DOCK_MIN_WIDTH;
@@ -2270,6 +2273,11 @@ test('the session panel changes presentation at the pane widths every side-dock 
     if (cellWidth >= besideFrom) return 'beside';
     return cellWidth >= overlayFrom ? 'overlay' : 'full';
   };
+  // The panel floats from the pane's top, and the strip ends at its edge: narrower than its minimum and the strip's
+  // controls, it takes the whole pane.
+  const floatsFrom = SESSION_RAIL_STRIP_CONTROLS_WIDTH + SESSION_RAIL_GAP + SESSION_RAIL_MIN_WIDTH;
+  const railExpected = (cellWidth) =>
+    expected(cellWidth) === 'overlay' && cellWidth < floatsFrom ? 'full' : expected(cellWidth);
   for (const width of [PANE_SIDE_DOCK_DEFAULT_WIDTH, PANE_SIDE_DOCK_MIN_WIDTH]) {
     const layout = (cellWidth, openNow, sessionSurfaceShowing) =>
       paneDockRailLayout({
@@ -2292,7 +2300,7 @@ test('the session panel changes presentation at the pane widths every side-dock 
       const label = `${width}px wide in a ${cellWidth}px pane`;
       assert.equal(
         layout(cellWidth, false, false).rail.presentation,
-        expected(cellWidth),
+        railExpected(cellWidth),
         `${label}: the session panel`
       );
       // Browser, terminal and visualize (a session surface) and the panel views.

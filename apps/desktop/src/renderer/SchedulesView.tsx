@@ -1,4 +1,4 @@
-import { Plus, Search, X } from 'lucide-react';
+import { Plus, Search } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
@@ -51,6 +51,7 @@ import {
 import { automationEditorCwd, automationProjectOptions, useTaskWorkspace } from './automation-editor-support';
 import { SidebarPanelAction } from './session-sidebar-sections';
 import { EditorDialogFooter, SidebarDialogLayer } from './sidebar-dialog';
+import { DialogCloseGlyphs } from './ui/primitives';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
 import {
   captureSidebarReferencePublication,
@@ -311,7 +312,7 @@ function ScheduleEditor({
               }}
             />
             <button type="button" aria-label={t('Close schedule editor')} onClick={onCancel}>
-              <X size={16} aria-hidden="true" />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>

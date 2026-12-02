@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use mixdog_core_base::support::{coded, failed};
 use mixdog_protocol::ThreadId;
 
+use super::dreamina::Dreamina;
 use super::jobs::MediaJobs;
 use super::renditions::StillRenditions;
 use super::store::{MediaError, MediaStore};
@@ -24,6 +25,7 @@ pub struct MediaService {
     jobs: Arc<MediaJobs>,
     processes: Processes,
     renditions: StillRenditions,
+    dreamina: Option<Arc<Dreamina>>,
 }
 
 fn domain(code: &str) -> CoreError {
@@ -57,13 +59,13 @@ pub fn open_command(path: &Path, reveal: bool, platform: &str) -> (&'static str,
     }
 }
 
-/// The object a method's Node implementation receives, from the wire params. Five methods carry it
-/// in one field (`setMediaDefault`/`setMediaPin`/`startMediaJob`: `input`, `deleteMediaAssets`:
+/// The object a method's Node implementation receives, from the wire params. Seven methods carry it
+/// in one field (`setMediaDefault`/`setMediaPin`/`startMediaJob`/`getMediaPrice`/`setDreaminaConnector`: `input`, `deleteMediaAssets`:
 /// `filter`, `listMediaAssets`: `options`); a missing or empty one is `{}` (`input || {}`). Every
 /// other method reads its few fields flat from the params.
 fn wire_args(method: &str, params: &Value) -> Value {
     let field = match method {
-        "media/setMediaDefault" | "media/setMediaPin" | "media/startMediaJob" => "input",
+        "media/setMediaDefault" | "media/setMediaPin" | "media/startMediaJob" | "media/getMediaPrice" | "media/setDreaminaConnector" => "input",
         "media/deleteMediaAssets" => "filter",
         "media/listMediaAssets" => "options",
         _ => return params.clone(),
@@ -89,6 +91,7 @@ impl DomainService for MediaService {
             "media/getMediaJob",
             "media/listMediaLanes",
             "media/startMediaJob",
+            "media/getMediaPrice",
             "media/cancelMediaJob",
             "media/listMediaAssets",
             "media/listMediaBoards",
@@ -103,6 +106,8 @@ impl DomainService for MediaService {
             "media/cacheMediaThumbnail",
             "media/openMediaAsset",
             "media/openMediaFolder",
+            "media/getDreaminaConnector",
+            "media/setDreaminaConnector",
         ]
     }
 
@@ -172,7 +177,7 @@ mod tests {
         let host = super::super::renditions::tests::scripted(super::super::renditions::tests::webp("AQID"), std::time::Duration::ZERO);
         let renditions =
             StillRenditions::new(Arc::new(mixdog_exthost::ExtImageCodec::new(host)), mixdog_rt::testing::tokens().durability_io, store.renditions_dir());
-        let service = MediaService::new(store, jobs, Processes::for_tests(), renditions);
+        let service = MediaService::new(store, jobs, Processes::for_tests(), renditions, None);
 
         let board = value(call(&service, "media/createMediaBoard", json!({"opId": "o", "name": "Harness Board"})).await);
         assert_eq!(board["name"], "Harness Board");
@@ -276,8 +281,12 @@ async fn open_with_os(processes: &Processes, path: &Path, reveal: bool) -> bool 
     processes.run(program, &args, options).await.error_code.is_empty()
 }
 impl MediaService {
-    pub fn new(store: Arc<MediaStore>, jobs: Arc<MediaJobs>, processes: Processes, renditions: StillRenditions) -> Self {
-        Self { store, jobs, processes, renditions }
+    pub fn new(store: Arc<MediaStore>, jobs: Arc<MediaJobs>, processes: Processes, renditions: StillRenditions, dreamina: Option<Arc<Dreamina>>) -> Self {
+        Self { store, jobs, processes, renditions, dreamina }
+    }
+
+    fn dreamina(&self) -> Result<&Arc<Dreamina>, CoreError> {
+        self.dreamina.as_ref().ok_or_else(|| failed("media", "Dreamina is not available on this host."))
     }
 
     /// The file and type the relay media lane serves for an asset's variant (`resolveMediaFileTarget`: `resolveMediaFile` with the
@@ -315,6 +324,7 @@ impl MediaService {
             "media/getMediaJob" => Ok(self.jobs.get(id).unwrap_or(Value::Null)),
             "media/listMediaLanes" => Ok(self.jobs.lanes().await),
             "media/startMediaJob" => self.jobs.start(&args).await.map_err(|f| coded("media", f.code.as_deref().unwrap_or("MEDIA_FAILED"), f.message)),
+            "media/getMediaPrice" => self.jobs.price(&args).await.map_err(|f| coded("media", f.code.as_deref().unwrap_or("MEDIA_FAILED"), f.message)),
             "media/cancelMediaJob" => Ok(self.jobs.cancel(id)),
             "media/listMediaAssets" => Ok(store
                 .run(move |s| {
@@ -358,6 +368,8 @@ impl MediaService {
                     None => Ok(json!({"id": id, "path": "", "opened": false})),
                 }
             }
+            "media/getDreaminaConnector" => Ok(self.dreamina()?.status().await),
+            "media/setDreaminaConnector" => self.dreamina()?.set(&args).await.map_err(|message| failed("media", message)),
             _ => Err(CoreError::InvalidParams { path: "method".into(), expected: "media/*".into() }),
         }
     }

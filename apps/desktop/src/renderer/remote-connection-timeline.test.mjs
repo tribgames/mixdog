@@ -87,10 +87,24 @@ test('a cold start counts from navigation and is usable on the frame after the c
   assert.equal(cold.endedReason, undefined);
   assert.equal(cold.totalMs, 796);
   assert.equal(cold.startedWallMs, WALL_START, 'the wall clock read with the monotonic one at the start, not since');
-  assert.match(
-    formatConnectionTimeline(cold),
-    /^cold · \d\d:\d\d:\d\d · total 796ms\npage-load \+120ms \(120\) · dial \+30ms \(150\)/u
+  const [header, ...lines] = formatConnectionTimeline(cold).split('\n');
+  assert.match(header, /^cold · \d\d:\d\d:\d\d · total 796ms$/u);
+  assert.deepEqual(
+    lines.map((line) => line.trim().split(/\s+/u)),
+    [
+      ['page-load', '+120ms', '(120)'],
+      ['dial', '+30ms', '(150)'],
+      ['open', '+90ms', '(240)'],
+      ['challenge', '+50ms', '(290)'],
+      ['e2ee-ready', '+40ms', '(330)'],
+      ['initialize', '+70ms', '(400)'],
+      ['synced', '+250ms', '(650)'],
+      ['usable', '+146ms', '(796)'],
+    ],
+    'a line per phase: its delta, then its time since the start'
   );
+  assert.equal(new Set(lines.map((line) => line.indexOf('ms '))).size, 1, 'the deltas end in one column');
+  assert.equal(new Set(lines.map((line) => line.length)).size, 1, 'the times since the start end in one column');
 });
 
 /** The fresh dial of one socket up to the core's confirmation, all at the clock's current reading. */

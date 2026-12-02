@@ -62,6 +62,10 @@
   position: absolute;
   inset: -8px -4px;
 }
+/* Phone: the bar's tap row reaches the touch minimum. */
+html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
+  inset: calc((100% - var(--mx-touch-min)) / 2) -4px;
+}
 .onboarding-progress-bar:hover:not(:disabled):not(.active) {
   background: color-mix(in srgb, var(--mx-text-muted) 48%, transparent);
 }
@@ -334,9 +338,14 @@
    them, so inputs and buttons line up across rows, the main action always
    ends on the list's right edge, and an unused Forget slot collapses. */
 .onboarding-provider-list {
-  /* The last track carries the rows' 24px right inset (a subgrid's padding
-     lands on its edge tracks), leaving the action slot a full 92px. */
-  grid-template-columns: minmax(0, 1fr) auto 240px auto calc(92px + 24px);
+  /* The edge tracks carry the rows' 24px insets (a subgrid's padding lands on
+     its edge tracks): the action slot keeps a full 92px and the name its
+     cell's 150px floor, so a tight card takes width from the input instead of
+     running the name under the get-key link. The link and Forget never wrap;
+     where even this does not fit, the rows wrap (the media rule below). */
+  grid-template-columns:
+    minmax(calc(150px + 24px), 1fr) max-content minmax(150px, 240px) max-content
+    calc(92px + 24px);
   column-gap: 10px;
 }
 .onboarding-provider-list > form,
@@ -709,6 +718,34 @@
   }
   .onboarding-profile-fields label {
     padding-block: 9px;
+  }
+}
+
+/* Narrower than the one-row grid needs for the longest translation (German
+   needs about 873px in the shipped fonts, so 880px leaves rendering slack),
+   each row wraps instead: an API row's name and state on one line, its
+   controls on the next with the input taking the room they leave, the main
+   action still last. */
+@media (min-width: 641px) and (max-width: 880px) {
+  .onboarding-provider-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .onboarding-provider-list > form,
+  .onboarding-provider-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+  }
+  .onboarding-provider-list > form > div {
+    flex: 1 0 100%;
+  }
+  .onboarding-provider-list form > input {
+    flex: 1 1 150px;
+  }
+  .onboarding-provider-list > form > input + button,
+  .onboarding-provider-row > .onboarding-provider-action {
+    order: 1;
   }
 }
 

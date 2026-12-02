@@ -31,7 +31,7 @@ pub struct MediaDefaultSetup {
 }
 
 /// `MEDIA_KINDS`.
-const KINDS: [&str; 2] = ["image", "video"];
+const KINDS: [&str; 3] = ["image", "video", "audio"];
 
 fn failed(message: impl Into<String>) -> PortError {
     PortError::Failed { capability: "setup".into(), message: message.into() }
@@ -62,6 +62,12 @@ impl MediaDefaultSetup {
 
     async fn check_lane_offers(&self, args: &Value, kind: &str, lane: &Value) -> Result<(), PortError> {
         let id = shown(lane.get("id"));
+        if lane.get("authType").and_then(Value::as_str) == Some("connector") {
+            return Err(failed(format!(
+                "{} spends connector credits and cannot be pinned by an agent; only the user can pin it in Settings (Extensions → Media generation).",
+                shown(lane.get("label"))
+            )));
+        }
         if !truthy(lane.get("authenticated")) {
             return Err(failed(format!("{} is not signed in; open providers first", shown(lane.get("label")))));
         }

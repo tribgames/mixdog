@@ -58,10 +58,25 @@ pub fn change_of<T: Serialize>(value: &T) -> SectionChange {
 
 type SectionKey = (SectionName, Option<String>);
 
+/// Ceiling for a scoped feed's attach snapshot (matches the daemon's 3 MiB snapshot reservation).
+const MAX_SCOPED_SNAPSHOT_BYTES: usize = 3 << 20;
+
 #[derive(Clone)]
 struct Entry {
     revision: u64,
     change: SectionChange,
+    /// The feed position of its last update: a budgeted snapshot keeps the most recently updated.
+    seq: u64,
+    /// A finished job in the section-wide `media:jobs` feed: a budgeted snapshot keeps every job still
+    /// running or queued before these.
+    settled: bool,
+}
+
+fn is_terminal_media_job(change: &SectionChange) -> bool {
+    let SectionChange::Set(bytes) = change else {
+        return false;
+    };
+    serde_json::from_slice::<Value>(bytes).ok().and_then(|v| v.get("status")?.as_str().map(|s| matches!(s, "done" | "failed" | "canceled"))).unwrap_or(false)
 }
 
 type Entries = HashMap<SectionKey, Entry>;
@@ -74,9 +89,13 @@ pub struct SectionFeedState {
     inner: Mutex<Inner>,
 }
 
+const MAX_REMOVED_REVISIONS: usize = 256;
+
 struct Inner {
     seq: u64,
     entries: Arc<Entries>,
+    removed: HashMap<SectionKey, u64>,
+    removed_floor: u64,
 }
 
 /// `"feed":{"id","epoch"` of every frame; the `seq` is appended per frame.
@@ -142,14 +161,20 @@ impl SectionFeedState {
     fn on(feed: Arc<dyn Feed>, scoped: bool) -> Self {
         let at = feed.position();
         let stamp = Stamp::new(&feed.feed_id(), &at.epoch);
-        Self { feed, stamp, scoped, inner: Mutex::new(Inner { seq: at.seq, entries: Arc::new(Entries::new()) }) }
+        Self { feed, stamp, scoped, inner: Mutex::new(Inner { seq: at.seq, entries: Arc::new(Entries::new()), removed: HashMap::new(), removed_floor: 0 }) }
     }
 
     /// The latest `(revision, change)` of a section, `None` when it was never set or was removed.
     pub fn current(&self, section: SectionName, key: Option<&str>) -> Option<(u64, SectionChange)> {
         let inner = lock(&self.inner);
         let entry = inner.entries.get(&(section, key.map(str::to_owned)))?;
-        (entry.change != SectionChange::Removed).then(|| (entry.revision, entry.change.clone()))
+        Some((entry.revision, entry.change.clone()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn entry_counts(&self) -> (usize, usize) {
+        let inner = lock(&self.inner);
+        (inner.entries.len(), inner.removed.len())
     }
 }
 
@@ -178,8 +203,12 @@ impl StatePublisher for SectionFeedState {
     fn publish(&self, section: SectionName, key: Option<String>, change: SectionChange) {
         let mut inner = lock(&self.inner);
         let slot = (section, key);
-        let entry = Entry { revision: inner.entries.get(&slot).map_or(0, |e| e.revision) + 1, change };
+        let prev = inner.entries.get(&slot).map(|e| e.revision).or_else(|| inner.removed.get(&slot).copied()).unwrap_or(inner.removed_floor);
+        let revision = prev + 1;
+        let removed = change == SectionChange::Removed;
+        let settled = self.scoped && self.feed.feed_id().as_str() == "media:jobs" && section == SectionName::MediaJobs && is_terminal_media_job(&change);
         let seq = inner.seq + 1;
+        let entry = Entry { revision, change, seq, settled };
         let mut bytes = Vec::with_capacity(160);
         bytes.extend_from_slice(br#"{"method":"#);
         bytes.extend_from_slice(section.notification_method().to_json_string().as_bytes());
@@ -189,10 +218,15 @@ impl StatePublisher for SectionFeedState {
         self.stamp.close(&mut bytes, seq);
 
         let mut entries = (*inner.entries).clone();
-        entries.insert(slot, entry);
+        if removed {
+            entries.remove(&slot);
+        } else {
+            entries.insert(slot.clone(), entry);
+        }
         let entries = Arc::new(entries);
         let view: Arc<dyn FeedView> = if self.scoped {
-            Arc::new(ScopedSectionsView { id: self.feed.feed_id(), entries: entries.clone() })
+            let budget = self.feed.frame_budget().min(MAX_SCOPED_SNAPSHOT_BYTES);
+            Arc::new(ScopedSectionsView { id: self.feed.feed_id(), entries: entries.clone(), budget })
         } else {
             Arc::new(SectionsView { stamp: self.stamp.clone(), entries: entries.clone() })
         };
@@ -201,6 +235,15 @@ impl StatePublisher for SectionFeedState {
         if self.feed.publish(&[frame], Some(view)).is_ok() {
             inner.seq = seq;
             inner.entries = entries;
+            if removed {
+                if inner.removed.len() >= MAX_REMOVED_REVISIONS && !inner.removed.contains_key(&slot) {
+                    let floor = inner.removed_floor;
+                    inner.removed_floor = inner.removed.drain().fold(floor, |acc, (_, r)| acc.max(r));
+                }
+                inner.removed.insert(slot, revision);
+            } else {
+                inner.removed.remove(&slot);
+            }
         }
     }
 }
@@ -213,7 +256,7 @@ struct SectionsView {
 
 impl FeedView for SectionsView {
     fn encode_snapshot(&self, _lane: &InLane<CpuInteractive>, at: FeedPosition, _window: &Window) -> Bytes {
-        let mut live: Vec<(&SectionKey, &Entry)> = self.entries.iter().filter(|(_, e)| e.change != SectionChange::Removed).collect();
+        let mut live: Vec<(&SectionKey, &Entry)> = self.entries.iter().collect();
         live.sort_by(|a, b| (a.0.0.wire(), &a.0.1).cmp(&(b.0.0.wire(), &b.0.1)));
         let mut out = Vec::with_capacity(256);
         out.extend_from_slice(br#"{"method":"app/snapshot","params":{"sections":["#);
@@ -230,35 +273,55 @@ impl FeedView for SectionsView {
 }
 
 /// The snapshot of a scoped feed: `feed/snapshot` whose state holds the feed's sections, each in
-/// the shape of a section notification's params.
+/// the shape of a section notification's params, bounded by the feed's snapshot reservation.
 struct ScopedSectionsView {
     id: FeedId,
     entries: Arc<Entries>,
+    budget: usize,
 }
 
 impl FeedView for ScopedSectionsView {
     fn encode_snapshot(&self, _lane: &InLane<CpuInteractive>, at: FeedPosition, _window: &Window) -> Bytes {
-        let mut live: Vec<(&SectionKey, &Entry)> = self.entries.iter().filter(|(_, e)| e.change != SectionChange::Removed).collect();
-        live.sort_by(|a, b| (a.0.0.wire(), &a.0.1).cmp(&(b.0.0.wire(), &b.0.1)));
-        let mut out = Vec::with_capacity(256);
-        out.extend_from_slice(br#"{"method":"feed/snapshot","params":{"feedId":"#);
-        out.extend_from_slice(self.id.to_json_string().as_bytes());
-        out.extend_from_slice(br#","state":{"sections":["#);
-        for (i, ((section, key), entry)) in live.into_iter().enumerate() {
+        let mut live: Vec<(&SectionKey, &Entry)> = self.entries.iter().collect();
+        let mut prefix = Vec::with_capacity(96);
+        prefix.extend_from_slice(br#"{"method":"feed/snapshot","params":{"feedId":"#);
+        prefix.extend_from_slice(self.id.to_json_string().as_bytes());
+        prefix.extend_from_slice(br#","state":{"sections":["#);
+        let mut suffix = Vec::with_capacity(96);
+        suffix.extend_from_slice(b"]}},");
+        Stamp::new(&self.id, &at.epoch).close(&mut suffix, at.seq);
+        // Keep what fits inside the snapshot reservation: jobs still running or queued first, then the most
+        // recently updated.
+        live.sort_by(|a, b| a.1.settled.cmp(&b.1.settled).then_with(|| b.1.seq.cmp(&a.1.seq)));
+        let mut kept: Vec<(&SectionKey, Vec<u8>)> = Vec::with_capacity(live.len());
+        let mut used = prefix.len() + suffix.len();
+        let mut scratch = Vec::new();
+        for (key, entry) in live {
+            scratch.clear();
+            update_json(&mut scratch, key.0, &key.1, entry);
+            let sep = usize::from(!kept.is_empty());
+            if used.saturating_add(sep).saturating_add(scratch.len()) <= self.budget {
+                used += sep + scratch.len();
+                kept.push((key, std::mem::take(&mut scratch)));
+            }
+        }
+        kept.sort_by(|a, b| (a.0.0.wire(), &a.0.1).cmp(&(b.0.0.wire(), &b.0.1)));
+        let mut out = Vec::with_capacity(used);
+        out.extend_from_slice(&prefix);
+        for (i, (_, encoded)) in kept.into_iter().enumerate() {
             if i > 0 {
                 out.push(b',');
             }
-            update_json(&mut out, *section, key, entry);
+            out.extend_from_slice(&encoded);
         }
-        out.extend_from_slice(b"]}},");
-        Stamp::new(&self.id, &at.epoch).close(&mut out, at.seq);
+        out.extend_from_slice(&suffix);
         Bytes::from(out)
     }
 }
 
 /// The initial read model of a scoped feed that carries sections: no section yet.
 pub fn scoped_empty_view(id: &FeedId) -> Arc<dyn FeedView> {
-    Arc::new(ScopedSectionsView { id: id.clone(), entries: Arc::new(Entries::new()) })
+    Arc::new(ScopedSectionsView { id: id.clone(), entries: Arc::new(Entries::new()), budget: MAX_SCOPED_SNAPSHOT_BYTES })
 }
 
 /// The read model of a feed that has published nothing yet: a snapshot with no sections. The

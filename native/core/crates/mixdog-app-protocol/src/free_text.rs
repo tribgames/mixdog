@@ -135,6 +135,7 @@ pub static FREE_TEXT: &[(Kind, &str, &[&str])] = &[
     (Kind::Request, "memory/memoryControl", &["/args/element", "/args/summary"]),
     (Kind::Request, "feedback/upload", &["/input/message"]),
     (Kind::Request, "media/startMediaJob", &["/input/prompt"]),
+    (Kind::Request, "media/getMediaPrice", &["/input/prompt"]),
     (Kind::Request, "config/completeSetupRequest", &["/receipt/error"]),
     (Kind::Request, "git/globalConfig/write", &["/value"]),
     (Kind::Request, "github/request", &["/input/title", "/input/body", "/input/description"]),

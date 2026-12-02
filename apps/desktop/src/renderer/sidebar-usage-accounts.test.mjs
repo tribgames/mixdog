@@ -10,6 +10,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import { waitFor } from './test-support/wait-for.mjs';
 import { ACCOUNT_REREAD_WINDOW_MS, useUsageAccountPools } from './usage-account-pools.ts';
 import { publishUsageDashboard } from './usage-dashboard-store.ts';
+import { DESKTOP_TOAST_EVENT } from './desktop-toasts.tsx';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -622,4 +623,81 @@ test('the usage menu lists Expand all accounts under Pin to rail and persists it
   await waitFor(() => settings.usageRailSlotsAll === true);
   assert.equal(settings.usageRailSlotsThree, false);
   assert.equal(window.localStorage.getItem('mixdog.desktop.usage-rail-prefs.v2').includes('"slots":"all"'), true);
+});
+
+test('no connected subscription: the panel says there is nothing to show and offers to connect one', async (t) => {
+  const { root } = installTestDom(t, { expose: ['HTMLElement', 'Node', 'Element'], rootId: 'root' });
+  globalThis.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  publishUsageDashboard({ rows: [{ id: 'openai-oauth', group: 'oauth', authenticated: false, windows: [] }] });
+  let connects = 0;
+  await act(async () =>
+    root.render(React.createElement(SidebarUsage, { api: usageApi, onAddProviders: () => (connects += 1) }))
+  );
+  const panel = () => document.querySelector('section.sidebar-usage');
+  await waitFor(() => panel()?.textContent.includes('No usage limits to show'));
+  const connect = [...panel().querySelectorAll('button')].find((button) => text(button) === 'Connect a provider');
+  await act(async () => connect.click());
+  assert.equal(connects, 1);
+});
+
+test('a credit switch the provider refuses says so, and the switch goes back', async (t) => {
+  const { root, window } = installTestDom(t, { expose: ['HTMLElement', 'Node', 'Element'], rootId: 'root' });
+  globalThis.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  publishUsageDashboard({
+    rows: [
+      {
+        id: 'openai-oauth',
+        group: 'oauth',
+        authenticated: true,
+        windows: [{ label: '7D', usedPct: 5 }],
+        credits: { unit: 'credits', balance: 62500 },
+        useCredits: false,
+      },
+    ],
+  });
+  const toasts = [];
+  window.addEventListener(DESKTOP_TOAST_EVENT, (event) => toasts.push([event.detail.tone, event.detail.text]));
+  const api = {
+    async invokeCapability({ capability, args }) {
+      if (capability === 'updateProviderAccounts') throw new Error('refused');
+      return usageApi.invokeCapability({ capability, args });
+    },
+  };
+  await act(async () => root.render(React.createElement(SidebarUsage, { api })));
+  const toggle = () => document.querySelector('.sidebar-usage-credit-switch');
+  await waitFor(() => toggle());
+  await act(async () => toggle().click());
+  await waitFor(() => toasts.length > 0);
+  assert.deepEqual(toasts, [['error', 'Could not save the setting.']]);
+  assert.equal(toggle().getAttribute('aria-checked'), 'false');
+});
+
+test('a usage read that came back with nothing says it failed instead of asking to connect a provider', async (t) => {
+  const { root } = installTestDom(t, { expose: ['HTMLElement', 'Node', 'Element'], rootId: 'root' });
+  globalThis.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  // A host with no usage read settles at once without a dashboard.
+  await act(async () => root.render(React.createElement(SidebarUsage, { api: {}, onAddProviders() {} })));
+  const panel = () => document.querySelector('section.sidebar-usage');
+  await waitFor(() => panel()?.textContent.includes("Couldn't load usage."));
+  assert.equal(panel().textContent.includes('Connect a provider'), false);
+});
+
+test('opening the account picker moves focus into its popup at the end of the page', async (t) => {
+  await mountPanel(t);
+  const trigger = () => claudeRow().querySelector('.provider-account-picker-trigger.has-label');
+  await waitFor(trigger);
+  await act(async () => trigger().click());
+  await act(async () => {});
+  const popup = document.querySelector('[role="dialog"][aria-label="Accounts and priority"]');
+  assert.ok(popup);
+  assert.ok(popup.contains(document.activeElement), 'focus is inside the popup');
 });

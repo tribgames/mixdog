@@ -27,11 +27,11 @@ Use `media` for still images; read before first call. Tool schema and `list` own
 
 ## 2. Call order
 
-1. `media action:'list' kind:'image'` once per session: signed-in lanes, models, and `default` (`lane`, `model`, `laneSource`: `pinned`/`remembered`/`first`, `controls` for bare generate). Add `model:` only for another model's controls; pass a control only if listed.
-2. **Hard rule — source priority**: if the user names a source (GPT/ChatGPT/Codex/OpenAI → `openai-oauth`; Grok, Gemini, Antigravity…), pass `lane` from `list` (no aliases); if unsigned, say so instead of swapping. `model` alone uses pinned lane if it lists it, else sole lane listing it (else pass `lane`). Otherwise omit `lane`/`model`: runtime uses `pinned` (never falls back), else `remembered`, else `openai-oauth`, else first signed-in lane. Override for capability only when needed (references, exact text, resolution).
-3. `media action:'generate' kind:'image', prompt, path, + controls`. Returns `output`, `mime`, `lane`, `model`, `laneSource` (`requested` = explicit `lane` or unique `model`, `pinned`, `remembered`, `first`), `options`, and `revisedPrompt` only if changed (input prompt not echoed). Mismatched `path` extension auto-adjusts (`output` is final). On wait timeout, returns `ok:true`, `status:'running'`, `nextAction` (`job`, `path`) — poll `status` (also takes `assetId` or expired `job` with saved asset), never regenerate. Pinned error is reported, not swapped.
+1. `media action:'list' kind:'image'` once per session: signed-in lanes, models, and `default` (`lane`, `model`, `laneSource`: `pinned`/`remembered`/`first`, `controls` for bare generate). Add `model:` only for another model's controls; set an `options` key only when its control is listed (same name; `frameRange` → `frames`, `maxCount` → `count`).
+2. **Hard rule — source priority**: if the user names a source (GPT/ChatGPT/Codex/OpenAI → `openai-oauth`, or `openai` on an API key; Grok, Gemini, Antigravity…), pass `lane` from `list` (no aliases); if unsigned, say so instead of swapping. `model` alone uses pinned lane if it lists it, else sole lane listing it (else pass `lane`). Otherwise omit `lane`/`model`: runtime uses `pinned` (never falls back), else `remembered`, else `openai-oauth`, else first signed-in lane. Override for capability only when needed (references, exact text, resolution).
+3. `media action:'generate' kind:'image', prompt, path, options`. Returns `output`, `mime`, `lane`, `model`, `laneSource` (`requested` = explicit `lane` or unique `model`, `pinned`, `remembered`, `first`), `options`, and `revisedPrompt` only if changed (input prompt not echoed). Mismatched `path` extension auto-adjusts (`output` is final). On wait timeout, returns `ok:true`, `status:'running'`, `nextAction` (`job`, `path`) — poll `status` (also takes `assetId` or expired `job` with saved asset), never regenerate. Pinned error is reported, not swapped.
 4. **Hard rule — inspect before use**: `read` `output`; check subject, style, composition, exclusions, text, and edit locks. Fix a miss by changing one variable and restating invariants (never rewrite whole prompt; re-edit only residual region with same locks).
-5. Also saved as Studio `assetId`; `output` is the working copy.
+5. Also saved as Studio `assetId`; `output` is the working copy. `options.count` writes `name-1`, `name-2`… (`outputs`); `price` quotes credits first; `assets`/`boards` browse and arrange the gallery.
 
 ## 3. Prompt invariants
 
@@ -46,9 +46,10 @@ Read `references/prompt-forms.md` for templates, edit briefs, anti-patterns, and
 
 ## 4. References, aspect, transparency
 
-- `references:` paths (cap `maxReferences`): user's or session-generated files only, never downloaded third-party images. Index and assign roles (`Image 1: base. Image 2: subject.`), highest-fidelity subject first; composite multiple faces into one ref first. Use for continuity.
-- **Aspect** matches destination (`references/prompt-forms.md`), never a prior run; pass only listed values (else describe ratio in prompt). Resolution: highest for hero/print/full-bleed; default for drafts/thumbnails/icons.
-- **Cutouts**: pass `background: transparent` when listed (`auto` drops alpha on edits); else solid `#FFFFFF` (or black for reflective; no gradient/floor/shadow/vignette) and remove afterwards. Never write "transparent background" in prompt.
+- `references:` paths or `{assetId}` gallery pictures (cap `maxReferences`): user's or session-generated files only, never downloaded third-party images. Index and assign roles (`Image 1: base. Image 2: subject.`), highest-fidelity subject first; composite multiple faces into one ref first. Use for continuity.
+- **Studio edits** of a gallery picture: `edit` (`id`, `assetId`) with a model whose `list … model` `edits` lists it — cutout, upscale (`resolution`), area (`instruction` + `mask` file, opaque = area), retouch (`instruction`), expand (`ratio`); the rest of the picture stays.
+- **Aspect** (`options.aspectRatio`) matches destination (`references/prompt-forms.md`), never a prior run; pass only listed values (else describe ratio in prompt). Resolution: highest for hero/print/full-bleed; default for drafts/thumbnails/icons.
+- **Cutouts**: pass `options.background: transparent` when listed (`auto` drops alpha on edits); else solid `#FFFFFF` (or black for reflective; no gradient/floor/shadow/vignette) and remove afterwards. Never write "transparent background" in prompt.
 
 ## 5. Saving, reporting, provenance
 

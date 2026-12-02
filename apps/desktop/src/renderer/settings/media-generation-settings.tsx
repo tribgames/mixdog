@@ -11,6 +11,7 @@ import {
   listMediaLanes,
   MEDIA_CATALOG_POLL_MS,
   MEDIA_KINDS,
+  mediaKindLabel,
   type MediaKind,
   type MediaLane,
   type StudioApi,
@@ -48,7 +49,8 @@ export interface MediaGenerationData {
   retry(): void;
 }
 
-const NO_PINS: MediaPins = { image: null, video: null };
+const NO_PINS: MediaPins = { image: null, video: null, audio: null };
+const ZERO_SEQ: Record<MediaKind, number> = { image: 0, video: 0, audio: 0 };
 
 function pinOf(value: unknown): MediaPin | null {
   const row = record(value);
@@ -63,7 +65,7 @@ function pinOf(value: unknown): MediaPin | null {
 
 function pinsOf(value: unknown): MediaPins {
   const rows = record(value);
-  return { image: pinOf(rows.image), video: pinOf(rows.video) };
+  return { image: pinOf(rows.image), video: pinOf(rows.video), audio: pinOf(rows.audio) };
 }
 
 function accountRows(pool: unknown): AccountRow[] {
@@ -94,9 +96,9 @@ export function useMediaGeneration(api: StudioApi | undefined, active: boolean):
   const [pinRevision, setPinRevision] = useState(0);
   // Only the latest edit is optimistic. Older saves can still confirm a pin
   // but cannot display it while that newer edit is pending.
-  const saveSeq = useRef<Record<MediaKind, number>>({ image: 0, video: 0 });
-  const confirmedSeq = useRef<Record<MediaKind, number>>({ image: 0, video: 0 });
-  const optimistic = useRef<Record<MediaKind, boolean>>({ image: false, video: false });
+  const saveSeq = useRef<Record<MediaKind, number>>({ ...ZERO_SEQ });
+  const confirmedSeq = useRef<Record<MediaKind, number>>({ ...ZERO_SEQ });
+  const optimistic = useRef<Record<MediaKind, boolean>>({ image: false, video: false, audio: false });
   const confirmed = useRef<MediaPins>(NO_PINS);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: laneRevision is the retry's trigger to read the lanes again
@@ -261,7 +263,7 @@ function GeneratorRow({ kind, data }: { kind: MediaKind; data: MediaGenerationDa
           },
         ]
       : [];
-  const title = kind === 'image' ? t('Image') : t('Video');
+  const title = mediaKindLabel(kind);
   const canPick = data.lanes !== null && data.pinsReady;
   let triggerLabel = t('Auto');
   if (pin) triggerLabel = pinnedLabel || pinnedModel || pinnedLane?.label || pin.lane;
@@ -302,17 +304,29 @@ export function MediaGenerationSettings({ data }: { data: MediaGenerationData })
     .filter((lane) => lane.authenticated && lane.catalogError)
     .map((lane) => lane.catalogError as string);
   const canRetry = data.laneError || data.pinError || catalogErrors.length > 0;
+  // A kind is listed once a signed-in provider makes it or is still listing its models; every kind until
+  // the providers are read.
+  const lanes = data.lanes;
+  const kinds = lanes
+    ? MEDIA_KINDS.filter((kind) =>
+        lanes.some((lane) => lane.authenticated && (lane.kinds.includes(kind) || laneCatalogStatus(lane, kind)))
+      )
+    : MEDIA_KINDS;
   return (
     <ExtensionSection
       title={t('Default generator')}
       dataAttributes={{ 'data-media-generation': '' }}
       action={canRetry ? <ExtensionAction onClick={data.retry}>{t('Retry')}</ExtensionAction> : null}
     >
-      <ExtensionItemList>
-        {MEDIA_KINDS.map((kind) => (
-          <GeneratorRow key={kind} kind={kind} data={data} />
-        ))}
-      </ExtensionItemList>
+      {kinds.length ? (
+        <ExtensionItemList>
+          {kinds.map((kind) => (
+            <GeneratorRow key={kind} kind={kind} data={data} />
+          ))}
+        </ExtensionItemList>
+      ) : (
+        <ExtensionNote>{t('Sign in to a provider that generates images, videos, or audio to choose a default.')}</ExtensionNote>
+      )}
       {catalogErrors.map((message) => (
         <ExtensionNote key={message} tone="danger">
           {message}

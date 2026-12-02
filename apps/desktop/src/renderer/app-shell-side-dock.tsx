@@ -101,6 +101,14 @@ function sessionDockEntry(
   );
 }
 
+/** What the pane's session panel is drawn for when no session is: a New Task draft, or a Studio tab by its
+ *  navigation key (the Studio draws its own settings into the panel). */
+function paneRailDraftId(active: ReturnType<typeof paneActiveSelection>): string | undefined {
+  if (active?.kind === 'new') return active.draftId || 'default';
+  if (active?.kind === 'studio') return navigationKey(active);
+  return undefined;
+}
+
 export function renderPaneSideDockView(leaf: PaneLeaf, focused: boolean, context: PaneDockContext): React.ReactNode {
   const active = paneActiveSelection(leaf);
   const sessionId = active?.kind === 'session' ? active.id : '';
@@ -132,7 +140,7 @@ export function renderPaneSideDockView(leaf: PaneLeaf, focused: boolean, context
           leafId={leaf.id}
           entry={entry}
           sessionId={sessionId}
-          draftId={active?.kind === 'new' ? active.draftId || 'default' : undefined}
+          draftId={paneRailDraftId(active)}
           terminalSessionId={surfaceSession('terminal')}
           sessionBound={Boolean(sessionId)}
           changesTab={changesView}
@@ -416,6 +424,20 @@ export function renderPaneDockStripTrailing(
   }
 ): React.ReactNode {
   const active = leaf.tabs.find((tab) => navigationKey(tab) === leaf.activeKey);
+  if (active?.kind === 'studio') {
+    // The Studio has no dock of its own: the strip ends with the panel toggle alone.
+    return (
+      <PaneDockToggles
+        groups={[]}
+        descriptors={sideViewDescriptors}
+        activeRoot={null}
+        sessionBound={false}
+        sessionPanel
+        onSelect={() => {}}
+        onClose={() => {}}
+      />
+    );
+  }
   if (!active || (active.kind !== 'session' && active.kind !== 'new')) return null;
   const sessionId = active.kind === 'session' ? active.id : '';
   const agentChat = isAgentChatSession(sessionId);

@@ -130,7 +130,7 @@ export function BuiltInFeatureInfo({
   if (feature.id === 'office') facts.push(['Supported formats', 'Word · Excel · PowerPoint · PDF · CSV · TSV']);
   if (feature.id === 'media') {
     facts.push(
-      ['Supported formats', `${t('Image')} · ${t('Video')}`],
+      ['Supported formats', `${t('Image')} · ${t('Video')} · ${t('Audio')}`],
       ['Generators', String(info.generators || '')],
       ['Storage location', t('Session folder · media')]
     );

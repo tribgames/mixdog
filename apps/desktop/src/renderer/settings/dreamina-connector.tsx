@@ -1,0 +1,279 @@
+// Dreamina in the connector list: not an MCP server but its `dreamina-canvas` CLI on this computer.
+// Connecting it (with the CLI's own sign-in when it holds none) lists the Dreamina models in Studio.
+import { useState } from 'react';
+import { ConnectorIcon } from '../connector-icon';
+import { ConnectorStep } from '../connector-step';
+import type { ConnectorRowStatus, ConnectorRowView } from '../connectors-model';
+import type { DreaminaConnector, DreaminaConnectorState } from '../dreamina-connector';
+import { t } from '../i18n';
+import { RowOverflowMenu } from '../RowOverflowMenu';
+import type { SidebarResourceTag } from '../sidebar-resource-row';
+import { ConnectorRow } from './connector-rows';
+import { openExternalUrl } from './desktop-bridge';
+import {
+  ExtensionAction,
+  ExtensionDetailDialog,
+  ExtensionField,
+  ExtensionItemList,
+  ExtensionItemRow,
+  ExtensionNote,
+  ExtensionSection,
+} from './extension-detail';
+
+export const DREAMINA_NAME = 'Dreamina';
+const ID = 'dreamina';
+const SIGNING_IN: ConnectorRowView = {
+  status: 'pending',
+  step: 'browser',
+  mode: 'connect',
+  justConnected: false,
+  error: '',
+  reason: '',
+  finished: false,
+};
+
+function creditsLine(status: DreaminaConnector | null): string {
+  const credits = status?.account?.credits;
+  if (credits === null || credits === undefined || credits === '') return '';
+  const amount = Number(credits);
+  return `${t('Credits')} ${Number.isFinite(amount) ? amount.toLocaleString() : String(credits)}`;
+}
+
+function isLiveConnected(status: DreaminaConnector | null): boolean {
+  return Boolean(status?.connected && status.installed && status.signedIn);
+}
+
+function needsReconnect(status: DreaminaConnector | null): boolean {
+  if (!status) return false;
+  if (status.needsReconnect) return true;
+  return Boolean(status.connected && (!status.installed || !status.signedIn));
+}
+
+function rowStatus(status: DreaminaConnector | null, failure: string): ConnectorRowStatus {
+  if (status?.signIn) return 'pending';
+  if (isLiveConnected(status)) return 'connected';
+  if (needsReconnect(status)) return 'failed';
+  return failure ? 'failed' : 'idle';
+}
+
+export function DreaminaConnectorRow({
+  state,
+  locked,
+  onOpen,
+}: {
+  state: DreaminaConnectorState;
+  locked: boolean;
+  onOpen(): void;
+}) {
+  const { status, busy, error, update } = state;
+  const failure = error || status?.error || '';
+  const view = rowStatus(status, failure);
+  const reconnect = needsReconnect(status);
+  let tag: SidebarResourceTag | null = null;
+  let line = '';
+  let action = (
+    <ExtensionAction disabled={busy || locked || !status} onClick={() => void update({ connected: true })}>
+      {reconnect ? t('Reconnect') : t('Connect')}
+    </ExtensionAction>
+  );
+  if (view === 'connected') {
+    tag = { label: t('Connected'), tone: 'ok' };
+    const balanceNote = creditsLine(status) || status?.accountError || '';
+    line = [status?.account?.name, balanceNote].filter(Boolean).join(' · ');
+    action = <ExtensionAction onClick={onOpen}>{t('Manage')}</ExtensionAction>;
+  } else if (view === 'pending') {
+    action = (
+      <ExtensionAction disabled={busy} onClick={() => void update({ connected: false })}>
+        {t('Cancel')}
+      </ExtensionAction>
+    );
+  } else if (status && !status.installed) {
+    tag = { label: t('CLI not installed'), tone: 'muted' };
+    line = reconnect ? t('Install Dreamina CLI to reconnect.') : '';
+  } else if (reconnect) {
+    tag = { label: t('Reconnect required'), tone: 'danger' };
+    line = failure || t('Sign in to Dreamina again.');
+  } else if (failure) {
+    tag = { label: t('Failed'), tone: 'danger' };
+    line = failure;
+  }
+  return (
+    <ConnectorRow
+      id={ID}
+      icon={<ConnectorIcon id={ID} name={DREAMINA_NAME} />}
+      title={DREAMINA_NAME}
+      tag={tag}
+      line={line}
+      step={view === 'pending' ? <ConnectorStep view={SIGNING_IN} compact /> : undefined}
+      action={status && !status.installed ? undefined : action}
+      status={view}
+      onOpen={onOpen}
+    />
+  );
+}
+
+function CreditLimit({ state, locked }: { state: DreaminaConnectorState; locked: boolean }) {
+  const saved = state.status?.creditLimit ?? 0;
+  const [draft, setDraft] = useState(String(saved));
+  const value = Number(draft);
+  const valid = Number.isInteger(value) && value > 0;
+  return (
+    <form
+      className="dreamina-credit-limit"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (valid) void state.update({ creditLimit: value });
+      }}
+    >
+      <ExtensionField
+        label={t('Credit limit per run')}
+        note={t("Runs over this limit won't start and spend no credits.")}
+      >
+        <input
+          type="number"
+          min={1}
+          step={1}
+          inputMode="numeric"
+          value={draft}
+          disabled={state.busy || locked}
+          onChange={(event) => setDraft(event.currentTarget.value)}
+        />
+      </ExtensionField>
+      <ExtensionAction type="submit" disabled={state.busy || locked || !valid || value === saved}>
+        {t('Save')}
+      </ExtensionAction>
+    </form>
+  );
+}
+
+export function DreaminaConnectorDetail({
+  state,
+  locked,
+  onClose,
+}: {
+  state: DreaminaConnectorState;
+  locked: boolean;
+  onClose(): void;
+}) {
+  const { status, busy, error, update } = state;
+  const failure = error || status?.error || '';
+  const view = rowStatus(status, failure);
+  const connected = view === 'connected';
+  const reconnect = needsReconnect(status);
+  const installed = status?.installed !== false;
+  const titleStatus = connected
+    ? { label: t('Connected'), tone: 'ok' as const }
+    : !installed
+      ? { label: t('CLI not installed'), tone: 'muted' as const }
+      : reconnect
+        ? { label: t('Reconnect required'), tone: 'danger' as const }
+        : view === 'failed'
+          ? { label: t("Couldn't connect"), tone: 'danger' as const }
+          : view === 'pending'
+            ? undefined
+            : { label: t('Not connected yet'), tone: 'muted' as const };
+  const headerControl =
+    view === 'pending' ? (
+      <ExtensionAction disabled={busy} onClick={() => void update({ connected: false })}>
+        {t('Cancel')}
+      </ExtensionAction>
+    ) : !connected && installed ? (
+      <ExtensionAction disabled={busy || locked || !status} onClick={() => void update({ connected: true })}>
+        {reconnect ? t('Reconnect') : view === 'failed' ? t('Try again') : t('Connect')}
+      </ExtensionAction>
+    ) : !connected && reconnect ? (
+      <ExtensionAction disabled={busy || locked} onClick={() => void update({ connected: false })}>
+        {t('Disconnect')}
+      </ExtensionAction>
+    ) : null;
+  const signIn = status?.signIn;
+  const accountName = status?.account?.name || t("Account information isn't available");
+  const balanceNote = creditsLine(status) || status?.accountError || '';
+  // The CLI holds the sign-in: signing out clears it on this computer and ends the connection with it.
+  const accountItems = [
+    ...(status?.signedIn
+      ? [
+          { id: 'switch', label: t('Switch account'), onSelect: () => void update({ signOut: true, connected: true }) },
+          { id: 'sign-out', label: t('Sign out'), onSelect: () => void update({ signOut: true }) },
+        ]
+      : []),
+    { id: 'disconnect', label: t('Disconnect'), danger: true, onSelect: () => void update({ connected: false }) },
+  ].map((item) => ({ ...item, disabled: busy || locked }));
+  return (
+    <ExtensionDetailDialog
+      width={connected ? 'detail' : 'compact'}
+      className="connectors-detail-dialog"
+      titleId="connectors-detail-title"
+      icon={<ConnectorIcon id={ID} name={DREAMINA_NAME} className="connector-tile-dialog" />}
+      title={DREAMINA_NAME}
+      titleStatus={titleStatus}
+      headerControl={headerControl}
+      onClose={onClose}
+    >
+      {!installed && (
+        <ExtensionNote tone="danger">
+          {t('{{name}} is not installed.', { name: 'Dreamina CLI (dreamina-canvas)' })}
+        </ExtensionNote>
+      )}
+      {signIn && (
+        <ExtensionNote role="status">
+          <ConnectorStep view={SIGNING_IN} />
+          <span className="dreamina-sign-in">
+            <span>{t('Enter this code on the sign-in page')}</span>
+            <b>{signIn.code}</b>
+            <button type="button" className="connectors-link" onClick={() => openExternalUrl(signIn.url)}>
+              {t('Open sign-in page')} ↗
+            </button>
+          </span>
+        </ExtensionNote>
+      )}
+      {failure && view !== 'pending' && <ExtensionNote tone="danger">{failure}</ExtensionNote>}
+      {connected && status?.accountError && <ExtensionNote tone="danger">{status.accountError}</ExtensionNote>}
+      {/* A newer CLI the installed one announced: installed with Dreamina's known command for this system. */}
+      {status?.update && (
+        <ExtensionNote role="status">
+          <span className="dreamina-update">
+            <span>
+              {status.update.version
+                ? t('Dreamina CLI {{version}} available', { version: status.update.version })
+                : t('Dreamina CLI update available')}
+              {status.update.summary ? ` ${status.update.summary}` : ''}
+            </span>
+            {status.update.installable && (
+              <ExtensionAction disabled={busy || locked} onClick={() => void update({ update: true })}>
+                {t('Update')}
+              </ExtensionAction>
+            )}
+          </span>
+        </ExtensionNote>
+      )}
+      {connected && (
+        <ExtensionSection title={t('Account')}>
+          <ExtensionItemList>
+            <ExtensionItemRow
+              icon={<ConnectorIcon id={ID} name={DREAMINA_NAME} />}
+              title={accountName}
+              description={[balanceNote, status?.version ? `CLI ${status.version}` : ''].filter(Boolean).join(' · ')}
+              tone="ok"
+              control={<RowOverflowMenu label={accountName} items={accountItems} />}
+            />
+          </ExtensionItemList>
+          <CreditLimit key={status?.creditLimit} state={state} locked={locked} />
+        </ExtensionSection>
+      )}
+      {!connected && reconnect && installed && (
+        <ExtensionSection title={t('Connection')}>
+          <ExtensionAction disabled={busy || locked} onClick={() => void update({ connected: false })}>
+            {t('Disconnect')}
+          </ExtensionAction>
+        </ExtensionSection>
+      )}
+      <ExtensionSection title={t('What it can do')}>
+        <ul className="connectors-can-do">
+          <li>{t('Generate images, videos, and audio in Studio with Dreamina.')}</li>
+          <li>{t('Uses Dreamina credits per run.')}</li>
+        </ul>
+      </ExtensionSection>
+    </ExtensionDetailDialog>
+  );
+}

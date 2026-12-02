@@ -31,7 +31,7 @@ const BESIDE_FROM = DESKTOP_WORKSPACE_MIN_WIDTH + FRAME + PANE_SIDE_DOCK_MIN_WID
 test('the panel takes what the conversation at its floor leaves it: it yields to its minimum, then lies over the conversation', () => {
   // A panel the user widened to 400.
   const fit = (cellWidth) => sessionRailFit({ cellWidth, railPref: 400 });
-  const beside = (width, reserve) => ({ width, reserve, presentation: 'beside' });
+  const beside = (width, reserve) => ({ width, reserve, presentation: 'beside', composerReserve: 0 });
   assert.deepEqual(fit(3000), beside(400, 400 + SESSION_RAIL_GAP), 'no wider than its preferred width');
   assert.deepEqual(fit(paneFor(400)), beside(400, 400 + SESSION_RAIL_GAP));
   assert.deepEqual(fit(paneFor(400) - 1), beside(399, 399 + SESSION_RAIL_GAP), 'then the panel gives up width');
@@ -43,7 +43,7 @@ test('the panel takes what the conversation at its floor leaves it: it yields to
   assert.deepEqual(fit(BESIDE_FROM), beside(SESSION_RAIL_MIN_WIDTH, SESSION_RAIL_MIN_WIDTH + SESSION_RAIL_GAP));
   assert.deepEqual(
     fit(BESIDE_FROM - 1),
-    { width: 400, reserve: 0, presentation: 'overlay' },
+    { width: 400, reserve: 0, presentation: 'overlay', composerReserve: 0 },
     'the conversation at its floor would not fit a side sheet beside it: the panel at its width over the conversation'
   );
   // Above its minimum, no panel width beside the conversation leaves it under its floor.
@@ -64,6 +64,34 @@ test('beside the panel the conversation gives up its whole band at every pane wi
     for (let cellWidth = BESIDE_FROM; cellWidth <= 3000; cellWidth += 1) {
       const fitted = sessionRailFit({ cellWidth, railPref: pref });
       assert.equal(fitted.reserve, fitted.width + SESSION_RAIL_GAP, `${pref}px panel in a ${cellWidth}px pane`);
+    }
+  }
+});
+
+test('over the conversation the composer ends at the panel while a column is left beside it, and keeps its whole row under the panel when none is', () => {
+  const fit = (cellWidth, railPref = SESSION_RAIL_MIN_WIDTH) => sessionRailFit({ cellWidth, railPref });
+  const band = SESSION_RAIL_MIN_WIDTH + SESSION_RAIL_GAP;
+  // The narrowest pane that holds a column beside a panel at its minimum.
+  const holds = PANE_SIDE_DOCK_MIN_WIDTH + band;
+  assert.equal(fit(BESIDE_FROM - 1).presentation, 'overlay');
+  assert.equal(fit(BESIDE_FROM - 1).composerReserve, band, "the input and send button end at the panel's edge");
+  assert.equal(fit(holds).composerReserve, band);
+  assert.equal(fit(holds - 1).composerReserve, 0, 'no column beside the panel: the composer keeps its row');
+  assert.equal(fit(BESIDE_FROM - 1, 560).composerReserve, 0, 'nor beside a widened panel');
+  assert.equal(fit(BESIDE_FROM).composerReserve, 0, 'beside the panel the whole conversation gives up the band');
+  for (const pref of [SESSION_RAIL_MIN_WIDTH, 400, 560]) {
+    for (let cellWidth = 200; cellWidth < BESIDE_FROM; cellWidth += 1) {
+      const fitted = fit(cellWidth, pref);
+      if (fitted.presentation !== 'overlay') continue;
+      const label = `${pref}px panel in a ${cellWidth}px pane`;
+      assert.ok(
+        cellWidth - fitted.composerReserve >= PANE_SIDE_DOCK_MIN_WIDTH,
+        `${label}: the composer keeps a column`
+      );
+      assert.ok(
+        fitted.composerReserve === 0 || fitted.composerReserve === fitted.width + SESSION_RAIL_GAP,
+        `${label}: the composer ends at the panel`
+      );
     }
   }
 });

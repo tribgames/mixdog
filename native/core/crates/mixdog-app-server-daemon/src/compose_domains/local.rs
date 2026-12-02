@@ -61,6 +61,8 @@ pub struct LocalSeams {
     pub media_generator: Arc<dyn MediaGenerator>,
     /// Where each generation is billed: one usage row per generation (WP-SVC-MISC QueuedLedger over the usage queue and the pricing catalog).
     pub media_ledger: Arc<dyn MediaUsageLedger>,
+    /// The Dreamina connector the `dreamina` lane runs on; the media service answers its settings.
+    pub dreamina: Option<Arc<mixdog_services::media::Dreamina>>,
     /// Each thread's hint line, for the voice install's progress (`ThreadProgressHints`).
     pub voice_progress: Arc<dyn ProgressHints>,
     /// Session context for per-request dictation vocabulary hints, when a directory is wired.
@@ -96,8 +98,8 @@ pub(super) struct Local {
     pub service: Arc<LocalProviderService>,
 }
 
-/// `Math.max(1, Number(process.env.MIXDOG_MEDIA_MAX_ACTIVE_JOBS) || 4)`: a count of `a` running
-/// jobs is refused when `a >= limit`, so a fractional limit rounds up. `None` is the default 4.
+/// `Math.max(1, Number(process.env.MIXDOG_MEDIA_MAX_ACTIVE_JOBS) || 4)` per lane: a start on a lane
+/// running `a` jobs waits in line when `a >= limit`, so a fractional limit rounds up. `None` is the default 4.
 fn media_max_active(env: &EnvReader) -> Option<usize> {
     let number = mixdog_js::string_to_number(&env("MIXDOG_MEDIA_MAX_ACTIVE_JOBS")?);
     if number.is_nan() || number == 0.0 {
@@ -220,7 +222,7 @@ pub(super) async fn build(inputs: &DomainInputs, config: &Config) -> Result<Loca
         Some(renditions.clone()),
         seams.media_ledger.clone(),
     );
-    let media_service = Arc::new(MediaService::new(store.clone(), jobs.clone(), processes.clone(), renditions.clone()));
+    let media_service = Arc::new(MediaService::new(store.clone(), jobs.clone(), processes.clone(), renditions.clone(), seams.dreamina.clone()));
     services.push(media_service.clone());
     // The `mediaJobs` section, keyed by job id, on the scoped feed `media:<jobId>` (SPEC R14).
     mixdog_services::media::section::spawn_media_section(

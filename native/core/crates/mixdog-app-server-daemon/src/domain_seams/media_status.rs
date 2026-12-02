@@ -8,7 +8,7 @@ use mixdog_tools::orch::util::PortError;
 use serde_json::{Map, Value};
 
 /// `MEDIA_KINDS`.
-const KINDS: [&str; 2] = ["image", "video"];
+const KINDS: [&str; 3] = ["image", "video", "audio"];
 
 pub struct MediaStatus {
     store: Arc<MediaStore>,

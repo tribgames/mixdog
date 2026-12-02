@@ -20,8 +20,18 @@ use serde_json::{Map, Value, json};
 use crate::lane::on_lane;
 use unicode_normalization::UnicodeNormalization;
 
-pub const MEDIA_KINDS: [&str; 2] = ["image", "video"];
-const MAX_INLINE_BYTES: u64 = 48 * 1024 * 1024;
+pub const MEDIA_KINDS: [&str; 3] = ["image", "video", "audio"];
+/// Client WebSocket inbound frame cap (`MAX_INBOUND_BYTES` in
+/// `apps/desktop/src/main/protocol/ws-connector.ts`, `core-port/relay.ts`,
+/// and `mixdog-app-server-client/src/ws.rs`).
+const LINK_INBOUND_FRAME_BYTES: u64 = 16 * 1024 * 1024;
+/// Headroom reserved in an inline `readMediaAsset` JSON-RPC reply for the asset
+/// metadata (`prompt`, `revisedPrompt`, `lyrics`, `searchSuggestions`, `path`)
+/// and JSON-RPC framing around `"base64"`.
+const INLINE_REPLY_ENVELOPE_BYTES: u64 = 256 * 1024;
+/// Largest raw asset whose base64 (`4` bytes per `3`, exact with no padding
+/// when a multiple of `3`) plus envelope still fits [`LINK_INBOUND_FRAME_BYTES`].
+const MAX_INLINE_BYTES: u64 = (LINK_INBOUND_FRAME_BYTES - INLINE_REPLY_ENVELOPE_BYTES) / 4 * 3;
 const MAX_ID_CHARS: usize = 512;
 const PINNED: &str = "pinned";
 
@@ -124,7 +134,17 @@ fn extension_for(mime: &str) -> &'static str {
         "image/png" => "png",
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/svg+xml" => "svg",
         "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/ogg" => "ogg",
+        "audio/flac" => "flac",
+        "audio/aac" => "aac",
+        "audio/mp4" | "audio/x-m4a" => "m4a",
         _ => "bin",
     }
 }
@@ -152,7 +172,11 @@ fn str_field<'a>(entry: &'a Value, key: &str) -> &'a str {
 /// `organizedAssetFile`: the date folder is the local date of `new Date(Number(createdAt) || now)` in
 /// the zone Node's `Date` reads (`TZ`, else the OS zone).
 fn organized_asset_file(entry: &Value, now: i64) -> String {
-    let kind = if str_field(entry, "kind") == "video" { "videos" } else { "images" };
+    let kind = match str_field(entry, "kind") {
+        "video" => "videos",
+        "audio" => "audio",
+        _ => "images",
+    };
     let created = mixdog_js::to_number_of(entry.get("createdAt"));
     let created = if created.is_nan() || created == 0.0 { now as f64 } else { created };
     let date = mixdog_js::time::local_fields(created).map_or_else(|| "NaN-NaN-NaN".to_owned(), |d| format!("{}-{:02}-{:02}", d.year, d.month, d.day));
@@ -517,7 +541,28 @@ impl MediaStore {
         let start = offset.filter(|v| v.is_finite()).map_or(0, |v| v.trunc().max(0.0) as usize);
         let count = limit.filter(|v| v.is_finite() && *v != 0.0).map_or(60, |v| v.trunc().clamp(1.0, 200.0) as usize);
         let page: Vec<Value> = all.iter().skip(start).take(count).map(|e| (*e).clone()).collect();
-        Ok(json!({"total": all.len(), "assets": page}))
+        // What each kind holds on the same board, whatever kind this page shows.
+        let counts: Map<String, Value> = MEDIA_KINDS
+            .iter()
+            .map(|k| {
+                let held = assets.iter().filter(|e| str_field(e, "kind") == *k && (board_id.is_empty() || str_field(e, "boardId") == board_id)).count();
+                ((*k).to_owned(), json!(held))
+            })
+            .collect();
+        Ok(json!({"total": all.len(), "assets": page, "counts": counts}))
+    }
+
+    /// The original of a video or audio asset with its bytes, for a job that works from it. `None` when
+    /// the asset or its file is gone; a file past `max_bytes` is refused before it is read.
+    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+    pub fn read_original(&self, id: &str, max_bytes: u64) -> Result<Option<(Value, Vec<u8>)>, MediaError> {
+        let Some(Located::Readable(entry)) = self.locate_file(id)? else { return Ok(None) };
+        let path = PathBuf::from(str_field(&entry, "path"));
+        if fs::metadata(&path)?.len() > max_bytes {
+            return Err(MediaError::TooLarge);
+        }
+        let bytes = fs::read(&path)?;
+        Ok(Some((entry, bytes)))
     }
 
     pub(crate) fn get_asset(&self, id: &str) -> Result<Option<Value>, MediaError> {
@@ -528,6 +573,17 @@ impl MediaStore {
     pub fn find_asset_by_job_or_id(&self, id: &str) -> Result<Option<Value>, MediaError> {
         self.ensure_dirs()?;
         Ok(self.read_index()?.iter().find(|e| str_field(e, "jobId") == id || str_field(e, "id") == id).cloned())
+    }
+
+    /// Every asset the job `job_id` saved, in the order it made them. An empty id names no job.
+    pub fn assets_of_job(&self, job_id: &str) -> Result<Vec<Value>, MediaError> {
+        if job_id.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.ensure_dirs()?;
+        let mut made: Vec<Value> = self.read_index()?.iter().filter(|e| str_field(e, "jobId") == job_id).cloned().collect();
+        made.sort_by_key(|e| e.get("outputIndex").and_then(Value::as_u64).unwrap_or(0));
+        Ok(made)
     }
 
     /// Derived tile/detail renditions: a rebuildable cache beside the assets, never inside them.
@@ -696,6 +752,29 @@ impl MediaStore {
         Ok(json!({"total": assets.len(), "boards": rows}))
     }
 
+    pub fn list_boards_page(&self, limit: Option<f64>, offset: Option<f64>) -> Result<Value, MediaError> {
+        self.ensure_dirs()?;
+        let assets = self.read_index()?;
+        let mut boards = self.read_boards()?;
+        boards.sort_by(|a, b| {
+            b.get("createdAt").and_then(Value::as_f64).partial_cmp(&a.get("createdAt").and_then(Value::as_f64)).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let total = boards.len();
+        let start = offset.filter(|v| v.is_finite()).map_or(0, |v| v.trunc().max(0.0) as usize);
+        let count = limit.filter(|v| v.is_finite() && *v != 0.0).map_or(60, |v| v.trunc().clamp(1.0, 200.0) as usize);
+        let rows: Vec<Value> = boards
+            .iter()
+            .skip(start)
+            .take(count)
+            .map(|b| {
+                let id = str_field(b, "id");
+                json!({"id": id, "name": b.get("name"), "createdAt": b.get("createdAt"),
+                       "count": assets.iter().filter(|e| str_field(e, "boardId") == id).count()})
+            })
+            .collect();
+        Ok(json!({"total": total, "boards": rows}))
+    }
+
     fn board_name(name: Option<&Value>) -> Result<String, MediaError> {
         let name = name.and_then(Value::as_str).ok_or_else(|| invalid("board name must be a string"))?;
         let text = mixdog_js::slice_utf16(&mixdog_js::js_words(name).collect::<Vec<_>>().join(" "), 120);
@@ -815,7 +894,7 @@ impl MediaStore {
 
     fn kind_key(kind: Option<&Value>) -> Result<String, MediaError> {
         let key = text_of(kind);
-        if MEDIA_KINDS.contains(&key.as_str()) { Ok(key) } else { Err(invalid("kind must be one of image, video")) }
+        if MEDIA_KINDS.contains(&key.as_str()) { Ok(key) } else { Err(MediaError::Invalid(format!("kind must be one of {}", MEDIA_KINDS.join(", ")))) }
     }
 
     pub fn get_default(&self, kind: Option<&Value>) -> Value {
@@ -907,6 +986,20 @@ mod tests {
     }
 
     #[test]
+    fn a_job_finds_every_asset_it_saved_in_the_order_it_made_them() {
+        let (_d, s) = store();
+        let saved = |index: u64| {
+            let meta = Map::from_iter([("jobId".to_owned(), json!("job-1")), ("outputIndex".to_owned(), json!(index))]);
+            s.save_asset("image", "gemini", "m/1", "p", json!({}), "image/png", b"bytes", meta).unwrap()
+        };
+        let (second, first) = (saved(1), saved(0));
+        save(&s, "image");
+        let made: Vec<Value> = s.assets_of_job("job-1").unwrap().iter().map(|asset| asset["id"].clone()).collect();
+        assert_eq!(made, vec![first["id"].clone(), second["id"].clone()]);
+        assert!(s.assets_of_job("").unwrap().is_empty(), "an empty id names no job, not every asset saved without one");
+    }
+
+    #[test]
     fn a_file_is_readable_gone_or_special_and_only_the_readable_one_resolves() {
         let (_d, s) = store();
         let a = save(&s, "image");
@@ -934,6 +1027,28 @@ mod tests {
         let read = s.read_asset(str_field(&a, "id")).unwrap().unwrap();
         assert_eq!(read["base64"], "Ynl0ZXM=");
         assert!(s.read_asset("missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn inline_read_rejects_assets_that_exceed_the_link_frame_cap_as_too_large() {
+        let (_d, s) = store();
+        let a = save(&s, "video");
+        let id = str_field(&a, "id");
+        let path = s.asset_path(id).unwrap().unwrap();
+
+        // 12 MiB raw encodes to 16 MiB of base64 alone, which cannot fit a 16 MiB JSON-RPC frame.
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(12 * 1024 * 1024).unwrap();
+        let err = s.read_asset(id).unwrap_err();
+        assert!(matches!(err, MediaError::TooLarge));
+        assert_eq!(err.code(), "MEDIA_ASSET_TOO_LARGE");
+        assert!(s.resolve_file(id).unwrap().is_some(), "oversized assets stay reachable on the file route");
+
+        // Tightest raw bound for LINK_INBOUND_FRAME_BYTES minus INLINE_REPLY_ENVELOPE_BYTES.
+        file.set_len(MAX_INLINE_BYTES + 1).unwrap();
+        assert!(matches!(s.read_asset(id), Err(MediaError::TooLarge)));
+        assert!(MAX_INLINE_BYTES.div_ceil(3) * 4 + INLINE_REPLY_ENVELOPE_BYTES <= LINK_INBOUND_FRAME_BYTES);
+        assert!((MAX_INLINE_BYTES + 1).div_ceil(3) * 4 + INLINE_REPLY_ENVELOPE_BYTES > LINK_INBOUND_FRAME_BYTES);
     }
 
     #[test]
@@ -994,7 +1109,9 @@ mod tests {
         s.set_pin(&json!({"kind": "video", "lane": ""})).unwrap();
         assert_eq!(s.get_pins()["video"], Value::Null);
         assert_eq!(s.get_default(Some(&json!("image")))["model"], "m");
-        assert!(s.set_default(&json!({"kind": "audio", "lane": "x"})).is_err());
+        assert!(s.set_default(&json!({"kind": "3d", "lane": "x"})).is_err());
+        s.set_pin(&json!({"kind": "audio", "lane": "gemini", "model": "gemini-3.8-flash-tts"})).unwrap();
+        assert_eq!(s.get_pins()["audio"]["model"], "gemini-3.8-flash-tts");
     }
 
     #[test]
@@ -1141,7 +1258,7 @@ mod tests {
         assert_eq!(fs::read(&orphans[0]).unwrap(), b"bytes");
         // The next process reads the index whole; the orphan is not in it.
         let next = MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io);
-        assert_eq!(next.list_assets(None, None, None, "").unwrap(), json!({"total": 1, "assets": [kept]}));
+        assert_eq!(next.list_assets(None, None, None, "").unwrap(), json!({"total": 1, "assets": [kept], "counts": {"image": 1, "video": 0, "audio": 0}}));
         assert!(!fs::read_dir(&next.dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".corrupt-")), "nothing was set aside");
     }
 

@@ -6,6 +6,7 @@ import { ErrorNotice } from './ErrorNotice';
 import { MxIcon } from './MxIcon';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { usePhoneSheet } from './phone-sheet';
 import { useSurfaceActive } from './surface-activity';
 import { skillTitle, type ComposerSkill } from './composer-skill';
 import { cachedSkillCatalog, refreshSkillCatalog } from './composer-skill-mentions';
@@ -143,11 +144,14 @@ function renderComposerAddMenuPanel({
   room,
   simple,
   clipboardImage,
+  sheet,
 }: {
   /** Agent mode: attachments (and, in a room, "Call an agent") only. */
   simple: boolean;
   /** The phone's clipboard holds an image. */
   clipboardImage: boolean;
+  /** A phone's bottom sheet (ComposerPalette `sheet`). */
+  sheet: boolean;
   anchor: RefObject<HTMLElement | null>;
   panel: RefObject<HTMLDivElement | null>;
   id: string;
@@ -172,6 +176,7 @@ function renderComposerAddMenuPanel({
       label={t('Add to message')}
       role="menu"
       className="composer-add-menu"
+      sheet={sheet}
     >
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the menu panel wrapper only routes arrow-key focus between its menuitems */}
       <div onKeyDown={(event) => moveComposerAddMenuFocus(event, panel)}>
@@ -328,6 +333,7 @@ export const ComposerAddMenu = React.memo(function ComposerAddMenu({
     trigger.current?.focus();
   };
   useMobileBack(open, () => setOpen(false));
+  const sheet = usePhoneSheet(open, () => setOpen(false));
   useComposerAddMenuDismiss({ open, panel, trigger, close, setOpen });
   useEffect(() => {
     if (disabled) setOpen(false);
@@ -372,6 +378,7 @@ export const ComposerAddMenu = React.memo(function ComposerAddMenu({
           onMore,
           simple,
           clipboardImage,
+          sheet,
           room:
             roomMembers && onAskMember
               ? { members: roomMembers, open: askOpen, setOpen: setAskOpen, onAsk: onAskMember }

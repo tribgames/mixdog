@@ -1,4 +1,4 @@
-import { ChevronRight, RefreshCw, Search, Star, X } from 'lucide-react';
+import { ChevronRight, RefreshCw, Search, Star } from 'lucide-react';
 import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import type { DesktopModelOption } from '../../shared/contract';
@@ -35,6 +35,7 @@ import {
 import { modelDisplayName } from '../provider-display';
 import { record } from '../record-utils';
 import { ActionButton, Group, ListEmpty } from './capability-controls';
+import { DialogCloseGlyphs } from '../ui/primitives';
 import { sectionLoaded, type PanelContext, type RecordValue } from './capability-data';
 import { providerPageOrder } from './custom-provider-section';
 import { emptyStateHost } from '../empty-state-host';
@@ -398,7 +399,7 @@ export function ModelManagementCard({
             <h3 id={titleId}>{provider.name}</h3>
           </div>
           <button type="button" aria-label={t('Close')} data-settings-nested-close disabled={saving} onClick={onClose}>
-            <X size={16} aria-hidden="true" />
+            <DialogCloseGlyphs />
           </button>
         </header>
         <div className="model-mgmt-dialog-body">

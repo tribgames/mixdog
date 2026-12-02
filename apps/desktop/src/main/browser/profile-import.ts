@@ -35,6 +35,7 @@ import {
 import { CookieAutoImportStateStore, type AutoCookieImportOutcome } from './profile-import-auto';
 import { type BrowserHistoryEntry, importChromeHistory } from './profile-import-history';
 import { requireSensitiveImportApproval } from './profile-import-approval';
+import type { DesktopBrowserImportUnsupportedReason } from '../../shared/contract-browser';
 export type { BrowserImportCookie } from './profile-import-cookies';
 export type { BrowserHistoryEntry } from './profile-import-history';
 export { prepareChromeForImport } from './profile-import-chrome-close';
@@ -65,8 +66,8 @@ export interface BrowserImportSource {
   name: string;
   profiles: BrowserImportProfile[];
   supports: Record<BrowserImportItem, boolean>;
-  supportReasons?: Partial<Record<BrowserImportItem, string>>;
-  passwordSupportReason?: string;
+  supportReasons?: Partial<Record<BrowserImportItem, DesktopBrowserImportUnsupportedReason>>;
+  passwordSupportReason?: DesktopBrowserImportUnsupportedReason;
 }
 
 export interface BrowserImportRequest {
@@ -356,11 +357,11 @@ export class BrowserProfileImportService {
     ]);
     const passwordSupport = Boolean(passwordImporter && safeStorage.isEncryptionAvailable());
     const cookieSupport = Boolean(cookieImporter);
-    let passwordSupportReason: string | undefined;
-    if (!passwordImporter) passwordSupportReason = 'The native password importer is not installed in this build.';
-    else if (!safeStorage.isEncryptionAvailable()) passwordSupportReason = 'Credential encryption is unavailable.';
-    const cookieSupportReason = !cookieImporter
-      ? 'The native cookie importer is not installed in this build.'
+    let passwordSupportReason: DesktopBrowserImportUnsupportedReason | undefined;
+    if (!passwordImporter) passwordSupportReason = 'password-importer-missing';
+    else if (!safeStorage.isEncryptionAvailable()) passwordSupportReason = 'credential-encryption-unavailable';
+    const cookieSupportReason: DesktopBrowserImportUnsupportedReason | undefined = !cookieImporter
+      ? 'cookie-importer-missing'
       : undefined;
     return [
       {

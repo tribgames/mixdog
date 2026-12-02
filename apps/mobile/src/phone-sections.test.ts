@@ -427,3 +427,197 @@ test('a released replay that finishes late is cleaned up, and replay errors are 
   await api.call('fs/unwatch', { watchId: 'y' });
   stop();
 });
+
+test('scoped section feeds fold notifications into the section store, survive appSnapshot, replay on reconnect/handover, and handle absent', async () => {
+  const a = client('a');
+  const b = client('b');
+  const phone = boot(a);
+  const api = sections(phone);
+  const rendered = createSectionStore(api);
+  await rendered.ready();
+
+  // Subscribing to `media:jobs` folds `feed/snapshot` (with `fromSnapshot`) and live `media/job/updated` frames.
+  assert.deepEqual(await api.call('feed/subscribe', { feedId: 'media:jobs' }), { absent: false });
+  a.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:jobs', epoch: 'e1', seq: 1 },
+      params: {
+        feedId: 'media:jobs',
+        state: {
+          sections: [
+            {
+              section: 'mediaJobs',
+              key: 'job-old',
+              revision: 1,
+              value: { id: 'job-old', status: 'failed', error: 'old' },
+            },
+          ],
+        },
+      },
+    },
+  });
+  assert.equal(rendered.get('mediaJobs', 'job-old')?.fromSnapshot, true);
+  a.emit({
+    type: 'notification',
+    notification: {
+      method: 'media/job/updated',
+      feed: { id: 'media:jobs', epoch: 'e1', seq: 2 },
+      params: {
+        section: 'mediaJobs',
+        key: 'job-live',
+        revision: 1,
+        value: { id: 'job-live', status: 'running', progress: 40 },
+      },
+    },
+  });
+  assert.deepEqual(rendered.get('mediaJobs', 'job-live')?.value, { id: 'job-live', status: 'running', progress: 40 });
+  assert.equal(rendered.get('mediaJobs', 'job-live')?.fromSnapshot, undefined);
+
+  // An appSnapshot replace keeps held scoped entries intact.
+  a.change({ type: 'appSnapshot' });
+  assert.deepEqual(rendered.get('mediaJobs', 'job-live')?.value, { id: 'job-live', status: 'running', progress: 40 });
+  assert.ok((await api.snapshot()).entries.some((e) => e.section === 'mediaJobs' && e.key === 'job-live'));
+
+  // Reconnect replays `media:jobs`.
+  a.statusTo('reconnecting');
+  a.statusTo('ready');
+  await flush();
+  assert.equal(
+    a.calls.filter((c) => c.method === 'feed/subscribe' && c.params.feedId === 'media:jobs').length,
+    2,
+    'reconnect replays scoped feed'
+  );
+
+  // Client handover replays `media:jobs` on the replacement client and folds its snapshot.
+  phone.replace(b);
+  await flush();
+  assert.equal(
+    b.calls.filter((c) => c.method === 'feed/subscribe' && c.params.feedId === 'media:jobs').length,
+    1,
+    'handover replays scoped feed on replacement client'
+  );
+  b.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:jobs', epoch: 'e2', seq: 1 },
+      params: {
+        feedId: 'media:jobs',
+        state: {
+          sections: [
+            {
+              section: 'mediaJobs',
+              key: 'job-live',
+              revision: 2,
+              value: { id: 'job-live', status: 'done', progress: 100 },
+            },
+          ],
+        },
+      },
+    },
+  });
+  assert.equal(rendered.get('mediaJobs', 'job-old'), undefined, 'snapshot diff evicts stale entries');
+  assert.deepEqual(rendered.get('mediaJobs', 'job-live')?.value, { id: 'job-live', status: 'done', progress: 100 });
+
+  // Absent feed returns `{ absent: true }` without leaving a watch behind.
+  const absentError = Object.assign(new Error('invalid params'), {
+    detail: { kind: 'rpc', data: { reason: 'invalidParams' } },
+  });
+  b.answer = async (method, params) => {
+    if (method === 'feed/subscribe' && params.feedId === 'media:missing') throw absentError;
+    return { ok: true };
+  };
+  assert.deepEqual(await api.call('feed/subscribe', { feedId: 'media:missing' }), { absent: true });
+
+  // Unsubscribing drops held entries and releases observers.
+  await api.call('feed/unsubscribe', { feedId: 'media:jobs' });
+  assert.equal(rendered.get('mediaJobs', 'job-live'), undefined);
+  rendered.dispose();
+  assert.equal(b.events.size + b.changes.size + phone.listeners.size, 0);
+});
+
+test('phone scoped feeds preserve keys still held by another feed and signal snapshot/absent across handover', async () => {
+  const a = client('a');
+  const b = client('b');
+  const phone = boot(a);
+  const api = sections(phone);
+  const rendered = createSectionStore(api);
+  await rendered.ready();
+  const pushes: any[] = [];
+  const stopPushes = api.subscribe((p) => pushes.push(p));
+
+  assert.deepEqual(await api.call('feed/subscribe', { feedId: 'media:jobs' }), { absent: false });
+  assert.deepEqual(await api.call('feed/subscribe', { feedId: 'media:j1' }), { absent: false });
+
+  a.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:jobs', epoch: 'e1', seq: 1 },
+      params: {
+        feedId: 'media:jobs',
+        state: {
+          sections: [{ section: 'mediaJobs', key: 'j1', revision: 2, value: { id: 'j1', status: 'running' } }],
+        },
+      },
+    },
+  });
+  assert.deepEqual(pushes.at(-1)?.scopedFeed, { feedId: 'media:jobs', event: 'snapshot' });
+
+  a.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:j1', epoch: 'e1', seq: 1 },
+      params: {
+        feedId: 'media:j1',
+        state: {
+          sections: [{ section: 'mediaJobs', key: 'j1', revision: 1, value: { id: 'j1', status: 'queued' } }],
+        },
+      },
+    },
+  });
+
+  // Unsubscribing media:j1 must NOT remove j1 from the store while media:jobs still holds it.
+  await api.call('feed/unsubscribe', { feedId: 'media:j1' });
+  assert.deepEqual(rendered.get('mediaJobs', 'j1')?.value, { id: 'j1', status: 'running' });
+
+  // Empty snapshot evicts j1 and still emits the snapshot signal.
+  a.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:jobs', epoch: 'e1', seq: 2 },
+      params: { feedId: 'media:jobs', state: { sections: [] } },
+    },
+  });
+  assert.equal(rendered.get('mediaJobs', 'j1'), undefined);
+  assert.deepEqual(pushes.at(-1)?.scopedFeed, { feedId: 'media:jobs', event: 'snapshot' });
+
+  // Handover to an older core where replayed media:jobs is absent must emit scopedFeed absent even with empty held map.
+  const absentError = Object.assign(new Error('invalid params'), {
+    detail: { kind: 'rpc', data: { reason: 'invalidParams' } },
+  });
+  b.answer = async (method, params) => {
+    if (method === 'feed/subscribe' && params.feedId === 'media:jobs') throw absentError;
+    return { ok: true };
+  };
+  phone.replace(b);
+  await flush();
+  assert.ok(
+    pushes.some((p) => p.kind === 'sections' && p.scopedFeed?.feedId === 'media:jobs' && p.scopedFeed?.event === 'reset'),
+    'handover emits reset before replaying media:jobs'
+  );
+  assert.ok(
+    pushes.some(
+      (p) => p.kind === 'sections' && p.scopedFeed?.feedId === 'media:jobs' && p.scopedFeed?.event === 'absent'
+    ),
+    'replayed media:jobs answered absent emits absent signal even when held is empty'
+  );
+
+  stopPushes();
+  rendered.dispose();
+  assert.equal(b.events.size + b.changes.size + phone.listeners.size, 0);
+});

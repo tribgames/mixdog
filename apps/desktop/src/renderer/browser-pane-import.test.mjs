@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import React, { act, useState } from 'react';
@@ -170,8 +171,8 @@ function chromeSource({ passwords = false, cookies = true, history = false } = {
     profiles: [{ id: 'Default', name: '길동', accountEmail: 'owner@example.test' }],
     supports: { passwords, cookies, history },
     supportReasons: {
-      ...(!passwords ? { passwords: 'Password import unavailable in this build.' } : {}),
-      ...(!cookies ? { cookies: 'Cookie import unavailable in this build.' } : {}),
+      ...(!passwords ? { passwords: 'password-importer-missing' } : {}),
+      ...(!cookies ? { cookies: 'cookie-importer-missing' } : {}),
     },
   };
 }
@@ -228,6 +229,31 @@ test('over Settings, a failed kind is named with its reason and the kinds that w
   } finally {
     await act(async () => view.root.unmount());
     view.host.remove();
+  }
+});
+
+test("a kind this build cannot import says why in the UI's language", async () => {
+  const { default: i18n } = await import('./i18n.ts');
+  const ko = JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'));
+  i18n.addResourceBundle('ko', 'translation', ko);
+  await i18n.changeLanguage('ko');
+  const view = renderDialog({
+    browserProfileImportSources: async () => [chromeSource({ passwords: false, cookies: false, history: true })],
+    onBrowserProfileImportProgress: () => () => {},
+  });
+  try {
+    await view.render();
+    const reasons = [...view.host.querySelectorAll('.browser-import-item.is-disabled small')].map(
+      (node) => node.textContent
+    );
+    assert.deepEqual(reasons, [
+      ko['This build cannot import saved passwords.'],
+      ko['This build cannot import cookies.'],
+    ]);
+  } finally {
+    await act(async () => view.root.unmount());
+    view.host.remove();
+    await i18n.changeLanguage('en');
   }
 });
 
@@ -394,7 +420,7 @@ test('import dialog closes with Escape and restores the trigger focus', async ()
     trigger.focus();
     await act(async () => trigger.click());
     assert.ok(document.querySelector('[role="dialog"]'));
-    assert.match(document.querySelector('[role="dialog"]').textContent, /Cookie import unavailable in this build/);
+    assert.match(document.querySelector('[role="dialog"]').textContent, /This build cannot import cookies\./);
 
     await act(async () => {
       document.dispatchEvent(

@@ -238,6 +238,29 @@
   .mixdog-settings-v2 :is(.mixdog-settings__row, .settings-form-row, .settings-resource) {
     grid-template-columns: minmax(0, 1fr) var(--settings-narrow-value-column);
   }
+  /* Two time pickers, or the volume slider with its figure and test button,
+     outgrow that column: they take the line under the label. */
+  .mixdog-settings-v2
+    .mixdog-settings__row:has(> .notification-volume-control, > .settings-row-control > .notif-times) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 8px;
+  }
+  .mixdog-settings-v2 .notification-volume-control {
+    justify-content: flex-start;
+  }
+  .mixdog-settings-v2 .notification-volume-control > :is(output, .settings-action) {
+    flex: none;
+    white-space: nowrap;
+  }
+  .mixdog-settings-v2 .notif-times {
+    display: flex;
+    width: 100%;
+  }
+  .mixdog-settings-v2 .notif-times > .settings-select.mx-select-root {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+  }
 }
 .mixdog-settings-v2 .settings-form-controls,
 .mixdog-settings-v2 .settings-resource-control {

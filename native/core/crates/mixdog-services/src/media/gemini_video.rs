@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
 use mixdog_js::value_to_string;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
@@ -13,6 +14,7 @@ use super::adapter_http::JsonPost;
 use super::download::{AdapterError, Limits, PublicFetch, download_gemini_media, parse_json_body};
 use super::gemini_image::encode_uri_component;
 use super::image_api::truthy;
+use super::jobs::MediaClip;
 use super::lanes::LaneError;
 use super::references::{References, Target, key_account};
 use super::upstream::{decode_base64_media, upstream_error};
@@ -58,7 +60,32 @@ fn key_headers(key: &str) -> Vec<(String, String)> {
     vec![("Content-Type".to_owned(), "application/json".to_owned()), ("x-goog-api-key".to_owned(), key.to_owned())]
 }
 
+/// Omni's task for its pictures. None is text-to-video and one is the first frame; references keep
+/// their subjects without fixing a frame. Two pictures as a first and a last frame, or several left
+/// unnamed, carry no task: the model reads their roles from the prompt, as Omni advises.
 #[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
+fn omni_task(mode: &str, pictures: usize) -> Result<Option<&'static str>, AdapterError> {
+    match (mode, pictures) {
+        (_, 0) => Ok(Some("text_to_video")),
+        ("references", _) => Ok(Some("reference_to_video")),
+        (_, 1) => Ok(Some("image_to_video")),
+        ("first_last_frame", given) if given > 2 => Err(LaneError {
+            message: format!("A first and a last frame take one or two images; {given} were given. Remove {} and try again.", given - 2),
+            code: "MEDIA_TOO_MANY_REFERENCES",
+            status: 400,
+        }
+        .into()),
+        _ => Ok(None),
+    }
+}
+
+/// One clip as an Interactions input part.
+fn clip_part(clip: &MediaClip) -> Value {
+    json!({ "type": "video", "data": base64::engine::general_purpose::STANDARD.encode(&clip.bytes), "mime_type": clip.mime })
+}
+
+#[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
+#[allow(clippy::too_many_arguments, reason = "the adapter's own parameters, one per field of the call")]
 async fn via_omni(
     http: &dyn JsonPost,
     key: &str,
@@ -66,25 +93,68 @@ async fn via_omni(
     prompt: &str,
     options: &Value,
     references: &References,
+    clips: &[MediaClip],
     cancel: &CancellationToken,
 ) -> Result<GeminiVideo, AdapterError> {
     let (endpoint, account) = (format!("{BASE_URL}/interactions"), key_account(key));
+    // An edit or an extension reworks its one video; otherwise the clips are reference videos.
+    let operation = options.get("videoOperation").and_then(Value::as_str).filter(|operation| matches!(*operation, "edit" | "extend"));
+    // How the pictures are used is settled before any is read.
+    let mode = options.get("referenceMode").and_then(Value::as_str).unwrap_or("");
+    let task = match operation {
+        Some(operation) => Some(operation),
+        None if !clips.is_empty() => Some("reference_to_video"),
+        None => omni_task(mode, references.len())?,
+    };
+    let wanted = mixdog_js::to_number_of(options.get("duration"));
+    let first_last = operation.is_none() && references.len() == 2 && mode != "references";
+    if first_last && wanted.is_finite() && wanted.trunc() > 10.0 {
+        return Err(media("Gemini Omni supports up to 10 seconds between a first and a last frame.".to_owned(), "MEDIA_OPTION_UNSUPPORTED", 400));
+    }
+    let seconds = (wanted.is_finite() && wanted > 0.0).then(|| {
+        // Clips run 3 to 15 seconds; extensions up to ten.
+        let longest = if operation == Some("extend") { 10.0 } else { 15.0 };
+        wanted.trunc().clamp(3.0, longest) as i64
+    });
+    // A clip longer than ten seconds follows one reference video; a shorter one up to three.
+    if operation.is_none() && clips.len() > 1 && seconds.unwrap_or(10) > 10 {
+        return Err(LaneError {
+            message: format!("A clip longer than 10 seconds follows one reference video; {} were given.", clips.len()),
+            code: "MEDIA_TOO_MANY_REFERENCES",
+            status: 400,
+        }
+        .into());
+    }
     let references = references.prepare(&Target { endpoint: &endpoint, account: &account, model, operation: "video-omni" }).await?;
-    // Omni takes a multimodal input array; a reference image switches the task from
-    // text-to-video to image-to-video.
-    let input = if references.is_empty() {
+    // Omni takes a multimodal input array: the videos, the pictures in order, then the prompt.
+    let input = if references.is_empty() && clips.is_empty() {
         json!(prompt)
     } else {
-        let mut parts: Vec<Value> = references.iter().map(|r| json!({ "type": "image", "data": r.base64(), "mime_type": r.mime() })).collect();
+        let mut parts: Vec<Value> = clips.iter().map(clip_part).collect();
+        parts.extend(references.iter().map(|r| json!({ "type": "image", "data": r.base64(), "mime_type": r.mime() })));
         parts.push(json!({ "type": "text", "text": prompt }));
         Value::Array(parts)
     };
-    let body = json!({
-        "model": model,
-        "input": input,
-        "response_format": { "type": "video", "aspect_ratio": aspect_for(options) },
-        "generation_config": { "video_config": { "task": if references.is_empty() { "text_to_video" } else { "image_to_video" } } },
-    });
+    let mut format = Map::new();
+    format.insert("type".into(), json!("video"));
+    // An edit or an extension keeps its video's shape.
+    if operation.is_none() {
+        format.insert("aspect_ratio".into(), json!(aspect_for(options)));
+        if let Some(resolution) = options.get("resolution").and_then(Value::as_str).filter(|r| matches!(*r, "360p" | "720p" | "1080p" | "4k")) {
+            format.insert("resolution".into(), json!(resolution));
+        }
+    }
+    if let Some(seconds) = seconds.filter(|_| operation != Some("edit")) {
+        format.insert("duration".into(), json!(format!("{seconds}s")));
+    }
+    let mut body = Map::new();
+    body.insert("model".into(), json!(model));
+    body.insert("input".into(), input);
+    body.insert("response_format".into(), Value::Object(format));
+    if let Some(task) = task {
+        body.insert("generation_config".into(), json!({ "video_config": { "task": task } }));
+    }
+    let body = Value::Object(body);
     let reply = http.post(&format!("{BASE_URL}/interactions"), &key_headers(key), &body, OMNI_TIMEOUT, cancel).await.map_err(plain)?;
     if !is_ok(reply.status) {
         return Err(upstream_error("Gemini Omni video", reply.status, &reply.body).into());
@@ -134,6 +204,12 @@ async fn via_veo(
         }
         .into());
     }
+    let resolution = if truthy(options.get("resolution")) { options.get("resolution").map(value_to_string).unwrap_or_default() } else { String::new() };
+    let wanted = mixdog_js::to_number_of(options.get("duration"));
+    let duration = if wanted.is_nan() { 0 } else { wanted.trunc() as i64 };
+    if resolution == "1080p" && [4, 6].contains(&duration) {
+        return Err(media("Veo at 1080p requires an 8-second clip.".to_owned(), "MEDIA_OPTION_UNSUPPORTED", 400));
+    }
     let (endpoint, account) = (format!("{BASE_URL}/models/{}:predictLongRunning", encode_uri_component(model)), key_account(key));
     let references = references.prepare(&Target { endpoint: &endpoint, account: &account, model, operation: "video-seed" }).await?;
     let headers = key_headers(key);
@@ -145,14 +221,11 @@ async fn via_veo(
     if let Some(seed) = references.first() {
         instance.insert("image".into(), json!({ "bytesBase64Encoded": seed.base64(), "mimeType": seed.mime() }));
     }
-    let resolution = if truthy(options.get("resolution")) { options.get("resolution").map(value_to_string).unwrap_or_default() } else { String::new() };
     if resolution == "720p" || resolution == "1080p" {
         parameters.insert("resolution".into(), json!(resolution));
     }
     // Veo takes discrete clip lengths; anything else is rejected upstream, so an out-of-contract
     // value is dropped rather than forwarded.
-    let wanted = mixdog_js::to_number_of(options.get("duration"));
-    let duration = if wanted.is_nan() { 0 } else { wanted.trunc() as i64 };
     if [4, 6, 8].contains(&duration) {
         parameters.insert("durationSeconds".into(), json!(duration));
     }
@@ -246,12 +319,100 @@ pub async fn generate_video(
     prompt: &str,
     options: &Value,
     references: &References,
+    clips: &[MediaClip],
     cancel: &CancellationToken,
     on_progress: &(dyn Fn(f64) + Send + Sync),
 ) -> Result<GeminiVideo, AdapterError> {
     if model.to_lowercase().contains("omni") {
-        via_omni(http, key, model, prompt, options, references, cancel).await
+        via_omni(http, key, model, prompt, options, references, clips, cancel).await
     } else {
         via_veo(http, public, pacer, key, model, prompt, options, references, cancel, on_progress).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_trait::async_trait;
+
+    use super::*;
+    use crate::media::adapter_http::{BytesReply, PostReply};
+    use crate::media::catalog_fetch::HttpFailure;
+    use crate::media::download::PublicResponse;
+    use crate::media::references::Reference;
+
+    struct NoHttp;
+
+    #[async_trait]
+    impl JsonPost for NoHttp {
+        async fn post(&self, _: &str, _: &[(String, String)], _: &Value, _: Duration, _: &CancellationToken) -> Result<PostReply, HttpFailure> {
+            unreachable!("no request should be sent")
+        }
+        async fn post_for_bytes(&self, _: &str, _: &[(String, String)], _: &Value, _: Duration, _: &CancellationToken) -> Result<BytesReply, HttpFailure> {
+            unreachable!()
+        }
+        async fn get(&self, _: &str, _: &[(String, String)], _: Duration, _: &CancellationToken) -> Result<PostReply, HttpFailure> {
+            unreachable!()
+        }
+    }
+
+    struct NoPublic;
+
+    #[async_trait]
+    impl PublicFetch for NoPublic {
+        async fn get(&self, _: &str, _: &[(String, String)], _: &CancellationToken) -> Result<Box<dyn PublicResponse>, AdapterError> {
+            unreachable!()
+        }
+    }
+
+    struct NoPacer;
+
+    #[async_trait]
+    impl Pacer for NoPacer {
+        fn now(&self) -> i64 {
+            0
+        }
+        async fn sleep(&self, _: u64) {}
+    }
+
+    #[tokio::test]
+    async fn veo_1080p_and_omni_first_last_frame_reject_unsupported_durations() {
+        let cancel = CancellationToken::new();
+        let none = References::new(Vec::new(), 1);
+        for seconds in [4, 6] {
+            let err = generate_video(
+                &NoHttp,
+                &NoPublic,
+                &NoPacer,
+                "gk",
+                "veo-3.1",
+                "wave",
+                &json!({"resolution": "1080p", "duration": seconds}),
+                &none,
+                &[],
+                &cancel,
+                &|_| {},
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code.as_deref(), Some("MEDIA_OPTION_UNSUPPORTED"));
+        }
+
+        let two = References::new(vec![Reference::base64("AAAA"), Reference::base64("AAAB")], 6);
+        let err = generate_video(
+            &NoHttp,
+            &NoPublic,
+            &NoPacer,
+            "gk",
+            "gemini-omni-1.2-flash",
+            "wave",
+            &json!({"referenceMode": "first_last_frame", "duration": 15}),
+            &two,
+            &[],
+            &cancel,
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("MEDIA_OPTION_UNSUPPORTED"));
     }
 }

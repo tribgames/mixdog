@@ -9165,6 +9165,18 @@
       ],
       "type": "object"
     },
+    "MediaGetDreaminaConnectorParams": {
+      "description": "Params of `media/getDreaminaConnector`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "MediaGetMediaDefaultParams": {
       "description": "Params of `media/getMediaDefault`.",
       "properties": {
@@ -9211,6 +9223,22 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "MediaGetMediaPriceParams": {
+      "description": "Params of `media/getMediaPrice`.",
+      "properties": {
+        "input": true,
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
       "type": "object"
     },
     "MediaListMediaAssetsParams": {
@@ -9358,6 +9386,27 @@
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "MediaSetDreaminaConnectorParams": {
+      "additionalProperties": false,
+      "description": "Params of `media/setDreaminaConnector`.",
+      "properties": {
+        "input": true,
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input",
+        "opId"
       ],
       "type": "object"
     },
@@ -26352,6 +26401,12 @@
       },
       "result": true
     },
+    "media/getDreaminaConnector": {
+      "params": {
+        "$ref": "#/definitions/MediaGetDreaminaConnectorParams"
+      },
+      "result": true
+    },
     "media/getMediaDefault": {
       "params": {
         "$ref": "#/definitions/MediaGetMediaDefaultParams"
@@ -26367,6 +26422,12 @@
     "media/getMediaPins": {
       "params": {
         "$ref": "#/definitions/MediaGetMediaPinsParams"
+      },
+      "result": true
+    },
+    "media/getMediaPrice": {
+      "params": {
+        "$ref": "#/definitions/MediaGetMediaPriceParams"
       },
       "result": true
     },
@@ -26415,6 +26476,12 @@
     "media/resolveMediaFile": {
       "params": {
         "$ref": "#/definitions/MediaResolveMediaFileParams"
+      },
+      "result": true
+    },
+    "media/setDreaminaConnector": {
+      "params": {
+        "$ref": "#/definitions/MediaSetDreaminaConnectorParams"
       },
       "result": true
     },

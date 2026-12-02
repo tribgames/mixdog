@@ -1941,6 +1941,14 @@
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
+/* A phone shows the actions at rest (07-mobile-chrome.css): there they take
+   their own place at the row's end, so the title ellipsizes before the CI
+   and checked-out marks instead of the actions covering them. */
+html[data-mixdog-mobile-tabs] .dock-pr-row-actions {
+  position: static;
+  padding-left: 0;
+  background: none;
+}
 /* Loading + empty states are the shared .mx-empty-state (18-surface-states.css). */
 .dock-pr-empty {
   color: var(--mx-text-muted);

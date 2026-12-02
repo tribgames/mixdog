@@ -4,7 +4,12 @@ import { type ReactNode, useState } from 'react';
 import { describeError, safeErrorDetails } from '../../../../packages/protocol-client/src/rows/error-presentation.mjs';
 import { codedErrorCode, displayErrorMessage, withoutErrorTrailer } from '../shared/coded-error';
 import { t } from './i18n';
-import { localizeErrorCopy, localizeErrorRecovery, localizeToolSurfaceError } from './error-notice-copy';
+import {
+  localizeDreaminaCreditLimitError,
+  localizeErrorCopy,
+  localizeErrorRecovery,
+  localizeToolSurfaceError,
+} from './error-notice-copy';
 import { localizeOAuthFailure } from './oauth-failure-copy';
 import { WordedError } from './worded-error';
 
@@ -66,7 +71,11 @@ export function errorSummary(reason: unknown): string {
 /** A classified failure's line in the UI language; '' for an unclassified one. */
 export function errorWording(reason: unknown): string {
   const { kind, summary, details } = describeError(withoutErrorTrailer(reason));
-  const localized = localizeToolSurfaceError(details)?.summary ?? localizeOAuthFailure(details)?.summary;
+  const creditLimit = localizeDreaminaCreditLimitError(details);
+  const localized =
+    localizeToolSurfaceError(details)?.summary ??
+    localizeOAuthFailure(details)?.summary ??
+    (creditLimit ? `${creditLimit.summary} ${creditLimit.recovery}` : undefined);
   if (localized) return localized;
   return kind === 'unknown' ? '' : localizeErrorCopy(summary);
 }
@@ -228,6 +237,8 @@ function presentReasons(
   const toolSurface = localizeToolSurfaceError(latest.details);
   // A coded provider sign-in failure states its cause and remedy in the UI language.
   const oauthFailure = localizeOAuthFailure(latest.details);
+  // A Dreamina per-run credit limit refusal states its limit and remedy in the UI language.
+  const dreaminaCreditLimit = localizeDreaminaCreditLimitError(latest.details);
   // A coded refusal from the app's own host (room, schedule, file…) is worded for the user.
   const refusal = codedErrorCode(reasons.at(-1)) ? errorMessageText(reasons.at(-1)) : '';
   const headline = summaryOverride || refusal;
@@ -237,12 +248,19 @@ function presentReasons(
     headline ||
     toolSurface?.summary ||
     oauthFailure?.summary ||
+    dreaminaCreditLimit?.summary ||
     failedAction ||
     named ||
     localizeErrorCopy(latest.summary);
-  const recovery = headline
-    ? (recoveryOverride ?? '')
-    : toolSurface?.recovery || oauthFailure?.recovery || localizeErrorRecovery(latest);
+  const recovery =
+    recoveryOverride !== undefined
+      ? recoveryOverride
+      : headline
+        ? ''
+        : toolSurface?.recovery ||
+          oauthFailure?.recovery ||
+          dreaminaCreditLimit?.recovery ||
+          localizeErrorRecovery(latest);
   const details = reasons
     .slice(-50)
     .map((reason) => {
@@ -251,10 +269,18 @@ function presentReasons(
     })
     .filter(Boolean);
   // A caller's own headline, or a type whose body explains more than its headline.
-  const explains = Boolean(headline || toolSurface || oauthFailure || failedAction || latest.showDetails);
+  const explains = Boolean(
+    headline || toolSurface || oauthFailure || failedAction || (!dreaminaCreditLimit && latest.showDetails)
+  );
   const hasDetails = explains && (details.length > 1 || Boolean(details[0] && details[0] !== summary));
   // Only a classified failure knows whether retrying helps; others keep their role's mark.
-  const severity = headline || latest.kind === 'unknown' ? undefined : String(latest.severity);
+  const severity = headline
+    ? undefined
+    : dreaminaCreditLimit
+      ? 'action'
+      : latest.kind === 'unknown'
+        ? undefined
+        : String(latest.severity);
   return { summary, recovery, details, hasDetails, severity };
 }
 

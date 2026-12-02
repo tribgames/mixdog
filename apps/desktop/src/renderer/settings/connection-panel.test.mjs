@@ -998,9 +998,9 @@ test('a phone’s Connection panel lists its recent connection waits, each copya
   assert.equal(blocks.length, 2);
   assert.match(
     blocks[0],
-    /^redial \(network changed\) · \d\d:\d\d:\d\d · total \d+ms\ndial \+\d+ms \(\d+\) · open \+\d+ms \(\d+\) · challenge .* · usable \+\d+ms \(\d+\)$/u
+    /^redial \(network changed\) · \d\d:\d\d:\d\d · total \d+ms\ndial +\+\d+ms +\(\d+\)\nopen +\+\d+ms +\(\d+\)\nchallenge .*\nusable +\+\d+ms +\(\d+\)$/su
   );
-  assert.match(blocks[1], /^cold · \d\d:\d\d:\d\d · total \d+ms\npage-load \+\d+ms \(\d+\) · dial \+\d+ms/u);
+  assert.match(blocks[1], /^cold · \d\d:\d\d:\d\d · total \d+ms\npage-load +\+\d+ms +\(\d+\)\ndial +\+\d+ms/u);
 
   const copyButtons = [...dom.document.querySelectorAll('.conn-timeline-item button')];
   assert.equal(copyButtons.length, 2);
