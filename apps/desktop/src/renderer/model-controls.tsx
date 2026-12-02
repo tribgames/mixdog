@@ -12,7 +12,11 @@ import { streamMarkAfterCall, useModelSelection } from './use-model-selection';
 import { publishInheritedOrchestrationMode, useInheritedOrchestrationMode } from './orchestration-mode-store';
 import type { RecordValue } from './desktop-types';
 import { t } from './i18n';
-import { cachedAgentTierRoute, invalidateSharedModelCatalogRequest } from './model-catalog-cache';
+import {
+  cachedAgentTierRoute,
+  invalidateSharedModelCatalogRequest,
+  releaseSettledModelCatalogRequest,
+} from './model-catalog-cache';
 import { agentProvider, useAgentRoute } from './acp-agent-status';
 import { useProviderModelCatalog } from './use-model-catalog';
 import { catalogProviderNames, customProviderDisplayNames, filterConfiguredModels } from './model-catalog';
@@ -901,7 +905,10 @@ export const ModelSelector = memo(function ModelSelector({
           onOpenSettings('model-management');
         }}
         onSetModelPreference={setModelPreference}
-        onOpenModelPane={() => void loadCatalog()}
+        onOpenModelPane={() => {
+          releaseSettledModelCatalogRequest();
+          void loadCatalog();
+        }}
         autoEffort={autoEffortRoute.autoEffort}
         onChangeAutoEffort={autoEffortRoute.onChangeAutoEffort}
         onOpenSheet={autoEffortRoute.onOpenSheet}

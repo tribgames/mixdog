@@ -75,6 +75,25 @@ fn malformed(what: &str) -> ProviderError {
     err
 }
 
+/// The Codex backend gates its model list on `client_version`; without a web-derived or explicit version, never list
+/// under an invented floor.
+fn missing_client_version(source: crate::client_versions::VersionSource) -> ProviderError {
+    let mut err = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
+    err.lasting = true;
+    err.message = if source == crate::client_versions::VersionSource::Disabled {
+        format!(
+            "Live {} client version lookups are disabled by MIXDOG_DISABLE_LIVE_CLI_VERSIONS=1; unset MIXDOG_DISABLE_LIVE_CLI_VERSIONS or set MIXDOG_CODEX_VERSION.",
+            crate::client_versions::CODEX_NPM_PACKAGE
+        )
+    } else {
+        format!(
+            "Could not determine the live {} client version from the npm registry; check network access or set MIXDOG_CODEX_VERSION.",
+            crate::client_versions::CODEX_NPM_PACKAGE
+        )
+    };
+    err
+}
+
 /// A positive whole number (`_positiveCodexContextWindow`), or none.
 fn positive(value: Option<&Value>) -> Option<u64> {
     let n = value?.as_f64()?;
@@ -251,9 +270,17 @@ fn api_record(row: &Value) -> Option<ModelRecord> {
 }
 
 impl OpenAiModels {
-    /// The Codex roster is the account's of the credential that asks, listed for the client version the request names; the
-    /// public API's list is neither.
-    fn identity_of(&self, credential: &crate::providers::openai::adapter::Credential) -> mixdog_core_api::domain::provider::RosterIdentity {
+    fn resolve_codex_version(&self) -> Option<crate::client_versions::ResolvedVersion> {
+        self.codec.identity().map(|i| i.version.resolve_web())
+    }
+
+    /// The Codex roster is the account's of the credential that asks, listed for the live client version the request names
+    /// (`None` when the version was a fallback); the public API's list is neither.
+    fn identity_of(
+        &self,
+        credential: &crate::providers::openai::adapter::Credential,
+        client_version: Option<String>,
+    ) -> mixdog_core_api::domain::provider::RosterIdentity {
         if !matches!(self.codec.route(), Route::Codex) {
             return Default::default();
         }
@@ -261,7 +288,7 @@ impl OpenAiModels {
         mixdog_core_api::domain::provider::RosterIdentity {
             account: account.map(|id| crate::catalog::account_fingerprint(&[id])),
             endpoint: None,
-            client_version: self.codec.identity().map(|i| i.version.get()).filter(|v| !v.is_empty()),
+            client_version,
         }
     }
 
@@ -269,11 +296,15 @@ impl OpenAiModels {
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     async fn list_with_credential(&self) -> Result<(Vec<ModelRecord>, mixdog_core_api::domain::provider::RosterIdentity), ProviderError> {
         let credential = self.credentials.current().await?;
-        let identity = self.identity_of(&credential);
-        let (url, headers) = match self.codec.route() {
-            Route::ApiKey => (API_MODELS_URL.to_owned(), vec![("Authorization".to_owned(), format!("Bearer {}", credential.bearer))]),
+        let (url, headers, identity) = match self.codec.route() {
+            Route::ApiKey => {
+                (API_MODELS_URL.to_owned(), vec![("Authorization".to_owned(), format!("Bearer {}", credential.bearer))], self.identity_of(&credential, None))
+            }
             Route::Codex => {
-                let version = self.codec.identity().map(|i| i.version.get()).unwrap_or_default();
+                let resolved = self.resolve_codex_version().ok_or_else(|| missing_client_version(crate::client_versions::VersionSource::Floor))?;
+                let source = resolved.source;
+                let version = resolved.value.clone().filter(|v| !v.is_empty()).ok_or_else(|| missing_client_version(source))?;
+                let identity = self.identity_of(&credential, resolved.confirmed());
                 (
                     format!("{CODEX_MODELS_URL}?client_version={version}"),
                     vec![
@@ -282,6 +313,7 @@ impl OpenAiModels {
                         ("originator".to_owned(), CODEX_ORIGINATOR.to_owned()),
                         ("chatgpt-account-id".to_owned(), credential.account_id.clone().unwrap_or_default()),
                     ],
+                    identity,
                 )
             }
         };
@@ -313,7 +345,9 @@ impl OpenAiModels {
 #[async_trait]
 impl ModelListing for OpenAiModels {
     async fn roster_identity(&self) -> mixdog_core_api::domain::provider::RosterIdentity {
-        self.credentials.current().await.map(|credential| self.identity_of(&credential)).unwrap_or_default()
+        let Ok(credential) = self.credentials.current().await else { return Default::default() };
+        let client_version = self.resolve_codex_version().and_then(crate::client_versions::ResolvedVersion::confirmed);
+        self.identity_of(&credential, client_version)
     }
 
     async fn list_models(&self) -> Result<Vec<ModelRecord>, ProviderError> {

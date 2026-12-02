@@ -131,3 +131,112 @@ async fn a_lookup_that_outlives_its_timer_ends_at_its_window() {
         assert_eq!((seen[0].after, seen[0].text.as_str()), (std::time::Duration::from_secs(seconds), "The operation was aborted due to timeout"));
     }
 }
+
+fn npm_ok(version: &str) -> Value {
+    serde_json::json!({ "status": 200, "body": format!(r#"{{"version":"{version}"}}"#) })
+}
+
+fn cursor_ok(build: &str) -> Value {
+    serde_json::json!({ "status": 200, "body": format!("https://downloads.cursor.com/lab/{build}/linux/x64/agent-cli.tar.gz") })
+}
+
+fn net_fail() -> Value {
+    serde_json::json!({ "fail": true })
+}
+
+/// Codex model listings query the live version within the 24 h success TTL and immediately after a failed lookup,
+/// without shortening the 24 h TTL that sends reuse; Grok and Cursor keep their normal `warm` TTL during listings.
+#[tokio::test]
+async fn a_listing_lookup_asks_again_within_the_day_ttl_and_immediately_after_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = Arc::new(Net::default());
+    let clock = Arc::new(AtomicU64::new(1_800_000_000_000));
+    let versions = versions_in(dir.path(), &net, HashMap::new(), &clock);
+
+    net.queue.lock().unwrap().extend([npm_ok("0.171.0"), npm_ok("0.172.0"), net_fail(), npm_ok("0.173.0"), npm_ok("1.0.80"), cursor_ok("2026.11.01-aaaaaa")]);
+
+    // Codex: initial send warm caches 0.171.0 for 24 h; a second send within the day does not re-query.
+    versions.warm(Dialect::Codex).await;
+    assert_eq!(versions.codex(), "0.171.0");
+    assert_eq!(net.log.lock().unwrap().len(), 1);
+
+    clock.fetch_add(60 * 60 * 1000, Ordering::SeqCst);
+    versions.warm(Dialect::Codex).await;
+    assert_eq!(net.log.lock().unwrap().len(), 1, "a send reuses the 24 h version cache");
+
+    // A listing within the 24 h window queries npm and learns 0.172.0 immediately.
+    for_listing(versions.warm(Dialect::Codex)).await;
+    assert_eq!(net.log.lock().unwrap().len(), 2);
+    assert_eq!(versions.codex_live().resolve_web(), ResolvedVersion { value: Some("0.172.0".into()), source: VersionSource::Live });
+
+    // A failed listing lookup keeps the remembered web version as unconfirmed, does not shorten the 24 h window
+    // established by the earlier success (so sends past 10 min still do not re-query), and lets the next listing ask again.
+    for_listing(versions.warm(Dialect::Codex)).await;
+    assert_eq!(net.log.lock().unwrap().len(), 3);
+    assert_eq!(versions.codex_live().resolve_web(), ResolvedVersion { value: Some("0.172.0".into()), source: VersionSource::Remembered });
+    assert_eq!(versions.codex_live().resolve_web().confirmed(), None);
+
+    clock.fetch_add(15 * 60 * 1000, Ordering::SeqCst);
+    versions.warm(Dialect::Codex).await;
+    assert_eq!(net.log.lock().unwrap().len(), 3, "a failed listing lookup must not shorten the 24 h TTL for sends");
+
+    for_listing(versions.warm(Dialect::Codex)).await;
+    assert_eq!(net.log.lock().unwrap().len(), 4, "the next listing asks again immediately after a failure");
+    assert_eq!(versions.codex_live().resolve_web(), ResolvedVersion { value: Some("0.173.0".into()), source: VersionSource::Live });
+
+    // Grok and Cursor keep their normal warm TTL during listings and do not hit the registry again within 24 h.
+    versions.warm(Dialect::Grok).await;
+    assert_eq!(versions.grok(), "1.0.80");
+    assert_eq!(net.log.lock().unwrap().len(), 5);
+    for_listing(versions.warm(Dialect::Grok)).await;
+    assert_eq!(versions.grok(), "1.0.80");
+    assert_eq!(net.log.lock().unwrap().len(), 5, "Grok listings reuse the warm TTL");
+
+    versions.warm(Dialect::Cursor).await;
+    assert_eq!(versions.cursor(), "cli-2026.11.01-aaaaaa");
+    assert_eq!(net.log.lock().unwrap().len(), 6);
+    for_listing(versions.warm(Dialect::Cursor)).await;
+    assert_eq!(versions.cursor(), "cli-2026.11.01-aaaaaa");
+    assert_eq!(net.log.lock().unwrap().len(), 6, "Cursor listings reuse the warm TTL");
+}
+
+/// Codex listing resolution never substitutes the compiled floor, distinguishes live vs remembered web versions,
+/// and honors explicit overrides.
+#[tokio::test]
+async fn codex_web_resolution_distinguishes_live_remembered_floor_and_explicit_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = Arc::new(Net::default());
+    let clock = Arc::new(AtomicU64::new(1_800_000_000_000));
+    let versions = versions_in(dir.path(), &net, HashMap::new(), &clock);
+    let live = versions.codex_live();
+
+    // Before any lookup on a new install: sends still see the floor, listing sees no web version.
+    assert_eq!(versions.codex(), CODEX_CLIENT_VERSION_FLOOR);
+    assert_eq!(live.resolve_web(), ResolvedVersion { value: None, source: VersionSource::Floor });
+    assert_eq!(live.resolve_web().confirmed(), None);
+
+    // A live lookup below the compiled floor is still reported verbatim to the listing (never clamped to the floor).
+    net.queue.lock().unwrap().push_back(npm_ok("0.165.0"));
+    for_listing(versions.warm(Dialect::Codex)).await;
+    assert_eq!(live.resolve_web(), ResolvedVersion { value: Some("0.165.0".into()), source: VersionSource::Live });
+    assert_eq!(live.resolve_web().confirmed().as_deref(), Some("0.165.0"));
+
+    // New process with only client-versions.json on disk and a failing network: remembered fallback, never confirmed.
+    let failing = Arc::new(Net::default());
+    failing.queue.lock().unwrap().push_back(net_fail());
+    let restarted = versions_in(dir.path(), &failing, HashMap::new(), &clock);
+    for_listing(restarted.warm(Dialect::Codex)).await;
+    assert_eq!(restarted.codex_live().resolve_web(), ResolvedVersion { value: Some("0.165.0".into()), source: VersionSource::Remembered });
+    assert_eq!(restarted.codex_live().resolve_web().confirmed(), None);
+
+    // Disabled live lookups report VersionSource::Disabled when no web version is held.
+    let disabled = versions_in(dir.path(), &failing, HashMap::from([("MIXDOG_DISABLE_LIVE_CLI_VERSIONS".to_owned(), "1".to_owned())]), &clock);
+    assert_eq!(disabled.codex_live().resolve_web(), ResolvedVersion { value: None, source: VersionSource::Disabled });
+    assert_eq!(disabled.codex_live().resolve_web().confirmed(), None);
+
+    // Explicit override (like MIXDOG_CODEX_VERSION in builder_env) and literal Live values are treated as confirmed.
+    let explicit: Live = "0.172.0".into();
+    assert_eq!(explicit.resolve_web(), ResolvedVersion { value: Some("0.172.0".into()), source: VersionSource::Live });
+    let empty: Live = "".into();
+    assert_eq!(empty.resolve_web(), ResolvedVersion { value: None, source: VersionSource::Floor });
+}

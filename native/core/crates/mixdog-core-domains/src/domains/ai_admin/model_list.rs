@@ -326,7 +326,10 @@ impl ListHost {
                 remember_loaded_rows(catalog);
             }
         } else {
-            catalog.ask_overdue();
+            ask_overdue_non_codex(catalog);
+            if catalog.catalog().revalidate_on_open(&catalog.sources()).await && self.current(seq) {
+                remember_loaded_rows(catalog);
+            }
         }
         if load_secrets && answered(&catalog.snapshot()) {
             self.adopt(seq);
@@ -461,7 +464,10 @@ impl ModelListService {
             self.catalog.refresh_due().await;
             self.remember_loaded(seq);
         } else {
-            self.catalog.ask_overdue();
+            ask_overdue_non_codex(&self.catalog);
+            if self.catalog.catalog().revalidate_on_open(&self.catalog.sources()).await {
+                self.remember_loaded(seq);
+            }
         }
         self.adopt(seq);
     }
@@ -555,10 +561,15 @@ impl ModelListService {
                         failed_providers: None,
                     });
                 }
-                // The one load in flight is joined, never raced (`startSharedLoad`); a read that finds none starts it.
-                match host.shared_load(&self.catalog, true, false).await? {
-                    LoadOutcome::Ready { with_secrets } => with_secrets,
-                    LoadOutcome::NoListings => return Ok(CatalogRead::empty()),
+                if quick {
+                    ask_overdue_non_codex(&self.catalog);
+                    true
+                } else {
+                    // The one load in flight is joined, never raced (`startSharedLoad`); a read that finds none starts it.
+                    match host.shared_load(&self.catalog, true, false).await? {
+                        LoadOutcome::Ready { with_secrets } => with_secrets,
+                        LoadOutcome::NoListings => return Ok(CatalogRead::empty()),
+                    }
                 }
             }
             Some(host) => {
@@ -569,7 +580,11 @@ impl ModelListService {
                 true
             }
             None => {
-                self.ready(force, provider).await;
+                if !force && quick && self.cache_loaded() {
+                    ask_overdue_non_codex(&self.catalog);
+                } else {
+                    self.ready(force, provider).await;
+                }
                 true
             }
         };
@@ -605,9 +620,9 @@ impl ModelListService {
             let retry_at = snapshot.retry_at().map_or(f64::NAN, |at| at as f64);
             rows = with_catalog_state(rows, Some((&missing, retry_at)));
         }
-        // A quick answer from the loaded catalog already is the full catalog; saying so lets a
-        // caller skip the full read it would otherwise follow up with.
-        if quick && !force && snapshot.complete() {
+        // A quick answer from the loaded catalog already is the full catalog unless a provider revalidates against a
+        // live client version; omitting `catalogComplete` ensures the caller follows up with the full read.
+        if quick && !force && snapshot.complete() && !self.has_live_version_source() {
             for row in &mut rows {
                 if let Some(row) = row.as_object_mut() {
                     row.insert("catalogComplete".into(), Value::Bool(true));
@@ -615,6 +630,10 @@ impl ModelListService {
             }
         }
         CatalogRead { models: rows, complete_providers, failed_providers }
+    }
+
+    fn has_live_version_source(&self) -> bool {
+        self.catalog.sources().iter().any(mixdog_ai::catalog::ProviderCatalog::revalidates_on_open)
     }
 
     /// `warmProviderModelCache({ loadSecrets })`: the load in the background. Nothing starts when the cache is loaded
@@ -686,6 +705,18 @@ pub(super) fn loaded_rows(catalog: &CatalogService, snapshot: &CatalogSnapshot) 
         }
     }
     rows
+}
+
+/// Claims overdue non-Codex providers for background refresh; Codex is revalidated on picker open through
+/// [`mixdog_ai::catalog::ProviderCatalog::revalidate_on_open`] so it never races with or doubles its live lookup.
+fn ask_overdue_non_codex(catalog: &CatalogService) {
+    let sources: Vec<_> = catalog.sources().iter().filter(|source| !mixdog_ai::catalog::ProviderCatalog::revalidates_on_open(source)).cloned().collect();
+    let claimed = catalog.catalog().claim_overdue(&sources);
+    if claimed.is_empty() {
+        return;
+    }
+    let store = catalog.catalog();
+    drop(mixdog_rt::spawn("catalog.overdue-refresh", mixdog_rt::TaskClass::Work, async move { store.refresh_claimed(&claimed).await }));
 }
 
 /// `if (meta.snapshotIsCurrent(revision, seq)) meta.remember(row.provider, row.id, row)` over the load's rows; the

@@ -477,6 +477,8 @@ type SharedModelCatalogRequest = {
   startedAt: number;
   /** A complete catalog is shared for a day; a partial one until its retry. */
   expiresAt: number;
+  /** Both the full catalog and the setup have answered or failed. */
+  settled: boolean;
   quick: Promise<DesktopModelOption[]>;
   full: Promise<DesktopModelOption[]>;
   setup: Promise<unknown>;
@@ -550,6 +552,18 @@ function expirePartialModelCatalog(request: SharedModelCatalogRequest, models: r
   }, expiresAt - Date.now());
 }
 
+/** Opening a model picker asks the daemon again: which models a subscription
+ *  lists depends on a client version only the daemon can look up, so an answer
+ *  held here cannot tell that it went stale. A request still on the wire is
+ *  kept, so opening while one loads asks once. */
+export function releaseSettledModelCatalogRequest(): void {
+  const held = sharedModelCatalogRequest;
+  if (!held?.settled) return;
+  sharedModelCatalogRequest = null;
+  const fetched = PROVIDER_MODEL_FETCHES.get(held.api);
+  if (fetched) fetched.complete = undefined;
+}
+
 export function requestModelCatalog(api: DesktopApi): SharedModelCatalogRequest {
   const scope = catalogStorageScope();
   const current = sharedModelCatalogRequest;
@@ -589,11 +603,15 @@ export function requestModelCatalog(api: DesktopApi): SharedModelCatalogRequest 
     isCurrent,
     startedAt: Date.now(),
     expiresAt: Date.now() + SHARED_MODEL_CATALOG_MAX_AGE_MS,
+    settled: false,
     quick,
     full,
     setup,
   };
   sharedModelCatalogRequest = request;
+  void Promise.allSettled([full, setup]).then(() => {
+    request.settled = true;
+  });
   // Eviction rides a DERIVED promise: the caller still receives the original
   // rejection, and the derived one is handled so nothing reports unhandled.
   void full.catch(() => dropSharedModelCatalogRequest(request));

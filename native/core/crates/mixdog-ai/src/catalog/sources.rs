@@ -430,7 +430,7 @@ impl ModelSource {
         }
         let env = |name: &str| std::env::var(name).ok();
         let Some(cache) = &self.cache else {
-            return match self.listing.list_roster().await {
+            return match crate::client_versions::for_listing(self.listing.list_roster()).await {
                 Ok(listed) if listed.rows.is_empty() && listed.provenance == Provenance::Fetched && self.floor.is_some_and(Floor::covers_empty) => {
                     let floor = self.floor.expect("checked").rows(&self.provider, &env);
                     Ok(SourceListing { rows: floor, complete: false, reason: None, saved: false, rest: None, on_published: None })
@@ -439,9 +439,15 @@ impl ModelSource {
                 Err(error) => self.failed(error, &env),
             };
         };
+        let mut looked_up = false;
         loop {
             // Who the roster is for: the identity of the credential now signed in (a cache is read and written under it).
-            let identity = self.listing.roster_identity().await;
+            // The first sample of a listing asks for the live client version before deciding whether the roster is fresh.
+            let identity = if std::mem::replace(&mut looked_up, true) {
+                self.listing.roster_identity().await
+            } else {
+                crate::client_versions::for_listing(self.listing.roster_identity()).await
+            };
             let sampled = super::oauth_cache::roster_key(&identity);
             // Every answer is delivered past this one check, after the last await that produced it: the account this
             // listing was for is still the one signed in. Otherwise its answer is nobody's, and the listing is the account's

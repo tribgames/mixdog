@@ -18,6 +18,7 @@ const {
   fetchProviderModels,
   invalidateSharedModelCatalogRequest,
   readCachedModelCatalog,
+  releaseSettledModelCatalogRequest,
   requestModelCatalog,
   subscribeModelCatalogInvalidation,
   writeCachedModelCatalog,
@@ -75,6 +76,21 @@ test('a successful catalog request is shared instead of refetched', async () => 
   assert.deepEqual(await second.full, await first.full);
   assert.deepEqual(api.calls.modelOptions, [{ quick: true }, { quick: false }]);
   assert.equal(api.calls.setup, 1);
+});
+
+test('opening a picker after the catalog answered asks the daemon again, and once while it loads', async () => {
+  const api = stubApi();
+  const first = requestModelCatalog(api);
+  releaseSettledModelCatalogRequest();
+  assert.equal(requestModelCatalog(api), first, 'a request still loading is kept');
+  await Promise.all([first.full, first.setup]);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  releaseSettledModelCatalogRequest();
+  const reopened = requestModelCatalog(api);
+  assert.notEqual(reopened, first);
+  await Promise.all([reopened.full, reopened.setup]);
+  assert.deepEqual(api.calls.modelOptions, [{ quick: true }, { quick: false }, { quick: true }, { quick: false }]);
 });
 
 /** Runs the rest of a test as a server (ssh) window, whose provider setup is

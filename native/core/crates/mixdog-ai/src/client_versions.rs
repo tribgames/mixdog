@@ -62,6 +62,73 @@ const ANTIGRAVITY_TIMEOUT: Duration = Duration::from_secs(5);
 const ANTIGRAVITY_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 const LAST_KNOWN_SCHEMA: i64 = 1;
 
+/// How a client version was obtained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionSource {
+    /// Confirmed by a live web lookup in this process (or an explicit override).
+    Live,
+    /// Reused from `client-versions.json` because the live lookup failed or never ran.
+    Remembered,
+    /// Live lookups were turned off by `MIXDOG_DISABLE_LIVE_CLI_VERSIONS=1`.
+    Disabled,
+    /// No web-derived version was available (only a compiled floor, if any).
+    Floor,
+}
+
+/// A client version resolved for a listing, without any compiled floor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedVersion {
+    pub value: Option<String>,
+    pub source: VersionSource,
+}
+
+impl ResolvedVersion {
+    /// The version when confirmed by a live lookup (or explicit override), never a fallback.
+    pub fn confirmed(self) -> Option<String> {
+        (self.source == VersionSource::Live).then_some(self.value).flatten()
+    }
+}
+
+type CapturedVersion = Option<(Option<String>, VersionSource)>;
+
+thread_local! {
+    static CODEX_PROBE: std::cell::RefCell<Option<CapturedVersion>> = const { std::cell::RefCell::new(None) };
+}
+
+struct SourceProbe(Option<CapturedVersion>);
+
+impl SourceProbe {
+    fn enter() -> Self {
+        Self(CODEX_PROBE.with(|slot| slot.borrow_mut().replace(None)))
+    }
+
+    fn finish(mut self) -> CapturedVersion {
+        let previous = self.0.take();
+        let captured = CODEX_PROBE.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), previous)).flatten();
+        std::mem::forget(self);
+        captured
+    }
+}
+
+impl Drop for SourceProbe {
+    fn drop(&mut self) {
+        CODEX_PROBE.with(|slot| *slot.borrow_mut() = self.0.take());
+    }
+}
+
+tokio::task_local! {
+    static LISTING_LOOKUP: bool;
+}
+
+/// Runs a listing lookup so [`ClientVersions::warm`] queries the live Codex version instead of reusing its TTL cache.
+pub(crate) async fn for_listing<F: std::future::Future>(future: F) -> F::Output {
+    LISTING_LOOKUP.scope(true, future).await
+}
+
+fn in_listing_lookup() -> bool {
+    LISTING_LOOKUP.try_with(|active| *active).unwrap_or(false)
+}
+
 /// A version read when a request is built, not when its adapter was.
 #[derive(Clone)]
 pub struct Live(Arc<dyn Fn() -> String + Send + Sync>);
@@ -73,6 +140,20 @@ impl Live {
 
     pub fn get(&self) -> String {
         (self.0)()
+    }
+
+    /// Resolves the version without any compiled floor, distinguishing live, remembered, and absent web versions.
+    pub fn resolve_web(&self) -> ResolvedVersion {
+        let probe = SourceProbe::enter();
+        let value = (self.0)();
+        match probe.finish() {
+            Some((web, source)) => ResolvedVersion { value: web.filter(|v| !v.is_empty()), source },
+            None => {
+                let value = (!value.is_empty()).then_some(value);
+                let source = if value.is_some() { VersionSource::Live } else { VersionSource::Floor };
+                ResolvedVersion { value, source }
+            }
+        }
     }
 }
 
@@ -286,8 +367,9 @@ pub fn cursor_build_newer(next: &str, current: &str) -> bool {
 #[derive(Default)]
 struct RemoteState {
     value: Option<String>,
+    /// True only when the most recent lookup succeeded with a live version.
+    live_confirmed: bool,
     expires_at: u64,
-    last_known_loaded: bool,
     flight: Option<Shared<BoxFuture<'static, ()>>>,
 }
 
@@ -300,6 +382,7 @@ pub struct RemoteVersion {
     store: LastKnown,
     env: Arc<dyn Environment>,
     now: Clock,
+    last_known: tokio::sync::OnceCell<()>,
     state: Mutex<RemoteState>,
 }
 
@@ -313,7 +396,7 @@ impl RemoteVersion {
         env: Arc<dyn Environment>,
         now: Clock,
     ) -> Arc<Self> {
-        Arc::new(Self { http, url, parse, persist_key, store, env, now, state: Mutex::new(RemoteState::default()) })
+        Arc::new(Self { http, url, parse, persist_key, store, env, now, last_known: tokio::sync::OnceCell::new(), state: Mutex::new(RemoteState::default()) })
     }
 
     /// The cached live version (or the newest this machine has seen once [`Self::warm`] loaded it).
@@ -321,19 +404,27 @@ impl RemoteVersion {
         lock(&self.state).value.clone()
     }
 
+    fn web_snapshot(&self) -> (Option<String>, VersionSource) {
+        let state = lock(&self.state);
+        match &state.value {
+            Some(version) if state.live_confirmed => (Some(version.clone()), VersionSource::Live),
+            Some(version) => (Some(version.clone()), VersionSource::Remembered),
+            None if live_lookup_disabled(self.env.as_ref()) => (None, VersionSource::Disabled),
+            None => (None, VersionSource::Floor),
+        }
+    }
+
     /// Stale on purpose: the last known answers until the refresh lands, never instead of it.
     async fn load_last_known(&self) {
-        {
-            let mut state = lock(&self.state);
-            if std::mem::replace(&mut state.last_known_loaded, true) {
-                return;
-            }
-        }
-        let remembered = self.store.read(self.persist_key).await;
-        let mut state = lock(&self.state);
-        if state.value.is_none() {
-            state.value = remembered;
-        }
+        self.last_known
+            .get_or_init(|| async {
+                let remembered = self.store.read(self.persist_key).await;
+                let mut state = lock(&self.state);
+                if state.value.is_none() {
+                    state.value = remembered;
+                }
+            })
+            .await;
     }
 
     /// Awaitable and never failing; bounded by the fetch timeout.
@@ -342,6 +433,12 @@ impl RemoteVersion {
         if (self.now)() < lock(&self.state).expires_at {
             return self.sync();
         }
+        self.ensure_refresh().await
+    }
+
+    /// Queries the live version for a model listing, ignoring both success and failure TTLs.
+    async fn refresh_for_listing(self: &Arc<Self>) -> Option<String> {
+        self.load_last_known().await;
         self.ensure_refresh().await
     }
 
@@ -366,14 +463,25 @@ impl RemoteVersion {
     }
 
     async fn refresh(&self) {
-        // Offline or slow keeps the previous value (or the caller's floor).
+        // Offline or slow keeps the previous web-derived value, marked unconfirmed.
         let next = fetch_text(self.http.as_ref(), &self.url, &[], TIMEOUT).await.and_then(|body| (self.parse)(&body));
-        if let Some(version) = &next {
-            lock(&self.state).value = Some(version.clone());
-            self.store.remember(self.persist_key, Some(version)).await;
+        match next {
+            Some(version) => {
+                {
+                    let mut state = lock(&self.state);
+                    state.value = Some(version.clone());
+                    state.live_confirmed = true;
+                    state.expires_at = (self.now)().saturating_add(DEFAULT_TTL.as_millis() as u64);
+                }
+                self.store.remember(self.persist_key, Some(&version)).await;
+            }
+            None => {
+                let mut state = lock(&self.state);
+                state.live_confirmed = false;
+                let failure_expires_at = (self.now)().saturating_add(FAILURE_TTL.as_millis() as u64);
+                state.expires_at = state.expires_at.max(failure_expires_at);
+            }
         }
-        let ttl = if next.is_some() { DEFAULT_TTL } else { FAILURE_TTL };
-        lock(&self.state).expires_at = (self.now)() + ttl.as_millis() as u64;
     }
 }
 
@@ -570,7 +678,14 @@ impl ClientVersions {
     /// `codexClientVersionSync`: the live npm version (or the newest this machine has seen),
     /// never below the floor.
     pub fn codex(&self) -> String {
-        max_semver(&[Some(CODEX_CLIENT_VERSION_FLOOR), self.codex.sync().as_deref()]).unwrap_or_else(|| CODEX_CLIENT_VERSION_FLOOR.to_owned())
+        let (web, source) = self.codex.web_snapshot();
+        CODEX_PROBE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some(captured) = slot.as_mut() {
+                *captured = Some((web.clone(), source));
+            }
+        });
+        max_semver(&[Some(CODEX_CLIENT_VERSION_FLOOR), web.as_deref()]).unwrap_or_else(|| CODEX_CLIENT_VERSION_FLOOR.to_owned())
     }
 
     /// `grokCliVersion`: the override, else the highest of the floor, a learned minimum and the
@@ -599,11 +714,16 @@ impl ClientVersions {
     }
 
     /// Awaited before a dialect's first request (and cheap after it): `warmCodexClientVersion`,
-    /// `warmGrokCliVersion`, `warmCursorClientVersion`, `ensureAntigravityVersion`.
+    /// `warmGrokCliVersion`, `warmCursorClientVersion`, `ensureAntigravityVersion`. Inside
+    /// [`for_listing`], only Codex queries the live version unconditionally.
     pub async fn warm(self: &Arc<Self>, dialect: Dialect) {
         match dialect {
             Dialect::Codex => {
-                self.codex.warm().await;
+                if in_listing_lookup() {
+                    self.codex.refresh_for_listing().await;
+                } else {
+                    self.codex.warm().await;
+                }
             }
             Dialect::Grok if self.grok_env.is_empty() => {
                 self.grok.warm().await;

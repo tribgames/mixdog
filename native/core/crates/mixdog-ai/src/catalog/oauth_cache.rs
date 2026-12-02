@@ -3,7 +3,7 @@
 //! Node's rows) but one file per identity.
 //!
 //! - File: `<route>-models.<key>.json`, `{ "version": <n>, "fetchedAt": <ms>, "account": <key>, "provenance": "fetched",
-//!   "clientVersion"?: <v>, "models": [<row>, ...] }`. `<key>` is [`roster_key`]: the account of the credential that fetched
+//!   "clientVersion"?: <v>, "clientVersionConfirmed"?: true, "models": [<row>, ...] }`. `<key>` is [`roster_key`]: the account of the credential that fetched
 //!   the roster (the provider account the credential names, else the roster row it sits in), bound to the endpoint (base
 //!   URL, region, auth mode) it was fetched from. A roster is read only under the key it names, so another account's
 //!   roster is never served; when the route's signed-in account changes, the other accounts' files of the route are
@@ -476,10 +476,24 @@ impl OauthModelCache {
             Err(Invalid::Damaged(why)) => return damaged(why),
         };
         let rows: Vec<ModelRecord> = models.iter().filter_map(|row| self.roster.record_of(row)).collect();
-        let older_client = client_version.is_some_and(|current| {
-            let sent = record.get("clientVersion").and_then(Value::as_str).filter(|v| crate::client_versions::is_semver(v));
-            sent.is_none_or(|sent| crate::client_versions::compare_semver(current, sent) == std::cmp::Ordering::Greater)
-        });
+        let older_client = if self.roster == Roster::Codex {
+            let confirmed = record.get("clientVersionConfirmed").and_then(Value::as_bool) == Some(true);
+            let sent = confirmed.then(|| record.get("clientVersion").and_then(Value::as_str).filter(|v| !v.is_empty())).flatten();
+            match (sent, client_version.filter(|v| !v.is_empty())) {
+                (Some(sent), Some(current)) if crate::client_versions::is_semver(sent) && crate::client_versions::is_semver(current) => {
+                    crate::client_versions::compare_semver(current, sent) == std::cmp::Ordering::Greater
+                }
+                (Some(sent), Some(current)) => current != sent,
+                // A Codex roster written without live confirmation (a fallback or pre-fix file) or checked without a
+                // live version is never fresh.
+                _ => true,
+            }
+        } else {
+            client_version.is_some_and(|current| {
+                let sent = record.get("clientVersion").and_then(Value::as_str).filter(|v| crate::client_versions::is_semver(v));
+                sent.is_none_or(|sent| crate::client_versions::compare_semver(current, sent) == std::cmp::Ordering::Greater)
+            })
+        };
         if (self.now_ms)() as f64 - fetched_at > self.roster.ttl_ms() {
             Cached::Stale(rows)
         } else if older_client {
@@ -590,6 +604,9 @@ impl OauthModelCache {
         });
         if let Some(version) = &listed.identity.client_version {
             record["clientVersion"] = json!(version);
+            if self.roster == Roster::Codex {
+                record["clientVersionConfirmed"] = json!(true);
+            }
         }
         let legacy = self.dir.join(self.roster.file());
         let opts = mixdog_statefile::Opts { lock: true, fsync_dir: true, ..mixdog_statefile::Opts::default() };

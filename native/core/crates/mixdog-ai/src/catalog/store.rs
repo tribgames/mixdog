@@ -738,6 +738,26 @@ mod tests {
             other => panic!("a should be missing, got {other:?}"),
         }
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn codex_revalidates_on_open_and_ask_due_while_other_ok_providers_stay_skipped() {
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let catalog = clocked(&clock);
+        let (codex, codex_calls) = slow("openai-oauth", Some(Duration::from_millis(1)));
+        let (other, other_calls) = slow("anthropic", Some(Duration::from_millis(1)));
+        let sources = [codex, other];
+        catalog.refresh_asking(&sources, Ask::Due).await;
+        assert_eq!((codex_calls.load(Ordering::SeqCst), other_calls.load(Ordering::SeqCst)), (1, 1));
+        assert!(catalog.snapshot().complete(), "both initial listings settled Ok");
+
+        // Revalidating on open asks Codex even when Ok, and never touches other Ok providers.
+        assert!(catalog.revalidate_on_open(&sources).await);
+        assert_eq!((codex_calls.load(Ordering::SeqCst), other_calls.load(Ordering::SeqCst)), (2, 1));
+
+        // Ask::Due over a populated snapshot also revalidates Codex while skipping other Ok providers.
+        catalog.refresh_asking(&sources, Ask::Due).await;
+        assert_eq!((codex_calls.load(Ordering::SeqCst), other_calls.load(Ordering::SeqCst)), (3, 1));
+    }
 }
 
 impl ProviderCatalog {
@@ -894,6 +914,22 @@ impl ProviderCatalog {
         claimed
     }
 
+    /// Whether `source`'s roster currency depends on a live client version checked at picker open (Codex).
+    pub fn revalidates_on_open(source: &ModelSource) -> bool {
+        source.provider().as_str() == "openai-oauth"
+    }
+
+    /// Revalidates providers whose roster currency depends on a live client version, bounded by [`LIST_DEADLINE`] and
+    /// coalesced through [`Self::list_bounded`]. Returns `true` when any such source was listed.
+    pub async fn revalidate_on_open(&self, sources: &[ModelSource]) -> bool {
+        let live: Vec<ModelSource> = sources.iter().filter(|s| Self::revalidates_on_open(s)).cloned().collect();
+        if live.is_empty() {
+            return false;
+        }
+        self.refresh_asking(&live, Ask::All).await;
+        true
+    }
+
     /// Lists the providers [`Self::claim_overdue`] claimed; their answer is told to the readers as a late answer is.
     pub async fn refresh_claimed(&self, claimed: &[ModelSource]) {
         let listed = self.list_all(claimed, Ask::All).await;
@@ -992,8 +1028,10 @@ impl ProviderCatalog {
                     nobody_answered
                         || match current.status.get(s.provider()) {
                             None => true,
-                            Some(ProviderStatus::Ok) => false,
-                            Some(ProviderStatus::Missing { retry_at, .. } | ProviderStatus::Stale { retry_at, .. }) => now >= *retry_at,
+                            Some(ProviderStatus::Ok) => Self::revalidates_on_open(s),
+                            Some(ProviderStatus::Missing { retry_at, .. } | ProviderStatus::Stale { retry_at, .. }) => {
+                                Self::revalidates_on_open(s) || now >= *retry_at
+                            }
                         }
                 }
             })

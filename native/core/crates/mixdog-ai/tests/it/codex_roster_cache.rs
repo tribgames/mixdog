@@ -704,3 +704,290 @@ async fn overlapping_refreshes_of_one_identity_share_one_fetch() {
     assert_eq!((ids(&first.unwrap()), ids(&second.unwrap())), (vec!["gpt-6.2-astra".to_owned()], vec!["gpt-6.2-astra".to_owned()]));
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the second caller joined the fetch in flight");
 }
+
+/// A Codex roster fetched under a fallback (no live clientVersion) is never fresh, even when the next listing's
+/// lookup also fails; once fetched under a live version, the same live version is fresh, while an unconfirmed
+/// check still does not treat it as fresh.
+#[tokio::test]
+async fn a_roster_fetched_under_a_fallback_is_never_fresh_and_next_listing_fetches_again() {
+    let fallback_id = RosterIdentity { account: Some(mixdog_ai::catalog::account_fingerprint(&["acct-a"])), client_version: None, ..Default::default() };
+    let first = setup_for(tempfile::tempdir().unwrap(), Some(private_model("gpt-old")), FETCHED_AT, fallback_id.clone());
+    assert_eq!(ids(&first.source.list().await.unwrap()), ["gpt-old"]);
+    assert_eq!(first.fetches(), 1);
+    assert!(first.file().get("clientVersion").is_none(), "a fallback fetch records no confirmed clientVersion");
+    assert!(first.file().get("clientVersionConfirmed").is_none(), "a fallback fetch records no confirmation flag");
+
+    // Next listing also under a fallback: still not fresh, refetches instead of serving stale fallback as fresh.
+    let cache = OauthModelCache::new(first.dir.path().to_path_buf(), io()).for_roster(Roster::Codex).with_clock(Arc::new(|| FETCHED_AT + HOUR));
+    assert!(matches!(cache.read_for(&fallback_id).await, Cached::OlderClient(_)));
+    let second = setup_for(first.dir, Some(private_model("gpt-refetched")), FETCHED_AT + HOUR, fallback_id.clone());
+    assert_eq!(ids(&second.source.list().await.unwrap()), ["gpt-refetched"]);
+    assert_eq!(second.fetches(), 1);
+
+    // Lookup succeeds with 0.172.0: refetches and records clientVersion, then the same live version is fresh.
+    let live_id = who("acct-a", "0.172.0");
+    let third = setup_for(second.dir, Some(listed()), FETCHED_AT + 2 * HOUR, live_id.clone());
+    assert_eq!(ids(&third.source.list().await.unwrap()), ["gpt-6.2-astra"]);
+    assert_eq!(third.fetches(), 1);
+    assert_eq!(third.file()["clientVersion"], json!("0.172.0"));
+    assert_eq!(third.file()["clientVersionConfirmed"], json!(true));
+
+    let fresh = setup_for(third.dir, Some(Vec::new()), FETCHED_AT + 3 * HOUR, live_id.clone());
+    assert_eq!(ids(&fresh.source.list().await.unwrap()), ["gpt-6.2-astra"]);
+    assert_eq!(fresh.fetches(), 0, "a roster fetched under the same live version is fresh");
+
+    // If a subsequent lookup fails (client_version = None), the cache is not served as fresh.
+    let cache = OauthModelCache::new(fresh.dir.path().to_path_buf(), io()).for_roster(Roster::Codex).with_clock(Arc::new(|| FETCHED_AT + 4 * HOUR));
+    assert!(matches!(cache.read_for(&fallback_id).await, Cached::OlderClient(_)));
+}
+
+/// End-to-end Codex listing through `VersionedAdapter` + `ModelSource` + `OauthModelCache` + `OpenAiModels` + `ClientVersions`:
+/// - a new install with a failing npm lookup fails visibly without ever sending the compiled floor, and asks npm once;
+/// - the very next listing (within 10 min) asks npm again and learns the live version;
+/// - when a newer `@openai/codex` version appears within the 24 h TTL, the next listing learns it before reading the cache
+///   and immediately unlocks the new models;
+/// - when a later npm lookup fails on a machine with a remembered version, it still lists with that remembered version,
+///   does not mark the roster fresh, and asks npm again on the next listing.
+#[tokio::test]
+async fn a_codex_listing_learns_the_live_version_before_deciding_freshness_and_fails_visibly_without_one() {
+    use bytes::Bytes;
+    use mixdog_ai::catalog::ListingLookup;
+    use mixdog_ai::client_versions::{ClientVersions, Dialect};
+    use mixdog_ai::providers::openai::adapter::{Attempt, Credential, CredentialSource};
+    use mixdog_ai::providers::openai::codec::OpenAiCodec;
+    use mixdog_ai::providers::openai::config::{CodexIdentity, NoFacts, OpenAiConfig, WireContext};
+    use mixdog_ai::providers::openai::models::OpenAiModels;
+    use mixdog_ai::registry::keys::Environment;
+    use mixdog_ai::registry::versioned::VersionedAdapter;
+    use mixdog_ai::transport::{BodyStream, HttpResponse, HttpSend};
+    use mixdog_core_api::domain::keepalive::{KeepaliveSchedule, TransportKind};
+    use mixdog_core_api::domain::provider::{ModelRequest, ModelStream, ProviderAdapter, TransportFault, WireCodec, WireRequest};
+    use mixdog_core_api::domain::retry::RetryPolicy;
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicU64;
+
+    struct OneChunk(Option<Bytes>);
+    #[async_trait]
+    impl BodyStream for OneChunk {
+        async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
+            self.0.take().map(Ok)
+        }
+    }
+
+    struct ScriptedNpm {
+        queue: std::sync::Mutex<VecDeque<Option<String>>>,
+        calls: AtomicUsize,
+    }
+    #[async_trait]
+    impl HttpSend for ScriptedNpm {
+        async fn send(&self, _: WireRequest, _: mixdog_ai::transport::Exchange) -> Result<HttpResponse, ProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            match self.queue.lock().unwrap().pop_front().flatten() {
+                Some(version) => {
+                    Ok(HttpResponse { status: 200, headers: Vec::new(), body: Box::new(OneChunk(Some(Bytes::from(format!(r#"{{"version":"{version}"}}"#))))) })
+                }
+                None => Err(ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent)),
+            }
+        }
+    }
+
+    struct CodexBackend {
+        urls: std::sync::Mutex<Vec<String>>,
+    }
+    #[async_trait]
+    impl HttpSend for CodexBackend {
+        async fn send(&self, request: WireRequest, _: mixdog_ai::transport::Exchange) -> Result<HttpResponse, ProviderError> {
+            self.urls.lock().unwrap().push(request.url.clone());
+            let body = if request.url.ends_with("client_version=0.172.0") {
+                json!({"models": [{"slug": "gpt-5.5"}, {"slug": "gpt-6.2-astra"}]})
+            } else {
+                json!({"models": [{"slug": "gpt-5.5"}]})
+            };
+            Ok(HttpResponse { status: 200, headers: Vec::new(), body: Box::new(OneChunk(Some(Bytes::from(body.to_string())))) })
+        }
+    }
+
+    struct Ctx;
+    impl WireContext for Ctx {
+        fn request_id(&self) -> String {
+            "0".repeat(32)
+        }
+        fn now_unix_ms(&self) -> u64 {
+            0
+        }
+        fn turn_state(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    struct Creds;
+    #[async_trait]
+    impl CredentialSource for Creds {
+        async fn current(&self) -> Result<Attempt, ProviderError> {
+            Ok(Credential { bearer: "tok-1".into(), account_id: Some("acct-a".into()) }.into())
+        }
+        async fn after_rejection(&self, _: &Attempt) -> Result<Option<Attempt>, ProviderError> {
+            Ok(None)
+        }
+    }
+
+    struct EmptyEnv;
+    impl Environment for EmptyEnv {
+        fn var(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    struct CodexModelsAdapter {
+        id: ProviderId,
+        codec: OpenAiCodec,
+        models: OpenAiModels,
+        retry: RetryPolicy,
+    }
+    #[async_trait]
+    impl ProviderAdapter for CodexModelsAdapter {
+        fn id(&self) -> &ProviderId {
+            &self.id
+        }
+        fn codec(&self) -> &dyn WireCodec {
+            &self.codec
+        }
+        fn retry_policy(&self) -> &RetryPolicy {
+            &self.retry
+        }
+        fn keepalive(&self) -> &KeepaliveSchedule {
+            &KeepaliveSchedule::SPEC
+        }
+        fn models(&self) -> Option<&dyn ModelListing> {
+            Some(&self.models)
+        }
+        async fn attempt(&self, _: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+            unreachable!("listing test never sends")
+        }
+        fn release_send(&self, _: &str) {}
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(AtomicU64::new(FETCHED_AT as u64));
+    let npm = Arc::new(ScriptedNpm {
+        queue: std::sync::Mutex::new(VecDeque::from([
+            None,                   // 1) new install offline
+            Some("0.171.0".into()), // 2) next listing within 10 min learns 0.171.0
+            Some("0.172.0".into()), // 3) 1 h later (within 24 h TTL) learns 0.172.0
+            Some("0.172.0".into()), // 4) same live version -> cache hit
+            None,                   // 5) lookup fails with remembered 0.172.0 -> fallback fetch, not fresh
+            Some("0.172.0".into()), // 6) next listing asks again and refetches to restore confirmed clientVersion
+        ])),
+        calls: AtomicUsize::new(0),
+    });
+    let backend = Arc::new(CodexBackend { urls: std::sync::Mutex::new(Vec::new()) });
+
+    let versions_clock = Arc::clone(&clock);
+    let versions =
+        ClientVersions::with_clock(npm.clone(), dir.path().to_path_buf(), io(), Arc::new(EmptyEnv), Arc::new(move || versions_clock.load(Ordering::SeqCst)));
+    let identity = CodexIdentity { installation_id: "i".into(), user_agent: "ua".into(), version: versions.codex_live(), beta_features: "b".into() };
+    let codec = OpenAiCodec::new(OpenAiConfig::codex(false, identity, Arc::new(NoFacts), Arc::new(Ctx)), TransportKind::Http1);
+    let models = OpenAiModels::new(codec.clone(), backend.clone(), Arc::new(Creds), ListingLookup::new());
+    let adapter: Arc<dyn ProviderAdapter> =
+        Arc::new(CodexModelsAdapter { id: ProviderId::from("openai-oauth"), codec, models, retry: RetryPolicy::codex_default() });
+    let versioned = VersionedAdapter::wrap(adapter, Dialect::Codex, versions);
+    let cache_clock = Arc::clone(&clock);
+    let cache = OauthModelCache::new(dir.path().to_path_buf(), io()).with_clock(Arc::new(move || cache_clock.load(Ordering::SeqCst) as i64));
+    let source = ModelSource::of_adapter(ProviderId::from("openai-oauth"), versioned).unwrap().with_oauth_cache(cache);
+
+    // 1) New install offline: visible actionable failure, zero backend calls, exactly one npm lookup.
+    let first = source.listing().await.unwrap();
+    assert!(first.rows.is_empty() && !first.complete);
+    assert!(first.reason.as_ref().is_some_and(|r| r.user_can_act()), "{:?}", first.reason);
+    assert_eq!(npm.calls.load(Ordering::SeqCst), 1, "one npm lookup per listing");
+    assert!(backend.urls.lock().unwrap().is_empty(), "never fetches under compiled floor");
+
+    // 2) 1 min later (within 10 min failure TTL): asks npm again, fetches under 0.171.0.
+    clock.fetch_add(60 * 1000, Ordering::SeqCst);
+    let second = source.listing().await.unwrap();
+    assert_eq!(ids(&second.rows), ["gpt-5.5"]);
+    assert!(second.complete && second.reason.is_none());
+    assert_eq!(npm.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(backend.urls.lock().unwrap().as_slice(), ["https://chatgpt.com/backend-api/codex/models?client_version=0.171.0"]);
+
+    // 3) 1 h later (within 24 h TTL): learns 0.172.0 before checking cache -> unlocks gpt-6.2-astra immediately.
+    clock.fetch_add(HOUR as u64, Ordering::SeqCst);
+    let third = source.listing().await.unwrap();
+    assert_eq!(ids(&third.rows), ["gpt-5.5", "gpt-6.2-astra"]);
+    assert!(!third.saved && third.complete);
+    assert_eq!(npm.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(backend.urls.lock().unwrap().len(), 2);
+    assert_eq!(backend.urls.lock().unwrap()[1], "https://chatgpt.com/backend-api/codex/models?client_version=0.172.0");
+
+    // 4) Next listing at same live 0.172.0: served fresh from disk without another backend call.
+    clock.fetch_add(HOUR as u64, Ordering::SeqCst);
+    let fourth = source.listing().await.unwrap();
+    assert_eq!(ids(&fourth.rows), ["gpt-5.5", "gpt-6.2-astra"]);
+    assert!(fourth.saved);
+    assert_eq!(npm.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(backend.urls.lock().unwrap().len(), 2, "fresh roster does not re-fetch backend");
+
+    // 5) Lookup fails when 0.172.0 is remembered: asks npm once, lists with remembered 0.172.0, writes without clientVersion.
+    clock.fetch_add(60 * 1000, Ordering::SeqCst);
+    let fifth = source.listing().await.unwrap();
+    assert_eq!(ids(&fifth.rows), ["gpt-5.5", "gpt-6.2-astra"]);
+    assert!(!fifth.saved);
+    assert_eq!(npm.calls.load(Ordering::SeqCst), 5);
+    assert_eq!(backend.urls.lock().unwrap().len(), 3);
+    let file: Value = serde_json::from_slice(&std::fs::read(file_of(dir.path(), &who("acct-a", "0.172.0"))).unwrap()).unwrap();
+    assert!(file.get("clientVersion").is_none(), "fallback listing leaves clientVersion absent so it is never fresh");
+
+    // 6) Immediate next listing (within 10 min): asks npm again, sees fallback roster is not fresh, refetches and restores clientVersion.
+    clock.fetch_add(30 * 1000, Ordering::SeqCst);
+    let sixth = source.listing().await.unwrap();
+    assert!(!sixth.saved && sixth.complete);
+    assert_eq!(npm.calls.load(Ordering::SeqCst), 6);
+    assert_eq!(backend.urls.lock().unwrap().len(), 4);
+    let file: Value = serde_json::from_slice(&std::fs::read(file_of(dir.path(), &who("acct-a", "0.172.0"))).unwrap()).unwrap();
+    assert_eq!(file["clientVersion"], json!("0.172.0"));
+    assert_eq!(file["clientVersionConfirmed"], json!(true));
+}
+
+/// Regression: an install upgraded within 24 h keeps a pre-fix version-7 roster file stamped with `clientVersion: A`
+/// but without `clientVersionConfirmed: true` (it may have been fetched under a floor or remembered fallback). Even when
+/// npm confirms `A`, that pre-fix roster is not fresh: the next listing refetches and writes `clientVersionConfirmed: true`
+/// (while an offline failure within 24 h still falls back to the kept rows rather than showing an empty list).
+#[tokio::test]
+async fn a_pre_fix_roster_without_confirmation_is_not_fresh_even_when_live_version_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = who("acct-a", "0.166.0");
+    let key = mixdog_ai::catalog::roster_key(&id).unwrap();
+    let pre_fix = json!({
+        "version": 7,
+        "fetchedAt": FETCHED_AT,
+        "account": key,
+        "provenance": "fetched",
+        "clientVersion": "0.166.0",
+        "models": [{ "id": "gpt-old" }]
+    });
+    std::fs::write(file_of(dir.path(), &id), pre_fix.to_string()).unwrap();
+
+    // Direct cache read under the same live version 0.166.0: not Fresh because confirmation is absent.
+    let cache = OauthModelCache::new(dir.path().to_path_buf(), io()).for_roster(Roster::Codex).with_clock(Arc::new(|| FETCHED_AT + HOUR));
+    assert!(matches!(cache.read_for(&id).await, Cached::OlderClient(_)), "pre-fix file without confirmation must not be Fresh");
+
+    // If the upgrade's refetch fails offline within 24 h, the kept rows remain available as a degraded fallback.
+    let offline = setup_for(dir, None, FETCHED_AT + HOUR, id.clone());
+    let fallback = offline.source.listing().await.unwrap();
+    assert_eq!(ids(&fallback.rows), ["gpt-old"]);
+    assert!(!fallback.complete && fallback.reason.is_some());
+    assert_eq!(offline.fetches(), 1);
+
+    // Once the refetch succeeds under confirmed 0.166.0, it writes clientVersionConfirmed: true and is fresh thereafter.
+    let upgraded = setup_for(offline.dir, Some(private_model("gpt-fresh")), FETCHED_AT + 2 * HOUR, id.clone());
+    assert_eq!(ids(&upgraded.source.list().await.unwrap()), ["gpt-fresh"]);
+    assert_eq!(upgraded.fetches(), 1);
+    assert_eq!(upgraded.file()["clientVersion"], json!("0.166.0"));
+    assert_eq!(upgraded.file()["clientVersionConfirmed"], json!(true));
+
+    let fresh = setup_for(upgraded.dir, Some(Vec::new()), FETCHED_AT + 3 * HOUR, id.clone());
+    let listed = fresh.source.listing().await.unwrap();
+    assert_eq!(ids(&listed.rows), ["gpt-fresh"]);
+    assert!(listed.saved);
+    assert_eq!(fresh.fetches(), 0, "confirmed roster is fresh for the same live version");
+}
