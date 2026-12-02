@@ -345,7 +345,7 @@ impl AccountProbe for AccountedProbe {
             return probe.parts.acp_image.as_ref()?.unavailable_reason(provider).await;
         }
         if auth_type == "connector" && probe.parts.dreamina.is_some() && !probe.remote_client() {
-            return Some("Connect Dreamina in Settings → Connectors.".to_owned());
+            return Some("Connect Dreamina in Extensions → Connectors.".to_owned());
         }
         None
     }

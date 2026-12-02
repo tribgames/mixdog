@@ -243,7 +243,7 @@ async fn via_images_endpoint(
     auth: &CodexAuth,
     (engine, prompt): (&str, &str),
     options: &Value,
-    asked: (u64, &Output),
+    output: &Output,
     references: &References,
     cancel: &CancellationToken,
 ) -> Result<Option<CodexImage>, AdapterError> {
@@ -251,7 +251,7 @@ async fn via_images_endpoint(
     let url = images_url(session, if references.is_empty() { "images/generations" } else { "images/edits" });
     let account = auth.account_id.clone().unwrap_or_default();
     let references = references.prepare(&Target { endpoint: &url, account: &account, model: engine, operation: "images-endpoint" }).await?;
-    let body = images_body(engine, prompt, options, asked, &references);
+    let body = images_body(engine, prompt, options, (1, output), &references);
     let reply = http.post(&url, &images_headers(session, auth), &body, REQUEST_TIMEOUT, cancel).await.map_err(plain)?;
     if images_endpoint_unavailable(&reply) {
         return Ok(None);
@@ -259,7 +259,7 @@ async fn via_images_endpoint(
     if !(200..300).contains(&reply.status) {
         return Err(failed_response(&reply, session, auth, cancel).await);
     }
-    images_answer(&reply.body, engine, asked.1, LABEL).map(Some)
+    images_answer(&reply.body, engine, output, LABEL).map(Some)
 }
 
 #[derive(Default)]
@@ -412,16 +412,17 @@ pub async fn generate_image(
     cancel: &CancellationToken,
 ) -> Result<CodexImage, AdapterError> {
     let (count, output) = requested(options, "ChatGPT")?;
+    // Both subscription routes draw one image per call: the Codex Images route ignores `n > 1`
+    // and the hosted Responses tool accepts none.
+    if count > 1 {
+        return Err(unsupported("This ChatGPT connection makes one image per generation."));
+    }
     let auth = session.auth().await?;
     // Discovery and generation must report the same client version; otherwise a newly discovered
     // model can still be rejected by the Codex version gate.
     session.warm_version().await;
-    if let Some(image) = via_images_endpoint(http, session, &auth, (engine, prompt), options, (count, &output), references, cancel).await? {
+    if let Some(image) = via_images_endpoint(http, session, &auth, (engine, prompt), options, &output, references, cancel).await? {
         return Ok(image);
-    }
-    // The hosted tool draws one image per call.
-    if count > 1 {
-        return Err(unsupported("This ChatGPT connection makes one image per generation."));
     }
     via_responses(http, session, &auth, (engine, model, prompt), options, &output, references, cancel).await
 }

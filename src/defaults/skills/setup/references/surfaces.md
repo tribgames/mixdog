@@ -132,6 +132,9 @@ The setup tool does not mutate:
 - API keys, OAuth, and GitHub CLI connection;
 - turning on the developer option "Allow all actions" (only the person turns
   it on; `set_developer_option` can turn it off);
+- pinning a connector-credit media lane (such as Dreamina) as the default
+  generator (`set_media_default` refuses it; the user sets it in Extensions →
+  Media generation);
 - custom provider registration and edits (non-secret fields included), group
   room options, bot persona and avatar, import conversations, reset overlay
   position, SSH and remote-access settings, sidebar/list ordering (except bot order,

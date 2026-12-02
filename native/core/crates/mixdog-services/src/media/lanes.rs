@@ -94,21 +94,21 @@ fn acp_image_controls() -> Value {
     json!({ "aspectRatio": ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"], "maxReferences": 3 })
 }
 
-/// The ChatGPT image engine's output settings.
+/// The ChatGPT image engine's output settings: the subscription backend draws one image per call.
 pub(super) fn chatgpt_image_controls() -> Value {
     json!({
         "maxReferences": 5,
         "size": ["auto", "1024x1024", "1536x1024", "1024x1536", "2048x2048", "2048x1152", "1152x2048", "3840x2160", "2160x3840"],
         "quality": ["auto", "low", "medium", "high"],
         "background": ["auto", "transparent", "opaque"],
-        "maxCount": 10,
     })
 }
 
-/// The public Images API's settings: the ChatGPT engine's, editing up to sixteen pictures.
+/// The public Images API's settings: the ChatGPT engine's, editing up to sixteen pictures and drawing up to ten at once.
 pub(super) fn openai_image_controls() -> Value {
     let mut controls = chatgpt_image_controls();
     controls["maxReferences"] = json!(16);
+    controls["maxCount"] = json!(10);
     controls
 }
 

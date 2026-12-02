@@ -21,7 +21,17 @@ use crate::lane::on_lane;
 use unicode_normalization::UnicodeNormalization;
 
 pub const MEDIA_KINDS: [&str; 3] = ["image", "video", "audio"];
-const MAX_INLINE_BYTES: u64 = 48 * 1024 * 1024;
+/// Client WebSocket inbound frame cap (`MAX_INBOUND_BYTES` in
+/// `apps/desktop/src/main/protocol/ws-connector.ts`, `core-port/relay.ts`,
+/// and `mixdog-app-server-client/src/ws.rs`).
+const LINK_INBOUND_FRAME_BYTES: u64 = 16 * 1024 * 1024;
+/// Headroom reserved in an inline `readMediaAsset` JSON-RPC reply for the asset
+/// metadata (`prompt`, `revisedPrompt`, `lyrics`, `searchSuggestions`, `path`)
+/// and JSON-RPC framing around `"base64"`.
+const INLINE_REPLY_ENVELOPE_BYTES: u64 = 256 * 1024;
+/// Largest raw asset whose base64 (`4` bytes per `3`, exact with no padding
+/// when a multiple of `3`) plus envelope still fits [`LINK_INBOUND_FRAME_BYTES`].
+const MAX_INLINE_BYTES: u64 = (LINK_INBOUND_FRAME_BYTES - INLINE_REPLY_ENVELOPE_BYTES) / 4 * 3;
 const MAX_ID_CHARS: usize = 512;
 const PINNED: &str = "pinned";
 
@@ -742,6 +752,29 @@ impl MediaStore {
         Ok(json!({"total": assets.len(), "boards": rows}))
     }
 
+    pub fn list_boards_page(&self, limit: Option<f64>, offset: Option<f64>) -> Result<Value, MediaError> {
+        self.ensure_dirs()?;
+        let assets = self.read_index()?;
+        let mut boards = self.read_boards()?;
+        boards.sort_by(|a, b| {
+            b.get("createdAt").and_then(Value::as_f64).partial_cmp(&a.get("createdAt").and_then(Value::as_f64)).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let total = boards.len();
+        let start = offset.filter(|v| v.is_finite()).map_or(0, |v| v.trunc().max(0.0) as usize);
+        let count = limit.filter(|v| v.is_finite() && *v != 0.0).map_or(60, |v| v.trunc().clamp(1.0, 200.0) as usize);
+        let rows: Vec<Value> = boards
+            .iter()
+            .skip(start)
+            .take(count)
+            .map(|b| {
+                let id = str_field(b, "id");
+                json!({"id": id, "name": b.get("name"), "createdAt": b.get("createdAt"),
+                       "count": assets.iter().filter(|e| str_field(e, "boardId") == id).count()})
+            })
+            .collect();
+        Ok(json!({"total": total, "boards": rows}))
+    }
+
     fn board_name(name: Option<&Value>) -> Result<String, MediaError> {
         let name = name.and_then(Value::as_str).ok_or_else(|| invalid("board name must be a string"))?;
         let text = mixdog_js::slice_utf16(&mixdog_js::js_words(name).collect::<Vec<_>>().join(" "), 120);
@@ -994,6 +1027,28 @@ mod tests {
         let read = s.read_asset(str_field(&a, "id")).unwrap().unwrap();
         assert_eq!(read["base64"], "Ynl0ZXM=");
         assert!(s.read_asset("missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn inline_read_rejects_assets_that_exceed_the_link_frame_cap_as_too_large() {
+        let (_d, s) = store();
+        let a = save(&s, "video");
+        let id = str_field(&a, "id");
+        let path = s.asset_path(id).unwrap().unwrap();
+
+        // 12 MiB raw encodes to 16 MiB of base64 alone, which cannot fit a 16 MiB JSON-RPC frame.
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(12 * 1024 * 1024).unwrap();
+        let err = s.read_asset(id).unwrap_err();
+        assert!(matches!(err, MediaError::TooLarge));
+        assert_eq!(err.code(), "MEDIA_ASSET_TOO_LARGE");
+        assert!(s.resolve_file(id).unwrap().is_some(), "oversized assets stay reachable on the file route");
+
+        // Tightest raw bound for LINK_INBOUND_FRAME_BYTES minus INLINE_REPLY_ENVELOPE_BYTES.
+        file.set_len(MAX_INLINE_BYTES + 1).unwrap();
+        assert!(matches!(s.read_asset(id), Err(MediaError::TooLarge)));
+        assert!(MAX_INLINE_BYTES.div_ceil(3) * 4 + INLINE_REPLY_ENVELOPE_BYTES <= LINK_INBOUND_FRAME_BYTES);
+        assert!((MAX_INLINE_BYTES + 1).div_ceil(3) * 4 + INLINE_REPLY_ENVELOPE_BYTES > LINK_INBOUND_FRAME_BYTES);
     }
 
     #[test]

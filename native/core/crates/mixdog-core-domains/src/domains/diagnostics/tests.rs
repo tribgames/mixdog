@@ -124,7 +124,7 @@ struct Rig {
 fn the_node_row_reads_the_runtime_metadata() {
     let row = |node: Value| {
         let verdict = report_node(&node).expect("the node row is a verdict");
-        (verdict.level, verdict.detail)
+        (verdict.level, verdict.detail_text())
     };
     let unknown = "Node.js script runtime version unavailable";
     for node in [json!({ "version": null, "engines": "^22.19.0 || >=24.0.0" }), json!({ "engines": ">=22.0.0" })] {
@@ -147,15 +147,15 @@ fn the_node_row_reads_the_runtime_metadata() {
 #[test]
 fn the_session_log_row_shows_the_upgrade_steps_when_the_core_gives_them() {
     let base = json!({ "complete": true, "started": true, "logs": 3, "pending": 0, "skipped": [] });
-    let plain = session_log_row(&base).expect("a row").detail;
+    let plain = session_log_row(&base).expect("a row").detail_text();
     assert_eq!(plain, "complete · 3 session logs");
     for steps in ["legacyRoutines: schedules=11,webhooks=0,kept=0", "legacyRoutines: pending", "unreadable (state store)"] {
         let mut status = base.clone();
         status["upgradeSteps"] = json!(steps);
-        assert_eq!(session_log_row(&status).expect("a row").detail, format!("{plain} · upgrade steps: {steps}"));
+        assert_eq!(session_log_row(&status).expect("a row").detail_text(), format!("{plain} · upgrade steps: {steps}"));
     }
     let fresh = json!({ "complete": false, "started": false, "logs": 0, "pending": 0, "skipped": [], "upgradeSteps": "legacyRoutines: none" });
-    assert_eq!(session_log_row(&fresh).expect("a row").detail, "nothing to migrate · upgrade steps: legacyRoutines: none");
+    assert_eq!(session_log_row(&fresh).expect("a row").detail_text(), "nothing to migrate · upgrade steps: legacyRoutines: none");
 }
 
 /// In the packaged desktop the update row names the desktop app as the installer instead of offering `/update` (and says
@@ -165,16 +165,16 @@ fn the_update_row_names_the_desktop_app_where_it_installs_updates() {
     let mut update = json!({ "currentVersion": "1.5.0", "latestVersion": "1.5.1", "updateAvailable": true });
     let row = report_update(None, &update).expect("a row");
     assert!(row.level == Level::Warn);
-    assert_eq!(row.detail, "v1.5.0 · update available → v1.5.1");
+    assert_eq!(row.detail_text(), "v1.5.0 · update available → v1.5.1");
     assert!(row.fix.is_some(), "the CLI row offers /update");
 
     update["managedBy"] = json!("desktop");
     let row = report_update(None, &update).expect("a row");
     assert!(row.level == Level::Ok);
-    assert_eq!(row.detail, "v1.5.0 · update available → v1.5.1 · installed by the Mixdog desktop app");
+    assert_eq!(row.detail_text(), "v1.5.0 · update available → v1.5.1 · installed by the Mixdog desktop app");
     assert!(row.fix.is_none(), "no /update command: the desktop's updater is the only path");
     update["updateAvailable"] = json!(false);
-    assert_eq!(report_update(None, &update).expect("a row").detail, "v1.5.0 · up to date · updates are installed by the Mixdog desktop app");
+    assert_eq!(report_update(None, &update).expect("a row").detail_text(), "v1.5.0 · up to date · updates are installed by the Mixdog desktop app");
 }
 
 /// The migration's own counts follow the row: all quiet is an ok row; data quarantined unexpectedly makes it a warning that
@@ -189,21 +189,21 @@ fn the_session_log_row_shows_the_migration_counts_and_warns_on_quarantined_data(
     assert!(row.level == Level::Ok);
     // Expected quarantine is named with its folder too, and is not a warning.
     assert_eq!(
-        row.detail,
-        "complete · 3 session logs · migration: 40 verified, 7 retired, 2 retained, 0 dangling, 1 quarantined as expected, 0 quarantined unexpectedly (moved aside to C:/data/quarantine, each with its reason.json)"
+        row.detail_text(),
+        "complete · 3 session logs · migration: 40 verified, 7 retired, 2 retained, 0 dangling, 1 quarantined as expected, 0 quarantined unexpectedly · moved aside to C:/data/quarantine, each with its reason.json"
     );
 
     let mut nothing = base.clone();
     nothing["migration"] = json!({ "verified": 40, "quarantinedExpected": 0, "quarantinedUnexpected": 0, "retired": 7, "retained": 2, "dangling": 0 });
     let row = session_log_row(&nothing).expect("a row");
     assert!(row.level == Level::Ok);
-    assert!(!row.detail.contains("moved aside"), "{}", row.detail);
+    assert!(!row.detail_text().contains("moved aside"), "{}", row.detail_text());
 
     let mut hurt = base.clone();
     hurt["migration"] = counts(3);
     let row = session_log_row(&hurt).expect("a row");
     assert!(row.level == Level::Warn);
-    assert!(row.detail.ends_with("3 quarantined unexpectedly (moved aside to C:/data/quarantine, each with its reason.json)"), "{}", row.detail);
+    assert!(row.detail_text().ends_with("3 quarantined unexpectedly · moved aside to C:/data/quarantine, each with its reason.json"), "{}", row.detail_text());
 
     let mut in_place_only = base.clone();
     in_place_only["migration"] = json!({
@@ -220,9 +220,9 @@ fn the_session_log_row_shows_the_migration_counts_and_warns_on_quarantined_data(
     let row = session_log_row(&in_place_only).expect("a row");
     assert!(row.level == Level::Warn);
     assert!(
-        row.detail.ends_with("1 quarantined unexpectedly (left damaged in place: C:/data/project-connectors.json; details in C:/data/quarantine)"),
+        row.detail_text().ends_with("1 quarantined unexpectedly · left damaged in place: C:/data/project-connectors.json; details in C:/data/quarantine"),
         "{}",
-        row.detail
+        row.detail_text()
     );
 
     let mut mixed = base.clone();
@@ -240,18 +240,18 @@ fn the_session_log_row_shows_the_migration_counts_and_warns_on_quarantined_data(
     let row = session_log_row(&mixed).expect("a row");
     assert!(row.level == Level::Warn);
     assert!(
-        row.detail.ends_with(
-            "1 quarantined unexpectedly (moved aside to C:/data/quarantine, each with its reason.json; left damaged in place: C:/data/hooks/hooks.json)"
+        row.detail_text().ends_with(
+            "1 quarantined unexpectedly · moved aside to C:/data/quarantine, each with its reason.json; left damaged in place: C:/data/hooks/hooks.json"
         ),
         "{}",
-        row.detail
+        row.detail_text()
     );
 
     let mut unreadable = base;
     unreadable["migration"] = json!({ "unreadable": true });
     let row = session_log_row(&unreadable).expect("a row");
     assert!(row.level == Level::Warn);
-    assert!(row.detail.ends_with("migration record: unreadable"));
+    assert!(row.detail_text().ends_with("migration record: unreadable"));
 }
 
 /// The data-folder row asks the folder, not its attribute: a folder that takes a file reads writable and keeps nothing of the
@@ -386,7 +386,7 @@ fn a_hidden_skill_is_not_counted_active() {
         {"name": "lint", "state": "off", "enabled": false},
     ]});
     let report = report_registry("skills", &status).expect("a verdict");
-    assert_eq!(report.detail, "1/3 active · 1 disabled");
+    assert_eq!(report.detail_text(), "1/3 active · 1 disabled");
 }
 
 /// A skill row the project scope keeps off is reported outside this project, not disabled.
@@ -397,5 +397,34 @@ fn a_skill_off_for_its_scope_is_outside_this_project() {
         {"name": "setup", "state": "inUse", "enabled": true},
     ]});
     let report = report_registry("skills", &status).expect("a verdict");
-    assert_eq!(report.detail, "1/2 active · 1 outside this project");
+    assert_eq!(report.detail_text(), "1/2 active · 1 outside this project");
+}
+
+/// A row carries its clauses beside its English detail: each clause's text with its slots and their values, so the desktop words
+/// the row in the UI's language, and a hint the same way.
+#[test]
+fn a_row_carries_its_clauses_for_the_desktop_to_word() {
+    let update = json!({ "currentVersion": "1.5.0", "latestVersion": "1.5.1", "updateAvailable": true });
+    let row = row_json("mixdog", "mixdog", &report_update(None, &update).expect("a row"));
+    assert_eq!(row["detail"], "v1.5.0 · update available → v1.5.1");
+    assert_eq!(row["phrases"], json!([{ "text": "v{{current}} · update available → v{{latest}}", "args": { "current": "1.5.0", "latest": "1.5.1" } }]));
+
+    let status = json!({"skills": [
+        {"name": "review", "state": "inUse", "enabled": true, "broken": true},
+        {"name": "lint", "state": "off", "enabled": false},
+    ]});
+    let row = row_json("skills", "skills", &report_registry("skills", &status).expect("a row"));
+    assert_eq!(row["detail"], "1/2 active · 1 disabled · issues: review");
+    assert_eq!(
+        row["phrases"],
+        json!([
+            { "text": "{{active}}/{{total}} active", "args": { "active": "1", "total": "2" } },
+            { "text": "{{disabled}} disabled", "args": { "disabled": "1" } },
+            { "text": "issues: {{names}}", "args": { "names": "review" } },
+        ])
+    );
+
+    let row = row_json("node", "node", &report_node(&json!({ "version": "20.1.0", "engines": ">=22.0.0" })).expect("a row"));
+    assert_eq!(row["fix"]["hint"], "install Node.js >=22.0.0");
+    assert_eq!(row["fix"]["hintPhrase"], json!({ "text": "install Node.js {{engines}}", "args": { "engines": ">=22.0.0" } }));
 }

@@ -1,7 +1,7 @@
 {
   "name": "media",
   "title": "Mixdog Media Studio",
-  "description": "Make, edit and manage image/video/audio on signed-in Media Studio lanes; results join the Studio gallery. Load the image/video skill first. generate waits unless wait:false or the deadline hits, then returns the job and nextAction.",
+  "description": "Make, edit, manage image/video/audio on signed-in Media Studio lanes; results join the gallery. Load image/video skill first. generate waits unless wait:false or deadline, then returns job and nextAction.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -24,7 +24,7 @@
           "set_board",
           "dreamina"
         ],
-        "description": "list: signed-in lanes (+kind: models, defaults, Dreamina reworks; +model: controls, edits). price: credits a generate would spend (same args). delete_assets: permanent, only when the user asks. delete_board keeps its assets. dreamina: connection, credits, per-run limit."
+        "description": "list: signed-in lanes (+kind: models, defaults, Dreamina reworks; +model: controls, edits; +voices: voice list). price: credits for a generate. delete_assets: permanent, only when asked. delete_board keeps assets. dreamina: connection, credits, per-run limit."
       },
       "kind": {
         "type": "string",
@@ -37,11 +37,11 @@
       },
       "lane": {
         "type": "string",
-        "description": "From list; omit for the default. Dreamina only when named or pinned in Settings."
+        "description": "From list; omit for default. Dreamina only when named or pinned in Settings."
       },
       "model": {
         "type": "string",
-        "description": "From list; omit for the lane's default. Dreamina rework: a model from list's reworks, its source in references or clips."
+        "description": "From list; omit for lane default. Dreamina rework: model from list reworks, source in references/clips."
       },
       "prompt": {
         "type": "string",
@@ -49,11 +49,11 @@
       },
       "options": {
         "type": "object",
-        "description": "Model settings, values from list's controls: aspectRatio, resolution, size, quality, background, thinking, search, audio, format, frames, duration, count, referenceMode or videoOperation, voice (speech), voices (video), fps (rework). Omit for defaults."
+        "description": "Model controls from list: aspectRatio, resolution, size, quality, background, thinking, search, audio, format, frames, duration, count, referenceMode/videoOperation, voice (speech), voices (video), fps (rework). Omit for defaults."
       },
       "path": {
         "type": "string",
-        "description": "generate/status: project-relative file; the real format sets the extension, several results write name-1, name-2…. Omitted, the result stays in the gallery."
+        "description": "generate/status: project-relative path; real format sets extension, batches write name-1, name-2…. Omit to keep in gallery."
       },
       "overwrite": {
         "type": "boolean",
@@ -137,11 +137,11 @@
           "assetId"
         ],
         "additionalProperties": false,
-        "description": "generate: change gallery picture assetId: cutout, upscale (resolution), area (instruction + mask, an image whose opaque pixels mark it), retouch (instruction), expand (ratio); the model's list edits name it."
+        "description": "generate: edit gallery image assetId: cutout, upscale (resolution), area (instruction + mask, opaque pixels mark it), retouch (instruction), expand (ratio); listed in model edits."
       },
       "boardId": {
         "type": "string",
-        "description": "generate: the result's board; assets: filter; rename_board/delete_board/set_board: the board (set_board \"\" takes assets off)."
+        "description": "generate: target board; assets: filter; rename_board/delete_board/set_board: board (set_board \"\" removes)."
       },
       "name": {
         "type": "string",
@@ -154,13 +154,17 @@
         },
         "description": "delete_assets/set_board: asset ids."
       },
+      "voices": {
+        "type": "boolean",
+        "description": "list: include voices (paged)."
+      },
       "limit": {
         "type": "integer",
-        "description": "assets: page size (default 60, max 200)."
+        "description": "assets/jobs/boards/list(voices): page size (default 60, max 200)."
       },
       "offset": {
         "type": "integer",
-        "description": "assets: rows skipped."
+        "description": "assets/jobs/boards/list(voices): rows skipped."
       },
       "wait": {
         "type": "boolean",
@@ -172,7 +176,7 @@
       },
       "assetId": {
         "type": "string",
-        "description": "status: a saved asset's file and recipe."
+        "description": "status: saved asset file and metadata."
       }
     },
     "required": [

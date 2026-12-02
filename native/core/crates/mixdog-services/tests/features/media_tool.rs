@@ -22,6 +22,7 @@ struct Graph {
     job_started: tokio::sync::Notify,
     start_answer: Mutex<Option<Result<Value, MediaFailure>>>,
     canceled: Mutex<Vec<String>>,
+    cancel_answer: Mutex<Option<Value>>,
     original: Mutex<Option<PathBuf>>,
     assets: Mutex<HashMap<String, Value>>,
     remembered: Mutex<HashMap<String, Value>>,
@@ -66,7 +67,7 @@ impl MediaGraph for Graph {
     }
     fn cancel(&self, id: &str) -> Value {
         self.canceled.lock().unwrap().push(id.to_owned());
-        json!({"id": id, "canceled": true})
+        self.cancel_answer.lock().unwrap().take().unwrap_or_else(|| json!({"id": id, "canceled": true}))
     }
     async fn original_path(&self, _: &str) -> Option<PathBuf> {
         self.original.lock().unwrap().clone()
@@ -102,7 +103,13 @@ impl MediaGraph for Graph {
         Ok(match call {
             GalleryCall::Assets { .. } => self.page.lock().unwrap().clone(),
             GalleryCall::Delete(ids) => json!({"ids": ids}),
-            GalleryCall::Boards => json!({"total": 9, "boards": self.boards.lock().unwrap().clone()}),
+            GalleryCall::Boards { limit, offset } => {
+                let all = self.boards.lock().unwrap();
+                let start = offset.filter(|v| v.is_finite()).map_or(0, |v| v.trunc().max(0.0) as usize);
+                let count = limit.filter(|v| v.is_finite() && *v != 0.0).map_or(60, |v| v.trunc().clamp(1.0, 200.0) as usize);
+                let page: Vec<Value> = all.iter().skip(start).take(count).cloned().collect();
+                json!({"total": all.len(), "boards": page})
+            }
             GalleryCall::CreateBoard(name) => json!({"id": "b-new", "name": name, "createdAt": 3}),
             GalleryCall::RenameBoard { id, name } => json!({"id": id, "name": name, "createdAt": 1}),
             GalleryCall::DeleteBoard(id) => json!({"id": id, "removed": true}),
@@ -856,7 +863,7 @@ async fn every_control_a_model_lists_reaches_the_lane_and_a_value_it_does_not_li
         (lane("image", json!({"count": 5})), "count must be a whole number from 1 to 4"),
         (lane("image", json!({"frames": 6})), "frames are a gif's: pass format gif on a model that lists frameRange"),
         (lane("image", json!({"format": "gif", "frames": 9})), "frames must be a whole number from 2 to 8"),
-        (lane("video", json!({"voices": ["v-bob"]})), "voice \"v-bob\" is not one of this model's voices; list with kind and model shows them"),
+        (lane("video", json!({"voices": ["v-bob"]})), "voice \"v-bob\" is not one of this model's voices; list with kind, model and voices:true shows them"),
         (lane("video", json!({"voice": "v-anna"})), "a video takes voices: a list of voice ids"),
         (lane("video", json!({"voices": ["v-anna", "v-anna", "v-anna"]})), "this model lends at most 2 voice(s); 3 given"),
         (lane("video", json!({"duration": "5s"})), "duration must be a positive number of seconds"),
@@ -1034,6 +1041,9 @@ async fn a_dreamina_rework_runs_off_the_catalog_on_its_source_and_list_names_the
         (json!("edit:upscale"), json!({"resolution": "4K"}), json!("a red fox"))
     );
     assert_eq!(started["references"].as_array().map(Vec::len), Some(1));
+    let multi = failed(&r, with(rework.clone(), json!({"model": "edit:upscale", "options": {"resolution": "4K", "count": 2}}))).await;
+    assert_eq!(multi["error"], "model \"edit:upscale\" makes one result per run; omit count or pass 1");
+    assert_eq!(r.started().len(), 1, "rework with count > 1 must be refused before starting a paid job");
     let two = failed(&r, with(rework, json!({"model": "edit:cutout", "references": [{"assetId": "src-1"}, {"assetId": "src-1"}]}))).await;
     assert_eq!(two["error"], "this model takes at most 1 reference image(s); 2 given");
     let unnamed = failed(&r, json!({"action": "generate", "kind": "image", "model": "edit:upscale", "prompt": "p", "path": "o"})).await;
@@ -1082,7 +1092,7 @@ async fn the_gallery_and_its_boards_answer_through_the_tool() {
     assert_eq!(failed(&r, json!({"action": "delete_assets"})).await["error"], "delete_assets requires ids: the gallery asset ids");
     r.graph.boards.lock().unwrap().push(json!({"id": "b1", "name": "Mood", "createdAt": 1, "count": 2}));
     let (boards, _) = r.run(json!({"action": "boards"})).await;
-    assert_eq!(boards, json!({"ok": true, "boards": [{"id": "b1", "name": "Mood", "createdAt": 1, "count": 2}]}));
+    assert_eq!(boards, json!({"ok": true, "total": 1, "boards": [{"id": "b1", "name": "Mood", "createdAt": 1, "count": 2}]}));
     let (created, _) = r.run(json!({"action": "create_board", "name": "Refs"})).await;
     assert_eq!(created["board"]["name"], "Refs");
     assert_eq!(failed(&r, json!({"action": "rename_board", "name": "x"})).await["error"], "rename_board requires boardId");
@@ -1098,7 +1108,7 @@ async fn the_gallery_and_its_boards_answer_through_the_tool() {
         vec![
             GalleryCall::Assets { kind: Some("image".into()), board: "b1".into(), limit: Some(10.0), offset: None },
             GalleryCall::Delete(vec!["a1".into()]),
-            GalleryCall::Boards,
+            GalleryCall::Boards { limit: None, offset: None },
             GalleryCall::CreateBoard("Refs".into()),
             GalleryCall::SetBoard { ids: vec!["a1".into()], board: None },
         ]
@@ -1117,7 +1127,7 @@ async fn jobs_dreamina_and_a_saved_asset_read_back_what_a_rerun_needs() {
     let long = "y".repeat(400);
     r.graph.table.lock().unwrap().push(json!({"id": "j7", "status": "running", "kind": "video", "lane": "xai", "model": "m", "prompt": long, "progress": 40}));
     let (jobs, _) = r.run(json!({"action": "jobs"})).await;
-    assert_eq!((jobs["jobs"][0]["job"].clone(), jobs["jobs"][0]["progress"].clone()), (json!("j7"), json!(40)));
+    assert_eq!((jobs["total"].clone(), jobs["jobs"][0]["job"].clone(), jobs["jobs"][0]["progress"].clone()), (json!(1), json!("j7"), json!(40)));
     assert!(jobs["jobs"][0]["prompt"].as_str().unwrap().len() < long.len());
     assert_eq!(failed(&r, json!({"action": "dreamina"})).await["error"], "Dreamina is not available on this host.");
     *r.graph.dreamina.lock().unwrap() = Some(json!({"installed": true, "signedIn": true, "connected": true, "account": {"name": "J", "credits": "58734"},
@@ -1132,7 +1142,534 @@ async fn jobs_dreamina_and_a_saved_asset_read_back_what_a_rerun_needs() {
     );
     let (read, is_error) = r.run(json!({"action": "status", "assetId": "v-9"})).await;
     assert!(!is_error, "{read}");
-    assert_eq!((read["prompt"].clone(), read["options"].clone(), read["boardId"].clone()), (json!(long), json!({"duration": 5}), json!("b1")));
+    assert!(read.get("prompt").is_none(), "status by assetId must not echo the input prompt: {read}");
+    assert_eq!((read["options"].clone(), read["boardId"].clone()), (json!({"duration": 5}), json!("b1")));
     assert_eq!((read["credits"].clone(), read["bytes"].clone()), (json!(85), json!(2048)), "what the run cost and weighed, as Studio shows it");
     assert_eq!(read["promoteTo"], json!(["720p", "1080p"]));
+}
+
+#[tokio::test]
+async fn list_filters_by_lane_and_by_model_with_or_without_kind() {
+    let r = rig();
+    r.graph.lanes.lock().unwrap().push(dreamina_lane());
+    r.graph.lanes.lock().unwrap().push(json!({
+        "id": "openrouter", "label": "OpenRouter", "authType": "api-key", "authenticated": true, "kinds": ["image"],
+        "image": {"defaultModel": "shared-model", "models": [{"id": "shared-model", "label": "Shared OR", "controls": {"aspectRatio": ["1:1"]}}]}, "video": null
+    }));
+    r.graph.lanes.lock().unwrap()[1]["image"]["models"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "shared-model", "label": "Shared xAI", "controls": {"aspectRatio": ["16:9"]}}));
+
+    // kind + lane filters to only that lane (including its Dreamina reworks) and omits unrelated lanes/default.
+    let (dreamina_images, is_error) = r.run(json!({"action": "list", "kind": "image", "lane": "dreamina"})).await;
+    assert!(!is_error, "{dreamina_images}");
+    assert_eq!(dreamina_images["kind"], "image");
+    let listed = dreamina_images["lanes"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "lane filter must return only the requested lane: {dreamina_images}");
+    assert_eq!(listed[0]["id"], "dreamina");
+    assert_eq!(listed[0]["models"], json!(["seedream"]));
+    assert!(listed[0]["reworks"].as_array().is_some_and(|reworks| !reworks.is_empty()));
+    assert!(dreamina_images.get("default").is_none());
+
+    // lane + model without kind returns the model's controls and resolved kind rather than the plain lane list.
+    let (dreamina_model, is_error) = r.run(json!({"action": "list", "lane": "dreamina", "model": "seedream"})).await;
+    assert!(!is_error, "{dreamina_model}");
+    assert_eq!(dreamina_model["kind"], "image");
+    assert!(dreamina_model.get("lanes").is_none(), "lane+model must not fall back to the plain lane list: {dreamina_model}");
+    assert_eq!(dreamina_model["models"].as_array().map(Vec::len), Some(1));
+    assert_eq!((dreamina_model["models"][0]["lane"].clone(), dreamina_model["models"][0]["id"].clone()), (json!("dreamina"), json!("seedream")));
+    assert_eq!(dreamina_model["models"][0]["controls"]["maxReferences"], json!(4));
+
+    let (xai_video, is_error) = r.run(json!({"action": "list", "lane": "xai", "model": "grok-imagine-video"})).await;
+    assert!(!is_error, "{xai_video}");
+    assert_eq!(xai_video["kind"], "video");
+    assert_eq!(xai_video["models"][0]["lane"], "xai");
+    assert_eq!(xai_video["models"][0]["controls"]["durationRange"], json!([1, 15]));
+
+    // kind + lane + model narrows a shared model to the requested lane only.
+    let (scoped_shared, is_error) = r.run(json!({"action": "list", "kind": "image", "lane": "xai", "model": "shared-model"})).await;
+    assert!(!is_error, "{scoped_shared}");
+    assert_eq!(scoped_shared["models"].as_array().map(Vec::len), Some(1));
+    assert_eq!(scoped_shared["models"][0]["lane"], "xai");
+    assert_eq!(scoped_shared["models"][0]["controls"]["aspectRatio"], json!(["16:9"]));
+
+    // lane alone filters the lane summary; model alone finds the model across kinds.
+    let (only_dreamina, is_error) = r.run(json!({"action": "list", "lane": "dreamina"})).await;
+    assert!(!is_error, "{only_dreamina}");
+    assert_eq!(only_dreamina["lanes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(only_dreamina["lanes"][0]["id"], "dreamina");
+
+    let (model_only, is_error) = r.run(json!({"action": "list", "model": "grok-imagine-video"})).await;
+    assert!(!is_error, "{model_only}");
+    assert_eq!(model_only["kind"], "video");
+    assert_eq!(model_only["models"][0]["lane"], "xai");
+
+    // Signed-out lane or model on the wrong lane is refused.
+    let unsigned_kind = failed(&r, json!({"action": "list", "kind": "image", "lane": "gemini"})).await;
+    assert_eq!(unsigned_kind["error"], "lane \"gemini\" is not signed in or does not generate image");
+    let unsigned = failed(&r, json!({"action": "list", "lane": "gemini", "model": "m"})).await;
+    assert_eq!(unsigned["error"], "lane \"gemini\" is not signed in");
+    let wrong_lane = failed(&r, json!({"action": "list", "lane": "dreamina", "model": "grok-imagine-image"})).await;
+    assert_eq!(wrong_lane["error"], "model \"grok-imagine-image\" is not available on dreamina");
+    let wrong_lane_kind = failed(&r, json!({"action": "list", "kind": "image", "lane": "xai", "model": "gpt-image-2"})).await;
+    assert_eq!(wrong_lane_kind["error"], "model \"gpt-image-2\" is not available on xai for image");
+}
+
+#[tokio::test]
+async fn agent_generate_leaves_studio_defaults_alone_and_empty_area_mask_tells_agent_why() {
+    use base64::Engine as _;
+    use mixdog_services::media::{GeneratedMedia, GenerationRequest, MediaGenerator, MediaJobs, MediaStore, ResolvedMedia, StudioGraph, edits};
+
+    fn png_bytes(rgba: [u8; 4]) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba(rgba));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    }
+
+    struct RealGen {
+        lanes: Value,
+    }
+
+    #[async_trait]
+    impl MediaGenerator for RealGen {
+        async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+            Ok(ResolvedMedia {
+                kind: kind.into(),
+                lane: lane.into(),
+                model: model.into(),
+                max_references: 4,
+                request_model: None,
+                controls: json!({ "aspectRatio": ["1:1"], "maxReferences": 4 }),
+            })
+        }
+        async fn generate(&self, _request: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+            Ok(GeneratedMedia::single(png_bytes([0, 0, 255, 255]), "image/png", None, None, None))
+        }
+        async fn lanes(&self) -> Value {
+            self.lanes.clone()
+        }
+    }
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let store = Arc::new(MediaStore::new(data_dir.path(), io));
+    store.set_default(&json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" })).unwrap();
+
+    let catalog = Value::Array(vec![
+        json!({
+            "id": "openai-oauth", "label": "OpenAI Images", "authType": "oauth", "authenticated": true, "kinds": ["image"],
+            "image": {"defaultModel": "gpt-image-2", "models": [{"id": "gpt-image-2", "label": "GPT Image 2", "controls": {"maxReferences": 4, "aspectRatio": ["1:1"]}, "edits": {"area": {}}}]}
+        }),
+        json!({
+            "id": "xai", "label": "Grok Imagine", "authType": "api-key", "authenticated": true, "kinds": ["image"],
+            "image": {"defaultModel": "grok-imagine-image", "models": [{"id": "grok-imagine-image", "label": "Grok Imagine Image", "controls": {"maxReferences": 4, "aspectRatio": ["1:1"]}, "edits": {"area": {}}}]}
+        }),
+    ]);
+    let jobs = MediaJobs::new(store.clone(), Arc::new(RealGen { lanes: catalog }), Some(4));
+    let graph = Arc::new(StudioGraph { jobs: jobs.clone(), store: store.clone(), accounts: None, dreamina: None });
+    let service = MediaToolService::new(graph, io, Arc::new(|_| "lead".into())).with_timing(Arc::new(|| 1_000_000), Duration::from_millis(5));
+
+    // Agent generate on xai must not overwrite Studio's remembered default (openai-oauth/gpt-image-2).
+    let env = service
+        .execute(
+            &json!({ "action": "generate", "kind": "image", "lane": "xai", "model": "grok-imagine-image", "prompt": "a lamp" }),
+            project_dir.path(),
+            "sess_agent",
+            &CancellationToken::new(),
+        )
+        .await;
+    assert_ne!(env["isError"], json!(true), "{env}");
+    let generated: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+    let asset_id = generated["assetId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        store.get_default(Some(&json!("image"))),
+        json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" }),
+        "agent media generate must never overwrite Studio's defaults.json"
+    );
+
+    // An area edit with an all-transparent mask explains what is wrong with the mask to the agent,
+    // while Studio's direct startMediaJob keeps its own wording.
+    let empty_mask = png_bytes([0, 0, 0, 0]);
+    std::fs::write(project_dir.path().join("empty-mask.png"), &empty_mask).unwrap();
+    let env = service
+        .execute(
+            &json!({
+                "action": "generate",
+                "edit": { "id": "area", "assetId": asset_id, "instruction": "make it red", "mask": "empty-mask.png" }
+            }),
+            project_dir.path(),
+            "sess_agent",
+            &CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(env["isError"], json!(true), "{env}");
+    let body: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["code"], "MEDIA_EDIT_INVALID");
+    assert_eq!(body["error"], edits::AGENT_EMPTY_MASK_ERROR);
+    assert_ne!(body["error"], edits::STUDIO_EMPTY_MASK_ERROR);
+
+    let studio_err = jobs
+        .start(&json!({
+            "lane": "openai-oauth",
+            "kind": "image",
+            "model": "gpt-image-2",
+            "prompt": "a lamp",
+            "edit": {
+                "id": "area",
+                "assetId": asset_id,
+                "instruction": "make it red",
+                "mask": base64::engine::general_purpose::STANDARD.encode(&empty_mask)
+            }
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(studio_err.code.as_deref(), Some("MEDIA_EDIT_INVALID"));
+    assert_eq!(studio_err.message, edits::STUDIO_EMPTY_MASK_ERROR);
+}
+
+#[tokio::test]
+async fn single_result_model_tells_agent_which_model_makes_one_result_per_run() {
+    let r = rig();
+    r.graph.lanes.lock().unwrap()[1]["image"]["models"][0]["controls"]["maxCount"] = json!(10);
+
+    let refused_chatgpt =
+        failed(&r, json!({"action": "generate", "kind": "image", "lane": "openai-oauth", "prompt": "p", "path": "o.png", "options": {"count": 2}})).await;
+    assert_eq!(refused_chatgpt["error"], "model \"gpt-image-2\" makes one result per run; omit count or pass 1");
+
+    // On xai, the video model makes one result per run while the image model on the same lane allows up to 10.
+    let refused_xai_video =
+        failed(&r, json!({"action": "generate", "kind": "video", "lane": "xai", "prompt": "p", "path": "o.mp4", "options": {"count": 2}})).await;
+    assert_eq!(refused_xai_video["error"], "model \"grok-imagine-video\" makes one result per run; omit count or pass 1");
+    assert!(r.started().is_empty());
+
+    assert_eq!(started_options(&r, json!({"kind": "image", "lane": "xai", "options": {"count": 2}})).await, json!({"count": 2}));
+    // Passing count: 1 explicitly on a single-result model is still accepted without sending count.
+    assert_eq!(started_options(&r, json!({"kind": "image", "lane": "openai-oauth", "options": {"count": 1}})).await, json!({}));
+}
+
+#[tokio::test]
+async fn status_by_asset_id_or_expired_job_omits_input_prompt_and_keeps_poll_metadata() {
+    let r = rig();
+    *r.graph.original.lock().unwrap() = Some(r.source_file("clip.mp4", b"\x00\x00\x00\x18ftypmp42"));
+    let prompt = format!("secret-prompt-marker {}", "a".repeat(4000));
+    r.graph.assets.lock().unwrap().insert(
+        "a-old".into(),
+        json!({
+            "id": "a-old", "jobId": "expired-1", "kind": "video", "lane": "dreamina", "model": "seedance",
+            "prompt": prompt, "revisedPrompt": prompt, "options": {"duration": 5}, "credits": 42, "bytes": 1024,
+            "boardId": "b1", "dreaminaDraft": {"projectId": "p", "nodeId": "n", "resolutions": ["1080p"]}
+        }),
+    );
+
+    for (args, expected_out) in [
+        (json!({"action": "status", "assetId": "a-old", "path": "out/by-asset"}), "by-asset.mp4"),
+        (json!({"action": "status", "job": "expired-1", "path": "out/by-job"}), "by-job.mp4"),
+    ] {
+        let env = r.service.execute(&args, r.dir.path(), "sess_1", &CancellationToken::new()).await;
+        assert_ne!(env["isError"], json!(true), "{env}");
+        let raw = env["content"][0]["text"].as_str().unwrap();
+        assert!(!raw.contains("secret-prompt-marker"), "status poll must not echo input prompt: {raw}");
+        let body: Value = serde_json::from_str(raw).unwrap();
+        assert!(body.get("prompt").is_none(), "{body}");
+        assert!(body.get("revisedPrompt").is_none(), "unchanged revisedPrompt must be omitted: {body}");
+        assert_eq!(
+            (body["status"].clone(), body["assetId"].clone(), body["credits"].clone(), body["bytes"].clone(), body["promoteTo"].clone()),
+            (json!("done"), json!("a-old"), json!(42), json!(1024), json!(["1080p"]))
+        );
+        assert_eq!(body["output"], r.dir.path().join("out").join(expected_out).to_string_lossy().as_ref());
+    }
+
+    r.graph.assets.lock().unwrap().get_mut("a-old").unwrap()["revisedPrompt"] = json!("provider refined");
+    let (revised, is_error) = r.run(json!({"action": "status", "assetId": "a-old"})).await;
+    assert!(!is_error, "{revised}");
+    assert!(revised.get("prompt").is_none());
+    assert_eq!(revised["revisedPrompt"], "provider refined");
+}
+
+#[tokio::test]
+async fn jobs_action_pages_with_default_and_max_bounds() {
+    let r = rig();
+    {
+        let mut table = r.graph.table.lock().unwrap();
+        for i in 0..250 {
+            table.push(json!({"id": format!("j-{i}"), "status": "done", "kind": "image", "lane": "xai", "model": "m", "prompt": "p", "progress": 100}));
+        }
+    }
+
+    let (default_page, is_error) = r.run(json!({"action": "jobs"})).await;
+    assert!(!is_error, "{default_page}");
+    assert_eq!(default_page["total"], 250);
+    let default_rows = default_page["jobs"].as_array().unwrap();
+    assert_eq!(default_rows.len(), 60);
+    assert_eq!((default_rows[0]["job"].as_str(), default_rows[59]["job"].as_str()), (Some("j-0"), Some("j-59")));
+
+    let (clamped, is_error) = r.run(json!({"action": "jobs", "limit": 500})).await;
+    assert!(!is_error, "{clamped}");
+    assert_eq!(clamped["total"], 250);
+    assert_eq!(clamped["jobs"].as_array().map(Vec::len), Some(200));
+
+    let (tail, is_error) = r.run(json!({"action": "jobs", "limit": 10, "offset": 245})).await;
+    assert!(!is_error, "{tail}");
+    assert_eq!(tail["total"], 250);
+    let tail_rows = tail["jobs"].as_array().unwrap();
+    assert_eq!(tail_rows.len(), 5);
+    assert_eq!((tail_rows[0]["job"].as_str(), tail_rows[4]["job"].as_str()), (Some("j-245"), Some("j-249")));
+}
+
+#[tokio::test]
+async fn boards_action_pages_through_media_store_and_generate_finds_boards_past_first_page() {
+    use mixdog_services::media::store::Marks;
+    use mixdog_services::media::{GeneratedMedia, GenerationRequest, MediaGenerator, MediaJobs, MediaStore, ResolvedMedia, StudioGraph};
+
+    struct StubGen {
+        lanes: Value,
+    }
+    #[async_trait]
+    impl MediaGenerator for StubGen {
+        async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+            Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 0, request_model: None, controls: json!({}) })
+        }
+        async fn generate(&self, _: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+            Ok(GeneratedMedia::single(b"\x89PNG\r\n\x1a\nDATA".to_vec(), "image/png", None, None, None))
+        }
+        async fn lanes(&self) -> Value {
+            self.lanes.clone()
+        }
+    }
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let tick = Arc::new(AtomicI64::new(1_000));
+    let next_id = Arc::new(AtomicI64::new(0));
+    let store = Arc::new(MediaStore::with_marks(
+        data_dir.path(),
+        io,
+        Marks {
+            now: {
+                let tick = tick.clone();
+                Arc::new(move || tick.fetch_add(1, Ordering::SeqCst))
+            },
+            id: {
+                let next_id = next_id.clone();
+                Arc::new(move || format!("b-{}", next_id.fetch_add(1, Ordering::SeqCst)))
+            },
+        },
+    ));
+    let mut created_ids = Vec::with_capacity(210);
+    for i in 0..210 {
+        let board = store.create_board(Some(&json!(format!("Board {i}")))).unwrap();
+        created_ids.push(board["id"].as_str().unwrap().to_owned());
+    }
+    // Studio's unpaged list_boards stays intact (total = asset count, every board returned).
+    let studio_boards = store.list_boards().unwrap();
+    assert_eq!((studio_boards["total"].as_u64(), studio_boards["boards"].as_array().map(Vec::len)), (Some(0), Some(210)));
+
+    let jobs = MediaJobs::new(store.clone(), Arc::new(StubGen { lanes: Value::Array(lanes()) }), Some(4));
+    let graph = Arc::new(StudioGraph { jobs, store, accounts: None, dreamina: None });
+    let service = MediaToolService::new(graph, io, Arc::new(|_| "lead".into())).with_timing(Arc::new(|| 1_000_000), Duration::from_millis(1));
+    let run = |args: Value| {
+        let service = &service;
+        let cwd = project_dir.path();
+        async move {
+            let env = service.execute(&args, cwd, "sess_1", &CancellationToken::new()).await;
+            let body: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+            (body, env["isError"] == json!(true))
+        }
+    };
+
+    let (default_page, is_error) = run(json!({"action": "boards"})).await;
+    assert!(!is_error, "{default_page}");
+    let default_rows = default_page["boards"].as_array().unwrap();
+    assert_eq!((default_page["total"].as_u64(), default_rows.len()), (Some(210), 60));
+    assert_eq!(default_rows[0]["id"], created_ids[209], "newest board first");
+
+    let (clamped, is_error) = run(json!({"action": "boards", "limit": 500})).await;
+    assert!(!is_error, "{clamped}");
+    assert_eq!((clamped["total"].as_u64(), clamped["boards"].as_array().map(Vec::len)), (Some(210), Some(200)));
+
+    let (tail, is_error) = run(json!({"action": "boards", "limit": 20, "offset": 200})).await;
+    assert!(!is_error, "{tail}");
+    let tail_rows = tail["boards"].as_array().unwrap();
+    assert_eq!((tail["total"].as_u64(), tail_rows.len()), (Some(210), 10));
+    assert_eq!((tail_rows[0]["id"].clone(), tail_rows[9]["id"].clone()), (json!(created_ids[9]), json!(created_ids[0])));
+
+    // board_of pages across all boards so targeting the oldest board (past index 200) still works.
+    let (started, is_error) = run(json!({"action": "generate", "kind": "image", "prompt": "a lamp", "boardId": created_ids[0], "wait": false})).await;
+    assert!(!is_error, "{started}");
+
+    let (missing, is_error) = run(json!({"action": "generate", "kind": "image", "prompt": "a lamp", "boardId": "no-such-board", "wait": false})).await;
+    assert!(is_error);
+    assert_eq!(missing["error"], "board \"no-such-board\" is not known; boards lists them");
+}
+
+#[tokio::test]
+async fn list_omits_model_voices_by_default_and_pages_them_on_explicit_request() {
+    let r = rig();
+    let many_voices: Vec<Value> = (0..220).map(|i| json!({"id": format!("v-{i}"), "label": format!("Voice {i} · bright")})).collect();
+    r.graph.lanes.lock().unwrap().push(json!({
+        "id": "speech-x", "label": "Speech X", "authType": "api-key", "authenticated": true, "kinds": ["video", "audio"],
+        "video": {"defaultModel": "vid", "models": [{"id": "vid", "label": "Vid", "controls": {"voices": many_voices, "maxVoices": 3, "durationRange": [1, 10]}}]},
+        "audio": {"defaultModel": "tts", "models": [{"id": "tts", "label": "TTS", "controls": {"voices": many_voices, "voiceRequired": true, "maxReferences": 0}}]}
+    }));
+
+    // Default kind catalog hides the voice array and reports only voiceCount.
+    let (audio_list, is_error) = r.run(json!({"action": "list", "kind": "audio"})).await;
+    assert!(!is_error, "{audio_list}");
+    assert!(audio_list["default"]["controls"].get("voices").is_none(), "default list must omit voices: {audio_list}");
+    assert_eq!(audio_list["default"]["controls"]["voiceCount"], 220);
+
+    // Narrowing to a model without voices:true still omits voices so inspecting controls stays small.
+    for args in [json!({"action": "list", "kind": "audio", "model": "tts"}), json!({"action": "list", "kind": "video", "lane": "speech-x", "model": "vid"})] {
+        let (body, is_error) = r.run(args).await;
+        assert!(!is_error, "{body}");
+        assert!(body["models"][0]["controls"].get("voices").is_none(), "{body}");
+        assert_eq!(body["models"][0]["controls"]["voiceCount"], 220);
+    }
+
+    // Explicit voices:true returns paged voices (default 60, max 200) alongside voiceCount.
+    let (default_voices, is_error) = r.run(json!({"action": "list", "kind": "audio", "model": "tts", "voices": true})).await;
+    assert!(!is_error, "{default_voices}");
+    let rows = default_voices["models"][0]["controls"]["voices"].as_array().unwrap();
+    assert_eq!((default_voices["models"][0]["controls"]["voiceCount"].as_u64(), rows.len()), (Some(220), 60));
+    assert_eq!((rows[0]["id"].as_str(), rows[59]["id"].as_str()), (Some("v-0"), Some("v-59")));
+
+    let (clamped, is_error) = r.run(json!({"action": "list", "kind": "audio", "model": "tts", "voices": true, "limit": 500})).await;
+    assert!(!is_error, "{clamped}");
+    assert_eq!(clamped["models"][0]["controls"]["voices"].as_array().map(Vec::len), Some(200));
+
+    let (tail, is_error) = r.run(json!({"action": "list", "kind": "audio", "model": "tts", "voices": true, "limit": 15, "offset": 210})).await;
+    assert!(!is_error, "{tail}");
+    let tail_rows = tail["models"][0]["controls"]["voices"].as_array().unwrap();
+    assert_eq!(tail_rows.len(), 10);
+    assert_eq!((tail_rows[0]["id"].as_str(), tail_rows[9]["id"].as_str()), (Some("v-210"), Some("v-219")));
+
+    // Explicit voices:true with kind (no lane/model) pages default.controls.voices.
+    let (default_with_voices, is_error) = r.run(json!({"action": "list", "kind": "audio", "voices": true, "limit": 5})).await;
+    assert!(!is_error, "{default_with_voices}");
+    assert_eq!(default_with_voices["default"]["controls"]["voiceCount"], 220);
+    assert_eq!(default_with_voices["default"]["controls"]["voices"].as_array().map(Vec::len), Some(5));
+
+    // Requesting voices without a scope that returns controls is refused cleanly.
+    assert_eq!(failed(&r, json!({"action": "list", "voices": true})).await["error"], "voices requires model (or kind without lane)");
+    assert_eq!(
+        failed(&r, json!({"action": "list", "kind": "audio", "lane": "speech-x", "voices": true})).await["error"],
+        "voices requires model (or kind without lane)"
+    );
+
+    // generate still validates against the full unpaged voice list (voice past index 200 succeeds).
+    let (generated, is_error) = r
+        .run(json!({"action": "generate", "kind": "audio", "lane": "speech-x", "model": "tts", "prompt": "hi", "options": {"voice": "v-215"}, "wait": false}))
+        .await;
+    assert!(!is_error, "{generated}");
+    assert_eq!(r.started()[0]["options"]["voice"], "v-215");
+}
+
+#[tokio::test]
+async fn cancel_reports_truth_for_already_submitted_dreamina_runs() {
+    let r = rig();
+
+    // Running Dreamina run already submitted (progress >= 5 / 10): not canceled, already submitted, still charged.
+    r.job("d-sub", vec![json!({"id": "d-sub", "lane": "dreamina", "kind": "video", "model": "seedance", "status": "running", "progress": 10})]);
+    let (submitted, is_error) = r.run(json!({"action": "cancel", "job": "d-sub"})).await;
+    assert!(!is_error, "{submitted}");
+    assert_eq!(
+        (submitted["ok"].clone(), submitted["canceled"].clone(), submitted["alreadySubmitted"].clone(), submitted["code"].clone()),
+        (json!(false), json!(false), json!(true), json!("MEDIA_ALREADY_SUBMITTED"))
+    );
+    let err = submitted["error"].as_str().unwrap();
+    assert!(err.contains("not canceled") && err.contains("already submitted") && err.contains("charged"), "{err}");
+    assert_eq!(*r.graph.canceled.lock().unwrap(), vec!["d-sub"], "still tells the graph to stop waiting");
+
+    // Dreamina run that settles directly to failed MEDIA_ALREADY_SUBMITTED on cancel reports the same truth.
+    r.job(
+        "d-settled",
+        vec![
+            json!({"id": "d-settled", "lane": "dreamina", "status": "running", "progress": 0}),
+            json!({"id": "d-settled", "lane": "dreamina", "status": "failed", "errorCode": "MEDIA_ALREADY_SUBMITTED", "error": "already started"}),
+        ],
+    );
+    let (settled, is_error) = r.run(json!({"action": "cancel", "job": "d-settled"})).await;
+    assert!(!is_error, "{settled}");
+    assert_eq!(
+        (settled["ok"].clone(), settled["canceled"].clone(), settled["alreadySubmitted"].clone(), settled["code"].clone()),
+        (json!(false), json!(false), json!(true), json!("MEDIA_ALREADY_SUBMITTED"))
+    );
+    assert!(settled["error"].as_str().unwrap().contains("charged"), "{settled}");
+
+    // Queued or pre-submission (progress 0) Dreamina runs are genuinely cancelable.
+    r.job("d-queued", vec![json!({"id": "d-queued", "lane": "dreamina", "status": "queued", "progress": 0})]);
+    let (queued, is_error) = r.run(json!({"action": "cancel", "job": "d-queued"})).await;
+    assert!(!is_error, "{queued}");
+    assert_eq!((queued["ok"].clone(), queued["canceled"].clone()), (json!(true), json!(true)));
+    assert!(queued.get("alreadySubmitted").is_none());
+
+    r.job("d-pre", vec![json!({"id": "d-pre", "lane": "dreamina", "status": "running", "progress": 0})]);
+    let (pre, is_error) = r.run(json!({"action": "cancel", "job": "d-pre"})).await;
+    assert!(!is_error, "{pre}");
+    assert_eq!((pre["ok"].clone(), pre["canceled"].clone()), (json!(true), json!(true)));
+    assert!(pre.get("alreadySubmitted").is_none());
+
+    // Already-finished Dreamina job (status done, progress 100) is not flagged as alreadySubmitted.
+    r.job("d-done", vec![json!({"id": "d-done", "lane": "dreamina", "status": "done", "progress": 100})]);
+    *r.graph.cancel_answer.lock().unwrap() = Some(json!({"id": "d-done", "canceled": false}));
+    let (done, is_error) = r.run(json!({"action": "cancel", "job": "d-done"})).await;
+    assert!(!is_error, "{done}");
+    assert_eq!((done["ok"].clone(), done["canceled"].clone(), done["status"].clone()), (json!(true), json!(false), json!("done")));
+    assert!(done.get("alreadySubmitted").is_none());
+    assert!(done.get("code").is_none());
+}
+
+#[tokio::test]
+async fn kept_expand_warning_surfaces_in_generate_edit_and_status_views() {
+    let r = rig();
+    r.graph.lanes.lock().unwrap()[0]["image"]["models"][0]["edits"] = json!({"expand": {"ratios": ["16:9"]}});
+    r.graph.assets.lock().unwrap().insert("src-1".into(), json!({"id": "src-1", "kind": "image", "prompt": "a red fox"}));
+    let warning = "The expanded image may still show magenta guide border pixels; inspect it before using.";
+
+    // Settled expand edit returns warning on generate/edit result and active job status.
+    r.job(
+        "j1",
+        vec![json!({"id": "j1", "status": "done", "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "assetId": "a-exp", "warning": warning})],
+    );
+    let (edited, is_error) = r.run(json!({"action": "generate", "edit": {"id": "expand", "assetId": "src-1", "ratio": "16:9"}})).await;
+    assert!(!is_error, "{edited}");
+    assert_eq!((edited["status"].clone(), edited["assetId"].clone(), edited["warning"].clone()), (json!("done"), json!("a-exp"), json!(warning)));
+
+    let (by_active_job, is_error) = r.run(json!({"action": "status", "job": "j1"})).await;
+    assert!(!is_error, "{by_active_job}");
+    assert_eq!(by_active_job["warning"], warning);
+
+    // Clean run without warning omits the field.
+    r.job("j1", vec![json!({"id": "j1", "status": "done", "assetId": "a-clean"})]);
+    let (clean, is_error) = r.run(json!({"action": "generate", "edit": {"id": "expand", "assetId": "src-1", "ratio": "16:9"}})).await;
+    assert!(!is_error, "{clean}");
+    assert!(clean.get("warning").is_none(), "{clean}");
+
+    // Saved asset status by assetId and by expired job (including a later asset in a batch) surfaces warning.
+    r.graph.assets.lock().unwrap().insert(
+        "a-exp".into(),
+        json!({"id": "a-exp", "jobId": "expired-exp", "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "prompt": "a red fox", "warning": warning}),
+    );
+    let (by_asset, is_error) = r.run(json!({"action": "status", "assetId": "a-exp"})).await;
+    assert!(!is_error, "{by_asset}");
+    assert_eq!(by_asset["warning"], warning);
+    assert!(by_asset.get("prompt").is_none());
+
+    let (by_expired_job, is_error) = r.run(json!({"action": "status", "job": "expired-exp"})).await;
+    assert!(!is_error, "{by_expired_job}");
+    assert_eq!(by_expired_job["warning"], warning);
+
+    r.graph.assets.lock().unwrap().insert("b-1".into(), json!({"id": "b-1", "jobId": "expired-batch", "outputIndex": 0, "kind": "image", "prompt": "p"}));
+    r.graph
+        .assets
+        .lock()
+        .unwrap()
+        .insert("b-2".into(), json!({"id": "b-2", "jobId": "expired-batch", "outputIndex": 1, "kind": "image", "prompt": "p", "warning": warning}));
+    let (by_expired_batch, is_error) = r.run(json!({"action": "status", "job": "expired-batch"})).await;
+    assert!(!is_error, "{by_expired_batch}");
+    assert_eq!(by_expired_batch["warning"], warning);
 }

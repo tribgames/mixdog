@@ -17,14 +17,27 @@ use super::jobs::{MediaFailure, MediaOutput};
 const CUTOUT_PROMPT: &str =
     "Remove the background of this image completely. Keep the main subject exactly as it is, with clean edges, on a fully transparent background.";
 const UPSCALE_PROMPT: &str = "Recreate this exact image at a higher resolution. Keep the composition, subjects, colors, text and every detail the same; only render it sharper, with finer detail.";
-const EXPAND_PROMPT: &str = "This picture sits in the middle of a larger frame whose border is plain gray. Extend the scene outward to fill the whole frame naturally, matching its style, lighting and perspective, and keep the picture in the middle unchanged.";
 
 /// The tint an area is shown to the model in, half over the picture.
 const HIGHLIGHT: [u8; 3] = [255, 0, 255];
-/// What a widened frame holds around the picture before the model fills it.
-const BORDER: Rgba<u8> = Rgba([128, 128, 128, 255]);
+/// Unmistakable mask color for added expand borders so image-to-image models replace them instead of keeping a gray matte.
+const BORDER: Rgba<u8> = Rgba([HIGHLIGHT[0], HIGHLIGHT[1], HIGHLIGHT[2], 255]);
 /// Largest canvas edge an expansion builds, matching the highest 4K image output providers accept.
 const MAX_EXPAND_EDGE: u32 = 4096;
+/// Studio's refusal when an area edit arrives with no painted pixels.
+pub const STUDIO_EMPTY_MASK_ERROR: &str = "Paint the area to change first.";
+/// Agent-facing refusal when an area edit's mask image has no opaque pixels.
+pub const AGENT_EMPTY_MASK_ERROR: &str = "The area edit mask has no opaque pixels; mark the area to change with opaque pixels (alpha > 0) in the mask image.";
+/// Doubt reported on a kept expand result when an added border edge still looks mostly like the magenta marker.
+pub const EXPAND_MARKER_WARNING: &str = "The expanded border may still contain unfilled magenta marker pixels.";
+
+/// Rewrites Studio-specific edit refusals so the agent `media` tool explains what is wrong with its input.
+pub fn for_agent(mut failure: MediaFailure) -> MediaFailure {
+    if failure.code.as_deref() == Some("MEDIA_EDIT_INVALID") && failure.message == STUDIO_EMPTY_MASK_ERROR {
+        failure.message = AGENT_EMPTY_MASK_ERROR.to_owned();
+    }
+    failure
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditId {
@@ -224,7 +237,8 @@ pub enum Finish {
     /// As the model made it.
     Keep,
     /// The result shown over `base` by `weight` (0 keeps `base`, 255 shows the result), at `base`'s size.
-    Blend { base: RgbaImage, weight: GrayImage },
+    /// `expand_inner` is `Some((left, top, width, height))` for expand edits so leftover marker bands report a warning without discarding the result.
+    Blend { base: RgbaImage, weight: GrayImage, expand_inner: Option<(u32, u32, u32, u32)> },
 }
 
 /// Prepares `edit` of `source` for a model with `controls` that takes `max_pictures` pictures.
@@ -247,7 +261,7 @@ pub fn prepare(edit: &EditRequest, controls: &Value, max_pictures: usize, source
         EditId::Area => {
             let weight = area_weight(&edit.mask, width, height)?;
             if weight.pixels().all(|pixel| pixel[0] == 0) {
-                return Err(invalid("Paint the area to change first."));
+                return Err(invalid(STUDIO_EMPTY_MASK_ERROR));
             }
             let guide = highlighted(&picture, &weight);
             nearest_frame(controls, width as f64 / height as f64, &mut options);
@@ -268,7 +282,7 @@ pub fn prepare(edit: &EditRequest, controls: &Value, max_pictures: usize, source
                     vec![jpeg(&guide)?],
                 )
             };
-            (prompt, pictures, Finish::Blend { base: picture, weight })
+            (prompt, pictures, Finish::Blend { base: picture, weight, expand_inner: None })
         }
         EditId::Retouch => {
             nearest_frame(controls, width as f64 / height as f64, &mut options);
@@ -303,10 +317,21 @@ pub fn prepare(edit: &EditRequest, controls: &Value, max_pictures: usize, source
             imageops::replace(&mut base, &inner, i64::from(left), i64::from(top));
             let weight = border_weight((frame_width, frame_height), (left, top, inner_width, inner_height));
             options.insert("aspectRatio".into(), json!(edit.ratio));
-            (EXPAND_PROMPT.to_owned(), vec![jpeg(&sent)?], Finish::Blend { base, weight })
+            (expand_prompt(left, top), vec![jpeg(&sent)?], Finish::Blend { base, weight, expand_inner: Some((left, top, inner_width, inner_height)) })
         }
     };
     Ok(Prepared { prompt, options: Value::Object(options), pictures, finish })
+}
+
+fn expand_prompt(left: u32, top: u32) -> String {
+    let sides = match (left > 0, top > 0) {
+        (true, false) => "on the left and right",
+        (false, true) => "on the top and bottom",
+        _ => "around the edges",
+    };
+    format!(
+        "Outpaint this picture to fill the entire frame. Completely replace the solid bright magenta borders {sides} by seamlessly extending the scene outward to the edges, matching its style, colors, lighting, and perspective. Keep the central picture unchanged and leave no magenta, border, or seam."
+    )
 }
 
 /// Asks for the frame nearest a picture `shape` wide over high: the model's nearest aspect ratio, or its nearest fixed size.
@@ -394,12 +419,50 @@ fn jpeg(picture: &RgbaImage) -> Result<Vec<u8>, MediaFailure> {
     Ok(bytes)
 }
 
+/// Whether a decoded output pixel still matches the bright-magenta expand border (`BORDER`),
+/// allowing moderate diffusion/JPEG channel drift without matching ordinary pinks or purples.
+fn is_marker_pixel(pixel: &Rgba<u8>) -> bool {
+    let [r, g, b, a] = pixel.0;
+    a >= 128 && r >= 200 && g <= 60 && b >= 200 && r.abs_diff(b) <= 45
+}
+
+/// True when an added band still holds a line along the frame's edge (a column of a side band, a row of a top or
+/// bottom band) that is mostly the magenta marker, while the original picture's adjacent edge was not already mostly
+/// that colour. Lines, not the band's share: a strip left on the outer edge is a small part of its band, and magenta
+/// in the painted scene seldom runs the frame's full length.
+fn leaves_expand_marker(made: &RgbaImage, base: &RgbaImage, (left, top, inner_width, inner_height): (u32, u32, u32, u32)) -> bool {
+    let (width, height) = made.dimensions();
+    let mostly_marker = |image: &RgbaImage, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| {
+        let total = xs.len() * ys.len();
+        let marker = ys.flat_map(|y| xs.clone().map(move |x| (x, y))).filter(|&(x, y)| is_marker_pixel(image.get_pixel(x, y))).count();
+        total > 0 && marker * 2 >= total
+    };
+    let right_start = left + inner_width;
+    let bottom_start = top + inner_height;
+    let edge_strip = (inner_width.min(inner_height) / 16).clamp(1, 8);
+    let column = |x: u32| (x..x + 1, 0..height);
+    let row = |y: u32| (0..width, y..y + 1);
+    let bands = [
+        ((0..left).map(column).collect::<Vec<_>>(), (left..(left + edge_strip).min(right_start), top..bottom_start)),
+        ((right_start..width).map(column).collect(), (right_start.saturating_sub(edge_strip).max(left)..right_start, top..bottom_start)),
+        ((0..top).map(row).collect(), (left..right_start, top..(top + edge_strip).min(bottom_start))),
+        ((bottom_start..height).map(row).collect(), (left..right_start, bottom_start.saturating_sub(edge_strip).max(top)..bottom_start)),
+    ];
+    bands.into_iter().any(|(lines, (ex, ey))| lines.into_iter().any(|(xs, ys)| mostly_marker(made, xs, ys)) && !mostly_marker(base, ex, ey))
+}
+
 impl Finish {
     /// The saved picture of one result. Blocking: it decodes and encodes it.
-    pub fn apply(&self, output: MediaOutput) -> Result<MediaOutput, MediaFailure> {
-        let Self::Blend { base, weight } = self else { return Ok(output) };
+    /// Never discards a paid expand result on the magenta colour heuristic: keeps it and records a warning.
+    pub fn apply(&self, mut output: MediaOutput) -> Result<MediaOutput, MediaFailure> {
+        let Self::Blend { base, weight, expand_inner } = self else { return Ok(output) };
         let made = image::load_from_memory(&output.bytes).map_err(|_| failed("The edited picture could not be read."))?.to_rgba8();
         let made = if made.dimensions() == base.dimensions() { made } else { imageops::resize(&made, base.width(), base.height(), FilterType::Lanczos3) };
+        if let Some(inner) = *expand_inner
+            && leaves_expand_marker(&made, base, inner)
+        {
+            output.meta.insert("warning".into(), json!(EXPAND_MARKER_WARNING));
+        }
         let mut blended = base.clone();
         for (x, y, pixel) in blended.enumerate_pixels_mut() {
             let shown = weight.get_pixel(x, y)[0];
@@ -499,7 +562,12 @@ mod tests {
         }
         let mut empty = area;
         empty.mask = png(&solid(8, 8, [0, 0, 0, 0]));
-        assert_eq!(prepare(&empty, &controls, 4, &png(&source)).err().unwrap().code.as_deref(), Some("MEDIA_EDIT_INVALID"));
+        let err = prepare(&empty, &controls, 4, &png(&source)).err().unwrap();
+        assert_eq!(err.code.as_deref(), Some("MEDIA_EDIT_INVALID"));
+        assert_eq!(err.message, STUDIO_EMPTY_MASK_ERROR, "Studio keeps its own wording");
+        let agent_err = for_agent(err);
+        assert_eq!(agent_err.code.as_deref(), Some("MEDIA_EDIT_INVALID"));
+        assert_eq!(agent_err.message, AGENT_EMPTY_MASK_ERROR);
     }
 
     #[test]
@@ -556,5 +624,196 @@ mod tests {
         let mut same = expand;
         same.ratio = "2:1".into();
         assert_eq!(prepare(&same, &json!({}), 4, &png(&source)).err().unwrap().code.as_deref(), Some("MEDIA_EDIT_INVALID"));
+    }
+
+    #[test]
+    fn expand_marks_added_borders_in_magenta_and_tells_the_model_to_replace_them() {
+        let is_magenta = |pixel: &Rgba<u8>| pixel[0] >= 240 && pixel[1] <= 15 && pixel[2] >= 240;
+        let source = solid(256, 144, [255, 255, 255, 255]);
+
+        let mut wide = edit(EditId::Expand);
+        wide.ratio = "21:9".into();
+        let prepared = prepare(&wide, &json!({ "aspectRatio": ["21:9"] }), 6, &png(&source)).unwrap();
+        let sent = image::load_from_memory(&prepared.pictures[0]).unwrap().to_rgba8();
+        assert_eq!(sent.dimensions(), (336, 144));
+        assert!(is_magenta(sent.get_pixel(16, 72)), "left band must be bright magenta, got {:?}", sent.get_pixel(16, 72));
+        assert!(is_magenta(sent.get_pixel(320, 72)), "right band must be bright magenta, got {:?}", sent.get_pixel(320, 72));
+        let center = sent.get_pixel(168, 72);
+        assert!(center[0] >= 240 && center[1] >= 240 && center[2] >= 240, "center picture stays white, got {center:?}");
+        let lower = prepared.prompt.to_ascii_lowercase();
+        assert!(lower.contains("magenta") && lower.contains("replace") && lower.contains("left and right"), "{}", prepared.prompt);
+        assert!(!lower.contains("gray"), "{}", prepared.prompt);
+
+        let mut tall = edit(EditId::Expand);
+        tall.ratio = "1:1".into();
+        let prepared = prepare(&tall, &json!({ "aspectRatio": ["1:1"] }), 6, &png(&source)).unwrap();
+        let sent = image::load_from_memory(&prepared.pictures[0]).unwrap().to_rgba8();
+        assert_eq!(sent.dimensions(), (256, 256));
+        assert!(is_magenta(sent.get_pixel(128, 16)), "top band must be bright magenta, got {:?}", sent.get_pixel(128, 16));
+        assert!(is_magenta(sent.get_pixel(128, 240)), "bottom band must be bright magenta, got {:?}", sent.get_pixel(128, 240));
+        let lower = prepared.prompt.to_ascii_lowercase();
+        assert!(lower.contains("magenta") && lower.contains("replace") && lower.contains("top and bottom"), "{}", prepared.prompt);
+        assert!(!lower.contains("gray"), "{}", prepared.prompt);
+    }
+
+    #[tokio::test]
+    async fn expand_run_keeps_result_with_warning_when_marker_remains_and_saves_painted_results_cleanly() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use async_trait::async_trait;
+        use sha2::Digest as _;
+
+        use super::super::jobs::{GeneratedMedia, GenerationRequest, JobEvent, MediaGenerator, MediaJobs, ResolvedMedia};
+        use super::super::store::MediaStore;
+
+        struct TestVault;
+
+        #[async_trait]
+        impl mixdog_core_api::domain::image_supply::ImageSupply for TestVault {
+            async fn inline(&self, base64: &str) -> Result<mixdog_image_egress::Manifest, mixdog_core_api::domain::image_supply::SupplyError> {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(base64)
+                    .map_err(|_| mixdog_core_api::domain::image_supply::SupplyError::NotAnImage("not base64".into()))?;
+                Ok(mixdog_image_egress::Manifest {
+                    validator_version: 1,
+                    original: sha2::Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect(),
+                    name: String::new(),
+                    encoded_len: bytes.len() as u64,
+                    outcome: mixdog_image_egress::Outcome::Accepted {
+                        kind: mixdog_image_egress::ImageKind::Jpeg,
+                        width: 1,
+                        height: 1,
+                        frames: 1,
+                        rendition: None,
+                    },
+                })
+            }
+            async fn stored(&self, _: &str) -> Result<mixdog_image_egress::Manifest, mixdog_core_api::domain::image_supply::SupplyError> {
+                Err(mixdog_core_api::domain::image_supply::SupplyError::Missing)
+            }
+            async fn bytes(
+                &self,
+                _: &mixdog_image_egress::Manifest,
+                _: mixdog_image_egress::Choice,
+            ) -> Result<Arc<[u8]>, mixdog_core_api::domain::image_supply::SupplyError> {
+                Err(mixdog_core_api::domain::image_supply::SupplyError::Missing)
+            }
+        }
+
+        struct FixedOutput(Vec<u8>);
+
+        #[async_trait]
+        impl MediaGenerator for FixedOutput {
+            async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+                Ok(ResolvedMedia {
+                    kind: kind.into(),
+                    lane: lane.into(),
+                    model: model.into(),
+                    max_references: 6,
+                    request_model: None,
+                    controls: json!({ "aspectRatio": ["16:9", "21:9"], "maxReferences": 6 }),
+                })
+            }
+            async fn lanes(&self) -> Value {
+                json!([])
+            }
+            async fn generate(&self, _: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                Ok(GeneratedMedia::single(self.0.clone(), "image/png", None, None, None))
+            }
+        }
+
+        async fn run_expand(store: &Arc<MediaStore>, source_id: &str, model_output: Vec<u8>) -> Value {
+            let jobs = MediaJobs::new(store.clone(), Arc::new(FixedOutput(model_output)), Some(1));
+            let mut updates = jobs.subscribe();
+            let input = json!({
+                "lane": DREAMINA_LANE,
+                "kind": "image",
+                "model": "seedream_5.0_lite",
+                "prompt": "a blue teapot",
+                "edit": { "id": "expand", "assetId": source_id, "ratio": "21:9" },
+            });
+            let started = jobs.start(&input).await.unwrap();
+            let id = started["id"].as_str().unwrap().to_owned();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let snapshot = jobs.get(&id).unwrap();
+                    if snapshot["status"] != "running" && snapshot["status"] != "queued" {
+                        return snapshot;
+                    }
+                    if let Ok(JobEvent::Changed(next)) = updates.recv().await
+                        && next["id"] == id
+                        && next["status"] != "running"
+                        && next["status"] != "queued"
+                    {
+                        return next;
+                    }
+                }
+            })
+            .await
+            .expect("expand job settled")
+        }
+
+        mixdog_core_api::domain::image_supply::install(Arc::new(TestVault));
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let source_bytes = png(&solid(256, 144, [255, 255, 255, 255]));
+        let source = store.save_asset("image", DREAMINA_LANE, "seedream_5.0_lite", "a blue teapot", json!({}), "image/png", &source_bytes, Map::new()).unwrap();
+        let source_id = source["id"].as_str().unwrap().to_owned();
+
+        // Model leaves slightly drifted magenta marker in the added 40px bands: paid result is kept and saved with a warning.
+        let unfilled = RgbaImage::from_fn(336, 144, |x, _| if !(40..296).contains(&x) { Rgba([242, 16, 240, 255]) } else { Rgba([255, 255, 255, 255]) });
+        let warned_run = run_expand(&store, &source_id, png(&unfilled)).await;
+        assert_eq!(warned_run["status"], "done", "{warned_run}");
+        assert_eq!(warned_run["warning"], EXPAND_MARKER_WARNING, "{warned_run}");
+        let warned_id = warned_run["assetId"].as_str().expect("paid expand result must still be saved");
+        assert_ne!(warned_id, source_id);
+        let warned_asset = store.find_asset_by_job_or_id(warned_id).unwrap().unwrap();
+        assert_eq!(warned_asset["warning"], EXPAND_MARKER_WARNING);
+        assert_eq!(store.list_assets(None, None, None, "").unwrap()["total"], 2);
+
+        // Model paints only the inner part of each band and leaves a 19px marker strip on the outer edges (47.5% of
+        // each band): paid result is still kept and saved with a warning.
+        let strip = RgbaImage::from_fn(336, 144, |x, _| {
+            if !(19..317).contains(&x) {
+                Rgba([242, 16, 240, 255])
+            } else if !(40..296).contains(&x) {
+                Rgba([120, 180, 240, 255])
+            } else {
+                Rgba([255, 255, 255, 255])
+            }
+        });
+        let strip_run = run_expand(&store, &source_id, png(&strip)).await;
+        assert_eq!(strip_run["status"], "done", "{strip_run}");
+        assert_eq!(strip_run["warning"], EXPAND_MARKER_WARNING, "{strip_run}");
+        let strip_id = strip_run["assetId"].as_str().expect("strip expand result must still be saved");
+        let strip_asset = store.find_asset_by_job_or_id(strip_id).unwrap().unwrap();
+        assert_eq!(strip_asset["warning"], EXPAND_MARKER_WARNING);
+        assert_eq!(store.list_assets(None, None, None, "").unwrap()["total"], 3);
+
+        // Model paints over the marker, including a legitimate magenta detail (~15% of the left band): succeeds cleanly with no warning.
+        let painted = RgbaImage::from_fn(336, 144, |x, y| {
+            if x < 20 && (20..64).contains(&y) {
+                Rgba([255, 0, 255, 255])
+            } else if !(40..296).contains(&x) {
+                Rgba([120, 180, 240, 255])
+            } else {
+                Rgba([255, 255, 255, 255])
+            }
+        });
+        let ok_run = run_expand(&store, &source_id, png(&painted)).await;
+        assert_eq!(ok_run["status"], "done", "{ok_run}");
+        assert!(ok_run.get("warning").is_none(), "clean expand must not warn: {ok_run}");
+        let saved_id = ok_run["assetId"].as_str().unwrap();
+        assert_ne!(saved_id, source_id);
+        let saved_asset = store.find_asset_by_job_or_id(saved_id).unwrap().unwrap();
+        assert!(saved_asset.get("warning").is_none(), "clean expand asset must not carry warning: {saved_asset}");
+        assert_eq!(store.list_assets(None, None, None, "").unwrap()["total"], 4, "painted expand is saved as a new asset");
+        let (_, saved_bytes) = store.read_original(saved_id, u64::MAX).unwrap().unwrap();
+        let saved = image::load_from_memory(&saved_bytes).unwrap().to_rgba8();
+        assert_eq!(saved.dimensions(), (336, 144));
+        assert_eq!(saved.get_pixel(10, 40), &Rgba([255, 0, 255, 255]), "legitimate magenta detail in new area is kept");
+        assert_eq!(saved.get_pixel(320, 72), &Rgba([120, 180, 240, 255]), "painted border is kept");
+        assert_eq!(saved.get_pixel(168, 72), &Rgba([255, 255, 255, 255]), "original center is kept");
     }
 }

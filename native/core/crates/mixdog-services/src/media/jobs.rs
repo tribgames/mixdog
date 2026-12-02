@@ -4,12 +4,14 @@
 //! change is also broadcast so the scoped `media:<jobId>` section feed can push it.
 
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use base64::Engine as _;
 use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -26,6 +28,7 @@ const TERMINAL_TTL_MS: i64 = 10 * 60_000;
 const MAX_PROMPT_CHARS: usize = 8_000;
 /// Generations one lane runs at once; a start beyond it waits in line for a slot of that lane.
 const DEFAULT_MAX_ACTIVE_JOBS: usize = 4;
+const JOBS_FILE: &str = "jobs.json";
 pub(super) const MAX_REFERENCE_BYTES: usize = 12 * 1024 * 1024;
 pub use super::upstream::MAX_GENERATED_MEDIA_BYTES;
 
@@ -356,6 +359,92 @@ struct Who {
     source_type: String,
 }
 
+/// Persisted metadata for an in-flight Dreamina job so a paid submission can be picked up after restart.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedJob {
+    id: String,
+    kind: String,
+    lane: String,
+    model: String,
+    #[serde(default)]
+    max_references: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_model: Option<String>,
+    #[serde(default)]
+    controls: Value,
+    prompt: String,
+    options: Value,
+    #[serde(default)]
+    board_id: String,
+    #[serde(default)]
+    account: String,
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    source_type: String,
+    #[serde(default)]
+    edit_meta: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edit_name: Option<String>,
+    #[serde(default)]
+    reference_count: usize,
+    #[serde(default)]
+    clip_count: usize,
+    started_at: i64,
+}
+
+fn media_dir_of(store: &MediaStore) -> PathBuf {
+    store.renditions_dir().parent().unwrap_or(Path::new(".")).to_path_buf()
+}
+
+fn jobs_file(media_dir: &Path) -> PathBuf {
+    media_dir.join(JOBS_FILE)
+}
+
+fn lock_jobs_file(file: &Path) -> std::io::Result<mixdog_statefile::LockHold> {
+    let (sent, taken) = std::sync::mpsc::channel();
+    let hold = mixdog_statefile::hold_lock_one_deadline(&mixdog_statefile::lock_path(file), &mixdog_statefile::LockOpts::default(), move |outcome| {
+        let _ = sent.send(outcome);
+    });
+    match taken.recv() {
+        Ok(Ok(())) => Ok(hold),
+        Ok(Err(mixdog_statefile::LockError::Io(error))) => Err(error),
+        Ok(Err(busy)) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, busy.to_string())),
+        Err(_) => Err(std::io::Error::other("the lock thread ended without an answer")),
+    }
+}
+
+fn read_persisted_jobs(media_dir: &Path) -> Vec<PersistedJob> {
+    let path = jobs_file(media_dir);
+    let Ok(Some(Value::Object(map))) = super::store::read_state(&path, Value::is_object) else {
+        return Vec::new();
+    };
+    map.into_values().filter_map(|value| serde_json::from_value::<PersistedJob>(value).ok()).collect()
+}
+
+fn mutate_persisted_jobs(media_dir: &Path, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> std::io::Result<()> {
+    let path = jobs_file(media_dir);
+    let _hold = lock_jobs_file(&path)?;
+    let mut map = match super::store::read_state(&path, Value::is_object) {
+        Ok(Some(Value::Object(map))) => map,
+        Ok(_) => Map::new(),
+        Err(error) => return Err(std::io::Error::other(error.to_string())),
+    };
+    if !change(&mut map) {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&Value::Object(map)).map_err(std::io::Error::other)?;
+    super::store::write_atomic(&path, &bytes, true)
+}
+
+fn strip_internal_options(options: &mut Value) {
+    if let Some(map) = options.as_object_mut() {
+        map.remove(dreamina::JOB_ID_OPTION);
+        map.remove(dreamina::RESUME_OPTION);
+    }
+}
+
 /// What a job sends and how its result is finished: the request as it came, or an edit's run.
 struct Work {
     /// What the model is asked: the request's prompt, or an edit's own instruction (the result keeps the request's).
@@ -437,15 +526,84 @@ impl MediaJobs {
         renditions: Option<StillRenditions>,
         ledger: Option<Arc<dyn MediaUsageLedger>>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let dir = media_dir_of(&store);
+        let persisted = read_persisted_jobs(&dir);
+        let submissions = if persisted.is_empty() { std::collections::HashMap::new() } else { dreamina::read_submissions(&dir) };
+        let mut initial_jobs = IndexMap::new();
+        let mut to_resume = Vec::new();
+        let mut stale_jobs = Vec::new();
+        let mut saved_submissions = Vec::new();
+        for record in persisted {
+            let already_saved = store.assets_of_job(&record.id).is_ok_and(|assets| !assets.is_empty());
+            if already_saved {
+                stale_jobs.push(record.id.clone());
+                saved_submissions.push(record.id);
+                continue;
+            }
+            let Some(submission) = submissions.get(&record.id).cloned() else {
+                // Crashed before submission reached Dreamina: nothing was charged.
+                stale_jobs.push(record.id);
+                continue;
+            };
+            let cancel = CancellationToken::new();
+            let mut snapshot = json!({
+                "id": record.id, "status": "running", "kind": record.kind, "lane": record.lane, "model": record.model,
+                "prompt": record.prompt, "options": record.options, "boardId": record.board_id, "progress": 0,
+                "assetId": null, "error": null, "errorCode": null, "startedAt": record.started_at, "endedAt": null,
+                "recovered": true, "submitted": true,
+            });
+            if let Some(edit_name) = &record.edit_name {
+                snapshot["edit"] = json!(edit_name);
+            }
+            initial_jobs.insert(record.id.clone(), Job { snapshot, cancel: cancel.clone(), launch: None });
+            to_resume.push((record, submission, cancel));
+        }
+        let this = Arc::new(Self {
             store,
             generator,
-            jobs: Mutex::default(),
+            jobs: Mutex::new(initial_jobs),
             updates: broadcast::channel(256).0,
             max_active: max_active.filter(|n| *n > 0).unwrap_or(DEFAULT_MAX_ACTIVE_JOBS),
             renditions,
             ledger,
-        })
+        });
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            if !stale_jobs.is_empty() || !saved_submissions.is_empty() {
+                let store = this.store.clone();
+                handle.spawn(async move {
+                    let _ = store
+                        .run(move |store| {
+                            let dir = media_dir_of(store);
+                            if !stale_jobs.is_empty() {
+                                let _ = mutate_persisted_jobs(&dir, |map| {
+                                    let mut changed = false;
+                                    for id in &stale_jobs {
+                                        changed |= map.remove(id).is_some();
+                                    }
+                                    changed
+                                });
+                            }
+                            if !saved_submissions.is_empty() {
+                                let _ = dreamina::mutate_submissions(&dir, |map| {
+                                    let mut changed = false;
+                                    for id in &saved_submissions {
+                                        changed |= map.remove(id).is_some();
+                                    }
+                                    changed
+                                });
+                            }
+                        })
+                        .await;
+                });
+            }
+            for (record, submission, cancel) in to_resume {
+                let jobs = this.clone();
+                handle.spawn(async move {
+                    jobs.resume(record, submission, cancel).await;
+                });
+            }
+        }
+        this
     }
 
     /// Every snapshot change and every job that left the table, for the `mediaJobs` section.
@@ -479,10 +637,7 @@ impl MediaJobs {
         let mut references = references_of(input.get("references"), resolved.max_references)?;
         validate_references(&mut references).await?;
         let mut options = input.get("options").filter(|o| o.is_object()).cloned().unwrap_or_else(|| json!({}));
-        // Only a start has Dreamina enforce its limit, which uploads what its quote needs; a preview never does.
-        if let Some(map) = options.as_object_mut() {
-            map.remove(dreamina::ENFORCE_CREDIT_LIMIT_OPTION);
-        }
+        strip_internal_options(&mut options);
         let clips = clips_of(&self.store, input.get("mediaReferences")).await?;
         check_clips(&clips, &resolved, &options)?;
         let prompt = mixdog_js::js_trim(text("prompt")).to_owned();
@@ -494,8 +649,18 @@ impl MediaJobs {
         Ok(json!({ "credits": credits }))
     }
 
-    /// Validates and starts one generation; returns the initial snapshot at once.
+    /// Validates and starts one Studio generation; returns the initial snapshot at once.
     pub async fn start(self: &Arc<Self>, input: &Value) -> Result<Value, MediaFailure> {
+        self.start_with(input, true).await
+    }
+
+    /// Validates and starts one generation for the agent `media` tool without overwriting Studio's
+    /// remembered default (`defaults.json`).
+    pub async fn start_for_tool(self: &Arc<Self>, input: &Value) -> Result<Value, MediaFailure> {
+        self.start_with(input, false).await
+    }
+
+    async fn start_with(self: &Arc<Self>, input: &Value, remember_default: bool) -> Result<Value, MediaFailure> {
         let text = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
         let prompt = mixdog_js::js_trim(text("prompt")).to_owned();
         if prompt.is_empty() {
@@ -514,55 +679,39 @@ impl MediaJobs {
             None => {
                 let mut references = references_of(input.get("references"), resolved.max_references)?;
                 validate_references(&mut references).await?;
-                let options = input.get("options").filter(|o| o.is_object()).cloned().unwrap_or_else(|| json!({}));
+                let mut options = input.get("options").filter(|o| o.is_object()).cloned().unwrap_or_else(|| json!({}));
+                strip_internal_options(&mut options);
                 (resolved, Work { ask: prompt.clone(), options, references, finish: None, meta: Map::new() })
             }
         };
         let clips = clips_of(&self.store, input.get("mediaReferences")).await?;
         check_clips(&clips, &resolved, &work.options)?;
-        // Refuse an over-limit quote before queuing or returning a job snapshot, for Studio and the tool alike.
-        let mut price_options = work.options.clone();
-        if let Some(map) = price_options.as_object_mut() {
-            map.insert(dreamina::ENFORCE_CREDIT_LIMIT_OPTION.into(), json!(true));
-        }
-        match self
-            .generator
-            .price(PriceRequest {
-                resolved: resolved.clone(),
-                prompt: work.ask.clone(),
-                options: price_options,
-                references: work.references.clone(),
-                clips: clips.clone(),
-            })
-            .await
-        {
-            Ok(_) => {}
-            Err(failure) if failure.code.as_deref() == Some(dreamina::MEDIA_PRICE_DEFERRED) => {}
-            Err(failure) => return Err(failure),
-        }
         let board_id = mixdog_js::slice_utf16(text("boardId"), 64);
         let id = (self.store.marks().id)();
         let cancel = CancellationToken::new();
+        let started_at = (self.store.marks().now)();
         let mut snapshot = json!({
             "id": id, "status": "running", "kind": resolved.kind, "lane": resolved.lane, "model": resolved.model,
             "prompt": prompt, "options": work.options, "boardId": board_id, "progress": 0,
-            "assetId": null, "error": null, "errorCode": null, "startedAt": (self.store.marks().now)(), "endedAt": null,
+            "assetId": null, "error": null, "errorCode": null, "startedAt": started_at, "endedAt": null,
         });
-        if let Some(edit) = &edit {
-            snapshot["edit"] = json!(edit.id.name());
+        let edit_name = edit.as_ref().map(|e| e.id.name().to_owned());
+        if let Some(name) = &edit_name {
+            snapshot["edit"] = json!(name);
         }
         let lane = resolved.lane.clone();
         let launch: Launch = {
             let (this, id, cancel) = (self.clone(), id.clone(), cancel.clone());
             let who = Who { account, session_id, source_type };
-            // An edit runs on the model that makes it, not the one Studio was left on.
-            let remember = edit.is_none();
+            // An edit runs on the model that makes it, and an agent tool run is not a Studio pick,
+            // so neither overwrites the default Studio opens with (`defaults.json`).
+            let remember = remember_default && edit.is_none() && mixdog_js::js_trim(&who.session_id).is_empty();
             Box::pin(async move {
                 if remember {
                     let selection = json!({"kind": resolved.kind, "lane": resolved.lane, "model": resolved.model});
                     let _ = this.store.run(move |store| store.set_default(&selection)).await;
                 }
-                this.run(id, resolved, prompt, (work, clips), board_id, who, cancel).await;
+                this.run(id, resolved, prompt, (work, clips), board_id, who, edit_name, cancel).await;
             })
         };
         let ready = {
@@ -644,6 +793,80 @@ impl MediaJobs {
         Ok((resolved, Work { ask: prepared.prompt, options: prepared.options, references, finish: Some(prepared.finish), meta }))
     }
 
+    async fn persist_job(&self, record: PersistedJob) {
+        let _ = self
+            .store
+            .run(move |store| {
+                let dir = media_dir_of(store);
+                let id = record.id.clone();
+                let value = serde_json::to_value(&record).unwrap_or(Value::Null);
+                let _ = mutate_persisted_jobs(&dir, |map| {
+                    map.insert(id, value);
+                    true
+                });
+            })
+            .await;
+    }
+
+    async fn clear_persisted_job(&self, id: &str) {
+        let id = id.to_owned();
+        let _ = self
+            .store
+            .run(move |store| {
+                let dir = media_dir_of(store);
+                let _ = mutate_persisted_jobs(&dir, |map| map.remove(&id).is_some());
+                let _ = dreamina::mutate_submissions(&dir, |map| map.remove(&id).is_some());
+            })
+            .await;
+    }
+
+    /// Picks up a persisted Dreamina submission after restart and finishes it through the normal save/settle path.
+    async fn resume(self: Arc<Self>, record: PersistedJob, submission: dreamina::DreaminaSubmission, cancel: CancellationToken) {
+        let resolved = ResolvedMedia {
+            kind: record.kind,
+            lane: record.lane,
+            model: record.model,
+            max_references: record.max_references,
+            request_model: record.request_model,
+            controls: record.controls,
+        };
+        let finish = if !cancel.is_cancelled()
+            && let Some(edit_val) = record.edit_meta.get("edit")
+            && edit_val["id"] == "expand"
+            && let Ok(Some(edit_req)) = EditRequest::from_json(Some(edit_val))
+        {
+            let asset_id = edit_req.asset_id.clone();
+            let source =
+                self.store.run(move |store| store.read_original(&asset_id, MAX_GENERATED_MEDIA_BYTES as u64)).await.ok().and_then(Result::ok).flatten();
+            if let Some((_, bytes)) = source.filter(|(entry, _)| entry["kind"] == "image") {
+                let (controls, max_pictures) = (resolved.controls.clone(), resolved.max_references);
+                tokio::task::spawn_blocking(move || edits::prepare(&edit_req, &controls, max_pictures, &bytes))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|p| p.finish)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let who = Who { account: record.account, session_id: record.session_id, source_type: record.source_type };
+        let work = Work { ask: record.prompt.clone(), options: record.options, references: Vec::new(), finish, meta: record.edit_meta };
+        self.run_inner(
+            record.id,
+            resolved,
+            record.prompt,
+            (work, Vec::new()),
+            (record.reference_count, record.clip_count),
+            record.board_id,
+            who,
+            Some(submission),
+            cancel,
+        )
+        .await;
+    }
+
     #[allow(clippy::too_many_arguments, reason = "one job's whole input")]
     async fn run(
         self: Arc<Self>,
@@ -653,11 +876,75 @@ impl MediaJobs {
         (work, clips): (Work, Vec<MediaClip>),
         board_id: String,
         who: Who,
+        edit_name: Option<String>,
+        cancel: CancellationToken,
+    ) {
+        let reference_count = if work.meta.contains_key("edit") { 0 } else { work.references.len() };
+        let clip_count = clips.len();
+        if resolved.lane == dreamina::DREAMINA_LANE {
+            let started_at = self.get(&id).and_then(|s| s["startedAt"].as_i64()).unwrap_or_else(|| (self.store.marks().now)());
+            self.persist_job(PersistedJob {
+                id: id.clone(),
+                kind: resolved.kind.clone(),
+                lane: resolved.lane.clone(),
+                model: resolved.model.clone(),
+                max_references: resolved.max_references,
+                request_model: resolved.request_model.clone(),
+                controls: resolved.controls.clone(),
+                prompt: prompt.clone(),
+                options: work.options.clone(),
+                board_id: board_id.clone(),
+                account: who.account.clone(),
+                session_id: who.session_id.clone(),
+                source_type: who.source_type.clone(),
+                edit_meta: work.meta.clone(),
+                edit_name,
+                reference_count,
+                clip_count,
+                started_at,
+            })
+            .await;
+        }
+        self.run_inner(id, resolved, prompt, (work, clips), (reference_count, clip_count), board_id, who, None, cancel).await;
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one job's whole input")]
+    async fn run_inner(
+        self: Arc<Self>,
+        id: String,
+        resolved: ResolvedMedia,
+        prompt: String,
+        (work, clips): (Work, Vec<MediaClip>),
+        (reference_count, clip_count): (usize, usize),
+        board_id: String,
+        who: Who,
+        resume: Option<dreamina::DreaminaSubmission>,
         cancel: CancellationToken,
     ) {
         let Work { ask, options, references, finish, meta: edit_meta } = work;
-        let reference_count = if edit_meta.contains_key("edit") { 0 } else { references.len() };
-        let clip_count = clips.len();
+        let tracked = resolved.lane == dreamina::DREAMINA_LANE || resume.is_some();
+        let mut gen_options = options.clone();
+        if tracked && let Some(map) = gen_options.as_object_mut() {
+            map.insert(dreamina::JOB_ID_OPTION.into(), json!(id));
+            if let Some(sub) = &resume {
+                map.insert(dreamina::RESUME_OPTION.into(), serde_json::to_value(sub).unwrap_or(Value::Null));
+            }
+        }
+        let _submitted_guard = tracked.then(|| {
+            let (this, job_id) = (self.clone(), id.clone());
+            dreamina::register_submitted_hook(
+                &id,
+                Arc::new(move |submitted: bool| {
+                    this.update(&job_id, |s| {
+                        if submitted {
+                            s.insert("submitted".into(), json!(true));
+                        } else {
+                            s.remove("submitted");
+                        }
+                    });
+                }),
+            )
+        });
         let progress = {
             let (this, id) = (self.clone(), id.clone());
             Arc::new(move |value: f64| {
@@ -674,13 +961,19 @@ impl MediaJobs {
             })
         };
         let result = if cancel.is_cancelled() {
-            Err(MediaFailure::new("canceled", "MEDIA_CANCELED"))
+            if let Some(sub) = &resume {
+                Err(dreamina::already_submitted_at(sub))
+            } else if self.get(&id).and_then(|s| s.get("submitted").and_then(Value::as_bool)).unwrap_or(false) {
+                Err(dreamina::already_submitted())
+            } else {
+                Err(MediaFailure::new("canceled", "MEDIA_CANCELED"))
+            }
         } else {
             self.generator
                 .generate(GenerationRequest {
                     resolved: resolved.clone(),
                     prompt: ask,
-                    options: options.clone(),
+                    options: gen_options,
                     references,
                     clips,
                     cancel: cancel.clone(),
@@ -781,6 +1074,9 @@ impl MediaJobs {
                 }
             }
         };
+        if tracked {
+            self.clear_persisted_job(&id).await;
+        }
         self.finish(&id, |s| {
             s.insert("endedAt".into(), json!((self.store.marks().now)()));
             let record_saved = |s: &mut Map<String, Value>, assets: &[Value]| {
@@ -788,6 +1084,9 @@ impl MediaJobs {
                 s.insert("assetIds".into(), Value::Array(assets.iter().map(|asset| asset["id"].clone()).collect()));
                 if let Some(revised) = &revised_if_changed {
                     s.insert("revisedPrompt".into(), json!(revised));
+                }
+                if let Some(warning) = assets.iter().filter_map(|asset| asset.get("warning").and_then(Value::as_str)).find(|w| !w.is_empty()) {
+                    s.insert("warning".into(), json!(warning));
                 }
             };
             match outcome {
@@ -800,11 +1099,12 @@ impl MediaJobs {
                     if !saved.is_empty() {
                         record_saved(s, &saved);
                     }
-                    let already_submitted = failure.code.as_deref() == Some(dreamina::MEDIA_ALREADY_SUBMITTED);
+                    let already_submitted =
+                        failure.code.as_deref() == Some(dreamina::MEDIA_ALREADY_SUBMITTED) || s.get("submitted").and_then(Value::as_bool).unwrap_or(false);
                     let canceled = !already_submitted && (cancel.is_cancelled() || failure.code.as_deref() == Some("MEDIA_CANCELED"));
                     s.insert("status".into(), json!(if canceled { "canceled" } else { "failed" }));
                     let redacted = dreamina::redact_cli_text(&failure.message);
-                    let message = if canceled { "canceled".to_owned() } else { mixdog_js::slice_utf16(&redacted, 500) };
+                    let message = if canceled { "canceled".to_owned() } else { mixdog_js::slice_utf16(&redacted, dreamina::MAX_ERROR_CHARS) };
                     s.insert("error".into(), json!(message));
                     s.insert("errorCode".into(), json!(failure.code));
                     if let Some(resets_at) = failure.resets_at.as_deref().filter(|r| !r.is_empty()) {
@@ -876,8 +1176,15 @@ impl MediaJobs {
             return json!({"id": id, "canceled": true});
         }
         let running = job.snapshot["status"] == "running";
+        let submitted = job.snapshot.get("submitted").and_then(Value::as_bool).unwrap_or(false);
+        let already_submitted_err = job.snapshot.get("errorCode").and_then(Value::as_str) == Some(dreamina::MEDIA_ALREADY_SUBMITTED);
         if running {
             job.cancel.cancel();
+            if submitted || already_submitted_err {
+                return json!({"id": id, "canceled": false, "alreadySubmitted": true});
+            }
+        } else if already_submitted_err {
+            return json!({"id": id, "canceled": false, "alreadySubmitted": true});
         }
         json!({"id": id, "canceled": running})
     }
@@ -1493,24 +1800,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn start_refuses_over_limit_quote_before_queuing_and_price_maps_deferred_to_null() {
-        struct PricedGen {
-            response: Mutex<Result<Option<i64>, MediaFailure>>,
+    async fn start_creates_visible_cancellable_job_without_pre_pricing_and_price_strips_internal_options() {
+        struct NoPrePriceGen {
+            price_calls: std::sync::atomic::AtomicUsize,
+            seen_price_options: Mutex<Vec<Value>>,
+            gate: Arc<tokio::sync::Notify>,
+            fail_over_limit: std::sync::atomic::AtomicBool,
         }
         #[async_trait]
-        impl MediaGenerator for PricedGen {
+        impl MediaGenerator for NoPrePriceGen {
             async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
                 Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 1, request_model: None, controls: json!({}) })
             }
-            async fn generate(&self, _req: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
-                Ok(GeneratedMedia::single(vec![1, 2, 3], "image/png", None, None, None))
-            }
-            async fn price(&self, req: PriceRequest) -> Result<Option<i64>, MediaFailure> {
-                let enforced = req.options.get(dreamina::ENFORCE_CREDIT_LIMIT_OPTION).and_then(Value::as_bool).unwrap_or(false);
-                if enforced {
+            async fn generate(&self, req: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                self.gate.notify_one();
+                if self.fail_over_limit.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err(MediaFailure::new("over credit limit", "MEDIA_CREDIT_LIMIT"));
                 }
-                self.response.lock().unwrap().clone()
+                req.cancel.cancelled().await;
+                Err(MediaFailure::new("canceled", "MEDIA_CANCELED"))
+            }
+            async fn price(&self, req: PriceRequest) -> Result<Option<i64>, MediaFailure> {
+                self.price_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.seen_price_options.lock().unwrap().push(req.options);
+                Err(MediaFailure::new("deferred", dreamina::MEDIA_PRICE_DEFERRED))
             }
             async fn lanes(&self) -> Value {
                 json!([])
@@ -1518,20 +1831,125 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
-        let generator = Arc::new(PricedGen { response: Mutex::new(Err(MediaFailure::new("deferred", dreamina::MEDIA_PRICE_DEFERRED))) });
-        let jobs = MediaJobs::new(store, generator, Some(1));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let generator = Arc::new(NoPrePriceGen {
+            price_calls: std::sync::atomic::AtomicUsize::new(0),
+            seen_price_options: Mutex::default(),
+            gate: gate.clone(),
+            fail_over_limit: std::sync::atomic::AtomicBool::new(false),
+        });
+        let jobs = MediaJobs::new(store, generator.clone(), Some(1));
 
-        // Preview price maps MEDIA_PRICE_DEFERRED to { credits: null }.
-        let preview = jobs.price(&json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat" })).await.unwrap();
-        assert_eq!(preview, json!({ "credits": null }));
+        // Preview price maps MEDIA_PRICE_DEFERRED to { credits: null } and strips internal options.
         let mut flagged = json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat", "options": {} });
-        flagged["options"][dreamina::ENFORCE_CREDIT_LIMIT_OPTION] = json!(true);
-        assert_eq!(jobs.price(&flagged).await.unwrap(), json!({ "credits": null }), "a preview is never quoted as a start, whatever its options carry");
+        flagged["options"][dreamina::JOB_ID_OPTION] = json!("spoofed-id");
+        flagged["options"][dreamina::RESUME_OPTION] = json!({ "submitId": "spoofed" });
+        assert_eq!(jobs.price(&flagged).await.unwrap(), json!({ "credits": null }));
+        let seen = generator.seen_price_options.lock().unwrap().pop().unwrap();
+        assert!(seen.get(dreamina::JOB_ID_OPTION).is_none() && seen.get(dreamina::RESUME_OPTION).is_none(), "{seen}");
+        assert_eq!(generator.price_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-        // start() refuses over-limit before queuing or inserting any job.
-        let err = jobs.start(&json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat" })).await.unwrap_err();
-        assert_eq!(err.code.as_deref(), Some("MEDIA_CREDIT_LIMIT"));
-        assert!(jobs.list().is_empty(), "over-limit start must not queue or insert a job");
+        // start() never calls generator.price(); it creates a visible, cancellable job immediately.
+        let started = jobs.start(&json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat" })).await.unwrap();
+        assert_eq!(generator.price_calls.load(std::sync::atomic::Ordering::SeqCst), 1, "start() must not pre-price");
+        let id = started["id"].as_str().unwrap();
+        assert_eq!(jobs.list().len(), 1);
+        gate.notified().await;
+        assert_eq!(jobs.cancel(id), json!({ "id": id, "canceled": true }));
+        let canceled = settled(&jobs, id).await;
+        assert_eq!(canceled["status"], "canceled");
+
+        // Over-limit refusal happens inside the visible job as MEDIA_CREDIT_LIMIT.
+        generator.fail_over_limit.store(true, std::sync::atomic::Ordering::SeqCst);
+        let started2 = jobs.start(&json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat" })).await.unwrap();
+        assert_eq!(generator.price_calls.load(std::sync::atomic::Ordering::SeqCst), 1, "over-limit check runs inside generate, not price");
+        let failed = settled(&jobs, started2["id"].as_str().unwrap()).await;
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["errorCode"], "MEDIA_CREDIT_LIMIT");
+    }
+
+    #[tokio::test]
+    async fn cancel_reports_already_submitted_once_submitted_flag_is_set() {
+        struct SubmittingGen {
+            reached_before: Arc<tokio::sync::Notify>,
+            proceed: Arc<tokio::sync::Notify>,
+            reached_after: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait]
+        impl MediaGenerator for SubmittingGen {
+            async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+                Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 0, request_model: None, controls: json!({}) })
+            }
+            async fn generate(&self, req: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                let job_id = req.options[dreamina::JOB_ID_OPTION].as_str().unwrap().to_owned();
+                self.reached_before.notify_one();
+                self.proceed.notified().await;
+                dreamina::notify_submitted_for_test(&job_id, true);
+                self.reached_after.notify_one();
+                req.cancel.cancelled().await;
+                Err(MediaFailure::new("already submitted", dreamina::MEDIA_ALREADY_SUBMITTED))
+            }
+            async fn lanes(&self) -> Value {
+                json!([])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let reached_before = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        let reached_after = Arc::new(tokio::sync::Notify::new());
+        let jobs = MediaJobs::new(
+            store,
+            Arc::new(SubmittingGen { reached_before: reached_before.clone(), proceed: proceed.clone(), reached_after: reached_after.clone() }),
+            Some(1),
+        );
+        let started = jobs.start(&json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat" })).await.unwrap();
+        let id = started["id"].as_str().unwrap();
+        reached_before.notified().await;
+        assert!(jobs.get(id).unwrap().get("submitted").is_none(), "submitted must not be set before submission");
+        proceed.notify_one();
+        reached_after.notified().await;
+        assert_eq!(jobs.get(id).unwrap()["submitted"], json!(true));
+        assert_eq!(jobs.cancel(id), json!({ "id": id, "canceled": false, "alreadySubmitted": true }));
+        let done = settled(&jobs, id).await;
+        assert_eq!(done["status"], "failed");
+        assert_eq!(done["errorCode"], dreamina::MEDIA_ALREADY_SUBMITTED);
+        assert_eq!(jobs.cancel(id), json!({ "id": id, "canceled": false, "alreadySubmitted": true }));
+    }
+
+    #[tokio::test]
+    async fn post_submit_failure_after_cancel_stays_failed_instead_of_canceled() {
+        struct PostSubmitFailGen {
+            submitted: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait]
+        impl MediaGenerator for PostSubmitFailGen {
+            async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+                Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 0, request_model: None, controls: json!({}) })
+            }
+            async fn generate(&self, req: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                let job_id = req.options[dreamina::JOB_ID_OPTION].as_str().unwrap().to_owned();
+                dreamina::notify_submitted_for_test(&job_id, true);
+                self.submitted.notify_one();
+                req.cancel.cancelled().await;
+                Err(MediaFailure::new("Dreamina could not download the result: timeout", "MEDIA_UPSTREAM_FAILED"))
+            }
+            async fn lanes(&self) -> Value {
+                json!([])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let submitted = Arc::new(tokio::sync::Notify::new());
+        let jobs = MediaJobs::new(store, Arc::new(PostSubmitFailGen { submitted: submitted.clone() }), Some(1));
+        let started = jobs.start(&json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat" })).await.unwrap();
+        let id = started["id"].as_str().unwrap();
+        submitted.notified().await;
+        assert_eq!(jobs.cancel(id), json!({ "id": id, "canceled": false, "alreadySubmitted": true }));
+        let done = settled(&jobs, id).await;
+        assert_eq!(done["status"], "failed", "post-submit failure after cancel must stay failed: {done}");
+        assert_eq!(done["errorCode"], "MEDIA_UPSTREAM_FAILED");
+        assert_eq!(done["error"], "Dreamina could not download the result: timeout");
     }
 
     #[tokio::test]
@@ -1646,5 +2064,26 @@ mod tests {
         let queued_pos = statuses.iter().position(|s| s == "queued").expect("queued event");
         let running_pos = statuses.iter().position(|s| s == "running").expect("running event");
         assert!(queued_pos < running_pos, "queued must precede running in broadcast order: {statuses:?}");
+    }
+
+    #[tokio::test]
+    async fn agent_tool_runs_do_not_overwrite_studio_defaults() {
+        let (_d, store, jobs, fake) = jobs(false, 4);
+        store.set_default(&json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" })).unwrap();
+
+        let started = jobs.start_for_tool(&json!({ "lane": "xai", "kind": "image", "model": "grok-imagine-image", "prompt": "cat" })).await.unwrap();
+        fake.gate.add_permits(1);
+        assert_eq!(settled(&jobs, started["id"].as_str().unwrap()).await["status"], "done");
+        assert_eq!(
+            store.get_default(Some(&json!("image"))),
+            json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" }),
+            "start_for_tool must leave Studio's remembered default untouched"
+        );
+
+        let with_session =
+            jobs.start(&json!({ "lane": "xai", "kind": "video", "model": "grok-imagine-video", "prompt": "cat", "sessionId": "sess-1" })).await.unwrap();
+        fake.gate.add_permits(1);
+        assert_eq!(settled(&jobs, with_session["id"].as_str().unwrap()).await["status"], "done");
+        assert!(store.get_default(Some(&json!("video"))).is_null(), "an agent session run must not seed defaults.json");
     }
 }

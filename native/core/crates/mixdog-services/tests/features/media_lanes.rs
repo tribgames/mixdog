@@ -157,7 +157,7 @@ fn the_chatgpt_account_exposes_its_image_engines_routed_through_a_listed_model()
     );
     assert_eq!(engine.controls["background"], json!(["auto", "transparent", "opaque"]));
     assert_eq!(engine.controls["quality"], json!(["auto", "low", "medium", "high"]));
-    assert_eq!(engine.controls["maxCount"], json!(10), "the images endpoint returns up to ten images per request");
+    assert!(projected.image.iter().all(|e| e.controls.get("maxCount").is_none()), "the ChatGPT subscription backend draws one image per call");
     let newest = &projected.image[1].controls;
     assert_eq!((newest["format"].clone(), newest["frameRange"].clone()), (json!(["png", "jpeg", "webp", "gif"]), json!([2, 16])));
     assert_eq!(newest["background"], Value::Null, "2.6 draws no transparent background");
@@ -180,13 +180,35 @@ fn an_openai_key_offers_every_gpt_image_engine_it_lists_with_the_engines_setting
     let projected = project_media_models("openai", &rows);
     assert_eq!(ids(&projected.image), ["gpt-image-3", "gpt-image-2.6-flare", "gpt-image-2"], "newest first; chat and DALL·E models draw nothing here");
     let newest = &projected.image[0];
-    assert_eq!((newest.label.as_str(), newest.controls["maxReferences"].clone()), ("gpt-image-3", json!(16)), "an engine the key lists before any update");
+    assert_eq!(
+        (newest.label.as_str(), newest.controls["maxReferences"].clone(), newest.controls["maxCount"].clone()),
+        ("gpt-image-3", json!(16), json!(10)),
+        "an engine the key lists before any update"
+    );
     let flare = &projected.image[1];
     assert_eq!((flare.label.as_str(), flare.description.as_deref()), ("GPT Image 2.6 Flare", Some("The fast GPT Image 2.6; draws animated GIFs.")));
     assert_eq!((flare.controls["format"].clone(), flare.controls["maxReferences"].clone()), (json!(["png", "jpeg", "webp", "gif"]), json!(16)));
     assert_eq!(projected.image[2].controls["background"], json!(["auto", "transparent", "opaque"]));
     assert!(projected.image.iter().all(|engine| engine.request_model.is_none()), "a key draws with the engine itself");
     assert!(projected.video.is_empty() && projected.audio.is_empty());
+}
+
+#[tokio::test]
+async fn openai_oauth_never_offers_multiple_images_while_openai_api_key_keeps_max_count() {
+    let sources = Arc::new(Sources::default());
+    sources.sign_in("openai-oauth", rows(json!([{"id": "gpt-5.1"}])));
+    sources.sign_in("openai", rows(json!([{"id": "gpt-image-2"}])));
+    let views = MediaLanes::new(sources).list(None).await;
+
+    let chatgpt = view_of(&views, "openai-oauth");
+    assert!(chatgpt["image"]["controls"].get("maxCount").is_none(), "openai-oauth lane must not offer count > 1");
+    let chatgpt_models = chatgpt["image"]["models"].as_array().unwrap();
+    assert!(!chatgpt_models.is_empty());
+    assert!(chatgpt_models.iter().all(|m| m["controls"].get("maxCount").is_none()), "no openai-oauth engine may offer maxCount");
+
+    let api = view_of(&views, "openai");
+    assert_eq!(api["image"]["controls"]["maxCount"], json!(10));
+    assert_eq!(api["image"]["models"][0]["controls"]["maxCount"], json!(10));
 }
 
 #[test]

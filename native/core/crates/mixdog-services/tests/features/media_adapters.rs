@@ -1571,11 +1571,21 @@ async fn references_turn_the_request_into_an_edit() {
 }
 
 #[tokio::test]
-async fn a_chosen_size_quality_and_count_reach_the_images_endpoint_and_every_image_is_kept() {
-    let http = Http::with(vec![answer(200, json!({"data": [{"b64_json": b64(&png())}, {"b64_json": b64(&png())}]}))]);
-    let image = codex(&http, &Codex::new(None), json!({"size": "1536x1024", "quality": "high", "count": 2}), &none()).await.unwrap();
-    assert_eq!(image.images.len(), 2);
-    assert_eq!(mixdog_js::json_stringify(&http.sent()[0].body), r#"{"prompt":"a lamp","model":"gpt-image-2","size":"1536x1024","quality":"high","n":2}"#);
+async fn a_chosen_size_and_quality_reach_the_chatgpt_images_endpoint() {
+    let http = Http::with(vec![answer(200, json!({"data": [{"b64_json": b64(&png())}]}))]);
+    let image = codex(&http, &Codex::new(None), json!({"size": "1536x1024", "quality": "high", "count": 1}), &none()).await.unwrap();
+    assert_eq!(image.images.len(), 1);
+    assert_eq!(mixdog_js::json_stringify(&http.sent()[0].body), r#"{"prompt":"a lamp","model":"gpt-image-2","size":"1536x1024","quality":"high"}"#);
+}
+
+#[tokio::test]
+async fn chatgpt_subscription_refuses_multiple_images_before_any_request() {
+    let http = Http::with(vec![answer(200, json!({"data": [{"b64_json": b64(&png())}]}))]);
+    let session = Codex::new(None);
+    let error = codex(&http, &session, json!({"count": 2, "size": "1536x1024", "quality": "low"}), &none()).await.unwrap_err();
+    assert_eq!(failure_of(&error), ("This ChatGPT connection makes one image per generation.", Some("MEDIA_OPTION_UNSUPPORTED"), Some(400)));
+    assert!(http.sent().is_empty(), "subscription route must not send n > 1 and silently return one image");
+    assert_eq!(session.warmed.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -1619,10 +1629,6 @@ async fn a_backend_that_does_not_serve_the_images_endpoint_falls_back_to_the_hos
     let error = codex(&http, &Codex::new(None), json!({}), &none()).await.unwrap_err();
     assert_eq!(error.message, upstream_error("ChatGPT image", 403, r#"{"error":"no"}"#).message);
     assert_eq!(http.sent().len(), 1);
-    let http = Http::with(vec![answer(404, "")]);
-    let error = codex(&http, &Codex::new(None), json!({"count": 2}), &none()).await.unwrap_err();
-    assert_eq!(error.message, "This ChatGPT connection makes one image per generation.");
-    assert_eq!(http.sent().len(), 1, "the hosted tool is not asked for a count it cannot draw");
 }
 
 #[tokio::test]

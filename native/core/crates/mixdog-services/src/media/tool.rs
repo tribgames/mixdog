@@ -95,7 +95,10 @@ pub enum GalleryCall {
         offset: Option<f64>,
     },
     Delete(Vec<String>),
-    Boards,
+    Boards {
+        limit: Option<f64>,
+        offset: Option<f64>,
+    },
     CreateBoard(String),
     RenameBoard {
         id: String,
@@ -142,7 +145,7 @@ impl MediaGraph for StudioGraph {
     }
 
     async fn start(&self, input: &Value) -> Result<Value, MediaFailure> {
-        self.jobs.start(input).await
+        self.jobs.start_for_tool(input).await
     }
 
     fn get(&self, id: &str) -> Option<Value> {
@@ -194,7 +197,7 @@ impl MediaGraph for StudioGraph {
             .run(move |store| match call {
                 GalleryCall::Assets { kind, board, limit, offset } => store.list_assets(limit, offset, kind.as_deref(), &board),
                 GalleryCall::Delete(ids) => store.delete_assets(&json!({ "ids": ids })),
-                GalleryCall::Boards => store.list_boards(),
+                GalleryCall::Boards { limit, offset } => store.list_boards_page(limit, offset),
                 GalleryCall::CreateBoard(name) => store.create_board(Some(&json!(name))),
                 GalleryCall::RenameBoard { id, name } => store.rename_board(Some(&json!(id)), Some(&json!(name))),
                 GalleryCall::DeleteBoard(id) => store.delete_board(Some(&json!(id))),
@@ -489,9 +492,44 @@ fn model_controls(lane: &Value, kind: &str, model_id: &str) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+const DEFAULT_PAGE_LIMIT: usize = 60;
+const MAX_PAGE_LIMIT: usize = 200;
+
+fn page_bounds(limit: Option<f64>, offset: Option<f64>) -> (usize, usize) {
+    let start = offset.filter(|v| v.is_finite()).map_or(0, |v| v.trunc().max(0.0) as usize);
+    let count = limit.filter(|v| v.is_finite() && *v != 0.0).map_or(DEFAULT_PAGE_LIMIT, |v| v.trunc().clamp(1.0, MAX_PAGE_LIMIT as f64) as usize);
+    (start, count)
+}
+
+fn number_arg(args: &Value, key: &str) -> Option<f64> {
+    args.get(key).filter(|value| !value.is_null()).map(to_number)
+}
+
+#[derive(Clone, Copy)]
+struct VoicePage {
+    include: bool,
+    start: usize,
+    count: usize,
+}
+
+fn catalog_model_controls(lane: &Value, kind: &str, model_id: &str, voices: VoicePage) -> Option<Value> {
+    let mut out = model_controls(lane, kind, model_id)?;
+    if let Some(controls) = out.get_mut("controls").and_then(Value::as_object_mut)
+        && let Some(Value::Array(list)) = controls.shift_remove("voices")
+        && !list.is_empty()
+    {
+        controls.insert("voiceCount".into(), json!(list.len()));
+        if voices.include {
+            let page: Vec<Value> = list.into_iter().skip(voices.start).take(voices.count).collect();
+            controls.insert("voices".into(), Value::Array(page));
+        }
+    }
+    Some(out)
+}
+
 // ── list ──────────────────────────────────────────────────────────────────
 
-fn default_model_entry(lanes: &[Value], rows: &[&Value], kind: &str, pin: Option<&Value>, remembered: Option<&Value>) -> Option<Value> {
+fn default_model_entry(lanes: &[Value], rows: &[&Value], kind: &str, pin: Option<&Value>, remembered: Option<&Value>, voices: VoicePage) -> Option<Value> {
     if let Some(pin) = pin.filter(|p| truthy(p.get("lane"))) {
         let lane_id = text(pin, "lane");
         let pinned_model = text(pin, "model");
@@ -501,7 +539,7 @@ fn default_model_entry(lanes: &[Value], rows: &[&Value], kind: &str, pin: Option
         if let Some(lane) = rows.iter().copied().find(|l| l.get("id").and_then(Value::as_str) == Some(lane_id.as_str())) {
             let model_id = if pinned_model.is_empty() { text(&lane[kind], "defaultModel") } else { pinned_model };
             entry.insert("model".into(), json!(model_id));
-            if let Some(Value::Object(mut details)) = model_controls(lane, kind, &model_id) {
+            if let Some(Value::Object(mut details)) = catalog_model_controls(lane, kind, &model_id, voices) {
                 details.shift_remove("id");
                 details.shift_remove("label");
                 entry.extend(details);
@@ -523,7 +561,7 @@ fn default_model_entry(lanes: &[Value], rows: &[&Value], kind: &str, pin: Option
     entry.insert("lane".into(), json!(lane_id));
     entry.insert("model".into(), json!(model_id));
     entry.insert("laneSource".into(), json!(lane_source));
-    if let Some(Value::Object(mut details)) = model_controls(lane, kind, &model_id) {
+    if let Some(Value::Object(mut details)) = catalog_model_controls(lane, kind, &model_id, voices) {
         details.shift_remove("id");
         details.shift_remove("label");
         entry.extend(details);
@@ -531,11 +569,7 @@ fn default_model_entry(lanes: &[Value], rows: &[&Value], kind: &str, pin: Option
     Some(Value::Object(entry))
 }
 
-/// `listMediaCatalog`: nothing gives the lanes; a kind the lanes with model ids and the active
-/// default's controls (`pinned`, `remembered`, or `first`); a kind and a model that one model's controls.
-fn list_media_catalog(lanes: &[Value], kind: &str, model: &str, pin: Option<&Value>, remembered: Option<&Value>) -> Done<Value> {
-    let signed_in: Vec<&Value> = lanes.iter().filter(|lane| truthy(lane.get("authenticated"))).collect();
-    let signed_out: Vec<Value> = lanes.iter().filter(|lane| !truthy(lane.get("authenticated"))).map(|lane| lane["id"].clone()).collect();
+fn diagnostics_for(lanes: &[&Value]) -> Map<String, Value> {
     let mut diagnostics = Map::new();
     let errors: Vec<Value> = lanes
         .iter()
@@ -558,29 +592,113 @@ fn list_media_catalog(lanes: &[Value], kind: &str, model: &str, pin: Option<&Val
     if !warnings.is_empty() {
         diagnostics.insert("catalogWarnings".into(), Value::Array(warnings));
     }
-    let mut out = Map::new();
-    if kind.is_empty() {
-        out.insert("lanes".into(), Value::Array(signed_in.iter().map(|lane| compact_lane(lane)).collect()));
-        if !signed_out.is_empty() {
-            out.insert("signedOut".into(), Value::Array(signed_out));
-        }
-        out.extend(diagnostics);
-        return Ok(Value::Object(out));
+    diagnostics
+}
+
+fn find_signed_in_lane<'a>(lanes: &'a [Value], requested: &str) -> Done<&'a Value> {
+    let signed_in: Vec<&Value> = lanes.iter().filter(|lane| truthy(lane.get("authenticated"))).collect();
+    let catalog = || Value::Array(signed_in.iter().map(|lane| compact_lane(lane)).collect());
+    if let Some(broken) = lanes.iter().find(|entry| entry.get("id").and_then(Value::as_str) == Some(requested) && truthy(entry.get("catalogError"))) {
+        return Err(ToolFailure::new(text(broken, "catalogError")).with("lanes", catalog()));
     }
-    if !MEDIA_KINDS.contains(&kind) {
+    let found = signed_in.iter().copied().find(|entry| entry.get("id").and_then(Value::as_str) == Some(requested));
+    if found.is_none()
+        && let Some(unavailable) =
+            lanes.iter().find(|entry| entry.get("id").and_then(Value::as_str) == Some(requested) && truthy(entry.get("unavailableReason")))
+    {
+        return Err(ToolFailure::new(text(unavailable, "unavailableReason")).with("lanes", catalog()));
+    }
+    found.ok_or_else(|| ToolFailure::new(format!("lane \"{requested}\" is not signed in")).with("lanes", catalog()))
+}
+
+/// `listMediaCatalog`: nothing gives the lanes; a kind the lanes with model ids and the active
+/// default's controls (`pinned`, `remembered`, or `first`); a lane narrows to that lane; a model
+/// returns that model's controls (with or without kind/lane). Model voices are omitted by default
+/// (only `voiceCount` is shown) and returned paged when `voices.include` is true.
+fn list_media_catalog(lanes: &[Value], kind: &str, lane: &str, model: &str, pin: Option<&Value>, remembered: Option<&Value>, voices: VoicePage) -> Done<Value> {
+    if !kind.is_empty() && !MEDIA_KINDS.contains(&kind) {
         return Err(ToolFailure::new(format!("kind must be one of {}", MEDIA_KINDS.join(", "))));
     }
-    let rows: Vec<&Value> = signed_in.into_iter().filter(|lane| includes_kind(lane, kind)).collect();
+    if voices.include && model.is_empty() && (kind.is_empty() || !lane.is_empty()) {
+        return Err(ToolFailure::new("voices requires model (or kind without lane)"));
+    }
+    let signed_in: Vec<&Value> = lanes.iter().filter(|entry| truthy(entry.get("authenticated"))).collect();
+    let signed_out: Vec<Value> = lanes.iter().filter(|entry| !truthy(entry.get("authenticated"))).map(|entry| entry["id"].clone()).collect();
+    let all_refs: Vec<&Value> = lanes.iter().collect();
+    let mut out = Map::new();
+    if kind.is_empty() {
+        if lane.is_empty() && model.is_empty() {
+            out.insert("lanes".into(), Value::Array(signed_in.iter().map(|entry| compact_lane(entry)).collect()));
+            if !signed_out.is_empty() {
+                out.insert("signedOut".into(), Value::Array(signed_out));
+            }
+            out.extend(diagnostics_for(&all_refs));
+            return Ok(Value::Object(out));
+        }
+        let scope: Vec<&Value> = if !lane.is_empty() { vec![find_signed_in_lane(lanes, lane)?] } else { signed_in };
+        if model.is_empty() {
+            out.insert("lanes".into(), Value::Array(scope.iter().map(|entry| compact_lane(entry)).collect()));
+            out.extend(diagnostics_for(&scope));
+            return Ok(Value::Object(out));
+        }
+        let mut matches = Vec::new();
+        let mut matched_kinds = Vec::new();
+        for entry in &scope {
+            for candidate_kind in MEDIA_KINDS {
+                if includes_kind(entry, candidate_kind)
+                    && let Some(Value::Object(controls)) = catalog_model_controls(entry, candidate_kind, model, voices)
+                {
+                    let mut row = Map::new();
+                    row.insert("lane".into(), entry["id"].clone());
+                    row.insert("kind".into(), json!(candidate_kind));
+                    row.extend(controls);
+                    matches.push(Value::Object(row));
+                    if !matched_kinds.contains(&candidate_kind) {
+                        matched_kinds.push(candidate_kind);
+                    }
+                }
+            }
+        }
+        if matches.is_empty() {
+            let available: Vec<Value> = scope
+                .iter()
+                .flat_map(|entry| {
+                    MEDIA_KINDS.into_iter().filter(move |&candidate_kind| includes_kind(entry, candidate_kind)).flat_map(move |candidate_kind| {
+                        models_of(entry, candidate_kind).iter().map(move |m| {
+                            if !lane.is_empty() {
+                                json!(format!("{candidate_kind}/{}", text(m, "id")))
+                            } else {
+                                json!(format!("{}/{}", text(entry, "id"), text(m, "id")))
+                            }
+                        })
+                    })
+                })
+                .collect();
+            let message = if !lane.is_empty() {
+                format!("model \"{model}\" is not available on {lane}")
+            } else {
+                format!("model \"{model}\" is not available on a signed-in lane")
+            };
+            return Err(ToolFailure::new(message).with("available", Value::Array(available)));
+        }
+        if matched_kinds.len() == 1 {
+            out.insert("kind".into(), json!(matched_kinds[0]));
+        }
+        out.insert("models".into(), Value::Array(matches));
+        return Ok(Value::Object(out));
+    }
+    let rows: Vec<&Value> =
+        if !lane.is_empty() { vec![pick_lane(lanes, kind, lane, None)?.0] } else { signed_in.into_iter().filter(|entry| includes_kind(entry, kind)).collect() };
     if model.is_empty() {
         out.insert("kind".into(), json!(kind));
         let lanes_out: Vec<Value> = rows
             .iter()
-            .map(|lane| {
+            .map(|entry| {
                 let mut row = json!({
-                    "id": lane["id"], "label": lane["label"], "defaultModel": lane[kind]["defaultModel"],
-                    "models": models_of(lane, kind).iter().map(|entry| entry["id"].clone()).collect::<Vec<_>>(),
+                    "id": entry["id"], "label": entry["label"], "defaultModel": entry[kind]["defaultModel"],
+                    "models": models_of(entry, kind).iter().map(|m| m["id"].clone()).collect::<Vec<_>>(),
                 });
-                let reworks = if text(lane, "id") == DREAMINA_LANE { dreamina::edit_offers(kind) } else { Vec::new() };
+                let reworks = if text(entry, "id") == DREAMINA_LANE { dreamina::edit_offers(kind) } else { Vec::new() };
                 if !reworks.is_empty() {
                     row["reworks"] = Value::Array(reworks);
                 }
@@ -588,28 +706,38 @@ fn list_media_catalog(lanes: &[Value], kind: &str, model: &str, pin: Option<&Val
             })
             .collect();
         out.insert("lanes".into(), Value::Array(lanes_out));
-        if let Some(active) = default_model_entry(lanes, &rows, kind, pin, remembered) {
-            out.insert("default".into(), active);
+        if lane.is_empty() {
+            if let Some(active) = default_model_entry(lanes, &rows, kind, pin, remembered, voices) {
+                out.insert("default".into(), active);
+            }
+            if !signed_out.is_empty() {
+                out.insert("signedOut".into(), Value::Array(signed_out));
+            }
+            out.extend(diagnostics_for(&all_refs));
+        } else {
+            out.extend(diagnostics_for(&rows));
         }
-        if !signed_out.is_empty() {
-            out.insert("signedOut".into(), Value::Array(signed_out));
-        }
-        out.extend(diagnostics);
         return Ok(Value::Object(out));
     }
     let mut matches = Vec::new();
-    for lane in &rows {
-        if let Some(Value::Object(controls)) = model_controls(lane, kind, model) {
+    for entry in &rows {
+        if let Some(Value::Object(controls)) = catalog_model_controls(entry, kind, model, voices) {
             let mut row = Map::new();
-            row.insert("lane".into(), lane["id"].clone());
+            row.insert("lane".into(), entry["id"].clone());
             row.extend(controls);
             matches.push(Value::Object(row));
         }
     }
     if matches.is_empty() {
-        let available: Vec<Value> =
-            rows.iter().flat_map(|lane| models_of(lane, kind).iter().map(move |entry| json!(format!("{}/{}", text(lane, "id"), text(entry, "id"))))).collect();
-        return Err(ToolFailure::new(format!("model \"{model}\" is not available for {kind} on a signed-in lane")).with("available", Value::Array(available)));
+        let (message, available) = if !lane.is_empty() {
+            (format!("model \"{model}\" is not available on {lane} for {kind}"), models_of(rows[0], kind).iter().map(|entry| entry["id"].clone()).collect())
+        } else {
+            (
+                format!("model \"{model}\" is not available for {kind} on a signed-in lane"),
+                rows.iter().flat_map(|entry| models_of(entry, kind).iter().map(move |m| json!(format!("{}/{}", text(entry, "id"), text(m, "id"))))).collect(),
+            )
+        };
+        return Err(ToolFailure::new(message).with("available", Value::Array(available)));
     }
     Ok(json!({ "kind": kind, "models": matches }))
 }
@@ -801,9 +929,31 @@ fn duration_range(controls: &Value, way: &str, limited: bool, pictures: usize) -
     range
 }
 
+/// Checks `options.count` against a model's `maxCount` (or 1 when omitted) and records it when the model takes one.
+fn check_count(model: &str, most: Option<usize>, settings: &Value, options: &mut Map<String, Value>) -> Done<()> {
+    if let Some(count) = settings.get("count").filter(|count| !count.is_null()) {
+        let ceiling = most.unwrap_or(1).max(1);
+        let count = to_number(count);
+        if !whole_within(count, 1.0, ceiling as f64) {
+            return Err(ToolFailure::new(if ceiling == 1 {
+                format!("model \"{model}\" makes one result per run; omit count or pass 1")
+            } else {
+                format!("count must be a whole number from 1 to {ceiling}")
+            }));
+        }
+        if most.is_some() {
+            options.insert("count".into(), json_number(count));
+        }
+    } else if most.is_some() {
+        // Studio asks for one result unless told otherwise; a lane's own default may make several, each one paid.
+        options.insert("count".into(), json!(1));
+    }
+    Ok(())
+}
+
 /// The call's `options` as the lane's own (Studio's `requestOptions`) for a run of the pictures and clips `counts`
 /// names, each checked against the model's controls, and the room the run's way leaves for them.
-fn build_options(kind: &str, controls: &Value, settings: &Value, counts: Counts) -> Done<(Value, Room)> {
+fn build_options(kind: &str, model: &str, controls: &Value, settings: &Value, counts: Counts) -> Done<(Value, Room)> {
     let mut options = Map::new();
     for (key, control) in CHOICES {
         let value = clean(settings.get(key));
@@ -848,7 +998,7 @@ fn build_options(kind: &str, controls: &Value, settings: &Value, counts: Counts)
         Some(_) => return Err(ToolFailure::new(form)),
     };
     if let Some(voice) = voices.iter().find(|voice| !listed.iter().any(|entry| entry.get("id").and_then(Value::as_str) == Some(voice.as_str()))) {
-        return Err(ToolFailure::new(format!("voice \"{voice}\" is not one of this model's voices; list with kind and model shows them")));
+        return Err(ToolFailure::new(format!("voice \"{voice}\" is not one of this model's voices; list with kind, model and voices:true shows them")));
     }
     let most = if lends { control_count(controls, "maxVoices").unwrap_or(0) } else { 1 };
     if voices.is_empty() && truthy(controls.get("voiceRequired")) && most > 0 {
@@ -873,20 +1023,7 @@ fn build_options(kind: &str, controls: &Value, settings: &Value, counts: Counts)
         let list = limit.iter().map(value_to_string).collect::<Vec<_>>().join(", ");
         return Err(ToolFailure::new(format!("resolution \"{resolution}\" is not supported with references, frames or a voice; use one of {list}")));
     }
-    let most = control_count(controls, "maxCount");
-    if let Some(count) = settings.get("count").filter(|count| !count.is_null()) {
-        let ceiling = most.unwrap_or(1).max(1);
-        let count = to_number(count);
-        if !whole_within(count, 1.0, ceiling as f64) {
-            return Err(ToolFailure::new(format!("count must be a whole number from 1 to {ceiling}")));
-        }
-        if most.is_some() {
-            options.insert("count".into(), json_number(count));
-        }
-    } else if most.is_some() {
-        // Studio asks for one result unless told otherwise; a lane's own default may make several, each one paid.
-        options.insert("count".into(), json!(1));
-    }
+    check_count(model, control_count(controls, "maxCount"), settings, &mut options)?;
     if let Some(frames) = settings.get("frames").filter(|frames| !frames.is_null()) {
         let gif = options.get("format").and_then(Value::as_str) == Some("gif");
         let Some(range) = controls.get("frameRange").and_then(Value::as_array).filter(|range| gif && range.len() == 2) else {
@@ -1007,15 +1144,16 @@ fn next_action(verb: &str, job: &str, path: &str) -> String {
 }
 
 /// A Dreamina rework's one option, `resolution` or `fps`, as given: the rework names the values it takes.
-fn rework_options(settings: &Value) -> Value {
+fn rework_options(model: &str, settings: &Value) -> Done<Value> {
     let mut options = Map::new();
+    check_count(model, None, settings, &mut options)?;
     for key in ["resolution", "fps"] {
         let value = clean(settings.get(key));
         if !value.is_empty() {
             options.insert(key.into(), json!(value));
         }
     }
-    Value::Object(options)
+    Ok(Value::Object(options))
 }
 
 /// `jobView`.
@@ -1055,6 +1193,9 @@ fn job_view(job: &Value, now: i64) -> Map<String, Value> {
     if let Some(revised) = job.get("revisedPrompt").and_then(Value::as_str).map(js_trim).filter(|r| !r.is_empty()) {
         view.insert("revisedPrompt".into(), json!(revised));
     }
+    if let Some(warning) = job.get("warning").and_then(Value::as_str).map(js_trim).filter(|w| !w.is_empty()) {
+        view.insert("warning".into(), json!(warning));
+    }
     view.insert("elapsedMs".into(), json_number((stamp("endedAt") - stamp("startedAt")).max(0.0)));
     view
 }
@@ -1075,11 +1216,14 @@ fn asset_view(asset: &Value, requested_job: &str) -> Map<String, Value> {
     if let Some(id) = asset.get("id") {
         view.insert("assetId".into(), id.clone());
     }
-    // What a rerun or a reuse of the asset needs: its prompt, and the edit and board it came from.
-    for key in ["prompt", "edit", "boardId", "mime", "createdAt", "credits", "bytes", "durationSeconds", "outputIndex", "referenceCount", "clipCount"] {
+    // What a poll or reuse needs: state, metadata, credits, and the edit/board it came from (not the input prompt).
+    for key in ["edit", "boardId", "mime", "createdAt", "credits", "bytes", "durationSeconds", "outputIndex", "referenceCount", "clipCount"] {
         if let Some(value) = asset.get(key).filter(|value| !value.is_null()) {
             view.insert(key.into(), value.clone());
         }
+    }
+    if let Some(warning) = asset.get("warning").and_then(Value::as_str).map(js_trim).filter(|w| !w.is_empty()) {
+        view.insert("warning".into(), json!(warning));
     }
     if let Some(revised) = asset.get("revisedPrompt").and_then(Value::as_str).map(js_trim).filter(|r| !r.is_empty())
         && asset.get("prompt").and_then(Value::as_str).map(js_trim) != Some(revised)
@@ -1108,7 +1252,7 @@ fn asset_row(asset: &Value) -> Value {
     Value::Object(row)
 }
 
-/// A prompt as a list row shows it: its first 160 characters; `status` with the asset reads all of it.
+/// A prompt as a list row shows it: its first 160 characters.
 fn preview(prompt: &str) -> String {
     let shown = mixdog_js::slice_utf16(prompt, 160);
     if shown.len() < prompt.len() { format!("{shown}…") } else { shown }
@@ -1332,9 +1476,14 @@ impl MediaToolService {
             "list" => {
                 let lanes = self.graph.lanes(None).await.map_err(ToolFailure::new)?;
                 let kind = clean(args.get("kind"));
-                let pin = if kind.is_empty() { None } else { self.graph.pin(&kind).await };
-                let remembered = if kind.is_empty() || pin.is_some() { None } else { self.graph.remembered(&kind).await };
-                let listed = list_media_catalog(&lanes, &kind, &clean(args.get("model")), pin.as_ref(), remembered.as_ref())?;
+                let lane = clean(args.get("lane"));
+                let model = clean(args.get("model"));
+                let (start, count) = page_bounds(number_arg(args, "limit"), number_arg(args, "offset"));
+                let voices = VoicePage { include: args.get("voices") == Some(&Value::Bool(true)), start, count };
+                let wants_default = !kind.is_empty() && lane.is_empty() && model.is_empty();
+                let pin = if wants_default { self.graph.pin(&kind).await } else { None };
+                let remembered = if wants_default && pin.is_none() { self.graph.remembered(&kind).await } else { None };
+                let listed = list_media_catalog(&lanes, &kind, &lane, &model, pin.as_ref(), remembered.as_ref(), voices)?;
                 let mut out = Map::new();
                 out.insert("ok".into(), json!(true));
                 out.extend(listed.as_object().cloned().unwrap_or_default());
@@ -1344,7 +1493,7 @@ impl MediaToolService {
             "price" => self.price(args, cwd).await,
             "status" => self.status(args, cwd).await,
             "cancel" => self.cancel(args),
-            "jobs" => Ok(self.jobs()),
+            "jobs" => Ok(self.jobs(args)),
             "dreamina" => self.dreamina().await,
             _ => self.gallery(action, args).await,
         }
@@ -1404,7 +1553,7 @@ impl MediaToolService {
         let Request { mut input, lane, model, lane_source, options, references, clips } = request;
         input.insert("sessionId".into(), json!(session_id));
         input.insert("sourceType".into(), json!((self.source_type)(session_id)));
-        let started = self.graph.start(&Value::Object(input)).await?;
+        let started = self.graph.start(&Value::Object(input)).await.map_err(super::edits::for_agent)?;
         // What runs is what the start names: an edit may run on the model that makes it, with that edit's options.
         let lane_id = Some(text(&started, "lane")).filter(|named| !named.is_empty()).unwrap_or(lane);
         let model_id = Some(text(&started, "model")).filter(|named| !named.is_empty()).unwrap_or(model);
@@ -1472,6 +1621,9 @@ impl MediaToolService {
         out.extend(base);
         if let Some(revised) = job.get("revisedPrompt").and_then(Value::as_str).map(js_trim).filter(|r| !r.is_empty() && *r != prompt.as_str()) {
             out.insert("revisedPrompt".into(), json!(revised));
+        }
+        if let Some(warning) = job.get("warning").and_then(Value::as_str).map(js_trim).filter(|w| !w.is_empty()) {
+            out.insert("warning".into(), json!(warning));
         }
         out.insert("assetId".into(), json!(assets[0]));
         if assets.len() > 1 {
@@ -1657,7 +1809,7 @@ impl MediaToolService {
             (json!({}), NO_ROOM)
         } else if is_rework(&lane_id, &route.model) {
             // A rework takes its one picture as a reference and its one video as a clip.
-            (rework_options(&settings), if kind == "image" { Room { pictures: 1, ..NO_ROOM } } else { Room { videos: 1, ..NO_ROOM } })
+            (rework_options(&route.model, &settings)?, if kind == "image" { Room { pictures: 1, ..NO_ROOM } } else { Room { videos: 1, ..NO_ROOM } })
         } else {
             let Some(model) = model_controls(lane, kind, &route.model) else {
                 let available: Vec<Value> = models_of(lane, kind).iter().map(|entry| entry["id"].clone()).collect();
@@ -1666,7 +1818,7 @@ impl MediaToolService {
                 );
             };
             let controls = model.get("controls").cloned().unwrap_or(Value::Null);
-            build_options(kind, &controls, &settings, counts)?
+            build_options(kind, &route.model, &controls, &settings, counts)?
         };
         check_room(room, counts)?;
         let references = self.read_references(&inputs.references, cwd).await?;
@@ -1721,6 +1873,11 @@ impl MediaToolService {
                 };
                 view.insert("ok".into(), json!(true));
                 view.extend(asset_view(first, &id));
+                if !view.contains_key("warning")
+                    && let Some(warning) = found.iter().filter_map(|asset| asset.get("warning").and_then(Value::as_str).map(js_trim)).find(|w| !w.is_empty())
+                {
+                    view.insert("warning".into(), json!(warning));
+                }
                 let made: Vec<String> = found.iter().flat_map(saved).collect();
                 if made.len() > 1 {
                     view.insert("assetIds".into(), json!(made));
@@ -1750,12 +1907,27 @@ impl MediaToolService {
         }
         // The cancel answers `{ id, canceled }` even for an unknown id, so the job itself is
         // looked up for both the existence check and the view.
-        if self.graph.get(&id).is_none() {
+        let Some(before) = self.graph.get(&id) else {
             return Err(ToolFailure::new(format!("job \"{id}\" is not known")));
-        }
-        let canceled = self.graph.cancel(&id)["canceled"] == json!(true);
-        let job = self.graph.get(&id).unwrap_or(Value::Null);
+        };
+        let cancel_reply = self.graph.cancel(&id);
+        let job = self.graph.get(&id).unwrap_or_else(|| before.clone());
         let mut out = Map::new();
+        if dreamina_already_submitted(&before, &cancel_reply, &job) {
+            out.insert("ok".into(), json!(false));
+            out.extend(job_view(&job, self.now()));
+            out.insert("canceled".into(), json!(false));
+            out.insert("alreadySubmitted".into(), json!(true));
+            out.insert("code".into(), json!(dreamina::MEDIA_ALREADY_SUBMITTED));
+            out.insert(
+                "error".into(),
+                json!(
+                    "Dreamina already submitted this run; it was not canceled, keeps running on Dreamina, and is still charged. Mixdog stopped waiting and the result will stay on your Dreamina canvas."
+                ),
+            );
+            return Ok(Value::Object(out));
+        }
+        let canceled = cancel_reply["canceled"] == json!(true);
         out.insert("ok".into(), json!(true));
         out.extend(job_view(&job, self.now()));
         out.insert("canceled".into(), json!(canceled));
@@ -1871,28 +2043,41 @@ impl MediaToolService {
         if board.is_empty() {
             return Ok(board);
         }
-        let boards = self.graph.gallery(GalleryCall::Boards).await.map_err(ToolFailure::new)?;
-        if boards["boards"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"].as_str() == Some(board.as_str()))) {
-            Ok(board)
-        } else {
-            Err(ToolFailure::new(format!("board \"{board}\" is not known; boards lists them")))
+        let mut offset = 0usize;
+        loop {
+            let page = self
+                .graph
+                .gallery(GalleryCall::Boards { limit: Some(MAX_PAGE_LIMIT as f64), offset: (offset > 0).then_some(offset as f64) })
+                .await
+                .map_err(ToolFailure::new)?;
+            let rows = page["boards"].as_array().map_or(&[][..], Vec::as_slice);
+            if rows.iter().any(|row| row["id"].as_str() == Some(board.as_str())) {
+                return Ok(board);
+            }
+            let total = page["total"].as_u64().map(|n| n as usize).unwrap_or(rows.len());
+            offset += rows.len();
+            if rows.is_empty() || rows.len() < MAX_PAGE_LIMIT || offset >= total {
+                return Err(ToolFailure::new(format!("board \"{board}\" is not known; boards lists them")));
+            }
         }
     }
 
-    /// `jobs`: Studio's job table, the latest first, each job as `status` shows it with its prompt shortened.
-    fn jobs(&self) -> Value {
+    /// `jobs`: Studio's job table, the latest first, paged like `assets`, each job as `status` shows it with its prompt shortened.
+    fn jobs(&self, args: &Value) -> Value {
         let now = self.now();
-        let jobs: Vec<Value> = self
-            .graph
-            .jobs()
+        let all = self.graph.jobs();
+        let (start, count) = page_bounds(number_arg(args, "limit"), number_arg(args, "offset"));
+        let jobs: Vec<Value> = all
             .iter()
+            .skip(start)
+            .take(count)
             .map(|job| {
                 let mut row = job_view(job, now);
                 row.insert("prompt".into(), json!(preview(&text(job, "prompt"))));
                 Value::Object(row)
             })
             .collect();
-        json!({ "ok": true, "jobs": jobs })
+        json!({ "ok": true, "total": all.len(), "jobs": jobs })
     }
 
     /// `dreamina`: the connection as Studio's connector settings show it, but the sign-in flow, which is the user's.
@@ -1919,11 +2104,15 @@ impl MediaToolService {
                 if !kind.is_empty() && !MEDIA_KINDS.contains(&kind.as_str()) {
                     return Err(ToolFailure::new(format!("kind must be one of {}", MEDIA_KINDS.join(", "))));
                 }
-                let number = |key: &str| args.get(key).filter(|value| !value.is_null()).map(to_number);
-                GalleryCall::Assets { kind: Some(kind).filter(|kind| !kind.is_empty()), board, limit: number("limit"), offset: number("offset") }
+                GalleryCall::Assets {
+                    kind: Some(kind).filter(|kind| !kind.is_empty()),
+                    board,
+                    limit: number_arg(args, "limit"),
+                    offset: number_arg(args, "offset"),
+                }
             }
             "delete_assets" => GalleryCall::Delete(ids_of(args, action)?),
-            "boards" => GalleryCall::Boards,
+            "boards" => GalleryCall::Boards { limit: number_arg(args, "limit"), offset: number_arg(args, "offset") },
             "create_board" => GalleryCall::CreateBoard(clean(args.get("name"))),
             "rename_board" | "delete_board" if board.is_empty() => return Err(ToolFailure::new(format!("{action} requires boardId"))),
             "set_board" if args.get("boardId").is_none_or(Value::is_null) => {
@@ -1945,6 +2134,7 @@ impl MediaToolService {
                 out.insert("deleted".into(), answer["ids"].clone());
             }
             "boards" => {
+                out.insert("total".into(), answer["total"].clone());
                 out.insert("boards".into(), answer["boards"].clone());
             }
             "create_board" | "rename_board" => {
@@ -1961,6 +2151,24 @@ impl MediaToolService {
         }
         Ok(Value::Object(out))
     }
+}
+
+fn dreamina_already_submitted(before: &Value, cancel_reply: &Value, after: &Value) -> bool {
+    let has_code = |v: &Value, key: &str| v.get(key).and_then(Value::as_str) == Some(dreamina::MEDIA_ALREADY_SUBMITTED);
+    if has_code(before, "errorCode")
+        || has_code(after, "errorCode")
+        || has_code(cancel_reply, "code")
+        || has_code(cancel_reply, "errorCode")
+        || truthy(cancel_reply.get("alreadySubmitted"))
+    {
+        return true;
+    }
+    let is_dreamina = before.get("lane").and_then(Value::as_str) == Some(DREAMINA_LANE) || after.get("lane").and_then(Value::as_str) == Some(DREAMINA_LANE);
+    if !is_dreamina || before.get("status").and_then(Value::as_str) != Some("running") {
+        return false;
+    }
+    // Dreamina raises progress above 0 only once it crosses into the non-cancelable submission step (0.05/0.1).
+    truthy(before.get("submitted")) || truthy(after.get("submitted")) || to_number(before.get("progress").unwrap_or(&Value::Null)) > 0.0
 }
 
 /// The lane and model a request runs on: the lane catalog read, the lane's place in it, why that lane, and the
@@ -2078,10 +2286,15 @@ mod tests {
     fn build_options_takes_the_chatgpt_size_it_lists_and_refuses_an_aspect_it_does_not() {
         let controls = json!({ "size": ["auto", "1536x1024"], "quality": ["auto", "low", "medium", "high"], "background": ["auto", "transparent", "opaque"] });
         let none = Counts::default();
-        let (opts, _) = build_options("image", &controls, &json!({ "size": "1536x1024", "quality": "high", "background": "transparent" }), none).unwrap();
+        let (opts, _) =
+            build_options("image", "gpt-image-2", &controls, &json!({ "size": "1536x1024", "quality": "high", "background": "transparent" }), none).unwrap();
         assert_eq!(opts, json!({ "size": "1536x1024", "quality": "high", "background": "transparent" }));
-        assert_eq!(build_options("image", &controls, &json!({ "background": "auto" }), none).unwrap().0, json!({}), "auto is the lane's own background");
-        assert!(build_options("image", &controls, &json!({ "aspectRatio": "16:9" }), none).is_err());
+        assert_eq!(
+            build_options("image", "gpt-image-2", &controls, &json!({ "background": "auto" }), none).unwrap().0,
+            json!({}),
+            "auto is the lane's own background"
+        );
+        assert!(build_options("image", "gpt-image-2", &controls, &json!({ "aspectRatio": "16:9" }), none).is_err());
     }
 
     #[tokio::test]

@@ -114,31 +114,79 @@ impl Level {
     }
 }
 
+/// One clause of a row: its English text, `{{name}}` marking each slot, and the slots' values. The text is the key of the
+/// desktop's catalogs, which word the clause in the UI's language; the row's English joins its clauses with " · ".
+struct Phrase {
+    text: &'static str,
+    args: Vec<(&'static str, String)>,
+}
+
+fn phrase(text: &'static str) -> Phrase {
+    Phrase { text, args: Vec::new() }
+}
+
+fn phrase_with<const N: usize>(text: &'static str, args: [(&'static str, String); N]) -> Phrase {
+    Phrase { text, args: args.into() }
+}
+
+impl Phrase {
+    /// The text with each slot's value, in one pass: a value is never read as a slot.
+    fn english(&self) -> String {
+        let mut english = String::new();
+        let mut rest = self.text;
+        while let Some(start) = rest.find("{{") {
+            let Some(end) = rest[start..].find("}}").map(|end| start + end) else {
+                break;
+            };
+            english.push_str(&rest[..start]);
+            match self.args.iter().find(|(slot, _)| *slot == &rest[start + 2..end]) {
+                Some((_, value)) => english.push_str(value),
+                None => english.push_str(&rest[start..end + 2]),
+            }
+            rest = &rest[end + 2..];
+        }
+        english.push_str(rest);
+        english
+    }
+
+    fn json(&self) -> Value {
+        let args: Map<String, Value> = self.args.iter().map(|(slot, value)| ((*slot).to_owned(), json!(value))).collect();
+        json!({ "text": self.text, "args": args })
+    }
+}
+
 enum Fix {
     Command(String),
-    Hint(String),
+    Hint(Phrase),
 }
 
 struct Verdict {
     level: Level,
-    detail: String,
+    detail: Vec<Phrase>,
     fix: Option<Fix>,
 }
 
-fn verdict(level: Level, detail: impl Into<String>) -> Option<Verdict> {
-    Some(Verdict { level, detail: detail.into(), fix: None })
+impl Verdict {
+    /// The clauses in English: the TUI's report, and the row of a desktop that does not word them itself.
+    fn detail_text(&self) -> String {
+        self.detail.iter().map(Phrase::english).collect::<Vec<_>>().join(" · ")
+    }
 }
 
-fn with_command(level: Level, detail: impl Into<String>, command: &str) -> Option<Verdict> {
-    Some(Verdict { level, detail: detail.into(), fix: Some(Fix::Command(command.into())) })
+fn verdict(level: Level, detail: impl IntoIterator<Item = Phrase>) -> Option<Verdict> {
+    Some(Verdict { level, detail: detail.into_iter().collect(), fix: None })
 }
 
-fn with_hint(level: Level, detail: impl Into<String>, hint: &str) -> Option<Verdict> {
-    Some(Verdict { level, detail: detail.into(), fix: Some(Fix::Hint(hint.into())) })
+fn with_command(level: Level, detail: impl IntoIterator<Item = Phrase>, command: &str) -> Option<Verdict> {
+    Some(Verdict { level, detail: detail.into_iter().collect(), fix: Some(Fix::Command(command.into())) })
+}
+
+fn with_hint(level: Level, detail: impl IntoIterator<Item = Phrase>, hint: Phrase) -> Option<Verdict> {
+    Some(Verdict { level, detail: detail.into_iter().collect(), fix: Some(Fix::Hint(hint)) })
 }
 
 fn unavailable() -> Option<Verdict> {
-    verdict(Level::Warn, "status unavailable")
+    verdict(Level::Warn, [phrase("status unavailable")])
 }
 
 type Reported = Result<Option<Verdict>, ProbeFailed>;
@@ -184,22 +232,22 @@ fn report_update(package_version: Option<&str>, update: &Value) -> Option<Verdic
         package_version.filter(|v| !v.is_empty()).unwrap_or("unknown").to_owned()
     };
     if !truthy(update.get("latestVersion")) {
-        return verdict(Level::Warn, format!("v{current} · update check skipped (registry unreachable)"));
+        return verdict(Level::Warn, [phrase_with("v{{current}} · update check skipped (registry unreachable)", [("current", current)])]);
     }
     let latest = js_text(update.get("latestVersion"));
     // The packaged desktop's updater is the only path: the row names it instead of offering `/update`, which would do nothing.
     if update.get("managedBy").and_then(Value::as_str) == Some("desktop") {
         let detail = if truthy(update.get("updateAvailable")) {
-            format!("v{current} · update available → v{latest} · installed by the Mixdog desktop app")
+            phrase_with("v{{current}} · update available → v{{latest}} · installed by the Mixdog desktop app", [("current", current), ("latest", latest)])
         } else {
-            format!("v{current} · up to date · updates are installed by the Mixdog desktop app")
+            phrase_with("v{{current}} · up to date · updates are installed by the Mixdog desktop app", [("current", current)])
         };
-        return verdict(Level::Ok, detail);
+        return verdict(Level::Ok, [detail]);
     }
     if truthy(update.get("updateAvailable")) {
-        with_command(Level::Warn, format!("v{current} · update available → v{latest}"), "/update")
+        with_command(Level::Warn, [phrase_with("v{{current}} · update available → v{{latest}}", [("current", current), ("latest", latest)])], "/update")
     } else {
-        verdict(Level::Ok, format!("v{current} · up to date"))
+        verdict(Level::Ok, [phrase_with("v{{current}} · up to date", [("current", current)])])
     }
 }
 
@@ -232,22 +280,23 @@ fn node_engine_support(version: &str, range: Option<&str>) -> Option<bool> {
 
 fn report_node(node: &Value) -> Option<Verdict> {
     if node.get("version").is_none_or(Value::is_null) {
-        return verdict(Level::Warn, "Node.js script runtime version unavailable");
+        return verdict(Level::Warn, [phrase("Node.js script runtime version unavailable")]);
     }
     let version = js_text(node.get("version"));
     let engines = node.get("engines").and_then(Value::as_str);
+    let requires = |engines: &str| phrase_with("v{{version}} · requires node {{engines}}", [("version", version.clone()), ("engines", engines.to_owned())]);
     match node_engine_support(&version, engines) {
-        None => {
-            let requirement = match engines {
-                Some(engines) if !engines.is_empty() => format!("\"{engines}\" unverified"),
-                _ => "unavailable".into(),
-            };
-            verdict(Level::Warn, format!("v{version} · engine requirement {requirement}"))
-        }
-        Some(true) => verdict(Level::Ok, format!("v{version} · requires node {}", engines.unwrap_or_default())),
+        None => match engines {
+            Some(engines) if !engines.is_empty() => verdict(
+                Level::Warn,
+                [phrase_with("v{{version}} · engine requirement \"{{engines}}\" unverified", [("version", version.clone()), ("engines", engines.to_owned())])],
+            ),
+            _ => verdict(Level::Warn, [phrase_with("v{{version}} · engine requirement unavailable", [("version", version.clone())])]),
+        },
+        Some(true) => verdict(Level::Ok, [requires(engines.unwrap_or_default())]),
         Some(false) => {
             let engines = engines.unwrap_or_default();
-            with_hint(Level::Fail, format!("v{version} · requires node {engines}"), &format!("install Node.js {engines}"))
+            with_hint(Level::Fail, [requires(engines)], phrase_with("install Node.js {{engines}}", [("engines", engines.to_owned())]))
         }
     }
 }
@@ -264,54 +313,59 @@ fn provider_usable(row: &Value) -> bool {
     }
 }
 
-fn provider_unusable_reason(entry: &Value) -> String {
+fn provider_unusable_reason(route: &str, entry: &Value) -> Phrase {
+    let route = || ("route", route.to_owned());
     if truthy(entry.get("configError")) {
-        return format!("has an invalid configuration ({})", js_text(entry.get("configError")));
+        return phrase_with("route {{route}} has an invalid configuration ({{error}})", [route(), ("error", js_text(entry.get("configError")))]);
     }
     if truthy(entry.get("reauthRequired")) {
-        return "requires sign-in again".into();
+        return phrase_with("route {{route}} requires sign-in again", [route()]);
     }
     if entry.get("enabled") == Some(&Value::Bool(false)) {
-        return "is disabled".into();
+        return phrase_with("route {{route}} is disabled", [route()]);
     }
     if entry.get("type").and_then(Value::as_str) == Some("local") && !truthy(entry.get("detected")) {
-        return "has no installed runtime/model".into();
+        return phrase_with("route {{route}} has no installed runtime/model", [route()]);
     }
     if !truthy(entry.get("authenticated")) {
-        return "has no auth".into();
+        return phrase_with("route {{route}} has no auth", [route()]);
     }
-    "is not usable".into()
+    phrase_with("route {{route}} is not usable", [route()])
 }
 
 fn report_providers(active: &str, setup: &Value) -> Option<Verdict> {
     if setup.get("pendingSecrets") == Some(&Value::Bool(true)) {
-        let route = if active.is_empty() { "unknown" } else { active };
-        return verdict(Level::Warn, format!("credentials still loading · route {route} · run /doctor again when ready"));
+        let loading = if active.is_empty() {
+            phrase("credentials still loading · route unknown · run /doctor again when ready")
+        } else {
+            phrase_with("credentials still loading · route {{route}} · run /doctor again when ready", [("route", active.to_owned())])
+        };
+        return verdict(Level::Warn, [loading]);
     }
     let (Some(api), Some(oauth), Some(local)) = (array(setup.get("api")), array(setup.get("oauth")), array(setup.get("local"))) else {
         return unavailable();
     };
     let lists: Vec<&Value> = api.iter().chain(oauth).chain(local).collect();
-    let ready = lists.iter().filter(|row| provider_usable(row)).count();
+    let ready = phrase_with("{{ready}} ready", [("ready", lists.iter().filter(|row| provider_usable(row)).count().to_string())]);
     let entry = (!active.is_empty()).then(|| lists.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(active))).flatten();
     if let Some(entry) = entry
         && !provider_usable(entry)
     {
-        return with_command(Level::Fail, format!("route {active} {} · {ready} ready", provider_unusable_reason(entry)), "/providers");
+        return with_command(Level::Fail, [provider_unusable_reason(active, entry), ready], "/providers");
     }
     if !active.is_empty() && entry.is_none() {
-        return with_command(Level::Warn, format!("{ready} ready · route {active} (not listed)"), "/providers");
+        return with_command(Level::Warn, [ready, phrase_with("route {{route}} (not listed)", [("route", active.to_owned())])], "/providers");
     }
     if !active.is_empty() {
-        verdict(Level::Ok, format!("{ready} ready · route {active}"))
+        verdict(Level::Ok, [ready, phrase_with("route {{route}}", [("route", active.to_owned())])])
     } else {
-        with_command(Level::Warn, format!("{ready} ready · route unknown"), "/providers")
+        with_command(Level::Warn, [ready, phrase("route unknown")], "/providers")
     }
 }
 
 /// The entries active in this project, and the disabled / out-of-project counts both
 /// registries append before their own breakage markers.
-fn scoped(entries: &[Value]) -> (Vec<&Value>, String) {
+fn scoped(entries: &[Value]) -> (Vec<&Value>, Vec<Phrase>) {
     // A skill row carries its `state`: only the one in use of a name runs, a hidden one is neither active nor disabled.
     fn state(e: &Value) -> Option<&str> {
         e.get("state").and_then(Value::as_str)
@@ -330,12 +384,12 @@ fn scoped(entries: &[Value]) -> (Vec<&Value>, String) {
     let active: Vec<&Value> = entries.iter().filter(|e| enabled(e) && here(e)).collect();
     let disabled = entries.iter().filter(|e| off(e)).count();
     let outside = entries.iter().filter(|e| (enabled(e) && !here(e)) || out_of_scope(e)).count();
-    let mut detail = String::new();
+    let mut detail = Vec::new();
     if disabled > 0 {
-        detail.push_str(&format!(" · {disabled} disabled"));
+        detail.push(phrase_with("{{disabled}} disabled", [("disabled", disabled.to_string())]));
     }
     if outside > 0 {
-        detail.push_str(&format!(" · {outside} outside this project"));
+        detail.push(phrase_with("{{outside}} outside this project", [("outside", outside.to_string())]));
     }
     (active, detail)
 }
@@ -349,20 +403,21 @@ fn report_mcp(status: &Value) -> Option<Verdict> {
         return unavailable();
     }
     if servers.is_empty() {
-        return verdict(Level::Ok, "no servers configured");
+        return verdict(Level::Ok, [phrase("no servers configured")]);
     }
     let (active, scope) = scoped(servers);
     let connected = active.iter().filter(|s| s.get("connected") == Some(&Value::Bool(true))).count();
     let is_failed = |s: &&Value| truthy(s.get("error")) || s.get("status").and_then(Value::as_str) == Some("failed");
     let failed: Vec<&Value> = active.iter().copied().filter(|s| is_failed(s)).collect();
     let pending: Vec<&Value> = active.iter().copied().filter(|s| s.get("connected") != Some(&Value::Bool(true)) && !is_failed(s)).collect();
-    let mut detail = format!("{connected}/{} connected{scope}", active.len());
+    let mut detail = vec![phrase_with("{{connected}}/{{total}} connected", [("connected", connected.to_string()), ("total", active.len().to_string())])];
+    detail.extend(scope);
     let names = |list: &[&Value]| list.iter().map(|s| js_text(s.get("name"))).collect::<Vec<_>>().join(", ");
     if !failed.is_empty() {
-        detail.push_str(&format!(" · failed: {}", names(&failed)));
+        detail.push(phrase_with("failed: {{names}}", [("names", names(&failed))]));
     }
     if !pending.is_empty() {
-        detail.push_str(&format!(" · disconnected: {}", names(&pending)));
+        detail.push(phrase_with("disconnected: {{names}}", [("names", names(&pending))]));
     }
     if !failed.is_empty() || !pending.is_empty() { with_command(Level::Warn, detail, "/mcp") } else { verdict(Level::Ok, detail) }
 }
@@ -377,11 +432,12 @@ fn report_memory(memory: &Value, recap: Option<&Value>) -> Option<Verdict> {
     }
     let (installed, enabled) = (memory["installed"] == true, memory["enabled"] == true);
     if !installed || !enabled {
-        return verdict(Level::Ok, if installed { "installed · disabled" } else { "not installed" });
+        return verdict(Level::Ok, [if installed { phrase("installed · disabled") } else { phrase("not installed") }]);
     }
     match recap.and_then(|recap| recap.get("enabled")) {
-        Some(Value::Bool(recap)) => verdict(Level::Ok, format!("installed · enabled · recap {}", if *recap { "enabled" } else { "disabled" })),
-        _ => verdict(Level::Warn, "installed · enabled · recap status unavailable"),
+        Some(Value::Bool(true)) => verdict(Level::Ok, [phrase("installed · enabled · recap enabled")]),
+        Some(Value::Bool(false)) => verdict(Level::Ok, [phrase("installed · enabled · recap disabled")]),
+        _ => verdict(Level::Warn, [phrase("installed · enabled · recap status unavailable")]),
     }
 }
 
@@ -396,22 +452,22 @@ fn has_enabled_automation(setup: &Value) -> bool {
 
 fn report_channels(worker: Option<&Value>, setup: Option<&Value>) -> Option<Verdict> {
     let Some(running) = worker.and_then(|w| w.get("running")).and_then(Value::as_bool) else {
-        return verdict(Level::Warn, "worker status unavailable");
+        return verdict(Level::Warn, [phrase("worker status unavailable")]);
     };
     if running {
-        return verdict(Level::Ok, "worker running");
+        return verdict(Level::Ok, [phrase("worker running")]);
     }
     // The worker boots only for enabled schedules or webhooks, so without them a stopped
     // worker is idle, not a fault.
     if let Some(setup) = setup.filter(|s| truthy(Some(s)))
         && !has_enabled_automation(setup)
     {
-        return verdict(Level::Ok, "idle (no active schedules or webhooks)");
+        return verdict(Level::Ok, [phrase("idle (no active schedules or webhooks)")]);
     }
     with_hint(
         Level::Warn,
-        if setup.is_some_and(|s| truthy(Some(s))) { "worker stopped with active automation" } else { "worker stopped" },
-        "enabled schedules and webhooks are not running",
+        [if setup.is_some_and(|s| truthy(Some(s))) { phrase("worker stopped with active automation") } else { phrase("worker stopped") }],
+        phrase("enabled schedules and webhooks are not running"),
     )
 }
 
@@ -432,13 +488,15 @@ fn report_registry(label: &str, status: &Value) -> Option<Verdict> {
         .collect();
     let missing: Vec<&Value> =
         array(status.get("missing")).map(|all| all.iter().filter(|e| e.get("enabled") != Some(&Value::Bool(false))).collect()).unwrap_or_default();
-    let detail = format!("{}/{} active{scope}", active.len(), entries.len());
+    let mut detail = vec![phrase_with("{{active}}/{{total}} active", [("active", active.len().to_string()), ("total", entries.len().to_string())])];
+    detail.extend(scope);
     let issues: Vec<&Value> = broken.into_iter().chain(if label == "plugins" { missing } else { Vec::new() }).collect();
     if issues.is_empty() {
         return verdict(Level::Ok, detail);
     }
     let names: Vec<String> = issues.iter().map(|e| name_of(e)).collect();
-    with_command(Level::Warn, format!("{detail} · issues: {}", names.join(", ")), &format!("/{label}"))
+    detail.push(phrase_with("issues: {{names}}", [("names", names.join(", "))]));
+    with_command(Level::Warn, detail, &format!("/{label}"))
 }
 
 fn report_local_provider(local: &Value) -> Option<Verdict> {
@@ -446,10 +504,10 @@ fn report_local_provider(local: &Value) -> Option<Verdict> {
         return unavailable();
     }
     if local["installed"] != true {
-        return verdict(Level::Ok, "not installed");
+        return verdict(Level::Ok, [phrase("not installed")]);
     }
     if local.get("enabled") != Some(&Value::Bool(true)) {
-        return verdict(Level::Ok, "installed · disabled");
+        return verdict(Level::Ok, [phrase("installed · disabled")]);
     }
     let models = array(local.get("models")).map_or(0, |models| models.iter().filter(|m| m.get("installed") == Some(&Value::Bool(true))).count());
     let jobs: &[Value] = array(local.get("installations")).map_or(&[], Vec::as_slice);
@@ -460,16 +518,20 @@ fn report_local_provider(local: &Value) -> Option<Verdict> {
         _ => Some(b),
     });
     if latest.and_then(|job| job.get("state")).and_then(Value::as_str) == Some("failed") {
-        with_command(Level::Warn, format!("installed · enabled · {models} models · latest installation failed"), "/providers")
+        with_command(
+            Level::Warn,
+            [phrase_with("installed · enabled · {{models}} models · latest installation failed", [("models", models.to_string())])],
+            "/providers",
+        )
     } else if models == 0 {
-        with_command(Level::Warn, "installed · enabled · no model installed", "/providers")
+        with_command(Level::Warn, [phrase("installed · enabled · no model installed")], "/providers")
     } else {
-        verdict(Level::Ok, format!("installed · enabled · {models} models installed"))
+        verdict(Level::Ok, [phrase_with("installed · enabled · {{models}} models installed", [("models", models.to_string())])])
     }
 }
 
 fn report_builtins(settings: &Value, bridge: &dyn Fn(&str) -> bool) -> Option<Verdict> {
-    let mut groups: [(&str, Vec<&str>); 3] = [("enabled", vec![]), ("disabled", vec![]), ("not installed", vec![])];
+    let mut groups: [Vec<&str>; 3] = [vec![], vec![], vec![]];
     for id in ["git", "office", "tidy"] {
         let entry = settings.get(id).filter(|e| truthy(Some(e)));
         let Some(installed) = entry.and_then(|e| e.get("installed")).and_then(Value::as_bool) else {
@@ -482,13 +544,22 @@ fn report_builtins(settings: &Value, bridge: &dyn Fn(&str) -> bool) -> Option<Ve
         } else {
             0
         };
-        groups[group].1.push(id);
+        groups[group].push(id);
     }
-    let parts: Vec<String> = groups.iter().filter(|(_, ids)| !ids.is_empty()).map(|(state, ids)| format!("{state}: {}", ids.join(", "))).collect();
-    let bridge_text = |id: &str| {
-        if bridge(id) { "bridge active" } else { "no bridge" }
-    };
-    verdict(Level::Ok, format!("{} · browser use {} · computer use {}", parts.join(" · "), bridge_text("browser"), bridge_text("computer")))
+    let [enabled, disabled, missing] = groups.map(|ids| ids.join(", "));
+    let mut detail = Vec::new();
+    if !enabled.is_empty() {
+        detail.push(phrase_with("enabled: {{ids}}", [("ids", enabled)]));
+    }
+    if !disabled.is_empty() {
+        detail.push(phrase_with("disabled: {{ids}}", [("ids", disabled)]));
+    }
+    if !missing.is_empty() {
+        detail.push(phrase_with("not installed: {{ids}}", [("ids", missing)]));
+    }
+    detail.push(if bridge("browser") { phrase("browser use bridge active") } else { phrase("browser use no bridge") });
+    detail.push(if bridge("computer") { phrase("computer use bridge active") } else { phrase("computer use no bridge") });
+    verdict(Level::Ok, detail)
 }
 
 fn report_voice(voice: &Value) -> Option<Verdict> {
@@ -496,13 +567,13 @@ fn report_voice(voice: &Value) -> Option<Verdict> {
         return unavailable();
     };
     if !enabled {
-        return verdict(Level::Ok, "disabled");
+        return verdict(Level::Ok, [phrase("disabled")]);
     }
     let model_missing = voice.get("components").and_then(|c| c.get("model")) == Some(&Value::Bool(false));
     if voice.get("installed") != Some(&Value::Bool(true)) || model_missing {
-        return with_hint(Level::Warn, "enabled · runtime or model not installed", "reinstall voice from Extensions");
+        return with_hint(Level::Warn, [phrase("enabled · runtime or model not installed")], phrase("reinstall voice from Extensions"));
     }
-    verdict(Level::Ok, "enabled · runtime and model installed")
+    verdict(Level::Ok, [phrase("enabled · runtime and model installed")])
 }
 
 fn report_hooks(hooks: &Value) -> Option<Verdict> {
@@ -511,9 +582,14 @@ fn report_hooks(hooks: &Value) -> Option<Verdict> {
         return unavailable();
     };
     let errors = array(hooks.get("errors")).map_or(0, Vec::len);
-    let mut detail = format!("{} · {rules} rules · {} configured events", if enabled { "enabled" } else { "disabled" }, events.len());
+    let counts = [("rules", rules.to_string()), ("events", events.len().to_string())];
+    let mut detail = vec![if enabled {
+        phrase_with("enabled · {{rules}} rules · {{events}} configured events", counts)
+    } else {
+        phrase_with("disabled · {{rules}} rules · {{events}} configured events", counts)
+    }];
     if errors > 0 {
-        detail.push_str(&format!(" · {errors} configuration errors"));
+        detail.push(phrase_with("{{errors}} configuration errors", [("errors", errors.to_string())]));
     }
     verdict(if errors > 0 { Level::Warn } else { Level::Ok }, detail)
 }
@@ -523,7 +599,7 @@ fn report_hooks(hooks: &Value) -> Option<Verdict> {
 fn session_log_row(status: &Value) -> Option<Verdict> {
     let mut row = report_session_log(status)?;
     if let Some(steps) = status.get("upgradeSteps").and_then(Value::as_str) {
-        row.detail.push_str(&format!(" · upgrade steps: {steps}"));
+        row.detail.push(phrase_with("upgrade steps: {{steps}}", [("steps", steps.to_owned())]));
     }
     if let Some(migration) = status.get("migration") {
         row = with_migration_counts(row, migration);
@@ -536,7 +612,7 @@ fn session_log_row(status: &Value) -> Option<Verdict> {
 /// fewer sessions: the row is a warning. Any quarantined data, expected or not, is named with the folder it is in.
 fn with_migration_counts(mut row: Verdict, migration: &Value) -> Verdict {
     if truthy(migration.get("unreadable")) {
-        row.detail.push_str(" · migration record: unreadable");
+        row.detail.push(phrase("migration record: unreadable"));
         if row.level == Level::Ok {
             row.level = Level::Warn;
         }
@@ -544,31 +620,35 @@ fn with_migration_counts(mut row: Verdict, migration: &Value) -> Verdict {
     }
     let count = |name: &str| migration.get(name).and_then(Value::as_u64).unwrap_or(0);
     let unexpected = count("quarantinedUnexpected");
-    row.detail.push_str(&format!(
-        " · migration: {} verified, {} retired, {} retained, {} dangling, {} quarantined as expected, {unexpected} quarantined unexpectedly",
-        count("verified"),
-        count("retired"),
-        count("retained"),
-        count("dangling"),
-        count("quarantinedExpected"),
+    row.detail.push(phrase_with(
+        "migration: {{verified}} verified, {{retired}} retired, {{retained}} retained, {{dangling}} dangling, {{expected}} quarantined as expected, {{unexpected}} quarantined unexpectedly",
+        [
+            ("verified", count("verified").to_string()),
+            ("retired", count("retired").to_string()),
+            ("retained", count("retained").to_string()),
+            ("dangling", count("dangling").to_string()),
+            ("expected", count("quarantinedExpected").to_string()),
+            ("unexpected", unexpected.to_string()),
+        ],
     ));
     let in_place: Vec<&str> =
         migration.get("keptInPlace").and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let total_aside = unexpected + count("quarantinedExpected");
     // Whatever was set aside, expected or not, is named with its folder; only the unexpected makes the row a warning.
     if total_aside > 0 || !in_place.is_empty() {
-        let folder = migration.get("quarantineDir").and_then(Value::as_str).unwrap_or("the quarantine folder of the data folder");
-        if in_place.is_empty() {
-            row.detail.push_str(&format!(" (moved aside to {folder}, each with its reason.json)"));
-        } else {
-            let moved = migration.get("movedAside").and_then(Value::as_u64).unwrap_or_else(|| total_aside.saturating_sub(in_place.len() as u64));
-            let files = in_place.join(", ");
-            if moved == 0 {
-                row.detail.push_str(&format!(" (left damaged in place: {files}; details in {folder})"));
-            } else {
-                row.detail.push_str(&format!(" (moved aside to {folder}, each with its reason.json; left damaged in place: {files})"));
+        let folder = migration.get("quarantineDir").and_then(Value::as_str).map(|folder| ("folder", folder.to_owned()));
+        let files = ("files", in_place.join(", "));
+        let moved = migration.get("movedAside").and_then(Value::as_u64).unwrap_or_else(|| total_aside.saturating_sub(in_place.len() as u64));
+        row.detail.push(match (folder, in_place.is_empty(), moved) {
+            (Some(folder), true, _) => phrase_with("moved aside to {{folder}}, each with its reason.json", [folder]),
+            (None, true, _) => phrase("moved aside to the quarantine folder of the data folder, each with its reason.json"),
+            (Some(folder), false, 0) => phrase_with("left damaged in place: {{files}}; details in {{folder}}", [files, folder]),
+            (None, false, 0) => phrase_with("left damaged in place: {{files}}; details in the quarantine folder of the data folder", [files]),
+            (Some(folder), false, _) => phrase_with("moved aside to {{folder}}, each with its reason.json; left damaged in place: {{files}}", [folder, files]),
+            (None, false, _) => {
+                phrase_with("moved aside to the quarantine folder of the data folder, each with its reason.json; left damaged in place: {{files}}", [files])
             }
-        }
+        });
     }
     if unexpected > 0 && row.level == Level::Ok {
         row.level = Level::Warn;
@@ -578,7 +658,7 @@ fn with_migration_counts(mut row: Verdict, migration: &Value) -> Verdict {
 
 fn report_session_log(status: &Value) -> Option<Verdict> {
     if truthy(status.get("unreadable")) {
-        return with_hint(Level::Warn, "progress file unreadable", "remove session-log-migration.json to restart the migration");
+        return with_hint(Level::Warn, [phrase("progress file unreadable")], phrase("remove session-log-migration.json to restart the migration"));
     }
     let started = truthy(status.get("started"));
     let logs = status.get("logs").and_then(Value::as_u64).unwrap_or(0);
@@ -586,29 +666,37 @@ fn report_session_log(status: &Value) -> Option<Verdict> {
     let skipped = array(status.get("skipped")).cloned().unwrap_or_default();
     // A legacy session added after the recorded completion is still pending.
     let complete = truthy(status.get("complete")) && pending == 0;
-    let mut parts = Vec::new();
+    let mut detail = Vec::new();
     if complete {
-        parts.push(format!("complete · {logs} session {}", if logs == 1 { "log" } else { "logs" }));
+        detail.push(if logs == 1 {
+            phrase("complete · 1 session log")
+        } else {
+            phrase_with("complete · {{logs}} session logs", [("logs", logs.to_string())])
+        });
     } else if !started {
-        parts.push(format!("not started · {pending} pending"));
+        detail.push(phrase_with("not started · {{pending}} pending", [("pending", pending.to_string())]));
     } else {
-        parts.push(format!("in progress · {pending} pending"));
+        detail.push(phrase_with("in progress · {{pending}} pending", [("pending", pending.to_string())]));
     }
     if !skipped.is_empty() {
         let shown: Vec<String> =
             skipped.iter().take(LISTED_SKIPS).map(|skip| format!("{} ({})", js_text(skip.get("id")), js_text(skip.get("reason")))).collect();
-        let more = if skipped.len() > shown.len() { format!(" +{} more", skipped.len() - shown.len()) } else { String::new() };
-        parts.push(format!("{} skipped: {}{more}", skipped.len(), shown.join(", ")));
+        let listed = [("skipped", skipped.len().to_string()), ("list", shown.join(", "))];
+        detail.push(if skipped.len() > shown.len() {
+            let [count, list] = listed;
+            phrase_with("{{skipped}} skipped: {{list}} +{{more}} more", [count, list, ("more", (skipped.len() - shown.len()).to_string())])
+        } else {
+            phrase_with("{{skipped}} skipped: {{list}}", listed)
+        });
     }
-    let detail = parts.join(" · ");
     if complete && skipped.is_empty() {
         verdict(Level::Ok, detail)
     } else if !complete && !started && pending == 0 {
-        verdict(Level::Ok, "nothing to migrate")
+        verdict(Level::Ok, [phrase("nothing to migrate")])
     } else if !complete {
-        with_hint(Level::Warn, detail, "pending sessions are migrated at startup")
+        with_hint(Level::Warn, detail, phrase("pending sessions are migrated at startup"))
     } else {
-        with_hint(Level::Warn, detail, "skipped sessions stay in the old format and are retried when their file changes")
+        with_hint(Level::Warn, detail, phrase("skipped sessions stay in the old format and are retried when their file changes"))
     }
 }
 
@@ -650,13 +738,13 @@ fn folder_accepts_a_file_with(dir: &std::path::Path, cancel: &CancellationToken,
 
 #[allow(clippy::disallowed_methods, reason = "body of the interactive-io lane job in `run_check`")]
 fn data_folder(dir: &std::path::Path, cancel: &CancellationToken) -> Option<Verdict> {
-    let shown = dir.to_string_lossy();
+    let shown = ("path", dir.to_string_lossy().into_owned());
     match std::fs::metadata(dir) {
-        Ok(meta) if meta.is_dir() && folder_accepts_a_file(dir, cancel) => verdict(Level::Ok, format!("writable · {shown}")),
+        Ok(meta) if meta.is_dir() && folder_accepts_a_file(dir, cancel) => verdict(Level::Ok, [phrase_with("writable · {{path}}", [shown])]),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            with_hint(Level::Fail, format!("not found · {shown}"), "create the folder or point MIXDOG_DATA_DIR at an existing one")
+            with_hint(Level::Fail, [phrase_with("not found · {{path}}", [shown])], phrase("create the folder or point MIXDOG_DATA_DIR at an existing one"))
         }
-        _ => with_hint(Level::Fail, format!("not writable · {shown}"), "check the folder permissions"),
+        _ => with_hint(Level::Fail, [phrase_with("not writable · {{path}}", [shown])], phrase("check the folder permissions")),
     }
 }
 
@@ -665,16 +753,16 @@ fn config_file(dir: &std::path::Path) -> Reported {
     let raw = match std::fs::read_to_string(dir.join("mixdog-config.json")) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(verdict(Level::Ok, "mixdog-config.json not created yet · defaults in use"));
+            return Ok(verdict(Level::Ok, [phrase("mixdog-config.json not created yet · defaults in use")]));
         }
         Err(_) => return Err(ProbeFailed),
     };
     // A string Node stored with half an emoji (`\ud83d`) is valid to Node's `JSON.parse`.
     let valid = matches!(serde_json::from_str::<Value>(&mixdog_js::json_well_formed_str(&raw)), Ok(Value::Object(_)));
     Ok(if valid {
-        verdict(Level::Ok, "mixdog-config.json is valid")
+        verdict(Level::Ok, [phrase("mixdog-config.json is valid")])
     } else {
-        with_hint(Level::Fail, "mixdog-config.json is not a valid JSON object", "fix the JSON syntax in the config file")
+        with_hint(Level::Fail, [phrase("mixdog-config.json is not a valid JSON object")], phrase("fix the JSON syntax in the config file"))
     })
 }
 
@@ -683,11 +771,15 @@ fn log_files(dir: &std::path::Path) -> Reported {
     let entries = std::fs::read_dir(dir).map_err(|_| ProbeFailed)?;
     let count =
         entries.filter_map(Result::ok).filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && e.file_name().to_string_lossy().ends_with(".log")).count();
-    let detail = format!("{count} log files in the data folder");
+    let files = ("files", count.to_string());
     Ok(if count > LOG_FILE_WARN {
-        with_hint(Level::Warn, format!("{detail} (over {LOG_FILE_WARN})"), "old per-process logs are not being pruned")
+        with_hint(
+            Level::Warn,
+            [phrase_with("{{files}} log files in the data folder (over {{limit}})", [files, ("limit", LOG_FILE_WARN.to_string())])],
+            phrase("old per-process logs are not being pruned"),
+        )
     } else {
-        verdict(Level::Ok, detail)
+        verdict(Level::Ok, [phrase_with("{{files}} log files in the data folder", [files])])
     })
 }
 
@@ -789,13 +881,14 @@ fn row_json(id: &str, label: &str, verdict: &Verdict) -> Value {
     row.insert("id".into(), json!(id));
     row.insert("label".into(), json!(label));
     row.insert("level".into(), json!(verdict.level.name()));
-    row.insert("detail".into(), json!(verdict.detail));
+    row.insert("detail".into(), json!(verdict.detail_text()));
+    row.insert("phrases".into(), Value::Array(verdict.detail.iter().map(Phrase::json).collect()));
     match &verdict.fix {
         Some(Fix::Command(command)) => {
             row.insert("fix".into(), json!({ "command": command }));
         }
         Some(Fix::Hint(hint)) => {
-            row.insert("fix".into(), json!({ "hint": hint }));
+            row.insert("fix".into(), json!({ "hint": hint.english(), "hintPhrase": hint.json() }));
         }
         None => {}
     }
@@ -820,11 +913,12 @@ async fn doctor_check(
     let work = run_check(id, thread.as_ref(), &*sources, &config, &check_cancel, interactive);
     let verdict = match mixdog_rt::time::timeout(config.check_timeout, work).await {
         Err(_) => {
-            Verdict { level: Level::Warn, detail: format!("no response within {}s", (config.check_timeout.as_millis() as f64 / 1000.0).round()), fix: None }
+            let seconds = (config.check_timeout.as_millis() as f64 / 1000.0).round().to_string();
+            Verdict { level: Level::Warn, detail: vec![phrase_with("no response within {{seconds}}s", [("seconds", seconds)])], fix: None }
         }
-        Ok(Err(ProbeFailed)) => Verdict { level: Level::Fail, detail: "check failed (error details omitted)".into(), fix: None },
+        Ok(Err(ProbeFailed)) => Verdict { level: Level::Fail, detail: vec![phrase("check failed (error details omitted)")], fix: None },
         Ok(Ok(Some(verdict))) => verdict,
-        Ok(Ok(None)) => Verdict { level: Level::Warn, detail: "status unavailable".into(), fix: None },
+        Ok(Ok(None)) => Verdict { level: Level::Warn, detail: vec![phrase("status unavailable")], fix: None },
     };
     row_json(id, label, &verdict)
 }
@@ -897,7 +991,9 @@ impl DiagnosticsService {
             .zip(CHECKS)
             .map(|(row, (id, label))| {
                 // A check task that panicked has no row of its own: it is a failed check.
-                row.unwrap_or_else(|| row_json(id, label, &Verdict { level: Level::Fail, detail: "check failed (error details omitted)".into(), fix: None }))
+                row.unwrap_or_else(|| {
+                    row_json(id, label, &Verdict { level: Level::Fail, detail: vec![phrase("check failed (error details omitted)")], fix: None })
+                })
             })
             .collect();
         let count = |level: &str| checks.iter().filter(|c| c["level"] == level).count();

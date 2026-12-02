@@ -129,6 +129,7 @@
     "notifications": "Notification permission/subscription requires a user gesture on the device receiving notifications.",
     "pairing": "Pairing credentials and OS permission approvals remain in the visible UI.",
     "memoryContent": "Use the memory tool for Core Memory, not setup.",
-    "instructionTexts": "The Delegation and Output style instruction texts are edited in Settings → Delegation / Output style (revision-checked free text); choose the active output style with set_output_style."
+    "instructionTexts": "The Delegation and Output style instruction texts are edited in Settings → Delegation / Output style (revision-checked free text); choose the active output style with set_output_style.",
+    "mediaConnectorPins": "Connector-credit media lanes (such as Dreamina) cannot be pinned by an agent; the user pins them in Extensions → Media generation."
   }
 }

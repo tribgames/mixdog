@@ -29,6 +29,9 @@ supported `setup` action, and read its result as the change receipt.
   on by the person in the desktop app; the tool refuses it even with
   `riskAccepted:true`, and remote enablement is refused too. Open `developer`
   instead.
+- Pinning a connector-credit media lane (such as Dreamina) as a default
+  generator is user-only in Extensions → Media generation; `set_media_default`
+  refuses connector lanes (other lanes and `lane: ""` to Auto stay allowed).
 - A mutation follows the active workflow's approval rules. Status, catalog,
   definition and MCP-config reads do not change persisted settings. Deleting a
   hook rule and forgetting provider authentication are destructive and need
