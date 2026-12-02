@@ -1,7 +1,6 @@
 import { type RefObject, useCallback, useRef } from 'react';
 import { takeScrollWrite } from './own-scroll-writes';
 import {
-  chromePressHeld,
   distanceFromBottom,
   END_TOLERANCE_PX,
   judgeScrollEvent,
@@ -117,7 +116,7 @@ export function useFollowScrollJudge({
       const written = scrollEvent && attributeScroll(nativeTop, told && !told.reader ? told : undefined);
       let distance = distanceFromBottom(metrics);
       const movedUp = top < previousTop;
-      const barHeld = chromePressHeld({ pressedAt: state.barAt, now });
+      const barHeld = state.barPressed;
       // A viewport that grew is clamped by the browser onto its new end before
       // the timeline observes the new height, so its cached extent still reads
       // far from the end. For a move that could leave, the native extent has
@@ -171,7 +170,7 @@ export function useFollowScrollJudge({
         // document.
         ((touchDown || hasTouchScroll()) && state.touchMoved && state.touchDragsUp && 'touch') ||
         (touchEndRecent({ touchEndUpAt: state.touchEndUpAt, now }) && 'fling') ||
-        (chromePressHeld({ pressedAt: state.selectUpAt, now }) && 'selection') ||
+        (state.selectUp && 'selection') ||
         (barHeld && movedUp && extent >= lastExtent.current && 'scrollbar') ||
         '';
       const upward = upwardInput !== '';

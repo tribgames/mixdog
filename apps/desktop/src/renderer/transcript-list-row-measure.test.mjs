@@ -323,3 +323,125 @@ test('unrelated re-renders do not re-read mounted rows, no duplicate ResizeObser
   );
   assert.deepEqual(applied.at(-1), [2, 110]);
 });
+
+test('a pure tail append while scrolled up does not flush deferred resizes or snap native scrollTop back to a stale render offset', async (t) => {
+  const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  window.requestAnimationFrame = () => 0;
+  window.cancelAnimationFrame = () => {};
+  const { useReadingAnchor } = await import('./transcript-list-reading-anchor.ts');
+  const { useMountedRowMeasurement } = await import('./transcript-list-row-measure.ts');
+  const viewport = document.createElement('div');
+  const spacer = document.createElement('div');
+  viewport.append(spacer);
+  document.body.append(viewport);
+  let nativeTop = 300;
+  const writes = [];
+  Object.defineProperty(viewport, 'scrollTop', {
+    configurable: true,
+    get: () => nativeTop,
+    set: (value) => {
+      writes.push(value);
+      nativeTop = value;
+    },
+  });
+  let rowsList = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => ({ _tag: 'AssistantPart', key: id, item: { id } }));
+  const measurementsFor = (list) =>
+    list.map((row, index) => ({ key: row.key, index, start: index * 100, end: index * 100 + 100, size: 100 }));
+  const core = {
+    options: { anchorTo: 'start', getItemKey: (index) => rowsList[index]?.key },
+    scrollOffset: 300,
+    scrollAdjustments: 0,
+    _intendedScrollOffset: null,
+    itemSizeCache: new Map(),
+    measurementsCache: measurementsFor(rowsList),
+    getTotalSize: () => rowsList.length * 100,
+    notify() {},
+    resizeItem() {},
+  };
+  let flushes = 0;
+  let setRows;
+  let onScrollObserved = () => {};
+  function Harness() {
+    const [rows, set] = React.useState(rowsList);
+    setRows = set;
+    const virtualizerRef = useRef(core);
+    const viewportRef = useRef(viewport);
+    const spacerRef = useRef(spacer);
+    const domTop = useRef(300);
+    const scrollInset = useRef(0);
+    const markProgrammaticScrollRef = useRef(undefined);
+    const noteScrollOffset = useRef(() => {});
+    const indexForPendingKey = (key, hint) => {
+      if (rows[hint]?.key === key) return hint;
+      return rows.findIndex((row) => row.key === key);
+    };
+    const deviation = useRef({
+      amount: () => 0,
+      hold: () => false,
+      landAtEdge() {},
+      landForTouch() {},
+      landNow: () => true,
+      drop() {},
+      cancel() {},
+    }).current;
+    const anchor = useReadingAnchor({
+      rows,
+      virtualizer: core,
+      virtualizerRef,
+      viewport: viewportRef,
+      spacer: spacerRef,
+      domTop,
+      scrollInset,
+      markProgrammaticScrollRef,
+      maxScrollTop: () => Math.max(0, rows.length * 100 - 200),
+      noteScrollOffset,
+      flushDeferredResizes: () => {
+        flushes += 1;
+      },
+      indexForPendingKey,
+      deviation,
+      syncDockInset() {},
+    });
+    onScrollObserved = (top) => {
+      core.scrollOffset = top;
+      noteScrollOffset.current(top);
+    };
+    useMountedRowMeasurement({
+      rows,
+      spacer: spacerRef,
+      virtualizerRef,
+      baseResizeItem: useRef(() => {}),
+      pendingResizes: useRef(new Map()),
+      indexForPendingKey,
+      laidOutRows: anchor.laidOutRows,
+      pendingAnchor: anchor.pendingAnchor,
+      anchorHold: anchor.anchorHold,
+      restoreReadingAnchor: anchor.restoreReadingAnchor,
+    });
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Harness)));
+  writes.length = 0;
+  flushes = 0;
+  // Native drag/autoscroll moves scrollTop upward while virtualizer.scrollOffset still holds 300 from render.
+  nativeTop = 214;
+  await act(async () => {
+    rowsList = [...rowsList, { _tag: 'AssistantPart', key: 'g', item: { id: 'g' } }];
+    core.measurementsCache = measurementsFor(rowsList);
+    setRows(rowsList);
+  });
+  assert.deepEqual(writes, [], 'pure tail append must not overwrite live native scrollTop with stale render offset');
+  assert.equal(flushes, 0, 'pure tail append must not flush deferred above-viewport resizes');
+  assert.equal(nativeTop, 214, 'native scrollTop stays where the reader dragged it');
+
+  // When a row is prepended above the anchor while native scrollTop moved since render,
+  // compensation shifts from live scrollTop instead of discarding the native drag movement.
+  onScrollObserved(214);
+  nativeTop = 170;
+  await act(async () => {
+    rowsList = [{ _tag: 'AssistantPart', key: 'pre', item: { id: 'pre' } }, ...rowsList];
+    core.measurementsCache = measurementsFor(rowsList);
+    setRows(rowsList);
+  });
+  assert.equal(nativeTop, 270, 'prepend adds only the +100px geometry shift on top of the live 170px native scrollTop');
+});

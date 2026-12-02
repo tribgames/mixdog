@@ -30,10 +30,6 @@ const TOUCH_END_WINDOW_MS = 2_500;
 // A scroll moving down with no reader gesture behind it that ends this close to the end is the reader coming back:
 // follow re-engages on the spot.
 export const JUMP_CONTROL_PX = 200;
-// A press on the scrollbar is held open by the pointer release, which the
-// native scrollbar does not always deliver (the pointer left the window mid
-// drag). Past this the press no longer vouches for upward scrolls.
-const CHROME_PRESS_MAX_MS = 15_000;
 const EDITABLE_TARGET =
   'input,textarea,select,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]';
 // A finger that travels no more than this from where it landed is a tap.
@@ -114,13 +110,6 @@ export function classifyScrollKey(event: {
     default:
       return 'none';
   }
-}
-
-/** Does a mouse press inside the transcript still vouch for a native upward
- *  scroll (a scrollbar drag, a selection drag autoscrolling)? `pressedAt` is 0
- *  when no press is open. */
-export function chromePressHeld({ pressedAt, now }: { pressedAt: number; now: number }): boolean {
-  return pressedAt > 0 && now - pressedAt < CHROME_PRESS_MAX_MS;
 }
 
 /** Does this press land on the scroller's scrollbar? The scroller's own padding targets it too, so only a press on the

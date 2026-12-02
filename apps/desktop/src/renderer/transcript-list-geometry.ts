@@ -119,7 +119,7 @@ export function viewportSize(instance: TranscriptVirtualizer): number {
 }
 
 /** A row the reader is looking at and its offset from the viewport's top. */
-export type ReadingAnchor = { key: unknown; offset: number; index: number };
+export type ReadingAnchor = { key: unknown; offset: number; index: number; capturedStart?: number };
 
 function positionalRowKey(row: TranscriptRowModel): boolean {
   const missing = (id: unknown) => id === undefined || id === null;
@@ -171,7 +171,8 @@ export function captureReadingAnchor(
       survivors ??= new Set<unknown>(nextRows.map((row) => row.key));
       if (!survivors.has(key)) continue;
     }
-    return { key, offset: (measurements[index]?.start ?? 0) - reading, index };
+    const start = measurements[index]?.start ?? 0;
+    return { key, offset: start - reading, index, capturedStart: start };
   }
   return null;
 }

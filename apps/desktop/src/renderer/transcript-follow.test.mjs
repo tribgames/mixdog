@@ -1652,7 +1652,7 @@ test('a held press, a lift from above the end, and a finger down each vouch for 
     await harness.rearm();
     // The press ended (mouseup), so it vouches for nothing.
     await harness.pressBar();
-    document.dispatchEvent(new window.Event('mouseup'));
+    await harness.act(async () => document.dispatchEvent(new window.Event('mouseup')));
     await harness.mutate();
     state.now += 50;
     await harness.scroll(1800);
@@ -1860,7 +1860,7 @@ test('the jump control shows only while follow is off and the end is more than 2
   }
 });
 
-test('a scrollbar press stops vouching for scrolls after fifteen seconds', async () => {
+test('a scrollbar press whose release was lost outside the window stops vouching when focus leaves or the pointer returns unpressed', async () => {
   const harness = await tailHarness('scrollbar-hold');
   const { state } = harness;
   try {
@@ -1869,14 +1869,15 @@ test('a scrollbar press stops vouching for scrolls after fifteen seconds', async
     await harness.scroll(1940);
     assert.equal(state.hook.followingRef.current, false, 'a drag on the scrollbar leaves the tail');
     await harness.rearm();
-    // The release of the press was lost (the pointer left the window).
+    // The release of the press was lost outside the window: a returning move with no primary button ends it.
     await harness.pressBar();
     await harness.mutate();
     state.now += 16_000;
+    await harness.act(async () => window.dispatchEvent(new window.MouseEvent('pointermove', { buttons: 0 })));
     await harness.mutate();
     state.now += 100;
     await harness.scroll(1880);
-    assert.equal(state.hook.followingRef.current, true, 'a press older than 15s is only a layout change');
+    assert.equal(state.hook.followingRef.current, true, 'after the lost release is observed, a scroll up is only a layout change');
   } finally {
     await harness.dispose();
   }
@@ -2111,21 +2112,22 @@ test('entering another session starts with no selection hold: its end is anchore
   }
 });
 
-test('a pressed scrollbar whose release is lost ends when chromePressHeld lets go of it: corrections land, and a view at the end follows', async () => {
+test('a pressed scrollbar stays held past 15s and ends when its lost release is observed: corrections land, and a view at the end follows', async () => {
   const harness = await tailHarness('lost-thumb');
   const { state } = harness;
   try {
     await harness.pressBar();
     // Let go at the end under the held thumb: the press is the reader's, in flight.
     await harness.act(async () => state.hook.pause());
-    state.now += 14_000;
+    state.now += 16_000;
     await harness.frame();
-    assert.equal(state.hook.holdsScrollCorrections(), true, 'a thumb held a long time is still held');
+    assert.equal(state.hook.holdsScrollCorrections(), true, 'a thumb held past 15s is still held');
     assert.equal(state.hook.followingRef.current, false, 'the view at the end waits for the thumb');
-    // No pointerup ever comes.
+    // The release happened outside the window; the returning pointer arrives without the primary button.
+    await harness.act(async () => window.dispatchEvent(new window.MouseEvent('pointermove', { buttons: 0 })));
     state.now += 1_000;
     await harness.frame();
-    assert.equal(state.hook.holdsScrollCorrections(), false, 'the press ends as chromePressHeld ends it');
+    assert.equal(state.hook.holdsScrollCorrections(), false, 'the press ends when the unpressed pointer returns');
     assert.equal(state.hook.followingRef.current, true, 'and the view at the end follows again');
   } finally {
     await harness.dispose();
@@ -2333,6 +2335,117 @@ test('a touch drag and a run of wheel notches each resolve their scroller once, 
     assert.equal(styleReads, overText, 'its later notches read no style');
   } finally {
     window.getComputedStyle = realStyle;
+    await harness.dispose();
+  }
+});
+
+test('a pressed scrollbar at the end holds follow unwritten until released, and restores on release if not dragged away', async () => {
+  const harness = await tailHarness('bar-hold-at-end');
+  const { state } = harness;
+  try {
+    assert.equal(state.hook.following, true, 'starts following at the end');
+    await harness.pressBar();
+    assert.equal(state.hook.following, false, 'holding the scrollbar thumb pauses end-pinning');
+    assert.equal(state.hook.followingRef.current, true, 'follow stays armed until the reader drags up');
+    assert.equal(state.hook.hasScrollGesture(), true, 'a held scrollbar owns scroll gesture immediately');
+    // Streaming grows the extent while the thumb stays held past the gesture window: no end-pin restore fires.
+    const beforeRelease = state.restores;
+    state.now += 1_000;
+    assert.equal(state.hook.hasScrollGesture(), true, 'a held scrollbar keeps scroll gesture ownership past 250ms');
+    state.content = 2900;
+    await harness.frame();
+    assert.equal(state.hook.following, false, 'still held unwritten while streaming grows content');
+    assert.equal(state.restores, beforeRelease, 'no end-pin write while thumb is held');
+    // Releasing without dragging up takes the end back.
+    await harness.act(async () => window.dispatchEvent(new window.Event('pointerup')));
+    assert.equal(state.hook.following, true, 'releasing the thumb at the end resumes following');
+    assert.equal(state.restores, beforeRelease + 1, 'and pins to the new streamed end');
+    // Dragging up while held releases follow and stays unpinned on release.
+    await harness.pressBar();
+    assert.equal(state.hook.following, false);
+    await harness.scroll(1600);
+    assert.equal(state.hook.followingRef.current, false, 'dragging up releases follow');
+    const afterDrag = state.restores;
+    await harness.act(async () => window.dispatchEvent(new window.Event('pointerup')));
+    assert.equal(state.hook.following, false, 'releasing above the end stays unpinned');
+    assert.equal(state.restores, afterDrag, 'no end-pin write on release above the end');
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('a scrollbar thumb held at the end past 15s stays held unwritten and restores follow on release', async () => {
+  const harness = await tailHarness('bar-hold-long');
+  const { state, viewport } = harness;
+  Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 });
+  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => state.content });
+  try {
+    await harness.pressBar();
+    const beforeRelease = state.restores;
+    // Hold for 16s (and longer) while streaming grows the transcript: no cap expires the hold and no write fires.
+    state.now += 16_000;
+    state.content = 3200;
+    await harness.frame();
+    assert.equal(state.hook.following, false, 'still held unwritten past 15s');
+    assert.equal(state.hook.holdsScrollCorrections(), true, 'still holds scroll corrections past 15s');
+    assert.equal(state.hook.hasScrollGesture(), true, 'still owns scroll gesture past 15s');
+    // Even if another hold source collapses while the thumb is still pressed past 15s, end writes stay suppressed.
+    await harness.act(async () => state.hook.handleSelectionHold(true));
+    await harness.act(async () => state.hook.handleSelectionHold(false));
+    state.now += 45_000;
+    state.content = 3600;
+    await harness.frame();
+    assert.equal(state.hook.following, false, 'still held unwritten after a minute');
+    assert.equal(state.restores, beforeRelease, 'no end-pin write during hold however long it lasts');
+    // Releasing the thumb restores follow and writes the new end.
+    await harness.act(async () => window.dispatchEvent(new window.Event('pointerup')));
+    assert.equal(state.hook.following, true, 'releasing after >15s restores following');
+    assert.equal(state.hook.followingRef.current, true, 'follow stays armed');
+    assert.equal(state.restores, beforeRelease + 1, 'the new streamed end is written on release');
+    // Holding past 15s and then dragging up still unpins cleanly instead of snapping back.
+    await harness.scroll(3200);
+    await harness.pressBar();
+    state.now += 16_000;
+    state.content = 4000;
+    const beforeUp = state.restores;
+    await harness.scroll(2800);
+    assert.equal(state.hook.followingRef.current, false, 'dragging up after >15s hold still releases follow');
+    await harness.act(async () => window.dispatchEvent(new window.Event('pointerup')));
+    assert.equal(state.hook.following, false, 'stays unpinned on release');
+    assert.equal(state.restores, beforeUp, 'no snap-back write');
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('a quick scrollbar drag away released before its scroll event turns follow off without snapping back', async () => {
+  const harness = await tailHarness('bar-quick-drag-pending-scroll');
+  const { state, viewport } = harness;
+  Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 });
+  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => state.content });
+  try {
+    for (const release of [
+      () => window.dispatchEvent(new window.Event('pointerup')),
+      () => state.hook.handlePointerUp(),
+      () => window.dispatchEvent(new window.Event('blur')),
+    ]) {
+      await harness.rearm();
+      await harness.scroll(2000);
+      assert.equal(state.hook.following, true);
+      await harness.pressBar();
+      const before = state.restores;
+      // Native scrollTop moved up, but the async scroll event has not been delivered yet.
+      state.native = 1600;
+      await harness.act(async () => release());
+      assert.equal(state.hook.followingRef.current, false, 'pending upward displacement turns follow off on release');
+      assert.equal(state.hook.following, false, 'rendered following stays off');
+      assert.equal(state.restores, before, 'nothing snaps back to the end on release');
+      // The delayed scroll event arrives after release: still unpinned, no snap-back.
+      await harness.scroll(1600);
+      assert.equal(state.hook.followingRef.current, false, 'delayed scroll event keeps follow off');
+      assert.equal(state.restores, before, 'no snap-back after delayed scroll event');
+    }
+  } finally {
     await harness.dispose();
   }
 });

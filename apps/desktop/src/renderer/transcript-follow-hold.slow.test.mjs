@@ -85,12 +85,24 @@ const HARNESS = `
   const sample = () => {
     const view = document.querySelector('.transcript');
     const selection = document.getSelection();
+    const viewRect = view.getBoundingClientRect();
+    let visibleRow = null;
+    for (const row of view.querySelectorAll('.transcript-virtual-row')) {
+      const box = row.getBoundingClientRect();
+      if (box.bottom > viewRect.top + 4 && box.top < viewRect.bottom - 4) {
+        visibleRow = { key: row.dataset.timelineKey, top: Math.round(box.top - viewRect.top) };
+        break;
+      }
+    }
     return {
       following: pane.follow.following && pane.follow.followingRef.current,
       // Follow not let go of by the reader, though a held selection may keep the end unwritten meanwhile.
       armed: pane.follow.followingRef.current,
       jump: pane.follow.showJump,
       gap: Math.round(view.scrollHeight - view.clientHeight - view.scrollTop),
+      scrollTop: Math.round(view.scrollTop),
+      scrollHeight: Math.round(view.scrollHeight),
+      visibleRow,
       releases: releases.slice(),
       // Where the selected text stands in the window, or null with nothing selected.
       selected: selection && !selection.isCollapsed ? selection.getRangeAt(0).getBoundingClientRect().top : null,
@@ -511,5 +523,34 @@ test('a wheel up by the reader still releases follow while the turn streams', as
   const after = await page.evaluate((s) => window.fixture.step(s), turn()[2]);
   assert.equal(after.at(-1).following, false, 'the wheel let go of the end');
   assert.ok(after.at(-1).gap > 100, 'and the end stays below the viewport');
+  assert.deepEqual(errors, []);
+});
+
+test('holding the scrollbar thumb at the end while a turn streams keeps visible rows still until release', async (t) => {
+  const { page, errors } = await mountedAtEnd(t);
+  const states = turn();
+  await page.evaluate((s) => window.fixture.step(s), states[1]);
+  const bar = await page.evaluate(() => {
+    const view = document.querySelector('.transcript');
+    const rect = view.getBoundingClientRect();
+    const track = view.offsetWidth - view.clientWidth;
+    return { x: Math.round(rect.right - track / 2), y: Math.round(rect.bottom - 12) };
+  });
+  const before = await page.evaluate(() => window.fixture.sample());
+  await page.mouse.move(bar.x, bar.y);
+  await page.mouse.down();
+  for (const state of states.slice(2, 7)) {
+    for (const [at, sample] of (await page.evaluate((s) => window.fixture.step(s), state)).entries()) {
+      assert.deepEqual(sample.releases, [], `frame ${at}: holding scrollbar released follow`);
+      assert.ok(sample.armed, `frame ${at}: follow stayed armed while held at end`);
+      assert.equal(sample.following, false, `frame ${at}: end-pinning paused under held scrollbar`);
+      assert.equal(sample.scrollTop, before.scrollTop, `frame ${at}: scrollTop moved under held scrollbar`);
+      assert.deepEqual(sample.visibleRow, before.visibleRow, `frame ${at}: visible row moved under held scrollbar`);
+    }
+  }
+  const held = await page.evaluate(() => window.fixture.sample());
+  assert.ok(held.gap > 100, 'streamed rows grew below the held viewport');
+  await page.mouse.up();
+  assertHeld(await page.evaluate((s) => window.fixture.step(s), states[7]), 'after releasing scrollbar at end');
   assert.deepEqual(errors, []);
 });

@@ -10,6 +10,18 @@ import type { TouchScrollDeviation } from './transcript-list-touch-deviation';
 import type { TranscriptRowModel } from './transcript-rows';
 import { logTranscriptScroll, transcriptScrollDiagnosticsEnabled } from './transcript-scroll-diagnostics';
 
+function rowsUnchangedThrough(
+  previousRows: readonly TranscriptRowModel[],
+  nextRows: readonly TranscriptRowModel[],
+  anchorIndex: number
+): boolean {
+  if (nextRows.length <= anchorIndex) return false;
+  for (let index = 0; index <= anchorIndex; index += 1) {
+    if (!Object.is(previousRows[index]?.key, nextRows[index]?.key)) return false;
+  }
+  return true;
+}
+
 /** Resolves this render's visible range at the offset the landing commit will
  *  restore, so rows landed above the anchor do not unmount the rows on screen. */
 function resolveRangeAtAnchor(
@@ -118,17 +130,23 @@ export function useReadingAnchor({
       flushDeferredResizes((index) => index < at);
       instance.getTotalSize();
       const start = instance.measurementsCache[at]?.start ?? 0;
+      const element = viewport.current;
+      const shown = element ? element.scrollTop + deviation.amount() : domTop.current;
       const reading = logicalScrollOffset(instance);
       let target = reading;
-      if (landing || hold.start === null) target = start - hold.offset;
-      else if (Math.abs(start - hold.start) >= 0.5) target = reading + (start - hold.start);
+      if (landing || hold.start === null) {
+        const userDelta =
+          hold.capturedStart !== undefined && shown !== null && domTop.current !== null ? shown - domTop.current : 0;
+        target = start - hold.offset + userDelta;
+      } else if (Math.abs(start - hold.start) >= 0.5) {
+        target = reading + (start - hold.start);
+      }
       hold.start = start;
+      hold.capturedStart = undefined;
       // Where the anchor sits in the view the list writes: what the hold is checked against from here on.
       hold.offset = start - target;
       // A landing is checked against the view as it stands: the browser clamps an offset the list wrote when the extent
       // under it shrinks (a pane laid out before the dock's inset reached its end padding).
-      const element = viewport.current;
-      const shown = element ? element.scrollTop + deviation.amount() : domTop.current;
       if (Math.abs(target - reading) < 0.5 && (!landing || (shown !== null && Math.abs(shown - target) < 0.5))) return;
       if (transcriptScrollDiagnosticsEnabled()) {
         logTranscriptScroll('reading-anchor', { from: reading, to: target, index: at, start, landing });
@@ -160,7 +178,8 @@ export function useReadingAnchor({
   if (rows === laidOutRows.current || virtualizer.options.anchorTo === 'end') {
     pendingAnchor.current = null;
   } else if (pendingAnchor.current?.base !== laidOutRows.current) {
-    const anchor = captureReadingAnchor(virtualizer, laidOutRows.current, rows, scrollInset.current);
+    const captured = captureReadingAnchor(virtualizer, laidOutRows.current, rows, scrollInset.current);
+    const anchor = captured && rowsUnchangedThrough(laidOutRows.current, rows, captured.index) ? null : captured;
     pendingAnchor.current = { base: laidOutRows.current, anchor };
     if (anchor) resolveRangeAtAnchor(virtualizer, anchor, indexForPendingKey);
   }

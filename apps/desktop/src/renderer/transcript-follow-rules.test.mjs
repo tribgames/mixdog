@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   atWrittenOffset,
-  chromePressHeld,
   classifyScrollKey,
   judgeScrollEvent,
   jumpButtonVisible,
@@ -70,9 +69,6 @@ test('the windows of reader signals are the reference ones', () => {
   assert.equal(keyUpRecent({ keyUpAt: 1_000, now: 2_000 }), false);
   assert.equal(touchEndRecent({ touchEndUpAt: 1_000, now: 3_499 }), true);
   assert.equal(touchEndRecent({ touchEndUpAt: 1_000, now: 3_500 }), false);
-  assert.equal(chromePressHeld({ pressedAt: 1_000, now: 15_999 }), true);
-  assert.equal(chromePressHeld({ pressedAt: 1_000, now: 16_000 }), false);
-  assert.equal(chromePressHeld({ pressedAt: 0, now: 1_000 }), false);
 });
 
 test('the timeline owns a scroll on a value it wrote, at whole pixels, however late it lands', () => {

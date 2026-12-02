@@ -3,7 +3,6 @@ import { logTranscriptScroll, transcriptScrollDiagnosticsEnabled } from './trans
 import {
   GESTURE_WINDOW_MS,
   READER_SCROLL_IDLE_MS,
-  chromePressHeld,
   classifyScrollKey,
   type GestureScroller,
   gestureScroller,
@@ -41,7 +40,6 @@ export {
 export {
   TRANSCRIPT_OVERFLOW_ANCHOR,
   atWrittenOffset,
-  chromePressHeld,
   classifyScrollKey,
   jumpButtonVisible,
   judgeScrollEvent,
@@ -88,15 +86,27 @@ interface TranscriptFollow {
   markProgrammaticScroll(top: number, intended?: number): void;
 }
 
-/** Calls `onRelease` once: at the first pointerup or pointercancel, wherever it lands, or when the window loses focus.
- *  Returns what stops listening unheard. */
+/** Calls `onRelease` once: at the first pointerup, pointercancel, primary-button mouseup, contextmenu, dragend,
+ *  returning pointer move without the primary button held, or window blur. Returns what stops listening unheard. */
 function awaitPointerRelease(onRelease: () => void): () => void {
-  const types = ['pointerup', 'pointercancel'];
+  const types = ['pointerup', 'pointercancel', 'mouseup', 'contextmenu', 'dragend', 'pointermove', 'mousemove'];
   const unlisten = (): void => {
     for (const type of types) window.removeEventListener(type, heard, true);
     window.removeEventListener('blur', heard);
   };
-  const heard = (): void => {
+  const heard = (event: Event): void => {
+    if (
+      (event.type === 'mouseup' || event.type === 'pointerup') &&
+      typeof (event as MouseEvent).button === 'number' &&
+      (event as MouseEvent).button !== 0
+    ) {
+      return;
+    }
+    if (event.type === 'pointermove' || event.type === 'mousemove') {
+      if ((event as PointerEvent).pointerType === 'touch') return;
+      const buttons = (event as MouseEvent).buttons;
+      if (typeof buttons !== 'number' || (buttons & 1) === 1) return;
+    }
     unlisten();
     onRelease();
   };
@@ -153,19 +163,23 @@ export function useTranscriptFollow({
     },
     [keptTop, lastNativeTop, lastTop, markWrite, viewport]
   );
-  const { signals, reset: resetSignals } = useFollowSignals(viewport);
+  const { signals, reset: resetSignals } = useFollowSignals();
   const sessionKeyRef = useRef(sessionKey);
   sessionKeyRef.current = sessionKey;
   // The session whose transcript holds a selection: it holds follow, writing no end under the text being selected. A
   // session entered starts with none.
   const heldSession = useRef<string | null>(null);
   const selectionHolds = useCallback(() => heldSession.current === sessionKeyRef.current, []);
+  // A press on the scrollbar, held from its pointerdown until its pointer release.
+  const barPressed = useRef(false);
+  const pressHeld = useCallback(() => barPressed.current, []);
+  const endHeld = useCallback(() => selectionHolds() || pressHeld(), [pressHeld, selectionHolds]);
   const settleAtEnd = useRef<() => boolean>(() => false);
   const arrived = useCallback(() => signals.current.arrived, [signals]);
   const session = useCallback(() => sessionKeyRef.current, []);
   const { showJump, scheduleScrollState } = useJumpButtonState({
     followingRef,
-    holds: selectionHolds,
+    holds: endHeld,
     arrived,
     session,
     atEnd: settleAtEnd,
@@ -183,18 +197,18 @@ export function useTranscriptFollow({
         signals.current.wheelUpAt = 0;
         signals.current.keyUpAt = 0;
         signals.current.touchEndUpAt = 0;
-        signals.current.selectUpAt = 0;
-        signals.current.barAt = 0;
+        signals.current.selectUp = false;
+        signals.current.barPressed = false;
       }
       // The timeline anchor is part of the same decision, not a consequence of
-      // the re-render that follows it. A held selection keeps the end unwritten, and follow says so with it.
-      const kept = next && !selectionHolds();
+      // the re-render that follows it. A held selection or scrollbar press keeps the end unwritten, and follow says so with it.
+      const kept = next && !endHeld();
       setAnchorBottomRef?.current?.(kept);
       setFollowing((current) => (current === kept ? current : kept));
       // The jump control follows the pinned flag.
       if (viewport.current) scheduleScrollState(viewport.current);
     },
-    [scheduleScrollState, selectionHolds, setAnchorBottomRef, signals, viewport]
+    [endHeld, scheduleScrollState, setAnchorBottomRef, signals, viewport]
   );
 
   /** The jump owns the viewport only until the reader asks for it back. */
@@ -220,10 +234,6 @@ export function useTranscriptFollow({
   const nativeMotionAt = useRef(0);
   // The scroll judge, built further down (it needs the touch hook); a press's release reaches it through this.
   const judgeRef = useRef<() => void>(() => {});
-  // A press on the scrollbar, from its pointerdown; 0 with none.
-  const pressedAt = useRef(0);
-  /** Is a press on the scrollbar held? A lost release ends it as `chromePressHeld` does. */
-  const pressHeld = useCallback(() => chromePressHeld({ pressedAt: pressedAt.current, now: Date.now() }), []);
   const nativeScrolling = useCallback(() => {
     if (pressHeld()) return true;
     const started = nativeAt.current;
@@ -232,49 +242,12 @@ export function useTranscriptFollow({
     nativeAt.current = 0;
     return false;
   }, [pressHeld]);
-  // A press is held until its pointer is released, wherever that is: a drag that began on the scrollbar ends over the
-  // composer or outside the window, where the viewport hears no pointerup.
-  const releasePress = useRef<() => void>(() => undefined);
-  const forgetPress = useRef<() => void>(() => undefined);
-  const holdPress = useCallback(() => {
-    // A new press takes the place of one whose release never came.
-    forgetPress.current();
-    pressedAt.current = Date.now();
-    nativeAt.current = Date.now();
-    nativeMotionAt.current = 0;
-    const forget = (): void => {
-      unlisten();
-      releasePress.current = () => undefined;
-      forgetPress.current = () => undefined;
-    };
-    const release = (): void => {
-      forget();
-      const ended = pressedAt.current;
-      pressedAt.current = 0;
-      if (!ended) return;
-      nativeAt.current = Date.now();
-      nativeMotionAt.current = 0;
-      // A thumb let go near the end is the reader coming back: the scroll it made is judged without the press.
-      signals.current.barAt = 0;
-      judgeRef.current();
-    };
-    const unlisten = awaitPointerRelease(release);
-    releasePress.current = release;
-    forgetPress.current = forget;
-  }, [signals]);
-  useEffect(() => () => releasePress.current(), []);
-  const markReaderMotion = useCallback(() => {
-    const now = Date.now();
-    readerMotionAt.current = now;
-    if (wheelScrolling()) wheelMotionAt.current = now;
-    if (nativeScrolling()) nativeMotionAt.current = now;
-  }, [nativeScrolling, wheelScrolling]);
   const scrollToBottom = useCallback(
     (force: boolean) => {
       const element = viewport.current;
       if (!element) return;
       if (force && !followingRef.current) publish(true);
-      if (!force && !followingRef.current) return;
+      if (!force && (!followingRef.current || endHeld())) return;
       const metrics = scrollMetrics(element);
       if (distanceFromBottom(metrics) < 2) return;
       if (transcriptScrollDiagnosticsEnabled()) {
@@ -286,8 +259,62 @@ export function useTranscriptFollow({
       }
       scrollToEndRef?.current?.('auto');
     },
-    [publish, scrollToEndRef, viewport]
+    [endHeld, publish, scrollToEndRef, viewport]
   );
+  const restore = useCallback(() => scrollToBottom(false), [scrollToBottom]);
+  // A press is held until its pointer is released, wherever that is: a drag that began on the scrollbar ends over the
+  // composer or outside the window, where the viewport hears no pointerup.
+  const releasePress = useRef<() => void>(() => undefined);
+  const forgetPress = useRef<() => void>(() => undefined);
+  const holdPress = useCallback(() => {
+    // A new press takes the place of one whose release never came.
+    forgetPress.current();
+    const wasHeld = endHeld();
+    barPressed.current = true;
+    nativeAt.current = Date.now();
+    nativeMotionAt.current = 0;
+    if (followingRef.current && !wasHeld) {
+      setAnchorBottomRef?.current?.(false);
+      setFollowing(false);
+      if (viewport.current) scheduleScrollState(viewport.current);
+    }
+    const forget = (): void => {
+      unlisten();
+      releasePress.current = () => undefined;
+      forgetPress.current = () => undefined;
+    };
+    const release = (): void => {
+      forget();
+      if (!barPressed.current) return;
+      const wasArmed = followingRef.current;
+      // Judge any pending native scrollTop displacement while the press still vouches for it,
+      // so a quick drag up released before its scroll event turns follow off instead of restoring.
+      judgeRef.current();
+      const heldBefore = endHeld();
+      barPressed.current = false;
+      signals.current.barPressed = false;
+      nativeAt.current = Date.now();
+      nativeMotionAt.current = 0;
+      // A thumb let go near the end is the reader coming back: judge release without the press in flight.
+      judgeRef.current();
+      if (wasArmed && followingRef.current && heldBefore && !endHeld()) {
+        setAnchorBottomRef?.current?.(true);
+        setFollowing(true);
+        restore();
+        if (viewport.current) scheduleScrollState(viewport.current);
+      }
+    };
+    const unlisten = awaitPointerRelease(release);
+    releasePress.current = release;
+    forgetPress.current = forget;
+  }, [endHeld, restore, scheduleScrollState, setAnchorBottomRef, signals, viewport]);
+  useEffect(() => () => releasePress.current(), []);
+  const markReaderMotion = useCallback(() => {
+    const now = Date.now();
+    readerMotionAt.current = now;
+    if (wheelScrolling()) wheelMotionAt.current = now;
+    if (nativeScrolling()) nativeMotionAt.current = now;
+  }, [nativeScrolling, wheelScrolling]);
 
   const stop = useCallback(
     (reason = 'gesture', previousTop = 0, observed?: ReleaseObservation) => {
@@ -338,23 +365,24 @@ export function useTranscriptFollow({
       hasGesture() ||
       hasTouchScroll() ||
       fingerOnGlass() ||
+      pressHeld() ||
       keyUpRecent({ keyUpAt: signals.current.keyUpAt, now: Date.now() }) ||
       Date.now() - readerMotionAt.current < READER_SCROLL_IDLE_MS,
-    [fingerOnGlass, hasGesture, hasTouchScroll, signals]
+    [fingerOnGlass, hasGesture, hasTouchScroll, pressHeld, signals]
   );
-  const restore = useCallback(() => scrollToBottom(false), [scrollToBottom]);
   const handleSelectionHold = useCallback(
     (held: boolean) => {
-      const was = selectionHolds();
+      const was = endHeld();
       heldSession.current = held ? sessionKeyRef.current : null;
+      const nowHeld = endHeld();
       const element = viewport.current;
       if (element) scheduleScrollState(element);
-      if (was === held || !followingRef.current) return;
-      setAnchorBottomRef?.current?.(!held);
-      setFollowing(!held);
-      if (!held) restore();
+      if (was === nowHeld || !followingRef.current) return;
+      setAnchorBottomRef?.current?.(!nowHeld);
+      setFollowing(!nowHeld);
+      if (!nowHeld) restore();
     },
-    [restore, scheduleScrollState, selectionHolds, setAnchorBottomRef, viewport]
+    [endHeld, restore, scheduleScrollState, setAnchorBottomRef, viewport]
   );
   const resetSessionKey = useRef(sessionKey);
   useEffect(() => {
@@ -443,10 +471,10 @@ export function useTranscriptFollow({
     (delta: number) => {
       if (!Number.isFinite(delta) || delta === 0) return;
       markGesture();
-      signals.current.selectUpAt = delta < 0 ? Date.now() : 0;
+      signals.current.selectUp = delta < 0;
       selectionPress.current ??= awaitPointerRelease(() => {
         selectionPress.current = null;
-        signals.current.selectUpAt = 0;
+        signals.current.selectUp = false;
       });
     },
     [markGesture, signals]
@@ -463,7 +491,7 @@ export function useTranscriptFollow({
       // A press on the scrollbar's track takes the scroll; one on the scroller's padding is no scroll at all.
       if (pressOnScrollbar(root, event) && (event.button ?? 0) === 0 && event.pointerType !== 'touch') {
         markGesture();
-        signals.current.barAt = Date.now();
+        signals.current.barPressed = true;
         // The press's moves are judged against the extent it began over, whatever the content did before it.
         lastExtent.current = root.clientHeight > 0 ? root.scrollHeight - root.clientHeight : 0;
         holdPress();
@@ -473,8 +501,8 @@ export function useTranscriptFollow({
   );
 
   const handlePointerUp = useCallback(() => {
-    signals.current.barAt = 0;
     releasePress.current();
+    signals.current.barPressed = false;
   }, [signals]);
 
   const handleKeyDown = useCallback(

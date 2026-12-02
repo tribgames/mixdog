@@ -1,13 +1,13 @@
-import { type RefObject, useCallback, useEffect, useRef } from 'react';
+import { useCallback, useRef } from 'react';
 
 /** What the reader did lately, as the scroll judgement needs it. Timestamps are Date.now() values; 0 is "never". */
 export type FollowSignals = {
   wheelUpAt: number;
   keyUpAt: number;
   /** A press on the scrollbar's track is held. */
-  barAt: number;
+  barPressed: boolean;
   /** A selection drag is autoscrolling the transcript up. */
-  selectUpAt: number;
+  selectUp: boolean;
   /** A finger lifted from above the end. */
   touchEndUpAt: number;
   /** The last offset change was the reader's way back near the end (`moveArrivesNearEnd`). */
@@ -31,8 +31,8 @@ function freshSignals(): FollowSignals {
   return {
     wheelUpAt: 0,
     keyUpAt: 0,
-    barAt: 0,
-    selectUpAt: 0,
+    barPressed: false,
+    selectUp: false,
     touchEndUpAt: 0,
     arrived: false,
     heldArrival: false,
@@ -47,35 +47,13 @@ function freshSignals(): FollowSignals {
   };
 }
 
-/** The signals and the press release that ends their presses. */
-export function useFollowSignals(viewport: RefObject<HTMLDivElement | null>) {
+/** The reader-input signals consulted by the scroll judge. Press lifecycles are owned by `useTranscriptFollow`. */
+export function useFollowSignals() {
   const signals = useRef<FollowSignals>(freshSignals());
 
   const reset = useCallback(() => {
     signals.current = freshSignals();
   }, []);
-
-  useEffect(() => {
-    const element = viewport.current;
-    if (!element) return undefined;
-    const view = element.ownerDocument.defaultView;
-    const endPress = () => {
-      signals.current.barAt = 0;
-      signals.current.selectUpAt = 0;
-    };
-    const document = element.ownerDocument;
-    document.addEventListener('mouseup', endPress, { passive: true });
-    document.addEventListener('contextmenu', endPress, { passive: true });
-    document.addEventListener('dragend', endPress, { passive: true });
-    view?.addEventListener('blur', endPress, { passive: true });
-    return () => {
-      document.removeEventListener('mouseup', endPress);
-      document.removeEventListener('contextmenu', endPress);
-      document.removeEventListener('dragend', endPress);
-      view?.removeEventListener('blur', endPress);
-      endPress();
-    };
-  }, [viewport]);
 
   return { signals, reset };
 }
