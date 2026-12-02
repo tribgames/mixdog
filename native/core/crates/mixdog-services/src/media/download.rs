@@ -33,6 +33,11 @@ impl AdapterError {
         Self { message: message.into(), code: None, status: None, usage: None, resets_at: None, refusal: None }
     }
 
+    pub fn from_http(failure: super::catalog_fetch::HttpFailure) -> Self {
+        let code = failure.code.or_else(|| failure.timed_out.then(|| "MEDIA_TIMEOUT".to_owned()));
+        Self { message: failure.message, code, status: None, usage: None, resets_at: None, refusal: None }
+    }
+
     fn invalid_url() -> Self {
         Self { message: "Invalid URL".to_owned(), code: Some("ERR_INVALID_URL".to_owned()), status: None, usage: None, resets_at: None, refusal: None }
     }

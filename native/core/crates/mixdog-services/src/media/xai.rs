@@ -54,7 +54,7 @@ fn headers(auth: &Auth) -> Vec<(String, String)> {
 }
 
 fn plain(failure: super::catalog_fetch::HttpFailure) -> AdapterError {
-    AdapterError::plain(failure.message)
+    AdapterError::from_http(failure)
 }
 
 /// `readError(res)`: the first 400 characters of the body.

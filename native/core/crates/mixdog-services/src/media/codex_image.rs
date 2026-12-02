@@ -72,7 +72,7 @@ fn media(message: String, code: &'static str, status: u16) -> AdapterError {
 }
 
 fn plain(failure: super::catalog_fetch::HttpFailure) -> AdapterError {
-    AdapterError::plain(failure.message)
+    AdapterError::from_http(failure)
 }
 
 fn header(reply: &PostReply, name: &str) -> Option<String> {

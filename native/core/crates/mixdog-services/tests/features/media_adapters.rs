@@ -71,7 +71,7 @@ fn answer_with(status: u16, headers: &[(&str, &str)], body: &str) -> Result<Post
 }
 
 fn no_answer(message: &str, timed_out: bool) -> Result<PostReply, HttpFailure> {
-    Err(HttpFailure { message: message.to_owned(), timed_out })
+    Err(HttpFailure::new(message, timed_out))
 }
 
 struct Piece {
@@ -557,6 +557,16 @@ async fn a_gemini_answer_with_no_image_is_the_models_refusal_and_keeps_reported_
     assert_eq!(error.message, upstream_error("Gemini image", 403, "forbidden").message);
     let down = Http::with(vec![no_answer("fetch failed", false)]);
     assert_eq!(gemini_image::generate_image(&down, "gk", "m", "p", &json!({}), &none(), &cancel()).await.unwrap_err().message, "fetch failed");
+    let h2_goaway = Http::with(vec![Err(HttpFailure::with_code(
+        "HTTP/2 connection closed locally (GOAWAY ENHANCE_YOUR_CALM, code 11) while reading response body",
+        "MEDIA_H2_GOAWAY",
+        false,
+    ))]);
+    let error = gemini_image::generate_image(&h2_goaway, "gk", "gemini-3-pro-image", "p", &json!({}), &none(), &cancel()).await.unwrap_err();
+    assert_eq!(
+        (error.code.as_deref(), error.message.as_str()),
+        (Some("MEDIA_H2_GOAWAY"), "HTTP/2 connection closed locally (GOAWAY ENHANCE_YOUR_CALM, code 11) while reading response body")
+    );
 }
 
 #[test]

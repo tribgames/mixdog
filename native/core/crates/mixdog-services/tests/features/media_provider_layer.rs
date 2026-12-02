@@ -94,7 +94,7 @@ async fn an_antigravity_list_that_fails_says_what_the_gateway_answered_without_a
     let not_json = Post::answering(answered(200, "<html>"));
     let error = antigravity_rows(&not_json, "1", &auth(None)).await.unwrap_err();
     assert!(error.message.contains("JSON"), "{}", error.message);
-    let slow = Post::answering(Err(HttpFailure { message: "timed out".into(), timed_out: true }));
+    let slow = Post::answering(Err(HttpFailure::new("timed out", true)));
     let error = antigravity_rows(&slow, "1", &auth(None)).await.unwrap_err();
     assert_eq!((error.message.as_str(), error.timed_out), ("timed out", true));
 }

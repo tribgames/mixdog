@@ -148,7 +148,7 @@ pub async fn generate_image(
     let references = references.prepare(&Target { endpoint: &url, account: &account, model, operation: "image-generation" }).await?;
     let headers = [("Content-Type".to_owned(), "application/json".to_owned()), ("x-goog-api-key".to_owned(), key.to_owned())];
     let body = gemini_image_request_body(prompt, options, &references);
-    let reply = http.post(&url, &headers, &body, REQUEST_TIMEOUT, cancel).await.map_err(|failure| AdapterError::plain(failure.message))?;
+    let reply = http.post(&url, &headers, &body, REQUEST_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !(200..300).contains(&reply.status) {
         return Err(upstream_error_with_headers("Gemini image", reply.status, &Headers(&reply.headers), &reply.body));
     }

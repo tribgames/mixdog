@@ -273,7 +273,7 @@ pub async fn generate_image(
         ("Accept".to_owned(), "text/event-stream".to_owned()),
     ];
     headers.extend(session.headers());
-    let reply = http.post(&url, &headers, &body, REQUEST_TIMEOUT, cancel).await.map_err(|failure| AdapterError::plain(failure.message))?;
+    let reply = http.post(&url, &headers, &body, REQUEST_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !(200..300).contains(&reply.status) {
         return Err(upstream_error_with_headers("Antigravity image", reply.status, &Headers(&reply.headers), &reply.body));
     }

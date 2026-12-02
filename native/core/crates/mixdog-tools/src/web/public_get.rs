@@ -11,6 +11,8 @@
 use std::sync::Arc;
 
 use mixdog_ai::netproxy::RoutedClients;
+use mixdog_ai::transport::fault::ReqwestDiagnosis;
+use mixdog_ai::transport::fault::diagnose_reqwest_error;
 use reqwest::header::ACCEPT;
 use reqwest::header::ACCEPT_LANGUAGE;
 use reqwest::header::HeaderMap;
@@ -37,10 +39,10 @@ pub enum PublicError {
     Refused(String),
     /// A name lookup failed for a reason other than "no addresses".
     Lookup { code: String, host: String },
-    /// Any other failure of the connection or the request.
-    FetchFailed,
-    /// The body was cut short.
-    Terminated,
+    /// Any other failure of the connection or the request, with a secret-free diagnosis.
+    FetchFailed(ReqwestDiagnosis),
+    /// The body was cut short, with a secret-free diagnosis.
+    Terminated(ReqwestDiagnosis),
     /// The client could not be built; nothing was sent.
     Client(String),
 }
@@ -86,6 +88,11 @@ impl PublicGet {
         Self::with_policy(clients, lanes, AddressPolicy::PublicOnly)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn loopback_for_test(clients: Arc<RoutedClients>, lanes: WebLanes) -> Self {
+        Self::with_policy(clients, lanes, AddressPolicy::LoopbackOnly)
+    }
+
     fn with_policy(clients: Arc<RoutedClients>, lanes: WebLanes, policy: AddressPolicy) -> Self {
         Self { clients, lanes, policy }
     }
@@ -125,7 +132,7 @@ impl PublicGet {
 }
 
 /// A refusal or lookup failure made while connecting (the resolver's) keeps its kind; any other
-/// failure is the fetch API's `fetch failed`.
+/// failure carries its secret-free transport diagnosis.
 fn send_failure(error: &reqwest::Error) -> PublicError {
     let mut cause = std::error::Error::source(error);
     while let Some(inner) = cause {
@@ -134,7 +141,7 @@ fn send_failure(error: &reqwest::Error) -> PublicError {
         }
         cause = inner.source();
     }
-    PublicError::FetchFailed
+    PublicError::FetchFailed(diagnose_reqwest_error(error))
 }
 
 /// One answer: its status and headers, then its body in pieces.
@@ -158,12 +165,11 @@ impl PublicReply {
         !matches!(self.status(), 101 | 204 | 205 | 304)
     }
 
-    /// The next piece of the body; `None` at its end. A body cut short is the fetch API's
-    /// `terminated`.
+    /// The next piece of the body; `None` at its end. A body cut short carries its transport diagnosis.
     pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>, PublicError> {
         match self.response.chunk().await {
             Ok(piece) => Ok(piece.map(|bytes| bytes.to_vec())),
-            Err(_) => Err(PublicError::Terminated),
+            Err(error) => Err(PublicError::Terminated(diagnose_reqwest_error(&error))),
         }
     }
 }
@@ -212,8 +218,8 @@ mod tests {
             PublicError::InvalidUrl => "Invalid URL".to_owned(),
             PublicError::Refused(words) | PublicError::Client(words) => words.clone(),
             PublicError::Lookup { code, host } => format!("getaddrinfo {code} {host}"),
-            PublicError::FetchFailed => "fetch failed".to_owned(),
-            PublicError::Terminated => "terminated".to_owned(),
+            PublicError::FetchFailed(_) => "fetch failed".to_owned(),
+            PublicError::Terminated(_) => "terminated".to_owned(),
         }
     }
 
@@ -434,8 +440,10 @@ mod tests {
         let cut = drain(&mut reply).await.unwrap_err();
         served.await.unwrap();
         assert_eq!(said(&cut), "terminated");
+        assert!(matches!(&cut, PublicError::Terminated(d) if d.kind == mixdog_ai::transport::fault::ReqwestErrorKind::ConnectionClosed), "{cut:?}");
         // The listener is gone: the port refuses.
         let refused = open().get(&format!("http://127.0.0.1:{port}/"), &[]).await.err().unwrap();
         assert_eq!(said(&refused), "fetch failed");
+        assert!(matches!(&refused, PublicError::FetchFailed(d) if d.kind == mixdog_ai::transport::fault::ReqwestErrorKind::Connect), "{refused:?}");
     }
 }

@@ -7,9 +7,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_ai::netproxy::RoutedClients;
-use mixdog_ai::transport::FETCH_FAILED;
-use mixdog_ai::transport::SIGNAL_TIMED_OUT;
 
+use super::adapter_http::{http_failure_from_client, http_failure_from_reqwest, redirect_refused};
 use super::catalog_fetch::{CatalogHttp, HttpFailure, HttpReply};
 
 pub struct RoutedCatalogHttp {
@@ -22,32 +21,26 @@ impl RoutedCatalogHttp {
     }
 }
 
-fn transport(error: &reqwest::Error) -> HttpFailure {
-    if error.is_timeout() {
-        // `AbortSignal.timeout`: a `TimeoutError`.
-        HttpFailure { message: SIGNAL_TIMED_OUT.to_owned(), timed_out: true }
-    } else {
-        HttpFailure { message: FETCH_FAILED.to_owned(), timed_out: false }
-    }
-}
-
 #[async_trait]
 impl CatalogHttp for RoutedCatalogHttp {
     async fn get(&self, url: &str, headers: &[(String, String)], timeout: Duration) -> Result<HttpReply, HttpFailure> {
         // A route the policy cannot decide fails the request; it never goes direct.
-        let client = self.clients.client_for(url).await.map_err(|error| HttpFailure { message: error.to_string(), timed_out: false })?;
+        let client = self.clients.client_for(url).await.map_err(|error| http_failure_from_client(&error))?;
         let mut request = client.get(url).timeout(timeout);
         for (name, value) in headers {
             request = request.header(name, value);
         }
-        let response = request.send().await.map_err(|error| transport(&error))?;
+        let response = request.send().await.map_err(|error| http_failure_from_reqwest(&error))?;
         // `redirect: 'error'`: a catalog that answers with a redirect is a failed fetch, not a
         // credential sent on to another host.
         let status = response.status();
-        if status.is_redirection() || response.url().as_str() != url && !same_after_normalising(response.url().as_str(), url) {
-            return Err(HttpFailure { message: FETCH_FAILED.to_owned(), timed_out: false });
+        if status.is_redirection() {
+            return Err(redirect_refused(Some(status.as_u16())));
         }
-        let body = response.text().await.map_err(|error| transport(&error))?;
+        if response.url().as_str() != url && !same_after_normalising(response.url().as_str(), url) {
+            return Err(redirect_refused(None));
+        }
+        let body = response.text().await.map_err(|error| http_failure_from_reqwest(&error))?;
         Ok(HttpReply { status: status.as_u16(), body })
     }
 }

@@ -104,7 +104,7 @@ pub async fn generate_image(
     let reply = match http.post(&url, &headers, &Value::Object(body), IMAGE_TIMEOUT, cancel).await {
         Ok(reply) => reply,
         Err(failure) if failure.timed_out => return Err(media(format!("{label} timed out"), "MEDIA_TIMEOUT", 504)),
-        Err(failure) => return Err(AdapterError::plain(failure.message)),
+        Err(failure) => return Err(AdapterError::from_http(failure)),
     };
     if !(200..300).contains(&reply.status) {
         return Err(upstream_error(label, reply.status, &slice_utf16(&reply.body, 400)).into());

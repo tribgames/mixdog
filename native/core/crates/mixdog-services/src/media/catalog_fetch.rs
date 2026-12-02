@@ -43,11 +43,23 @@ pub struct HttpReply {
     pub body: String,
 }
 
-/// A request that got no answer: `fetch failed`, or the `TimeoutError` of the lane's budget.
+/// A request that got no answer: a diagnosed transport/route/redirect failure, or the
+/// `TimeoutError` of the lane's budget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpFailure {
     pub message: String,
+    pub code: Option<String>,
     pub timed_out: bool,
+}
+
+impl HttpFailure {
+    pub fn new(message: impl Into<String>, timed_out: bool) -> Self {
+        Self { message: message.into(), code: None, timed_out }
+    }
+
+    pub fn with_code(message: impl Into<String>, code: impl Into<String>, timed_out: bool) -> Self {
+        Self { message: message.into(), code: Some(code.into()), timed_out }
+    }
 }
 
 #[async_trait]
@@ -97,7 +109,11 @@ fn form_encode(value: &str) -> String {
 }
 
 async fn get_json(http: &dyn CatalogHttp, url: &str, headers: &[(String, String)], timeout: Duration) -> Result<Value, FetchError> {
-    let reply = http.get(url, headers, timeout).await.map_err(|failure| FetchError { timed_out: failure.timed_out, ..FetchError::plain(failure.message) })?;
+    let reply = http.get(url, headers, timeout).await.map_err(|failure| FetchError {
+        code: failure.code,
+        timed_out: failure.timed_out,
+        ..FetchError::plain(failure.message)
+    })?;
     if !(200..300).contains(&reply.status) {
         return Err(http_error(reply.status, &reply.body));
     }

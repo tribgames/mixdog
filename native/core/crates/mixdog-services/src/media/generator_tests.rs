@@ -51,7 +51,7 @@ struct NoCatalog;
 #[async_trait]
 impl CatalogHttp for NoCatalog {
     async fn get(&self, _: &str, _: &[(String, String)], _: Duration) -> Result<HttpReply, HttpFailure> {
-        Err(HttpFailure { message: "offline".to_owned(), timed_out: false })
+        Err(HttpFailure::new("offline", false))
     }
 }
 

@@ -660,8 +660,8 @@ async fn a_catalog_request_that_fails_carries_a_code_a_status_and_whether_it_tim
         Ok(HttpReply { status: 401, body: "nope".into() }),
         Ok(HttpReply { status: 402, body: "insufficient_quota".into() }),
         Ok(HttpReply { status: 200, body: "not json".into() }),
-        Err(HttpFailure { message: "The operation was aborted due to timeout".into(), timed_out: true }),
-        Err(HttpFailure { message: "fetch failed".into(), timed_out: false }),
+        Err(HttpFailure::new("The operation was aborted due to timeout", true)),
+        Err(HttpFailure::new("fetch failed", false)),
     ]);
     let error = fetch_media_model_rows(net.as_ref(), "xai", &gateway()).await.unwrap_err();
     assert_eq!(

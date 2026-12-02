@@ -237,7 +237,7 @@ pub async fn antigravity_rows(post: &dyn JsonPost, client_version: &str, auth: &
     let body = if project.is_empty() { json!({}) } else { json!({ "project": project }) };
     let reply = post.post(&url, &headers, &body, FETCH_MODELS_TIMEOUT, &CancellationToken::new()).await.map_err(|failure| FetchError {
         message: failure.message,
-        code: None,
+        code: failure.code,
         status: None,
         timed_out: failure.timed_out,
     })?;
