@@ -375,12 +375,17 @@ impl AttachmentSeam for ReferencedMedia {
         let before: u64 = carriers.iter().map(|c| c.1).sum();
         let mut inline = before;
         let mut referenced = 0;
+        let latest = carriers.len().saturating_sub(1);
         for pass in [true, false] {
-            for carrier in &mut carriers {
+            // Each referenced message rewrites what the provider cached from it on. Stopping at the
+            // budget itself would do that again on every later attachment, so an overrun is taken
+            // down to half the budget; the latest attachments stay inline whenever they fit.
+            let floor = if !pass && inline > budget { budget / 2 } else { budget };
+            for (at, carrier) in carriers.iter_mut().enumerate() {
                 let take = if pass {
                     carrier.1 > budget || self.carries_textless_scan(&next[carrier.0], native_pdf).await
                 } else {
-                    if inline <= budget {
+                    if inline <= floor || (at == latest && inline <= budget) {
                         break;
                     }
                     carrier.1 > 0
@@ -547,6 +552,48 @@ mod refusal_tests {
             assert!(matches!(&parts[2], ContentPart::File { source: BinarySource::AttachmentRef(r), .. } if r == REFUSED));
             assert_eq!(out.tool_call_id(), message.tool_call_id());
         }
+    }
+
+    fn screenshots(count: usize) -> Vec<AgentMessage> {
+        (0..count)
+            .map(|_| {
+                let mut message = AgentMessage::tool_text("c1", "x", ToolKind::Normal);
+                message.message.content = Content::Parts(vec![inline("fine")]);
+                message
+            })
+            .collect()
+    }
+
+    fn inline_count(messages: &[AgentMessage]) -> usize {
+        messages.iter().filter(|m| seam().has_referencable_media(m)).count()
+    }
+
+    /// One token an image and a window of 16: four images fit inline.
+    #[tokio::test]
+    async fn an_overrun_is_referenced_once_and_the_next_attachment_rewrites_nothing() {
+        assert_eq!(seam().preflight(&screenshots(4), 16, true).await, None, "attachments within the budget stay inline");
+
+        let first = seam().preflight(&screenshots(5), 16, true).await.expect("over the budget");
+        assert_eq!(inline_count(&first.messages[..3]), 0, "the oldest are referenced");
+        assert_eq!(inline_count(&first.messages[3..]), 2, "the latest stay inline");
+
+        let mut later = first.messages;
+        later.extend(screenshots(1));
+        assert_eq!(seam().preflight(&later, 16, true).await, None, "the next attachment leaves the earlier messages as sent");
+    }
+
+    #[tokio::test]
+    async fn the_latest_attachment_stays_inline_when_it_fits() {
+        struct Heavy;
+        impl MediaMeter for Heavy {
+            fn part(&self, _: &ContentPart) -> PartMeter {
+                PartMeter { text: String::new(), tokens: 3 }
+            }
+        }
+        let seam = ReferencedMedia::new(Arc::new(Files), Arc::new(Facts), Arc::new(Heavy));
+        let got = seam.preflight(&screenshots(2), 16, true).await.expect("six tokens against a budget of four");
+        assert!(!seam.has_referencable_media(&got.messages[0]));
+        assert!(seam.has_referencable_media(&got.messages[1]), "three tokens fit the budget of four");
     }
 }
 
