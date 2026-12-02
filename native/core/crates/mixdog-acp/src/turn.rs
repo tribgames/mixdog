@@ -69,6 +69,16 @@ pub enum Ask {
     Reply,
 }
 
+/// A completed Mixdog tool call whose result was committed locally, then withheld from the agent with a compaction
+/// refusal so the turn could roll over. If mid-turn compaction fails and the turn continues on the same session,
+/// these results are delivered in the continuation prompt so the agent sees them without re-running the call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WithheldToolResult {
+    pub tool_name: String,
+    pub is_error: bool,
+    pub content: Vec<Value>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TurnEnd {
     Completed {
@@ -83,6 +93,7 @@ pub enum TurnEnd {
         due: crate::runs::Due,
         effective_window: u64,
         tool_calls: u64,
+        withheld_tool_results: Vec<WithheldToolResult>,
     },
     Interrupted,
     Failed {
@@ -649,6 +660,8 @@ struct Reply<'a> {
     saw_live_usage: bool,
     /// Set when a fresh post-rollover session's first live `usage_update` is already at or over the trigger.
     mid_turn_disabled: bool,
+    /// Completed Mixdog tool results committed locally and withheld with a compaction refusal.
+    withheld_tool_results: Vec<WithheldToolResult>,
     /// The cost the agent reported in `usage_update` during this turn.
     cost: Option<UsdTicks>,
     /// The last text chunk, held back while it has the form of the agent's notice of a failure of its own: the prompt's
@@ -1618,6 +1631,15 @@ impl Reply<'_> {
         let handing = answer_tokens(&reply.answer);
         self.next_request_due(handing);
         if self.is_quiet() && matches!(self.mid_turn_compact, Some(MidTurnCompact::Trigger { .. })) {
+            let mut answer = reply.answer;
+            let base_len = answer.get("content").and_then(Value::as_array).map_or(0, Vec::len);
+            if let Some(max_bytes) = self.session.preset.quirks.max_inline_text_bytes.filter(|b| *b > 0) {
+                let artifacts = self.context.calls.as_ref().and_then(|calls| calls.artifacts());
+                crate::mcp::enforce_answer_text_budget(&mut answer, &reply.ask.name, base_len, max_bytes, artifacts.as_deref()).await;
+            }
+            let content = answer.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
+            let is_error = answer.get("isError").and_then(Value::as_bool).unwrap_or(false);
+            self.withheld_tool_results.push(WithheldToolResult { tool_name: reply.ask.name.clone(), is_error, content });
             return Ok(Some(reply.ask));
         }
         self.appended += handing;
@@ -1636,6 +1658,9 @@ impl Reply<'_> {
         let (Some(used), Some((_, context)), Some(compaction)) = (self.occupancy, self.seen_context, self.context.mid_turn_compaction.as_ref()) else {
             return;
         };
+        if compaction.after_rollover && !self.saw_live_usage {
+            return;
+        }
         let effective = self.context.selected_window.map_or(context.size, |selected| selected.min(context.size));
         let Some(trigger) = (compaction.trigger)(effective) else { return };
         let next = used + self.appended + handing;
@@ -2160,6 +2185,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
         mid_turn_compact: None,
         saw_live_usage: false,
         mid_turn_disabled: false,
+        withheld_tool_results: Vec::new(),
         cost: None,
         held: None,
         draft: Draft::default(),
@@ -2546,7 +2572,7 @@ pub async fn run(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, ask
             if let Some(usage) = usage_of(&answer, reported, reply.cost, &context, timing, tool_calls) {
                 let _ = surface.usage(usage).await;
             }
-            TurnEnd::CompactNeeded { due, effective_window, tool_calls }
+            TurnEnd::CompactNeeded { due, effective_window, tool_calls, withheld_tool_results: std::mem::take(&mut reply.withheld_tool_results) }
         }
         Ended::Gone => {
             reply.launches_ended(surface.as_ref(), &stop, &mut launched_rows).await;
@@ -2777,6 +2803,7 @@ mod tests {
             mid_turn_compact: None,
             saw_live_usage: false,
             mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
             cost: None,
             held: None,
             draft: Draft::default(),
@@ -3444,6 +3471,7 @@ mod tests {
             mid_turn_compact: None,
             saw_live_usage: false,
             mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
             cost: None,
             held: None,
             draft: Draft::default(),
@@ -3568,6 +3596,7 @@ mod tests {
             mid_turn_compact: None,
             saw_live_usage: false,
             mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
             cost: None,
             held: None,
             draft: Draft::default(),
@@ -4345,5 +4374,74 @@ mod tests {
         assert_eq!(events.len(), 2, "{events:?}");
         assert_eq!(events[0], "commit:cut off text", "cut-short reply must commit unmarked before the stopped-early notice");
         assert!(events[1].starts_with("notice:") && events[1].contains("stopped early"), "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn next_request_due_waits_for_first_live_usage_after_rollover() {
+        let gated = gated_session().await;
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.mid_turn_compaction = Some(MidTurnCompaction {
+            trigger: Arc::new(|window| Some(((window as u128 * 9) / 10) as u64)),
+            after_rollover: true,
+            left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+
+        let mut reply = Reply {
+            session: &gated.session,
+            surface,
+            context: &ctx,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 0,
+            planning: 0,
+            launches: Vec::new(),
+            launched,
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: Some((1, ContextUse { used: 230_399, size: 256_000 })),
+            window: Some(256_000),
+            occupancy: Some(230_399),
+            appended: 0,
+            mid_turn_compact: None,
+            saw_live_usage: false,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+        };
+
+        // Pre-live (backlog/owed) occupancy after a rollover must NOT trigger mid-turn compaction before first live usage.
+        reply.next_request_due(500);
+        assert!(reply.mid_turn_compact.is_none(), "next_request_due must wait for saw_live_usage after rollover");
+
+        // Once a live usage_update below the trigger arrives, a tool answer crossing 90% (230,400) triggers compaction.
+        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 230_300, size: 256_000 })), true).await.expect("context_reported");
+        assert!(reply.saw_live_usage && !reply.mid_turn_disabled);
+        reply.next_request_due(500);
+        assert!(
+            matches!(reply.mid_turn_compact, Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.trigger == 230_400 && due.used == 230_800)
+        );
     }
 }

@@ -1350,6 +1350,13 @@ impl RunPort {
         self.saved(queued).await
     }
 
+    /// Appends the `compacted` record and `header` atomically in one durability unit, resolving once both are durable
+    /// (or failed).
+    pub async fn compacted_with_header(&self, compaction: Compaction, header: mixdog_store::schema::record::HeaderChange) -> Result<(), RunError> {
+        let queued = self.queue_compacted_with_header(compaction, header).await?;
+        self.saved(queued).await
+    }
+
     /// The thread's conversation `rows` through its own compactor, summarized whatever its size, for a holder that starts
     /// without it ([`super::turn_ops::ManualCompaction::compact_for_heir`]). Nothing is committed: the caller writes the
     /// rows it adopts with [`Self::compacted`].
@@ -1361,6 +1368,14 @@ impl RunPort {
     pub async fn queue_compacted(&self, compaction: Compaction) -> Result<Queued, RunError> {
         let (ack, rx) = oneshot::channel();
         self.send(ProducerMsg::Compacted { turn: self.turn.clone(), compaction, header: None, ack }).await?;
+        Ok(Queued { rx, scoped: true })
+    }
+
+    /// [`Self::compacted_with_header`], handed on; its save is told by [`Self::saved`].
+    pub async fn queue_compacted_with_header(&self, compaction: Compaction, header: mixdog_store::schema::record::HeaderChange) -> Result<Queued, RunError> {
+        let (ack, rx) = oneshot::channel();
+        let header: DeferredHeader = Box::new(move |_| header);
+        self.send(ProducerMsg::Compacted { turn: self.turn.clone(), compaction, header: Some(header), ack }).await?;
         Ok(Queued { rx, scoped: true })
     }
 }

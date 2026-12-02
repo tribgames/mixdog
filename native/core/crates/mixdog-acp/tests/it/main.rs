@@ -9020,7 +9020,7 @@ async fn a_turn_whose_message_would_reach_the_trigger_compacts_before_it_is_sent
         let world = World::official(&[]);
         let surface = Surface::default();
         let turns =
-            Turns { summary: Some(Ok("EARLIER_SUMMARY")), auto_compact: true, last_context_tokens: Some(900), context_window: Some(1_000), ..Turns::default() };
+            Turns { summary: Some(Ok("EARLIER_SUMMARY")), auto_compact: true, last_context_tokens: Some(800), context_window: Some(1_000), ..Turns::default() };
         let input = json!({ "role": "user", "content": content });
         let end = within("the turn", world.serve_with(&surface, input, Some(held("sess-9")), Some("RULES"), "default", CancellationToken::new(), turns)).await;
         let said = completed_text(&end);
@@ -9167,7 +9167,7 @@ async fn mid_turn_compaction_waits_for_in_flight_tool_to_commit_before_rolling_o
 /// handed and nothing is compacted.
 #[tokio::test]
 async fn a_tool_answer_that_would_take_the_next_request_over_the_trigger_compacts_before_it_is_handed() {
-    for (used, compacts) in [(255_999_u64, 1), (1_000, 0)] {
+    for (used, compacts) in [(230_399_u64, 1), (1_000, 0)] {
         let (world, tools) = handing_in(World::official(&[]));
         let surface = Surface::default();
         let mid_compacts = Arc::new(AtomicUsize::new(0));
@@ -9238,33 +9238,41 @@ async fn high_usage_at_turn_end_does_not_roll_over_mid_turn_and_compacts_before_
     );
 }
 
-/// Mid-turn compaction failure emits `CompactStatus::Failed`, fails cleanly, and settles progress to `"error"`;
-/// user cancellation during mid-turn compaction returns `TurnEnd::Interrupted`, ends the old session, and settles
-/// progress to `"done"`.
+/// Mid-turn compaction failure emits `CompactStatus::Failed` and a visible warning notice, keeps the old session
+/// running without replacing it, and finishes the turn; user cancellation during mid-turn compaction returns
+/// `TurnEnd::Interrupted`, ends the old session, and settles progress to `"done"`.
 #[tokio::test]
 async fn mid_turn_compaction_failure_and_cancellation_stop_cleanly() {
-    // 1. Compactor error during mid-turn rollover.
+    // 1. Compactor error during mid-turn rollover keeps the old session and continues the turn.
     let (world, tools) = handing_in(World::official(&[]));
     let surface = Surface::default();
     let (progress1, watched1) = tokio::sync::watch::channel(mixdog_core_run::run_host::progress::RunProgress::default());
+    let mid_compacts = Arc::new(AtomicUsize::new(0));
     let turns = Turns {
         mid_turn_summary: Some(Err("compactor unavailable")),
         calls: Some(tools.calls(&surface)),
         auto_compact: true,
+        mid_turn_compacts: Some(mid_compacts.clone()),
         progress: Some(progress1),
         ..Turns::default()
     };
     let end = world.ask(&surface, "midcompact 260687 1048576 read shell", turns).await;
-    match &end {
-        TurnEnd::Failed { message, .. } => assert!(message.contains("compactor unavailable"), "{message}"),
-        other => panic!("expected TurnEnd::Failed on mid-turn compaction error, got {other:?}"),
-    }
+    let text = completed_text(&end);
+    assert!(text.contains("session=sess-1"), "turn must continue and finish on the original session: {text}");
+    assert_eq!(world.logged("start acp"), 1, "failed mid-turn compaction must not replace the server tree: {:?}", world.log());
+    assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "compaction must run once and not storm");
     assert!(
         surface.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::Failed))),
         "CompactStatus::Failed emitted on error: {:?}",
         surface.events()
     );
-    assert_eq!(watched1.borrow().stage().as_deref(), Some("error"), "progress must settle to error on mid-turn compaction failure");
+    assert!(
+        surface.notices().iter().any(|msg| msg.contains("compactor unavailable")),
+        "visible warning notice emitted on compaction error: {:?}",
+        surface.notices()
+    );
+    assert_eq!(surface.0.final_commits.lock().unwrap().len(), 1, "final reply must be saved exactly once");
+    assert_eq!(watched1.borrow().stage().as_deref(), Some("done"), "progress must settle to done when turn continues and completes");
 
     // 2. Cancellation while `compact_mid_turn` is running.
     let (world2, tools2) = handing_in(World::official(&[]));
@@ -10642,6 +10650,367 @@ async fn per_session_server_compaction_replaces_tree_with_fresh_id_without_movin
     for tree in recorded_server_trees(pid_dir.path()) {
         wait_tree_reaped("tree reaped at shutdown", tree).await;
     }
+}
+
+/// Regression: during mid-turn compaction on `PerSessionServer`, the old session and its server process tree must stay
+/// alive until the summary is saved (`compact_mid_turn` returns), and only then is the old tree reaped and replaced by
+/// a single fresh tree with a fresh session id (never two concurrent trees for the thread, and `commit_final` once).
+#[tokio::test]
+async fn mid_turn_compaction_saves_summary_before_replacing_per_session_server_tree() {
+    let pid_dir = tempfile::tempdir().expect("pid dir");
+    let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
+    let (world, tools) =
+        handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read"), ("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str), ("FAKE_AGENT_UNIQUE_SESSION_ID", "1")]));
+
+    // Start the initial session and record its id and process tree.
+    let before_surface = Surface::default();
+    let before_end = world.ask(&before_surface, "whoami", Turns { calls: Some(tools.calls(&before_surface)), ..Turns::default() }).await;
+    let before_session = world.agents.running(&thread()).expect("initial session");
+    let before_id = before_session.session_id.clone();
+    assert!(completed_text(&before_end).starts_with(&format!("session={before_id} ")), "{before_end:?}");
+    let before_stored = recorded(&before_surface);
+    let trees_before = recorded_server_trees(pid_dir.path());
+    assert_eq!(trees_before.len(), 1);
+    let old_tree = trees_before[0];
+
+    // Observe the live session and server trees from inside `compact_mid_turn` (while summary is being saved).
+    let agents_during = world.agents.clone();
+    let pid_dir_during = pid_dir.path().to_path_buf();
+    let observed_during: Arc<Mutex<Option<(Option<String>, usize, bool)>>> = Arc::new(Mutex::new(None));
+    let observed_during_ref = observed_during.clone();
+    let on_summary: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let running_id = agents_during.running(&thread()).map(|s| s.session_id.clone());
+        let trees = recorded_server_trees(&pid_dir_during);
+        let old_alive = process_alive(old_tree.0) && process_alive(old_tree.1);
+        *observed_during_ref.lock().unwrap() = Some((running_id, trees.len(), old_alive));
+    });
+
+    // 235,000 tokens crosses the 90% ACP trigger (230,400) for a 256,000 capped window without hitting 256,000.
+    let surface = Surface::default();
+    let turns = Turns {
+        summary: Some(Ok("SAVED_FIRST_SUMMARY")),
+        calls: Some(tools.calls(&surface)),
+        auto_compact: true,
+        on_summary: Some(on_summary),
+        ..Turns::default()
+    };
+    let end = within(
+        "mid-turn compaction at 90% trigger",
+        world.serve_with(
+            &surface,
+            json!({ "role": "user", "content": "midcompact 235000 1048576 read shell" }),
+            Some(before_stored),
+            Some("RULES"),
+            "default",
+            CancellationToken::new(),
+            turns,
+        ),
+    )
+    .await;
+    let text = completed_text(&end);
+    assert!(text.contains("resumed=false") && text.contains("SAVED_FIRST_SUMMARY"), "{text}");
+    assert_eq!(
+        *observed_during.lock().unwrap(),
+        Some((Some(before_id.clone()), 1, true)),
+        "old session and its server tree must stay live with no replacement started until the summary is saved"
+    );
+
+    let after_session = world.agents.running(&thread()).expect("replacement session");
+    assert_ne!(after_session.session_id, before_id, "replacement must open a fresh session id");
+    assert_eq!(recorded(&surface).session_id, after_session.session_id);
+    assert_eq!(surface.0.final_commits.lock().unwrap().len(), 1, "final reply must be saved exactly once");
+
+    let all_trees = recorded_server_trees(pid_dir.path());
+    assert_eq!(all_trees.len(), 2, "old tree + replacement tree: {all_trees:?}");
+    within("old tree reaped after replacement", async {
+        while live_tree_count(&all_trees) != 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    within("shutdown", world.agents.shutdown()).await;
+    for tree in recorded_server_trees(pid_dir.path()) {
+        wait_tree_reaped("tree reaped at shutdown", tree).await;
+    }
+}
+
+/// Regression: when mid-turn compaction fails on every route, the old `PerSessionServer` session and tree stay alive,
+/// the failure is visible, the turn continues on the old session without a repeat compaction storm despite further
+/// high `usage_update`s and tool calls, and the next turn compacts normally at the 90% trigger (230,400 / 256,000).
+#[tokio::test]
+async fn mid_turn_compaction_failure_keeps_per_session_server_tree_and_continues_without_storm() {
+    let pid_dir = tempfile::tempdir().expect("pid dir");
+    let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
+    let (world, tools) = handing_in(World::official(&[
+        ("FAKE_AGENT_RECOMPACT", "235000 1048576"),
+        ("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str),
+        ("FAKE_AGENT_UNIQUE_SESSION_ID", "1"),
+    ]));
+
+    // Start the session before the turn that fails compaction.
+    let init_surface = Surface::default();
+    let init_end = world.ask(&init_surface, "whoami", Turns { calls: Some(tools.calls(&init_surface)), ..Turns::default() }).await;
+    let init_session = world.agents.running(&thread()).expect("initial session");
+    let init_id = init_session.session_id.clone();
+    let init_conn = init_session.connection.clone();
+    assert!(completed_text(&init_end).starts_with(&format!("session={init_id} ")), "{init_end:?}");
+    let stored = recorded(&init_surface);
+    let tree1 = recorded_server_trees(pid_dir.path())[0];
+
+    // Turn 1: crosses 90% trigger (235,000 >= 230,400), every summary route fails; continuation emits 235,000 again
+    // and runs `shell`, which must succeed on the same session with zero repeat compaction attempts.
+    let surface1 = Surface::default();
+    surface1.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
+    let mid_compacts1 = Arc::new(AtomicUsize::new(0));
+    let turns1 = Turns {
+        mid_turn_summary: Some(Err("all summary routes failed")),
+        calls: Some(tools.calls(&surface1)),
+        auto_compact: true,
+        mid_turn_compacts: Some(mid_compacts1.clone()),
+        ..Turns::default()
+    };
+    let end1 = within(
+        "turn continuing after failed mid-turn compaction",
+        world.serve_with(
+            &surface1,
+            json!({ "role": "user", "content": "midcompact 235000 1048576 read shell" }),
+            Some(stored.clone()),
+            Some("RULES"),
+            "default",
+            CancellationToken::new(),
+            turns1,
+        ),
+    )
+    .await;
+    let text1 = completed_text(&end1);
+    assert!(text1.contains(&format!("session={init_id}")) && text1.contains("continued-after-guard"), "turn must finish on old session: {text1}");
+    assert_eq!(mid_compacts1.load(Ordering::SeqCst), 1, "failed mid-turn compaction must not storm on subsequent usage/tool updates");
+    assert!(
+        surface1.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::Failed))),
+        "CompactStatus::Failed must be emitted: {:?}",
+        surface1.events()
+    );
+    assert!(
+        surface1.notices().iter().any(|msg| msg.contains("all summary routes failed")),
+        "failure reason must be visible via warning notice: {:?}",
+        surface1.notices()
+    );
+    assert_eq!(surface1.0.final_commits.lock().unwrap().len(), 1, "final reply must be saved exactly once");
+
+    let kept_session = world.agents.running(&thread()).expect("old session still running");
+    assert_eq!(kept_session.session_id, init_id, "same session id kept");
+    assert_eq!(kept_session.connection.handle(), init_conn.handle(), "same server connection kept");
+    assert_eq!(recorded_server_trees(pid_dir.path()), vec![tree1], "no replacement tree started on compaction failure");
+    assert!(process_alive(tree1.0) && process_alive(tree1.1), "original server tree stayed alive");
+
+    // Turn 2: next turn follows the normal pre-turn schedule at the 90% trigger (235,000 >= 230,400) and succeeds.
+    let surface2 = Surface::default();
+    let turns2 = Turns {
+        summary: Some(Ok("NEXT_TURN_SUMMARY")),
+        auto_compact: true,
+        last_context_tokens: Some(235_000),
+        context_window: Some(1_048_576),
+        ..Turns::default()
+    };
+    let end2 = within(
+        "next turn pre-turn compaction at 90% trigger",
+        world.serve_with(&surface2, json!({ "role": "user", "content": "whoami" }), Some(stored), Some("RULES"), "default", CancellationToken::new(), turns2),
+    )
+    .await;
+    let text2 = completed_text(&end2);
+    assert!(text2.contains("resumed=false") && text2.contains("NEXT_TURN_SUMMARY"), "{text2}");
+    let after_session = world.agents.running(&thread()).expect("fresh session after next turn compaction");
+    assert_ne!(after_session.session_id, init_id, "next turn compaction replaces the old session with a fresh id");
+    assert_eq!(surface2.0.final_commits.lock().unwrap().len(), 1, "turn 2 final reply saved once");
+
+    let all_trees = recorded_server_trees(pid_dir.path());
+    assert_eq!(all_trees.len(), 2, "old tree replaced by one fresh tree: {all_trees:?}");
+    within("old tree reaped after next-turn compaction", async {
+        while live_tree_count(&all_trees) != 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    within("shutdown", world.agents.shutdown()).await;
+    for tree in recorded_server_trees(pid_dir.path()) {
+        wait_tree_reaped("tree reaped at shutdown", tree).await;
+    }
+}
+
+/// Regression: when pre-turn compaction fails in `begin()`, the turn keeps the old session and does not immediately
+/// fire mid-turn compaction on the very first high `usage_update` of the same turn.
+#[tokio::test]
+async fn pre_turn_compaction_failure_does_not_immediately_storm_mid_turn() {
+    let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_UNIQUE_SESSION_ID", "1")]));
+
+    // Start initial session.
+    let init_surface = Surface::default();
+    let init_end = world.ask(&init_surface, "whoami", Turns { calls: Some(tools.calls(&init_surface)), ..Turns::default() }).await;
+    let init_id = world.agents.running(&thread()).expect("initial session").session_id.clone();
+    assert!(completed_text(&init_end).starts_with(&format!("session={init_id} ")), "{init_end:?}");
+    let stored = recorded(&init_surface);
+
+    // Pre-turn compaction fails at 235,000 >= 230,400; agent then reports 235,000 mid-turn and calls tools.
+    let surface = Surface::default();
+    surface.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
+    let mid_compacts = Arc::new(AtomicUsize::new(0));
+    let turns = Turns {
+        summary: Some(Err("every route refused")),
+        calls: Some(tools.calls(&surface)),
+        auto_compact: true,
+        last_context_tokens: Some(235_000),
+        context_window: Some(1_048_576),
+        mid_turn_compacts: Some(mid_compacts.clone()),
+        ..Turns::default()
+    };
+    let end = within(
+        "turn after failed pre-turn compaction",
+        world.serve_with(
+            &surface,
+            json!({ "role": "user", "content": "midcompact 235000 1048576 read shell" }),
+            Some(stored),
+            Some("RULES"),
+            "default",
+            CancellationToken::new(),
+            turns,
+        ),
+    )
+    .await;
+    assert!(matches!(end, TurnEnd::Completed { .. }), "turn must complete on the kept session: {end:?}");
+    assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "mid-turn compaction must not fire right after pre-turn compaction failed");
+    assert_eq!(world.logged("start acp"), 1, "original server tree must stay running");
+    assert_eq!(world.agents.running(&thread()).expect("same session still running").session_id, init_id);
+    assert!(
+        surface.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::Failed))),
+        "CompactStatus::Failed emitted for pre-turn failure: {:?}",
+        surface.events()
+    );
+
+    // Same when pre-turn `compact()` returns `Ok(None)` (nothing to compact): must also suppress immediate mid-turn storm.
+    let (world_none, tools_none) = handing_in(World::official(&[("FAKE_AGENT_UNIQUE_SESSION_ID", "1")]));
+    let init_surface_none = Surface::default();
+    let init_end_none = world_none.ask(&init_surface_none, "whoami", Turns { calls: Some(tools_none.calls(&init_surface_none)), ..Turns::default() }).await;
+    let init_id_none = world_none.agents.running(&thread()).expect("initial session").session_id.clone();
+    assert!(completed_text(&init_end_none).starts_with(&format!("session={init_id_none} ")), "{init_end_none:?}");
+    let stored_none = recorded(&init_surface_none);
+
+    let surface_none = Surface::default();
+    surface_none.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
+    let mid_compacts_none = Arc::new(AtomicUsize::new(0));
+    let turns_none = Turns {
+        summary: None,
+        calls: Some(tools_none.calls(&surface_none)),
+        auto_compact: true,
+        last_context_tokens: Some(235_000),
+        context_window: Some(1_048_576),
+        mid_turn_compacts: Some(mid_compacts_none.clone()),
+        ..Turns::default()
+    };
+    let end_none = within(
+        "turn after pre-turn Ok(None) compaction",
+        world_none.serve_with(
+            &surface_none,
+            json!({ "role": "user", "content": "midcompact 235000 1048576 read shell" }),
+            Some(stored_none),
+            Some("RULES"),
+            "default",
+            CancellationToken::new(),
+            turns_none,
+        ),
+    )
+    .await;
+    assert!(matches!(end_none, TurnEnd::Completed { .. }), "turn must complete on the kept session: {end_none:?}");
+    assert_eq!(mid_compacts_none.load(Ordering::SeqCst), 0, "mid-turn compaction must not storm after pre-turn Ok(None)");
+    assert_eq!(world_none.logged("start acp"), 1, "original server tree must stay running");
+    assert_eq!(world_none.agents.running(&thread()).expect("same session still running").session_id, init_id_none);
+}
+
+/// Regression: when a completed Mixdog tool result crosses the mid-turn trigger and is withheld with a compaction
+/// refusal, a subsequent compaction failure delivers that withheld tool result to the continuing agent on the same
+/// session so it can proceed without losing or repeating the completed tool call.
+#[tokio::test]
+async fn mid_turn_compaction_failure_delivers_withheld_tool_result_to_continuing_session() {
+    let (world, tools) = handing_in(World::official(&[]));
+    let surface = Surface::default();
+    let mid_compacts = Arc::new(AtomicUsize::new(0));
+    let turns = Turns {
+        mid_turn_summary: Some(Err("all summary routes failed")),
+        calls: Some(tools.calls(&surface)),
+        auto_compact: true,
+        mid_turn_compacts: Some(mid_compacts.clone()),
+        ..Turns::default()
+    };
+
+    // 230,399 is 1 token under the 90% trigger (230,400 / 256,000); `slow`'s answer crosses 230,400 and is withheld.
+    let release = async {
+        surface.until_context(230_399).await;
+        tools.release.add_permits(1);
+    };
+    let (end, ()) = tokio::join!(world.ask(&surface, "inflightcompact 230399 1048576 slow", turns), release);
+
+    let text = completed_text(&end);
+    assert!(text.contains("session=sess-1"), "turn must continue on the original session: {text}");
+    assert!(text.contains("Completed tool result (slow)"), "continuation prompt must identify the withheld tool: {text}");
+    assert!(text.contains("slow ended with"), "continuation prompt must carry the withheld tool's actual output: {text}");
+    assert_eq!(world.logged("start acp"), 1, "failed compaction must not replace the server tree: {:?}", world.log());
+    assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "mid-turn compaction must run once and not storm");
+    let ran_tools: Vec<String> = tools.ran.lock().unwrap().iter().map(|(_, name, _)| name.clone()).collect();
+    assert_eq!(ran_tools, vec![SLOW.to_owned()], "completed tool must not be re-run");
+    assert_eq!(surface.0.final_commits.lock().unwrap().len(), 1, "final reply must be saved once");
+    assert!(surface.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::Failed))), "CompactStatus::Failed emitted: {:?}", surface.events());
+    assert!(surface.notices().iter().any(|msg| msg.contains("all summary routes failed")), "warning notice emitted: {:?}", surface.notices());
+}
+
+/// Regression: a pre-turn compaction rollover in `begin()` initializes `after_rollover = true` in `serve_with_refusal`,
+/// so if the fresh post-rollover session's first live `usage_update` is already at or over the trigger, mid-turn
+/// rollover is disabled for the remainder of the turn instead of immediately rolling over a second time.
+#[tokio::test]
+async fn pre_turn_rollover_sets_after_rollover_guard_on_first_live_usage() {
+    let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_UNIQUE_SESSION_ID", "1")]));
+
+    // Start initial session.
+    let init_surface = Surface::default();
+    let init_end = world.ask(&init_surface, "whoami", Turns { calls: Some(tools.calls(&init_surface)), ..Turns::default() }).await;
+    let init_id = world.agents.running(&thread()).expect("initial session").session_id.clone();
+    assert!(completed_text(&init_end).starts_with(&format!("session={init_id} ")), "{init_end:?}");
+    let stored = recorded(&init_surface);
+
+    // Pre-turn compaction rolls over to a fresh session; the fresh session's very first live usage_update is already
+    // 235,000 >= 230,400, so `after_rollover` must disable mid-turn rollover rather than rolling over again.
+    let surface = Surface::default();
+    surface.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
+    let mid_compacts = Arc::new(AtomicUsize::new(0));
+    let turns = Turns {
+        summary: Some(Ok("PRE_TURN_ROLLOVER_SUMMARY")),
+        calls: Some(tools.calls(&surface)),
+        auto_compact: true,
+        last_context_tokens: Some(235_000),
+        context_window: Some(1_048_576),
+        mid_turn_compacts: Some(mid_compacts.clone()),
+        ..Turns::default()
+    };
+    let end = within(
+        "turn after pre-turn rollover with high first usage",
+        world.serve_with(
+            &surface,
+            json!({ "role": "user", "content": "midcompact 235000 1048576 read shell" }),
+            Some(stored),
+            Some("RULES"),
+            "default",
+            CancellationToken::new(),
+            turns,
+        ),
+    )
+    .await;
+    assert!(matches!(end, TurnEnd::Completed { .. }), "fresh pre-turn rollover session must finish normally: {end:?}");
+    assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "after_rollover must suppress mid-turn rollover when first live usage is already >= trigger");
+    assert_eq!(world.logged("start acp"), 2, "only the pre-turn rollover should open a fresh server tree: {:?}", world.log());
+    let after_id = world.agents.running(&thread()).expect("fresh session running").session_id.clone();
+    assert_ne!(after_id, init_id, "pre-turn rollover opened a fresh session id");
+    let ran_tools: Vec<String> = tools.ran.lock().unwrap().iter().map(|(_, name, _)| name.clone()).collect();
+    assert_eq!(ran_tools, vec!["read".to_owned(), "shell".to_owned()], "both tool rounds must complete without mid-turn cancellation");
 }
 
 /// An idle `PerSessionServer` session released via `release_idle` reaps its tree, then resumes its own session id on a

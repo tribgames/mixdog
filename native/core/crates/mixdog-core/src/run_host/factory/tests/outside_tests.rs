@@ -75,6 +75,8 @@ struct Agent {
     round1_gate: Option<Arc<tokio::sync::Notify>>,
     /// Optional signal notified once round 1 has reached `round1_gate`.
     round1_ready: Option<Arc<tokio::sync::Notify>>,
+    /// When set, runs `compact_mid_turn` inside `tokio::select!` on `turn.cancel` (matching `runs.rs`) and notifies on cancel.
+    mid_turn_compact_cancelled: Option<Arc<tokio::sync::Notify>>,
 }
 
 /// The header key the stand-in agent's own session is kept under.
@@ -164,10 +166,23 @@ impl OutsideAgents for Agent {
             set.insert("lastContextTokensStaleAfterCompact".into(), json!(false));
             let _ = turn.port.save_header(mixdog_store::schema::record::HeaderChange { set, unset: Vec::new(), patch: Default::default() }).await;
         }
+        *lock(&self.seen_cancel) = Some(turn.cancel.clone());
         if let Some(window) = self.mid_turn_compact_window {
             lock(&self.seen_auto_triggers).push(turn.history.auto_compaction_trigger(window));
-            let made = turn.history.compact_mid_turn(Some(window)).await;
-            lock(&self.mid_turn_compacted).push(made);
+            if let Some(cancelled) = &self.mid_turn_compact_cancelled {
+                let made = tokio::select! {
+                    biased;
+                    () = turn.cancel.cancelled() => {
+                        cancelled.notify_one();
+                        return RunOutcome::Interrupted;
+                    }
+                    made = turn.history.compact_mid_turn(Some(window)) => made,
+                };
+                lock(&self.mid_turn_compacted).push(made);
+            } else {
+                let made = turn.history.compact_mid_turn(Some(window)).await;
+                lock(&self.mid_turn_compacted).push(made);
+            }
         }
         if self.hands_over {
             let handed = turn.history.hand_over().await;
@@ -178,7 +193,6 @@ impl OutsideAgents for Agent {
             lock(&self.results).push((handed.message.text(), handed.failed));
         }
         let _ = turn.port.input_durable().await;
-        *lock(&self.seen_cancel) = Some(turn.cancel.clone());
         let round = lock(&self.turns).len();
         if round == 1
             && let Some(gate) = &self.round1_gate
@@ -552,11 +566,10 @@ async fn a_session_leaves_the_agent_only_once_its_header_no_longer_names_the_age
     assert!(lock(&agent.unrun).is_empty(), "the turn ran");
 }
 
-/// A compaction of a session an agent holds leaves the agent's session behind before it stores the summary: a stop
-/// between the two writes leaves a conversation whose next turn hands it over, never a stored summary under a header
-/// that still names the session holding what the summary replaced.
+/// A compaction of a session an agent holds stores the summary before leaving the agent's session behind: a failed
+/// summary never drops the agent's session, and once stored the header stops naming the session the summary replaced.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_compaction_leaves_the_agents_session_behind_before_it_stores_the_summary() {
+async fn a_compaction_stores_the_summary_before_leaving_the_agents_session_behind() {
     const HELD: &str = mixdog_core_session::session::turn_ops::AGENT_SESSION;
     let agent = Arc::new(Agent::default());
     let header = json!({
@@ -590,7 +603,7 @@ async fn a_compaction_leaves_the_agents_session_behind_before_it_stores_the_summ
     );
     let stored = records.iter().position(|(_, record)| matches!(record, Record::Compacted(_)));
     let (left, stored) = (left.expect("the write that leaves the agent's session"), stored.expect("the stored summary"));
-    assert!(left < stored, "the summary was stored at {stored}, before the session was left behind at {left}");
+    assert!(stored < left, "the session was left behind at {left}, before the summary was stored at {stored}");
 }
 
 /// The summary a compaction of an agent's session stores owes the session's rebuilt prompt a fold, which the compaction
@@ -1514,6 +1527,7 @@ impl crate::run_host::host_seams::ConfigSeams for HeaderCompactConfig {
             context_window: u64_of("contextWindow"),
             explicit_boundary: u64_of("compactBoundaryTokens"),
             auto_limit: u64_of("autoCompactTokenLimit"),
+            last_context_tokens: u64_of("lastContextTokens").filter(|&n| n > 0 && header.get("lastContextTokensStaleAfterCompact") != Some(&Value::Bool(true))),
             token_calibration: 1.0,
             ..Default::default()
         });
@@ -1570,8 +1584,8 @@ async fn outside_turn_continuation_round_computes_compaction_due_from_refreshed_
 }
 
 /// `History::auto_compaction_trigger` clamps a stale 1M `compactBoundaryTokens` to the live capped `effective_window`,
-/// and `History::compact_mid_turn` summarizes live `ModelContext` rows, leaves `agentSession` behind first, stores the
-/// compaction replacement, and resets `lastContextTokens` to 0.
+/// and `History::compact_mid_turn` summarizes live `ModelContext` rows, stores the compaction replacement first, then
+/// leaves `agentSession` behind and resets `lastContextTokens` to 0.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outside_turn_mid_turn_compaction_compacts_live_context_and_clamps_stale_boundary() {
     const HELD: &str = mixdog_core_session::session::turn_ops::AGENT_SESSION;
@@ -1631,7 +1645,7 @@ async fn outside_turn_mid_turn_compaction_compacts_live_context_and_clamps_stale
     );
     let stored = records.iter().position(|(_, record)| matches!(record, Record::Compacted(_)));
     let (left, stored) = (left.expect("agentSession unset write"), stored.expect("Record::Compacted write"));
-    assert!(left < stored, "agentSession must be unset before Record::Compacted is committed");
+    assert!(stored < left, "Record::Compacted must be committed before agentSession is unset");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2056,4 +2070,246 @@ async fn outside_stop_hook_notices_follow_unmarked_reply() {
             "no reply may be marked turnFinal when followed by the continuation-limit notice"
         );
     }
+}
+
+/// Regression: when `History::compact_mid_turn` fails (no summary route succeeds), `agentSession` and
+/// `lastContextTokens` remain untouched, no `Record::Compacted` is written, continuation rounds within the same turn
+/// see compaction suppressed (no storm), the held final reply is still saved once as `turnFinal`, and the next turn
+/// follows the normal compaction schedule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_turn_failed_compaction_keeps_agent_session_and_suppresses_same_turn_storm() {
+    use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoTask};
+
+    const HELD: &str = mixdog_core_session::session::turn_ops::AGENT_SESSION;
+    let agent = Arc::new(Agent {
+        mid_turn_compact_window: Some(256_000),
+        defer_replies: Mutex::new(VecDeque::from(["round 1 kept reply".to_owned(), "round 2 final reply".to_owned()])),
+        ..Agent::default()
+    });
+    let header = json!({
+        "provider": "outside",
+        "model": "default",
+        "contextWindow": 256_000,
+        "compactBoundaryTokens": 256_000,
+        "lastContextTokens": 256_000,
+        HELD: { "agent": "outside", "sessionId": "s-keep" },
+    });
+    OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    let world = turn_world_at(
+        scripted(&[]),
+        Arc::new(NoMcp),
+        Vec::new(),
+        false,
+        None,
+        None,
+        Arc::new(MockFileService::default()),
+        false,
+        Arc::new(Fixed),
+        Arc::new(HeaderCompactConfig),
+        false,
+        None,
+    )
+    .await;
+    let todos = world.rig.todos.clone();
+    *lock(&agent.on_round2) = Some(Box::new(move || {
+        *lock(&todos.0) = TodoList::default();
+    }));
+    *lock(&world.rig.todos.0) = TodoList {
+        phases: vec![TodoPhase {
+            name: "Work".to_owned(),
+            tasks: vec![TodoTask { content: "finish work".to_owned(), status: TodoStatus::Pending, note: None }],
+        }],
+        updated_at_ms: 1,
+    };
+    let (id, handle) = started_thread(&world, header).await;
+    // No compactor / summary route available -> compact_for_heir returns Ok(None) -> compact_mid_turn returns Err.
+    *lock(&world.rig.compaction.heir_rows) = None;
+
+    let covered_before = handle.header_snapshot().get("turnCoverage").cloned();
+    start_turn(&id, &handle, "long work").await;
+    settled_turns(&world, &id, &handle, 1, covered_before).await;
+
+    // Round 1 saw trigger and failed; Round 2 (same turn continuation) saw both due and auto_compaction_trigger suppressed.
+    let seen_due = lock(&agent.seen_due).clone();
+    assert_eq!(seen_due, vec![Some((256_000, 256_000)), None], "same-turn continuation must suppress compaction_due after failure");
+    let seen_triggers = lock(&agent.seen_auto_triggers).clone();
+    assert_eq!(seen_triggers, vec![Some(256_000), None], "same-turn continuation must suppress auto_compaction_trigger after failure");
+    let compacted = lock(&agent.mid_turn_compacted).clone();
+    assert!(compacted.iter().all(Result::is_err), "compaction failed on every attempt: {compacted:?}");
+
+    // Old agentSession and lastContextTokens stayed intact; no Record::Compacted or agentSession unset was written.
+    let live_header = handle.live_header().header();
+    assert_eq!(live_header.get(HELD).and_then(|v| v.get("sessionId")), Some(&json!("s-keep")), "agentSession must be kept on failure");
+    assert_eq!(live_header.get("lastContextTokens"), Some(&json!(256_000)), "lastContextTokens must not be reset on failure");
+    let records = world.rig.store.records(&id);
+    assert!(!records.iter().any(|(_, r)| matches!(r, Record::Compacted(_))), "no Record::Compacted on failure");
+    assert!(
+        !records.iter().any(|(_, r)| matches!(r, Record::Meta(meta) if matches!(&meta.change, Slot::Inline(change) if change.unset.iter().any(|k| k == HELD)))),
+        "agentSession must not be unset on failure"
+    );
+
+    // Final reply was still saved once with turnFinal on the last round.
+    let finals: Vec<String> = world
+        .rig
+        .feeds
+        .frames(id.as_str())
+        .into_iter()
+        .filter_map(|(_, m, p)| {
+            (m == "item/completed" && p["item"]["type"] == "agentMessage" && p["item"].pointer("/meta/ext/turnFinal") == Some(&json!(true)))
+                .then(|| p["item"]["text"].as_str().unwrap_or_default().to_owned())
+        })
+        .collect();
+    assert_eq!(finals, vec!["round 2 final reply".to_owned()], "held final reply must be saved once with turnFinal");
+
+    // Next turn follows the normal schedule: once a summary route succeeds, Record::Compacted is saved before agentSession is unset.
+    *lock(&world.rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "next turn summary" })]);
+    lock(&agent.defer_replies).push_back("turn 2 reply".to_owned());
+    let covered_before2 = handle.header_snapshot().get("turnCoverage").cloned();
+    let started2 =
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": "next turn" } }), "op-2")).await.expect("turn/start");
+    assert!(matches!(started2, Reply::Value(_)), "turn/start answers a value");
+    settled_turns(&world, &id, &handle, 2, covered_before2).await;
+
+    assert_eq!(lock(&agent.seen_due).last().copied(), Some(Some((256_000, 256_000))), "next turn resumes normal compaction schedule");
+    assert!(!handle.live_header().header().contains_key(HELD), "agentSession unset once summary is saved on next turn");
+    let records2 = world.rig.store.records(&id);
+    let stored = records2.iter().position(|(_, r)| matches!(r, Record::Compacted(_))).expect("Record::Compacted on next turn");
+    let left = records2
+        .iter()
+        .position(|(_, r)| matches!(r, Record::Meta(meta) if matches!(&meta.change, Slot::Inline(change) if change.unset.iter().any(|k| k == HELD))))
+        .expect("agentSession unset on next turn");
+    assert!(stored < left, "summary must be stored before agentSession is unset");
+}
+
+/// Regression: cancelling a turn while `History::compact_mid_turn` is parked on `ProducerMsg::Compacted` (so the
+/// compaction future is dropped before `fold_compacted` or any trailing step can run) still commits `Record::Compacted`
+/// and the `Record::Meta` unsetting `agentSession` + resetting `lastContextTokens = 0` atomically in one outbox unit,
+/// with `Record::Compacted` preceding `Record::Meta`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_turn_cancel_right_after_compaction_commit_leaves_session_unset_atomically() {
+    const HELD: &str = mixdog_core_session::session::turn_ops::AGENT_SESSION;
+    let compact_cancelled = Arc::new(tokio::sync::Notify::new());
+    let agent = Arc::new(Agent { mid_turn_compact_window: Some(256_000), mid_turn_compact_cancelled: Some(compact_cancelled.clone()), ..Agent::default() });
+    let header = json!({
+        "provider": "outside",
+        "model": "default",
+        "promptIdentity": {},
+        "promptStable": "stable before cancel",
+        "contextWindow": 256_000,
+        "compactBoundaryTokens": 256_000,
+        "lastContextTokens": 210_000,
+        HELD: { "agent": "outside", "sessionId": "s-cancel-atomic" },
+    });
+    OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    let world = turn_world_at(
+        scripted(&[]),
+        Arc::new(NoMcp),
+        Vec::new(),
+        false,
+        None,
+        None,
+        Arc::new(MockFileService::default()),
+        false,
+        Arc::new(Fixed),
+        Arc::new(HeaderCompactConfig),
+        false,
+        None,
+    )
+    .await;
+    let (id, handle) = started_thread(&world, header).await;
+    *lock(&world.rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "atomic cancel summary" })]);
+
+    // Hold the outbox batch containing Record::Compacted before it finishes committing.
+    let (arrived, go) = world.rig.store.hold_record(|record| matches!(record, Record::Compacted(_)));
+    start_turn(&id, &handle, "cancel during compaction").await;
+
+    tokio::time::timeout(Duration::from_secs(10), arrived.notified()).await.expect("Record::Compacted batch reached store");
+    // Cancel the turn and prove `compact_mid_turn`'s future is dropped before the paused commit is released.
+    let cancel = lock(&agent.seen_cancel).clone().expect("turn cancel token captured");
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(10), compact_cancelled.notified()).await.expect("compact_mid_turn future dropped on cancel before commit release");
+    go.send(()).expect("release held compaction batch");
+    until(&world, &handle, "interrupted run after compaction cancel", || {
+        world.rig.store.records(&id).iter().any(|(_, r)| matches!(r, Record::Run(run) if run.phase != mixdog_store::schema::record::RunPhase::Started))
+            && !handle.live_header().header().contains_key(HELD)
+    })
+    .await;
+
+    let live_header = handle.live_header().header();
+    assert!(!live_header.contains_key(HELD), "agentSession must be unset atomically with Record::Compacted even when cancelled");
+    assert_eq!(live_header.get("lastContextTokens"), Some(&json!(0)), "lastContextTokens must be reset atomically with Record::Compacted");
+    assert_eq!(
+        live_header.get("compactionFoldPending"),
+        Some(&json!(true)),
+        "compactionFoldPending must still be marked atomically when promptIdentity is present"
+    );
+
+    let records = world.rig.store.records(&id);
+    let stored = records.iter().position(|(_, r)| matches!(r, Record::Compacted(_))).expect("Record::Compacted written");
+    let left = records
+        .iter()
+        .position(|(_, r)| {
+            matches!(
+                r,
+                Record::Meta(meta)
+                    if matches!(&meta.change, Slot::Inline(change)
+                        if change.unset.iter().any(|k| k == HELD)
+                            && change.set.get("lastContextTokens") == Some(&json!(0)))
+            )
+        })
+        .expect("atomic Record::Meta unsetting agentSession and resetting lastContextTokens");
+    assert!(stored < left, "Record::Compacted ({stored}) must precede paired Record::Meta ({left})");
+}
+
+/// Regression: when `History::compact` returns `Ok(None)` (nothing to compact), same-turn continuation rounds suppress
+/// `compaction_due` and `auto_compaction_trigger` rather than retrying on every round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_turn_compaction_ok_none_suppresses_same_turn_retries() {
+    use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoTask};
+
+    let agent =
+        Arc::new(Agent { defer_replies: Mutex::new(VecDeque::from(["round 1 reply".to_owned(), "round 2 final reply".to_owned()])), ..Agent::default() });
+    let header = json!({
+        "provider": "outside",
+        "model": "default",
+        "contextWindow": 256_000,
+        "compactBoundaryTokens": 256_000,
+        "lastContextTokens": 256_000,
+    });
+    OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    let world = turn_world_at(
+        scripted(&[]),
+        Arc::new(NoMcp),
+        Vec::new(),
+        false,
+        None,
+        None,
+        Arc::new(MockFileService::default()),
+        false,
+        Arc::new(Fixed),
+        Arc::new(HeaderCompactConfig),
+        false,
+        None,
+    )
+    .await;
+    let todos = world.rig.todos.clone();
+    *lock(&agent.on_round2) = Some(Box::new(move || {
+        *lock(&todos.0) = TodoList::default();
+    }));
+    *lock(&world.rig.todos.0) = TodoList {
+        phases: vec![TodoPhase {
+            name: "Work".to_owned(),
+            tasks: vec![TodoTask { content: "finish work".to_owned(), status: TodoStatus::Pending, note: None }],
+        }],
+        updated_at_ms: 1,
+    };
+    let (id, handle) = started_thread(&world, header).await;
+
+    // First turn has no prior non-system conversation: `compact()` returns `Ok(None)`, setting `compaction_failed`.
+    let covered_before = handle.header_snapshot().get("turnCoverage").cloned();
+    start_turn(&id, &handle, "compact").await;
+    settled_turns(&world, &id, &handle, 1, covered_before).await;
+
+    assert!(matches!(lock(&agent.compacted).first(), Some(Ok(None))), "expected Ok(None) on empty conversation: {:?}", lock(&agent.compacted));
+    assert_eq!(lock(&agent.seen_due).clone(), vec![None, None], "compaction_due must be suppressed immediately after Ok(None) and on continuation round");
 }

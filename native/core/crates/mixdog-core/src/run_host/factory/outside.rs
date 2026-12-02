@@ -364,6 +364,8 @@ pub struct History {
     clock: Arc<dyn Clock>,
     /// The session's reading of the agent's context and the trigger it reached, when it reached it.
     due: Option<(u64, u64)>,
+    /// Set once automatic compaction fails in this turn so continuation rounds of the same turn do not storm.
+    compaction_failed: Arc<std::sync::atomic::AtomicBool>,
     /// Where the prompt fold a stored summary owes is taken, as a run of the loop takes its compaction's.
     fold: Arc<dyn mixdog_agent::env::McpCatalog>,
     /// The system messages of the session's prompt as the fold of the last summary this history stored left them.
@@ -606,7 +608,7 @@ impl History {
         if !self.holds_conversation() {
             return Ok(None);
         }
-        self.summarize().await.map(Some)
+        self.summarize(false).await.map(Some)
     }
 
     /// Whether [`Self::hand_over`] has a summary to make: a conversation with no earlier summary standing for it.
@@ -628,31 +630,41 @@ impl History {
 
     /// The agent's context reached the session's compaction trigger: the reading and the trigger.
     pub fn compaction_due(&self) -> Option<(u64, u64)> {
+        if self.compaction_failed.load(Ordering::SeqCst) {
+            return None;
+        }
         self.due
     }
 
     /// The session's automatic compaction trigger (in tokens) when running under `effective_window`, or `None` when
     /// automatic compaction is off.
     pub fn auto_compaction_trigger(&self, effective_window: u64) -> Option<u64> {
+        if self.compaction_failed.load(Ordering::SeqCst) {
+            return None;
+        }
         resolve_policy_for_window(self.compact_settings.as_ref(), Some(effective_window)).map(|policy| policy.trigger_tokens.max(1))
     }
 
-    /// The session's automatic compaction, for a context the agent holds: the header stops naming the agent's session,
-    /// which holds what the summary replaces, and the stored conversation is summarized as [`Self::hand_over`]
-    /// summarizes it, whatever it holds since an earlier summary (the agent's own turns are in it). The session is left
-    /// first: a stop between the two writes leaves a conversation whose next turn hands it over, never a summary under a
-    /// header that still names the session it replaced. `None` for a session whose stored context is empty; an error
-    /// may come after the session was left.
+    /// The session's automatic compaction, for a context the agent holds: the stored conversation is summarized as
+    /// [`Self::hand_over`] summarizes it, whatever it holds since an earlier summary (the agent's own turns are in it),
+    /// the summary is stored as the session's context, and only then does the header stop naming the agent's session.
+    /// `None` for a session whose stored context is empty; an error leaves the agent's session intact.
     pub async fn compact(&self) -> Result<Option<String>, String> {
         if self.is_continuation {
             let live = self.splice_turn_input(&self.rows);
             return self.compact_live_rows(&live, self.budget_tokens).await;
         }
         if self.told_rows().iter().all(|(_, row)| row.get("role").and_then(Value::as_str) == Some("system")) {
+            self.compaction_failed.store(true, Ordering::SeqCst);
             return Ok(None);
         }
-        self.unset_agent_session().await?;
-        let summary = self.summarize().await?;
+        let summary = match self.summarize(true).await {
+            Ok(summary) => summary,
+            Err(err) => {
+                self.compaction_failed.store(true, Ordering::SeqCst);
+                return Err(err);
+            }
+        };
         Ok(Some(self.with_compaction_reminder(summary).await))
     }
 
@@ -669,10 +681,16 @@ impl History {
     }
 
     /// Compacts the live in-progress conversation mid-turn (including this turn's input and every assistant/tool row
-    /// committed during the turn), leaves the agent's session behind, stores Mixdog's summary as the session's context,
-    /// and returns it as text for the fresh agent session.
+    /// committed during the turn), stores Mixdog's summary as the session's context, then leaves the agent's session
+    /// behind, and returns the summary as text for the fresh agent session.
     pub async fn compact_mid_turn(&self, effective_window: Option<u64>) -> Result<Option<String>, String> {
-        let live_rows = self.context.read().await.map_err(|error| format!("the live conversation could not be read for mid-turn compaction: {error:?}"))?;
+        let live_rows = match self.context.read().await {
+            Ok(rows) => rows,
+            Err(error) => {
+                self.compaction_failed.store(true, Ordering::SeqCst);
+                return Err(format!("the live conversation could not be read for mid-turn compaction: {error:?}"));
+            }
+        };
         let full = self.splice_turn_input(&live_rows);
         let budget = resolve_policy_for_window(self.compact_settings.as_ref(), effective_window)
             .map(|policy| policy.target_budget())
@@ -690,25 +708,25 @@ impl History {
         full
     }
 
-    async fn unset_agent_session(&self) -> Result<(), String> {
-        let unset = vec![mixdog_core_session::session::turn_ops::AGENT_SESSION.to_owned()];
-        let left = mixdog_store::schema::record::HeaderChange { set: serde_json::Map::new(), unset, patch: Default::default() };
-        self.port.save_header(left).await.map_err(|error| format!("the agent's session could not be left behind: {error:?}"))
-    }
-
     async fn compact_live_rows(&self, full: &[(ItemId, Value)], budget_tokens: u64) -> Result<Option<String>, String> {
         if full.iter().all(|(_, row)| row.get("role").and_then(Value::as_str) == Some("system")) {
+            self.compaction_failed.store(true, Ordering::SeqCst);
             return Ok(None);
         }
-        self.unset_agent_session().await?;
-        let summary = self.summarize_rows(full, &self.turn_input, budget_tokens, true).await?;
+        let summary = match self.summarize_rows(full, &self.turn_input, budget_tokens, true, true).await {
+            Ok(summary) => summary,
+            Err(err) => {
+                self.compaction_failed.store(true, Ordering::SeqCst);
+                return Err(err);
+            }
+        };
         Ok(Some(self.with_compaction_reminder(summary).await))
     }
 
     /// Summarizes the stored conversation with the session's own compactor, stores the result as the session's
     /// context and returns it as text.
-    async fn summarize(&self) -> Result<String, String> {
-        self.summarize_rows(self.told_rows(), &self.input, self.budget_tokens, false).await
+    async fn summarize(&self, leave_agent_session: bool) -> Result<String, String> {
+        self.summarize_rows(self.told_rows(), &self.input, self.budget_tokens, false, leave_agent_session).await
     }
 
     async fn summarize_rows(
@@ -717,6 +735,7 @@ impl History {
         anchor_input: &(ItemId, Value),
         budget_tokens: u64,
         include_input_in_text: bool,
+        leave_agent_session: bool,
     ) -> Result<String, String> {
         let rows: Vec<Value> = told.iter().map(|(_, row)| row.clone()).collect();
         let compacted = self.port.compact_for_heir(&rows, budget_tokens).await.map_err(|error| error.to_string())?;
@@ -771,9 +790,6 @@ impl History {
             }
         };
         push_rows(&mut replacement, &mut present_ids, &before);
-        // The calls the summary took out leave the session's context: the ids of the calls that enter it from here on
-        // are told apart from theirs.
-        self.port.calls_left(self.port.call_epoch() + 1);
         present_ids.insert(anchor_input.0.clone());
         replacement.push(anchor_input.clone());
         push_rows(&mut replacement, &mut present_ids, &after);
@@ -783,8 +799,22 @@ impl History {
             }
         }
         let kept_count = if include_input_in_text || !self.taken_over.is_empty() { replacement.len() } else { before.len() + after.len() };
-        let compaction = Compaction { replacement, at: self.clock.now_ms(), dropped_count: rows.len().saturating_sub(kept_count) as u64, dropped: None };
-        self.port.compacted(compaction).await.map_err(|error| format!("the summary could not be stored: {error:?}"))?;
+        let now_ms = self.clock.now_ms();
+        let compaction = Compaction { replacement, at: now_ms, dropped_count: rows.len().saturating_sub(kept_count) as u64, dropped: None };
+        // Commit Record::Compacted together with the header reset (and AGENT_SESSION unset when leaving the agent
+        // session) in a single atomic outbox unit so a cancel after queueing can never leave Record::Compacted paired
+        // with the old agent session or stale lastContextTokens.
+        let now = mixdog_js::json_number(now_ms as f64);
+        let set = [("lastContextTokens", json!(0)), ("lastContextTokensUpdatedAt", now), ("lastContextTokensStaleAfterCompact", json!(false))]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
+        let unset = if leave_agent_session { vec![mixdog_core_session::session::turn_ops::AGENT_SESSION.to_owned()] } else { Vec::new() };
+        let header_change = mixdog_store::schema::record::HeaderChange { set, unset, patch: Default::default() };
+        self.port.compacted_with_header(compaction, header_change).await.map_err(|error| format!("the summary could not be stored: {error:?}"))?;
+        // The calls the summary took out leave the session's context: the ids of the calls that enter it from here on
+        // are told apart from theirs.
+        self.port.calls_left(self.port.call_epoch() + 1);
         self.held.store(before.len(), Ordering::SeqCst);
         // The write marked the prompt fold it owes. Taken now, the agent's session that goes on from the summary is
         // opened under the prompt the next turn is asked with; one that fails stays owed to the next turn start.
@@ -801,17 +831,6 @@ impl History {
             }
             Ok(None) => {}
             Err(error) => tracing::warn!("[session] the prompt a compaction owes could not be rebuilt: {error}"),
-        }
-        // The reading was of the context the summary replaced: the session has none until the agent reports again.
-        let now = mixdog_js::json_number(self.clock.now_ms() as f64);
-        let set = [("lastContextTokens", json!(0)), ("lastContextTokensUpdatedAt", now), ("lastContextTokensStaleAfterCompact", json!(false))]
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect();
-        let read = mixdog_store::schema::record::HeaderChange { set, unset: Vec::new(), patch: Default::default() };
-        // The summary is stored: a failed reset is no failed compaction, or the turn would go on in the session it replaced.
-        if let Err(error) = self.port.save_header(read).await {
-            tracing::warn!("[session] the context reading could not be reset after a compaction: {error:?}");
         }
         Ok(text)
     }
@@ -1233,6 +1252,7 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
     let report = Arc::new(OutsideReport { pending_final: prompts_turn.then(|| Arc::new(Mutex::new(None))), ..OutsideReport::default() });
     let preloaded_ids: std::collections::HashSet<ItemId> = committed_after_input.iter().map(|(iid, _)| iid.clone()).collect();
     let turn_input = (input_item.clone(), input_body.clone());
+    let compaction_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut initial_history = Some(History {
         port: port.clone(),
         context: redactor.clone(),
@@ -1248,6 +1268,7 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
         is_continuation: false,
         clock: clock.clone(),
         due: due(compact.as_ref(), context_tokens),
+        compaction_failed: compaction_failed.clone(),
         fold: thread_mcp.clone(),
         rebuilt: Mutex::default(),
         calls: calls.clone(),
@@ -1275,10 +1296,17 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                     .as_ref()
                     .map_or(handoff_budget_tokens, |policy| policy.target_budget())
                     .max(super::super::inheritance_fit::MIN_COMPACT_BUDGET_TOKENS);
+                let rows = match conversation_after(&redactor).await {
+                    Some(rows) => rows,
+                    None => {
+                        compaction_failed.store(true, Ordering::SeqCst);
+                        Vec::new()
+                    }
+                };
                 History {
                     port: port.clone(),
                     context: redactor.clone(),
-                    rows: conversation_after(&redactor).await.unwrap_or_default(),
+                    rows,
                     input: (new_item_id(), current_input.clone()),
                     turn_input: turn_input.clone(),
                     after_input: committed_after_input.clone(),
@@ -1290,6 +1318,7 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
                     is_continuation: true,
                     clock: clock.clone(),
                     due: due(round_policy.as_ref(), round_context_tokens),
+                    compaction_failed: compaction_failed.clone(),
                     fold: thread_mcp.clone(),
                     rebuilt: Mutex::default(),
                     calls: calls.clone(),

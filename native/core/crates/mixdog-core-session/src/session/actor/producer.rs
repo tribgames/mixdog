@@ -1018,6 +1018,8 @@ impl SessionActor {
             return;
         }
         self.transcript_rewritten = true;
+        // Older debounced usage updates must land before the compaction's header reset so run settlement cannot restore stale token counts.
+        self.save_usage();
         // The reset, the replacement and the header are one unit: a manual commit refused for a failed save leaves
         // none of them to be written later.
         self.outbox.begin_unit(false);
@@ -1055,15 +1057,21 @@ impl SessionActor {
         // The header is computed after the replacement is in, as Node stamps `committedAt` after the transcript and
         // provider-state mutations (`compaction-runner.mjs:695-749`); its record follows the compaction's, and the
         // caller's ack rides the last record, so the header is durable when the commit answers.
-        // A turn's compaction states no header of its own, and owes its session's rebuilt prompt a fold: marked in
-        // the compaction's unit, so the rewritten history is never stored without it, and cleared by the fold the
-        // run takes next. A turn that ends or a process that stops in between leaves it to the next turn start.
-        let header = header.or_else(|| {
-            let folds = self.projected.header.get("promptIdentity").is_some_and(Value::is_object);
-            folds.then(|| -> super::super::run::DeferredHeader {
+        // A turn's compaction owes its session's rebuilt prompt a fold: marked in the compaction's unit (merged into
+        // any caller-supplied header change), so the rewritten history is never stored without it, and cleared by the
+        // fold the run takes next. A turn that ends or a process that stops in between leaves it to the next turn start.
+        let folds = self.projected.header.get("promptIdentity").is_some_and(Value::is_object);
+        let header: Option<super::super::run::DeferredHeader> = match header {
+            Some(header) if !turn.as_str().is_empty() && folds => Some(Box::new(move |current| {
+                let mut change = header(current);
+                change.set.entry("compactionFoldPending".to_owned()).or_insert(Value::Bool(true));
+                change
+            })),
+            Some(header) => Some(header),
+            None => folds.then(|| -> super::super::run::DeferredHeader {
                 Box::new(|_| HeaderChange { set: [("compactionFoldPending".to_owned(), Value::Bool(true))].into_iter().collect(), ..Default::default() })
-            })
-        });
+            }),
+        };
         // A manual compaction's commit awaits its save (`commitCompaction`): a failed save fails it, as a close's mark.
         let ack = if turn.as_str().is_empty() { Effect::MarkAck(ack) } else { Effect::ItemAck(ack) };
         let (compaction_ack, header_ack) = if header.is_some() { (Vec::new(), vec![ack]) } else { (vec![ack], Vec::new()) };

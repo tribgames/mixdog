@@ -80,17 +80,17 @@ pub trait Conversation: Send + Sync {
         None
     }
 
-    /// The session's own compaction of the conversation it holds, as a manual Compact makes it: the header stops
-    /// naming the agent's session, the summary becomes the stored context, and the summary is returned as text for the
-    /// session the agent starts next. `None` for a session with nothing to compact; an error may come after the header
-    /// stopped naming the session.
+    /// The session's own compaction of the conversation it holds, as a manual Compact makes it: Mixdog's summary
+    /// becomes the stored context, then the header stops naming the agent's session, and the summary is returned as
+    /// text for the session the agent starts next. `None` for a session with nothing to compact; on error, the header
+    /// keeps naming the agent's session.
     async fn compact(&self) -> Result<Option<String>, String> {
         self.hand_over().await
     }
 
-    /// Compacts the live in-progress conversation mid-turn (including work committed during this turn), leaves the
-    /// agent's session behind, stores Mixdog's summary as the session's context, and returns it as text for the fresh
-    /// agent session.
+    /// Compacts the live in-progress conversation mid-turn (including work committed during this turn), stores
+    /// Mixdog's summary as the session's context, then leaves the agent's session behind, and returns the summary as
+    /// text for the fresh agent session. On error, the agent's session is left intact.
     async fn compact_mid_turn(&self, _effective_window: Option<u64>) -> Result<Option<String>, String> {
         self.compact().await
     }
@@ -116,14 +116,15 @@ fn after_summary(conversation: &dyn Conversation, rules: Option<String>, cwd: Ab
     (conversation.rebuilt_prompt().unwrap_or(rules), conversation.live_cwd().unwrap_or(cwd))
 }
 
-/// The token occupancy at which Mixdog compacts an ACP session: the session's own automatic compaction trigger on the
-/// window the agent's context is held in, as for a provider's session. `None` when automatic compaction is off or no
-/// effective window is known.
+/// The token occupancy at which Mixdog compacts an ACP session: the lower of the session's own automatic compaction
+/// trigger and 90% of `effective_window`, so compaction runs before the agent's window is already full. `None` when
+/// automatic compaction is off or no effective window is known.
 pub(crate) fn effective_compaction_trigger(conversation: &dyn Conversation, effective_window: u64) -> Option<u64> {
     if effective_window == 0 {
         return None;
     }
-    conversation.auto_compaction_trigger(effective_window).map(|trigger| trigger.max(1))
+    let ninety_percent = ((effective_window as u128 * 9) / 10) as u64;
+    conversation.auto_compaction_trigger(effective_window).map(|configured| configured.min(ninety_percent).max(1))
 }
 
 fn header_positive_u64(header: &Header, key: &str) -> Option<u64> {
@@ -631,6 +632,34 @@ fn pre_turn_compaction_due(
     }
 }
 
+fn failed_compaction_continuation_prompt(withheld: Vec<crate::turn::WithheldToolResult>) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    for result in withheld {
+        let heading = if result.is_error {
+            format!(
+                "# Completed tool result ({}, error)\nThis tool call already finished before Mixdog attempted mid-turn compaction; its result was withheld instead of delivered directly. Use this result without re-running the call.",
+                result.tool_name
+            )
+        } else {
+            format!(
+                "# Completed tool result ({})\nThis tool call already finished before Mixdog attempted mid-turn compaction; its result was withheld instead of delivered directly. Use this result without re-running the call.",
+                result.tool_name
+            )
+        };
+        blocks.push(json!({ "type": "text", "text": heading }));
+        if result.content.is_empty() {
+            blocks.push(json!({ "type": "text", "text": "(empty result)" }));
+        } else {
+            blocks.extend(result.content);
+        }
+    }
+    blocks.push(json!({
+        "type": "text",
+        "text": "[mixdog-runtime] Mixdog could not compact the session context mid-turn. Continue the in-progress turn in this session without repeating already-completed work."
+    }));
+    blocks
+}
+
 async fn serve_with_refusal(
     agents: &Arc<Agents>,
     preset: &AgentPreset,
@@ -663,7 +692,7 @@ async fn serve_with_refusal(
         };
         return (crate::turn::run(&session, surface, Ask::Reply, context).await, false);
     }
-    let Begun { mut session, mut session_use, mut prompt, mut record, attached, attachment_blocks } =
+    let Begun { mut session, mut session_use, mut prompt, mut record, attached, attachment_blocks, mut compaction_failed, rolled_over } =
         match begin(agents, preset, request, &surface, &context).await {
             Ok(begun) => begun,
             // The turn ended before the agent was asked anything: what the agent queued for it is answered here, whatever
@@ -681,14 +710,14 @@ async fn serve_with_refusal(
         };
     let model = context.model.clone();
     let mut accumulated_tool_calls: u64 = 0;
-    let mut after_rollover = false;
+    let mut after_rollover = rolled_over;
     let mut needs_settle: bool;
     let left_behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let caller_owns_defer = context.defer_final.is_some();
     let defer_slot = context.defer_final.clone().unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
     let end = loop {
         let reports = session.reported_context_reports();
-        let compaction = Some(mid_turn_compaction_for(&conversation, after_rollover, &left_behind));
+        let compaction = (!compaction_failed).then(|| mid_turn_compaction_for(&conversation, after_rollover, &left_behind));
         let mut segment_context = clone_turn_context(&context, record.take(), compaction);
         segment_context.defer_final = Some(defer_slot.clone());
         let segment_end = crate::turn::run(&session, surface.clone(), Ask::Prompt(prompt), segment_context).await;
@@ -698,22 +727,19 @@ async fn serve_with_refusal(
             agents.window_reported(preset, &model, capped).await;
         }
         match segment_end {
-            TurnEnd::CompactNeeded { due, effective_window, tool_calls } => {
+            TurnEnd::CompactNeeded { due, effective_window, tool_calls, withheld_tool_results } => {
                 accumulated_tool_calls += tool_calls;
-                after_rollover = true;
                 needs_settle = true;
-                let held = session.hold_server();
-                drop(session_use.take());
-                if preset.scope == ProcessScope::Shared {
-                    agents.abandon_shared(preset, &session.session_id);
-                }
-                agents.end_process(&thread);
                 let _ = surface.stage("compacting").await;
                 let began = (context.now_ms)();
                 let made = tokio::select! {
                     biased;
                     () = context.cancel.cancelled() => {
-                        drop(held);
+                        drop(session_use.take());
+                        if preset.scope == ProcessScope::Shared {
+                            agents.abandon_shared(preset, &session.session_id);
+                        }
+                        agents.end_process(&thread);
                         break TurnEnd::Interrupted;
                     }
                     made = conversation.compact_mid_turn(Some(effective_window)) => made,
@@ -735,29 +761,54 @@ async fn serve_with_refusal(
                         summary
                     }
                     Ok(None) => {
-                        drop(held);
-                        break TurnEnd::Failed {
-                            message: format!("The conversation could not be summarized mid-turn for {}: nothing to compact.", preset.label),
-                            code: None,
-                            reported: false,
-                        };
+                        tracing::warn!(
+                            "[acp] {}'s context reached the mid-turn compaction trigger ({} of {} tokens) with nothing to compact; continuing on agent session {}",
+                            preset.id,
+                            due.used,
+                            due.trigger,
+                            session.session_id
+                        );
+                        let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::NoChange)).await;
+                        if context.cancel.is_cancelled() {
+                            break TurnEnd::Interrupted;
+                        }
+                        compaction_failed = true;
+                        prompt = failed_compaction_continuation_prompt(withheld_tool_results);
+                        continue;
                     }
                     Err(why) => {
                         tracing::warn!(
-                            "[acp] {}'s context reached the mid-turn compaction trigger ({} of {} tokens) and was not summarized: {why}",
+                            "[acp] {}'s context reached the mid-turn compaction trigger ({} of {} tokens) and was not summarized: {why}; continuing on agent session {}",
                             preset.id,
                             due.used,
-                            due.trigger
+                            due.trigger,
+                            session.session_id
                         );
                         let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Failed)).await;
-                        drop(held);
-                        break TurnEnd::Failed {
-                            message: format!("The conversation could not be summarized mid-turn for {}: {why}", preset.label),
-                            code: None,
-                            reported: false,
-                        };
+                        let _ = surface
+                            .notice(
+                                format!(
+                                    "Mixdog could not summarize the conversation mid-turn for {} ({why}); continuing in the current session.",
+                                    preset.label
+                                ),
+                                true,
+                            )
+                            .await;
+                        if context.cancel.is_cancelled() {
+                            break TurnEnd::Interrupted;
+                        }
+                        compaction_failed = true;
+                        prompt = failed_compaction_continuation_prompt(withheld_tool_results);
+                        continue;
                     }
                 };
+                after_rollover = true;
+                let held = session.hold_server();
+                drop(session_use.take());
+                if preset.scope == ProcessScope::Shared {
+                    agents.abandon_shared(preset, &session.session_id);
+                }
+                agents.end_process(&thread);
                 let (rules, cwd) = after_summary(conversation.as_ref(), session.rules.clone(), session.cwd.clone());
                 let (new_session, new_use) = tokio::select! {
                     biased;
@@ -951,6 +1002,8 @@ struct Begun {
     record: Option<HeaderChange>,
     attached: Vec<String>,
     attachment_blocks: Vec<Value>,
+    compaction_failed: bool,
+    rolled_over: bool,
 }
 
 /// The start of a prompt's turn: the agent's process found or started, its session opened, its model chosen, and the
@@ -986,9 +1039,7 @@ async fn begin(
     // leaves the agent's session as it is.
     let mut stored = stored;
     let mut compacted = None;
-    // A compaction that failed may have left the agent's session behind first: the session the turn goes on in is
-    // recorded again.
-    let mut record_again = false;
+    let mut compaction_failed = false;
     // What the turn's message adds to the agent's context is what its prompt carries: its text and the text of each file
     // that goes inline. It counts for a turn with a session to go on in whose context the last turn left, and the prompt
     // made to count it is the one sent where the session the turn goes on in takes what it was made for.
@@ -1032,7 +1083,9 @@ async fn begin(
                 stored = None;
                 (rules, cwd) = after_summary(conversation.as_ref(), rules, cwd);
             }
-            Ok(None) => {}
+            Ok(None) => {
+                compaction_failed = true;
+            }
             Err(why) => {
                 tracing::warn!(
                     "[acp] {}'s context reached the compaction trigger ({} of {} tokens) and was not summarized: {why}",
@@ -1041,10 +1094,11 @@ async fn begin(
                     due.trigger
                 );
                 let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Failed)).await;
-                record_again = true;
+                compaction_failed = true;
             }
         }
     }
+    let rolled_over = compacted.is_some();
     // The shared server the ended session ran on serves the session opened next on it, with no close in between.
     let held = if stored.is_none() {
         let held = agents.hold_shared(&thread, preset);
@@ -1226,7 +1280,7 @@ async fn begin(
     }
     // Saved by the turn once the prompt is written: a session is never recorded as holding a summary or a prompt the
     // turn was stopped before sending.
-    let record = (fresh || record_again || stored.as_ref().and_then(|stored| stored.prompt.as_deref()) != session.prompt.as_deref()).then(|| {
+    let record = (fresh || stored.as_ref().and_then(|stored| stored.prompt.as_deref()) != session.prompt.as_deref()).then(|| {
         let record = json!({ "agent": preset.id, "sessionId": session.session_id, "prompt": session.prompt });
         HeaderChange { set: std::iter::once((SESSION_KEY.to_owned(), record)).collect(), unset: Vec::new(), patch: Default::default() }
     });
@@ -1254,7 +1308,7 @@ async fn begin(
     // prompt its session gets, and again when the prompt changed.
     let mut prompt: Vec<Value> = session.take_unsent_prompt().into_iter().chain(lead).map(|text| json!({ "type": "text", "text": text })).collect();
     prompt.append(&mut blocks);
-    Ok(Begun { session, session_use, prompt, record, attached, attachment_blocks })
+    Ok(Begun { session, session_use, prompt, record, attached, attachment_blocks, compaction_failed, rolled_over })
 }
 
 /// One turn of a session on `preset`'s agent, begun.
@@ -1680,5 +1734,31 @@ mod output_tracking_tests {
             }
             assert!(flag.load(Ordering::SeqCst), "{kind} must mark output_produced");
         }
+    }
+
+    struct TriggerConversation(Option<u64>);
+
+    #[async_trait]
+    impl Conversation for TriggerConversation {
+        async fn hand_over(&self) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
+        fn auto_compaction_trigger(&self, _effective_window: u64) -> Option<u64> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn effective_compaction_trigger_applies_ninety_percent_cap() {
+        // 256,000 window with full-window configured trigger compacts at 90% (230,400), before the window is full.
+        assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(256_000)), 256_000), Some(230_400));
+        assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(1_048_576)), 256_000), Some(230_400));
+        // A lower configured trigger is respected unchanged.
+        assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(180_000)), 256_000), Some(180_000));
+        // Exact integer floor for arbitrary windows; zero window or disabled auto-compaction yields None.
+        assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(1_000)), 1_000), Some(900));
+        assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(256_000)), 0), None);
+        assert_eq!(effective_compaction_trigger(&TriggerConversation(None), 256_000), None);
     }
 }
