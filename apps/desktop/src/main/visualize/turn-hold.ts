@@ -28,8 +28,10 @@ export interface TurnHold {
   /** A consumer was told of the hold (a publish kept back, a snapshot read):
    *  its end is published. */
   dirty: boolean;
-  /** The turn ended; its held reloads are running. */
+  /** The turn ended or paused for user input; its held reloads are running. */
   flushing: boolean;
+  /** Whether this flush ends the turn (closes verify-only tabs); false while pausing for user input. */
+  closeVerify?: boolean;
   /** When the turn's first start signal came (ms): the span its versions
    *  record begins there. */
   since: number;
@@ -454,6 +456,8 @@ export function createTurnHolds(
   const { holds } = ctx;
   /** Each session's turn end being applied (the latest, which follows the ones before it). */
   const ends = new Map<string, Promise<void>>();
+  /** Sessions whose turn released its hold to wait on user input and has not yet resumed or ended. */
+  const waitingTurns = new Set<string>();
 
   /** A turn's own hold, from its first start signal. `before`: the turn whose end is still being applied; the session
    *  keeps showing what it showed until that end is. */
@@ -512,11 +516,13 @@ export function createTurnHolds(
         const { statFile, goneCheckBudgetMs } = ctx.deps ?? {};
         await recordGoneOpens(final, opens, { statFile, budgetMs: goneCheckBudgetMs });
       }
-      ctx.tabs.closeVerify(sessionId);
+      if (hold.closeVerify !== false) ctx.tabs.closeVerify(sessionId);
       if (holds.get(sessionId) === hold) holds.delete(sessionId);
     }
     const state = ctx.sessions.get(sessionId);
-    const shown = state ? reveal.filter((id) => state.tabs.some((tab) => tab.id === id && !tab.url)).at(-1) : undefined;
+    const shown = state
+      ? reveal.filter((id) => state.tabs.some((tab) => tab.id === id && !tab.url && !tab.verify)).at(-1)
+      : undefined;
     const next = holds.get(sessionId);
     // A tab the user selected while this end was applied stays the one shown: the turn's own tab is there beside it,
     // marked, not shown over it.
@@ -548,21 +554,56 @@ export function createTurnHolds(
       else if (!state && hold.dirty) ctx.publishParked?.(sessionId);
       releaseAllDeferredRevokes(hold, ctx.deps?.revokeInlinePage);
     }
-    if (!next) await ctx.onTurnIdle?.(sessionId);
+    if (!next && hold.closeVerify !== false) await ctx.onTurnIdle?.(sessionId);
     if (failure) throw failure;
   };
 
-  /** The session's turn started (true) or ended; the end applies what the
-   *  turn kept back, after the end of the turn before it. Resolves once that is done. */
-  const setTurnActive = async (sessionId: string, active: boolean): Promise<void> => {
+  const waitingOnUser = (row: { awaitingApproval?: unknown; awaitingQuestion?: unknown }): boolean =>
+    row.awaitingApproval === true || row.awaitingQuestion === true;
+
+  const finishTurnAfterEnds = async (sessionId: string, runIdle: boolean): Promise<void> => {
+    const finish = async (): Promise<void> => {
+      ctx.tabs.closeVerify(sessionId);
+      if (runIdle && !holds.has(sessionId)) await ctx.onTurnIdle?.(sessionId);
+    };
+    const before = ends.get(sessionId);
+    if (!before) {
+      await finish();
+      return;
+    }
+    const closing = before.then(finish);
+    ends.set(sessionId, closing);
+    await closing;
+    if (ends.get(sessionId) === closing) ends.delete(sessionId);
+  };
+
+  /** Apply one session's turn state: hold while `working && !waiting`; release
+   *  when waiting on the user (leaving verify-only tabs hidden for the rest of
+   *  the turn) or when the turn ends (closing verify-only tabs). */
+  const applyTurnState = async (sessionId: string, working: boolean, waiting: boolean): Promise<void> => {
     const hold = holds.get(sessionId);
-    if (active) {
-      // A turn's hold is made at its first start signal; later ones of the same turn change nothing.
+    if (working && !waiting) {
+      waitingTurns.delete(sessionId);
+      // A turn's hold is made at its first active signal (or after a user wait); later ones change nothing.
       if (!hold || hold.flushing) start(sessionId, hold);
       return;
     }
-    if (!hold || hold.flushing) return;
+    const closeVerify = !working;
+    const wasWaiting = closeVerify ? waitingTurns.delete(sessionId) : false;
+    if (working && waiting) waitingTurns.add(sessionId);
+    if (!hold) {
+      if (wasWaiting) await finishTurnAfterEnds(sessionId, true);
+      return;
+    }
+    if (hold.flushing) {
+      if (closeVerify && hold.closeVerify === false) {
+        hold.closeVerify = true;
+        await ends.get(sessionId);
+      }
+      return;
+    }
     hold.flushing = true;
+    hold.closeVerify = closeVerify;
     hold.picked = undefined;
     const end = Date.now();
     const apply = (): Promise<void> =>
@@ -576,6 +617,10 @@ export function createTurnHolds(
     if (ends.get(sessionId) === ending) ends.delete(sessionId);
   };
 
+  /** The session's turn started (true) or ended; the end applies what the
+   *  turn kept back, after the end of the turn before it. Resolves once that is done. */
+  const setTurnActive = (sessionId: string, active: boolean): Promise<void> => applyTurnState(sessionId, active, false);
+
   return {
     setTurnActive,
     /** The session is deleted: its held turn goes without publishing anything. */
@@ -583,6 +628,7 @@ export function createTurnHolds(
       const hold = holds.get(sessionId);
       holds.delete(sessionId);
       ends.delete(sessionId);
+      waitingTurns.delete(sessionId);
       if (hold) releaseAllDeferredRevokes(hold, ctx.deps?.revokeInlinePage);
     },
     /** Resolves once no turn end of the session is being applied. What an agent asks for meanwhile is the next turn's:
@@ -590,28 +636,44 @@ export function createTurnHolds(
     async ended(sessionId: string): Promise<void> {
       while (ends.has(sessionId)) await ends.get(sessionId);
     },
-    /** One row edge of the app feed (`thread/started`, `thread/summary/updated`): the Lead's turn flag as the core changes
-     *  it, each turn's end included. The roster republishes at most every 2 s and only a list that changed since, so turns
-     *  that follow one another within that never read idle there. */
-    observeEdge(thread: { id?: unknown; leadWorking?: unknown }): Promise<void> {
+    /** One row edge of the app feed (`thread/started`, `thread/summary/updated`): the Lead's turn flag and user-wait
+     *  flags as the core changes them, each turn's wait and end included. The roster republishes at most every 2 s and
+     *  only a list that changed since, so turns that follow one another within that never read idle there. */
+    observeEdge(thread: {
+      id?: unknown;
+      leadWorking?: unknown;
+      awaitingApproval?: unknown;
+      awaitingQuestion?: unknown;
+    }): Promise<void> {
       if (typeof thread?.id !== 'string' || !thread.id) return Promise.resolve();
-      return setTurnActive(thread.id, thread.leadWorking === true);
+      return applyTurnState(thread.id, thread.leadWorking === true, waitingOnUser(thread));
     },
-    /** One push of the session roster: a turn runs while the session's `leadWorking` is true
-     *  (the roster's `working` also counts the Lead's child agents). */
-    observeTurns(sessions: ReadonlyArray<{ id: string; leadWorking?: boolean }>): Promise<void> {
+    /** One push of the session roster: a turn is held while the session's `leadWorking` is true and not waiting on the
+     *  user (the roster's `working` also counts the Lead's child agents). */
+    observeTurns(
+      sessions: ReadonlyArray<{
+        id: string;
+        leadWorking?: boolean;
+        awaitingApproval?: boolean;
+        awaitingQuestion?: boolean;
+      }>
+    ): Promise<void> {
       const present = new Set<string>();
       const changes: Promise<void>[] = [];
       for (const session of sessions) {
         if (!session?.id) continue;
         present.add(session.id);
-        changes.push(setTurnActive(session.id, session.leadWorking === true));
+        changes.push(applyTurnState(session.id, session.leadWorking === true, waitingOnUser(session)));
       }
-      for (const sessionId of [...holds.keys()]) {
-        if (!present.has(sessionId)) changes.push(setTurnActive(sessionId, false));
+      // A session that left the roster is closed: its held turn ends and its verify-only tabs go.
+      for (const sessionId of new Set([...holds.keys(), ...waitingTurns, ...ctx.sessions.keys()])) {
+        if (present.has(sessionId)) continue;
+        if (holds.has(sessionId) || waitingTurns.has(sessionId)) {
+          changes.push(applyTurnState(sessionId, false, false));
+        } else {
+          changes.push(finishTurnAfterEnds(sessionId, false));
+        }
       }
-      // A session that left the roster is closed: its verify-only tabs go.
-      for (const sessionId of ctx.sessions.keys()) if (!present.has(sessionId)) ctx.tabs.closeVerify(sessionId);
       return Promise.all(changes).then(() => undefined);
     },
   };

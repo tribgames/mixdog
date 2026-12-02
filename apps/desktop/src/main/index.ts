@@ -1197,14 +1197,25 @@ localProtocol.onEvent((event) => {
     () => endSessionRuntime(threadId),
   ]);
 });
-// Visualize holds the panel for each Lead turn: a row's own edge says when a turn starts and ends (the roster below
-// coalesces turns that follow one another).
+// Visualize holds the panel for each Lead turn while it is working (releasing on user wait or turn end): a row's own
+// edge says when a turn starts, waits, resumes and ends (the roster below coalesces turns that follow one another).
 localProtocol.onEvent((event) => {
   if (event.type !== 'notification') return;
   const { method, params } = (event as { notification: { method: string; params?: unknown } }).notification;
   if (method !== 'thread/started' && method !== 'thread/summary/updated') return;
   void visualize.observeTurnEdge(
-    (params as { thread?: { id?: unknown; leadWorking?: unknown } } | undefined)?.thread ?? {}
+    (
+      params as
+        | {
+            thread?: {
+              id?: unknown;
+              leadWorking?: unknown;
+              awaitingApproval?: unknown;
+              awaitingQuestion?: unknown;
+            };
+          }
+        | undefined
+    )?.thread ?? {}
   );
 });
 // The core owns a takeover card as a server request: it starts the takeover here, and its resolution - an answer, or the

@@ -448,3 +448,89 @@ test('verify must be a boolean, and does not apply to a web URL', async () => {
     t.cleanup();
   }
 });
+
+test('verify tabs stay hidden during user-wait release and close only when the turn ends', async () => {
+  const t = setup();
+  try {
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.run('open', { targets: ['site/b.html'], verify: true });
+    assert.ok(t.alive('v2'));
+
+    // Waiting on user input reveals v1 only; verify tab v2 stays hidden and alive for the rest of the turn.
+    await t.service.observeTurnEdge({
+      id: SESSION,
+      leadWorking: true,
+      awaitingApproval: true,
+      awaitingQuestion: true,
+    });
+    assert.deepEqual(
+      t.reveals().map((event) => [event.tab, event.state.tabs.map((tab) => tab.id)]),
+      [['v1', ['v1']]]
+    );
+    assert.deepEqual(t.tabIds(), ['v1']);
+    assert.deepEqual(
+      t.service
+        .hostSnapshot()
+        .find((entry) => entry.sessionId === SESSION)
+        .tabs.map((tab) => tab.id),
+      ['v1']
+    );
+    assert.ok(t.alive('v2'), 'verify tab survives user-wait release until turn end');
+
+    // Turn ends directly from waiting state -> verify tab closes.
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: false });
+    assert.ok(!t.alive('v2'), 'verify tab closes when turn ends from wait');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('a turn with only a verify tab reveals nothing on user wait and closes it when the turn ends', async () => {
+  const t = setup();
+  try {
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    await t.run('open', { targets: ['site/a.html'], verify: true });
+    assert.deepEqual(t.tabIds(), []);
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true, awaitingApproval: true });
+    assert.equal(t.reveals().length, 0);
+    assert.equal(t.state(), undefined);
+    assert.ok(t.alive('v1'), 'verify-only tab stays alive while waiting on user');
+
+    // Resume, then end the turn -> verify tab closes.
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    assert.ok(t.alive('v1'));
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: false });
+    assert.ok(!t.alive('v1'));
+    assert.equal(t.reveals().length, 0);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('idle roster pushes and row edges keep a background sub-agent verify tab alive until the next turn end', async () => {
+  const t = setup();
+  try {
+    // Lead's turn finishes; a background sub-agent opens a verify tab in the Lead's session with no hold.
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: false });
+    await t.run('open', { targets: ['site/a.html'], verify: true });
+    assert.ok(t.alive('v1'));
+
+    // Idle roster push (sub-agent still working) and idle row edge must leave v1 alive for capture/check/inspect.
+    await t.service.observeTurns([{ id: SESSION, leadWorking: false, working: true, agentWorking: true }]);
+    assert.ok(t.alive('v1'), 'idle roster push must not close a hold-less verify tab');
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: false });
+    assert.ok(t.alive('v1'), 'idle row edge must not close a hold-less verify tab');
+    const shot = await t.run('capture', { tab: 'v1' });
+    assert.equal(shot.image.mimeType, 'image/png');
+
+    // The next Lead turn end closes it.
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    assert.ok(t.alive('v1'));
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: false });
+    assert.ok(!t.alive('v1'), 'next turn end closes the hold-less verify tab');
+  } finally {
+    t.cleanup();
+  }
+});

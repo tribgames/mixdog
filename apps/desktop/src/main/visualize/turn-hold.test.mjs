@@ -1178,3 +1178,296 @@ test('capture without output returns an inline image within the size cap and ref
     t.cleanup();
   }
 });
+
+test('an open followed by a pending question is shown before the answer; work after the answer is held again', async () => {
+  const published = [];
+  const t = setup({ publish: (event) => published.push(structuredClone(event)) });
+  mock.timers.enable({ apis: ['Date'], now: 1_000 });
+  resyncVisualizeStates([]);
+  try {
+    const ids = (state) => state.tabs.map((tab) => tab.id);
+    const turnStart = Date.now();
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    mock.timers.tick(50);
+    const openAAt = Date.now();
+    await t.service.execute({
+      sessionId: SESSION,
+      cwd: t.cwd,
+      callId: 'call-a',
+      action: 'open',
+      input: { targets: ['site/a.html'], label: 'Option A' },
+    });
+    mock.timers.tick(50);
+    const openBAt = Date.now();
+    await t.service.execute({
+      sessionId: SESSION,
+      cwd: t.cwd,
+      callId: 'call-b',
+      action: 'open',
+      input: { targets: ['site/b.html'], label: 'Option B' },
+    });
+    const cards = [
+      { id: 'c1', callId: 'call-a', pending: false, targets: ['site/a.html'], label: 'Option A', tabId: 'v1', at: openAAt },
+      { id: 'c2', callId: 'call-b', pending: false, targets: ['site/b.html'], label: 'Option B', tabId: 'v2', at: openBAt },
+    ];
+    for (const event of published.splice(0)) applyVisualizeEvent(event);
+
+    // Still working: nothing shown in window, snapshots, paired phone, or chat cards.
+    assert.deepEqual(ids(visualizeStateFor(SESSION)), []);
+    assert.equal(visualizeHeldSince(SESSION), turnStart);
+    assert.deepEqual(
+      visualizeCardsShown(cards, visualizeHeldSince(SESSION), visualizeHeldCalls(SESSION)),
+      [],
+      'held open cards wait while the agent is still working'
+    );
+    assert.deepEqual(
+      t.service.snapshot().map((s) => [s.held, ids(s)]),
+      [[true, []]]
+    );
+    assert.deepEqual(
+      t.service.hostSnapshot().map((s) => [s.held, ids(s)]),
+      [[true, []]]
+    );
+
+    // Pending ask_user question in the same turn: tabs and cards release before the user answers.
+    mock.timers.tick(50);
+    await t.service.observeTurnEdge({
+      id: SESSION,
+      leadWorking: true,
+      awaitingApproval: true,
+      awaitingQuestion: true,
+    });
+    const waitEvent = published.at(-1);
+    assert.equal(waitEvent.held, undefined);
+    assert.equal(waitEvent.reveal, true);
+    assert.equal(waitEvent.tab, 'v2');
+    for (const event of published.splice(0)) applyVisualizeEvent(event);
+
+    assert.deepEqual(ids(visualizeStateFor(SESSION)), ['v1', 'v2']);
+    assert.equal(visualizeStateFor(SESSION).active, 'v2');
+    assert.equal(visualizeHeldSince(SESSION), null);
+    assert.equal(visualizeHeldCalls(SESSION), null);
+    assert.deepEqual(
+      visualizeCardsShown(cards, visualizeHeldSince(SESSION), visualizeHeldCalls(SESSION)).map((c) => c.id),
+      ['c1', 'c2'],
+      'chat cards follow the same release before the answer'
+    );
+    for (const snapshot of [t.service.snapshot(), t.service.hostSnapshot()]) {
+      assert.deepEqual([snapshot[0].held, snapshot[0].heldSince, snapshot[0].active, ids(snapshot[0])], [
+        undefined,
+        undefined,
+        'v2',
+        ['v1', 'v2'],
+      ]);
+    }
+    const phone = remoteVisualizeState(structuredClone(t.service.hostSnapshot())[0]);
+    assert.deepEqual([phone.held, phone.active, ids(phone)], [undefined, 'v2', ['v1', 'v2']]);
+    const hostWait = t.hostEvents.at(-1);
+    assert.deepEqual([hostWait.held, hostWait.reveal, hostWait.tab, ids(hostWait.state)], [
+      undefined,
+      true,
+      'v2',
+      ['v1', 'v2'],
+    ]);
+
+    // User answers the question: the turn resumes and further opens/edits are held again.
+    mock.timers.tick(50);
+    const resumeStart = Date.now();
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    mock.timers.tick(50);
+    const openCAt = Date.now();
+    await t.service.execute({
+      sessionId: SESSION,
+      cwd: t.cwd,
+      callId: 'call-c',
+      action: 'open',
+      input: { targets: ['chart.png'], label: 'Final Chart' },
+    });
+    const pageA = join(t.cwd, 'site', 'a.html');
+    const revABefore = visualizeStateFor(SESSION).tabs.find((tab) => tab.id === 'v1').revision;
+    writeFileSync(pageA, '<h1>A revised</h1>');
+    t.watched.get(pageA)();
+    cards.push({
+      id: 'c3',
+      callId: 'call-c',
+      pending: false,
+      targets: ['chart.png'],
+      label: 'Final Chart',
+      tabId: 'v3',
+      at: openCAt,
+    });
+    for (const event of published.splice(0)) applyVisualizeEvent(event);
+
+    assert.deepEqual(ids(visualizeStateFor(SESSION)), ['v1', 'v2'], 'post-answer open stays held');
+    assert.equal(
+      visualizeStateFor(SESSION).tabs.find((tab) => tab.id === 'v1').revision,
+      revABefore,
+      'post-answer file edit does not reload mid-work'
+    );
+    assert.equal(visualizeHeldSince(SESSION), resumeStart);
+    assert.deepEqual([...(visualizeHeldCalls(SESSION) ?? [])], ['call-c']);
+    assert.deepEqual(
+      visualizeCardsShown(cards, visualizeHeldSince(SESSION), visualizeHeldCalls(SESSION)).map((c) => c.id),
+      ['c1', 'c2'],
+      'pre-wait cards stay shown while post-answer card waits'
+    );
+    for (const snapshot of [t.service.snapshot(), t.service.hostSnapshot()]) {
+      assert.deepEqual([snapshot[0].held, snapshot[0].heldSince, ids(snapshot[0])], [true, resumeStart, ['v1', 'v2']]);
+    }
+
+    // Turn ends: post-answer open and file edit are released.
+    mock.timers.tick(50);
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: false });
+    for (const event of published.splice(0)) applyVisualizeEvent(event);
+    assert.deepEqual(ids(visualizeStateFor(SESSION)), ['v1', 'v2', 'v3']);
+    assert.equal(visualizeStateFor(SESSION).active, 'v3');
+    assert.ok(visualizeStateFor(SESSION).tabs.find((tab) => tab.id === 'v1').revision > revABefore);
+    assert.equal(visualizeHeldSince(SESSION), null);
+    assert.deepEqual(
+      visualizeCardsShown(cards, visualizeHeldSince(SESSION), visualizeHeldCalls(SESSION)).map((c) => c.id),
+      ['c1', 'c2', 'c3']
+    );
+  } finally {
+    resyncVisualizeStates([]);
+    mock.timers.reset();
+    t.cleanup();
+  }
+});
+
+test('a pending approval releases held opens and file edits, and observeTurns follows wait and resume', async () => {
+  const t = setup();
+  try {
+    const ids = (state) => state.tabs.map((tab) => tab.id);
+    await t.run('open', { targets: ['site/a.html'] });
+    const revBefore = t.service.snapshot()[0].tabs[0].revision;
+    t.events.length = 0;
+    t.hostEvents.length = 0;
+
+    await t.service.observeTurns([{ id: SESSION, leadWorking: true }]);
+    await t.run('open', { targets: ['site/b.html'] });
+    const pageA = join(t.cwd, 'site', 'a.html');
+    writeFileSync(pageA, '<h1>A before approval</h1>');
+    t.watched.get(pageA)();
+    assert.equal(t.shown().length, 0);
+
+    // Pending non-question approval (awaitingApproval only) via roster.
+    await t.service.observeTurns([{ id: SESSION, leadWorking: true, awaitingApproval: true }]);
+    assert.equal(t.shown().length, 1);
+    assert.deepEqual([t.shown()[0].reveal, t.shown()[0].tab, ids(t.shown()[0].state)], [true, 'v2', ['v1', 'v2']]);
+    assert.ok(t.shown()[0].state.tabs[0].revision > revBefore, 'held file edit reloaded on wait release');
+    assert.equal(t.hostEvents.at(-1).held, undefined);
+    assert.deepEqual(ids(t.hostEvents.at(-1).state), ['v1', 'v2']);
+
+    // Duplicate waiting roster push is a no-op.
+    const countBefore = t.events.length;
+    await t.service.observeTurns([{ id: SESSION, leadWorking: true, awaitingApproval: true }]);
+    assert.equal(t.events.length, countBefore);
+
+    // User approves -> work after decision is held again until next wait or turn end.
+    await t.service.observeTurns([{ id: SESSION, leadWorking: true }]);
+    await t.run('open', { targets: ['chart.png'] });
+    assert.deepEqual(ids(t.service.snapshot()[0]), ['v1', 'v2']);
+    assert.equal(t.service.snapshot()[0].held, true);
+
+    await t.service.observeTurns([{ id: SESSION, leadWorking: false }]);
+    assert.deepEqual(ids(t.service.snapshot()[0]), ['v1', 'v2', 'v3']);
+    assert.equal(t.service.snapshot()[0].held, undefined);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("the user's tab pick and panel close are respected across wait release and resume", async () => {
+  const picture = heldPicture();
+  const t = setup({ thumbnailOffscreen: picture.take });
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.run('open', { targets: ['site/b.html'] });
+    t.events.length = 0;
+
+    // 1. User clicks v1 while the wait-release flush is in flight: v1 stays active and v3 is marked updated beside it.
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    await t.run('open', { content: { kind: 'svg', source: '<svg/>', title: 'Draft' } });
+    const waiting = t.service.observeTurnEdge({
+      id: SESSION,
+      leadWorking: true,
+      awaitingApproval: true,
+      awaitingQuestion: true,
+    });
+    await picture.asked;
+    await t.service.command({ sessionId: SESSION, tabId: 'v1', action: 'activate' });
+    picture.release();
+    await waiting;
+
+    const released = t.shown().at(-1);
+    assert.equal(released.reveal, undefined, 'does not reveal over user tab pick');
+    assert.equal(released.updated, 'v3');
+    assert.equal(released.state.active, 'v1');
+    assert.deepEqual(
+      released.state.tabs.map((tab) => tab.id),
+      ['v1', 'v2', 'v3']
+    );
+
+    // 2. User picks v2 while waiting, then answers; turn opens nothing further -> v2 stays active with no reveal (panel close respected).
+    await t.service.command({ sessionId: SESSION, tabId: 'v2', action: 'activate' });
+    t.events.length = 0;
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    // Force snapshot read so the hold is dirty even without opens, then wait with nothing opened.
+    assert.equal(t.service.snapshot()[0].held, true);
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true, awaitingApproval: true });
+    assert.equal(t.reveals().length, 0, 'no reveal when nothing was opened before wait');
+    assert.equal(t.shown().at(-1).state.active, 'v2', 'user pick stays active');
+
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: false });
+    assert.equal(t.reveals().length, 0, 'no reveal at turn end when nothing was opened');
+    assert.equal(t.service.snapshot()[0].active, 'v2');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('answering while a wait-release flush is in flight shows pre-wait tabs and holds post-answer opens', async () => {
+  const picture = heldPicture();
+  const t = setup({ thumbnailOffscreen: picture.take });
+  mock.timers.enable({ apis: ['Date'], now: 2_000 });
+  try {
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    await t.run('open', { targets: ['site/a.html'] });
+    mock.timers.tick(100);
+    const waiting = t.service.observeTurnEdge({
+      id: SESSION,
+      leadWorking: true,
+      awaitingApproval: true,
+      awaitingQuestion: true,
+    });
+    await picture.asked;
+    mock.timers.tick(100);
+    const resumeStart = Date.now();
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: true });
+    const opening = t.run('open', { targets: ['site/b.html'] });
+    await idle();
+
+    picture.release();
+    await waiting;
+    await opening;
+
+    const firstReveal = t.reveals();
+    assert.deepEqual(
+      firstReveal.map((event) => [event.held, event.heldSince, event.tab, event.state.tabs.map((tab) => tab.id)]),
+      [[true, resumeStart, 'v1', ['v1']]],
+      'pre-wait tab reveals while session stays held for post-answer work'
+    );
+    assert.deepEqual(
+      t.service.snapshot()[0].tabs.map((tab) => tab.id),
+      ['v1']
+    );
+
+    await t.service.observeTurnEdge({ id: SESSION, leadWorking: false });
+    const final = t.reveals().at(-1);
+    assert.equal(final.held, undefined);
+    assert.deepEqual([final.tab, final.state.tabs.map((tab) => tab.id)], ['v2', ['v1', 'v2']]);
+  } finally {
+    mock.timers.reset();
+    t.cleanup();
+  }
+});
