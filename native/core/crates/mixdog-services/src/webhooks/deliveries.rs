@@ -34,7 +34,9 @@ pub fn headers_summary(headers: &Headers) -> Value {
     if let Some(id) = extract_delivery_id(headers) {
         summary.insert("delivery_id".into(), id.into());
     }
-    let signed = ["x-hub-signature-256", "x-signature-256", "stripe-signature", "sentry-hook-signature", super::signature::TELEGRAM_TOKEN_HEADER].into_iter().any(|h| non_empty(h).is_some());
+    let signed = ["x-hub-signature-256", "x-signature-256", "stripe-signature", "sentry-hook-signature", super::signature::TELEGRAM_TOKEN_HEADER]
+        .into_iter()
+        .any(|h| non_empty(h).is_some());
     summary.insert("signature_present".into(), signed.into());
     if let Some(ct) = non_empty("content-type") {
         summary.insert("content_type".into(), ct.clone().into());

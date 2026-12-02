@@ -367,10 +367,23 @@ impl WebhookService {
         self.process(&name, headers, raw_body).await
     }
 
-    fn verify(&self, name: &str, endpoint: &Endpoint, in_table: bool, secret: Option<&str>, body: &[u8], headers: &Headers) -> Result<(), HttpReply> {
+    fn parser_of(&self, name: &str, endpoint: &Endpoint) -> Option<String> {
         let config = self.config.read().unwrap();
-        let parser = endpoint.parser.clone().or_else(|| config.endpoints.get(name).and_then(|e| e.parser.clone()));
-        let parser = parser.as_deref().filter(|p| !p.is_empty());
+        endpoint.parser.clone().or_else(|| config.endpoints.get(name).and_then(|e| e.parser.clone())).filter(|p| !p.is_empty())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify(
+        &self,
+        name: &str,
+        endpoint: &Endpoint,
+        parser: Option<&str>,
+        in_table: bool,
+        secret: Option<&str>,
+        body: &[u8],
+        headers: &Headers,
+    ) -> Result<(), HttpReply> {
+        let config = self.config.read().unwrap();
         if let Some(secret) = secret {
             let Some(sig) = extract_signature(headers, parser) else {
                 mixdog_rt::node_stderr!("mixdog webhook: {name}: rejected — no signature header found");
@@ -444,14 +457,15 @@ impl WebhookService {
             mixdog_rt::node_stderr!("mixdog webhook: rejected: disabled endpoint {name}");
             return Ok(HttpReply::error(404, "disabled endpoint"));
         }
-        let secret = self
-            .store
-            .read_secret(name)
-            .await
-            .map_err(Failure::Internal)?
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.config.read().unwrap().secret.clone().filter(|s| !s.is_empty()));
-        if let Err(reply) = self.verify(name, &endpoint, in_table, secret.as_deref(), raw_body, headers) {
+        let parser = self.parser_of(name, &endpoint);
+        let own_secret = self.store.read_secret(name).await.map_err(Failure::Internal)?.filter(|s| !s.is_empty());
+        // Telegram is handed its token in the clear at registration, so the secret the HMAC endpoints share
+        // never stands in for it.
+        let secret = match parser.as_deref() {
+            Some("telegram") => own_secret,
+            _ => own_secret.or_else(|| self.config.read().unwrap().secret.clone().filter(|s| !s.is_empty())),
+        };
+        if let Err(reply) = self.verify(name, &endpoint, parser.as_deref(), in_table, secret.as_deref(), raw_body, headers) {
             return Ok(reply);
         }
         if let Some(agree) = test_probe(headers, raw_body) {

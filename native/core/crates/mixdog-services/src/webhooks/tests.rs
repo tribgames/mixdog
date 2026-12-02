@@ -142,6 +142,19 @@ async fn a_telegram_update_is_admitted_by_its_secret_token_and_runs_once() {
     assert_eq!(f.dispatched.0.lock().unwrap().len(), 2);
 }
 
+/// The shared secret signs the HMAC endpoints; a Telegram endpoint without a secret of its own is refused
+/// instead of admitting that shared value as its token.
+#[tokio::test]
+async fn a_telegram_endpoint_without_its_own_secret_does_not_accept_the_shared_one() {
+    let f = fx(WebhookConfig { secret: Some("shared".into()), ..Default::default() });
+    f.store.endpoints.lock().unwrap().insert("hook".into(), Endpoint { parser: Some("telegram".into()), ..Default::default() });
+    f.store.secrets.lock().unwrap().remove("hook");
+    let token = headers(&[JSON_CT, ("x-telegram-bot-api-secret-token", "shared")]);
+    let reply = f.svc.handle_post("/webhook/hook", &token, br#"{"update_id":7}"#).await;
+    assert_eq!(reply.status, 401);
+    assert!(f.dispatched.0.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn bad_or_missing_signature_is_403_and_unsigned_table_endpoint_401() {
     let f = fx(WebhookConfig::default());
