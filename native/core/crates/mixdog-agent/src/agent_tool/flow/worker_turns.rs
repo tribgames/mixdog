@@ -90,9 +90,19 @@ struct Current {
     queued: Option<(QueuedFollowup, String)>,
 }
 
+/// A turn whose row settled at its ending, with the follow-up job it carried, settled once the turn has.
+struct Ending {
+    turn_id: String,
+    queued: (QueuedFollowup, String),
+    agent: String,
+    stalled: bool,
+    cancelled: bool,
+}
+
 #[derive(Default)]
 struct OwnerState {
     current: Option<Current>,
+    ending: Option<Ending>,
     /// Submission id → the job it submits.
     claims: HashMap<String, Option<Arc<JobHandle>>>,
     /// Follow-ups queued behind an in-flight turn, waiting in case they start as their own later turn.
@@ -359,7 +369,7 @@ impl WorkerTurns {
         (self.inner.changed)();
     }
 
-    fn turn_settled(&self, owner: &Owner, outcome: TurnOutcome) {
+    fn turn_ending(&self, owner: &Owner, outcome: &TurnOutcome) {
         let (job, queued) = {
             let mut state = owner.state();
             match state.current.take() {
@@ -374,10 +384,17 @@ impl WorkerTurns {
         let queued_cancelled =
             queued.as_ref().is_some_and(|(followup, task_id)| followup.board.get(task_id, &Scope::default()).is_some_and(|s| s.status == "cancelled"));
         let (status, stalled, compact_failed) =
-            if queued_cancelled { (FinalStatus::Cancelled, false, false) } else { settled_turn_status(&outcome, &agent, job.as_deref()) };
+            if queued_cancelled { (FinalStatus::Cancelled, false, false) } else { settled_turn_status(outcome, &agent, job.as_deref()) };
         self.settle_row(&owner.session_id, status, stalled, compact_failed, job.as_deref());
-        if let Some((followup, task_id)) = queued {
-            settle_queued_job(&followup, &task_id, &outcome, &agent, stalled, queued_cancelled);
+        if let Some(queued) = queued {
+            owner.state().ending = Some(Ending { turn_id: outcome.turn_id.clone(), queued, agent, stalled, cancelled: queued_cancelled });
+        }
+    }
+
+    fn turn_settled(&self, owner: &Owner, outcome: TurnOutcome) {
+        let ending = owner.state().ending.take_if(|ending| ending.turn_id == outcome.turn_id);
+        if let Some(Ending { queued: (followup, task_id), agent, stalled, cancelled, .. }) = ending {
+            settle_queued_job(&followup, &task_id, &outcome, &agent, stalled, cancelled);
         }
     }
 
@@ -498,6 +515,12 @@ impl TurnListener for OwnerListener {
     fn turn_started(&self, start: TurnStart) {
         if let Some(inner) = self.turns.upgrade() {
             WorkerTurns { inner }.turn_started(&self.owner, start);
+        }
+    }
+
+    fn turn_ending(&self, outcome: &TurnOutcome) {
+        if let Some(inner) = self.turns.upgrade() {
+            WorkerTurns { inner }.turn_ending(&self.owner, outcome);
         }
     }
 

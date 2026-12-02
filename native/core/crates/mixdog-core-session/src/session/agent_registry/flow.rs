@@ -897,6 +897,61 @@ mod tests {
         assert_eq!(heard.0.lock().unwrap().len(), 2, "no longer observed");
         assert!(directory.observe_session_turns("sess_elsewhere", heard).is_none());
     }
+
+    /// A worker's row takes its turn's final status while the session still holds the run: a pool listing that reads the
+    /// run over never reads the row still `running`, which it would list as unknown.
+    #[tokio::test(start_paused = true)]
+    async fn a_workers_row_takes_its_final_status_before_its_run_reads_over() {
+        use crate::eventually_on;
+        use crate::session::tests::idle;
+        use crate::session::tests::start_thread;
+        use crate::session::tests::turn;
+        use mixdog_agent::agent_tool::flow::worker_turns::WorkerTurns;
+
+        struct Rows {
+            directory: Arc<SessionDirectory>,
+            /// Each status written, and whether the session held a live run then.
+            written: Mutex<Vec<(String, bool)>>,
+        }
+        impl WorkerRows for Rows {
+            fn upsert(&self, session_id: &str, _: Option<&str>, update: RowUpdate) {
+                let live = self.directory.handle(&mixdog_core_api::ids::ThreadId::from(session_id)).is_some_and(|handle| handle.controller_live());
+                self.written.lock().unwrap().push((update.status.unwrap_or_default(), live));
+            }
+        }
+        struct Names;
+        impl SessionNames for Names {
+            fn tag_for_session(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn agent(&self, _: &str) -> Option<String> {
+                None
+            }
+        }
+        struct Now;
+        impl mixdog_agent::env::Clock for Now {
+            fn now_ms(&self) -> i64 {
+                1
+            }
+        }
+
+        let rig = crate::session::testing::Rig::new();
+        rig.set_script(Arc::new(|_run| {
+            Box::pin(async move {
+                let result = mixdog_agent::agent_tool::flow::seams::TurnResult { content: "done".into(), iterations: 1, ..Default::default() };
+                crate::session::RunOutcome::Completed(Box::new(result))
+            })
+        }));
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        let handle = start_thread(&directory).await;
+        let rows = Arc::new(Rows { directory: directory.clone(), written: Mutex::default() });
+        let turns = WorkerTurns::new(directory.clone(), rows.clone(), Arc::new(Names), Arc::new(Now), Arc::new(|| {}));
+        assert!(turns.observe(handle.id.as_str()));
+        turn(&handle, "go", "op-1").await;
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+        let settled: Vec<(String, bool)> = rows.written.lock().unwrap().iter().filter(|(status, _)| status != "running").cloned().collect();
+        assert_eq!(settled, [("idle".to_owned(), true)]);
+    }
     /// A completion handed to a worker reaches its queue; a closed owner takes none.
     #[tokio::test(start_paused = true)]
     async fn a_completion_reaches_the_session_queue() {

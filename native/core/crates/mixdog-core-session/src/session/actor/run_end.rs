@@ -73,6 +73,37 @@ impl SessionActor {
         slot.shown.send_replace(true);
         // The turn's terminal save writes the books still waiting, before its end.
         self.save_usage();
+        // `onTurnSettled`: the run host's final result as it is, for a finished turn only.
+        let turn_outcome = TurnOutcome {
+            turn_id: turn.as_str().to_owned(),
+            done: matches!(outcome, RunOutcome::Completed(_)),
+            result: match &outcome {
+                RunOutcome::Completed(result) => Some((**result).clone()),
+                _ => None,
+            },
+            stalled: matches!(&outcome, RunOutcome::Failed(error) if mixdog_agent::agent_tool::watchdog::is_watchdog_abort(&error.message)),
+            compact_failed: matches!(
+                &outcome,
+                RunOutcome::Failed(error)
+                    if error.data.get("failureReason").and_then(Value::as_str)
+                        == Some(mixdog_agent::agent_tool::flow::worker_turns::COMPACT_FAILED_FAILURE)
+            ),
+        };
+        // A worker's turn hears the final result first (`onTerminalResult`), then its outcome.
+        // The outcome follows once the turn settled, as `askSession` returns after `runTurn`.
+        if let Some((terminal, done)) = slot.agent {
+            if let (Some(terminal), RunOutcome::Completed(result)) = (terminal, &outcome) {
+                terminal(result);
+            }
+            self.agent_done.push((done, outcome.clone()));
+        }
+        for done in slot.joined {
+            self.agent_done.push((done, outcome.clone()));
+        }
+        // The worker row's final status lands while the run still reads live: no listing sees the run gone and the row running.
+        for listener in self.cell.turn_listeners() {
+            listener.turn_ending(&turn_outcome);
+        }
         self.cell.publish_run(None);
         // askSession's `_evictTerminalSessionRuntime`, once the turn has unwound.
         self.cell.progress.send_modify(|progress| progress.evict_terminal());
@@ -157,35 +188,8 @@ impl SessionActor {
                 RunOutcome::Interrupted => {}
             }
         }
-        // `onTurnSettled`: the run host's final result as it is, for a finished turn only.
-        let settled = TurnOutcome {
-            turn_id: turn.as_str().to_owned(),
-            done: matches!(outcome, RunOutcome::Completed(_)),
-            result: match &outcome {
-                RunOutcome::Completed(result) => Some((**result).clone()),
-                _ => None,
-            },
-            stalled: matches!(&outcome, RunOutcome::Failed(error) if mixdog_agent::agent_tool::watchdog::is_watchdog_abort(&error.message)),
-            compact_failed: matches!(
-                &outcome,
-                RunOutcome::Failed(error)
-                    if error.data.get("failureReason").and_then(Value::as_str)
-                        == Some(mixdog_agent::agent_tool::flow::worker_turns::COMPACT_FAILED_FAILURE)
-            ),
-        };
-        // A worker's turn hears the final result first (`onTerminalResult`), then its outcome.
-        // The outcome follows once the turn settled, as `askSession` returns after `runTurn`.
-        if let Some((terminal, done)) = slot.agent {
-            if let (Some(terminal), RunOutcome::Completed(result)) = (terminal, &outcome) {
-                terminal(result);
-            }
-            self.agent_done.push((done, outcome.clone()));
-        }
-        for done in slot.joined {
-            self.agent_done.push((done, outcome.clone()));
-        }
         for listener in self.cell.turn_listeners() {
-            listener.turn_settled(settled.clone());
+            listener.turn_settled(turn_outcome.clone());
         }
         let at = self.deps.clock.now_ms();
         let resolution = match outcome {

@@ -2755,7 +2755,7 @@ impl super::TurnStarts for AgentRegistry {
 
     /// `turn-settle.mjs:105`: a Lead's settled turn marks its pool row idle. A worker's row takes the turn's end here,
     /// where the session itself ends it: the pool lists an outcome by its row's finish, whether or not a listener that
-    /// saw the turn start settles the row after it.
+    /// saw the turn start settled the row at its ending.
     fn turn_settled(&self, thread: &ThreadId) {
         let id = thread.as_str();
         {

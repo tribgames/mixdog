@@ -181,7 +181,7 @@ impl PoolLive for DirectoryPoolLive {
             record.insert("lastTransportAt".into(), json!(if snapshot.waiting_for_transport { 0 } else { snapshot.model_request_started_at }));
         }
         record.insert("taskWaits".into(), json!(u32::from(live.task_waiting)));
-        Some(RuntimeEntry { liveness: record, controller_live: handle.controller_live() })
+        Some(RuntimeEntry { liveness: record, controller_live: handle.controller_live(), run_held: handle.run_held() })
     }
 
     fn ledger_tokens(&self, groups: &[(String, Vec<String>)]) -> HashMap<String, String> {

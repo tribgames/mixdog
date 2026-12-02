@@ -314,7 +314,9 @@ impl Turns {
         let claim = self.turns.claim("sess_w1", job);
         let listener = lock(&self.probe.listener).clone().expect("the session is observed");
         listener.turn_started(TurnStart { turn_id: "turn-1".into(), started_at_ms: START, submission_ids: vec![claim.submission_id.clone()] });
-        listener.turn_settled(TurnOutcome { turn_id: "turn-1".into(), ..outcome });
+        let outcome = TurnOutcome { turn_id: "turn-1".into(), ..outcome };
+        listener.turn_ending(&outcome);
+        listener.turn_settled(outcome);
         claim.release(FinalStatus::Idle);
         std::mem::take(&mut *lock(&self.probe.rows))
     }
@@ -1621,6 +1623,10 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
     let job1 = watched(&board, "task_1");
     let claim1 = turns.claim("sess_w1", Some(job1));
     let listener = lock(&probe.listener).clone().expect("observed");
+    let end = |outcome: TurnOutcome| {
+        listener.turn_ending(&outcome);
+        listener.turn_settled(outcome);
+    };
     listener.turn_started(TurnStart { turn_id: "turn-1".into(), started_at_ms: START, submission_ids: vec![claim1.submission_id.clone()] });
 
     // While turn 1 is busy, a follow-up is queued and watched.
@@ -1643,7 +1649,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
     watch.commit();
 
     // Turn 1 finishes without absorbing the follow-up.
-    listener.turn_settled(TurnOutcome {
+    end(TurnOutcome {
         turn_id: "turn-1".into(),
         done: true,
         result: Some(TurnResult { content: "first answer".into(), iterations: 1, ..TurnResult::default() }),
@@ -1654,7 +1660,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
 
     // Turn 2 drains the queued follow-up as its own unclaimed turn (submission id not in claims).
     listener.turn_started(TurnStart { turn_id: "turn-2".into(), started_at_ms: START + 1000, submission_ids: vec!["agent-message-queued".into()] });
-    listener.turn_settled(TurnOutcome {
+    end(TurnOutcome {
         turn_id: "turn-2".into(),
         done: true,
         result: Some(TurnResult { content: "queued follow-up answer".into(), iterations: 1, ..TurnResult::default() }),
@@ -1689,7 +1695,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
     let job3 = watched(&board, "task_3");
     let claim3 = turns.claim("sess_w1", Some(job3));
     listener.turn_started(TurnStart { turn_id: "turn-3".into(), started_at_ms: START + 2000, submission_ids: vec![claim3.submission_id.clone()] });
-    listener.turn_settled(TurnOutcome {
+    end(TurnOutcome {
         turn_id: "turn-3".into(),
         done: true,
         result: Some(TurnResult { content: "claimed turn".into(), iterations: 1, ..TurnResult::default() }),

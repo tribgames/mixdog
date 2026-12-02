@@ -271,6 +271,9 @@ pub struct TurnOutcome {
 
 pub trait TurnListener: Send + Sync {
     fn turn_started(&self, start: TurnStart);
+    /// The turn's outcome while its session still holds the run, before [`Self::turn_settled`]: what the run's end must not
+    /// be read without (a worker row's final status) is written here.
+    fn turn_ending(&self, _outcome: &TurnOutcome) {}
     fn turn_settled(&self, outcome: TurnOutcome);
 }
 

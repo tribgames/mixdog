@@ -139,6 +139,8 @@ pub struct SettleFix {
 pub struct RuntimeEntry {
     pub liveness: Row,
     pub controller_live: bool,
+    /// The session still holds its turn's run, aborted or not: the turn has not been settled.
+    pub run_held: bool,
 }
 
 impl RuntimeEntry {
@@ -512,7 +514,11 @@ impl Assembly<'_> {
         let life = lifecycle(row);
         let declared_working = status_is(&WORKING, if life.is_empty() { "running" } else { &life }) || status_is(&QUEUED, &life);
         let cancel = effective_cancel(row, session);
-        let working = cancel.is_none() && self.running.contains(&session_id);
+        // A run counts as running only while its drive lasts; the session holds it from before the drive starts until it
+        // has settled the row. A turn its session still holds is working, not a worker nothing runs.
+        let working = cancel.is_none()
+            && (self.running.contains(&session_id)
+                || (declared_working && self.live.runtime_entry(&session_id).is_some_and(|entry| entry.run_held || entry.in_flight())));
         let request_route = working.then(|| self.live.request_route(&session_id)).flatten();
         let live_queue = (working && request_route.is_none())
             .then(|| self.live.runtime_entry(&session_id))

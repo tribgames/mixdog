@@ -314,6 +314,11 @@ impl SessionHandle {
         self.cell.run.load().as_ref().is_some_and(|run| !run.cancel.is_aborted())
     }
 
+    /// A turn's run is published, aborted or not: the session has not settled that turn yet.
+    pub fn run_held(&self) -> bool {
+        self.cell.run.load().is_some()
+    }
+
     /// The session's "Allow for this session" grants (`SessionGate`'s `session_grants`).
     pub fn grants(&self) -> Arc<mixdog_tools::policy::SessionGrants> {
         self.cell.grants.clone()
