@@ -1284,7 +1284,8 @@
      "source": "native/core/crates/mixdog-services/src/voice/service.rs",
      "fields": [
       "/data",
-      "/mimeType"
+      "/mimeType",
+      "/projectPath"
      ]
     }
    },
@@ -3577,7 +3578,8 @@
     "request transfer/serverDownload/begin /downloadsDir",
     "request transfer/serverDownload/begin /root",
     "request transfer/serverDownload/begin /rel",
-    "request transfer/serverDownload/check /path"
+    "request transfer/serverDownload/check /path",
+    "request voice/transcribeAudio /input/projectPath"
    ]
   },
   {

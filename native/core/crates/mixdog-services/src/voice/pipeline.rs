@@ -11,6 +11,7 @@ use mixdog_rt::{DurabilityIo, Scope, Scoped};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use super::cleanup::clean_transcript;
 use super::language::{detect_device_language, normalize_whisper_language};
 use super::runtime::{RuntimeManifest, VoiceRuntime, VoiceRuntimeInfo, resolve_voice_runtime, voice_runtime_info};
 use super::single_flight::SingleFlight;
@@ -94,7 +95,7 @@ pub trait AudioTools: Send + Sync {
 pub trait WhisperEngine: Send + Sync {
     /// Resolves when a server matching `contract` is bound and has loaded its model.
     async fn ensure_ready(&self, contract: &ServerContract) -> Result<(), VoiceError>;
-    async fn transcribe(&self, wav: &Path, language: Option<&str>) -> Result<String, VoiceError>;
+    async fn transcribe(&self, wav: &Path, language: Option<&str>, prompt: Option<&str>) -> Result<String, VoiceError>;
 }
 
 /// Live `voice` config section.
@@ -247,7 +248,7 @@ impl VoicePipeline {
         cancel: &CancellationToken,
     ) -> Result<Option<String>, VoiceError> {
         self.bind_session(session_id, attachment_id);
-        self.transcribe_inner(audio, Some(attachment_id), Some(session_id), cancel).await
+        self.transcribe_inner(audio, Some(attachment_id), Some(session_id), None, cancel).await
     }
 
     fn evict_cached<'a>(&self, ids: impl IntoIterator<Item = &'a str> + Clone) {
@@ -382,7 +383,18 @@ impl VoicePipeline {
     /// attachment share one run, and the run (and its whisper request) is cancelled when the last
     /// of them has left.
     pub async fn transcribe(self: &Arc<Self>, audio: &Path, attachment_id: Option<&str>, cancel: &CancellationToken) -> Result<Option<String>, VoiceError> {
-        self.transcribe_inner(audio, attachment_id, None, cancel).await
+        self.transcribe_inner(audio, attachment_id, None, None, cancel).await
+    }
+
+    /// Transcribes `audio` with an optional Whisper `initial_prompt` vocabulary hint.
+    pub async fn transcribe_with_prompt(
+        self: &Arc<Self>,
+        audio: &Path,
+        attachment_id: Option<&str>,
+        prompt: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, VoiceError> {
+        self.transcribe_inner(audio, attachment_id, None, prompt, cancel).await
     }
 
     async fn transcribe_inner(
@@ -390,15 +402,22 @@ impl VoicePipeline {
         audio: &Path,
         attachment_id: Option<&str>,
         session_id: Option<&str>,
+        prompt: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, VoiceError> {
-        match Scope::new().cancel(cancel).run(self.transcribe_gated(audio, attachment_id, session_id)).await {
+        match Scope::new().cancel(cancel).run(self.transcribe_gated(audio, attachment_id, session_id, prompt)).await {
             Scoped::Done(result) => result,
             Scoped::Cancelled | Scoped::DeadlineExceeded => Err(VoiceError("transcribe: cancelled".into())),
         }
     }
 
-    async fn transcribe_gated(self: &Arc<Self>, audio: &Path, attachment_id: Option<&str>, session_id: Option<&str>) -> Result<Option<String>, VoiceError> {
+    async fn transcribe_gated(
+        self: &Arc<Self>,
+        audio: &Path,
+        attachment_id: Option<&str>,
+        session_id: Option<&str>,
+        prompt: Option<&str>,
+    ) -> Result<Option<String>, VoiceError> {
         let run_guard = attachment_id.map(|id| RunGuard::begin(self, id));
         let settings = self.settings();
         let max_bytes = settings.max_file_size_mb * 1024.0 * 1024.0;
@@ -416,35 +435,42 @@ impl VoicePipeline {
         {
             return Ok(None);
         }
+        let prompt = prompt.map(str::to_owned);
         let Some((id, run_guard)) = attachment_id.zip(run_guard) else {
-            return Arc::clone(self).transcribe_uncached(audio.to_owned(), None, None).await;
+            return Arc::clone(self).transcribe_uncached(audio.to_owned(), None, None, prompt).await;
         };
         if let Some(text) = self.transcripts.lock().unwrap().get(id).cloned() {
             return Ok(Some(text));
         }
         let (this, audio, session) = (Arc::clone(self), audio.to_owned(), session_id.map(str::to_owned));
-        self.transcribing.run(id, move || this.transcribe_uncached(audio, Some(run_guard), session)).await
+        self.transcribing.run(id, move || this.transcribe_uncached(audio, Some(run_guard), session, prompt)).await
     }
 
-    async fn transcribe_uncached(self: Arc<Self>, audio: PathBuf, run: Option<RunGuard>, session_id: Option<String>) -> Result<Option<String>, VoiceError> {
+    async fn transcribe_uncached(
+        self: Arc<Self>,
+        audio: PathBuf,
+        run: Option<RunGuard>,
+        session_id: Option<String>,
+        prompt: Option<String>,
+    ) -> Result<Option<String>, VoiceError> {
         let session_id = session_id.as_deref();
         let settings = self.settings();
         let (runtime, contract) = self.contract(&settings).await?;
         let language = self.language(&settings);
         let wav = self.ensure_wav(&audio, run.as_ref(), session_id, &runtime, &settings).await?;
         self.engine.ensure_ready(&contract).await?;
-        let text = self.engine.transcribe(&wav, Some(&language)).await?;
-        let text = mixdog_js::js_trim(&text);
+        let text = self.engine.transcribe(&wav, Some(&language), prompt.as_deref()).await?;
+        let text = clean_transcript(&text);
         if text.is_empty() {
             return Ok(None);
         }
         if let Some(run) = &run {
             let state = self.attachments.lock().unwrap();
             if state.can_cache(&run.attachment_id, session_id, run.run_id) {
-                self.transcripts.lock().unwrap().insert(run.attachment_id.clone(), text.to_owned());
+                self.transcripts.lock().unwrap().insert(run.attachment_id.clone(), text.clone());
             }
         }
-        Ok(Some(text.to_owned()))
+        Ok(Some(text))
     }
 
     async fn ensure_wav(
@@ -549,6 +575,7 @@ pub(crate) mod tests {
         pub ready: AtomicUsize,
         pub runs: AtomicUsize,
         pub text: String,
+        pub last_prompt: Mutex<Option<String>>,
     }
 
     #[async_trait]
@@ -557,9 +584,10 @@ pub(crate) mod tests {
             self.ready.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        async fn transcribe(&self, wav: &Path, _: Option<&str>) -> Result<String, VoiceError> {
+        async fn transcribe(&self, wav: &Path, _: Option<&str>, prompt: Option<&str>) -> Result<String, VoiceError> {
             assert!(std::fs::metadata(wav).unwrap().len() > 46, "the onset pad is in the wav");
             self.runs.fetch_add(1, Ordering::SeqCst);
+            *self.last_prompt.lock().unwrap() = prompt.map(str::to_owned);
             Ok(self.text.clone())
         }
     }
@@ -646,7 +674,7 @@ pub(crate) mod tests {
         async fn ensure_ready(&self, _: &ServerContract) -> Result<(), VoiceError> {
             Ok(())
         }
-        async fn transcribe(&self, _: &Path, _: Option<&str>) -> Result<String, VoiceError> {
+        async fn transcribe(&self, _: &Path, _: Option<&str>, _: Option<&str>) -> Result<String, VoiceError> {
             self.runs.fetch_add(1, Ordering::SeqCst);
             self.gate.notified().await;
             Ok("after".into())
@@ -784,7 +812,7 @@ pub(crate) mod tests {
             async fn ensure_ready(&self, _: &ServerContract) -> Result<(), VoiceError> {
                 Ok(())
             }
-            async fn transcribe(&self, _: &Path, _: Option<&str>) -> Result<String, VoiceError> {
+            async fn transcribe(&self, _: &Path, _: Option<&str>, _: Option<&str>) -> Result<String, VoiceError> {
                 if self.gate_transcribe {
                     self.entered.notify_one();
                     self.release.notified().await;
@@ -921,5 +949,30 @@ pub(crate) mod tests {
         assert_eq!(task5.await.unwrap().unwrap().as_deref(), Some("transcribed text"));
         assert_eq!(p5.cache_counts(), (0, 0), "bind_session + transcribe + mid-flight forget_session must not leak");
         assert!(p5.attachments.lock().unwrap().in_flight.is_empty());
+    }
+
+    /// Defect caught: pipeline drops the vocabulary prompt, deletes a take for its text alone (hint words, a short
+    /// thanks), or fails to collapse repeat loops.
+    #[tokio::test]
+    async fn pipeline_forwards_prompt_and_cleans_hallucinated_output() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path());
+        let audio = dir.path().join("a.ogg");
+        std::fs::write(&audio, b"audio").unwrap();
+
+        let (p, _, engine) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "TypeScript, Mixdog.".into(), ..Default::default() });
+        let out = p.transcribe_with_prompt(&audio, None, Some("TypeScript, Mixdog."), &CancellationToken::new()).await.unwrap();
+        assert_eq!(out.as_deref(), Some("TypeScript, Mixdog."));
+        assert_eq!(engine.last_prompt.lock().unwrap().as_deref(), Some("TypeScript, Mixdog."));
+
+        // A real short take that passed the engine's segment gate must not be deleted by text alone.
+        let (p, _, _) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "감사합니다.".into(), ..Default::default() });
+        let out = p.transcribe_with_prompt(&audio, None, None, &CancellationToken::new()).await.unwrap();
+        assert_eq!(out.as_deref(), Some("감사합니다."));
+
+        let (p, _, _) =
+            pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "빌드 돌려줘. 빌드 돌려줘. 빌드 돌려줘.".into(), ..Default::default() });
+        let out = p.transcribe_with_prompt(&audio, None, None, &CancellationToken::new()).await.unwrap();
+        assert_eq!(out.as_deref(), Some("빌드 돌려줘."));
     }
 }

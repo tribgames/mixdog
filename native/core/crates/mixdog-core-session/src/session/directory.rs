@@ -2536,6 +2536,16 @@ impl SessionDirectory {
         super::reads::history_items(&self.inner.deps, id).await
     }
 
+    /// The newest `rows` stored transcript records of a thread, oldest first.
+    pub async fn transcript_tail_items(&self, id: &ThreadId, rows: usize) -> Result<Vec<mixdog_protocol::ThreadItem>, CoreError> {
+        if rows == 0 {
+            return Ok(Vec::new());
+        }
+        let deps = &self.inner.deps;
+        let (history, _) = super::reads::history_tail(&deps.store, &deps.transcript, deps.lanes, id, rows).await?;
+        Ok(history.rows.into_iter().map(|(item, _)| item).collect())
+    }
+
     /// `rt.pendingCompactSessionIds.add(id)` of the `session` tool's compact: the loaded thread compacts
     /// when its turn settles (once, whatever the turn's outcome). A thread that is not loaded has no turn to wait for.
     pub fn schedule_compact_after_turn(&self, id: &ThreadId) -> Result<(), CoreError> {

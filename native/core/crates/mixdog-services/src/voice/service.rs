@@ -12,6 +12,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::pipeline::VoicePipeline;
+use super::prompt::{PromptContext, build_prompt_hint};
 use super::setup::{ProgressHint, VoiceSetup};
 use crate::lane::{io_on_lane, on_lane};
 
@@ -23,10 +24,26 @@ pub trait ProgressHints: Send + Sync {
     fn hint_for(&self, thread: &ThreadId) -> Arc<dyn ProgressHint>;
 }
 
+/// Session facts used to bias Whisper toward project, title, active files, and recent terms.
+#[async_trait]
+pub trait SessionPromptSource: Send + Sync {
+    async fn prompt_context(&self, thread: &ThreadId) -> PromptContext;
+}
+
+struct NoPromptSource;
+
+#[async_trait]
+impl SessionPromptSource for NoPromptSource {
+    async fn prompt_context(&self, _thread: &ThreadId) -> PromptContext {
+        PromptContext::default()
+    }
+}
+
 pub struct VoiceService {
     pipeline: Arc<VoicePipeline>,
     setup: Arc<VoiceSetup>,
     hints: Arc<dyn ProgressHints>,
+    prompt_source: Arc<dyn SessionPromptSource>,
 }
 
 /// `Buffer.from(data, 'base64')` (`media.mjs`), as probed on Node: the string is read as UTF-16 code units cut to their low
@@ -106,7 +123,10 @@ impl DomainService for VoiceService {
                 status["result"] = result.to_json();
                 status
             }
-            "voice/transcribeAudio" => self.transcribe_audio(req.params.get("input").unwrap_or(&Value::Null), &req.ctx.cancel).await?,
+            "voice/transcribeAudio" => {
+                let thread = req.params.get("threadId").and_then(Value::as_str);
+                self.transcribe_audio(req.params.get("input").unwrap_or(&Value::Null), thread, &req.ctx.cancel).await?
+            }
             "voice/prepareTranscription" if !self.pipeline.settings().enabled => {
                 serde_json::json!({"ready": false, "reason": VOICE_DISABLED})
             }
@@ -176,14 +196,88 @@ mod tests {
         assert_eq!(audio_extension("audio/mp4"), "m4a");
         assert_eq!(audio_extension("audio/webm"), "webm");
     }
+
+    /// Defect caught: `voice/transcribeAudio` ignores `threadId` or `projectPath` and drops session vocabulary hints.
+    #[tokio::test]
+    async fn transcribe_audio_builds_and_forwards_session_prompt_hint() {
+        use super::super::pipeline::tests::{FakeEngine, FakeTools, Fixed, install, manifest};
+        use super::super::setup::{Missing, VoiceEnabledStore, VoiceInstaller};
+
+        struct FixedPrompt(PromptContext);
+        #[async_trait]
+        impl SessionPromptSource for FixedPrompt {
+            async fn prompt_context(&self, thread: &ThreadId) -> PromptContext {
+                assert_eq!(thread.as_str(), "sess-42");
+                self.0.clone()
+            }
+        }
+        struct NoHints;
+        impl ProgressHints for NoHints {
+            fn hint_for(&self, _: &ThreadId) -> Arc<dyn ProgressHint> {
+                struct Silent;
+                #[async_trait]
+                impl ProgressHint for Silent {
+                    fn show(&self, _: String, _: Option<u8>) {}
+                    async fn clear(&self) {}
+                }
+                Arc::new(Silent)
+            }
+        }
+        struct Enabled;
+        #[async_trait]
+        impl VoiceEnabledStore for Enabled {
+            async fn write_enabled(&self, _: bool, _: &(dyn Fn() -> bool + Send + Sync)) -> Result<bool, String> {
+                Ok(true)
+            }
+        }
+        struct NoInstall;
+        #[async_trait]
+        impl VoiceInstaller for NoInstall {
+            async fn install(&self, _: Missing, _: Option<crate::model_install::ProgressSink>) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path());
+        let engine = Arc::new(FakeEngine { text: "VoicePipeline 확인해줘".into(), ..Default::default() });
+        let pipeline = Arc::new(VoicePipeline::new(
+            dir.path().to_owned(),
+            manifest(),
+            Arc::new(Fixed(serde_json::json!({"enabled": true}))),
+            engine.clone(),
+            Arc::new(FakeTools::default()),
+            mixdog_rt::testing::tokens().durability_io,
+        ));
+        let setup = Arc::new(VoiceSetup::new(pipeline.clone(), Arc::new(Enabled), Arc::new(NoInstall)));
+        let service = VoiceService::new(pipeline, setup, Arc::new(NoHints)).with_prompt_source(Arc::new(FixedPrompt(PromptContext {
+            project_path: Some("/repo/mixdog-voice".into()),
+            session_title: Some("Whisper 정확도".into()),
+            recent_files: vec!["src/voice/whisper_server.rs".into()],
+            recent_texts: vec!["`VoicePipeline`에서 beam_size 확인".into()],
+        })));
+
+        let reply =
+            service.transcribe_audio(&serde_json::json!({"data": "YWJj", "mimeType": "audio/webm"}), Some("sess-42"), &CancellationToken::new()).await.unwrap();
+        assert_eq!(reply, Value::String("VoicePipeline 확인해줘".into()));
+        let sent = engine.last_prompt.lock().unwrap().clone().expect("prompt forwarded");
+        assert!(sent.contains("mixdog-voice"), "{sent}");
+        assert!(sent.contains("VoicePipeline"), "{sent}");
+        assert!(sent.contains("beam_size"), "{sent}");
+    }
 }
 
 impl VoiceService {
     pub fn new(pipeline: Arc<VoicePipeline>, setup: Arc<VoiceSetup>, hints: Arc<dyn ProgressHints>) -> Self {
-        Self { pipeline, setup, hints }
+        Self { pipeline, setup, hints, prompt_source: Arc::new(NoPromptSource) }
     }
 
-    async fn transcribe_audio(&self, input: &Value, cancel: &CancellationToken) -> Result<Value, CoreError> {
+    pub fn with_prompt_source(mut self, prompt_source: Arc<dyn SessionPromptSource>) -> Self {
+        self.prompt_source = prompt_source;
+        self
+    }
+
+    async fn transcribe_audio(&self, input: &Value, thread_id: Option<&str>, cancel: &CancellationToken) -> Result<Value, CoreError> {
         let generation = self.setup.off_generation();
         self.require_dictation_enabled(generation)?;
         let data = input.get("data").and_then(Value::as_str).unwrap_or("");
@@ -199,6 +293,14 @@ impl VoiceService {
         let lane = self.pipeline.lane();
         let target = path.clone();
         io_on_lane(lane, move || write_recording(&target, &bytes)).await.map_err(|e| voice_error(e.to_string()))?;
+        let mut prompt_context = match thread_id.filter(|id| !id.trim().is_empty()) {
+            Some(id) => self.prompt_source.prompt_context(&ThreadId(id.to_owned())).await,
+            None => PromptContext::default(),
+        };
+        if prompt_context.project_path.is_none() {
+            prompt_context.project_path = input.get("projectPath").and_then(Value::as_str).filter(|p| !p.trim().is_empty()).map(str::to_owned);
+        }
+        let prompt = build_prompt_hint(&prompt_context);
         let attachment = format!("dictation-{}", uuid::Uuid::new_v4());
         struct ForgetOnDrop<'a>(&'a VoicePipeline, &'a str);
         impl Drop for ForgetOnDrop<'_> {
@@ -208,7 +310,7 @@ impl VoiceService {
         }
         let _forget = ForgetOnDrop(&self.pipeline, &attachment);
         let result = match self.require_dictation_enabled(generation) {
-            Ok(()) => self.pipeline.transcribe(&path, Some(&attachment), cancel).await.map_err(|e| voice_error(e.0)),
+            Ok(()) => self.pipeline.transcribe_with_prompt(&path, Some(&attachment), prompt.as_deref(), cancel).await.map_err(|e| voice_error(e.0)),
             Err(error) => Err(error),
         };
         let _ = on_lane(lane, move || remove_recording(&path)).await;

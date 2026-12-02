@@ -236,6 +236,8 @@ function useRecordingElapsed(state: DictationState, since: number): number {
 
 export function useComposerDictation({
   identityScope,
+  sessionId,
+  projectScope,
   transitioningRef,
   textarea,
   setDraft,
@@ -251,6 +253,10 @@ export function useComposerDictation({
   keysActive?: boolean;
   /** The conversation the composer shows when it mounts; `moveTo` follows it from then on. */
   identityScope: string;
+  /** Active thread id when dictating inside an existing session (forwarded for vocabulary hints). */
+  sessionId?: string;
+  /** Workspace folder path, used as fallback vocabulary context before a draft becomes a session. */
+  projectScope?: string;
   transitioningRef: MutableRefObject<boolean>;
   textarea: MutableRefObject<HTMLTextAreaElement | null>;
   setDraft: Dispatch<SetStateAction<string>>;
@@ -282,6 +288,10 @@ export function useComposerDictation({
   const voiceAvailableRef = useRef(false);
   const voiceGeneration = useRef(0);
   const conversation = useRef(identityScope);
+  const activeSessionId = useRef(sessionId);
+  activeSessionId.current = sessionId;
+  const activeProjectScope = useRef(projectScope);
+  activeProjectScope.current = projectScope;
   const mounted = useRef(true);
   const dictationSession = useRef<{
     recorder: DictationRecorder;
@@ -295,6 +305,8 @@ export function useComposerDictation({
     live: boolean;
     /** The conversation the take was started in: its words land in that one's draft. */
     home: string;
+    sessionId?: string;
+    projectPath?: string;
   } | null>(null);
   // The latest take, kept until its words land (the recording session above ends when the recorder stops).
   const latestTake = useRef<{ home: string } | null>(null);
@@ -395,6 +407,8 @@ export function useComposerDictation({
         meter: null as DictationMeter | null,
         live: false,
         home: conversation.current,
+        sessionId: activeSessionId.current,
+        projectPath: activeProjectScope.current,
       };
       // A native recorder starts once audio flows; it has no browser track to wait on.
       recorder.onstart = () => {
@@ -445,12 +459,18 @@ export function useComposerDictation({
             const dataUrl = await blobDataUrl(blob);
             if (run.cancelled || generation !== voiceGeneration.current) return;
             const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+            const payload: { data: string; mimeType: string; projectPath?: string } = {
+              data: base64,
+              mimeType: blob.type,
+              ...(!session.sessionId && session.projectPath ? { projectPath: session.projectPath } : {}),
+            };
             // A discarded take's late failure is not the user's to see: it never reaches the error banner.
             const result = await invokeResult(() =>
               window.mixdogDesktop
                 .invokeCapability<string>({
                   capability: 'transcribeAudio',
-                  args: [{ data: base64, mimeType: blob.type }],
+                  args: [payload],
+                  ...(session.sessionId ? { sessionId: session.sessionId } : {}),
                 })
                 .catch((reason: unknown) => {
                   if (run.cancelled) return undefined;

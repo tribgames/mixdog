@@ -935,3 +935,28 @@ async fn opening_and_paging_a_long_history_reads_rows_in_proportion_to_the_page(
     }
     assert!(over.is_empty(), "{over:#?}");
 }
+
+/// Defect caught: dictation prompt reads load and decorate the entire session history instead of only the bounded tail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_tail_reads_only_requested_tail_rows_from_long_session() {
+    const TAIL: usize = 32;
+    let tokens = mixdog_rt::testing::tokens();
+    let data = tempfile::tempdir().expect("data dir");
+    let threads = Arc::new(
+        StoreThreads::over_data_dir(data.path(), index_over(data.path(), tokens).await, Arc::new(MockOwnership::default()), tokens.maintenance_io)
+            .await
+            .expect("the thread store"),
+    );
+    let store: Arc<dyn ThreadStore> = threads.clone();
+    let name = "tail-voice-prompt";
+    let _live = create_batched(&threads, tokens, name, (0..1_000).map(long_row).collect()).await;
+    let id = ThreadId::from(name);
+    let _ = mixdog_store::read_count::take(name);
+    let transcript: Arc<dyn Transcript> = Arc::new(RecordTranscript::new());
+    let (history, complete) = super::reads::history_tail(&store, &transcript, lanes(tokens), &id, TAIL).await.expect("tail");
+    let read = mixdog_store::read_count::take(name);
+    assert!(!complete, "32 rows out of 1,000 is not the whole history");
+    assert_eq!(history.rows.len(), TAIL);
+    assert_eq!(history.rows.last().expect("newest").0.id().as_str(), "a999");
+    assert!(read <= (4 * TAIL) as u64, "reading {TAIL} tail rows touched {read} stored rows");
+}

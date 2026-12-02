@@ -38,6 +38,7 @@ use mixdog_services::tidy::core_install::SystemEngineResolver;
 use mixdog_services::voice::ProcessAudioTools;
 use mixdog_services::voice::ProgressHints;
 use mixdog_services::voice::RuntimeManifest;
+use mixdog_services::voice::SessionPromptSource;
 use mixdog_services::voice::VoiceInstaller;
 use mixdog_services::voice::VoicePipeline;
 use mixdog_services::voice::VoiceService;
@@ -62,6 +63,8 @@ pub struct LocalSeams {
     pub media_ledger: Arc<dyn MediaUsageLedger>,
     /// Each thread's hint line, for the voice install's progress (`ThreadProgressHints`).
     pub voice_progress: Arc<dyn ProgressHints>,
+    /// Session context for per-request dictation vocabulary hints, when a directory is wired.
+    pub voice_prompt: Option<Arc<dyn SessionPromptSource>>,
     /// The voice runtime download: whisper, model, ffmpeg (WP-SVC-MISC).
     pub voice_installer: Arc<dyn VoiceInstaller>,
 }
@@ -244,7 +247,11 @@ pub(super) async fn build(inputs: &DomainInputs, config: &Config) -> Result<Loca
         tokens.durability_io,
     ));
     let setup = Arc::new(VoiceSetup::new(pipeline.clone(), Arc::new(ConfigVoiceEnabled::new(config.clone())), seams.voice_installer.clone()));
-    services.push(Arc::new(VoiceService::new(pipeline, setup.clone(), seams.voice_progress.clone())));
+    let mut voice_service = VoiceService::new(pipeline, setup.clone(), seams.voice_progress.clone());
+    if let Some(prompt_source) = seams.voice_prompt.clone() {
+        voice_service = voice_service.with_prompt_source(prompt_source);
+    }
+    services.push(Arc::new(voice_service));
 
     Ok(Local {
         media_status,

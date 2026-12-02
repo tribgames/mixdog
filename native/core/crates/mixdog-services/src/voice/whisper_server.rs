@@ -43,6 +43,11 @@ const PROBE_CONNECT: Duration = Duration::from_secs(1);
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const LOG_TAIL_BYTES: usize = 4000;
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+const WHISPER_BEAM_SIZE: &str = "5";
+const WHISPER_BEST_OF: &str = "5";
+const NO_SPEECH_PROB_THRESHOLD: f64 = 0.6;
+const AVG_LOGPROB_THRESHOLD: f64 = -1.0;
+const PHANTOM_NO_SPEECH_PROB_THRESHOLD: f64 = 0.4;
 
 /// What the lifecycle actor is told, in arrival order. Each command that has an answer carries
 /// its own reply channel.
@@ -122,12 +127,12 @@ impl WhisperEngine for WhisperServer {
         self.shared.ask(|reply| Command::Start(contract.clone(), reply)).await
     }
 
-    async fn transcribe(&self, wav: &Path, language: Option<&str>) -> Result<String, VoiceError> {
+    async fn transcribe(&self, wav: &Path, language: Option<&str>, prompt: Option<&str>) -> Result<String, VoiceError> {
         // Queued behind a start in flight, as a lock on the record was; the actor has counted the
         // request as in flight when this answers.
         let handle = self.shared.ask(Command::Handle).await?;
         let mut abandoned = TeardownIfDropped(Some(self.shared.sender().clone()));
-        let result = self.post_inference(&handle.host, handle.port, wav, language).await;
+        let result = self.post_inference(&handle.host, handle.port, wav, language, prompt).await;
         abandoned.disarm();
         drop(handle);
         if result.is_err() {
@@ -140,17 +145,17 @@ impl WhisperEngine for WhisperServer {
 }
 
 impl WhisperServer {
-    async fn post_inference(&self, host: &str, port: u16, wav: &Path, language: Option<&str>) -> Result<String, VoiceError> {
+    async fn post_inference(&self, host: &str, port: u16, wav: &Path, language: Option<&str>, prompt: Option<&str>) -> Result<String, VoiceError> {
         let path = wav.to_owned();
         let data = io_on_lane(self.processes.durability(), move || read_wav(&path)).await.map_err(|e| VoiceError(e.to_string()))?;
         let name = wav.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        post_wav(host, port, &name, &data, language).await
+        post_wav(host, port, &name, &data, language, prompt).await
     }
 }
 
-async fn post_wav(host: &str, port: u16, name: &str, data: &[u8], language: Option<&str>) -> Result<String, VoiceError> {
+async fn post_wav(host: &str, port: u16, name: &str, data: &[u8], language: Option<&str>, prompt: Option<&str>) -> Result<String, VoiceError> {
     let boundary = format!("----mixdog{}", uuid::Uuid::new_v4().simple());
-    let body = multipart_body(&boundary, name, data, language);
+    let body = multipart_body(&boundary, name, data, language, prompt);
     let link = ReqwestLink::new(&KeepaliveSchedule::SPEC, false).map_err(|e| VoiceError(e.to_string()))?;
     let request = WireRequest {
         transport: TransportKind::Http1,
@@ -165,7 +170,7 @@ async fn post_wav(host: &str, port: u16, name: &str, data: &[u8], language: Opti
     while let Some(chunk) = response.body.next().await {
         text.extend_from_slice(&chunk.map_err(|fault| VoiceError(format!("{fault:?}")))?);
     }
-    parse_inference(response.status, &String::from_utf8_lossy(&text))
+    parse_inference(response.status, &String::from_utf8_lossy(&text), prompt)
 }
 
 /// One second of 16 kHz mono 16-bit silence.
@@ -203,7 +208,7 @@ async fn warm_up(
     let Some(r) = running.as_ref() else { return Ok(()) };
     let (host, port) = (r.contract.host.clone(), r.port);
     let wav = silent_wav();
-    let mut post = Box::pin(post_wav(&host, port, "warmup.wav", &wav, None));
+    let mut post = Box::pin(post_wav(&host, port, "warmup.wav", &wav, None, None));
     loop {
         tokio::select! {
             result = &mut post => {
@@ -239,9 +244,9 @@ fn read_wav(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
-/// `file`, `response_format=json` and the optional `language` form fields.
-pub(crate) fn multipart_body(boundary: &str, filename: &str, wav: &[u8], language: Option<&str>) -> Vec<u8> {
-    let mut body = Vec::with_capacity(wav.len() + 512);
+/// `file`, `response_format=verbose_json`, optional `language`, and optional `prompt`.
+pub(crate) fn multipart_body(boundary: &str, filename: &str, wav: &[u8], language: Option<&str>, prompt: Option<&str>) -> Vec<u8> {
+    let mut body = Vec::with_capacity(wav.len() + 512 + prompt.map_or(0, str::len));
     // `file` carries the wav as `audio/wav` under its file name; the others are plain text.
     let mut field = |name: &str, value: &str, file: Option<&[u8]>| match file {
         Some(bytes) => {
@@ -253,22 +258,55 @@ pub(crate) fn multipart_body(boundary: &str, filename: &str, wav: &[u8], languag
         }
         None => body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").bytes()),
     };
-    // The fields in the order Node's FormData appends them: file, response_format, language.
     field("file", filename, Some(wav));
-    field("response_format", "json", None);
+    field("response_format", "verbose_json", None);
     if let Some(language) = language {
         field("language", language, None);
+    }
+    if let Some(prompt) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
+        field("prompt", prompt, None);
     }
     body.extend(format!("--{boundary}--\r\n").bytes());
     body
 }
 
-pub(crate) fn parse_inference(status: u16, body: &str) -> Result<String, VoiceError> {
+/// Drops a segment when Whisper marks it both non-speech and low-confidence, or
+/// when Whisper marks elevated non-speech probability alongside a known phantom
+/// phrase or exact prompt echo. Real spoken short takes (low `no_speech_prob`)
+/// and unknown JSON shapes are never dropped.
+fn is_hallucinated_segment(segment: &serde_json::Value, prompt: Option<&str>) -> bool {
+    let Some(no_speech) = segment.get("no_speech_prob").and_then(serde_json::Value::as_f64) else {
+        return false;
+    };
+    let avg_logprob = segment.get("avg_logprob").and_then(serde_json::Value::as_f64);
+    if avg_logprob.is_some_and(|lp| no_speech > NO_SPEECH_PROB_THRESHOLD && lp < AVG_LOGPROB_THRESHOLD) {
+        return true;
+    }
+    if no_speech > PHANTOM_NO_SPEECH_PROB_THRESHOLD
+        && let Some(text) = segment.get("text").and_then(serde_json::Value::as_str)
+        && super::cleanup::is_phantom_or_prompt_echo(text, prompt)
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) fn parse_inference(status: u16, body: &str, prompt: Option<&str>) -> Result<String, VoiceError> {
     if !(200..300).contains(&status) {
         let head = mixdog_js::slice_utf16(body, 500);
         return Err(VoiceError(format!("whisper-server /inference HTTP {status}: {head}")));
     }
     let json: serde_json::Value = serde_json::from_str(body).map_err(|e| VoiceError(format!("whisper-server /inference returned invalid JSON: {e}")))?;
+    if let Some(segments) = json.get("segments").and_then(serde_json::Value::as_array) {
+        let kept: Vec<&str> = segments
+            .iter()
+            .filter(|seg| !is_hallucinated_segment(seg, prompt))
+            .filter_map(|seg| seg.get("text").and_then(serde_json::Value::as_str))
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        return Ok(kept.join(" "));
+    }
     match json.get("text").and_then(|t| t.as_str()) {
         Some(text) => Ok(text.to_owned()),
         None => {
@@ -354,22 +392,80 @@ mod tests {
 
     use crate::voice::whisper_test_support::Scripted;
 
+    /// Defect caught: prompt hint or verbose_json omitted from /inference multipart request, or carry_initial_prompt leaked back in.
     #[test]
-    fn multipart_carries_format_language_and_file() {
-        let body = multipart_body("B", "a.wav", b"RIFF", Some("ko"));
+    fn multipart_carries_format_language_prompt_and_file() {
+        let body = multipart_body("B", "a.wav", b"RIFF", Some("ko"), Some("TypeScript, Mixdog."));
         let text = String::from_utf8(body).unwrap();
-        assert!(text.contains("name=\"response_format\"\r\n\r\njson\r\n"));
+        assert!(text.contains("name=\"response_format\"\r\n\r\nverbose_json\r\n"));
         assert!(text.contains("name=\"language\"\r\n\r\nko\r\n"));
+        assert!(text.ends_with("name=\"prompt\"\r\n\r\nTypeScript, Mixdog.\r\n--B--\r\n"));
+        assert!(!text.contains("carry_initial_prompt"));
         assert!(text.starts_with("--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n--B\r\n"));
-        assert!(text.ends_with("name=\"language\"\r\n\r\nko\r\n--B--\r\n"));
-        assert!(!String::from_utf8(multipart_body("B", "a.wav", b"", None)).unwrap().contains("language"));
+        let bare = String::from_utf8(multipart_body("B", "a.wav", b"", None, Some("   "))).unwrap();
+        assert!(!bare.contains("language"));
+        assert!(!bare.contains("name=\"prompt\""));
+        assert!(!bare.contains("carry_initial_prompt"));
     }
 
+    /// Defect caught: high-no_speech hallucinations slip through verbose_json, or real spoken short takes ("감사합니다", "Thanks") are dropped.
     #[test]
-    fn inference_response_needs_a_text_field() {
-        assert_eq!(parse_inference(200, r#"{"text":" hi"}"#).unwrap(), " hi");
-        assert!(parse_inference(500, "boom").unwrap_err().0.contains("HTTP 500: boom"));
-        assert!(parse_inference(200, "{}").unwrap_err().0.contains("no text field"));
+    fn inference_response_gates_hallucinated_segments_and_falls_back_to_text() {
+        assert_eq!(parse_inference(200, r#"{"text":" hi"}"#, None).unwrap(), " hi");
+        assert!(parse_inference(500, "boom", None).unwrap_err().0.contains("HTTP 500: boom"));
+        assert!(parse_inference(200, "{}", None).unwrap_err().0.contains("no text field"));
+
+        let verbose = serde_json::json!({
+            "text": "Thank you. 빌드 돌려줘. quiet speech.",
+            "segments": [
+                {"text": " Thank you.", "no_speech_prob": 0.85, "avg_logprob": -1.4},
+                {"text": " 빌드 돌려줘.", "no_speech_prob": 0.12, "avg_logprob": -0.35},
+                // High no_speech_prob alone (confident logprob) or low logprob alone (speech) must survive for non-phantom speech.
+                {"text": " quiet speech.", "no_speech_prob": 0.75, "avg_logprob": -0.4},
+                {"text": " accent word.", "no_speech_prob": 0.25, "avg_logprob": -1.3}
+            ]
+        })
+        .to_string();
+        assert_eq!(parse_inference(200, &verbose, None).unwrap(), "빌드 돌려줘. quiet speech. accent word.");
+
+        // Known phantom phrase with elevated no_speech_prob is dropped even when avg_logprob is moderate.
+        let silent_phantom = serde_json::json!({
+            "text": "감사합니다.",
+            "segments": [{"text": "감사합니다.", "no_speech_prob": 0.72, "avg_logprob": -0.45}]
+        })
+        .to_string();
+        assert_eq!(parse_inference(200, &silent_phantom, None).unwrap(), "");
+
+        // The same short utterance spoken clearly (low no_speech_prob) must survive.
+        let spoken_thanks = serde_json::json!({
+            "text": "감사합니다.",
+            "segments": [{"text": "감사합니다.", "no_speech_prob": 0.08, "avg_logprob": -0.25}]
+        })
+        .to_string();
+        assert_eq!(parse_inference(200, &spoken_thanks, None).unwrap(), "감사합니다.");
+
+        // Single-term prompt echoed on non-speech audio is dropped; spoken clearly, it survives.
+        let silent_echo = serde_json::json!({
+            "text": "mixdog-voice.",
+            "segments": [{"text": "mixdog-voice.", "no_speech_prob": 0.70, "avg_logprob": -0.50}]
+        })
+        .to_string();
+        assert_eq!(parse_inference(200, &silent_echo, Some("mixdog-voice.")).unwrap(), "");
+
+        let spoken_term = serde_json::json!({
+            "text": "mixdog-voice.",
+            "segments": [{"text": "mixdog-voice.", "no_speech_prob": 0.08, "avg_logprob": -0.25}]
+        })
+        .to_string();
+        assert_eq!(parse_inference(200, &spoken_term, Some("mixdog-voice.")).unwrap(), "mixdog-voice.");
+
+        // Several hint words: dropped on non-speech audio, kept when spoken.
+        let hint = Some("개선, 정확도, mixdog-voice.");
+        let take = |no_speech: f64| {
+            serde_json::json!({"text": "정확도 개선", "segments": [{"text": "정확도 개선", "no_speech_prob": no_speech, "avg_logprob": -0.3}]}).to_string()
+        };
+        assert_eq!(parse_inference(200, &take(0.7), hint).unwrap(), "");
+        assert_eq!(parse_inference(200, &take(0.08), hint).unwrap(), "정확도 개선");
     }
 
     #[test]
@@ -460,7 +556,7 @@ mod tests {
         let (reply, answer) = oneshot::channel();
         commands.send(Command::Handle(reply)).await.unwrap();
         drop(answer);
-        let mut abandoned = Box::pin(server.transcribe(&wav, None));
+        let mut abandoned = Box::pin(server.transcribe(&wav, None, None));
         let _ = futures::poll!(abandoned.as_mut());
         drop(abandoned);
         let started = tokio::time::Instant::now();
@@ -525,7 +621,7 @@ mod tests {
         manager.inference_seen.notified().await;
         let mut request = Box::pin({
             let server = server.clone();
-            async move { server.transcribe(&wav, None).await }
+            async move { server.transcribe(&wav, None, None).await }
         });
         // Polled once, the request has queued its command behind the start.
         assert!(futures::poll!(request.as_mut()).is_pending());
@@ -555,7 +651,7 @@ mod tests {
         manager.inference_seen.notified().await;
         let request = |wav: PathBuf| {
             let server = server.clone();
-            Box::pin(async move { server.transcribe(&wav, None).await })
+            Box::pin(async move { server.transcribe(&wav, None, None).await })
         };
         let (mut leaving, mut staying) = (request(wav.clone()), request(wav));
         // Polled once, each request has queued its command behind the start.
@@ -595,7 +691,7 @@ mod tests {
         server.ensure_ready(&contract).await.unwrap();
         assert_eq!(manager.requests_shared.lock().unwrap().len(), 1);
         manager.fail_inference.store(false, Ordering::SeqCst);
-        assert_eq!(server.transcribe(&wav, None).await.unwrap(), " hello world ");
+        assert_eq!(server.transcribe(&wav, None, None).await.unwrap(), " hello world ");
         assert_eq!(manager.servers.lock().unwrap().len(), 1);
         server.stop().await;
     }
@@ -631,7 +727,7 @@ mod tests {
         start.await.unwrap().unwrap();
         assert!(started.elapsed() >= READY_TIMEOUT, "ready came before the deadline");
         manager.release_inference.notify_one();
-        assert_eq!(on_the_wire("the transcription", server.transcribe(&wav, None)).await.unwrap(), " hello world ");
+        assert_eq!(on_the_wire("the transcription", server.transcribe(&wav, None, None)).await.unwrap(), " hello world ");
         let waited = tokio::time::Instant::now();
         while waited.elapsed() < Duration::from_secs(60) {
             if manager.servers.lock().unwrap().is_empty() {
@@ -655,7 +751,7 @@ mod tests {
         std::fs::write(&wav, b"RIFF").unwrap();
         let request = tokio::spawn({
             let server = server.clone();
-            async move { server.transcribe(&wav, None).await }
+            async move { server.transcribe(&wav, None, None).await }
         });
         manager.inference_seen.notified().await;
         request.abort();
@@ -845,6 +941,11 @@ impl Core {
             port.to_string(),
             "-t".to_owned(),
             contract.thread_count.to_string(),
+            "-bs".to_owned(),
+            WHISPER_BEAM_SIZE.to_owned(),
+            "-bo".to_owned(),
+            WHISPER_BEST_OF.to_owned(),
+            "-sns".to_owned(),
         ];
         let log = Arc::new(StdMutex::new(String::new()));
         let sink: LogSink = {

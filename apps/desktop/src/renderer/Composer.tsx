@@ -546,6 +546,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const dictation = useComposerDictation({
     keysActive: paneActive,
     identityScope,
+    sessionId,
+    projectScope,
     transitioningRef,
     textarea,
     setDraft,

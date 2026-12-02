@@ -69,7 +69,10 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     let dir = tempfile::tempdir().unwrap();
     let (pipeline, server, manager) =
         pipeline(dir.path(), json!({"enabled": true, "language": "ko", "transcription": {"threadCount": 3, "maxDurationSec": 600}}));
-    let text = pipeline.transcribe(&dir.path().join("in").join("clip.ogg"), Some("att-1"), &CancellationToken::new()).await.unwrap();
+    let text = pipeline
+        .transcribe_with_prompt(&dir.path().join("in").join("clip.ogg"), Some("att-1"), Some("Mixdog, TypeScript."), &CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(text.as_deref(), Some("hello world"));
 
     let probe = &calls_of(&manager, "ffprobe")[0];
@@ -86,6 +89,7 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     assert_eq!(args[0], "--model");
     assert!(args[1].ends_with("ggml-small.bin"));
     assert_eq!((&args[2..4], args[6], args[7]), (&["--host", "127.0.0.1"][..], "-t", "3"));
+    assert_eq!(&args[8..], &["-bs", "5", "-bo", "5", "-sns"]);
 
     let requests = manager.requests_shared.lock().unwrap().clone();
     // The first request is the warm-up the start runs; the transcription is the second.
@@ -96,7 +100,7 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     );
     let fields: Vec<(&str, Option<&str>)> =
         requests[1]["fields"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap(), f["value"].as_str())).collect();
-    assert_eq!(fields, vec![("file", None), ("response_format", Some("json")), ("language", Some("ko"))]);
+    assert_eq!(fields, vec![("file", None), ("response_format", Some("verbose_json")), ("language", Some("ko")), ("prompt", Some("Mixdog, TypeScript."))]);
 
     // The pid file records the child while it runs and goes with it when it dies on its own.
     let pid_path = dir.path().join("voice-runtime").join("whisper-server.pid.json");

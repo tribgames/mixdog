@@ -551,6 +551,7 @@ fn every_method_of_the_domains_built_here_has_a_real_service() {
                         media_generator: quiet.clone(),
                         media_ledger: quiet.clone(),
                         voice_progress: quiet.clone(),
+                        voice_prompt: None,
                         voice_installer: quiet.clone(),
                     },
                     user_activity: UserActivity::new(

@@ -75,7 +75,7 @@ function fakeNativeHost(window, starts) {
   return host;
 }
 
-async function withDictation({ muted = false, nativeStarts } = {}, run) {
+async function withDictation({ muted = false, nativeStarts, sessionId, projectScope } = {}, run) {
   const dom = new JSDOM("<div id='root'></div><button>Send</button><textarea></textarea>", {
     url: 'https://voice.example',
   });
@@ -98,6 +98,7 @@ async function withDictation({ muted = false, nativeStarts } = {}, run) {
     calls: [],
     notices: [],
     uploaded: undefined,
+    uploadedSessionId: undefined,
     failStart: false,
     transcriptGate: Promise.resolve(),
     holdTranscript() {
@@ -176,7 +177,7 @@ async function withDictation({ muted = false, nativeStarts } = {}, run) {
   expose('FileReader', dom.window.FileReader);
   expose('IS_REACT_ACT_ENVIRONMENT', true);
   dom.window.mixdogDesktop = {
-    invokeCapability: async ({ capability, args }) => {
+    invokeCapability: async ({ capability, args, sessionId: reqSessionId }) => {
       ctx.calls.push(capability);
       if (capability === 'getVoiceStatus') {
         ctx.probes += 1;
@@ -190,6 +191,7 @@ async function withDictation({ muted = false, nativeStarts } = {}, run) {
       }
       assert.equal(capability, 'transcribeAudio');
       ctx.uploaded = args[0];
+      ctx.uploadedSessionId = reqSessionId;
       await ctx.transcriptGate;
       if (ctx.failTranscript) throw new Error('transcription failed');
       return { value: 'first words' };
@@ -203,6 +205,8 @@ async function withDictation({ muted = false, nativeStarts } = {}, run) {
     ctx.hook = useComposerDictation({
       keysActive: ctx.keysActive,
       identityScope: 'session-a',
+      sessionId,
+      projectScope,
       transitioningRef: { current: false },
       textarea: { current: dom.window.document.querySelector('textarea') },
       setDraft: (update) => {
@@ -721,5 +725,30 @@ test('a cancelled take whose transcription later fails raises no error', async (
     });
     assert.deepEqual(errors, []);
     assert.equal(ctx.hook.dictationState, 'idle');
+  });
+});
+
+// Defect caught: transcribeAudio drops sessionId (or draft projectPath), leaving Whisper with no session vocabulary hint.
+test('dictation forwards sessionId when present and falls back to projectPath in draft mode', async () => {
+  await withDictation({ sessionId: 'sess-99', projectScope: '/repo/mixdog' }, async (ctx) => {
+    await ctx.openMic();
+    await ctx.fireStart();
+    await act(async () => {
+      await ctx.hook.toggleDictation();
+      await ctx.transcriptReady;
+    });
+    assert.equal(ctx.uploadedSessionId, 'sess-99');
+    assert.equal(ctx.uploaded.projectPath, undefined);
+  });
+
+  await withDictation({ projectScope: '/repo/mixdog-draft' }, async (ctx) => {
+    await ctx.openMic();
+    await ctx.fireStart();
+    await act(async () => {
+      await ctx.hook.toggleDictation();
+      await ctx.transcriptReady;
+    });
+    assert.equal(ctx.uploadedSessionId, undefined);
+    assert.equal(ctx.uploaded.projectPath, '/repo/mixdog-draft');
   });
 });
