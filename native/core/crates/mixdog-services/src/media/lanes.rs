@@ -16,7 +16,7 @@ use super::catalog::catalog_diagnostic;
 use super::catalog::project_media_models;
 
 /// `MEDIA_KINDS`.
-pub const MEDIA_KINDS: [&str; 2] = ["image", "video"];
+pub const MEDIA_KINDS: [&str; 3] = ["image", "video", "audio"];
 
 /// `mediaError(message, code, status)`.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,27 +60,61 @@ struct LaneDef {
     auth_provider: &'static str,
     image: Option<Value>,
     video: Option<Value>,
-}
-
-fn grok_aspects() -> Value {
-    json!(["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"])
+    audio: Option<Value>,
 }
 
 fn grok_image() -> Value {
-    json!({ "aspectRatio": grok_aspects(), "resolution": ["1k", "2k"], "maxReferences": 5 })
+    json!({
+        "aspectRatio": ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "2:1", "1:2", "19.5:9", "9:19.5", "20:9", "9:20", "21:9", "5:2"],
+        "resolution": ["1k", "2k"],
+        "maxReferences": 5,
+        "maxCount": 10,
+    })
 }
 
 fn grok_video() -> Value {
-    // 1 ref = image-to-video, 2-7 = reference-to-video.
-    json!({ "aspectRatio": grok_aspects(), "resolution": ["480p", "720p", "1080p"], "durationRange": [1, 15], "maxReferences": 7 })
+    // One reference starts the clip and several guide it; each model sets how many it takes. Every
+    // clip carries generated sound unless it is turned off.
+    json!({
+        "aspectRatio": ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2"],
+        "resolution": ["480p", "720p"],
+        "durationRange": [1, 15],
+        "maxReferences": 7,
+        "audio": ["on", "off"],
+    })
 }
 
-fn gemini_image_controls() -> Value {
+/// What every Gemini image model takes; newer models add sizes and ratios of their own.
+pub(super) fn gemini_image_controls() -> Value {
+    json!({ "aspectRatio": ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "4:5", "5:4", "21:9"], "maxReferences": 3 })
+}
+
+/// The agent's own image tool names an aspect ratio only.
+fn acp_image_controls() -> Value {
     json!({ "aspectRatio": ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"], "maxReferences": 3 })
+}
+
+/// The ChatGPT image engine's output settings.
+pub(super) fn chatgpt_image_controls() -> Value {
+    json!({
+        "maxReferences": 5,
+        "size": ["auto", "1024x1024", "1536x1024", "1024x1536", "2048x2048", "2048x1152", "1152x2048", "3840x2160", "2160x3840"],
+        "quality": ["auto", "low", "medium", "high"],
+        "background": ["auto", "transparent", "opaque"],
+        "maxCount": 10,
+    })
+}
+
+/// The public Images API's settings: the ChatGPT engine's, editing up to sixteen pictures.
+pub(super) fn openai_image_controls() -> Value {
+    let mut controls = chatgpt_image_controls();
+    controls["maxReferences"] = json!(16);
+    controls
 }
 
 fn lanes() -> Vec<LaneDef> {
     vec![
+        // Speech has one engine and the account's voices: the model publishes them.
         LaneDef {
             id: "grok-oauth",
             label: "Grok Imagine",
@@ -88,24 +122,53 @@ fn lanes() -> Vec<LaneDef> {
             auth_provider: "grok-oauth",
             image: Some(grok_image()),
             video: Some(grok_video()),
+            audio: Some(json!({ "maxReferences": 0 })),
         },
-        LaneDef { id: "xai", label: "Grok Imagine", auth_type: "api-key", auth_provider: "xai", image: Some(grok_image()), video: Some(grok_video()) },
+        LaneDef {
+            id: "xai",
+            label: "Grok Imagine",
+            auth_type: "api-key",
+            auth_provider: "xai",
+            image: Some(grok_image()),
+            video: Some(grok_video()),
+            audio: Some(json!({ "maxReferences": 0 })),
+        },
         LaneDef {
             id: "openai-oauth",
             label: "OpenAI Images",
             auth_type: "oauth",
             auth_provider: "openai-oauth",
-            image: Some(json!({ "maxReferences": 5, "background": ["auto", "transparent", "opaque"] })),
+            image: Some(chatgpt_image_controls()),
             video: None,
+            audio: None,
         },
+        LaneDef {
+            id: "openai",
+            label: "OpenAI Images",
+            auth_type: "api-key",
+            auth_provider: "openai",
+            image: Some(openai_image_controls()),
+            video: None,
+            audio: None,
+        },
+        // Veo accepts discrete clip lengths and a single start frame; Omni publishes its own. Speech and
+        // music models publish theirs.
         LaneDef {
             id: "gemini",
             label: "Google Gemini",
             auth_type: "api-key",
             auth_provider: "gemini",
             image: Some(gemini_image_controls()),
-            // Veo 3.1 accepts discrete clip lengths; it takes a single start frame (Omni overrides this).
-            video: Some(json!({ "aspectRatio": ["16:9", "9:16"], "resolution": ["720p", "1080p"], "durations": [4, 6, 8], "maxReferences": 1 })),
+            video: Some(json!({
+                "aspectRatio": ["16:9", "9:16"],
+                "resolution": ["720p", "1080p"],
+                "durations": [4, 6, 8],
+                "durationsByResolution": { "1080p": [8] },
+                "maxReferences": 1,
+                "referenceModes": ["first_last_frame"],
+                "maxFrames": 1,
+            })),
+            audio: Some(json!({})),
         },
         // The gateway lists Nano Banana image models only: the lane never advertises a video kind.
         LaneDef {
@@ -115,18 +178,47 @@ fn lanes() -> Vec<LaneDef> {
             auth_provider: "antigravity-oauth",
             image: Some(gemini_image_controls()),
             video: None,
+            audio: None,
         },
-        // Gateway lanes on the normalized Image API: every model advertises its own parameters.
-        LaneDef { id: "openrouter", label: "OpenRouter", auth_type: "api-key", auth_provider: "openrouter", image: Some(json!({})), video: None },
-        LaneDef { id: "nano-gpt", label: "NanoGPT", auth_type: "api-key", auth_provider: "nano-gpt", image: Some(json!({})), video: None },
+        // Gateway lanes on the normalized Image API and their video APIs: every model advertises its own parameters.
+        LaneDef {
+            id: "openrouter",
+            label: "OpenRouter",
+            auth_type: "api-key",
+            auth_provider: "openrouter",
+            image: Some(json!({})),
+            video: Some(json!({})),
+            audio: None,
+        },
+        LaneDef {
+            id: "nano-gpt",
+            label: "NanoGPT",
+            auth_type: "api-key",
+            auth_provider: "nano-gpt",
+            image: Some(json!({})),
+            video: Some(json!({})),
+            audio: None,
+        },
         // Placed last so unnamed media calls keep existing provider fallbacks ahead of ACP.
         LaneDef {
             id: "acp-antigravity",
             label: "Antigravity",
             auth_type: "acp",
             auth_provider: "acp-antigravity",
-            image: Some(gemini_image_controls()),
+            image: Some(acp_image_controls()),
             video: None,
+            audio: None,
+        },
+        // Spends Dreamina credits: an unnamed media call reaches it only when no other lane is signed in.
+        // Every model publishes its own controls.
+        LaneDef {
+            id: super::dreamina::DREAMINA_LANE,
+            label: "Dreamina",
+            auth_type: "connector",
+            auth_provider: super::dreamina::DREAMINA_LANE,
+            image: Some(json!({})),
+            video: Some(json!({})),
+            audio: Some(json!({})),
         },
     ]
 }
@@ -145,7 +237,11 @@ pub fn lane_auth(lane_id: &str) -> Option<(&'static str, &'static str)> {
 
 impl LaneDef {
     fn spec(&self, kind: &str) -> Option<&Value> {
-        if kind == "video" { self.video.as_ref() } else { self.image.as_ref() }
+        match kind {
+            "video" => self.video.as_ref(),
+            "audio" => self.audio.as_ref(),
+            _ => self.image.as_ref(),
+        }
     }
 }
 
@@ -161,7 +257,13 @@ fn lane_kind_view(lane: &LaneDef, kind: &str, models: &[Model]) -> Value {
         .map(|model| {
             let mut controls: Map<String, Value> = lane_controls.as_object().cloned().unwrap_or_default();
             if let Some(own) = model.controls.as_object() {
-                controls.extend(own.clone());
+                for (key, value) in own {
+                    if value.is_null() {
+                        controls.remove(key);
+                    } else {
+                        controls.insert(key.clone(), value.clone());
+                    }
+                }
             }
             let mut row = Map::new();
             row.insert("id".into(), json!(model.id));
@@ -172,7 +274,14 @@ fn lane_kind_view(lane: &LaneDef, kind: &str, models: &[Model]) -> Value {
             if let Some(request) = model.request_model.as_deref().filter(|r| !r.is_empty()) {
                 row.insert("requestModel".into(), json!(request));
             }
-            row.insert("controls".into(), Value::Object(controls));
+            if let Some(brand) = model.brand.as_deref() {
+                row.insert("brand".into(), json!(brand));
+            }
+            let controls = Value::Object(controls);
+            if kind == "image" {
+                row.insert("edits".into(), super::edits::offered(lane.id, &controls));
+            }
+            row.insert("controls".into(), controls);
             Value::Object(row)
         })
         .collect();
@@ -263,6 +372,7 @@ impl MediaLanes {
                 let auth_label = match lane.auth_type {
                     "oauth" => "Account",
                     "acp" => "Agent",
+                    "connector" => "Connector",
                     _ => "API key",
                 };
                 view["catalogError"] = json!(format!("{} ({}): {}", lane.label, auth_label, message));

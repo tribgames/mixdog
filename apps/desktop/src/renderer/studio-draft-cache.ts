@@ -1,20 +1,40 @@
 import { recordOrNull as record } from './record-utils';
 import { contentLocalStorage, isRemoteContentSurface } from './remote-conversation-privacy';
-import { DEFAULT_STUDIO_OPTIONS, type MediaKind, type StudioOptions } from './studio-support';
+import {
+  DEFAULT_STUDIO_OPTIONS,
+  MEDIA_KINDS,
+  type MediaKind,
+  sameStudioClip,
+  type StudioClip,
+  type StudioFrameLayout,
+  type StudioOptions,
+  type StudioPictureLike,
+  type StudioSavedSlots,
+  type StudioSlotItem,
+} from './studio-support';
 
 const DRAFT_METADATA_KEY = 'mixdog.studio-draft.v1';
 const DATABASE_NAME = 'mixdog-studio-cache';
 const DATABASE_VERSION = 1;
 const REFERENCE_STORE = 'references';
 const DRAFT_REFERENCES_KEY = 'draft:latest';
+const DRAFT_CLIPS_KEY = 'draft:clips';
+const RECENT_FILES_KEY = 'recent';
 const MAX_PROMPT_CHARS = 100_000;
-const MAX_REFERENCE_COUNT = 7;
-const MAX_REFERENCE_BASE64_CHARS = 64 * 1024 * 1024;
+const MAX_CLIP_NAME_CHARS = 1_024;
+const RECENT_FILE_COUNT = 7;
+export const MAX_STUDIO_DRAFT_BASE64_CHARS = 64 * 1024 * 1024;
+
+export interface StudioKindRoute {
+  laneId: string;
+  model: string;
+}
 
 interface StudioDraftMetadata {
   kind: MediaKind;
   laneId: string;
   model: string;
+  routes?: Partial<Record<MediaKind, StudioKindRoute>>;
   options: StudioOptions;
   prompt: string;
 }
@@ -22,6 +42,8 @@ interface StudioDraftMetadata {
 interface StudioCachedReference {
   base64: string;
   mime: string;
+  /** The gallery work the picture was read from. */
+  assetId?: string;
 }
 
 export interface StudioReferenceStore {
@@ -34,22 +56,55 @@ function boundedString(value: unknown, fallback: string, maximum: number): strin
   return typeof value === 'string' && value.length <= maximum ? value : fallback;
 }
 
+function trimmedBoundedId(value: unknown): string {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed.length <= 512 ? trimmed : '';
+}
+
+function normalizeStudioKindRoutes(value: unknown): Partial<Record<MediaKind, StudioKindRoute>> {
+  const raw = record(value);
+  if (!raw) return {};
+  const routes: Partial<Record<MediaKind, StudioKindRoute>> = {};
+  for (const kind of MEDIA_KINDS) {
+    const entry = record(raw[kind]);
+    if (!entry) continue;
+    const laneId = boundedString(entry.laneId, '', 512).trim();
+    const model = boundedString(entry.model, '', 512).trim();
+    if (laneId || model) routes[kind] = { laneId, model };
+  }
+  return routes;
+}
+
 function normalizeStudioDraftMetadata(value: unknown): StudioDraftMetadata | null {
   const draft = record(value);
   if (!draft) return null;
   const rawOptions = record(draft.options);
   const duration = Number(rawOptions?.duration);
+  const count = Number(rawOptions?.count);
+  const frames = Number(rawOptions?.frames);
+  const routes = normalizeStudioKindRoutes(draft.routes);
   return {
-    kind: draft.kind === 'video' ? 'video' : 'image',
+    kind: MEDIA_KINDS.find((kind) => kind === draft.kind) ?? 'image',
     laneId: boundedString(draft.laneId, '', 512).trim(),
     model: boundedString(draft.model, '', 512).trim(),
+    ...(Object.keys(routes).length ? { routes } : {}),
     options: {
       aspectRatio: boundedString(rawOptions?.aspectRatio, DEFAULT_STUDIO_OPTIONS.aspectRatio, 128),
       resolution: boundedString(rawOptions?.resolution, DEFAULT_STUDIO_OPTIONS.resolution, 128),
       size: boundedString(rawOptions?.size, DEFAULT_STUDIO_OPTIONS.size, 128),
       quality: boundedString(rawOptions?.quality, DEFAULT_STUDIO_OPTIONS.quality, 128),
+      background: boundedString(rawOptions?.background, DEFAULT_STUDIO_OPTIONS.background, 128),
+      thinking: boundedString(rawOptions?.thinking, DEFAULT_STUDIO_OPTIONS.thinking, 128),
+      audio: boundedString(rawOptions?.audio, DEFAULT_STUDIO_OPTIONS.audio, 128),
       duration:
         Number.isFinite(duration) && duration > 0 && duration <= 300 ? duration : DEFAULT_STUDIO_OPTIONS.duration,
+      count: Number.isInteger(count) && count > 0 ? count : DEFAULT_STUDIO_OPTIONS.count,
+      referenceMode: boundedString(rawOptions?.referenceMode, DEFAULT_STUDIO_OPTIONS.referenceMode, 128),
+      format: boundedString(rawOptions?.format, DEFAULT_STUDIO_OPTIONS.format, 128),
+      frames: Number.isInteger(frames) && frames > 0 ? frames : DEFAULT_STUDIO_OPTIONS.frames,
+      search: boundedString(rawOptions?.search, DEFAULT_STUDIO_OPTIONS.search, 128),
+      voice: boundedString(rawOptions?.voice, DEFAULT_STUDIO_OPTIONS.voice, 512),
+      videoOperation: boundedString(rawOptions?.videoOperation, DEFAULT_STUDIO_OPTIONS.videoOperation, 128),
     },
     prompt: boundedString(draft.prompt, '', MAX_PROMPT_CHARS),
   };
@@ -83,23 +138,22 @@ function normalizeStudioReferences(value: unknown): StudioCachedReference[] {
   let rows: unknown[] = [];
   if (Array.isArray(value)) rows = value;
   else if (Array.isArray(payload?.references)) rows = payload.references;
-  return rows
-    .flatMap((candidate) => {
-      const reference = record(candidate);
-      const base64 = reference?.base64;
-      const mime = reference?.mime;
-      if (
-        typeof base64 !== 'string' ||
-        !base64 ||
-        base64.length > MAX_REFERENCE_BASE64_CHARS ||
-        typeof mime !== 'string' ||
-        !/^image\/[-+.a-z0-9]+$/i.test(mime)
-      ) {
-        return [];
-      }
-      return [{ base64, mime }];
-    })
-    .slice(0, MAX_REFERENCE_COUNT);
+  return rows.flatMap((candidate) => {
+    const reference = record(candidate);
+    const base64 = reference?.base64;
+    const mime = reference?.mime;
+    if (
+      typeof base64 !== 'string' ||
+      !base64 ||
+      base64.length > MAX_STUDIO_DRAFT_BASE64_CHARS ||
+      typeof mime !== 'string' ||
+      !/^image\/[-+.a-z0-9]+$/i.test(mime)
+    ) {
+      return [];
+    }
+    const assetId = trimmedBoundedId(reference?.assetId);
+    return [{ base64, mime, ...(assetId ? { assetId } : {}) }];
+  });
 }
 
 let databasePromise: Promise<IDBDatabase> | null = null;
@@ -169,10 +223,14 @@ const indexedDbReferenceStore: StudioReferenceStore = {
   },
 };
 
-function assetReferencesKey(assetId: string): string {
-  return `asset:${String(assetId || '')
+function assetKey(prefix: 'asset' | 'mask', assetId: string): string {
+  return `${prefix}:${String(assetId || '')
     .trim()
     .slice(0, 512)}`;
+}
+
+function assetReferencesKey(assetId: string): string {
+  return assetKey('asset', assetId);
 }
 
 async function readReferences(key: string, store: StudioReferenceStore): Promise<StudioCachedReference[]> {
@@ -200,17 +258,238 @@ async function writeReferences(
   }
 }
 
-export function readStudioDraftReferences(
-  store: StudioReferenceStore = indexedDbReferenceStore
-): Promise<StudioCachedReference[]> {
-  return readReferences(DRAFT_REFERENCES_KEY, store);
+function normalizeStudioClips(value: unknown): StudioClip[] {
+  const payload = record(value);
+  let rows: unknown[] = [];
+  if (Array.isArray(value)) rows = value;
+  else if (Array.isArray(payload?.clips)) rows = payload.clips;
+  const unique: StudioClip[] = [];
+  for (const candidate of rows) {
+    const entry = record(candidate);
+    const kind = entry?.kind === 'video' || entry?.kind === 'audio' ? entry.kind : null;
+    if (!kind) continue;
+    const mime = entry?.mime;
+    const mimePattern = kind === 'video' ? /^video\/[-+.a-z0-9]+$/i : /^audio\/[-+.a-z0-9]+$/i;
+    if (typeof mime !== 'string' || !mimePattern.test(mime)) continue;
+    const name = boundedString(entry?.name, '', MAX_CLIP_NAME_CHARS);
+    const assetId = trimmedBoundedId(entry?.assetId);
+    const rawBase64 = typeof entry?.base64 === 'string' ? entry.base64 : '';
+    const base64 = !assetId && rawBase64 && rawBase64.length <= MAX_STUDIO_DRAFT_BASE64_CHARS ? rawBase64 : '';
+    if (!assetId && !base64) continue;
+    const rawPoster = typeof entry?.poster === 'string' ? entry.poster : '';
+    const poster =
+      /^data:image\/[-+.a-z0-9]+;base64,/i.test(rawPoster) && rawPoster.length <= MAX_STUDIO_DRAFT_BASE64_CHARS
+        ? rawPoster
+        : undefined;
+    const rawSeconds = Number(entry?.seconds);
+    const seconds = Number.isFinite(rawSeconds) && rawSeconds > 0 && rawSeconds <= 86_400 ? rawSeconds : undefined;
+    const normalized: StudioClip = {
+      kind,
+      mime,
+      name,
+      ...(assetId ? { assetId } : { base64 }),
+      ...(poster ? { poster } : {}),
+      ...(seconds ? { seconds } : {}),
+    };
+    if (!unique.some((existing) => sameStudioClip(existing, normalized))) unique.push(normalized);
+  }
+  return unique;
 }
 
-export function writeStudioDraftReferences(
+/** Frame slots stored by reference index, so each picture's bytes are written once. */
+function storedFrameLayout(
+  layout: StudioFrameLayout | undefined,
+  references: readonly StudioCachedReference[]
+): Record<string, unknown> | undefined {
+  if (!layout) return undefined;
+  const indexOf = (key: string | null): number | null => {
+    const at = key === null ? -1 : references.findIndex((reference) => reference.base64 === key);
+    return at >= 0 ? at : null;
+  };
+  return {
+    ...(layout.first !== undefined ? { first: indexOf(layout.first) } : {}),
+    keyframes: layout.keyframes.map(indexOf),
+    ...(layout.last !== undefined ? { last: indexOf(layout.last) } : {}),
+  };
+}
+
+/** A stored layout read back; a slot naming no stored picture stays emptied. */
+function restoredFrameLayout(
+  value: unknown,
+  references: readonly StudioCachedReference[]
+): StudioFrameLayout | undefined {
+  const raw = record(value);
+  if (!raw) return undefined;
+  const keyAt = (entry: unknown): string | null =>
+    typeof entry === 'number' && Number.isInteger(entry) && entry >= 0 && entry < references.length
+      ? references[entry].base64
+      : null;
+  return {
+    ...('first' in raw ? { first: keyAt(raw.first) } : {}),
+    keyframes: Array.isArray(raw.keyframes) ? raw.keyframes.map(keyAt) : [],
+    ...('last' in raw ? { last: keyAt(raw.last) } : {}),
+  };
+}
+
+/** A stored arrangement read back: each list's room and how many it showed, as whole counts. */
+function restoredArrangement(value: unknown): StudioSavedSlots['arranged'] {
+  const raw = record(value);
+  if (!raw) return undefined;
+  const arranged: NonNullable<StudioSavedSlots['arranged']> = {};
+  for (const input of MEDIA_KINDS) {
+    const entry = record(raw[input]);
+    const room = Number(entry?.room);
+    const shown = Number(entry?.shown);
+    if (Number.isInteger(room) && room >= 0 && Number.isInteger(shown) && shown >= 0) {
+      arranged[input] = { room, shown };
+    }
+  }
+  return Object.keys(arranged).length ? arranged : undefined;
+}
+
+/** Whether the draft keeps `entry` for the next launch: a picture or a picked clip by its bytes, up to the limit;
+ *  a work's clip by its id. */
+export function studioDraftKeeps(entry: StudioSlotItem<StudioPictureLike>): boolean {
+  if (entry.kind !== 'image' && entry.item.assetId) return true;
+  return (entry.item.base64?.length ?? 0) <= MAX_STUDIO_DRAFT_BASE64_CHARS;
+}
+
+export async function readStudioDraftReferenceState(
+  store: StudioReferenceStore = indexedDbReferenceStore
+): Promise<{ references: StudioCachedReference[] } & StudioSavedSlots> {
+  try {
+    const raw = await store.read(DRAFT_REFERENCES_KEY);
+    const references = normalizeStudioReferences(raw);
+    const frameLayout = restoredFrameLayout(record(raw)?.frameLayout, references);
+    const arranged = restoredArrangement(record(raw)?.arranged);
+    return {
+      references,
+      ...(frameLayout ? { frameLayout } : {}),
+      ...(record(raw)?.sourceEmptied === true ? { sourceEmptied: true } : {}),
+      ...(arranged ? { arranged } : {}),
+    };
+  } catch {
+    return { references: [] };
+  }
+}
+
+export async function writeStudioDraftReferences(
   references: StudioCachedReference[],
+  store: StudioReferenceStore = indexedDbReferenceStore,
+  saved: StudioSavedSlots = {}
+): Promise<void> {
+  try {
+    const normalized = normalizeStudioReferences(references);
+    const frameLayout = storedFrameLayout(saved.frameLayout, normalized);
+    await store.write(DRAFT_REFERENCES_KEY, {
+      version: 1,
+      references: normalized,
+      ...(frameLayout ? { frameLayout } : {}),
+      ...(saved.sourceEmptied ? { sourceEmptied: true } : {}),
+      ...(saved.arranged ? { arranged: saved.arranged } : {}),
+    });
+  } catch {
+    // Image caching must never turn a successful generation into an error.
+  }
+}
+
+export async function readStudioDraftClips(
+  store: StudioReferenceStore = indexedDbReferenceStore
+): Promise<StudioClip[]> {
+  try {
+    return normalizeStudioClips(await store.read(DRAFT_CLIPS_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export async function writeStudioDraftClips(
+  clips: readonly StudioClip[],
   store: StudioReferenceStore = indexedDbReferenceStore
 ): Promise<void> {
-  return writeReferences(DRAFT_REFERENCES_KEY, references, store);
+  try {
+    await store.write(DRAFT_CLIPS_KEY, { version: 1, clips: normalizeStudioClips(clips) });
+  } catch {
+    // Draft clip caching must never turn a successful action into an error.
+  }
+}
+
+/** A file used lately: a picture by its bytes, or a video or audio clip. */
+export type StudioRecentFile = ({ kind: 'image' } & StudioCachedReference) | StudioClip;
+
+function sameRecentFile(a: StudioRecentFile, b: StudioRecentFile): boolean {
+  if (a.kind === 'image' || b.kind === 'image') return a.kind === b.kind && a.base64 === b.base64;
+  return sameStudioClip(a, b);
+}
+
+function normalizeStudioRecent(value: unknown): StudioRecentFile[] {
+  const payload = record(value);
+  // The first version kept pictures only, as `references`.
+  const rows: unknown[] = Array.isArray(payload?.files) ? payload.files : normalizeStudioReferences(value);
+  const unique: StudioRecentFile[] = [];
+  for (const row of rows) {
+    const kind = record(row)?.kind;
+    const file: StudioRecentFile | undefined =
+      kind === 'video' || kind === 'audio'
+        ? normalizeStudioClips([row])[0]
+        : normalizeStudioReferences([row]).map((reference) => ({ kind: 'image' as const, ...reference }))[0];
+    if (file && !unique.some((held) => sameRecentFile(held, file))) unique.push(file);
+  }
+  return unique.slice(0, RECENT_FILE_COUNT);
+}
+
+// Each change reads the list the one before it wrote.
+let recentQueue: Promise<unknown> = Promise.resolve();
+
+function changeStudioRecent(
+  change: (earlier: StudioRecentFile[]) => StudioRecentFile[],
+  store: StudioReferenceStore
+): Promise<StudioRecentFile[]> {
+  const run = recentQueue.then(async () => {
+    let earlier: StudioRecentFile[] = [];
+    try {
+      earlier = normalizeStudioRecent(await store.read(RECENT_FILES_KEY));
+    } catch {
+      // An unreadable list starts over.
+    }
+    const next = normalizeStudioRecent({ files: change(earlier) });
+    if (next.length === earlier.length && next.every((file, at) => sameRecentFile(file, earlier[at]))) return earlier;
+    try {
+      await store.write(RECENT_FILES_KEY, { version: 2, files: next });
+    } catch {
+      // Recent files are a convenience; a full store must not break attaching.
+    }
+    return next;
+  });
+  recentQueue = run;
+  return run;
+}
+
+/** The files used as references lately, newest first. */
+export async function readStudioRecent(
+  store: StudioReferenceStore = indexedDbReferenceStore
+): Promise<StudioRecentFile[]> {
+  try {
+    return normalizeStudioRecent(await store.read(RECENT_FILES_KEY));
+  } catch {
+    return [];
+  }
+}
+
+/** Puts `files` ahead of the recent ones, each file once; answers the files kept. */
+export function rememberStudioRecent(
+  files: readonly StudioRecentFile[],
+  store: StudioReferenceStore = indexedDbReferenceStore
+): Promise<StudioRecentFile[]> {
+  return changeStudioRecent((earlier) => [...files, ...earlier], store);
+}
+
+/** Drops `file` from the recent files; answers the files kept. */
+export function forgetStudioRecent(
+  file: StudioRecentFile,
+  store: StudioReferenceStore = indexedDbReferenceStore
+): Promise<StudioRecentFile[]> {
+  return changeStudioRecent((earlier) => earlier.filter((held) => !sameRecentFile(held, file)), store);
 }
 
 export function readStudioAssetReferences(
@@ -233,8 +512,37 @@ export async function removeStudioAssetReferences(
   store: StudioReferenceStore = indexedDbReferenceStore
 ): Promise<void> {
   try {
-    await store.remove(assetReferencesKey(assetId));
+    await Promise.all([store.remove(assetReferencesKey(assetId)), store.remove(assetMaskKey(assetId))]);
   } catch {
     // Asset deletion still succeeds if its rebuildable local cache is unavailable.
+  }
+}
+
+/** The painted area an area edit's result was made with, kept to make the edit again. */
+function assetMaskKey(assetId: string): string {
+  return assetKey('mask', assetId);
+}
+
+export async function readStudioAssetMask(
+  assetId: string,
+  store: StudioReferenceStore = indexedDbReferenceStore
+): Promise<string> {
+  try {
+    const mask = record(await store.read(assetMaskKey(assetId)))?.mask;
+    return typeof mask === 'string' && mask.startsWith('data:image/png;base64,') ? mask : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function writeStudioAssetMask(
+  assetId: string,
+  mask: string,
+  store: StudioReferenceStore = indexedDbReferenceStore
+): Promise<void> {
+  try {
+    await store.write(assetMaskKey(assetId), { version: 1, mask });
+  } catch {
+    // Like references, a mask that cannot be kept only means the edit is painted again.
   }
 }

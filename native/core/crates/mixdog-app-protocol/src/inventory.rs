@@ -12,7 +12,7 @@ pub enum InventoryList {
     Services,
     /// The 190 phone methods.
     Remote,
-    /// The 305 session actions.
+    /// The 308 session actions.
     Actions,
 }
 
@@ -515,6 +515,8 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "getMediaDefault", Target::Method("media/getMediaDefault")),
     (InventoryList::Actions, "getMediaJob", Target::Method("media/getMediaJob")),
     (InventoryList::Actions, "getMediaPins", Target::Method("media/getMediaPins")),
+    (InventoryList::Actions, "getMediaPrice", Target::Method("media/getMediaPrice")),
+    (InventoryList::Actions, "getDreaminaConnector", Target::Method("media/getDreaminaConnector")),
     (InventoryList::Actions, "getMcpServerConfig", Target::Method("mcp/getMcpServerConfig")),
     (InventoryList::Actions, "getMcpOAuthLoginStatus", Target::Method("mcp/getMcpOAuthLoginStatus")),
     (InventoryList::Actions, "getOnboardingStatus", Target::Section("config")),
@@ -732,6 +734,7 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "deleteLocalProviderModel", Target::Method("localProvider/deleteLocalProviderModel")),
     (InventoryList::Actions, "setMediaDefault", Target::Method("media/setMediaDefault")),
     (InventoryList::Actions, "setMediaPin", Target::Method("media/setMediaPin")),
+    (InventoryList::Actions, "setDreaminaConnector", Target::Method("media/setDreaminaConnector")),
     (InventoryList::Actions, "setModel", Target::Method("route/set")),
     (InventoryList::Actions, "setOutputStyle", Target::Method("thread/setOutputStyle")),
     (InventoryList::Actions, "setPluginEnabled", Target::Method("plugins/setPluginEnabled")),

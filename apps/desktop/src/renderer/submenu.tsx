@@ -14,6 +14,8 @@ import { createPortal } from 'react-dom';
 
 import { viewportRect } from './anchored-panel';
 import { useMobileBack } from './mobile-back';
+import { usePhoneSurfaceMarked } from './mobile-surface';
+import { PhoneSheetHead } from './phone-sheet';
 
 /** How long the pointer rests on an item before its submenu opens, or before
  *  a sibling it rests on takes over from the open submenu. */
@@ -383,12 +385,15 @@ function placeSubmenu(panel: HTMLElement | null, anchor: HTMLElement | null): vo
 
 /** A submenu panel beside its item (submenuPosition), portaled like its menu
  *  and placed again after every render. Its keys stay inside it: the menu's
- *  roving handler runs on this panel's own items. */
+ *  roving handler runs on this panel's own items. On a phone it is the next
+ *  level of its menu's bottom sheet, led by a back step. */
 export function SubmenuPanel({
   anchor,
   panelRef,
   className,
   label,
+  title,
+  onBack,
   onKeyDown,
   children,
 }: {
@@ -396,21 +401,30 @@ export function SubmenuPanel({
   panelRef: RefObject<HTMLDivElement | null>;
   className: string;
   label: string;
+  /** The level's visible name on the phone sheet's back step. */
+  title: string;
+  /** Returns to the menu (the phone sheet's back step). */
+  onBack(): void;
   onKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void;
   children: ReactNode;
 }) {
-  useLayoutEffect(() => placeSubmenu(panelRef.current, anchor));
+  const phoneSheet = usePhoneSurfaceMarked();
+  useLayoutEffect(() => {
+    if (!phoneSheet) placeSubmenu(panelRef.current, anchor);
+  });
   return createPortal(
     <div
       ref={panelRef}
       className={className}
       role="menu"
       aria-label={label}
+      data-phone-sheet={phoneSheet ? '' : undefined}
       onKeyDown={(event) => {
         onKeyDown(event);
         event.stopPropagation();
       }}
     >
+      {phoneSheet && <PhoneSheetHead title={title} onBack={onBack} />}
       {children}
     </div>,
     document.body

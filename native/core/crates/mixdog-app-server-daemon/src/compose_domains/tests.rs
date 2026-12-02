@@ -550,6 +550,7 @@ fn every_method_of_the_domains_built_here_has_a_real_service() {
                     local: LocalSeams {
                         media_generator: quiet.clone(),
                         media_ledger: quiet.clone(),
+                        dreamina: None,
                         voice_progress: quiet.clone(),
                         voice_installer: quiet.clone(),
                     },

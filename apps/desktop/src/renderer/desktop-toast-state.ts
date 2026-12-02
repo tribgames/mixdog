@@ -2,6 +2,9 @@ import type { Toast, ToastAction as ToastButton } from './desktop-types';
 // @ts-expect-error Shared runtime module is plain ESM.
 import { describeError, safeErrorDetails } from '../../../../packages/protocol-client/src/rows/error-presentation.mjs';
 
+/** How long a toast that is not an error stays up (and so how long its action can be taken). */
+export const TOAST_LIFETIME_MS = 5000;
+
 type ToastRecord = {
   id: string;
   group: string;

@@ -6713,6 +6713,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "image",
  "indexmap",
  "libc",
  "memchr",

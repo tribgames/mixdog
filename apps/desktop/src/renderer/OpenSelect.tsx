@@ -5,6 +5,7 @@ import { t } from './i18n';
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
 import { registerMobileBack } from './mobile-back';
 import { MxIcon } from './MxIcon';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { useSurfaceActive } from './surface-activity';
 
 interface OpenSelectOption {
@@ -44,9 +45,15 @@ interface OpenSelectProps {
   menuMinWidth?: number;
   /** 'anchor': the menu stands on the trigger's own edges at its width (the session panel's rows). */
   menuWidth?: 'anchor';
+  /** Lays the options out as a grid of this many columns, each its `leading` above its label (the
+   *  shapes of the aspect ratios); the arrows move along its rows and columns. */
+  tiles?: number;
 }
 
 type MenuPosition = CSSProperties & { transformOrigin?: string };
+
+/** One row of `tiles` with its gap (16-overlays.css `.mx-menu-tile`), to place the menu before it renders. */
+const TILE_ROW_HEIGHT = 62;
 
 export function OpenSelect({
   options,
@@ -64,6 +71,7 @@ export function OpenSelect({
   trailing,
   menuMinWidth = 160,
   menuWidth,
+  tiles,
   multiple = false,
   values = [],
   onChange,
@@ -89,6 +97,7 @@ export function OpenSelect({
   useEffect(() => {
     if (!surfaceActive && open) setOpen(false);
   }, [open, surfaceActive]);
+  const phoneSheet = usePhoneSheet(menuOpen, () => setOpen(false));
   const typeahead = useRef({ value: '', timer: 0 });
   const pendingActive = useRef<number | null>(null);
   const restoreFocusAfterDisabled = useRef(false);
@@ -120,7 +129,9 @@ export function OpenSelect({
     // context pills sit at the bottom of the screen ON TOP of the input, so
     // they open above (the whole pill is the anchor) and fall below only
     // when above cannot hold the menu.
-    const estimatedHeight = Math.min(240, options.length * 30 + 8);
+    const estimatedHeight = tiles
+      ? Math.ceil(options.length / tiles) * TILE_ROW_HEIGHT + 8
+      : Math.min(240, options.length * 30 + 8);
     const rowWide = menuWidth === 'anchor';
     const geometry = anchoredPanelGeometry({
       trigger: anchorRect,
@@ -131,9 +142,9 @@ export function OpenSelect({
       placement: contextPillStyle ? 'above' : 'below',
     });
     const style = anchoredPanelStyle(geometry, anchorRect);
-    const placed = { ...style, width: geometry.width, maxHeight: Math.min(240, style.maxHeight) };
+    const placed = { ...style, width: geometry.width, maxHeight: Math.min(tiles ? 320 : 240, style.maxHeight) };
     return rowWide ? onAnchorEdges(placed, anchorRect) : placed;
-  }, [contextPillStyle, menuMinWidth, menuWidth, options.length, settingsStyle]);
+  }, [contextPillStyle, menuMinWidth, menuWidth, options.length, settingsStyle, tiles]);
   const rememberPosition = useCallback(() => {
     const next = readPosition();
     if (next) preparedPosition.current = next;
@@ -175,7 +186,12 @@ export function OpenSelect({
         justSelected.current = false;
       }, 0);
     }
-    queueMicrotask(() => trigger.current?.focus());
+    queueMicrotask(() => {
+      // A choice that opened something and moved focus into it keeps it there.
+      const focused = document.activeElement;
+      const lost = !focused || focused === document.body || focused === document.documentElement;
+      if (lost || root.current?.contains(focused) || menu.current?.contains(focused)) trigger.current?.focus();
+    });
   };
 
   useEffect(() => {
@@ -247,18 +263,28 @@ export function OpenSelect({
     []
   );
 
-  const moveActive = (direction: 1 | -1, boundary?: 'first' | 'last') => {
-    if (!enabledIndexes.length) return;
-    const currentIndex = enabledIndexes.indexOf(active);
-    let next = enabledIndexes[(Math.max(0, currentIndex) + direction + enabledIndexes.length) % enabledIndexes.length];
-    if (boundary === 'first') next = enabledIndexes[0];
-    else if (boundary === 'last') next = enabledIndexes[enabledIndexes.length - 1];
+  const focusOption = (next: number) => {
     setActive(next);
     queueMicrotask(() => {
       const item = menu.current?.querySelectorAll<HTMLElement>('.mx-menu-item')[next];
       item?.focus();
       item?.scrollIntoView?.({ block: 'nearest' });
     });
+  };
+
+  const moveActive = (direction: 1 | -1, boundary?: 'first' | 'last') => {
+    if (!enabledIndexes.length) return;
+    const currentIndex = enabledIndexes.indexOf(active);
+    let next = enabledIndexes[(Math.max(0, currentIndex) + direction + enabledIndexes.length) % enabledIndexes.length];
+    if (boundary === 'first') next = enabledIndexes[0];
+    else if (boundary === 'last') next = enabledIndexes[enabledIndexes.length - 1];
+    focusOption(next);
+  };
+
+  /** A grid's row step: the option straight above or below, none past the grid's edge or onto a disabled one. */
+  const moveRow = (step: number) => {
+    const next = active + step;
+    if (next >= 0 && next < options.length && !options[next].disabled) focusOption(next);
   };
 
   const moveFocusAfterTrigger = (backward: boolean) => {
@@ -282,6 +308,8 @@ export function OpenSelect({
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'Escape') {
+      // A closed select leaves Escape to whatever holds it (a dialog, a selection).
+      if (!menuOpen) return;
       event.preventDefault();
       setOpen(false);
       trigger.current?.focus();
@@ -313,6 +341,11 @@ export function OpenSelect({
       }
       return;
     }
+    if (tiles && menuOpen && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      moveActive(event.key === 'ArrowRight' ? 1 : -1);
+      return;
+    }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', ' '].includes(event.key)) return;
     event.preventDefault();
     if (!menuOpen) {
@@ -326,6 +359,7 @@ export function OpenSelect({
     }
     if (event.key === 'Home' || event.key === 'PageUp') moveActive(1, 'first');
     else if (event.key === 'End' || event.key === 'PageDown') moveActive(-1, 'last');
+    else if (tiles) moveRow(event.key === 'ArrowDown' ? tiles : -tiles);
     else moveActive(event.key === 'ArrowDown' ? 1 : -1);
   };
 
@@ -385,11 +419,20 @@ export function OpenSelect({
             className="mx-menu"
             role="listbox"
             data-trigger-style={triggerStyle}
+            data-layout={tiles ? 'tiles' : undefined}
+            data-phone-sheet={phoneSheet ? '' : undefined}
             aria-label={ariaLabel}
             aria-multiselectable={multiple || undefined}
-            style={position}
+            style={
+              tiles
+                ? ({ ...(phoneSheet ? {} : position), '--mx-menu-columns': tiles } as CSSProperties)
+                : phoneSheet
+                  ? undefined
+                  : position
+            }
             onKeyDown={onKeyDown}
           >
+            {phoneSheet && <PhoneSheetHead title={tooltip || ariaLabel} />}
             {options.map((option, index) => (
               <React.Fragment key={option.value}>
                 {/* biome-ignore lint/a11y/useSemanticElements: <hr> default border/margin would change the styling. */}
@@ -397,7 +440,7 @@ export function OpenSelect({
                 <button
                   type="button"
                   role="option"
-                  className="mx-menu-item"
+                  className={tiles ? 'mx-menu-item mx-menu-tile' : 'mx-menu-item'}
                   id={`${listboxId}-option-${index}`}
                   disabled={option.disabled}
                   aria-selected={isChosen(option.value)}
@@ -410,8 +453,15 @@ export function OpenSelect({
                   onClick={() => select(option.value)}
                 >
                   {option.leading && <span className="mx-select-leading">{option.leading}</span>}
-                  <span>{option.label}</span>
-                  {isChosen(option.value) && <MxIcon name="check-small" size={16} />}
+                  {phoneSheet && option.description ? (
+                    <span className="mx-menu-item-copy">
+                      <span>{option.label}</span>
+                      <small>{option.description}</small>
+                    </span>
+                  ) : (
+                    <span>{option.label}</span>
+                  )}
+                  {!tiles && isChosen(option.value) && <MxIcon name="check-small" size={16} />}
                 </button>
               </React.Fragment>
             ))}

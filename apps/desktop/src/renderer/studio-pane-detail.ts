@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { laneSpec, type MediaAsset, type MediaKind, type MediaLane } from './studio-support';
+import type { MediaAsset, MediaKind, MediaLane } from './studio-support';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 
 export function useStudioDetailPaging({
@@ -28,9 +28,5 @@ export function useStudioDetailPaging({
     previousAsset: selectedIndex > 0 ? visibleAssets[selectedIndex - 1] || null : null,
     nextAsset: selectedIndex >= 0 ? visibleAssets[selectedIndex + 1] || null : null,
     selectedLane,
-    selectedModelLabel: selected
-      ? laneSpec(selectedLane, selected.kind)?.models.find((entry) => entry.id === selected.model)?.label ||
-        selected.model
-      : '',
   };
 }

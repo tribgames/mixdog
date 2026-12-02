@@ -1,269 +1,798 @@
-import { ArrowUp, Plus, X } from 'lucide-react';
-import { type Dispatch, type DragEvent, type RefObject, type SetStateAction, useRef, useState } from 'react';
+import { ArrowUp, Plus, X, Zap } from 'lucide-react';
+import {
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 
 import { t } from './i18n';
-import { StudioRouteMenu, type StudioModelEntry, type StudioOptionRow, type StudioSliderRow } from './StudioRouteMenu';
+import { isMobileRemoteSurface, usePhoneSurfaceMarked } from './mobile-surface';
+import { isComposerNewlineChord } from './renderer-logic.mjs';
+import type { StudioModelEntry, StudioOptionRow, StudioSliderRow } from './StudioRouteMenu';
+import { StudioModelSelect } from './studio-model-select';
+import { StudioDurationChip, StudioPriceCheck, StudioPriceSlot } from './studio-composer-popovers';
+import { type StudioNotice, StudioNoticeLine } from './studio-composer-notice';
 import type { StudioReference } from './studio-media-state';
 import { StudioBoardPicker } from './studio-board-components';
 import type { StudioBoard } from './studio-boards';
-import type { MediaKind } from './studio-support';
+import { fileInputKind, runStudioGenerate } from './studio-pane-generation';
+import { studioReferenceName } from './studio-pane-support';
+import {
+  contentKeys,
+  SlotCue,
+  StudioKeptIndicator,
+  type StudioKeptItem,
+  type StudioSlotEntry,
+  studioSlotTargets,
+  type StudioWayChoice,
+  StudioWayPicker,
+  StudioWaySlots,
+  useStudioSlotDrops,
+} from './studio-reference-ways';
+import { StudioDropNote, StudioInputIcon, useStudioDrag } from './studio-attach-drag';
+import { StudioAttachMenu } from './studio-attach-menu';
+import type { StudioRecentItem } from './studio-pane-references';
+import {
+  MEDIA_KINDS,
+  type MediaKind,
+  type StudioClip,
+  type StudioInput,
+  type StudioRoom,
+  type StudioSlotTarget,
+  studioRoomSize,
+} from './studio-support';
+import type { StudioPrice } from './studio-price';
+import { StudioOptionSelect } from './studio-option-select';
+import { ProgressSpinner } from './ProgressSpinner';
+import { useComposerIme } from './use-composer-ime';
 
-type ReferenceDrop = {
-  source: number;
-  target: number;
-  position: 'before' | 'after';
-};
-
-/** Which side of the hovered reference chip the dragged one lands on. */
-function dropPosition(event: DragEvent<HTMLElement>): ReferenceDrop['position'] {
-  const bounds = event.currentTarget.getBoundingClientRect();
-  return event.clientX < bounds.left + bounds.width / 2 ? 'before' : 'after';
+/** What one press spends on a lane that prices in credits; nothing on other lanes. `over`: more than one run
+ *  may spend. */
+function StudioPriceTag({ price, over }: { price: StudioPrice; over: boolean }) {
+  if (!price.pending && price.credits === null && !price.error) return null;
+  return (
+    <StudioPriceSlot>
+      <StudioPriceState price={price} over={over} />
+    </StudioPriceSlot>
+  );
 }
 
-/** Drag-to-reorder for the reference chips. `justEnded` is true for the tick
- *  after a drag, so the click that ends it does not also open the image. */
-function useReferenceReorder(count: number, onChange: Dispatch<SetStateAction<StudioReference[]>>) {
-  const dragged = useRef<number | null>(null);
-  const justEnded = useRef(false);
-  const [referenceDrop, setReferenceDrop] = useState<ReferenceDrop | null>(null);
-  const finish = () => {
-    dragged.current = null;
-    setReferenceDrop(null);
-    window.setTimeout(() => {
-      justEnded.current = false;
-    }, 0);
-  };
-  return {
-    referenceDrop,
-    justEnded: () => justEnded.current,
-    onDragStart: (event: DragEvent<HTMLElement>, index: number) => {
-      if ((event.target as HTMLElement).closest('.studio-ref-remove')) {
-        event.preventDefault();
-        return;
-      }
-      dragged.current = index;
-      justEnded.current = false;
-      setReferenceDrop({ source: index, target: index, position: 'before' });
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', String(index));
-    },
-    onDragOver: (event: DragEvent<HTMLElement>, index: number) => {
-      const source = dragged.current;
-      if (source === null || source === index) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
-      setReferenceDrop({ source, target: index, position: dropPosition(event) });
-    },
-    onDrop: (event: DragEvent<HTMLElement>, index: number) => {
-      event.preventDefault();
-      const source = dragged.current ?? Number(event.dataTransfer.getData('text/plain'));
-      const position = dropPosition(event);
-      if (Number.isInteger(source) && source >= 0 && source < count && source !== index) {
-        onChange((current) => {
-          if (source >= current.length || index >= current.length) return current;
-          const next = [...current];
-          const [moved] = next.splice(source, 1);
-          const target = index - (source < index ? 1 : 0);
-          next.splice(target + (position === 'after' ? 1 : 0), 0, moved);
-          return next;
-        });
-      }
-      justEnded.current = true;
-      finish();
-    },
-    onDragEnd: () => {
-      justEnded.current = true;
-      finish();
-    },
-  };
+function StudioPriceState({ price, over }: { price: StudioPrice; over: boolean }) {
+  if (price.pending) {
+    const text = t('Checking the price…');
+    return (
+      <span className="studio-price" role="status" aria-label={text} data-tooltip={text}>
+        <ProgressSpinner size={12} aria-hidden="true" />
+      </span>
+    );
+  }
+  if (price.credits !== null) {
+    const total = price.credits.toLocaleString();
+    const text = price.cutout
+      ? t('Up to {{credits}} credits, plus removing the background', { credits: total })
+      : t('Up to {{credits}} credits', { credits: total });
+    return (
+      <span
+        className="studio-price"
+        role="status"
+        aria-label={text}
+        data-tooltip={text}
+        data-tone={over ? 'warning' : undefined}
+      >
+        <Zap size={13} aria-hidden="true" />
+        {total}
+        {price.cutout ? '+' : ''}
+      </span>
+    );
+  }
+  return <StudioPriceCheck error={price.error} onRecheck={price.recheck} />;
 }
 
-function StudioReferenceChips({
+export function StudioReferenceChips({
   references,
+  clips = [],
+  keptCount = 0,
+  kept = [],
+  onClearKept,
   onOpenReference,
-  onReferencesChange,
+  onSlotMove,
+  onSlotRemove,
+  slots,
 }: {
   references: StudioReference[];
+  /** Video and audio clips, after the pictures: a glyph and the clip's name. */
+  clips?: StudioClip[];
+  /** Held attachments the current room does not show. */
+  keptCount?: number;
+  kept?: StudioKeptItem[];
+  onClearKept?: () => void;
   onOpenReference: (reference: StudioReference, index: number) => Promise<void>;
-  onReferencesChange: Dispatch<SetStateAction<StudioReference[]>>;
+  onSlotMove: (from: StudioSlotTarget, to: StudioSlotTarget, position?: 'before' | 'after') => void;
+  onSlotRemove: (target: StudioSlotTarget) => void;
+  /** The session panel's frames: square slots four a row, an add frame while there is room, and the
+   *  rest of the slots drawn empty when the model takes four or fewer. */
+  slots?: { max: number; addLabel: string; onAttach(): void };
 }) {
-  const { referenceDrop, ...dragHandlers } = useReferenceReorder(references.length, onReferencesChange);
-  if (references.length === 0) return null;
-  // Keyed by content, so a reorder moves each chip instead of repainting
-  // another image into it; a repeated image counts its earlier copies.
-  const seenReferences = new Map<string, number>();
-  const referenceKeys = references.map((reference) => {
-    const copies = seenReferences.get(reference.url) ?? 0;
-    seenReferences.set(reference.url, copies + 1);
-    return copies ? `${reference.url}#${copies}` : reference.url;
-  });
+  const drag = useStudioSlotDrops(onSlotMove);
+  if (!slots && references.length === 0 && clips.length === 0 && keptCount <= 0) return null;
+  const referenceKeys = contentKeys(references.map((reference) => reference.url));
+  const videos = clips.filter((clip) => clip.kind === 'video');
+  const audios = clips.filter((clip) => clip.kind === 'audio');
+  const videoKeys = contentKeys(videos.map((clip) => clip.assetId || clip.name));
+  const audioKeys = contentKeys(audios.map((clip) => clip.assetId || clip.name));
+  const room = slots ? Math.max(0, slots.max - references.length - videos.length - audios.length) : 0;
+  const empty = slots && slots.max <= 4 ? Array.from({ length: Math.max(0, room - 1) }, (_, at) => slots.max - at) : [];
+  const imageOrder = studioSlotTargets('image', references.length);
+  const videoOrder = studioSlotTargets('video', videos.length);
+  const audioOrder = studioSlotTargets('audio', audios.length);
+  const renderClip = (clip: StudioClip, key: string, target: StudioSlotTarget, order: StudioSlotTarget[]) => {
+    const entry: StudioSlotEntry = {
+      target,
+      item: clip.kind === 'video' ? { kind: 'video', item: clip } : { kind: 'audio', item: clip },
+      look: clip.poster,
+    };
+    const label = clip.kind === 'video' ? t('Video clip') : t('Audio clip');
+    const cue = drag.cue(target);
+    return (
+      <span
+        key={key}
+        className="studio-ref studio-ref-clip"
+        data-clip={clip.kind}
+        data-target={cue ? '' : undefined}
+        title={clip.name}
+        data-dragging={drag.isDragging(target) ? 'true' : undefined}
+        data-drop-position={drag.dropSide(target)}
+        {...drag.drag(entry)}
+        {...drag.drop(target, true)}
+      >
+        <button type="button" className="studio-ref-open" aria-label={label} {...drag.box(entry, order, label)}>
+          <StudioInputIcon input={clip.kind} />
+          <SlotCue action={cue} />
+        </button>
+        <button
+          type="button"
+          className="studio-ref-remove"
+          aria-label={t('Remove clip')}
+          onClick={() => onSlotRemove(target)}
+        >
+          <X size={12} aria-hidden="true" />
+        </button>
+      </span>
+    );
+  };
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: label names the reference group without adding a role, which would change screen-reader semantics
-    <div className="studio-refs" aria-label={t('Reference images')}>
-      {references.map((reference, index) => (
-        // biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop reordering surface; the remove control inside is the keyboard path
-        <span
-          key={referenceKeys[index]}
-          className="studio-ref"
-          draggable
-          data-dragging={referenceDrop?.source === index ? 'true' : undefined}
-          data-drop-position={
-            referenceDrop?.target === index && referenceDrop.source !== index ? referenceDrop.position : undefined
-          }
-          onDragStart={(event) => dragHandlers.onDragStart(event, index)}
-          onDragOver={(event) => dragHandlers.onDragOver(event, index)}
-          onDrop={(event) => dragHandlers.onDrop(event, index)}
-          onDragEnd={dragHandlers.onDragEnd}
+    <div
+      className={slots ? 'studio-refs studio-ref-slots' : 'studio-refs'}
+      aria-label={t('Reference images')}
+      {...drag.strip}
+    >
+      {references.map((reference, index) => {
+        const target = imageOrder[index];
+        const entry: StudioSlotEntry = { target, item: { kind: 'image', item: reference }, look: reference.url };
+        const cue = drag.cue(target);
+        return (
+          <span
+            key={referenceKeys[index]}
+            className="studio-ref"
+            data-target={cue ? '' : undefined}
+            data-dragging={drag.isDragging(target) ? 'true' : undefined}
+            data-drop-position={drag.dropSide(target)}
+            {...drag.drag(entry)}
+            {...drag.drop(target, true)}
+          >
+            <button
+              type="button"
+              className="studio-ref-open"
+              aria-label={`${t('Open image')} ${index + 1}`}
+              {...drag.box(entry, imageOrder, studioReferenceName(reference, index))}
+              onClick={() => {
+                if (!drag.justEnded()) void onOpenReference(reference, index);
+              }}
+            >
+              <img src={reference.url} alt="" draggable={false} />
+              <SlotCue action={cue} />
+            </button>
+            {references.length > 1 && (
+              <span className="studio-ref-order" aria-hidden="true">
+                {index + 1}
+              </span>
+            )}
+            <button
+              type="button"
+              className="studio-ref-remove"
+              aria-label={t('Remove reference')}
+              onClick={() => onSlotRemove(target)}
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </span>
+        );
+      })}
+      {videos.map((clip, index) => renderClip(clip, videoKeys[index], videoOrder[index], videoOrder))}
+      {audios.map((clip, index) => renderClip(clip, audioKeys[index], audioOrder[index], audioOrder))}
+      {slots && room > 0 && (
+        <button
+          type="button"
+          className="studio-ref-add"
+          aria-label={slots.addLabel}
+          data-tooltip={slots.addLabel}
+          data-target={drag.cue(null) ? '' : undefined}
+          onClick={() => slots.onAttach()}
+          {...drag.drop(null, false)}
         >
-          <button
-            type="button"
-            className="studio-ref-open"
-            aria-label={`${t('Open image')} ${index + 1}`}
-            onClick={() => {
-              if (!dragHandlers.justEnded()) void onOpenReference(reference, index);
-            }}
-          >
-            <img src={reference.url} alt="" draggable={false} />
-          </button>
-          <button
-            type="button"
-            className="studio-ref-remove"
-            aria-label={t('Remove reference')}
-            onClick={() => onReferencesChange((current) => current.filter((_, at) => at !== index))}
-          >
-            <X size={12} aria-hidden="true" />
-          </button>
-        </span>
+          <Plus size={16} aria-hidden="true" />
+        </button>
+      )}
+      {empty.map((slot) => (
+        <span key={slot} className="studio-ref-empty" aria-hidden="true" />
       ))}
+      <StudioKeptIndicator count={keptCount} items={kept} onClear={onClearKept} />
+      {drag.menuElement}
     </div>
   );
 }
 
+function pastedClipboardFiles(clipboard: DataTransfer): File[] {
+  const itemFiles = Array.from(clipboard.items || [])
+    .filter((item) => item.kind === 'file')
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => Boolean(file));
+  return itemFiles.length ? itemFiles : Array.from(clipboard.files || []);
+}
+
+function StudioPromptTextarea({
+  kind,
+  placeholder,
+  prompt,
+  promptRef,
+  room,
+  ways,
+  onFiles,
+  onGenerate,
+  onPromptChange,
+}: {
+  kind: MediaKind;
+  placeholder: string;
+  prompt: string;
+  promptRef: RefObject<HTMLTextAreaElement | null>;
+  room: StudioRoom;
+  ways: StudioWayChoice | null;
+  onFiles: (files: FileList | File[]) => Promise<void>;
+  onGenerate: () => void;
+  onPromptChange: (prompt: string) => void;
+}) {
+  const composingRef = useRef(false);
+  const suppressImeLineBreakRef = useRef(false);
+  const imeCommitEnterRef = useRef(false);
+  // Kept separate from `draftRef`, which `useComposerIme` mutates to `element.value` before invoking `setDraft`.
+  const promptValueRef = useRef(prompt);
+  promptValueRef.current = prompt;
+  const draftRef = useRef(prompt);
+  draftRef.current = prompt;
+  const onPromptChangeRef = useRef(onPromptChange);
+  onPromptChangeRef.current = onPromptChange;
+  const setDraft = useCallback<Dispatch<SetStateAction<string>>>((next) => {
+    const current = promptValueRef.current;
+    const value = typeof next === 'function' ? next(current) : next;
+    if (value === current) return;
+    promptValueRef.current = value;
+    draftRef.current = value;
+    onPromptChangeRef.current(value);
+  }, []);
+  const setCaretOffset = useCallback(() => {}, []);
+  const imeNewlineRef = useComposerIme({
+    textarea: promptRef,
+    composingRef,
+    suppressImeLineBreakRef,
+    draftRef,
+    setDraft,
+    setCaretOffset,
+  });
+  const syncOverflow = useCallback((element: HTMLTextAreaElement | null) => {
+    if (!element) return;
+    const max = element.scrollHeight - element.clientHeight;
+    const syncFlag = (attr: string, active: boolean) => {
+      if (active) {
+        if (element.getAttribute(attr) !== 'true') element.setAttribute(attr, 'true');
+      } else if (element.hasAttribute(attr)) {
+        element.removeAttribute(attr);
+      }
+    };
+    syncFlag('data-overflow-top', max > 1 && element.scrollTop > 1);
+    syncFlag('data-overflow-bottom', max > 1 && element.scrollTop < max - 1);
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: prompt changes textarea scrollHeight and requires re-measuring overflow
+  useLayoutEffect(() => {
+    syncOverflow(promptRef.current);
+  }, [prompt, promptRef, syncOverflow]);
+  useEffect(() => {
+    const element = promptRef.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => syncOverflow(element));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [promptRef, syncOverflow]);
+  const insertNewline = useCallback(
+    (element: HTMLTextAreaElement) => {
+      const start = element.selectionStart;
+      const end = element.selectionEnd;
+      const atEnd = end === element.value.length;
+      setDraft((current) => `${current.slice(0, start)}\n${current.slice(end)}`);
+      window.setTimeout(() => {
+        if (promptRef.current !== element) return;
+        element.focus();
+        element.setSelectionRange(start + 1, start + 1);
+        if (atEnd) element.scrollTop = element.scrollHeight;
+        syncOverflow(element);
+      }, 0);
+    },
+    [promptRef, setDraft, syncOverflow]
+  );
+
+  return (
+    <textarea
+      value={prompt}
+      rows={1}
+      ref={promptRef}
+      aria-label={t('Generation prompt')}
+      placeholder={placeholder}
+      onChange={(event) => {
+        const value = event.currentTarget.value;
+        promptValueRef.current = value;
+        draftRef.current = value;
+        onPromptChange(value);
+      }}
+      onScroll={(event) => syncOverflow(event.currentTarget)}
+      onBlur={() => {
+        imeCommitEnterRef.current = false;
+        suppressImeLineBreakRef.current = false;
+      }}
+      onKeyUp={(event) => {
+        // The IME's line break can trail the release, so only the send guard ends with the press.
+        if (event.code === 'Enter' || event.code === 'NumpadEnter' || event.key === 'Enter') {
+          imeCommitEnterRef.current = false;
+        }
+      }}
+      onPaste={(event) => {
+        // Rich copies (Word, Excel, browsers) carry a rendered picture beside their text, so a picture attaches only
+        // when the clipboard holds no plain text; a video or sound is never such a rendering.
+        const text = Boolean((event.clipboardData.getData('text/plain') || '').trim());
+        const files = pastedClipboardFiles(event.clipboardData).filter((file) => {
+          const input = fileInputKind(file);
+          if (!input || (text && input === 'image')) return false;
+          if (room[input] > 0) return true;
+          // A multi-way video model can switch ways in onFiles when another way takes that clip.
+          return kind === 'video' && Boolean(ways && ways.ways.length > 1);
+        });
+        if (!files.length) return;
+        event.preventDefault();
+        void onFiles(files);
+      }}
+      onKeyDown={(event) => {
+        // Phone keyboards have no Shift+Enter, so Enter keeps its native line
+        // break there and the send button submits.
+        const mobile = isMobileRemoteSurface();
+        const composing = event.nativeEvent.isComposing || composingRef.current || event.nativeEvent.keyCode === 229;
+        // Windows names a key the IME takes `Process`; its code still says Enter.
+        const imeEnter = composing && (event.code === 'Enter' || event.code === 'NumpadEnter');
+        const key = imeEnter ? 'Enter' : event.key;
+        const newlineChord = isComposerNewlineChord({
+          key,
+          shiftKey: event.shiftKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          altKey: event.altKey,
+        });
+        if (!composing && key !== 'Enter') {
+          suppressImeLineBreakRef.current = false;
+          imeCommitEnterRef.current = false;
+        }
+        if (composing && key === 'Enter' && !mobile) {
+          suppressImeLineBreakRef.current = true;
+          if (!newlineChord) imeCommitEnterRef.current = true;
+        }
+        if (composing && newlineChord && !mobile) {
+          // A break written into the open composition lands before the syllable the IME then commits.
+          const element = event.currentTarget;
+          const newline = () => insertNewline(element);
+          if (composingRef.current) {
+            imeNewlineRef.current.pending = newline;
+          } else {
+            imeNewlineRef.current.done = true;
+            newline();
+          }
+          return;
+        }
+        if (newlineChord && imeNewlineRef.current.done && !mobile) {
+          event.preventDefault();
+          return;
+        }
+        if (
+          composing &&
+          (key === 'Enter' || event.key === 'Escape' || event.key === 'Tab' || event.key.startsWith('Arrow'))
+        ) {
+          event.stopPropagation();
+          return;
+        }
+        if (event.key === 'Enter' && !mobile && !newlineChord && imeCommitEnterRef.current) {
+          event.preventDefault();
+          return;
+        }
+        if (event.key === 'Enter' && !mobile && event.repeat) {
+          event.preventDefault();
+          return;
+        }
+        if (event.key === 'Enter') {
+          if (mobile) return;
+          event.preventDefault();
+          if (newlineChord) insertNewline(event.currentTarget);
+          else onGenerate();
+        }
+      }}
+    />
+  );
+}
+
 export function StudioComposer({
+  block = null,
   boardId,
   boards,
   dropping,
+  error = null,
+  fileInput,
+  hidden = false,
+  keptCount = 0,
+  kept = [],
   kind,
   lane,
-  maxReferences,
   model,
+  modelEmptyText,
   modelEntries,
+  price,
+  priceOver = false,
   prompt,
   promptRef,
+  railTaken,
   references,
+  clips,
+  room,
+  ways,
   routeRows,
   slider,
+  warning = null,
+  recent = [],
+  recentRefusal = () => null,
+  onAddRecent,
+  onForgetRecent,
+  onAttach,
+  onClearKept,
   onFiles,
+  onPickedFiles,
   onGenerate,
   onOpenReference,
   onPromptChange,
-  onReferencesChange,
+  onSlotMove,
+  onSlotRemove,
   onSelectBoard,
   onSelectModel,
 }: {
+  /** Why Generate cannot run besides an empty prompt: the models loading, no provider, a missing input, a price
+   *  over the limit. */
+  block?: StudioNotice | null;
   /** The board new runs join ('' = none). */
   boardId: string;
   boards: readonly StudioBoard[];
   dropping: boolean;
+  /** What went wrong in the pane, shown on the card's top edge ahead of the rest. */
+  error?: StudioNotice | null;
+  /** The reference picker, shared with the session panel's Add row. */
+  fileInput: RefObject<HTMLInputElement | null>;
+  /** The selection bar has the composer's place: only the reference picker stays. */
+  hidden?: boolean;
+  /** Held attachments the current room does not show. */
+  keptCount?: number;
+  kept?: StudioKeptItem[];
   kind: MediaKind;
   lane: string;
-  maxReferences: number;
   model: string;
+  /** Why the model catalog is empty before any search. */
+  modelEmptyText?: string;
   modelEntries: StudioModelEntry[];
+  price: StudioPrice;
+  /** The price is more than one run may spend. */
+  priceOver?: boolean;
   prompt: string;
   promptRef: RefObject<HTMLTextAreaElement | null>;
-  references: StudioReference[];
+  /** The session panel shows the board, model, options and price: the composer keeps only the prompt. */
+  railTaken: boolean;
+  /** The pictures in the active slots (`null` marks an emptied frame slot). */
+  references: (StudioReference | null)[];
+  clips: StudioClip[];
+  /** How many of each input the run takes. */
+  room: StudioRoom;
+  /** A video model's ways: tabs over the card and the way's slots in it, while the panel is closed. */
+  ways: StudioWayChoice | null;
   routeRows: StudioOptionRow[];
   slider: StudioSliderRow | null;
+  /** A lane's catalog warning, shown when nothing else is. */
+  warning?: StudioNotice | null;
+  /** The files used lately and not attached now, newest first: the + menu offers them under Choose a file. */
+  recent?: StudioRecentItem[];
+  /** Why the model takes no file of this kind; null when it takes one. */
+  recentRefusal?: (input: StudioInput) => string | null;
+  onAddRecent?: (entry: StudioRecentItem) => void;
+  onForgetRecent?: (entry: StudioRecentItem) => void;
+  onAttach?: (target?: StudioSlotTarget) => void;
+  onClearKept?: () => void;
   onFiles: (files: FileList | File[]) => Promise<void>;
-  onGenerate: () => void;
+  /** Files chosen from `fileInput` (separate from paste so a clicked slot target applies only to its picker). */
+  onPickedFiles?: (files: FileList | File[]) => Promise<void>;
+  onGenerate: () => unknown;
   onOpenReference: (reference: StudioReference, index: number) => Promise<void>;
   onPromptChange: (prompt: string) => void;
-  onReferencesChange: Dispatch<SetStateAction<StudioReference[]>>;
+  onSlotMove: (from: StudioSlotTarget, to: StudioSlotTarget, position?: 'before' | 'after') => void;
+  onSlotRemove: (target: StudioSlotTarget) => void;
   onSelectBoard: (boardId: string) => void;
   onSelectModel: (entry: StudioModelEntry) => void;
 }) {
-  const fileInput = useRef<HTMLInputElement>(null);
+  const phone = usePhoneSurfaceMarked();
+  const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const reason: StudioNotice | null =
+    block ?? (prompt.trim() ? null : { tone: 'warning', text: t('Write a prompt first.') });
+  const canGenerate = Boolean(lane && !reason);
+  // An error always shows first. A press that cannot run shows why on the card's edge, until the reason changes or
+  // an error arrives; a reason that holds again later waits for the next press.
+  const askKey = JSON.stringify([reason?.text ?? null, error?.text ?? null]);
+  const [askedAt, setAskedAt] = useState<string | null>(null);
+  if (askedAt !== null && askedAt !== askKey) setAskedAt(null);
+  const triggerGenerate = useCallback(() => {
+    if (!canGenerate) {
+      setAskedAt(askKey);
+      return;
+    }
+    if (startingRef.current) return;
+    const pending = runStudioGenerate(onGenerate);
+    if (!pending) return;
+    startingRef.current = true;
+    setStarting(true);
+    void pending.finally(() => {
+      startingRef.current = false;
+      if (mountedRef.current) setStarting(false);
+    });
+  }, [askKey, canGenerate, onGenerate]);
+  const asked = askedAt === askKey ? reason : null;
+  const notice = error ?? asked ?? (block?.onAsk ? null : block) ?? warning;
+  // The model button opens the catalog itself: the options ride their own chips.
+  const modelMenu = (
+    <StudioModelSelect
+      place="composer"
+      entries={modelEntries}
+      lane={lane}
+      model={model}
+      emptyText={modelEmptyText}
+      onSelect={onSelectModel}
+    />
+  );
+  const optionChips = (
+    <>
+      {routeRows.map((row) => (
+        <StudioOptionSelect key={row.id} row={row} chip />
+      ))}
+      {slider && <StudioDurationChip slider={slider} />}
+    </>
+  );
+  const shownReferences = references.filter((entry): entry is StudioReference => entry !== null);
+  const held = (input: StudioInput) =>
+    input === 'image' ? shownReferences.length : clips.filter((clip) => clip.kind === input).length;
+  // A rework's next video replaces the one it changes.
+  const attachable =
+    Boolean(ways?.rework) ||
+    (shownReferences.length + clips.length < studioRoomSize(room) &&
+      MEDIA_KINDS.some((input) => room[input] > held(input)));
+  const openAttach = (target?: StudioSlotTarget) => {
+    if (onAttach) onAttach(target);
+    else fileInput.current?.click();
+  };
+  const hub = useStudioDrag();
+  const card = useRef<HTMLDivElement>(null);
+  const attachButton = useRef<HTMLButtonElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  // With files used lately, + opens a menu of Choose a file and those; without, it opens the picker.
+  const offersRecent = recent.length > 0 && Boolean(onAddRecent && onForgetRecent);
+  // The menu closes with its last recent file, handing the focus back to +, which opens the picker from then on.
+  useEffect(() => {
+    if (!menuOpen || offersRecent) return;
+    setMenuOpen(false);
+    attachButton.current?.focus({ preventScroll: true });
+  }, [menuOpen, offersRecent]);
+  const reworkLabel = clips.some((clip) => clip.kind === 'video') ? t('Replace source video') : t('Add source video');
+  const attach = (
+    <button
+      ref={attachButton}
+      type="button"
+      className="composer-tool studio-attach"
+      aria-label={ways?.rework ? reworkLabel : t('Attach reference image')}
+      aria-haspopup={offersRecent ? 'menu' : undefined}
+      aria-expanded={offersRecent ? menuOpen : undefined}
+      disabled={!attachable && !offersRecent}
+      data-tooltip={ways?.rework ? reworkLabel : t('Attach reference')}
+      onClick={() => (offersRecent ? setMenuOpen((open) => !open) : openAttach())}
+    >
+      <Plus size={16} aria-hidden="true" />
+    </button>
+  );
+  let placeholder = t('Describe the image you want…');
+  if (kind === 'video') placeholder = t('Describe the video…');
+  if (ways?.rework && ways.way === 'extend') placeholder = t('Describe what happens next…');
+  if (ways?.rework && ways.way === 'edit') placeholder = t('Describe how to change the video…');
+  if (kind === 'audio') placeholder = t('Write the words to speak, or describe the music…');
+  const textarea = (
+    <StudioPromptTextarea
+      kind={kind}
+      placeholder={placeholder}
+      prompt={prompt}
+      promptRef={promptRef}
+      room={room}
+      ways={ways}
+      onFiles={onFiles}
+      onGenerate={triggerGenerate}
+      onPromptChange={onPromptChange}
+    />
+  );
+  // Disables with a spinner only until startMediaJob answers; once the tile
+  // lands, the next press can queue another run behind it.
+  let sendLabel = t('Generate');
+  if (starting) sendLabel = t('Starting generation');
+  else if (reason) sendLabel = `${t('Generate')} · ${reason.text}`;
+  const send = (
+    <button
+      type="button"
+      className="send-button"
+      aria-label={sendLabel}
+      aria-busy={starting || undefined}
+      data-tooltip={sendLabel}
+      disabled={!canGenerate || starting}
+      onClick={triggerGenerate}
+    >
+      {starting ? (
+        <ProgressSpinner className="composer-mic-spinner" size={16} aria-hidden="true" />
+      ) : (
+        <ArrowUp size={16} aria-hidden="true" />
+      )}
+    </button>
+  );
+
+  const picker = (
+    <input
+      ref={fileInput}
+      type="file"
+      accept={MEDIA_KINDS.filter((input) => room[input])
+        .map((input) => `${input}/*`)
+        .join(',')}
+      multiple
+      hidden
+      onChange={(event) => {
+        if (event.currentTarget.files) void (onPickedFiles ?? onFiles)(event.currentTarget.files);
+        event.currentTarget.value = '';
+      }}
+    />
+  );
+  if (hidden) return picker;
 
   return (
     <>
-      <div className="studio-composer" data-dropping={dropping ? 'true' : undefined}>
-        <StudioReferenceChips
-          references={references}
-          onOpenReference={onOpenReference}
-          onReferencesChange={onReferencesChange}
-        />
-        <div className="studio-composer-bar">
-          <button
-            type="button"
-            className="composer-tool studio-attach"
-            aria-label={t('Attach reference image')}
-            disabled={references.length >= maxReferences}
-            data-tooltip={t('Attach reference')}
-            onClick={() => fileInput.current?.click()}
-          >
-            <Plus size={16} aria-hidden="true" />
-          </button>
-          <input
-            ref={fileInput}
-            type="file"
-            accept="image/*"
-            multiple
-            hidden
-            onChange={(event) => {
-              if (event.currentTarget.files) void onFiles(event.currentTarget.files);
-              event.currentTarget.value = '';
-            }}
-          />
-          <textarea
-            value={prompt}
-            rows={1}
-            ref={promptRef}
-            aria-label={t('Generation prompt')}
-            placeholder={kind === 'video' ? t('Describe the video…') : t('Describe the image you want…')}
-            onChange={(event) => onPromptChange(event.currentTarget.value)}
-            onPaste={(event) => {
-              const files = [...event.clipboardData.files].filter((file) => file.type.startsWith('image/'));
-              if (files.length) void onFiles(files);
-            }}
-            onKeyDown={(event) => {
-              // Enter sends, Shift+Enter breaks the line — same grammar as the
-              // session composer.
-              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              onGenerate();
-            }}
-          />
-          {/* Never flips to a disabled spinner: each press queues another run
-          and the in-flight ones report on their own tiles. */}
-          <button
-            type="button"
-            className="send-button"
-            aria-label={t('Generate')}
-            data-tooltip={t('Generate')}
-            disabled={!lane || !prompt.trim()}
-            onClick={onGenerate}
-          >
-            <ArrowUp size={16} aria-hidden="true" />
-          </button>
+      {picker}
+      {/* A phone has no session panel: the board and each option ride a line of chips over the card,
+      as the session composer's context does there. */}
+      {phone && (
+        <div className="studio-composer-chips">
+          <StudioBoardPicker boards={boards} openId={boardId} onSelect={onSelectBoard} />
+          {optionChips}
         </div>
+      )}
+      {ways && !railTaken && <StudioWayPicker choice={ways} place="composer" />}
+      {notice && <StudioNoticeLine notice={notice} />}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: drop target for a recent file or a gallery work; the + menu and Use as reference are the keyboard path */}
+      <div
+        ref={card}
+        className="studio-composer"
+        data-dropping={dropping || hub?.over?.action === 'add' ? 'true' : undefined}
+        data-layout={phone ? 'stacked' : undefined}
+        onDragOver={hub?.anywhere.onDragOver}
+        onDrop={hub?.anywhere.onDrop}
+      >
+        {!railTaken &&
+          (ways ? (
+            <StudioWaySlots
+              choice={ways}
+              room={room}
+              references={references}
+              clips={clips}
+              keptCount={keptCount}
+              kept={kept}
+              onClearKept={onClearKept}
+              place="composer"
+              onAttach={openAttach}
+              onOpenReference={onOpenReference}
+              onSlotMove={onSlotMove}
+              onSlotRemove={onSlotRemove}
+            />
+          ) : (
+            <StudioReferenceChips
+              references={shownReferences}
+              clips={clips}
+              keptCount={keptCount}
+              kept={kept}
+              onClearKept={onClearKept}
+              onOpenReference={onOpenReference}
+              onSlotMove={onSlotMove}
+              onSlotRemove={onSlotRemove}
+            />
+          ))}
+        {/* With the session panel open the note sits under its slots there. */}
+        {!railTaken && <StudioDropNote />}
+        {menuOpen && offersRecent && onAddRecent && onForgetRecent && (
+          <StudioAttachMenu
+            anchor={card}
+            trigger={attachButton}
+            chooseDisabled={!attachable}
+            items={recent}
+            refusal={recentRefusal}
+            onClose={() => setMenuOpen(false)}
+            onChooseFile={() => openAttach()}
+            onPick={onAddRecent}
+            onForget={onForgetRecent}
+          />
+        )}
+        {phone ? (
+          <>
+            {textarea}
+            <div className="studio-composer-foot">
+              {attach}
+              {modelMenu}
+              <StudioPriceTag price={price} over={priceOver} />
+              <span className="studio-composer-controls-gap" aria-hidden="true" />
+              {send}
+            </div>
+          </>
+        ) : (
+          <div className="studio-composer-bar">
+            {attach}
+            {textarea}
+            {send}
+          </div>
+        )}
       </div>
-      {/* Like the chat composer's footer, a slim line under the card: the
-      board new runs join on the left, the model on the right. The model
-      picker stays mounted across kind switches (the model is already valid
-      for this render); the line scrolls sideways instead of clipping on a phone. */}
-      <div className="studio-composer-controls">
-        <StudioBoardPicker boards={boards} openId={boardId} onSelect={onSelectBoard} />
-        <span className="studio-composer-controls-gap" aria-hidden="true" />
-        <StudioRouteMenu
-          entries={modelEntries}
-          lane={lane}
-          model={model}
-          rows={routeRows}
-          slider={slider}
-          onSelect={onSelectModel}
-        />
-      </div>
+      {/* Like the chat composer's footer, a slim line under the card: the board and each option on the
+      left, every one opening its own menu, the model and its price on the right. With the session panel
+      open it holds them all, and the line stays empty. */}
+      {!phone && (
+        <div className="studio-composer-controls">
+          {!railTaken && (
+            <>
+              <StudioBoardPicker boards={boards} openId={boardId} onSelect={onSelectBoard} />
+              {optionChips}
+              <span className="studio-composer-controls-gap" aria-hidden="true" />
+              {modelMenu}
+              <StudioPriceTag price={price} over={priceOver} />
+            </>
+          )}
+        </div>
+      )}
     </>
   );
 }

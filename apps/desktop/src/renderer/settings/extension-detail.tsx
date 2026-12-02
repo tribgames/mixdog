@@ -306,6 +306,7 @@ export function ExtensionItemRow({
 /** The one in-card action button (28px quiet plate; `danger` for removal). */
 export function ExtensionAction({
   children,
+  type = 'button',
   danger = false,
   disabled,
   ariaLabel,
@@ -313,6 +314,7 @@ export function ExtensionAction({
   onClick,
 }: {
   children: ReactNode;
+  type?: 'button' | 'submit';
   danger?: boolean;
   disabled?: boolean;
   ariaLabel?: string;
@@ -322,7 +324,7 @@ export function ExtensionAction({
 }) {
   return (
     <button
-      type="button"
+      type={type}
       className={`extensions-action${danger ? ' danger' : ''}`}
       aria-label={ariaLabel}
       data-tooltip={tooltip}

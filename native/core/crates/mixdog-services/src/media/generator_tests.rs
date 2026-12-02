@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::accounts::SelectedAccounts;
-use super::adapter_http::{JsonPost, PostReply};
+use super::adapter_http::{BytesReply, JsonPost, PostReply};
 use super::antigravity_image::{AntigravityAuth, AntigravitySession};
 use super::catalog_fetch::{Auth, CatalogHttp, FetchError, HttpFailure, HttpReply};
 use super::codex_image::{CodexAuth, CodexSession};
@@ -94,6 +94,11 @@ impl JsonPost for Wire {
     async fn get(&self, url: &str, _: &[(String, String)], _: Duration, _: &CancellationToken) -> Result<PostReply, HttpFailure> {
         self.0.lock().unwrap().push(url.to_owned());
         Ok(PostReply { status: 500, headers: Vec::new(), body: String::new() })
+    }
+
+    async fn post_for_bytes(&self, url: &str, _: &[(String, String)], _: &Value, _: Duration, _: &CancellationToken) -> Result<BytesReply, HttpFailure> {
+        self.0.lock().unwrap().push(url.to_owned());
+        Ok(BytesReply { status: 500, headers: Vec::new(), body: Vec::new() })
     }
 }
 
@@ -196,6 +201,7 @@ fn rig() -> Rig {
         http: Arc::new(NoCatalog),
         revision: Arc::new(String::new),
         acp_image: None,
+        dreamina: None,
     }));
     let wire = Arc::new(Wire::default());
     let codex_files = Arc::new(Mutex::new(Vec::new()));
@@ -216,6 +222,7 @@ fn rig() -> Rig {
         }),
         antigravity: Arc::new(|_| Arc::new(Antigravity)),
         acp_image: None,
+        dreamina: None,
     });
     Rig { generator, wire, stores, codex_files, data }
 }
@@ -223,10 +230,11 @@ fn rig() -> Rig {
 fn request(lane: &str, kind: &str, model: &str, account: &str) -> GenerationRequest {
     mixdog_core_api::mock::install_mock_image_supply();
     GenerationRequest {
-        resolved: ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 1, request_model: None },
+        resolved: ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 1, request_model: None, controls: Value::Null },
         prompt: "a cat".into(),
         options: json!({}),
         references: vec![Reference::base64("AAAA")],
+        clips: Vec::new(),
         cancel: CancellationToken::new(),
         account: account.into(),
         session_id: "s".into(),
@@ -246,6 +254,7 @@ async fn each_lane_runs_its_own_adapter() {
         ("gemini", "video", "veo-3.1", "https://generativelanguage.googleapis.com/v1beta/models/veo-3.1:predictLongRunning"),
         ("gemini", "video", "gemini-omni-flash", "https://generativelanguage.googleapis.com/v1beta/interactions"),
         ("openai-oauth", "image", "gpt-image-2", "https://chatgpt.com/backend-api/codex/images/edits"),
+        ("openai", "image", "gpt-image-2", "https://api.openai.com/v1/images/edits"),
         ("antigravity-oauth", "image", "gemini-3-pro-image", "https://agy.example.test/v1internal:streamGenerateContent?alt=sse"),
     ];
     for (lane, kind, model, first) in cases {
@@ -253,6 +262,11 @@ async fn each_lane_runs_its_own_adapter() {
         let failure = rig.generator.generate(request(lane, kind, model, "")).await.unwrap_err();
         assert_eq!(rig.wire.0.lock().unwrap().first().map(String::as_str), Some(first), "{lane} {kind} {model}: {}", failure.message);
     }
+    let rig = rig();
+    let mut clip = request("openrouter", "video", "google/veo-3.1", "");
+    clip.resolved.controls = json!({ "maxReferences": 1 });
+    let failure = rig.generator.generate(clip).await.unwrap_err();
+    assert_eq!(rig.wire.0.lock().unwrap().first().map(String::as_str), Some("https://openrouter.ai/api/v1/videos"), "{}", failure.message);
 }
 
 #[tokio::test]
@@ -339,6 +353,7 @@ async fn acp_antigravity_lane_routes_generate_and_edit_through_acp_backend() {
         http: Arc::new(NoCatalog),
         revision: Arc::new(String::new),
         acp_image: Some(acp.clone()),
+        dreamina: None,
     }));
     let generator = StudioGenerator::new(GeneratorParts {
         data_dir: data.path().to_owned(),
@@ -353,6 +368,7 @@ async fn acp_antigravity_lane_routes_generate_and_edit_through_acp_backend() {
         codex: Arc::new(|_| Arc::new(Codex)),
         antigravity: Arc::new(|_| Arc::new(Antigravity)),
         acp_image: Some(acp.clone()),
+        dreamina: None,
     });
 
     let resolved = generator.resolve("acp-antigravity", "image", "").await.expect("resolve acp-antigravity");
@@ -361,8 +377,8 @@ async fn acp_antigravity_lane_routes_generate_and_edit_through_acp_backend() {
     let mut req = request("acp-antigravity", "image", "antigravity-image", "");
     req.options = json!({ "aspectRatio": "16:9" });
     let generated = generator.generate(req).await.expect("acp-antigravity generate succeeds");
-    assert_eq!(generated.bytes, b"\x89PNG\r\n\x1a\nacp-out");
-    assert_eq!(generated.mime, "image/png");
+    assert_eq!(generated.outputs[0].bytes, b"\x89PNG\r\n\x1a\nacp-out");
+    assert_eq!(generated.outputs[0].mime, "image/png");
     assert_eq!(generated.revised_prompt.as_deref(), Some("refined cat"));
     assert_eq!(generated.usage, Some(json!({ "inputTokens": 100, "outputTokens": 20, "images": 1 })));
 
@@ -372,4 +388,60 @@ async fn acp_antigravity_lane_routes_generate_and_edit_through_acp_backend() {
     assert_eq!(recorded[0].aspect_ratio.as_deref(), Some("16:9"));
     assert_eq!(recorded[0].references.len(), 1);
     assert!(!recorded[0].references[0].bytes.is_empty());
+}
+
+struct StaticCatalog(Value);
+
+#[async_trait]
+impl CatalogHttp for StaticCatalog {
+    async fn get(&self, _: &str, _: &[(String, String)], _: Duration) -> Result<HttpReply, HttpFailure> {
+        Ok(HttpReply { status: 200, body: self.0.to_string() })
+    }
+}
+
+#[tokio::test]
+async fn a_model_declaring_zero_references_resolves_to_zero_and_xai_speech_refuses_pictures() {
+    let data = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let stores = Arc::new(Stores::default());
+    let catalog = json!({
+        "data": [{
+            "id": "vendor/text-only",
+            "architecture": { "output_modalities": ["image"], "input_modalities": ["text"] }
+        }]
+    });
+    let probe = Arc::new(FileAccountProbe::new(ProbeParts {
+        data_dir: data.path().to_owned(),
+        lane: tokens.durability_io,
+        now: Arc::new(|| 0),
+        env: Arc::new(|_| None),
+        keys: Arc::new(Keys),
+        settings: Arc::new(Settings),
+        provider_auth: stores.clone(),
+        http: Arc::new(StaticCatalog(catalog)),
+        revision: Arc::new(String::new),
+        acp_image: None,
+        dreamina: None,
+    }));
+    let wire = Arc::new(Wire::default());
+    let generator = StudioGenerator::new(GeneratorParts {
+        data_dir: data.path().to_owned(),
+        host: Vec::new(),
+        selected: Arc::new(NoneSelected),
+        accounts: Arc::new(AccountedProbe(probe.clone())),
+        http: wire.clone(),
+        public: Arc::new(NoPublic),
+        pacer: Arc::new(NoWait),
+        probe,
+        provider_auth: stores,
+        codex: Arc::new(|_| Arc::new(Codex)),
+        antigravity: Arc::new(|_| Arc::new(Antigravity)),
+        acp_image: None,
+        dreamina: None,
+    });
+    let resolved = generator.resolve("openrouter", "image", "vendor/text-only").await.unwrap();
+    assert_eq!(resolved.max_references, 0, "explicit 0 must not fall back to 5");
+    let failure = generator.generate(request("xai", "audio", "grok-tts", "")).await.unwrap_err();
+    assert_eq!(failure.code.as_deref(), Some("MEDIA_TOO_MANY_REFERENCES"));
+    assert!(wire.0.lock().unwrap().is_empty(), "no TTS request is sent when pictures are attached");
 }

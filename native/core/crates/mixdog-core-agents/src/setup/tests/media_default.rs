@@ -73,7 +73,8 @@ async fn a_blank_lane_returns_the_kind_to_auto_and_refuses_a_model_without_a_lan
 #[tokio::test]
 async fn a_lane_that_cannot_serve_the_kind_is_refused_in_the_catalogs_words() {
     let (setup, catalog) = setup();
-    assert_eq!(run(&setup, json!({ "kind": "audio", "lane": "oa" })).await.unwrap_err(), "kind must be one of image, video");
+    assert_eq!(run(&setup, json!({ "kind": "3d", "lane": "oa" })).await.unwrap_err(), "kind must be one of image, video, audio");
+    assert_eq!(run(&setup, json!({ "kind": "audio", "lane": "oa" })).await.unwrap_err(), "oa offers no audio models");
     assert_eq!(run(&setup, json!({ "kind": "image", "lane": "nope" })).await.unwrap_err(), "Unknown media lane \"nope\"; list lanes with the media tool");
     assert_eq!(run(&setup, json!({ "kind": "image", "lane": "out" })).await.unwrap_err(), "Signed out is not signed in; open providers first");
     assert_eq!(run(&setup, json!({ "kind": "video", "lane": "oa" })).await.unwrap_err(), "oa offers no video models");

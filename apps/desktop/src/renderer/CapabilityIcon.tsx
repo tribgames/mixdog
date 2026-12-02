@@ -55,6 +55,7 @@ const SKILL_ARTWORK: Record<string, CapabilityArtwork> = {
   xlsx: 'xlsx',
   image: 'image',
   video: 'video',
+  audio: 'voice',
   'code-tidy': 'tidy',
   'test-suite': 'goal',
 };

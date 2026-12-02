@@ -4,7 +4,7 @@ import { Check, Sparkles, X } from 'lucide-react';
 import { t } from './i18n';
 import type { Toast, ToastAction } from './desktop-types';
 import { ErrorNotice, errorMessageText, safeErrorDetails, type ScreenNotice } from './ErrorNotice';
-import { groupToasts, reduceToasts } from './desktop-toast-state';
+import { groupToasts, reduceToasts, TOAST_LIFETIME_MS } from './desktop-toast-state';
 import { reportRendererNotice } from './RendererRecovery';
 import { presentedModalDialog } from './surface-input-focus';
 import { isPhoneSurfaceMarked } from './mobile-surface';
@@ -147,7 +147,6 @@ type ToastRecords = ReturnType<typeof reduceToasts>;
 type ToastDispatch = Dispatch<Parameters<typeof reduceToasts>[1]>;
 type LanePlacement = { right: number; top: number; width: number; maxHeight: number };
 
-const TOAST_LIFETIME_MS = 5000;
 const TOAST_ERROR_LIFETIME_MS = 10000;
 
 function useToastExpiry(records: ToastRecords, dispatch: ToastDispatch) {

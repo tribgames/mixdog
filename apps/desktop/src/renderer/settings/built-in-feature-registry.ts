@@ -46,7 +46,7 @@ export const BUILT_IN_FEATURES: ReadonlyArray<BuiltInFeatureDefinition> = [
   {
     id: 'media',
     title: 'Media generation',
-    description: 'Create images and videos in chat.',
+    description: 'Create images, videos, and audio in chat.',
   },
   {
     id: 'tidy',

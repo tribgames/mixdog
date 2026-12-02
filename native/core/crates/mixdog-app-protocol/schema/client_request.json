@@ -6624,6 +6624,18 @@
       ],
       "type": "object"
     },
+    "MediaGetDreaminaConnectorParams": {
+      "description": "Params of `media/getDreaminaConnector`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "MediaGetMediaDefaultParams": {
       "description": "Params of `media/getMediaDefault`.",
       "properties": {
@@ -6670,6 +6682,22 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "MediaGetMediaPriceParams": {
+      "description": "Params of `media/getMediaPrice`.",
+      "properties": {
+        "input": true,
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
       "type": "object"
     },
     "MediaListMediaAssetsParams": {
@@ -6817,6 +6845,27 @@
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "MediaSetDreaminaConnectorParams": {
+      "additionalProperties": false,
+      "description": "Params of `media/setDreaminaConnector`.",
+      "properties": {
+        "input": true,
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input",
+        "opId"
       ],
       "type": "object"
     },
@@ -20559,6 +20608,75 @@
         },
         "params": {
           "$ref": "#/definitions/MediaOpenMediaFolderParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Today's session read action `getMediaPrice`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "media/getMediaPrice"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/MediaGetMediaPriceParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Today's session read action `getDreaminaConnector`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "media/getDreaminaConnector"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/MediaGetDreaminaConnectorParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Today's session configure action `setDreaminaConnector`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "media/setDreaminaConnector"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/MediaSetDreaminaConnectorParams"
         }
       },
       "required": [

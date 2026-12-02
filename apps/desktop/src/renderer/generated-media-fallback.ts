@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { MediaAssetRead } from './studio-support';
+import type { MediaAssetRead, MediaKind } from './studio-support';
 import { callCapability, type StudioApi } from './studio-support';
 import { base64Bytes } from './studio-pane-support';
 
@@ -8,8 +8,10 @@ export type ReadMediaAsset = (assetId: string, options: Record<string, unknown>)
 async function readStillAsset(
   read: ReadMediaAsset,
   assetId: string,
-  kind: 'image' | 'video'
+  kind: MediaKind
 ): Promise<{ base64: string; mime: string } | null> {
+  // A sound has no still.
+  if (kind === 'audio') return null;
   const result = await read(
     assetId,
     kind === 'video' ? { variant: 'thumb' } : { variant: 'display', allowOriginal: true }
@@ -21,17 +23,13 @@ async function readStillAsset(
 
 /** A still: the display rendition of an image, the thumbnail of a clip.
  *  '' when the host returned none or a clip instead of a still. */
-export async function readMediaStill(read: ReadMediaAsset, assetId: string, kind: 'image' | 'video'): Promise<string> {
+export async function readMediaStill(read: ReadMediaAsset, assetId: string, kind: MediaKind): Promise<string> {
   const still = await readStillAsset(read, assetId, kind);
   return still ? `data:${still.mime};base64,${still.base64}` : '';
 }
 
 /** The same still as an object URL ('' when none; the caller revokes it). */
-async function readMediaStillObjectUrl(
-  read: ReadMediaAsset,
-  assetId: string,
-  kind: 'image' | 'video'
-): Promise<string> {
+async function readMediaStillObjectUrl(read: ReadMediaAsset, assetId: string, kind: MediaKind): Promise<string> {
   const still = await readStillAsset(read, assetId, kind);
   return still ? URL.createObjectURL(new Blob([base64Bytes(still.base64)], { type: still.mime })) : '';
 }
@@ -59,7 +57,7 @@ export interface GeneratedMediaFallback {
   /** Object URL of the still ('' until read, or when unavailable); revoked
    *  when the asset changes or the card unmounts. */
   still: string;
-  /** Video only: reads the clip into an object URL when the card opens. */
+  /** Video and audio: reads the clip into an object URL when the card opens or plays. */
   loadClip?: () => Promise<string>;
 }
 
@@ -68,7 +66,7 @@ export interface GeneratedMediaFallback {
 export function useGeneratedMediaFallback(
   api: StudioApi | undefined,
   assetId: string,
-  kind: 'image' | 'video',
+  kind: MediaKind,
   enabled: boolean
 ): GeneratedMediaFallback {
   const [still, setStill] = useState('');
@@ -120,7 +118,7 @@ export function useGeneratedMediaFallback(
     still,
     clip: clip.owner === `${assetId}|${kind}` ? clip.url : '',
     loadClip:
-      kind === 'video'
+      kind !== 'image'
         ? async () => {
             const started = generation.current;
             const url = await readMediaClip(read, assetId);

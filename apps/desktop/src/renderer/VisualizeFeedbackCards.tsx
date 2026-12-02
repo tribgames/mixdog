@@ -172,7 +172,7 @@ export function VisualizeFeedbackCards({ sessionId }: { sessionId?: string }) {
               </span>
             </div>
             <RemoveButton
-              label={isChoices ? t('Clear choices') : t('Clear tweaks')}
+              label={isChoices ? t('Remove chosen design') : t('Remove tweaks')}
               onClick={() => (isChoices ? clearVisualizeChoices(sessionId) : clearVisualizeTweaks(sessionId))}
             />
           </div>

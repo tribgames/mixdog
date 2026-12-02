@@ -888,3 +888,147 @@ test('a first connection that failed is opened again by the next call; what atta
   void a;
   void b;
 });
+
+test('leaving or dropping a scoped feed keeps keys still held by another watched feed and emits snapshot/absent signals', async () => {
+  let rejectAllJobs = false;
+  const absent = Object.assign(new Error('absent'), {
+    detail: { kind: 'rpc', code: -32602, data: { reason: 'invalidParams' } },
+  });
+  const client = fakeClient();
+  const baseCall = client.call;
+  client.call = async (method, params) => {
+    if (method === 'feed/subscribe' && params.feedId === 'media:jobs' && rejectAllJobs) throw absent;
+    return baseCall(method, params);
+  };
+  const connection = createProtocolConnection({ open: async () => client });
+  await connection.start();
+  const pushes = [];
+  const window = { push: (push) => pushes.push(push), notification() {}, loginFeedLost() {} };
+  connection.attach(window);
+
+  await connection.watchFeed(window, 'media:jobs');
+  await connection.watchFeed(window, 'media:j1');
+
+  client.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:jobs' },
+      params: {
+        feedId: 'media:jobs',
+        state: { sections: [{ section: 'mediaJobs', key: 'j1', revision: 2, value: { id: 'j1', status: 'running' } }] },
+      },
+    },
+  });
+  assert.deepEqual(pushes.at(-1).scopedFeed, { feedId: 'media:jobs', event: 'snapshot' });
+
+  client.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:j1' },
+      params: {
+        feedId: 'media:j1',
+        state: { sections: [{ section: 'mediaJobs', key: 'j1', revision: 1, value: { id: 'j1', status: 'queued' } }] },
+      },
+    },
+  });
+
+  // Unwatching media:j1 must NOT push a removal for j1 while media:jobs still holds it.
+  const beforeUnwatch = pushes.length;
+  await connection.unwatchFeed(window, 'media:j1');
+  assert.equal(pushes.length, beforeUnwatch, 'shared key j1 is not removed while media:jobs still holds it');
+
+  // Empty snapshot still signals snapshot readiness; absent reconnect still signals absent even with empty held map.
+  client.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:jobs' },
+      params: { feedId: 'media:jobs', state: { sections: [] } },
+    },
+  });
+  assert.deepEqual(pushes.at(-1).scopedFeed, { feedId: 'media:jobs', event: 'snapshot' });
+  assert.equal(pushes.at(-1).changes[0].entry, null);
+
+  rejectAllJobs = true;
+  client.emit({ type: 'status', status: { state: 'reconnecting' } });
+  client.emit({ type: 'status', status: { state: 'ready' } });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(pushes.at(-1), {
+    kind: 'sections',
+    changes: [],
+    scopedFeed: { feedId: 'media:jobs', event: 'absent' },
+  });
+});
+
+test('a second window joining a pending watchFeed learns the feed is absent when the core refuses it', async () => {
+  const absent = Object.assign(new Error('absent'), {
+    detail: { kind: 'rpc', code: -32602, data: { reason: 'invalidParams' } },
+  });
+  const client = fakeClient();
+  const baseCall = client.call;
+  let rejectSubscribe;
+  client.call = (method, params) => {
+    if (method === 'feed/subscribe' && params.feedId === 'media:jobs') {
+      client.calls.push({ method, params });
+      return new Promise((_, reject) => (rejectSubscribe = reject));
+    }
+    return baseCall(method, params);
+  };
+  const connection = createProtocolConnection({ open: async () => client });
+  await connection.start();
+  const pushesA = [];
+  const pushesB = [];
+  const windowA = { push: (push) => pushesA.push(push), notification() {}, loginFeedLost() {} };
+  const windowB = { push: (push) => pushesB.push(push), notification() {}, loginFeedLost() {} };
+  connection.attach(windowA);
+  connection.attach(windowB);
+
+  const first = connection.watchFeed(windowA, 'media:jobs');
+  const second = await connection.watchFeed(windowB, 'media:jobs');
+  assert.deepEqual(second, { absent: false });
+  assert.equal(
+    client.calls.filter((call) => call.method === 'feed/subscribe' && call.params.feedId === 'media:jobs').length,
+    1,
+    'joining window shares the pending subscribe'
+  );
+
+  rejectSubscribe(absent);
+  assert.deepEqual(await first, { absent: true });
+  assert.deepEqual(pushesA, [], 'first window learns absence from its watchFeed answer');
+  assert.deepEqual(pushesB, [
+    { kind: 'sections', changes: [], scopedFeed: { feedId: 'media:jobs', event: 'absent' } },
+  ]);
+});
+
+test('a second window joining a pending watchFeed learns the feed is gone when the subscribe fails', async () => {
+  const client = fakeClient();
+  const baseCall = client.call;
+  let rejectSubscribe;
+  client.call = (method, params) => {
+    if (method === 'feed/subscribe' && params.feedId === 'media:jobs') {
+      client.calls.push({ method, params });
+      return new Promise((_, reject) => (rejectSubscribe = reject));
+    }
+    return baseCall(method, params);
+  };
+  const connection = createProtocolConnection({ open: async () => client });
+  await connection.start();
+  const pushesA = [];
+  const pushesB = [];
+  const windowA = { push: (push) => pushesA.push(push), notification() {}, loginFeedLost() {} };
+  const windowB = { push: (push) => pushesB.push(push), notification() {}, loginFeedLost() {} };
+  connection.attach(windowA);
+  connection.attach(windowB);
+
+  const first = connection.watchFeed(windowA, 'media:jobs');
+  assert.deepEqual(await connection.watchFeed(windowB, 'media:jobs'), { absent: false });
+
+  rejectSubscribe(new Error('core unreachable'));
+  await assert.rejects(first, /core unreachable/);
+  assert.deepEqual(pushesA, [], 'first window learns of the failure from its watchFeed answer');
+  assert.deepEqual(pushesB, [
+    { kind: 'sections', changes: [], scopedFeed: { feedId: 'media:jobs', event: 'absent' } },
+  ]);
+});

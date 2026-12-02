@@ -109,11 +109,12 @@ pub fn tidy_call_mutates(args: &JsonValue) -> bool {
     !matches!(args.get("action").and_then(JsonValue::as_str), Some("scan" | "rules" | "results"))
 }
 
-/// Whether a `media` call may change something: `generate` starts a job, `cancel` stops one and a `status` given a `path`
-/// copies the finished asset there; `list` and a `status` without one only report.
+/// Whether a `media` call may change something: `generate` starts a job, `cancel` stops one, the gallery actions delete
+/// assets or change boards, and a `status` given a `path` copies the finished asset there; `list`, `price`, `jobs`,
+/// `assets`, `boards`, `dreamina` and a `status` without one only report.
 pub fn media_call_mutates(args: &JsonValue) -> bool {
     match args.get("action").and_then(JsonValue::as_str) {
-        Some("list") => false,
+        Some("list" | "price" | "jobs" | "assets" | "boards" | "dreamina") => false,
         Some("status") => args.get("path").is_some_and(|path| !path.is_null()),
         _ => true,
     }

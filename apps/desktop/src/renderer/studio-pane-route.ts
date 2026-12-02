@@ -7,12 +7,14 @@ import {
   modelControls,
   type StudioApi,
   type StudioOptions,
+  studioVideoWay,
+  studioWayReworks,
 } from './studio-support';
 
 type LaneSpec = ReturnType<typeof laneSpec>;
 
-// Keeps the picked lane/model/options valid and mirrors the pane's route to the
-// runtime as its default for agent `media` calls.
+// Mirrors the pane's settled route to the runtime as its default for agent `media` calls
+// without overwriting a remembered lane/model when a catalog is pending, failed, or unavailable.
 export function useStudioRouteSync({
   active,
   activeModel,
@@ -20,9 +22,8 @@ export function useStudioRouteSync({
   kind,
   lane,
   laneId,
+  lanePending = false,
   model,
-  setLaneId,
-  setModel,
   setOptions,
   spec,
 }: {
@@ -32,49 +33,67 @@ export function useStudioRouteSync({
   kind: MediaKind;
   lane: MediaLane | null;
   laneId: string;
+  lanePending?: boolean;
   model: string;
-  setLaneId: (id: string) => void;
-  setModel: (model: string) => void;
   setOptions: Dispatch<SetStateAction<StudioOptions>>;
   spec: LaneSpec;
 }) {
   const pushedDefault = useRef('');
+  // The route shown is the remembered one (or none is remembered yet), not a stand-in for it.
+  const showsRemembered = (!laneId && !model) || (lane?.id === laneId && (!model || model === activeModel));
   useEffect(() => {
-    if (!active || !lane || !activeModel || lane.id !== laneId || model !== activeModel) return;
+    if (!active || !lane || !activeModel || lanePending || !showsRemembered) return;
     const key = `${kind}|${lane.id}|${activeModel}`;
     if (pushedDefault.current === key) return;
     pushedDefault.current = key;
     void callCapability(api, 'setMediaDefault', [{ kind, lane: lane.id, model: activeModel }]).catch(() => {
       // A host without the capability keeps the local selection only.
     });
-  }, [active, activeModel, api, kind, lane, laneId, model]);
+  }, [active, activeModel, api, kind, lane, lanePending, showsRemembered]);
 
-  // Keep lane/model selection valid whenever the kind or catalog changes.
+  // Snap options onto the chosen model's contract so its chips show values it takes (a 12s clip carried onto
+  // Veo shows 4s). A stand-in shown while the remembered route loads, or after its catalog failed, is not the
+  // user's pick and leaves their values alone; requestOptions sends only what the shown model lists.
   useEffect(() => {
-    if (!lane) return;
-    if (lane.id !== laneId) setLaneId(lane.id);
-    if (model !== activeModel) setModel(activeModel);
-  }, [activeModel, lane, laneId, model, setLaneId, setModel]);
-
-  // Snap options onto the selected model's contract: a value carried over from
-  // another model (1k resolution, a 12s clip on Veo) must never reach the API.
-  useEffect(() => {
+    if (lanePending || !showsRemembered) return;
     const next = modelControls(spec, activeModel);
     setOptions((current) => {
       const patch: Partial<StudioOptions> = {};
-      if (next.resolution?.length && !next.resolution.includes(current.resolution)) {
-        patch.resolution = next.resolution[0];
-      }
-      if (next.aspectRatio?.length && !next.aspectRatio.includes(current.aspectRatio)) {
-        patch.aspectRatio = next.aspectRatio[0];
-      }
+      const snap = (
+        key: 'resolution' | 'aspectRatio' | 'quality' | 'size' | 'background' | 'thinking' | 'audio' | 'referenceMode',
+        listed: readonly string[] | undefined
+      ) => {
+        if (listed?.length && !listed.includes(current[key])) patch[key] = listed[0];
+      };
+      snap('resolution', next.resolution);
+      snap('aspectRatio', next.aspectRatio);
       // Gateway models publish their own quality tiers, often without "auto".
-      if (next.quality?.length && !next.quality.includes(current.quality)) {
-        patch.quality = next.quality[0];
+      snap('quality', next.quality);
+      snap('size', next.size);
+      snap('background', next.background);
+      snap('thinking', next.thinking);
+      snap('audio', next.audio);
+      snap('referenceMode', next.referenceModes);
+      // Speech that reads only in a listed voice starts in its first voice.
+      const voices = next.voices ?? [];
+      if (next.voiceRequired && voices.length && !voices.some((voice) => voice.id === current.voice)) {
+        patch.voice = voices[0].id;
       }
-      // Duration is NOT snapped here: a patch that fed back into this effect
-      // could re-enter on every render. The request clamps it instead.
+      // Snap stored duration only to model-wide limits: conditional limits (resolution, frames, references) and
+      // rework ways narrow what is shown and sent without overwriting the user's remembered length.
+      if (kind !== 'image' && !studioWayReworks(next, studioVideoWay(next, kind, current))) {
+        let duration: number | null = null;
+        if (next.durations?.length) {
+          duration = next.durations.includes(current.duration) ? current.duration : next.durations[0];
+        } else if (next.durationRange) {
+          const [min, max] = next.durationRange;
+          duration = Math.min(max, Math.max(min, current.duration));
+        }
+        if (duration !== null && duration !== current.duration) {
+          patch.duration = duration;
+        }
+      }
       return Object.keys(patch).length ? { ...current, ...patch } : current;
     });
-  }, [activeModel, setOptions, spec]);
+  }, [activeModel, kind, lanePending, setOptions, showsRemembered, spec]);
 }

@@ -2,7 +2,7 @@
 // job runs, and the one ready report once its surface is settled.
 import { useEffect, useState } from 'react';
 import { reportStudioLoadStage } from './renderer-load-metrics';
-import type { MediaKind, MediaLane, modelControls, StudioOptions } from './studio-support';
+import type { MediaKind } from './studio-support';
 
 /** The pending tiles print an elapsed clock, so the pane needs a heartbeat
  *  while a job runs (polling alone updates it only every 1.5s, which read as
@@ -16,6 +16,8 @@ export function useStudioJobClock(active: boolean, generating: boolean): void {
   }, [active, generating]);
 }
 
+/** The composer shows the model and the options a run would send from its first frame, so only the loads are
+ *  waited for. */
 export function useStudioReadyReport({
   active,
   gridMotionReady,
@@ -23,12 +25,6 @@ export function useStudioReadyReport({
   catalogSettled,
   kindsOffered,
   kind,
-  lane,
-  laneId,
-  model,
-  activeModel,
-  controls,
-  options,
   bootMetricToken,
   onReady,
 }: {
@@ -38,23 +34,12 @@ export function useStudioReadyReport({
   catalogSettled: boolean;
   kindsOffered: readonly MediaKind[];
   kind: MediaKind;
-  lane: MediaLane | null;
-  laneId: string;
-  model: string;
-  activeModel: string;
-  controls: ReturnType<typeof modelControls>;
-  options: StudioOptions;
   bootMetricToken: number;
   /** Read when ready (a ref: the caller's callback changes every render). */
   onReady: { current?: () => void };
 }): void {
   const kindSettled = kindsOffered.length === 0 || kindsOffered.includes(kind);
-  const routeSettled = !lane || (lane.id === laneId && model === activeModel);
-  const optionsSettled =
-    (!controls.resolution?.length || controls.resolution.includes(options.resolution)) &&
-    (!controls.aspectRatio?.length || controls.aspectRatio.includes(options.aspectRatio));
-  const studioSurfaceReady =
-    active && gridMotionReady && gallerySettled && catalogSettled && kindSettled && routeSettled && optionsSettled;
+  const studioSurfaceReady = active && gridMotionReady && gallerySettled && catalogSettled && kindSettled;
   // biome-ignore lint/correctness/useExhaustiveDependencies: onReady is a ref
   useEffect(() => {
     if (!studioSurfaceReady) return;

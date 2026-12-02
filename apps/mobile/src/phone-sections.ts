@@ -4,14 +4,17 @@
 import type { PhoneBoot } from './phone-boot.ts';
 import { createFsWatchCalls } from './phone-fs-watches.ts';
 import { createLoginFlows } from './phone-login-flows.ts';
+import { createPhoneScopedFeeds } from './phone-scoped-feeds.ts';
 import { createSectionLink, type Client } from './phone-section-link.ts';
 import {
   EVENT_SECTIONS,
+  isScopedSectionFeed,
   SECTION_NAMES,
   type DesktopProtocolStatus,
   type DesktopSectionsApi,
   type DesktopSectionEntry,
   type DesktopSectionsPush,
+  type RendererProtocolMethod,
 } from '../../desktop/src/shared/contract-sections.ts';
 
 /** The sections the page's store carries. Not `notice`: a phone is shown a desktop notice only as it is raised, never one standing
@@ -37,15 +40,29 @@ export function createPhoneSections(
 ): DesktopSectionsApi {
   const link = createSectionLink(boot);
   const { upWith, notifications, currentClient } = link;
-  // A tell is not state: a phone whose leg was down is not told what was pushed meanwhile (the relay does not replay it), so the
-  // state it hands out holds none; its page reads again on its own reconnect.
-  const entriesOf = (client: Client): DesktopSectionEntry[] =>
-    NAMES.filter((name) => !EVENT_SECTIONS.includes(name)).flatMap((name) => [...client.store.sections(name)]);
   const logins = createLoginFlows(link);
   const pushListeners = new Set<(push: DesktopSectionsPush) => void>();
-  const call = createFsWatchCalls(link, (push) => {
+  const emit = (push: DesktopSectionsPush): void => {
     for (const listener of [...pushListeners]) listener(push);
-  });
+  };
+  const scopedFeeds = createPhoneScopedFeeds(link, emit);
+  const fsCall = createFsWatchCalls(link, emit);
+  const call = (method: RendererProtocolMethod, params: unknown): Promise<unknown> => {
+    if (method === 'feed/subscribe' || method === 'feed/unsubscribe') {
+      const feedId = (params as { feedId?: unknown } | null)?.feedId;
+      if (isScopedSectionFeed(feedId)) {
+        return method === 'feed/subscribe' ? scopedFeeds.subscribe(feedId) : scopedFeeds.unsubscribe(feedId);
+      }
+    }
+    return fsCall(method, params);
+  };
+  // A tell is not state: a phone whose leg was down is not told what was pushed meanwhile (the relay does not replay it), so the
+  // state it hands out holds none; its page reads again on its own reconnect. Scoped section feeds are folded here because
+  // `ProtocolClient` delivers their frames as notifications rather than into `client.store`.
+  const entriesOf = (client: Client): DesktopSectionEntry[] => [
+    ...NAMES.filter((name) => !EVENT_SECTIONS.includes(name)).flatMap((name) => [...client.store.sections(name)]),
+    ...scopedFeeds.heldEntries(),
+  ];
 
   return {
     core: async () => true,

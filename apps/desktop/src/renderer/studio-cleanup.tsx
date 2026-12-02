@@ -1,8 +1,10 @@
-import { CalendarClock, ImageOff, ListChecks, Trash2, X } from 'lucide-react';
+import { CalendarClock, Download, ImageOff, LayoutGrid, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { OpenSelect } from './OpenSelect';
+import type { StudioBoard } from './studio-boards';
 
 /** A bulk-delete request; the Studio adds the current kind. */
 interface StudioCleanupFilter {
@@ -17,41 +19,160 @@ export type StudioCleanupRequest = (filter: StudioCleanupFilter, confirmText: (t
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const AGE_PRESETS = [7, 30, 90] as const;
 
-/** Gallery top-left: the cleanup menu, or the selection bar while selecting. */
-export function StudioCleanupBar({
-  selecting,
+/** The selection's actions, in the composer's place while selecting: leave, how many, select all, then
+ *  move to a board, download and delete. */
+export function StudioSelectionBar({
+  boards,
   selectedCount,
   visibleCount,
-  onSelectMode,
+  allSelected = false,
+  ownsPage,
   onSelectAll,
-  onDeleteSelected,
-  onExitSelection,
+  onDeselectAll,
+  onMoveToBoard,
+  onNewBoard,
+  onDownload,
+  onDelete,
+  onExit,
+}: {
+  boards: readonly StudioBoard[];
+  selectedCount: number;
+  visibleCount: number;
+  /** Every result in the tab is checked: Select all turns into Deselect all. */
+  allSelected?: boolean;
+  /** Whether this Studio pane is active and focused, so page-level Escape and Ctrl+A belong to it. */
+  ownsPage?: boolean;
+  onSelectAll: () => void;
+  onDeselectAll?: () => void;
+  /** '' takes the selection out of its boards. */
+  onMoveToBoard: (boardId: string) => void;
+  /** Asks for a new board's name and moves the selection into it. */
+  onNewBoard?: () => void;
+  onDownload: () => void;
+  onDelete: () => void;
+  onExit: () => void;
+}) {
+  const barRef = useRef<HTMLDivElement>(null);
+  const ownsPageRef = useRef(ownsPage);
+  ownsPageRef.current = ownsPage;
+  const selectAllRef = useRef(onSelectAll);
+  selectAllRef.current = onSelectAll;
+  useMobileBack(true, onExit);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const selectAllKey =
+        (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a';
+      if ((event.key !== 'Escape' && !selectAllKey) || event.isComposing || event.defaultPrevented) return;
+      // Ctrl+A in a field selects its text.
+      const field = event.target as Partial<HTMLElement> | null;
+      if (selectAllKey && (field?.isContentEditable || field?.tagName === 'INPUT' || field?.tagName === 'TEXTAREA')) {
+        return;
+      }
+      const bar = barRef.current;
+      const pane = bar?.closest('.studio-root') ?? bar;
+      if (pane?.querySelector('.studio-detail')) return;
+      const target = event.target;
+      const isNode = target !== null && typeof target === 'object' && 'nodeType' in target;
+      const inPane = Boolean(pane && isNode && pane.contains(target as Node));
+      const onPage =
+        target === window || target === document || target === document.documentElement || target === document.body;
+      const paneOwnsPage =
+        ownsPageRef.current ??
+        Boolean(
+          pane &&
+            !pane.closest('[inert]') &&
+            pane.getAttribute('data-surface-active') !== 'false' &&
+            (!pane.closest('.pane-cell') || pane.closest('.pane-cell.is-focused'))
+        );
+      if (!inPane && !(onPage && paneOwnsPage)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (selectAllKey) selectAllRef.current();
+      else onExit();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onExit]);
+  const none = selectedCount === 0;
+  return (
+    <div ref={barRef} className="studio-selection-bar" role="toolbar" aria-label={t('Selection')}>
+      <button
+        type="button"
+        className="studio-selection-exit"
+        aria-label={t('Cancel')}
+        data-tooltip={t('Cancel')}
+        onClick={onExit}
+      >
+        <X size={16} aria-hidden="true" />
+      </button>
+      <span className="studio-selection-count">{t('{{total}} selected', { total: selectedCount })}</span>
+      {allSelected && onDeselectAll ? (
+        <button type="button" onClick={onDeselectAll}>
+          {t('Deselect all')}
+        </button>
+      ) : (
+        <button type="button" disabled={!visibleCount} onClick={onSelectAll}>
+          {t('Select all')}
+        </button>
+      )}
+      <span className="studio-selection-gap" aria-hidden="true" />
+      {boards.length > 0 || onNewBoard ? (
+        <OpenSelect
+          className="studio-selection-board"
+          ariaLabel={t('Move to board')}
+          leading={<LayoutGrid size={14} aria-hidden="true" />}
+          value={MOVE_PROMPT}
+          displayValue={t('Move to board')}
+          disabled={none}
+          options={[
+            ...boards.map((board) => ({ value: board.id, label: board.name })),
+            ...(onNewBoard ? [{ value: NEW_BOARD, label: t('New board…'), separatorBefore: boards.length > 0 }] : []),
+            ...(boards.length ? [{ value: '', label: t('Remove from board'), separatorBefore: true }] : []),
+          ]}
+          onChange={(value) => (value === NEW_BOARD ? onNewBoard?.() : onMoveToBoard(value))}
+        />
+      ) : null}
+      <button type="button" disabled={none} onClick={onDownload}>
+        <Download size={14} aria-hidden="true" />
+        {t('Download')}
+      </button>
+      <span className="studio-selection-rule" aria-hidden="true" />
+      <button type="button" className="studio-cleanup-danger" disabled={none} onClick={onDelete}>
+        <Trash2 size={14} aria-hidden="true" />
+        {t('Delete')}
+      </button>
+    </div>
+  );
+}
+
+/** The board select's value: no board is checked, the trigger only names the action. */
+const MOVE_PROMPT = '\u0000move';
+/** The board select's "New board…": a name is asked for first. */
+const NEW_BOARD = '\u0000new';
+
+/** Gallery top-right: the cleanup menu (by age, missing files, everything); hidden while selecting. */
+export function StudioCleanupBar({
+  selecting,
+  visibleCount,
   onCleanUp,
 }: {
   selecting: boolean;
-  selectedCount: number;
   visibleCount: number;
-  onSelectMode: () => void;
-  onSelectAll: () => void;
-  onDeleteSelected: () => void;
-  onExitSelection: () => void;
   onCleanUp: StudioCleanupRequest;
 }) {
   const [open, setOpen] = useState(false);
   const menuNode = useRef<HTMLDivElement>(null);
   useMobileBack(open, () => setOpen(false));
-  useMobileBack(selecting, onExitSelection);
 
   useEffect(() => {
-    if (!open && !selecting) return undefined;
+    if (!open) return undefined;
     const dismiss = (event: PointerEvent) => {
-      if (open && !menuNode.current?.contains(event.target as Node)) setOpen(false);
+      if (!menuNode.current?.contains(event.target as Node)) setOpen(false);
     };
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
-      if (open) setOpen(false);
-      else onExitSelection();
+      setOpen(false);
     };
     window.addEventListener('pointerdown', dismiss, true);
     window.addEventListener('keydown', onEscape, true);
@@ -59,25 +180,9 @@ export function StudioCleanupBar({
       window.removeEventListener('pointerdown', dismiss, true);
       window.removeEventListener('keydown', onEscape, true);
     };
-  }, [open, selecting, onExitSelection]);
+  }, [open]);
 
-  if (selecting) {
-    return (
-      <div className="studio-cleanup" role="toolbar" aria-label={t('Clean up')}>
-        <span className="studio-cleanup-count">{t('{{total}} selected', { total: selectedCount })}</span>
-        <button type="button" disabled={!visibleCount} onClick={onSelectAll}>
-          {t('Select all')}
-        </button>
-        <button type="button" className="studio-cleanup-danger" disabled={!selectedCount} onClick={onDeleteSelected}>
-          <Trash2 size={14} aria-hidden="true" />
-          {t('Delete selected')}
-        </button>
-        <button type="button" aria-label={t('Cancel')} title={t('Cancel')} onClick={onExitSelection}>
-          <X size={14} aria-hidden="true" />
-        </button>
-      </div>
-    );
-  }
+  if (selecting) return null;
 
   const run = (action: () => void) => {
     setOpen(false);
@@ -101,10 +206,6 @@ export function StudioCleanupBar({
       </button>
       {open ? (
         <div className="studio-cleanup-menu" role="menu">
-          <button type="button" role="menuitem" onClick={() => run(onSelectMode)}>
-            <ListChecks size={14} aria-hidden="true" />
-            {t('Select items')}
-          </button>
           {AGE_PRESETS.map((days) => (
             <button
               key={days}

@@ -46,14 +46,16 @@
   z-index: 4;
   margin-bottom: -32px;
 }
-/* Mode stays centered; thumbnail scale occupies an independent right slot. */
+/* Mode on the left; balance, thumbnail scale and cleanup in the right slot. */
 .studio-topbar {
   box-sizing: border-box;
   container-type: inline-size;
   width: min(100%, var(--pane-column));
   margin: 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* The mode keeps its width; the tools give way on a narrow pane or a phone. */
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
   align-items: center;
   padding: 16px var(--pane-inset) 0;
 }
@@ -63,11 +65,134 @@
   display: none;
 }
 .studio-topbar > .studio-kind {
-  grid-column: 2;
+  grid-column: 1;
+  justify-self: start;
 }
-/* Right slot: bulk cleanup (or the selection bar) beside thumbnail scale. */
+/* Enters selection: a tile press checks it, and the selection's actions take the composer's place. */
+.studio-select-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-1);
+  font-family: var(--mx-font-sans);
+  font-size: var(--mx-font-minor);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.studio-select-mode:hover:not(:disabled) {
+  background: var(--mx-hover);
+}
+.studio-select-mode:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+/* A narrow bar keeps Select's mark alone; its name stays the button's label. */
+@container (max-width: 460px) {
+  .studio-select-mode {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+  .studio-select-mode > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+}
+.studio-selection-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 8px;
+  border-radius: var(--mx-radius-sheet);
+  background: var(--mx-composer-surface);
+  box-shadow: var(--mx-composer-edge), var(--mx-composer-lift);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.studio-selection-bar > * {
+  flex: none;
+}
+.studio-selection-bar > button,
+.studio-selection-board .mx-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text-soft, var(--mx-text));
+  background: none;
+  box-shadow: none;
+  font-family: var(--mx-font-sans);
+  font-size: var(--mx-font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.studio-selection-bar > button:hover:not(:disabled),
+.studio-selection-board .mx-select-trigger:is(:hover:not(:disabled), [aria-expanded="true"]) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.studio-selection-bar > button:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+.studio-selection-bar > .studio-selection-exit {
+  width: 32px;
+  padding: 0;
+  justify-content: center;
+  color: var(--mx-text-muted);
+}
+.studio-selection-count {
+  padding: 0 8px;
+  font-weight: var(--mx-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.studio-selection-bar > .studio-selection-gap {
+  flex: 1 1 0;
+}
+.studio-selection-rule {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--mx-border);
+}
+.studio-selection-bar > .studio-cleanup-danger {
+  color: var(--mx-danger);
+}
+/* What a connector account has left to spend. */
+.studio-balance {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-1);
+  font-size: var(--mx-font-minor);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+:is(.studio-balance, .studio-price, .studio-rail) .lucide-zap,
+.studio-credit-ic {
+  color: var(--mx-yellow-500);
+}
+/* Right slot: bulk cleanup beside thumbnail scale. */
 .studio-topbar-tools {
-  grid-column: 3;
+  grid-column: 2;
   justify-self: end;
   display: inline-flex;
   align-items: center;
@@ -81,42 +206,27 @@
   gap: 4px;
   min-width: 0;
 }
-.studio-cleanup > button {
+/* Round 28px icon trigger beside the scale slider. */
+.studio-cleanup > .studio-cleanup-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-1);
-  font-size: var(--mx-font-minor);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.studio-cleanup > button:hover:not(:disabled) {
-  background: var(--mx-hover);
-}
-/* The trash trigger is a round 28px icon button beside the scale slider,
-   framed by a 1px ring so it reads as a button at rest. */
-.studio-cleanup > .studio-cleanup-trigger {
+  justify-content: center;
   width: 28px;
   height: 28px;
   padding: 0;
-  justify-content: center;
+  border: 0;
   border-radius: 50%;
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-1);
   box-shadow: none;
+  cursor: pointer;
 }
-.studio-cleanup > button:disabled {
+.studio-cleanup > .studio-cleanup-trigger:hover:not(:disabled) {
+  background: var(--mx-hover);
+}
+.studio-cleanup > .studio-cleanup-trigger:disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;
-}
-.studio-cleanup-count {
-  padding: 0 6px;
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-minor);
-  white-space: nowrap;
 }
 .studio-cleanup .studio-cleanup-danger {
   color: var(--mx-danger);
@@ -207,6 +317,10 @@
      must therefore follow this surface, not a viewport media query. */
   container-name: studio-pane;
   container-type: inline-size;
+  /* Beside the session panel the Studio gives up the panel's band
+     (--session-rail-reserve, session-rail.css), as a conversation does. */
+  box-sizing: border-box;
+  padding-right: var(--session-rail-reserve, 0px);
 }
 /* Surface re-entry restarts CSS animations for the shared chat dock. */
 .utility-dock[data-entering="true"] {
@@ -314,6 +428,40 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   font-size: var(--mx-font-ui);
   line-height: var(--mx-line-ui);
 }
+/* An open board with nothing in it says how results get there. */
+.studio-blank--board {
+  gap: 6px;
+  padding: 0 24px;
+}
+.studio-blank--board strong {
+  color: var(--mx-text-soft, var(--mx-text));
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-semibold);
+}
+.studio-blank--board p {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+/* A provider sign-in or a connector (Dreamina) is the way to a lane. */
+.studio-blank-links {
+  display: flex;
+  gap: 16px;
+}
+.studio-blank button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--mx-text-soft);
+  font: inherit;
+  font-size: var(--mx-font-meta);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.studio-blank button:hover {
+  color: var(--mx-text);
+}
 .studio-tile {
   position: relative;
   margin: 0;
@@ -371,6 +519,28 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   height: 100%;
   color: var(--mx-icon-muted);
 }
+/* A sound's tile reads its words, its wave mark set back in the corner. */
+.studio-tile-audio-text {
+  position: absolute;
+  z-index: 1;
+  inset: 12px 14px 34px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--mx-text);
+  font-size: var(--mx-font-minor);
+  line-height: var(--mx-line-minor);
+  text-align: left;
+  pointer-events: none;
+}
+.studio-tile-audio-text + .studio-tile-glyph {
+  place-items: end;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  opacity: 0.6;
+}
 .studio-tile-badge {
   position: absolute;
   left: 8px;
@@ -386,48 +556,135 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   font-size: var(--mx-font-micro);
   letter-spacing: var(--mx-tracking-wide);
 }
-.studio-tile figcaption {
-  display: grid;
-  gap: 2px;
-  padding: 0 2px;
-}
-.studio-tile figcaption b {
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  font-size: var(--mx-font-minor);
-  font-weight: var(--mx-weight-semibold);
-  line-height: var(--mx-line-meta);
-}
-.studio-tile figcaption small {
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-meta);
-}
-.studio-tile[data-hidden="true"] {
-  display: none;
-}
-/* One compact circular delete control in the tile's top-right corner. */
+/* The tile's actions in its top-right corner, shown on hover: use as reference, regenerate, download,
+   delete. */
 .studio-tile-actions {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 6px;
+  right: 6px;
   /* Above the hover clip: the mounted <video> carries z-index 1 and was
      swallowing the buttons after a few hovers. */
   z-index: 2;
+  display: flex;
+  gap: 4px;
   opacity: 0;
   transition: opacity var(--mx-motion-chrome);
 }
 .studio-tile-actions button {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--mx-radius-md);
   color: var(--mx-grey-100);
   background: var(--mx-media-scrim);
   cursor: pointer;
+}
+.studio-tile-actions button:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+/* A narrow tile, and every tile where nothing hovers (a phone), keeps only its ⋯, which opens every action
+   in a menu: no lone Delete waits in the corner a tap lands on. */
+.studio-tile:is([data-size="tiny"], [data-size="compact"]) .studio-tile-actions button:not(.studio-tile-more) {
+  display: none;
+}
+@media (hover: none) {
+  .studio-tile-actions {
+    opacity: 1;
+  }
+  .studio-tile-actions button:not(.studio-tile-more) {
+    display: none;
+  }
+}
+html[data-mixdog-mobile-tabs] .studio-tile-actions {
+  opacity: 1;
+}
+html[data-mixdog-mobile-tabs] .studio-tile-actions button:not(.studio-tile-more) {
+  display: none;
+}
+/* A work's phone sheet leads its head with the work's picture. */
+.mx-sheet-head > img.studio-sheet-thumb {
+  order: -1;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin: 0 12px 0 0;
+  border-radius: var(--mx-radius-md);
+  object-fit: cover;
+}
+.studio-tile-actions .studio-tile-more[aria-expanded="true"] {
+  background: var(--mx-media-scrim-hover);
+}
+.studio-tile:has(.studio-tile-more[aria-expanded="true"]) .studio-tile-actions {
+  opacity: 1;
+}
+/* The model, ratio and credits a work was made with, over its foot on hover. */
+.studio-tile-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 8px 6px;
+  border-radius: 0 0 var(--mx-radius-xl) var(--mx-radius-xl);
+  color: var(--mx-grey-100);
+  background: linear-gradient(transparent, var(--mx-media-scrim));
+  font-size: var(--mx-font-micro);
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--mx-motion-chrome);
+}
+.studio-tile-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-tile-label-credits {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.studio-tile-label-credits > svg {
+  color: var(--mx-yellow-500);
+}
+.studio-tile:hover .studio-tile-label {
+  opacity: 1;
+}
+/* The results of one run that sit side by side share one plate behind them, across the gap between. */
+.studio-tile[data-bundle]::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: calc(var(--mx-radius-xl) + 4px);
+  background: var(--mx-bg-layer-2);
+  pointer-events: none;
+}
+.studio-tile[data-bundle="start"]::before {
+  right: -6px;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.studio-tile[data-bundle="mid"]::before {
+  left: -6px;
+  right: -6px;
+  border-radius: 0;
+}
+.studio-tile[data-bundle="end"]::before {
+  left: -6px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.studio-tile[data-bundle] > * {
+  z-index: 1;
 }
 .studio-tile-actions button:hover {
   background: var(--mx-media-scrim-hover);
@@ -459,6 +716,19 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   inset: 0;
   opacity: var(--mx-op-dim);
   filter: saturate(0.72);
+}
+/* A run returning several results: one plate per result, as they will land. */
+.studio-pending-slots {
+  position: absolute;
+  inset: 4px;
+  display: flex;
+  gap: 4px;
+  pointer-events: none;
+}
+.studio-pending-slots > span {
+  flex: 1 1 0;
+  border-radius: calc(var(--mx-radius-xl) - 4px);
+  background: var(--mx-bg-layer-2);
 }
 .studio-pending-prompt {
   position: relative;
@@ -618,9 +888,23 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   animation: none;
   background: color-mix(in srgb, var(--mx-danger) 8%, var(--mx-bg-layer-1));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-danger) 38%, transparent);
+  /* A small tile scrolls its notice rather than cutting off Retry and Dismiss. */
+  place-items: safe center;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.studio-tile--failed:not([data-size="wide"]) :is(.error-notice-copy > span, .error-notice-recovery) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.studio-tile--failed[data-size="tiny"] .error-notice-recovery {
+  display: none;
 }
 /* A failed slot is a static plate: the sweep overlay has no business there. */
-.studio-tile--failed .studio-tile-open::after {
+.studio-tile--failed .studio-tile-open::after,
+.studio-tile--waiting .studio-tile-open::after {
   content: none;
 }
 .studio-pending-cancel {
@@ -695,10 +979,12 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
 .studio-ref:active {
   cursor: grabbing;
 }
-.studio-ref[data-dragging="true"] {
+.studio-ref[data-dragging="true"],
+.studio-slot[data-dragging="true"] {
   opacity: var(--mx-op-dim);
 }
-.studio-ref[data-drop-position]::before {
+.studio-ref[data-drop-position]::before,
+.studio-slot[data-drop-position]::before {
   content: "";
   position: absolute;
   z-index: 2;
@@ -709,10 +995,12 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
     radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent) top / 8px 8px no-repeat,
     linear-gradient(var(--mx-accent), var(--mx-accent)) center / 2px 100% no-repeat;
 }
-.studio-ref[data-drop-position="before"]::before {
+.studio-ref[data-drop-position="before"]::before,
+.studio-slot[data-drop-position="before"]::before {
   left: -7px;
 }
-.studio-ref[data-drop-position="after"]::before {
+.studio-ref[data-drop-position="after"]::before,
+.studio-slot[data-drop-position="after"]::before {
   right: -7px;
 }
 .studio-ref-open {
@@ -753,6 +1041,533 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   line-height: 0;
   cursor: pointer;
 }
+/* With two pictures or more, each shows its place: the order the model reads them in. */
+.studio-ref-order {
+  position: absolute;
+  z-index: 1;
+  top: 3px;
+  left: 3px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-grey-100);
+  background: var(--mx-media-scrim-hover);
+  font-size: var(--mx-font-micro);
+  font-weight: var(--mx-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  pointer-events: none;
+}
+/* A video or audio clip among the references: its kind's mark on a plain plate. */
+.studio-ref-clip .studio-ref-open {
+  display: grid;
+  place-items: center;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-icon-muted);
+  background: var(--mx-bg-layer-2);
+  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
+}
+/* The ways a video model makes its clip, quieter than the kind switch over the gallery. */
+.studio-ways {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 2px;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-radius: var(--mx-radius-pill);
+  background: var(--mx-bg-layer-1);
+}
+.studio-dock > .studio-ways {
+  margin-bottom: 4px;
+}
+.studio-ways button {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-text-muted);
+  background: transparent;
+  font-size: var(--mx-font-meta);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.studio-ways button:hover:not([aria-selected="true"]) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.studio-ways button[aria-selected="true"] {
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-3);
+}
+.studio-ways button:focus-visible {
+  outline: 1px solid var(--mx-accent);
+  outline-offset: -1px;
+}
+/* The way's slots over the prompt: frames 16:9, references square, each named under it. */
+.studio-slots {
+  --studio-frame-h: 54px;
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 12px 12px 0;
+}
+.studio-slot {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  width: 96px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: none;
+  font: inherit;
+}
+.studio-slot[data-tile] {
+  width: 54px;
+}
+.studio-slot[draggable="true"] {
+  cursor: grab;
+}
+.studio-slot-box {
+  position: relative;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--studio-frame-h);
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-icon-muted);
+  background: var(--mx-bg-layer-2);
+  cursor: inherit;
+}
+.studio-slot[data-tile] .studio-slot-box {
+  height: 54px;
+}
+.studio-slot-box img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.studio-slot-poster {
+  position: absolute;
+  inset: 0;
+}
+.studio-slot-poster + svg {
+  position: relative;
+  color: var(--mx-grey-100);
+}
+.studio-slot-time {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 0 4px;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-grey-100);
+  background: var(--mx-media-scrim);
+  font-size: var(--mx-font-micro);
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.studio-slot-box:focus-visible,
+.studio-slot[data-empty]:focus-visible .studio-slot-box {
+  outline: 1px solid var(--mx-accent);
+  outline-offset: 2px;
+}
+.studio-slot[data-empty] {
+  cursor: pointer;
+}
+.studio-slot[data-empty]:focus-visible {
+  outline: none;
+}
+.studio-slot[data-empty] .studio-slot-box {
+  border: var(--mx-hairline) dashed var(--mx-border-strong);
+  background: transparent;
+}
+.studio-slot[data-empty]:hover:not(:disabled) .studio-slot-box {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.studio-slot:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+.studio-slot-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--mx-text-soft);
+  font-size: var(--mx-font-micro);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-slot[data-empty] .studio-slot-label {
+  color: var(--mx-text-muted);
+}
+.studio-slot .studio-ref-remove {
+  top: 4px;
+  right: 4px;
+}
+/* Between a first and a last frame: swaps them. */
+.studio-slot-swap {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-top: calc((var(--studio-frame-h) - 28px) / 2);
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-icon-muted);
+  background: transparent;
+  cursor: pointer;
+}
+.studio-slot-swap:hover:not(:disabled) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.studio-slot-swap:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+/* While something is dragged: the slot letting go lands in, what it replaces or swaps, the slots that refuse. */
+.studio-slot[data-target] .studio-slot-box,
+.studio-ref[data-target] .studio-ref-open,
+.studio-ref-add[data-target] {
+  outline: 1.5px solid var(--mx-accent);
+  outline-offset: 2px;
+  border-radius: var(--mx-radius-md);
+}
+.studio-slot[data-target][data-empty] .studio-slot-box,
+.studio-ref-add[data-target] {
+  border-color: transparent;
+  color: var(--mx-accent);
+  background: color-mix(in srgb, var(--mx-accent) 16%, transparent);
+}
+.studio-slot[data-target] .studio-slot-label {
+  color: var(--mx-accent);
+}
+.studio-slot-over {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 2px;
+  border-radius: inherit;
+  color: var(--mx-grey-100);
+  background: var(--mx-media-scrim);
+  font-size: var(--mx-font-micro);
+  line-height: 14px;
+  pointer-events: none;
+}
+.studio-ref .studio-slot-over {
+  border-radius: var(--mx-radius-md);
+}
+.studio-slots[data-refused] .studio-slot-box,
+.studio-refs[data-refused] :is(.studio-ref-open, .studio-ref-add) {
+  opacity: 0.45;
+}
+.studio-ways button[data-next] {
+  color: var(--mx-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-accent) 55%, transparent);
+}
+/* Under the slots while a file is dragged: the way letting go switches to, or why it stays out. */
+.studio-drop-note {
+  display: flex;
+  flex: 0 0 100%;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  margin: 0;
+  color: var(--mx-danger);
+  font-size: var(--mx-font-micro);
+  line-height: 16px;
+}
+.studio-drop-note[data-tone="info"] {
+  color: var(--mx-accent);
+}
+.studio-composer > .studio-drop-note {
+  padding: 10px 12px 0;
+}
+.studio-rail > .studio-drop-note {
+  padding: 8px var(--session-rail-inset);
+}
+.studio-drop-note > svg {
+  flex: none;
+}
+/* What is dragged follows the pointer, badged with what letting go does. */
+.studio-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 41px;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-3);
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 30%),
+    0 8px 20px rgb(0 0 0 / 50%);
+  opacity: 0.9;
+  visibility: hidden;
+  pointer-events: none;
+}
+.studio-drag-ghost[data-small] {
+  width: 48px;
+  height: 27px;
+}
+.studio-drag-ghost > img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+.studio-drag-badge {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: #0b1622;
+  background: var(--mx-accent);
+}
+.studio-drag-badge[data-tone="danger"] {
+  color: var(--mx-grey-100);
+  background: var(--mx-danger);
+}
+.studio-drag-badge > svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.5;
+}
+.studio-drag-say {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  padding: 2px 8px;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-grey-100);
+  background: var(--mx-danger-bg);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--mx-danger) 45%, transparent);
+  font-size: var(--mx-font-micro);
+  line-height: 20px;
+  white-space: nowrap;
+}
+.studio-tile[data-source] {
+  opacity: 0.45;
+}
+/* The held attachments the way in use does not send: a chip of their count, opening what each is. */
+.studio-kept {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  height: 24px;
+  margin-top: calc((var(--studio-frame-h, 54px) - 24px) / 2);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-text-soft);
+  background: var(--mx-bg-layer-1);
+  font-size: var(--mx-font-micro);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.studio-kept[aria-expanded="true"] {
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-3);
+}
+.studio-kept:focus-visible {
+  outline: 1px solid var(--mx-accent);
+  outline-offset: 2px;
+}
+.studio-slots[data-place="rail"] .studio-kept,
+.studio-ref-slots .studio-kept {
+  grid-column: 1 / -1;
+  justify-self: start;
+  margin-top: 0;
+}
+.studio-kept-stack {
+  display: flex;
+}
+.studio-kept-stack > span {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin-left: -4px;
+  overflow: hidden;
+  border-radius: 3px;
+  color: var(--mx-icon-muted);
+  background: var(--mx-bg-layer-3);
+  box-shadow: 0 0 0 1.5px var(--mx-bg-layer-1);
+}
+.studio-kept-stack > span:first-child {
+  margin-left: 0;
+}
+.studio-kept-stack svg {
+  width: 10px;
+  height: 10px;
+}
+.studio-kept-stack img,
+.studio-kept-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.studio-kept-pop {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  width: 260px;
+  max-height: min(360px, calc(100vh - 16px));
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--mx-bg-layer-1);
+  box-shadow:
+    0 0 0 1px var(--mx-border-muted),
+    var(--mx-popup-shadow);
+}
+.studio-kept-pop-title {
+  margin: 2px 4px 8px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  line-height: 16px;
+}
+.studio-kept-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 4px;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text-soft);
+  font-size: var(--mx-font-meta);
+}
+.studio-kept-row:hover {
+  background: var(--mx-hover);
+}
+.studio-kept-thumb {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 4px;
+  color: var(--mx-icon-muted);
+  background: var(--mx-bg-layer-2);
+}
+.studio-kept-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-kept-way {
+  flex: none;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+}
+.studio-kept-sep,
+.studio-attach-menu-sep {
+  height: 1px;
+  margin: 6px 4px;
+  border: 0;
+  background: var(--mx-border-muted);
+}
+.studio-kept-clear,
+.studio-attach-menu-choose {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text-soft);
+  background: transparent;
+  font: inherit;
+  font-size: var(--mx-font-meta);
+  text-align: left;
+  cursor: pointer;
+}
+.studio-kept-clear:hover,
+.studio-attach-menu-choose:hover:not(:disabled) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.studio-kept-clear:focus-visible,
+.studio-attach-menu-choose:focus-visible {
+  outline: 1px solid var(--mx-accent);
+  outline-offset: -1px;
+}
+.studio-attach-menu-choose:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+/* The composer's + menu: Choose a file over the recent files, five a row. */
+.studio-attach-menu:not([data-phone-sheet]) {
+  max-width: 316px;
+  padding: 8px;
+}
+.studio-attach-menu-title {
+  margin: 2px 4px 8px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  line-height: 16px;
+}
+.studio-attach-menu .studio-recent-row {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 0 4px 4px;
+}
+.studio-attach-menu .studio-recent-pick:not([aria-disabled="true"]) {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .studio-ways button,
+  .studio-slot-box,
+  .studio-slot-swap,
+  .studio-recent-pick,
+  .studio-kept,
+  .studio-kept-clear,
+  .studio-attach-menu-choose {
+    transition:
+      background-color 120ms ease,
+      color 120ms ease,
+      opacity 120ms ease;
+  }
+}
 /* Placement and scroll-edge fade are shared with the session dock (15-composer.css). */
 .studio-dock {
   box-sizing: border-box;
@@ -762,9 +1577,109 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
 html:not([data-mixdog-mobile-tabs]) .studio-dock {
   gap: 4px;
 }
-.studio-status {
-  color: var(--mx-text-muted);
+/* Why Generate cannot run, or what went wrong: one line attached to the composer card's top edge (the dock's
+   gap taken back), inset from the card's rounded corners. */
+.studio-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0 14px -4px;
+  padding: 5px 4px 9px 12px;
+  border-radius: 10px 10px 0 0;
+  color: var(--mx-warning);
+  background: var(--mx-bg-layer-1);
+  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-muted);
   font-size: var(--mx-font-minor);
+  line-height: 18px;
+}
+html[data-mixdog-mobile-tabs] .studio-notice {
+  margin-bottom: -6px;
+}
+.studio-notice[data-tone="info"] {
+  color: var(--mx-text-muted);
+}
+.studio-notice[data-tone="danger"] {
+  color: var(--mx-danger);
+}
+.studio-notice > svg {
+  flex: none;
+}
+.studio-notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.studio-notice-action {
+  flex: none;
+  padding: 0 6px;
+  border: 0;
+  color: var(--mx-text-accent);
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.studio-notice-action:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+.studio-notice-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text-muted);
+  background: none;
+  cursor: pointer;
+}
+.studio-notice-close:hover {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+/* The detail viewer hides the dock; a failure raised under it stays in sight on its own line. */
+.studio-shell:has(.studio-detail) .studio-notice[data-tone="danger"] {
+  visibility: visible;
+}
+/* The duration chip's slider and the price's reason, opened over their trigger. */
+.studio-popover {
+  padding: 4px;
+}
+.studio-slider-ends {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 10px 4px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+}
+.studio-popover-text {
+  margin: 6px 8px;
+  color: var(--mx-text-soft);
+  font-size: var(--mx-font-minor);
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+.studio-popover-button {
+  align-self: flex-start;
+  height: 28px;
+  margin: 4px 8px 6px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-3);
+  font: inherit;
+  font-size: var(--mx-font-minor);
+  cursor: pointer;
+}
+html[data-mixdog-mobile-tabs] .studio-popover[data-phone-sheet] .route-sheet-slider,
+html[data-mixdog-mobile-tabs] .studio-popover[data-phone-sheet] .studio-slider-ends {
+  padding-inline: 16px;
 }
 .studio-model-id,
 .studio-model-description {
@@ -775,6 +1690,21 @@ html:not([data-mixdog-mobile-tabs]) .studio-dock {
 }
 .studio-model-description {
   white-space: normal;
+}
+/* A brand in the model pane: its name as the listing gives it, how many models it has, the way in. */
+.studio-brand-count {
+  margin-left: auto;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+}
+.studio-brand-row > svg {
+  flex: none;
+  color: var(--mx-text-muted);
+}
+/* A brand's models beside the catalog size to their list; a long one scrolls under the flyout's cap. */
+.model-catalog-panel.studio-brand-flyout {
+  height: auto;
 }
 .studio-composer {
   /* Chat-composer parity (agent-chat.css): one bar — + · text · send — with
@@ -802,7 +1732,6 @@ html:not([data-mixdog-mobile-tabs]) .studio-dock {
   --mx-composer-pad-y: clamp(0px, calc((42px - var(--mx-line-body, 24px)) / 2), 9px);
   max-height: calc(5 * var(--mx-line-body, 24px) + 2 * var(--mx-composer-pad-y));
   overflow-y: auto;
-  scrollbar-width: none;
   padding: var(--mx-composer-pad-y) 6px;
   border: 0;
   color: var(--mx-text);
@@ -817,6 +1746,19 @@ html:not([data-mixdog-mobile-tabs]) .studio-dock {
 }
 .studio-composer textarea::placeholder {
   color: var(--mx-text-faint);
+}
+/* Edge fades make long-prompt overflow visible at rest on touch browsers (iOS Safari draws no scrollbar at rest). */
+.studio-composer textarea[data-overflow-top="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
+}
+.studio-composer textarea[data-overflow-bottom="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
+}
+.studio-composer textarea[data-overflow-top="true"][data-overflow-bottom="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
 }
 /* Neutral accents app-wide. Native controls,
    text selection, and focus rings follow the app ink instead of the OS blue. */
@@ -865,6 +1807,404 @@ html:not([data-mixdog-mobile-tabs]) .studio-dock {
   margin: var(--mx-chat-bar-inset);
   margin-left: 0;
 }
+/* What one press spends on a credit-priced lane, after the model. */
+.studio-price {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--mx-text);
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.studio-price[data-tone="danger"] {
+  border: 0;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-danger);
+  background: transparent;
+  font: inherit;
+  font-size: var(--mx-font-meta);
+  cursor: pointer;
+}
+.studio-price[data-tone="danger"]:is(:hover, [aria-expanded="true"]) {
+  background: var(--mx-hover);
+}
+/* The price's place, whatever it shows: it holds the focus while a price is checked again. */
+.studio-price-slot {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  border-radius: var(--mx-radius-pill);
+}
+.studio-rail .studio-price-slot {
+  margin-left: auto;
+}
+/* More than one run may spend: Generate waits, and the notice above the card says why. */
+.studio-price[data-tone="warning"],
+.studio-rail-value[data-tone="warning"] {
+  color: var(--mx-warning);
+}
+.studio-price[data-tone="warning"] {
+  padding: 0 6px;
+  border-radius: var(--mx-radius-pill);
+  background: var(--mx-warning-bg);
+}
+.studio-rail-price-check {
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--mx-radius-pill);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.studio-rail-price-check:is(:hover, [aria-expanded="true"]) {
+  background: var(--mx-hover);
+}
+/* Under the card on a PC each option is a chip of its value, in the board picker's ink. */
+.studio-composer-controls .studio-option-chip .mx-select-trigger {
+  color: var(--mx-text-soft, var(--mx-text));
+  font-variant-numeric: tabular-nums;
+}
+/* Phone: the prompt over a foot of + · model · price · send, as the chat card is there. */
+.studio-composer[data-layout="stacked"] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+html[data-mixdog-mobile-tabs] .studio-composer[data-layout="stacked"] textarea {
+  flex: none;
+  width: 100%;
+  min-height: 0;
+  padding: 12px 14px 4px;
+}
+.studio-composer-foot {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 0 var(--mx-chat-bar-inset) var(--mx-chat-bar-inset) 2px;
+}
+.studio-composer-foot > .studio-attach {
+  margin: 0;
+}
+.studio-composer-foot > .send-button {
+  flex: none;
+}
+.studio-composer-foot > .studio-composer-controls-gap {
+  flex: 1 1 0;
+}
+/* The model takes the foot's room between + and the price; a long name ends in an ellipsis. */
+.studio-composer-foot > .studio-model-menu {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.studio-composer-foot .studio-model-trigger {
+  min-width: 0;
+  max-width: 100%;
+  font-weight: var(--mx-weight-semibold);
+}
+.studio-composer-foot .studio-model-trigger > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Phone: the board and each option as chips over the card, the session composer's context line there. */
+.studio-composer-chips {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 40px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.studio-composer-chips::-webkit-scrollbar {
+  display: none;
+}
+.studio-composer-chips > * {
+  flex: 0 0 auto;
+}
+.studio-option-chip .mx-select-trigger {
+  gap: 6px;
+  padding: 0 6px 0 8px;
+}
+.studio-option-chip .mx-select-leading {
+  color: var(--mx-text-muted);
+}
+.studio-option-chip .mx-select-trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--mx-hover);
+}
+/* Open, a chip only takes the plate, as the board picker does: neither its icon nor its chevron turns. */
+.studio-option-chip .mx-select-trigger[aria-expanded="true"] svg {
+  transform: none;
+}
+/* The Studio's settings in the session panel: a row's value at its end, before the pick mark,
+   centred on the row whether it is text or the price's spinner. */
+.studio-rail .studio-rail-value {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-regular);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* A long value (a voice's name and tags) gives way before the row's name. */
+.studio-rail .studio-rail-option .studio-rail-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--mx-text);
+}
+.studio-rail .studio-rail-option .mx-select-value {
+  flex: none;
+}
+.studio-rail .studio-rail-value[data-strong] {
+  color: var(--mx-text);
+  font-weight: var(--mx-weight-semibold);
+}
+.studio-rail .studio-rail-value[data-tone="danger"] {
+  color: var(--mx-danger);
+}
+/* A row's value is its pick mark: every value ends on the panel's right line. */
+.studio-rail .session-rail-select > .mx-select-trigger > .studio-rail-value + svg {
+  display: none;
+}
+.studio-rail-note {
+  margin: 0 0 2px 22px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-minor);
+  font-variant-numeric: tabular-nums;
+}
+.studio-rail-duration > input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 4px;
+  margin: 0 4px 0 8px;
+  accent-color: var(--mx-text);
+  cursor: pointer;
+}
+.studio-rail-duration > .studio-rail-value {
+  margin-left: 0;
+}
+.studio-rail .studio-refs {
+  padding: 4px 0 6px;
+}
+/* The session panel's reference frames: four square slots a row. */
+.studio-ref-slots {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.studio-ref-slots > .studio-ref {
+  width: auto;
+  height: auto;
+  aspect-ratio: 1;
+}
+.studio-ref-slots .studio-ref-remove {
+  top: 4px;
+  right: 4px;
+  opacity: 0;
+}
+.studio-ref-slots > .studio-ref:is(:hover, :focus-within) .studio-ref-remove {
+  opacity: 1;
+}
+.studio-ref-add,
+.studio-ref-empty {
+  box-sizing: border-box;
+  aspect-ratio: 1;
+  border-radius: var(--mx-radius-md);
+}
+.studio-ref-add {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: var(--mx-hairline) dashed var(--mx-border-strong);
+  color: var(--mx-icon-muted);
+  background: transparent;
+  cursor: pointer;
+}
+.studio-ref-add:hover {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.studio-ref-add:focus-visible {
+  outline: 1px solid var(--mx-accent);
+  outline-offset: 2px;
+}
+.studio-ref-empty {
+  border: var(--mx-hairline) dashed var(--mx-border-muted);
+}
+/* A video model's references in the panel: its ways two a row over the way's own slots. */
+.studio-way-refs {
+  display: grid;
+  gap: 10px;
+  padding: 4px 0 6px;
+}
+.studio-ways[data-place="rail"] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-self: auto;
+  border-radius: 10px;
+}
+.studio-ways[data-place="rail"] button {
+  min-width: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  border-radius: 7px;
+  text-overflow: ellipsis;
+}
+.studio-slots[data-place="rail"] {
+  display: grid;
+  align-items: start;
+  gap: 6px;
+  padding: 0;
+}
+.studio-slots[data-place="rail"][data-layout="one"] {
+  grid-template-columns: 132px;
+}
+.studio-slots[data-place="rail"][data-layout="pair"] {
+  grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr);
+}
+.studio-slots[data-place="rail"][data-layout="three"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.studio-slots[data-place="rail"][data-layout="four"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.studio-slots[data-place="rail"] .studio-slot {
+  width: auto;
+}
+.studio-slots[data-place="rail"] .studio-slot-box {
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+.studio-slots[data-place="rail"] .studio-slot[data-tile] .studio-slot-box {
+  aspect-ratio: 1;
+}
+.studio-slots[data-place="rail"] .studio-slot-swap {
+  margin-top: 18px;
+}
+.studio-slots[data-place="rail"] .studio-ref-remove {
+  opacity: 0;
+}
+.studio-slots[data-place="rail"] .studio-slot:is(:hover, :focus-within) .studio-ref-remove {
+  opacity: 1;
+}
+/* The pictures used lately, under the frames in the same grid: dimmed until pointed at. */
+.studio-ref-recent {
+  display: grid;
+  gap: 6px;
+  padding: 2px 0 6px;
+}
+.studio-ref-recent-title {
+  color: var(--mx-text-faint);
+  font-size: var(--mx-font-micro);
+}
+.studio-recent-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.studio-recent-item {
+  position: relative;
+  display: grid;
+}
+.studio-recent-pick {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-icon-muted);
+  background: var(--mx-bg-layer-2);
+  opacity: var(--mx-op-dim);
+  cursor: grab;
+}
+.studio-recent-item:is(:hover, :focus-within) .studio-recent-pick {
+  opacity: 1;
+}
+.studio-recent-pick[data-source] {
+  opacity: 0.3;
+}
+.studio-recent-pick[aria-disabled="true"],
+.studio-recent-item:is(:hover, :focus-within) .studio-recent-pick[aria-disabled="true"] {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+.studio-recent-pick:focus-visible {
+  outline: 1px solid var(--mx-accent);
+  outline-offset: 2px;
+}
+.studio-recent-pick > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.studio-recent-pick > svg {
+  position: relative;
+}
+.studio-recent-pick > img + svg {
+  color: var(--mx-grey-100);
+}
+.studio-recent-x {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--mx-grey-100);
+  background: var(--mx-media-scrim);
+  opacity: 0;
+  cursor: pointer;
+}
+.studio-recent-x > svg {
+  stroke-width: 2.5;
+}
+.studio-recent-item:is(:hover, :focus-within) .studio-recent-x {
+  opacity: 1;
+}
+/* Touch has no pointing first: the removes a tap reaches stay in sight. */
+@media (hover: none) {
+  .studio-recent-x,
+  .studio-ref-slots .studio-ref-remove,
+  .studio-slots[data-place="rail"] .studio-ref-remove {
+    opacity: 1;
+  }
+}
+.studio-recent-x:focus-visible {
+  outline: 1px solid var(--mx-accent);
+  outline-offset: 1px;
+}
+/* An aspect ratio's own outline in its picker (studio-option-select.tsx). */
+.studio-ratio-shape {
+  display: block;
+  box-sizing: border-box;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+}
+.studio-ratio-shape[data-free] {
+  width: 16px;
+  height: 16px;
+  border-style: dashed;
+}
 .studio-kind {
   display: inline-flex;
   gap: 2px;
@@ -897,6 +2237,12 @@ html:not([data-mixdog-mobile-tabs]) .studio-dock {
   color: var(--mx-bg-base);
   background: var(--mx-text);
   box-shadow: none;
+}
+/* How many results the kind holds, quieter than its name. */
+.studio-kind-count {
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
 }
 .studio-model-trigger,
 .studio-board-trigger {
@@ -1251,8 +2597,23 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
   overflow: hidden;
   padding: 16px;
   /* Horizontal drags page the detail (touch swipe); vertical ones stay the
-     browser's. */
+     browser's. A picture takes every touch: its pinch and drag zoom it. */
   touch-action: pan-y;
+}
+.studio-detail-stage[data-media="image"] {
+  touch-action: none;
+}
+.studio-detail:focus {
+  outline: none;
+}
+/* The picture zooms in place: a click or tap zooms in where it lands, the wheel and a pinch scale it,
+   a drag moves it while zoomed. */
+.studio-zoom {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
 }
 .studio-detail-media-open {
   display: grid;
@@ -1264,13 +2625,94 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
   overflow: hidden;
   padding: 0;
   border: 0;
+  border-radius: var(--mx-radius-md);
   background: transparent;
   cursor: zoom-in;
+}
+.studio-zoom[data-zoomed] .studio-detail-media-open {
+  cursor: grab;
+}
+.studio-zoom[data-zoomed] .studio-detail-media-open:active {
+  cursor: grabbing;
 }
 .studio-detail-media-open:focus-visible {
   outline: 1px solid var(--mx-accent);
   outline-offset: -1px;
+}
+.studio-zoom img {
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.studio-zoom[data-zoomed] .studio-detail-media-open > img {
+  border-radius: 0;
+  animation: none;
+  will-change: transform;
+}
+/* The whole picture in the corner, the part in view framed on it. */
+.studio-zoom-map {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  width: 96px;
+  overflow: hidden;
   border-radius: var(--mx-radius-md);
+  box-shadow:
+    var(--mx-overlay),
+    0 0 0 var(--mx-hairline) var(--mx-border-muted);
+  pointer-events: none;
+}
+.studio-detail-stage .studio-zoom-map img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: none;
+  border-radius: 0;
+  opacity: 0.85;
+  animation: none;
+}
+.studio-zoom-map > span {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px solid var(--mx-on-media);
+  box-shadow: 0 0 0 1px var(--mx-media-scrim);
+}
+.studio-zoom-bar {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--mx-radius-pill);
+  background: var(--mx-media-scrim);
+  transform: translateX(-50%);
+}
+.studio-zoom-bar > button {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-on-media);
+  background: transparent;
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.studio-zoom-bar > button:hover {
+  background: var(--mx-media-scrim-hover);
+}
+.studio-zoom-bar > button:focus-visible {
+  outline: 1px solid var(--mx-on-media);
+  outline-offset: -2px;
+}
+.studio-zoom-bar > .studio-zoom-value {
+  min-width: 52px;
 }
 .studio-detail-stage img,
 .studio-detail-stage video {
@@ -1282,14 +2724,17 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
   border-radius: var(--mx-radius-md);
   animation: studio-stage-in var(--mx-motion-chrome);
 }
-/* Immersive detail: a tap on the media (web app) folds the rail away and the
-   stage takes the whole card. */
-.studio-detail[data-details="hidden"] .studio-detail-card {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
+/* A sound on the stage: its mark above the player, which waits to be played. */
+.studio-detail-audio {
+  display: grid;
+  justify-items: center;
+  gap: 24px;
+  width: min(100%, 480px);
+  color: var(--mx-icon-muted);
+  animation: studio-stage-in var(--mx-motion-chrome);
 }
-.studio-detail[data-details="hidden"] .studio-detail-side {
-  display: none;
+.studio-detail-audio audio {
+  width: 100%;
 }
 /* Paging arrows ride the stage edges: revealed under the pointer, always
    shown where nothing hovers. */
@@ -1461,6 +2906,16 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
   display: block;
   overflow: visible;
 }
+.studio-detail-block .studio-detail-lyrics {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Google's markup for the searches behind a grounded result, shown as given in a shadow root of its own. */
+.studio-detail-suggestions {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--mx-radius-md);
+}
 .studio-detail-block dl {
   margin: 0;
   display: grid;
@@ -1486,81 +2941,434 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
   font-size: var(--mx-font-meta);
   text-align: right;
 }
-/* Wide rail: the actions stack as full-width buttons under the scroller. */
+/* Wide rail: Regenerate across the rail, the work's own actions in one row of icon-over-label slots
+   under it. */
 .studio-detail-actions {
-  display: grid;
+  display: flex;
   flex: 0 0 auto;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px;
 }
-.studio-detail-actions > button,
-.studio-detail-more > button {
+.studio-detail-actions > button {
   display: inline-flex;
+  flex: 1 1 0;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 3px;
   min-width: 0;
-  min-height: 32px;
+  min-height: 48px;
   border: 0;
   border-radius: var(--mx-radius-lg);
-  color: var(--mx-text);
+  color: var(--mx-text-soft, var(--mx-text));
   background: var(--mx-action-bg);
   box-shadow: none;
-  font-size: var(--mx-font-minor);
+  font-size: var(--mx-font-micro);
   font-weight: var(--mx-weight-regular);
   cursor: pointer;
+}
+.studio-detail-actions > button:hover:not(:disabled) {
+  color: var(--mx-text);
 }
 .studio-detail-actions > button:disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
 .studio-detail-actions > .studio-detail-primary {
+  flex: 1 1 100%;
+  flex-direction: row;
+  gap: 6px;
+  min-height: 34px;
   color: var(--mx-bg-base);
   background: var(--mx-text);
   box-shadow: none;
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-semibold);
 }
-.studio-detail-actions > .studio-detail-danger,
-.studio-detail-menu > .studio-detail-danger {
+.studio-detail-credits {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.studio-detail-actions > .studio-detail-danger {
   color: var(--mx-danger);
 }
-/* More, and the Delete it holds, belongs to the compact action bar only. */
-.studio-detail-more {
-  position: relative;
-  display: none;
-  min-width: 0;
-}
-.studio-detail-menu {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
-  z-index: 3;
+/* The stage over the strip of every loaded work. */
+.studio-detail-view {
   display: grid;
-  min-width: 148px;
-  padding: 4px;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+}
+.studio-detail-film {
+  /* The thumbs' offsets are measured from the strip, which centres the open one. */
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 16px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.studio-detail-film::-webkit-scrollbar {
+  display: none;
+}
+/* The results of one run, framed together. */
+.studio-detail-film-run {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 3px;
   border-radius: var(--mx-radius-lg);
-  background: var(--mx-bg-base);
-  box-shadow:
-    var(--mx-overlay),
-    inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
+  background: var(--mx-bg-layer-1);
 }
-html[data-mixdog-mobile-tabs] .studio-detail-menu > button {
-  min-height: var(--mx-touch, 44px);
+.studio-detail-film-thumb {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  background: var(--mx-bg-layer-2);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity var(--mx-motion-chrome);
 }
-.studio-detail-menu > button {
+.studio-detail-film-thumb:hover,
+.studio-detail-film-run .studio-detail-film-thumb {
+  opacity: 0.85;
+}
+.studio-detail-film-thumb[aria-current="true"] {
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--mx-text);
+}
+.studio-detail-film-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.studio-detail-film-thumb > svg {
+  color: var(--mx-icon-muted);
+}
+/* Its place among the results of its run, after the kind. */
+.studio-detail-run {
+  margin-left: 8px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-regular);
+  font-variant-numeric: tabular-nums;
+}
+/* A work's edits and reworks: Upscale with its sizes, the ones a click runs or opens, and what bounds
+   their spend. */
+.studio-detail-edit {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 32px;
-  padding: 0 10px;
+  margin: 0 -6px;
+  padding: 0 6px;
   border: 0;
   border-radius: var(--mx-radius-md);
   color: var(--mx-text);
-  background: transparent;
-  font-size: var(--mx-font-minor);
+  background: none;
+  font: inherit;
+  font-size: var(--mx-font-meta);
   text-align: left;
+}
+button.studio-detail-edit {
   cursor: pointer;
 }
-.studio-detail-menu > button:hover {
+button.studio-detail-edit:hover {
   background: var(--mx-hover);
+}
+.studio-detail-edit > svg {
+  flex: none;
+  color: var(--mx-icon-muted);
+}
+.studio-detail-edit-sizes {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+.studio-detail-edit-sizes button {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text-soft, var(--mx-text));
+  background: var(--mx-bg-base);
+  font-size: var(--mx-font-micro);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.studio-detail-edit-sizes button:hover {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.studio-detail-block .studio-detail-edit-note {
+  color: var(--mx-text-faint);
+  font-size: var(--mx-font-micro);
+}
+/* The wide rail names a picture edit's spend limit on its model's tooltip; the sheet spells it out. */
+.studio-detail-block--image-edits > .studio-detail-edit-note {
+  display: none;
+}
+/* The compact sheet's Upscale chip, whose sizes open in a menu. */
+.studio-detail-edit-pick {
+  display: none;
+}
+/* The model a picture's edits run on, beside the block's name. */
+.studio-detail-edit-engine {
+  min-width: 0;
+  max-width: 65%;
+  letter-spacing: normal;
+}
+span.studio-detail-edit-engine {
+  overflow: hidden;
+  color: var(--mx-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-detail-edit-engine .mx-select-trigger {
+  height: 24px;
+  padding: 0 4px 0 8px;
+  color: var(--mx-text-muted);
+  background: none;
+  font-size: var(--mx-font-micro);
+}
+.studio-detail-edit-engine .mx-select-trigger:hover:not(:disabled),
+.studio-detail-edit-engine .mx-select-trigger[aria-expanded="true"] {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+/* A picture's edits sit two to a row, so the rail keeps its details in view; Upscale and Expand open
+   their sizes and shapes in a menu. A long name wraps inside its cell. */
+.studio-detail-edit-tools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.studio-detail-edit-tools > .studio-detail-edit,
+.studio-detail-edit-menu .mx-select-trigger {
+  min-height: 34px;
+  height: auto;
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-button);
+  font-size: var(--mx-font-meta);
+  line-height: 1.25;
+}
+.studio-detail-edit-tools > .studio-detail-edit > span {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.studio-detail-edit-menu .mx-select-value {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.studio-detail-edit-tools > button.studio-detail-edit:hover,
+.studio-detail-edit-menu .mx-select-trigger:hover:not(:disabled),
+.studio-detail-edit-menu .mx-select-trigger[aria-expanded="true"] {
+  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
+}
+.studio-detail-edit-menu .mx-select-leading {
+  color: var(--mx-icon-muted);
+}
+
+/* The area editor stands over the detail in the same card: the picture with its painted area on the
+   stage, the tools and the change in words in the rail. */
+.studio-detail.studio-paint {
+  background: none;
+}
+.studio-paint-room {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.studio-paint-frame {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--mx-radius-md);
+}
+.studio-paint .studio-paint-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  user-select: none;
+}
+.studio-paint-frame canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.5;
+  touch-action: none;
+  cursor: crosshair;
+}
+.studio-paint-frame canvas:is([data-tool="brush"], [data-tool="eraser"]) {
+  cursor: none;
+}
+/* The brush's reach under the pointer. */
+.studio-paint-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border: 1.5px solid var(--mx-on-media);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--mx-media-scrim);
+  translate: -50% -50%;
+  pointer-events: none;
+}
+.studio-paint-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.studio-paint-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.studio-paint-tools-gap {
+  flex: 1 1 auto;
+}
+.studio-paint-tool {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-icon-muted);
+  background: none;
+  cursor: pointer;
+}
+.studio-paint-tool:hover:not(:disabled) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.studio-paint-tool[aria-pressed="true"] {
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-1);
+  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
+}
+.studio-paint-tool:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+.studio-paint-size {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+}
+.studio-paint-size > input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 4px;
+  accent-color: var(--mx-text);
+  cursor: pointer;
+}
+.studio-paint-size > input[type="range"]:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+.studio-paint-hint,
+.studio-paint-note {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  line-height: 1.4;
+}
+.studio-paint-prompt {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 88px;
+  flex: none;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--mx-radius-lg);
+  outline: 0;
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-1);
+  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
+  font: inherit;
+  font-size: var(--mx-font-meta);
+  line-height: 1.45;
+  resize: vertical;
+}
+.studio-paint-prompt:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--mx-text-faint);
+}
+.studio-paint-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.studio-paint-presets > button {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-text-soft, var(--mx-text));
+  background: var(--mx-bg-layer-1);
+  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
+  font-size: var(--mx-font-micro);
+  cursor: pointer;
+}
+.studio-paint-presets > button:hover {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.studio-paint-foot {
+  display: grid;
+  flex: none;
+  gap: 8px;
+}
+.studio-paint-actions {
+  display: flex;
+  gap: 6px;
+}
+.studio-paint-actions > button {
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  border: 0;
+  border-radius: var(--mx-radius-lg);
+  color: var(--mx-text);
+  background: var(--mx-action-bg);
+  font-size: var(--mx-font-meta);
+  cursor: pointer;
+}
+.studio-paint-actions > .studio-paint-go {
+  color: var(--mx-bg-base);
+  background: var(--mx-text);
+  font-weight: var(--mx-weight-semibold);
+}
+.studio-paint-actions > button:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
 }
 /* Stage close shows when the detail card stacks (narrow pane). */
 .studio-detail-stage-close {
@@ -1629,11 +3437,20 @@ html[data-mixdog-mobile-tabs] .studio-detail-menu > button {
   .studio-detail-side > header {
     display: none;
   }
-  /* Stacked, the sheet sizes to its content; an opened prompt scrolls in
-     its own band below. */
+  /* A zoomed picture takes the whole card; fitted again, its details come back. */
+  .studio-detail[data-zoomed] .studio-detail-card {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .studio-detail[data-zoomed] :is(.studio-detail-side, .studio-detail-film) {
+    display: none;
+  }
+  /* Stacked, the sheet sizes to its content up to half the card with its padding and action bar (about
+     106px), so long words, tags and edits scroll inside it instead of squeezing the picture or pushing the
+     actions out. */
   .studio-detail-body {
     gap: 10px;
-    overflow: visible;
+    max-height: calc(50cqh - 106px);
+    overflow-y: auto;
   }
   .studio-detail-block {
     padding: 0;
@@ -1648,6 +3465,13 @@ html[data-mixdog-mobile-tabs] .studio-detail-menu > button {
   }
   .studio-detail-block + .studio-detail-block .studio-detail-block-head {
     display: none;
+  }
+  /* The prompt's tools keep to one line beside its name: Copy and Reuse show their glyphs alone. */
+  .studio-detail-block-head .studio-detail-tool-label {
+    display: none;
+  }
+  .studio-detail-block-head button:has(.studio-detail-tool-label) {
+    padding: 3px 6px;
   }
   /* Tags wrap, so every one stays in view at any width (a single scrolling
      row cut the last ones off at the pane edge). The compact sheet shows the
@@ -1676,7 +3500,7 @@ html[data-mixdog-mobile-tabs] .studio-detail-menu > button {
     white-space: nowrap;
   }
   .studio-detail-prompt {
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 3;
   }
   /* An opened prompt scrolls inside a bounded band, so the stage keeps most
      of the height while the text is read. */
@@ -1690,12 +3514,12 @@ html[data-mixdog-mobile-tabs] .studio-detail-menu > button {
   .studio-detail-actions {
     container-name: studio-actions;
     container-type: inline-size;
-    grid-auto-columns: minmax(0, 1fr);
-    grid-auto-flow: column;
+    flex-wrap: nowrap;
     gap: 2px;
   }
   .studio-detail-actions > button,
-  .studio-detail-more > button {
+  .studio-detail-actions > .studio-detail-primary {
+    flex: 1 1 0;
     flex-direction: column;
     gap: 2px;
     min-height: 52px;
@@ -1703,10 +3527,10 @@ html[data-mixdog-mobile-tabs] .studio-detail-menu > button {
     background: transparent;
     box-shadow: none;
     font-size: clamp(9.5px, 3.4cqi, var(--mx-font-micro));
+    font-weight: var(--mx-weight-regular);
     line-height: 1.25;
   }
-  .studio-detail-actions > button > span,
-  .studio-detail-more > button > span {
+  .studio-detail-actions > button > span {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -1716,15 +3540,12 @@ html[data-mixdog-mobile-tabs] .studio-detail-menu > button {
     hyphens: auto;
     text-align: center;
   }
-  .studio-detail-actions > button:hover:not(:disabled),
-  .studio-detail-more > button:hover,
-  .studio-detail-more > button[aria-expanded="true"] {
+  .studio-detail-actions > button:hover:not(:disabled) {
     background: var(--mx-hover);
   }
   /* Every glyph sits in the same 28px disc box so the labels align, and
      Regenerate fills its disc like the Generate button it repeats. */
-  .studio-detail-actions > button > svg,
-  .studio-detail-more > button > svg {
+  .studio-detail-actions > button > svg {
     box-sizing: content-box;
     flex: none;
     width: 18px;
@@ -1734,17 +3555,87 @@ html[data-mixdog-mobile-tabs] .studio-detail-menu > button {
   }
   .studio-detail-actions > .studio-detail-primary {
     color: var(--mx-text);
-    background: transparent;
   }
   .studio-detail-actions > .studio-detail-primary > svg {
     color: var(--mx-bg-base);
     background: var(--mx-text);
   }
-  .studio-detail-actions > .studio-detail-danger {
+  /* The bar keeps its slots even: the run's credits stay with the wide rail. Where the file can also be
+     opened and found on this computer, the file's own actions and Delete show their glyphs alone (named
+     by tooltip and label), so the run's actions keep room for whole words. */
+  .studio-detail-credits,
+  .studio-detail-actions:has(> .studio-detail-folder)
+    > :is(.studio-detail-download, .studio-detail-open-app, .studio-detail-folder, .studio-detail-danger)
+    > span {
     display: none;
   }
-  .studio-detail-more {
+  .studio-detail-actions:has(> .studio-detail-folder)
+    > :is(.studio-detail-download, .studio-detail-open-app, .studio-detail-folder, .studio-detail-danger) {
+    flex: 0 0 28px;
+  }
+  .studio-detail-film {
+    padding: 2px 8px 8px;
+  }
+  .studio-detail-film-thumb {
+    width: 44px;
+    height: 44px;
+  }
+  /* The sheet keeps a video's reworks to one row of chips sharing its width, so the stage keeps its
+     share; a long name wraps inside its chip, and what bounds their spend sits under them. */
+  .studio-detail-block--edits {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .studio-detail-block--edits > .studio-detail-edit-note {
+    flex: 1 1 100%;
+  }
+  .studio-detail-edit {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 36px;
+    margin: 0;
+    padding: 0 12px 0 10px;
+    border-radius: var(--mx-radius-lg);
+    background: var(--mx-bg-layer-1);
+    line-height: 1.25;
+  }
+  .studio-detail-edit > span {
+    min-width: 0;
+    overflow-wrap: break-word;
+  }
+  .studio-detail-edit:has(> .studio-detail-edit-pick) {
+    padding: 0;
+  }
+  .studio-detail-edit:has(> .studio-detail-edit-pick) > :not(.studio-detail-edit-pick) {
+    display: none;
+  }
+  .studio-detail-edit-pick {
+    display: block;
+    flex: 1 1 auto;
+  }
+  .studio-detail-edit-pick .mx-select-trigger {
+    height: 36px;
+    padding: 0 8px 0 10px;
+    border-radius: var(--mx-radius-lg);
+    background: transparent;
+    box-shadow: none;
+    font-size: var(--mx-font-meta);
+  }
+  .studio-detail-edit-pick .mx-select-leading {
+    color: var(--mx-icon-muted);
+  }
+  /* A picture's edits keep their name, the model they run on and what bounds their spend over the
+     edits themselves, two to a row: paid work shows where it runs before a tap starts it. */
+  .studio-detail-block--image-edits {
     display: grid;
+    gap: 8px;
+  }
+  .studio-detail-block + .studio-detail-block--image-edits .studio-detail-block-head {
+    display: flex;
+  }
+  .studio-detail-block--image-edits > .studio-detail-edit-note {
+    display: block;
   }
 }
 /* Short and wide (a phone on its side, a low split cell, a short desktop
@@ -1759,10 +3650,18 @@ html[data-mixdog-mobile-tabs] .studio-detail-menu > button {
     box-shadow: inset var(--mx-hairline) 0 0 var(--mx-border-muted);
   }
   .studio-detail-body {
+    max-height: none;
     overflow-y: auto;
+  }
+  /* Short as it is, the rail keeps the prompt to two lines so every tag stays in view. */
+  .studio-detail-prompt {
+    -webkit-line-clamp: 2;
   }
   .studio-detail-prompt[data-open="true"] {
     max-height: none;
     overflow: visible;
+  }
+  .studio-detail[data-zoomed] .studio-detail-card {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

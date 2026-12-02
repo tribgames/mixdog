@@ -480,23 +480,25 @@ test('media preview frames survive decoding, metadata and fallback failures', as
 test('media cards keep the requested ratio until decoded and turn four or more into squares', async (t) => {
   const { root, document, window } = mount(t);
   window.mixdogDesktop.mediaUrl = (id, variant) => `https://mixdog.test/media/${id}/${variant}`;
-  const generated = (id, aspect) => ({
+  const generated = (id, settings) => ({
     kind: 'tool',
     name: 'media',
-    args: { action: 'generate', kind: 'image', aspect },
+    args: { action: 'generate', kind: 'image', ...settings },
     result: { ok: true, status: 'done', kind: 'image', assetId: id },
   });
+  const wideCall = { options: { aspectRatio: '16:9' } };
   const width = (figure) => figure.style.getPropertyValue('--artifact-width');
+  // A call recorded before the settings moved into options names the ratio at the top.
   await act(async () =>
     root.render(
-      React.createElement(TranscriptArtifacts, { items: [generated('wide', '16:9'), generated('tall', '9:16')] })
+      React.createElement(TranscriptArtifacts, { items: [generated('wide', wideCall), generated('tall', { aspect: '9:16' })] })
     )
   );
   assert.ok(document.querySelector('.transcript-artifact-row'));
   const [wide, tall] = document.querySelectorAll('.transcript-artifact-media');
   assert.deepEqual([width(wide), wide.dataset.fit], ['284px', 'contain']);
   assert.deepEqual([width(tall), tall.dataset.fit], ['120px', 'top']);
-  const items = ['a', 'b', 'c', 'd'].map((id) => generated(id, '16:9'));
+  const items = ['a', 'b', 'c', 'd'].map((id) => generated(id, wideCall));
   await act(async () => root.render(React.createElement(TranscriptArtifacts, { items })));
   assert.equal(document.querySelector('.transcript-artifact-row'), null);
   const cards = [...document.querySelectorAll('.transcript-artifact-grid > .transcript-artifact-media')];

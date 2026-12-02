@@ -40,7 +40,8 @@ export function RailSection({
   scroll = false,
   children,
 }: {
-  category: SessionRailCategory;
+  /** The session category it holds; a section without one stays where it is drawn. */
+  category?: SessionRailCategory;
   title: string;
   /** The figure at the head's end (a state mark, then how many or how far). */
   count?: ReactNode;
@@ -66,7 +67,7 @@ export function RailSection({
   const list = useRef<HTMLDivElement>(null);
   useScrollProgress(list, undefined, open && scroll);
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+    if (!category || !event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
     const head = event.currentTarget;
     const sections = head
       .closest('.session-rail-content')
@@ -81,7 +82,7 @@ export function RailSection({
     requestAnimationFrame(() => head.focus());
   };
   const onDragOver = (event: DragEvent<HTMLElement>) => {
-    if (!dragged || dragged.category === category) return;
+    if (!category || !dragged || dragged.category === category) return;
     event.preventDefault();
     const box = event.currentTarget.getBoundingClientRect();
     moveSessionRailCategory(dragged.category, category, event.clientY > box.top + box.height / 2);
@@ -99,14 +100,15 @@ export function RailSection({
           type="button"
           className="session-rail-tg"
           aria-expanded={open}
-          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-          draggable
+          aria-keyshortcuts={category ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+          draggable={Boolean(category)}
           onClick={(event) => {
             onToggle();
             releasePointerFocus(event);
           }}
           onKeyDown={onKeyDown}
           onDragStart={(event) => {
+            if (!category) return;
             dragged = { category, from: sessionRailOrderNow() };
             event.dataTransfer.effectAllowed = 'move';
             event.dataTransfer.setData('text/plain', title);

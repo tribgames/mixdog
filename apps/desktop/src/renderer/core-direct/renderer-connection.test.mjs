@@ -610,3 +610,73 @@ test('close clears onEvent listeners so they are not retained or invoked after r
   assert.equal(seenBeforeClose.length, 1, 'listener registered before close must be cleared by close()');
   assert.equal(seenAfterRestart.length, 1, 'listener registered after restart receives events');
 });
+
+test('leaving or dropping a per-job feed does not remove keys still held by media:jobs, and empty snapshots/absent replays emit lifecycle signals', async () => {
+  let rejectAllJobs = false;
+  const { client, connection } = await opened(async (method, params) => {
+    if (method === 'feed/subscribe' && params.feedId === 'media:jobs' && rejectAllJobs) throw absent;
+    return { ok: true };
+  });
+  const w = win();
+  connection.attach(w);
+
+  await connection.watchFeed(w, 'media:jobs');
+  await connection.watchFeed(w, 'media:j1');
+
+  client.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:jobs' },
+      params: {
+        feedId: 'media:jobs',
+        state: {
+          sections: [{ section: 'mediaJobs', key: 'j1', revision: 2, value: { id: 'j1', status: 'running' } }],
+        },
+      },
+    },
+  });
+  assert.deepEqual(w.pushes.at(-1).scopedFeed, { feedId: 'media:jobs', event: 'snapshot' });
+
+  client.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:j1' },
+      params: {
+        feedId: 'media:j1',
+        state: {
+          sections: [{ section: 'mediaJobs', key: 'j1', revision: 1, value: { id: 'j1', status: 'queued' } }],
+        },
+      },
+    },
+  });
+
+  // Unwatching media:j1 while media:jobs still holds j1 pushes no removal.
+  const countBeforeUnwatch = w.pushes.length;
+  await connection.unwatchFeed(w, 'media:j1');
+  assert.equal(w.pushes.length, countBeforeUnwatch, 'leaving media:j1 keeps j1 held by media:jobs');
+
+  // Empty snapshot evicts j1 and still signals snapshot applied.
+  client.emit({
+    type: 'notification',
+    notification: {
+      method: 'feed/snapshot',
+      feed: { id: 'media:jobs' },
+      params: { feedId: 'media:jobs', state: { sections: [] } },
+    },
+  });
+  assert.deepEqual(w.pushes.at(-1).scopedFeed, { feedId: 'media:jobs', event: 'snapshot' });
+
+  // Reconnect where media:jobs is now absent signals reset then absent even when held is empty.
+  rejectAllJobs = true;
+  client.emit({ type: 'status', status: { state: 'reconnecting' } });
+  client.emit({ type: 'status', status: { state: 'ready' } });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(w.pushes.at(-2)?.scopedFeed, { feedId: 'media:jobs', event: 'reset' });
+  assert.deepEqual(w.pushes.at(-1), {
+    kind: 'sections',
+    changes: [],
+    scopedFeed: { feedId: 'media:jobs', event: 'absent' },
+  });
+});

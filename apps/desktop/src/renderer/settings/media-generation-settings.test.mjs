@@ -597,6 +597,7 @@ test('a saved-default retry publishes the host pin after the latest save fails w
 test('an unavailable ACP lane names its actual cause instead of Sign-in required', async () => {
   const api = fakeApi({
     lanes: [
+      LANES[1],
       {
         id: 'acp-antigravity',
         label: 'Antigravity',
@@ -622,5 +623,22 @@ test('an unavailable ACP lane names its actual cause instead of Sign-in required
     assert.ok(!row.textContent.includes('Sign-in required'), `must not say Sign-in required: ${row.textContent}`);
   } finally {
     await view.dispose();
+  }
+});
+
+test('a kind no signed-in provider makes has no default row, and with none signed in the section asks for a sign-in', async () => {
+  const kinds = () => [...document.querySelectorAll('[data-media-kind]')].map((row) => row.dataset.mediaKind);
+  const view = await mount(fakeApi());
+  try {
+    assert.deepEqual(kinds(), ['image', 'video']);
+  } finally {
+    await view.dispose();
+  }
+  const signedOut = await mount(fakeApi({ lanes: LANES.map((lane) => ({ ...lane, authenticated: false, kinds: [] })) }));
+  try {
+    assert.deepEqual(kinds(), []);
+    assert.match(document.querySelector('[data-media-generation]').textContent, /Sign in to a provider that generates/);
+  } finally {
+    await signedOut.dispose();
   }
 });

@@ -80,12 +80,28 @@ pub fn gemini_image_request_body(prompt: &str, options: &Value, references: &[Im
     parts.push(json!({ "text": prompt }));
     let mut config = Map::new();
     config.insert("responseModalities".into(), json!(["TEXT", "IMAGE"]));
-    let aspect = options.get("aspectRatio");
-    let aspect = if truthy(aspect) { aspect.map(value_to_string).unwrap_or_default() } else { "auto".to_owned() };
-    if aspect != "auto" {
-        config.insert("imageConfig".into(), json!({ "aspectRatio": aspect }));
+    let chosen = |key: &str| options.get(key).filter(|value| truthy(Some(value))).map(value_to_string).filter(|value| value != "auto");
+    let mut image = Map::new();
+    if let Some(aspect) = chosen("aspectRatio") {
+        image.insert("aspectRatio".into(), json!(aspect));
     }
-    json!({ "generationConfig": Value::Object(config), "contents": [{ "role": "user", "parts": parts }] })
+    if let Some(size) = chosen("resolution") {
+        image.insert("imageSize".into(), json!(size));
+    }
+    if !image.is_empty() {
+        config.insert("imageConfig".into(), Value::Object(image));
+    }
+    if let Some(level) = chosen("thinking") {
+        config.insert("thinkingConfig".into(), json!({ "thinkingLevel": level.to_uppercase() }));
+    }
+    let mut body = json!({ "generationConfig": Value::Object(config), "contents": [{ "role": "user", "parts": parts }] });
+    // Grounding in Google Search: the web's facts, and with image search its pictures as well.
+    match chosen("search").as_deref() {
+        Some("web") => body["tools"] = json!([{ "googleSearch": {} }]),
+        Some("image") => body["tools"] = json!([{ "googleSearch": { "searchTypes": { "webSearch": {}, "imageSearch": {} } } }]),
+        _ => {}
+    }
+    body
 }
 
 /// Last non-thought inline image among a candidate's parts, with non-thought text kept as
@@ -132,7 +148,9 @@ pub fn pick_gemini_image_part(parts: &[Value], label: &str, failure: Option<Stri
     pick_gemini_image_part_with_finish(parts, label, failure, None, usage)
 }
 
-/// `generateImage({ model, prompt, options, references, signal })`; `key` is the Gemini API key.
+/// `generateImage({ model, prompt, options, references, signal })`; `key` is the Gemini API key. A
+/// picture grounded in Google Search comes with the search suggestions Google requires to be shown
+/// beside it (`searchEntryPoint.renderedContent`).
 #[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
 pub async fn generate_image(
     http: &dyn JsonPost,
@@ -142,7 +160,7 @@ pub async fn generate_image(
     options: &Value,
     references: &References,
     cancel: &CancellationToken,
-) -> Result<GeneratedImage, AdapterError> {
+) -> Result<(GeneratedImage, Option<String>), AdapterError> {
     let url = format!("{BASE_URL}/{}:generateContent", encode_uri_component(model));
     let account = key_account(key);
     let references = references.prepare(&Target { endpoint: &url, account: &account, model, operation: "image-generation" }).await?;
@@ -164,5 +182,11 @@ pub async fn generate_image(
         .map(value_to_string);
     let blocked = block_reason.as_deref().map(|reason| format!("prompt blocked ({reason})"));
     let safety_reason = finish_reason.filter(|r| is_safety_finish_reason(r)).or_else(|| block_reason.as_deref().filter(|r| is_safety_finish_reason(r)));
-    pick_gemini_image_part_with_finish(&parts, "Gemini", blocked, safety_reason, gemini_usage(data.get("usageMetadata").unwrap_or(&Value::Null)))
+    let suggestions = candidate
+        .and_then(|c| c.pointer("/groundingMetadata/searchEntryPoint/renderedContent"))
+        .and_then(Value::as_str)
+        .filter(|html| !html.trim().is_empty())
+        .map(str::to_owned);
+    let image = pick_gemini_image_part_with_finish(&parts, "Gemini", blocked, safety_reason, gemini_usage(data.get("usageMetadata").unwrap_or(&Value::Null)))?;
+    Ok((image, suggestions))
 }

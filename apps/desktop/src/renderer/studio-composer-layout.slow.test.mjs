@@ -177,6 +177,30 @@ test('Studio reserves the session dock frame and fade as the draft grows at any 
         }
       }
     }
+
+    // A prompt longer than the 5-line box overflows, keeps its scrollbar visible, and shows edge fades for touch browsers.
+    const overflow = await page.evaluate(() => {
+      const textarea = document.querySelector('#studio textarea');
+      textarea.value = Array(10).fill('A long prompt line that overflows the five-line box').join('\n');
+      const baseStyle = getComputedStyle(textarea);
+      textarea.setAttribute('data-overflow-bottom', 'true');
+      const bottomMask = getComputedStyle(textarea).maskImage || getComputedStyle(textarea).webkitMaskImage;
+      textarea.setAttribute('data-overflow-top', 'true');
+      const bothMask = getComputedStyle(textarea).maskImage || getComputedStyle(textarea).webkitMaskImage;
+      return {
+        overflowY: baseStyle.overflowY,
+        scrollbarWidth: baseStyle.scrollbarWidth,
+        scrollHeight: textarea.scrollHeight,
+        clientHeight: textarea.clientHeight,
+        bottomMask,
+        bothMask,
+      };
+    });
+    assert.equal(overflow.overflowY, 'auto');
+    assert.notEqual(overflow.scrollbarWidth, 'none', 'overflowing Studio prompt must not hide its scrollbar');
+    assert.ok(overflow.scrollHeight > overflow.clientHeight, '10-line prompt overflows the 5-line cap');
+    assert.match(overflow.bottomMask, /linear-gradient/, 'bottom overflow renders a touch-visible fade mask');
+    assert.match(overflow.bothMask, /linear-gradient/, 'mid-scroll overflow renders top and bottom fade masks');
   } finally {
     await browser.close();
   }

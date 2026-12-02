@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { scopedSectionChanges } from './scoped-sections.ts';
+import {
+  filterScopedRemovals,
+  scopedHeldEntries,
+  scopedRemovalsExcluding,
+  scopedSectionChanges,
+  scopedSectionUpdate,
+} from './scoped-sections.ts';
 
 test('explicit removed frames evict closed LSP status and diagnostics rows while preserving empty-diagnostics clear', () => {
   const route = { windows: new Set(), held: new Map() };
@@ -144,4 +150,61 @@ test('reconnect feed/snapshot for lsp:<root> evicts missed document closes and k
   const cleared = scopedSectionChanges(route, 'feed/snapshot', { feedId: 'lsp:/proj', state: {} });
   assert.equal(cleared.filter((c) => c.entry === null).length, 3);
   assert.equal(route.held.size, 0);
+});
+
+test('scopedRemovalsExcluding and filterScopedRemovals preserve keys still held by another watched feed', () => {
+  const allJobs = { windows: new Set(), held: new Map(), snapshotApplied: false };
+  const perJob = { windows: new Set(), held: new Map(), snapshotApplied: false };
+  const snapAll = scopedSectionUpdate(allJobs, 'feed/snapshot', {
+    feedId: 'media:jobs',
+    state: {
+      sections: [
+        { section: 'mediaJobs', key: 'j1', revision: 2, value: { id: 'j1', status: 'running' } },
+        { section: 'mediaJobs', key: 'j2', revision: 1, value: { id: 'j2', status: 'running' } },
+      ],
+    },
+  });
+  assert.equal(snapAll.snapshot, true);
+  assert.equal(allJobs.snapshotApplied, true);
+
+  scopedSectionUpdate(perJob, 'feed/snapshot', {
+    feedId: 'media:j1',
+    state: {
+      sections: [{ section: 'mediaJobs', key: 'j1', revision: 1, value: { id: 'j1', status: 'queued' } }],
+    },
+  });
+  scopedSectionUpdate(perJob, 'media/job/updated', {
+    section: 'mediaJobs',
+    key: 'j-only-per',
+    revision: 1,
+    value: { id: 'j-only-per', status: 'running' },
+  });
+
+  // Leaving perJob must not remove j1 (still held by allJobs), but removes j-only-per.
+  assert.deepEqual(scopedRemovalsExcluding(perJob, [allJobs]), [
+    { section: 'mediaJobs', key: 'j-only-per', entry: null },
+  ]);
+  assert.deepEqual(
+    filterScopedRemovals(
+      [
+        { section: 'mediaJobs', key: 'j1', entry: null },
+        { section: 'mediaJobs', key: 'j-only-per', entry: null },
+      ],
+      [allJobs]
+    ),
+    [{ section: 'mediaJobs', key: 'j-only-per', entry: null }]
+  );
+  // Deduplicated held entries keep the highest revision for shared keys.
+  const deduped = scopedHeldEntries([perJob, allJobs]);
+  assert.equal(deduped.filter((e) => e.key === 'j1').length, 1);
+  assert.equal(deduped.find((e) => e.key === 'j1')?.revision, 2);
+
+  // An empty section snapshot still reports snapshot: true and marks snapshotApplied.
+  const emptyRoute = { windows: new Set(), held: new Map(), snapshotApplied: false };
+  const emptySnap = scopedSectionUpdate(emptyRoute, 'feed/snapshot', {
+    feedId: 'media:jobs',
+    state: { sections: [] },
+  });
+  assert.deepEqual(emptySnap, { changes: [], snapshot: true });
+  assert.equal(emptyRoute.snapshotApplied, true);
 });

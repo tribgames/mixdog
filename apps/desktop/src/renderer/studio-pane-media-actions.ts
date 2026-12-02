@@ -56,6 +56,9 @@ export async function openMediaFolderFromWindow(api: MediaOpenApi, assetId: stri
   else await callCapability(api, 'openMediaFolder', [assetId]);
 }
 
+type CopySetter = Dispatch<SetStateAction<string>>;
+const copyTimers = new WeakMap<CopySetter, number>();
+
 // Per-asset actions of the detail viewer and the tile hover: reading original
 // bytes, saving/sharing, opening in the OS, copying the prompt, hover preview.
 export function createStudioMediaActions({
@@ -63,7 +66,7 @@ export function createStudioMediaActions({
   assetUrl,
   fullUrls,
   localTransport,
-  setCopied,
+  setCopiedAssetId,
   setError,
   setFullUrls,
   setHoverId,
@@ -72,7 +75,8 @@ export function createStudioMediaActions({
   assetUrl: AssetUrl;
   fullUrls: Record<string, string>;
   localTransport: boolean;
-  setCopied: (copied: boolean) => void;
+  /** The work whose prompt was just copied ('' = none). */
+  setCopiedAssetId: CopySetter;
   setError: (notice: ScreenNotice) => void;
   setFullUrls: Dispatch<SetStateAction<Record<string, string>>>;
   setHoverId: (id: string) => void;
@@ -142,12 +146,29 @@ export function createStudioMediaActions({
   };
 
   const copyPrompt = async (asset: MediaAsset) => {
+    const clearPendingTimer = () => {
+      const pending = copyTimers.get(setCopiedAssetId);
+      if (pending !== undefined) {
+        window.clearTimeout(pending);
+        copyTimers.delete(setCopiedAssetId);
+      }
+    };
     try {
-      await navigator.clipboard?.writeText(asset.prompt);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1_500);
+      if (typeof navigator.clipboard?.writeText !== 'function') {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(asset.prompt);
+      clearPendingTimer();
+      setCopiedAssetId(asset.id);
+      const timer = window.setTimeout(() => {
+        if (copyTimers.get(setCopiedAssetId) === timer) copyTimers.delete(setCopiedAssetId);
+        setCopiedAssetId((current) => (current === asset.id ? '' : current));
+      }, 1_500);
+      copyTimers.set(setCopiedAssetId, timer);
     } catch {
-      // Clipboard denial is silent; the prompt text stays selectable.
+      clearPendingTimer();
+      setCopiedAssetId('');
+      showDesktopToast(t("Couldn't copy the prompt."), 'error');
     }
   };
 

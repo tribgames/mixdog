@@ -36,6 +36,21 @@ const HARNESS = `
     '<svg xmlns="http://www.w3.org/2000/svg" width="1152" height="1536"><rect width="100%" height="100%" fill="#7a8fb8"/></svg>'
   );
   const noop = () => {};
+  const engine = {
+    lane: "dreamina",
+    laneLabel: "Dreamina",
+    connector: true,
+    model: "seedream_4.5",
+    label: "Seedream 4.5",
+    edits: {
+      cutout: {},
+      upscale: { resolutions: ["2K", "4K", "8K"] },
+      area: {},
+      retouch: {},
+      expand: { ratios: ["21:9", "16:9", "1:1", "9:16"] },
+    },
+  };
+  const engines = [engine, { ...engine, lane: "openai-oauth", laneLabel: "ChatGPT", model: "gpt-image-2", label: "GPT Image 2" }];
   window.renderDetail = ({ remote, promptOpen, prompt }) => {
     const asset = {
       id: "asset-1",
@@ -54,12 +69,23 @@ const HARNESS = `
           <div className="studio-shell">
             <StudioDetailViewer
               asset={asset}
+              assets={[asset, { ...asset, id: "asset-2" }, { ...asset, id: "asset-3" }]}
               assetUrl={() => still}
-              canUseAsReference
+              makeVideo={{ enabled: true, reason: "" }}
+              referenceAction={{ enabled: true, reason: "" }}
               copied={false}
+              edits={remote ? null : { creditLimit: 100 }}
+              imageEdits={remote ? null : { engines, engine, creditLimit: 100 }}
+              filmThumb={() => still}
               localTransport={!remote}
               mediaForeground
               modelLabel="Gemini 3.1 Flash Image"
+              onEdit={noop}
+              onEditImage={noop}
+              onPaint={noop}
+              onPickEditEngine={noop}
+              onMakeVideo={noop}
+              onSelectAsset={noop}
               previewUrl=""
               promptOpen={promptOpen}
               providerLabel="Gemini"
@@ -118,6 +144,7 @@ function measureDetail() {
   return {
     body: box(body),
     bodyOverflow: body.scrollHeight - body.clientHeight,
+    bodyScrolls: getComputedStyle(body).overflowY === 'auto',
     tagRow: box(tagList),
     tags: [...tagList.children].map((row) => {
       const value = row.querySelector('dd');
@@ -129,13 +156,16 @@ function measureDetail() {
     }),
     card: box(detail.querySelector('.studio-detail-card')),
     stage: box(detail.querySelector('.studio-detail-stage')),
+    // The media column: the stage over the film strip of the other results.
+    view: box(detail.querySelector('.studio-detail-view')),
     side: box(detail.querySelector('.studio-detail-side')),
     image: box(detail.querySelector('.studio-detail-stage img')),
-    compact: getComputedStyle(detail.querySelector('.studio-detail-more')).display !== 'none',
+    // The compact bar holds Regenerate in one row with the rest; the wide rail sets it across the rail above them.
+    compact:
+      new Set([...actions.querySelectorAll(':scope > button')].filter(shown).map((node) => Math.round(box(node).top)))
+        .size === 1,
     actionsOverflow: actions.scrollWidth - actions.clientWidth,
-    actionLabels: [...actions.querySelectorAll(':scope > button, .studio-detail-more > button')]
-      .filter(shown)
-      .map((node) => node.textContent.trim()),
+    actionLabels: [...actions.querySelectorAll(':scope > button')].filter(shown).map((node) => node.textContent.trim()),
     controls: [...detail.querySelectorAll('button:not(.studio-detail-media-open)')].filter(shown).map((node) => ({
       name: node.getAttribute('aria-label') || node.textContent.trim(),
       kind: node.closest('.studio-detail-actions')
@@ -144,6 +174,8 @@ function measureDetail() {
           ? 'stage'
           : 'row',
       box: box(node),
+      // The sheet's body scrolls (an opened prompt pushes the reworks below its fold).
+      scrolls: Boolean(node.closest('.studio-detail-body')),
       text: node.textContent.trim(),
       lines: lines(node),
       labelOverflow: [...node.querySelectorAll('span')].reduce(
@@ -231,12 +263,17 @@ test('Studio detail keeps media, rail and actions in frame on every surface size
       assert.ok(frame.actionsOverflow <= 1, `action bar fits its row: ${label}`);
       assert.ok(inside(frame.image, frame.stage), `media stays on the stage: ${label}`);
       assert.ok(
-        frame.actionLabels.includes(surface.mobile ? 'Save' : 'Open Folder'),
+        frame.actionLabels.includes(surface.mobile ? 'Save' : 'Folder'),
         `surface file action present: ${label}`
       );
-      if (!promptOpen) {
-        assert.ok(frame.bodyOverflow <= 1, `collapsed details fit above the actions: ${label}`);
+      // A compact sheet keeps a picture's edits open under its details, scrolling what does not fit.
+      if (!promptOpen && surface.layout === 'rail') {
+        assert.ok(
+          frame.bodyOverflow <= 1,
+          `collapsed details fit above the actions (${frame.bodyOverflow}px over): ${label}`
+        );
       }
+      if (frame.bodyOverflow > 1) assert.ok(frame.bodyScrolls, `the sheet scrolls what does not fit: ${label}`);
       for (const tag of frame.tags) {
         assert.ok(
           tag.box.left >= frame.tagRow.left - 0.5 && tag.box.right <= frame.tagRow.right + 0.5,
@@ -248,9 +285,11 @@ test('Studio detail keeps media, rail and actions in frame on every surface size
         }
       }
       for (const control of frame.controls) {
-        assert.ok(inside(control.box, frame.card), `${control.name} stays inside the card: ${label}`);
+        const reach = control.scrolls ? { ...frame.card, top: control.box.top, bottom: control.box.bottom } : frame.card;
+        assert.ok(inside(control.box, reach), `${control.name} stays inside the card: ${label}`);
         assert.ok(control.labelOverflow <= 1, `${control.name} label fits its slot: ${label}`);
-        if (control.kind === 'action' && !/\s/.test(control.text)) {
+        // A glyph-only slot (the file's own actions where the bar is short) has no label line to keep whole.
+        if (control.kind === 'action' && control.lines && !/\s/.test(control.text)) {
           assert.equal(control.lines, 1, `single-word label "${control.text}" stays whole: ${label}`);
         }
         if (!surface.mobile) continue;
@@ -266,16 +305,16 @@ test('Studio detail keeps media, rail and actions in frame on every surface size
         assert.ok(frame.side.left >= frame.stage.right - 1, `rail beside the stage: ${label}`);
       } else if (surface.layout === 'compact-rail') {
         assert.equal(frame.compact, true, `compact action bar: ${label}`);
-        assert.ok(frame.side.left >= frame.stage.right - 1, `rail beside the stage: ${label}`);
-        assert.ok(frame.stage.height >= frame.card.height - 1, `stage keeps the full height: ${label}`);
-        assert.ok(frame.stage.width >= frame.card.width * 0.5, `stage keeps half the width: ${label}`);
+        assert.ok(frame.side.left >= frame.view.right - 1, `rail beside the stage: ${label}`);
+        assert.ok(frame.view.height >= frame.card.height - 1, `stage keeps the full height: ${label}`);
+        assert.ok(frame.view.width >= frame.card.width * 0.5, `stage keeps half the width: ${label}`);
       } else if (surface.layout === 'stacked') {
         assert.equal(frame.compact, true, `compact action bar: ${label}`);
-        assert.ok(frame.side.top >= frame.stage.bottom - 1, `sheet under the stage: ${label}`);
-        const share = promptOpen ? 0.35 : 0.6;
+        assert.ok(frame.side.top >= frame.view.bottom - 1, `sheet under the stage: ${label}`);
+        const share = promptOpen ? 0.35 : 0.5;
         assert.ok(
-          frame.stage.height >= frame.card.height * share,
-          `stage keeps ${frame.stage.height}/${frame.card.height}px: ${label}`
+          frame.view.height >= frame.card.height * share,
+          `stage keeps ${frame.view.height}/${frame.card.height}px: ${label}`
         );
       }
     }

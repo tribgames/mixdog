@@ -157,6 +157,38 @@
 .transcript-artifact-media[data-preview="none"] figcaption > span {
   color: var(--mx-text);
 }
+/* A generated sound keeps the plate; its player fills it above the name. */
+.transcript-artifact-audio {
+  position: absolute;
+  inset: 0 0 44px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  color: var(--mx-icon-muted);
+}
+.transcript-artifact-audio audio {
+  width: 100%;
+  height: 36px;
+}
+.transcript-artifact-audio-load {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--mx-icon);
+  background: var(--mx-bg-layer-2);
+  cursor: pointer;
+}
+.transcript-artifact-audio-load:disabled {
+  opacity: var(--mx-op-dim);
+  cursor: default;
+}
 /* Open file / folder: the transparent icon-button grammar (03-titlebar),
    on a small plate that appears with the pointer or keyboard focus. */
 .transcript-artifact-actions {

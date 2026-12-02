@@ -20,6 +20,7 @@ use super::accounts::AccountProbe;
 use super::acp_image::{ACP_ANTIGRAVITY_LANE, AcpImageBackend};
 use super::catalog::{CatalogFailure, image_api_lane};
 use super::catalog_fetch::{Auth, CatalogHttp, FetchError, FileCatalogCache, fetch_media_model_rows};
+use super::dreamina::{DREAMINA_LANE, Dreamina};
 use super::lanes::{CatalogRows, lane_auth};
 use super::loader::{CatalogSource, ModelLoader, Target};
 use crate::lane::on_lane;
@@ -66,6 +67,8 @@ pub struct ProbeParts {
     pub revision: Arc<dyn Fn() -> String + Send + Sync>,
     /// Optional ACP image generation backend (`acp-antigravity`).
     pub acp_image: Option<Arc<dyn AcpImageBackend>>,
+    /// The Dreamina connector behind the `dreamina` lane.
+    pub dreamina: Option<Arc<Dreamina>>,
 }
 
 fn truthy(value: Option<&Value>) -> bool {
@@ -228,9 +231,13 @@ impl FileAccountProbe {
         Ok(Auth { token, base_url: base_url.to_owned(), ..Auth::default() })
     }
 
-    /// `resolveXaiAuth('xai')` / `resolveGeminiKey()`.
+    /// `resolveXaiAuth('xai')` / `resolveGeminiKey()` / the OpenAI key.
     pub(super) async fn api_key_auth(&self, lane: &str) -> Result<Auth, FetchError> {
-        let (provider, label, base_url) = if lane == "xai" { ("xai", "xAI", "https://api.x.ai/v1") } else { ("gemini", "Gemini", "") };
+        let (provider, label, base_url) = match lane {
+            "xai" => ("xai", "xAI", "https://api.x.ai/v1"),
+            "openai" => ("openai", "OpenAI", "https://api.openai.com/v1"),
+            _ => ("gemini", "Gemini", ""),
+        };
         match self.agent_key(provider).await {
             Some(key) if !key.is_empty() => Ok(Auth { token: key, base_url: base_url.to_owned(), ..Auth::default() }),
             _ => Err(unauthenticated(format!("{label} API key is not configured"))),
@@ -319,6 +326,12 @@ impl AccountProbe for AccountedProbe {
                 None => false,
             };
         }
+        if auth_type == "connector" {
+            return match probe.parts.dreamina.as_ref() {
+                Some(dreamina) => !probe.remote_client() && dreamina.connected().await,
+                None => false,
+            };
+        }
         match provider {
             "grok-oauth" | "openai-oauth" | "antigravity-oauth" => probe.oauth_present(provider, account).await,
             _ => false,
@@ -331,10 +344,19 @@ impl AccountProbe for AccountedProbe {
         if auth_type == "acp" && !probe.remote_client() {
             return probe.parts.acp_image.as_ref()?.unavailable_reason(provider).await;
         }
+        if auth_type == "connector" && probe.parts.dreamina.is_some() && !probe.remote_client() {
+            return Some("Connect Dreamina in Settings → Connectors.".to_owned());
+        }
         None
     }
 
     async fn models(&self, lane_id: &str, account: Option<&Path>) -> Result<CatalogRows, CatalogFailure> {
+        if lane_id == DREAMINA_LANE {
+            let Some(dreamina) = self.0.parts.dreamina.as_ref() else {
+                return Err(CatalogFailure { code: Some("MEDIA_AUTH_REJECTED".to_owned()), timed_out: false, message: None });
+            };
+            return Ok(CatalogRows { rows: dreamina.models().await?, warning: None });
+        }
         if lane_id == ACP_ANTIGRAVITY_LANE {
             let Some(backend) = self.0.parts.acp_image.as_ref() else {
                 return Err(CatalogFailure { code: Some("MEDIA_AUTH_REJECTED".to_owned()), timed_out: false, message: None });
@@ -369,7 +391,7 @@ impl CatalogSource for ProviderSource {
         }
         let auth = if image_api_lane(lane) {
             self.probe.image_api_auth(lane).await
-        } else if lane == "gemini" || lane == "xai" {
+        } else if lane == "gemini" || lane == "xai" || lane == "openai" {
             self.probe.api_key_auth(lane).await
         } else {
             self.probe.parts.provider_auth.oauth(lane, self.account.as_deref()).await

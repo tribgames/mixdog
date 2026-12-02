@@ -1,0 +1,823 @@
+/* Phone bottom sheets (phone-sheet.tsx). On a phone every menu, select and
+   picker marked [data-phone-sheet] opens from the bottom edge at full width
+   over the one scrim: a short one at its content height up to 80% of the
+   visible height, a long list ("tall") at 60%, then 90% once dragged up or
+   searched. Rows take the 48px list row, a choice's check sits at the row's
+   end, and of stacked sheets (a submenu, a row's menu over a picker) only the
+   newest shows. Imported by layer 16. */
+html[data-mixdog-mobile-tabs] [data-phone-sheet] {
+  --mx-sheet-row: 48px;
+  position: fixed;
+  z-index: var(--mx-menu-z-index);
+  inset: auto 0 var(--mx-keyboard-inset, 0px);
+  box-sizing: border-box;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  height: auto;
+  max-height: calc(var(--mx-visible-height) * 0.8);
+  margin: 0;
+  padding: 0 0 var(--mx-mobile-sheet-safe-bottom);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-top: 68px;
+  border: 0;
+  border-radius: var(--mx-radius-sheet) var(--mx-radius-sheet) 0 0;
+  color: var(--mx-text);
+  background: var(--mx-popup-bg);
+  box-shadow: 0 -8px 28px rgb(0 0 0 / 32%);
+  transform: none;
+  animation: mx-sheet-in var(--mx-motion-slow) var(--mx-ease-emphasized) both;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet="tall"] {
+  height: calc(var(--mx-visible-height) * 0.6);
+  max-height: calc(var(--mx-visible-height) * 0.9);
+  transition: height var(--mx-motion-slow) var(--mx-ease-emphasized);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet="tall"][data-sheet-expanded] {
+  height: calc(var(--mx-visible-height) * 0.9);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet][data-sheet-dragging] {
+  transition: none;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet][data-state="closing"] {
+  animation: mx-sheet-out var(--mx-motion-base) var(--mx-ease-exit) both;
+}
+/* A route flyout names its own opening by its placement; as a sheet it rises like the rest. */
+html[data-mixdog-mobile-tabs] .route-sheet-flyout[data-phone-sheet][data-state="open"] {
+  animation-name: mx-sheet-in;
+}
+/* Over the input a composer palette is shown by the script that places it;
+   as a sheet it shows at once (still hidden under a newer sheet). */
+html[data-mixdog-mobile-tabs] .slash-palette[data-phone-sheet] {
+  visibility: visible;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet]:has(~ [data-phone-sheet]) {
+  visibility: hidden;
+}
+@keyframes mx-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes mx-sheet-out {
+  to {
+    transform: translateY(100%);
+  }
+}
+.mx-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--mx-menu-z-index) - 1);
+  background: rgb(0 0 0 / 55%);
+  touch-action: none;
+  animation: mx-sheet-scrim-in var(--mx-motion-slow) var(--mx-ease-standard) both;
+}
+@keyframes mx-sheet-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+/* A confirmation raised from a sheet (a branch row's Delete) answers over the
+   sheet and its scrim, not under them. */
+html[data-mixdog-mobile-tabs] .settings-confirm-layer {
+  z-index: calc(var(--mx-menu-z-index) + 10);
+}
+
+/* The grip zone (20px, its 36x4 bar centred 8px down) over a 44px title or
+   back row; it stays on top while the rows scroll and takes the drag. */
+.mx-sheet-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  grid-column: 1 / -1;
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 20px 20px 4px;
+  background: var(--mx-popup-bg);
+  touch-action: none;
+  user-select: none;
+}
+.mx-sheet-head::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--mx-text-muted);
+  opacity: 0.5;
+}
+.mx-sheet-head:empty {
+  padding: 20px 0 0;
+}
+.mx-sheet-head:has(> .mx-sheet-back) {
+  padding-left: 4px;
+}
+.mx-sheet-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--mx-text);
+  font-size: var(--mx-font-panel-title);
+  font-weight: var(--mx-weight-semibold);
+  line-height: var(--mx-touch);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The arrow centred in the dialogs' 44px back slot (x 4), the title at x 52. */
+.mx-sheet-back {
+  min-width: 0;
+  min-height: var(--mx-touch);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px 0 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: transparent;
+  font: inherit;
+  font-size: var(--mx-font-panel-title);
+  font-weight: var(--mx-weight-semibold);
+  cursor: pointer;
+}
+.mx-sheet-back > svg {
+  flex: none;
+  margin: 0 11px;
+}
+.mx-sheet-back > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mx-sheet-back:active {
+  background: var(--mx-pressed);
+}
+
+/* Rows: full-bleed 48px list rows in the body size, glyphs 20px. */
+html[data-mixdog-mobile-tabs] .mx-menu[data-phone-sheet] > .mx-menu-item:not(.mx-menu-tile),
+html[data-mixdog-mobile-tabs] .row-overflow-menu[data-phone-sheet] > button,
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] button[data-action-id] {
+  min-height: var(--mx-sheet-row);
+  gap: 14px;
+  padding: 0 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .mx-menu[data-phone-sheet] {
+  display: block;
+}
+html[data-mixdog-mobile-tabs] .mx-menu[data-phone-sheet][data-layout="tiles"] {
+  display: grid;
+  padding-inline: 12px;
+}
+/* A choice is marked by its check alone, at the row's end in the accent. */
+html[data-mixdog-mobile-tabs] .mx-menu[data-phone-sheet] > .mx-menu-item[aria-selected="true"] {
+  background: transparent;
+}
+html[data-mixdog-mobile-tabs] .mx-menu[data-phone-sheet] > .mx-menu-item[aria-selected="true"] > svg {
+  width: 20px;
+  height: 20px;
+  color: var(--mx-text-accent);
+}
+/* An option's description, a tooltip on the PC, is its second line here. */
+.mx-menu-item-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mx-menu-item-copy > span,
+.mx-menu-item-copy > small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mx-menu-item-copy > small {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+html[data-mixdog-mobile-tabs] .mx-menu[data-phone-sheet] > .mx-menu-item:has(> .mx-menu-item-copy),
+html[data-mixdog-mobile-tabs] .row-overflow-menu[data-phone-sheet] > button:has(> .mx-menu-item-copy) {
+  min-height: 64px;
+  padding-block: 10px;
+}
+html[data-mixdog-mobile-tabs] .row-overflow-menu[data-phone-sheet] .row-overflow-check,
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] .dock-scm-context-check:not(.is-icon) {
+  order: 2;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  color: var(--mx-text-accent);
+}
+/* The check alone tells a chosen row: every row keeps the full ink and the
+   regular weight the PC menu varies. */
+html[data-mixdog-mobile-tabs]
+  .row-overflow-menu[data-phone-sheet]
+  > button:is([role="menuitemcheckbox"], [role="menuitemradio"]) {
+  color: var(--mx-text);
+  font-weight: var(--mx-weight-regular);
+}
+/* At the row's end an unchecked slot holds nothing, so a submenu's chevron
+   takes the end in its place. */
+html[data-mixdog-mobile-tabs] .row-overflow-menu[data-phone-sheet] > button > .row-overflow-check:empty,
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] button > .dock-scm-context-check:empty {
+  display: none;
+}
+html[data-mixdog-mobile-tabs] .row-overflow-menu[data-phone-sheet] .row-overflow-submenu,
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] button[aria-haspopup] > svg:last-child {
+  width: 18px;
+  height: 18px;
+  color: var(--mx-text-muted);
+}
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] .dock-scm-context-check svg {
+  width: 20px;
+  height: 20px;
+}
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] .dock-scm-context-check.is-icon {
+  width: 20px;
+  height: 20px;
+  flex-basis: 20px;
+  color: var(--mx-text-muted);
+}
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] button.dock-scm-context-pin {
+  flex: 0 0 var(--mx-sheet-row);
+  width: var(--mx-sheet-row);
+  min-height: var(--mx-sheet-row);
+  border-radius: 0;
+}
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] button.dock-scm-context-pin svg {
+  width: 18px;
+  height: 18px;
+}
+/* The current view's row is washed across its pin as well. */
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] .dock-scm-context-menu-row:has(> button.active) {
+  background: var(--mx-hover);
+}
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] .dock-scm-context-menu-row > button.active {
+  background: transparent;
+}
+html[data-mixdog-mobile-tabs] .row-overflow-menu[data-phone-sheet] > .row-overflow-heading {
+  padding: 12px 20px 4px;
+}
+html[data-mixdog-mobile-tabs] .row-overflow-menu[data-phone-sheet] > .row-overflow-heading > .row-overflow-check {
+  display: none;
+}
+/* Separators: a full-bleed rule with 6px of air above and below. */
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .menu-separator {
+  margin-top: 13px;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .menu-separator::before {
+  top: -7px;
+  left: 0;
+  right: 0;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] > .usage-menu-separator {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--mx-border-muted);
+}
+/* A group's name over its choices (the usage menu's ring and slot groups). */
+html[data-mixdog-mobile-tabs] [data-phone-sheet] > .usage-menu-group {
+  padding: 12px 20px 4px;
+  font-size: var(--mx-font-meta);
+}
+/* A control at the head's end (the context pane's size edit, the branch
+   sheet's Clean up), its 44px box reaching into the head's inset. */
+.mx-sheet-head > :not(.mx-sheet-back, .mx-sheet-title) {
+  margin: 0 -12px 0 auto;
+}
+
+/* The model sheet (RouteEditor): its rows, each with its value and a chevron
+   to the pane it drills into, and the options of its panes and of the
+   workflow and delegation sheet (composer-route-choices.tsx). */
+html[data-mixdog-mobile-tabs] [data-phone-sheet] :is(.route-sheet-row, .route-sheet-option) {
+  height: auto;
+  min-height: var(--mx-sheet-row);
+  flex: 0 0 auto;
+  padding: 0 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .route-sheet-row {
+  grid-template-columns: max-content minmax(0, 1fr) 18px;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .route-sheet-row > svg {
+  width: 18px;
+  height: 18px;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .route-sheet-value {
+  font-size: var(--mx-font-ui);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .route-sheet-option--rich {
+  min-height: 64px;
+  padding-block: 10px;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .route-sheet-option-copy > small {
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .route-sheet-separator {
+  margin: 6px 0;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .route-sheet-flyout-title {
+  padding: 12px 20px 4px;
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-semibold);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .route-selection-check {
+  width: 20px;
+  height: 20px;
+  flex-basis: 20px;
+  color: var(--mx-text-accent);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .route-selection-check svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.75px;
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .mx-sheet-head > .route-context-tune {
+  position: static;
+  width: var(--mx-touch);
+  height: var(--mx-touch);
+  transform: none;
+  color: var(--mx-icon-muted);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .mx-sheet-head > .route-context-tune svg {
+  width: 18px;
+  height: 18px;
+}
+/* The context pane: the share in large type over a full-width slider. */
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-head {
+  min-height: var(--mx-sheet-row);
+  align-items: center;
+  gap: 10px;
+  padding: 4px 20px 0;
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-head strong {
+  font-size: 28px;
+  font-weight: var(--mx-weight-strong);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-head small {
+  font-size: var(--mx-font-ui);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-reset {
+  height: 36px;
+  padding: 0 14px;
+  border: var(--mx-hairline) solid var(--mx-border);
+  background: var(--mx-bg-layer-1);
+  font-size: var(--mx-font-meta);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-slider {
+  padding: 0 20px 8px;
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-slider input {
+  height: var(--mx-sheet-row);
+  accent-color: var(--mx-text-accent);
+}
+/* The model list in its tall sheet: the search field and its two actions,
+   then each group's name over full-width rows. */
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-catalog-list {
+  gap: 0;
+  padding: 0;
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-search-wrapper {
+  gap: 2px;
+  margin: 0;
+  padding: 2px 8px 8px 16px;
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-search {
+  height: var(--mx-touch);
+  padding: 0 12px;
+  border-radius: var(--mx-radius-lg);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-search input {
+  font-size: var(--mx-font-body);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-provider-add {
+  width: var(--mx-touch);
+  height: var(--mx-touch);
+  flex: 0 0 var(--mx-touch);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-provider-add svg {
+  width: 20px;
+  height: 20px;
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] :is(.model-list, .model-group, .model-items) {
+  gap: 0;
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-list {
+  padding: 0 0 8px;
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-group h3 {
+  min-height: 0;
+  padding: 16px 20px 6px;
+  background: var(--mx-popup-bg);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-group h3::after {
+  content: none;
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-option-row {
+  min-height: var(--mx-sheet-row);
+  padding: 0 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-row-copy strong {
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-row-source {
+  font-size: var(--mx-font-ui);
+}
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] :is(.model-empty, .model-notice) {
+  margin: 8px 16px;
+}
+
+/* The branch sheet (branch-menu.tsx): the search, the grouped list taking
+   the room left, and the two ways to start a branch pinned under it. */
+html[data-mixdog-mobile-tabs] .mx-sheet-head > .composer-island-button[data-kind="prune"] {
+  height: var(--mx-touch);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text-muted);
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--mx-font-body);
+  font-weight: var(--mx-weight-regular);
+}
+html[data-mixdog-mobile-tabs] .mx-sheet-head > .composer-island-button[data-kind="prune"] > svg {
+  display: none;
+}
+html[data-mixdog-mobile-tabs] .mx-sheet-head > .composer-island-button[data-kind="prune"][aria-disabled="true"] {
+  opacity: var(--mx-op-disabled);
+}
+html[data-mixdog-mobile-tabs] .branch-tab-host[data-phone-sheet] > .composer-island-panel,
+html[data-mixdog-mobile-tabs] .branch-tab-host[data-phone-sheet] .composer-island-pbody.branch-menu-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-search-frame {
+  flex: 0 0 auto;
+  height: var(--mx-touch);
+  gap: 8px;
+  margin: 2px 16px 8px;
+  padding: 0 12px;
+  border-radius: var(--mx-radius-lg);
+  background: var(--mx-bg-layer-1);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-search-frame > svg {
+  width: 18px;
+  height: 18px;
+  flex-basis: 18px;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-search {
+  font-size: var(--mx-font-body);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-list {
+  max-height: none;
+  min-height: 0;
+  flex: 1 1 auto;
+  margin-inline: 0;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-item {
+  min-height: var(--mx-sheet-row);
+  gap: 14px;
+  padding: 6px 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-item > svg {
+  width: 18px;
+  height: 18px;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-item > .branch-menu-check {
+  width: 20px;
+  height: 20px;
+  color: var(--mx-text-accent);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-item > small {
+  font-size: var(--mx-font-meta);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-item[data-mark="current"] {
+  background: transparent;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-label {
+  height: auto;
+  margin: 0;
+  padding: 16px 20px 6px;
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-semibold);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-label:has(> .branch-menu-group-toggle) {
+  padding-block: 4px 0;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-group-toggle {
+  min-height: var(--mx-touch);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-notice {
+  margin: 0 16px 8px;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-empty {
+  padding: 12px 20px;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-foot {
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 16px 4px;
+  gap: 8px;
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-foot .composer-island-button {
+  flex: 1 1 0;
+  height: var(--mx-touch);
+  justify-content: center;
+  padding: 0 12px;
+  border-radius: var(--mx-radius-lg);
+  font-size: var(--mx-font-body);
+  font-weight: var(--mx-weight-semibold);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-foot .composer-island-button > svg {
+  width: 18px;
+  height: 18px;
+}
+/* New worktree, the quieter way, leads; New branch takes the filled end. */
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-foot .composer-island-button[data-kind="worktree"] {
+  order: -1;
+}
+html[data-mixdog-mobile-tabs]
+  [data-phone-sheet]
+  .branch-menu-foot
+  .composer-island-button[data-kind="worktree"]:not([data-selected]) {
+  border: var(--mx-hairline) solid var(--mx-border);
+  background: var(--mx-bg-layer-1);
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-foot .composer-island-button[data-kind="create"] {
+  border: 0;
+  background: var(--mx-bg-contrast);
+}
+
+/* Dock menus (pane-dock-chrome DockOverflowMenu, a file tab's menu): the
+   glyph column stays only while some row has a glyph. */
+html[data-mixdog-mobile-tabs] .dock-header-menu[data-phone-sheet] > button {
+  height: auto;
+  min-height: var(--mx-sheet-row);
+  gap: 14px;
+  padding: 0 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+  white-space: normal;
+}
+html[data-mixdog-mobile-tabs] .dock-header-menu[data-phone-sheet] .dock-header-menu-glyph {
+  width: 20px;
+}
+html[data-mixdog-mobile-tabs] .dock-header-menu[data-phone-sheet] .dock-header-menu-glyph > svg {
+  width: 20px;
+  height: 20px;
+}
+html[data-mixdog-mobile-tabs]
+  .dock-header-menu[data-phone-sheet]:not(:has(.dock-header-menu-glyph:not(:empty)))
+  .dock-header-menu-glyph {
+  display: none;
+}
+html[data-mixdog-mobile-tabs] .dock-header-menu[data-phone-sheet] .dock-header-menu-detail {
+  font-size: var(--mx-font-ui);
+}
+html[data-mixdog-mobile-tabs] .dock-header-menu[data-phone-sheet] .dock-header-menu-check {
+  flex: none;
+  margin-left: auto;
+  color: var(--mx-text-accent);
+}
+html[data-mixdog-mobile-tabs] .dock-header-menu[data-phone-sheet] .dock-header-menu-detail + .dock-header-menu-check {
+  margin-left: 0;
+}
+html[data-mixdog-mobile-tabs] .dock-header-menu[data-phone-sheet] > button.has-separator {
+  margin-top: 13px;
+}
+html[data-mixdog-mobile-tabs] .dock-header-menu[data-phone-sheet] > button.has-separator::before {
+  top: -7px;
+  left: 0;
+  right: 0;
+}
+
+/* Command menus (ExplorerTree, ReviewPane, WorkspaceTabStrip, a table's
+   cells in editor-delimited-grid): plain command rows. */
+html[data-mixdog-mobile-tabs]
+  :is(.dock-file-menu, .review-context-menu, .workspace-tab-context-menu, .editor-table-menu)[data-phone-sheet]
+  button {
+  height: auto;
+  min-height: var(--mx-sheet-row);
+  padding: 0 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .dock-file-menu[data-phone-sheet] .dock-file-menu-sep {
+  margin: 6px 0;
+}
+
+/* The zoom menu (ZoomPill): its phone rule lifts it over the pill from a
+   stylesheet of its own, so the sheet restates its edge. */
+html[data-mixdog-mobile-tabs] .browser-zoom-menu[data-phone-sheet] {
+  bottom: var(--mx-keyboard-inset, 0px);
+  min-width: 0;
+}
+html[data-mixdog-mobile-tabs] .browser-zoom-menu[data-phone-sheet] > .browser-zoom-menu-item {
+  min-height: var(--mx-sheet-row);
+  gap: 14px;
+  padding: 0 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .browser-zoom-menu[data-phone-sheet] .browser-zoom-menu-check {
+  order: 2;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  color: var(--mx-text-accent);
+}
+html[data-mixdog-mobile-tabs] .browser-zoom-menu[data-phone-sheet] .browser-zoom-menu-check svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Account switching (ProviderAccountsList): a policy over its description,
+   the check at the row's end. */
+html[data-mixdog-mobile-tabs]
+  .provider-accounts-policy-menu[data-phone-sheet]
+  > button:has(> .provider-accounts-policy-copy) {
+  min-height: 64px;
+  align-items: center;
+  padding-block: 10px;
+}
+html[data-mixdog-mobile-tabs] .provider-accounts-policy-menu[data-phone-sheet] > button[aria-checked="true"] {
+  background: transparent;
+}
+html[data-mixdog-mobile-tabs] .provider-accounts-policy-menu[data-phone-sheet] .provider-accounts-policy-check {
+  order: 2;
+  width: 20px;
+  height: 20px;
+  flex-basis: 20px;
+  padding-top: 0;
+}
+html[data-mixdog-mobile-tabs] .provider-accounts-policy-menu[data-phone-sheet] .provider-accounts-policy-check svg {
+  width: 20px;
+  height: 20px;
+}
+html[data-mixdog-mobile-tabs] .provider-accounts-policy-menu[data-phone-sheet] .provider-accounts-policy-check:empty {
+  display: none;
+}
+html[data-mixdog-mobile-tabs] .provider-accounts-policy-menu[data-phone-sheet] .provider-accounts-policy-copy > b {
+  font-size: var(--mx-font-body);
+  font-weight: var(--mx-weight-regular);
+}
+html[data-mixdog-mobile-tabs] .provider-accounts-policy-menu[data-phone-sheet] .provider-accounts-policy-copy > small {
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+
+/* The PC switcher (RemotePcSwitcher RemotePcCard): two-line PC rows, then the
+   connection actions. */
+html[data-mixdog-mobile-tabs] .remote-pc-card-menu[data-phone-sheet] .remote-pc-item {
+  min-height: 64px;
+  gap: 14px;
+  padding: 10px 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .remote-pc-card-menu[data-phone-sheet] .remote-pc-item.on {
+  background: transparent;
+}
+html[data-mixdog-mobile-tabs] .remote-pc-card-menu[data-phone-sheet] .remote-pc-item > svg {
+  width: 20px;
+  height: 20px;
+  color: var(--mx-text-accent);
+}
+html[data-mixdog-mobile-tabs] .remote-pc-card-menu[data-phone-sheet] .remote-pc-item small {
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+html[data-mixdog-mobile-tabs] .remote-pc-card-menu[data-phone-sheet] > .mx-menu-item {
+  min-height: var(--mx-sheet-row);
+  gap: 14px;
+  padding: 0 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .remote-pc-card-menu[data-phone-sheet] > .mx-menu-item > svg {
+  width: 20px;
+  height: 20px;
+}
+html[data-mixdog-mobile-tabs] .remote-pc-card-menu[data-phone-sheet] > .remote-pc-sep {
+  margin: 6px 0;
+}
+
+/* The + menu (ComposerAddMenu): rows led by their 20px glyph, a title over
+   its description. */
+html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] [role="menuitem"] {
+  min-height: var(--mx-sheet-row);
+  gap: 14px;
+  padding: 0 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] [role="menuitem"]:has(small) {
+  min-height: 64px;
+  padding-block: 10px;
+}
+html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] [role="menuitem"] > svg {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+}
+html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] [role="menuitem"] > span {
+  font-size: var(--mx-font-body);
+}
+html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] b {
+  font-weight: var(--mx-weight-semibold);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] small {
+  line-height: 18px;
+}
+html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] .composer-add-heading {
+  min-height: 0;
+  margin: 0;
+  padding: 12px 20px 4px;
+  color: var(--mx-text-muted);
+}
+html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] .composer-add-divider {
+  margin: 6px 0;
+}
+html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] :is(.mx-empty-state, .composer-add-error) {
+  padding: 12px 20px;
+}
+
+/* The notification device picker (settings/notification-panel.tsx): a
+   device's name over its kind and state, the check at the row's end. */
+html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option {
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "icon name check"
+    "icon meta check";
+  column-gap: 14px;
+  row-gap: 2px;
+  min-height: 64px;
+  padding: 10px 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option[aria-selected="true"] {
+  background: transparent;
+  font-weight: var(--mx-weight-regular);
+}
+html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option > svg:first-child {
+  grid-area: icon;
+  width: 20px;
+  height: 20px;
+}
+html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option > span {
+  grid-area: name;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option > small {
+  grid-area: meta;
+  justify-self: start;
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-check {
+  grid-area: check;
+  color: var(--mx-text-accent);
+}
+html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] :is(.notif-device-head, .notif-device-foot) {
+  margin-top: 6px;
+  padding: 12px 20px 4px;
+}
+html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-foot {
+  padding-bottom: 12px;
+}

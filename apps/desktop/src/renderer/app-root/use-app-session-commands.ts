@@ -2,6 +2,7 @@ import { useCallback, useEffect } from 'react';
 import { OPEN_CONNECTION_SETTINGS_EVENT } from '../remote-claim-events';
 import { OPEN_CONNECTORS_EVENT } from '../connector-connect';
 import { OPEN_AUTH_SETTINGS_EVENT } from '../open-auth-settings-event';
+import { OPEN_PROVIDER_SETTINGS_EVENT } from '../open-provider-settings-event';
 import {
   IMPORT_CATALOGS_CHANGED_EVENT,
   OPEN_IMPORTED_SESSION_EVENT,
@@ -158,6 +159,8 @@ export function useAppSessionCommands(
   useOpenSettingsOnEvent(OPEN_CONNECTORS_EVENT, 'mcp', openSettings);
   // The browser pane's ⋯ "로그인 유지 중인 사이트" opens Settings › 인증 관리.
   useOpenSettingsOnEvent(OPEN_AUTH_SETTINGS_EVENT, 'auth', openSettings);
+  // Studio's "no provider" notice opens Settings › Providers.
+  useOpenSettingsOnEvent(OPEN_PROVIDER_SETTINGS_EVENT, 'providers', openSettings);
 
   const { setSettingsOpen } = shellPanels;
   // Batch imports register their projects; refresh both catalogs, leaving the active chat alone.

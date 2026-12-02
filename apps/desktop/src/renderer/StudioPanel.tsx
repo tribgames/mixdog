@@ -17,7 +17,7 @@ import { StudioBoardIcon, StudioBoardNameInput } from './studio-board-components
 import { contextMenuRowProps, ScmContextMenu, type ScmContextMenuState } from './ScmContextMenu';
 import { SidebarPanelHeaderSlot, toggleHeading } from './session-sidebar-sections';
 import { SessionRowStatusIcon } from './session-status-mark';
-import type { StudioApi } from './studio-support';
+import { mediaJobInFlight, type StudioApi } from './studio-support';
 import { errorMessage } from './editor-pane-session-errors';
 import { emptyStateHost } from './empty-state-host';
 
@@ -57,7 +57,7 @@ export function StudioPanel({
 
   // Which boards (and "no board", '') have a run in flight.
   const workingBoards = useMemo(
-    () => new Set(jobs.filter((entry) => entry.status === 'running').map((entry) => entry.request?.boardId ?? '')),
+    () => new Set(jobs.filter(mediaJobInFlight).map((entry) => entry.request?.boardId ?? entry.boardId ?? '')),
     [jobs]
   );
   const needle = searching ? query.trim().toLowerCase() : '';

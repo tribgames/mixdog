@@ -363,11 +363,22 @@ fn web_search_unit(a: &Value) -> WorkUnit {
 fn media_unit(a: &Value) -> WorkUnit {
     match lower_action(a).as_str() {
         "generate" => {
-            let noun = if matches!(field(a, "kind"), Some(Value::String(kind)) if kind == "video") { "video" } else { "image" };
-            unit("Media", "Generating", "Generated", noun, true)
+            let noun = match field(a, "kind") {
+                Some(Value::String(kind)) if kind == "video" => "video",
+                Some(Value::String(kind)) if kind == "audio" => "audio clip",
+                _ => "image",
+            };
+            if field(a, "edit").is_some() { unit("Media", "Editing", "Edited", noun, true) } else { unit("Media", "Generating", "Generated", noun, true) }
         }
         "cancel" => unit("Media", "Cancelling", "Cancelled", "media job", true),
         "list" => unit("Media", "Listing", "Listed", "media catalog", false),
+        "price" => unit("Media", "Pricing", "Priced", "media request", false),
+        "jobs" => unit("Media", "Listing", "Listed", "media jobs", false),
+        "assets" => unit("Media", "Listing", "Listed", "media gallery", false),
+        "boards" => unit("Media", "Listing", "Listed", "media boards", false),
+        "delete_assets" => unit("Media", "Deleting", "Deleted", "media assets", true),
+        "create_board" | "rename_board" | "delete_board" | "set_board" => unit("Media", "Updating", "Updated", "media board", true),
+        "dreamina" => unit("Media", "Checking", "Checked", "Dreamina connection", false),
         _ => unit("Media", "Checking", "Checked", "media job", false),
     }
 }

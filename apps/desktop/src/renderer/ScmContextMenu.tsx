@@ -5,13 +5,28 @@ import { createPortal } from 'react-dom';
 
 import { phoneSafeInsets } from './anchored-panel';
 import { t } from './i18n';
+import { wrappedNavigationIndex } from './list-navigation';
 import { closeOnUserScroll } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { RailPinIcon } from './RailPinIcon';
 import { type Submenu, SubmenuPanel, useSubmenu } from './submenu';
 
 export const ENABLED_MENU_ITEM_SELECTOR =
   "[role='menuitem']:not(:disabled), [role='menuitemradio']:not(:disabled), [role='menuitemcheckbox']:not(:disabled)";
+
+const MENU_NAVIGATION_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End']);
+
+/** Roving focus over the enabled items of the menu panel the key was pressed
+ *  in, wrapping at both ends. */
+export function moveMenuItemFocus(event: React.KeyboardEvent<HTMLElement>): void {
+  if (!MENU_NAVIGATION_KEYS.has(event.key)) return;
+  const entries = [...event.currentTarget.querySelectorAll<HTMLElement>(ENABLED_MENU_ITEM_SELECTOR)];
+  if (!entries.length) return;
+  event.preventDefault();
+  const current = Math.max(0, entries.indexOf(document.activeElement as HTMLElement));
+  entries[wrappedNavigationIndex(event.key, current, entries.length, event.key === 'ArrowUp' ? -1 : 1)]?.focus();
+}
 
 export interface ScmContextMenuItem {
   /** Stable semantic action identity; labels and enabled state may update in place. */
@@ -48,6 +63,8 @@ export interface ScmContextMenuState {
   label: string;
   /** Optional visible caption above the items; not focusable or selectable. */
   heading?: string;
+  /** Shown before the phone sheet's title (a gallery work's thumbnail). */
+  headingLeading?: React.ReactNode;
   x: number;
   y: number;
   /** Right-align the menu to x (a menu anchored under a trailing button). */
@@ -216,11 +233,12 @@ export function ScmContextMenu({
   });
   const x = state?.x ?? 0;
   const y = state?.y ?? 0;
+  const phoneSheet = usePhoneSheet(open, onClose);
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || phoneSheet) return;
     setStyle(menuPosition(panel.current, x, y, state?.alignEnd, state?.flipY));
-  }, [open, x, y, state]);
+  }, [open, phoneSheet, x, y, state]);
 
   // Owners may pass a fresh onClose on every render (a live agent update
   // re-renders them): read it through a ref, so only the open transition
@@ -296,14 +314,19 @@ export function ScmContextMenu({
       role="menu"
       ref={panel}
       aria-label={state.label}
-      style={style}
+      data-phone-sheet={phoneSheet ? '' : undefined}
+      style={phoneSheet ? undefined : style}
       onKeyDown={onMenuKeyDown}
       onContextMenu={(event) => event.preventDefault()}
     >
-      {state.heading && (
-        <div className="dock-scm-context-heading" role="presentation">
-          {state.heading}
-        </div>
+      {phoneSheet ? (
+        <PhoneSheetHead title={state.heading ?? state.label}>{state.headingLeading}</PhoneSheetHead>
+      ) : (
+        state.heading && (
+          <div className="dock-scm-context-heading" role="presentation">
+            {state.heading}
+          </div>
+        )
       )}
       {state.items.map((item) => (
         <ScmContextMenuRow key={item.id} item={item} submenu={submenu} onActivate={activate} />
@@ -314,6 +337,8 @@ export function ScmContextMenu({
           panelRef={subPanel}
           className="dock-scm-context-menu"
           label={parent.label}
+          title={parent.label}
+          onBack={() => submenu.escape()}
           onKeyDown={onMenuKeyDown}
         >
           {children.map((item) => (

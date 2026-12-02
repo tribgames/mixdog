@@ -1,4 +1,4 @@
-import { Download, FileText, FolderOpen, Play, X } from 'lucide-react';
+import { AudioLines, Download, FileText, FolderOpen, Play, X } from 'lucide-react';
 import { useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ImageLightbox, lightboxItemsFor, useLightboxRegistration, type LightboxItem } from './image-lightbox';
 import { openProjectFileInDefaultApp, useLocalImagePreview } from './local-image-preview';
@@ -42,6 +42,8 @@ const CARD_HEIGHT = 160;
 const MIN_CARD_WIDTH = 120;
 const MIN_RATIO = 2 / 3;
 const MAX_RATIO = 16 / 9;
+/** Wide enough for the player's own controls. */
+const AUDIO_CARD_WIDTH = 300;
 
 type MediaFit = 'contain' | 'top' | 'center' | 'native' | 'cover';
 
@@ -261,54 +263,111 @@ function GeneratedMedia({
   };
   const laneOriginal = mediaUrl(api, id, 'original');
   const lanePreview = mediaUrl(api, id, artifact.kind === 'video' ? 'thumb' : 'display');
+  const kind = artifact.kind === 'video' || artifact.kind === 'audio' ? artifact.kind : 'image';
   // No media lane on a paired device: the asset is read over RPC instead.
-  const fallback = useGeneratedMediaFallback(
-    api,
-    id,
-    artifact.kind === 'video' ? 'video' : 'image',
-    remote && !laneOriginal
+  const fallback = useGeneratedMediaFallback(api, id, kind, remote && !laneOriginal);
+  const actions = (
+    <>
+      {/* Same icon-only action grammar as the response copy control: transparent
+        icon-button + tooltip, never a native grey text button. The host's
+        OS cannot open anything for a paired device: it downloads instead. */}
+      {remote ? (
+        <MediaDownloadButton assetId={id} name={artifact.name} />
+      ) : (
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={openLabel}
+          data-tooltip={openLabel}
+          onClick={() => void open()}
+        >
+          <MxIcon name="open-file" size={14} />
+        </button>
+      )}
+      {api?.openMediaFolder && (
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={folderLabel}
+          data-tooltip={folderLabel}
+          onClick={() => void open(true)}
+        >
+          <FolderOpen size={14} aria-hidden="true" />
+        </button>
+      )}
+    </>
   );
+  if (kind === 'audio') {
+    return (
+      <AudioFigure
+        artifact={artifact}
+        src={laneOriginal || fallback.clip}
+        loadClip={laneOriginal ? undefined : fallback.loadClip}
+        actions={actions}
+      />
+    );
+  }
   return (
     <MediaFigure
       artifact={artifact}
-      original={laneOriginal || (artifact.kind === 'video' ? '' : fallback.still)}
+      original={laneOriginal || (kind === 'video' ? '' : fallback.still)}
       preview={lanePreview || fallback.still}
       loadClip={laneOriginal ? undefined : fallback.loadClip}
       clip={laneOriginal ? '' : fallback.clip}
       square={square}
       openDefault={remote ? undefined : () => void open()}
-      actions={
-        <>
-          {/* Same icon-only action grammar as the response copy control: transparent
-            icon-button + tooltip, never a native grey text button. The host's
-            OS cannot open anything for a paired device: it downloads instead. */}
-          {remote ? (
-            <MediaDownloadButton assetId={id} name={artifact.name} />
-          ) : (
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={openLabel}
-              data-tooltip={openLabel}
-              onClick={() => void open()}
-            >
-              <MxIcon name="open-file" size={14} />
-            </button>
-          )}
-          {api?.openMediaFolder && (
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={folderLabel}
-              data-tooltip={folderLabel}
-              onClick={() => void open(true)}
-            >
-              <FolderOpen size={14} aria-hidden="true" />
-            </button>
-          )}
-        </>
-      }
+      actions={actions}
     />
+  );
+}
+
+/** A generated sound on the same plate as a picture: the player above its name. Without a media lane
+ *  the clip is read when the user first plays it. */
+function AudioFigure({
+  artifact,
+  src,
+  loadClip,
+  actions,
+}: {
+  artifact: TranscriptArtifact;
+  src: string;
+  loadClip?: () => Promise<string>;
+  actions: ReactNode;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <figure
+      className="transcript-artifact-media"
+      data-preview="none"
+      style={{ '--artifact-width': `${AUDIO_CARD_WIDTH}px` } as CSSProperties}
+    >
+      <div className="transcript-artifact-audio">
+        <AudioLines size={22} aria-hidden="true" />
+        {src ? (
+          // biome-ignore lint/a11y/useMediaCaption: generated media carries no caption track to offer.
+          <audio src={src} controls preload="none" autoPlay={Boolean(loadClip)} />
+        ) : (
+          <button
+            type="button"
+            className="transcript-artifact-audio-load"
+            aria-label={t('Play')}
+            disabled={!loadClip || failed}
+            onClick={() =>
+              loadClip?.().catch((reason) => {
+                if (!(reason instanceof ClipLoadCancelled)) setFailed(true);
+              })
+            }
+          >
+            <Play size={16} fill="currentColor" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      <figcaption>
+        <span title={artifact.path || artifact.name}>{artifact.name}</span>
+        <small>{formatLabel(artifact.name) || t('Audio')}</small>
+      </figcaption>
+      <div className="transcript-artifact-actions">{actions}</div>
+    </figure>
   );
 }
 

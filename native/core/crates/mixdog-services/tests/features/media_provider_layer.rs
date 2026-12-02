@@ -8,7 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use mixdog_core_api::domain::provider::ModelRecord;
 use mixdog_services::media::accounts::AccountProbe;
-use mixdog_services::media::adapter_http::{JsonPost, PostReply};
+use mixdog_services::media::adapter_http::{BytesReply, JsonPost, PostReply};
 use mixdog_services::media::catalog::CatalogFailure;
 use mixdog_services::media::catalog_fetch::{Auth, HttpFailure};
 use mixdog_services::media::lanes::CatalogRows;
@@ -53,6 +53,9 @@ impl JsonPost for Post {
     }
     async fn get(&self, _: &str, _: &[(String, String)], _: Duration, _: &CancellationToken) -> Result<PostReply, HttpFailure> {
         unreachable!("the model list is a POST")
+    }
+    async fn post_for_bytes(&self, _: &str, _: &[(String, String)], _: &Value, _: Duration, _: &CancellationToken) -> Result<BytesReply, HttpFailure> {
+        unreachable!("the model list answers in JSON")
     }
 }
 

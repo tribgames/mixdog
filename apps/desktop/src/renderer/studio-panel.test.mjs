@@ -35,11 +35,12 @@ dom.window.HTMLElement.prototype.detachEvent = () => {};
 const React = await import('react');
 const { act } = React;
 const { createRoot } = await import('react-dom/client');
-const { findStudioTab, groupStudioAssets } = await import('./studio-panel-model.ts');
+const { findStudioTab } = await import('./studio-panel-model.ts');
 const { StudioPanel } = await import('./StudioPanel.tsx');
 const { StudioPane } = await import('./StudioView.tsx');
 const bridge = await import('./studio-panel-bridge.ts');
 const boardsStore = await import('./studio-boards.ts');
+const { overridePromptAction } = await import('./app-confirm.tsx');
 
 const DAY = 86_400_000;
 const PIXEL =
@@ -197,19 +198,6 @@ const clickMenu = (label) =>
     await settle();
   });
 
-test('results group by day', () => {
-  const works = studioApi().works;
-  assert.deepEqual(
-    groupStudioAssets(works, now).map((group) => [group.id, group.assets.map((entry) => entry.id)]),
-    [
-      ['today', ['today-1']],
-      ['yesterday', ['yesterday-1']],
-      ['week', ['week-1']],
-      ['earlier', ['earlier-1']],
-    ]
-  );
-});
-
 test('the Studio entry picks the focused pane’s shown Studio tab, then any Studio tab', () => {
   const studio = (id) => ({ kind: 'studio', id });
   const leaves = [
@@ -326,7 +314,10 @@ test('an open board shows only its results by day, takes results from All, and n
     [...host.querySelectorAll('.studio-tile[data-studio-asset-id]')].map((node) => node.dataset.studioAssetId);
   const days = () => [...host.querySelectorAll('.studio-day-heading')].map((node) => node.textContent);
   assert.deepEqual(tiles(), ['today-1', 'yesterday-1', 'week-1', 'earlier-1']);
-  assert.deepEqual(days(), ['Today', 'Yesterday', 'This week', 'Earlier']);
+  const earlierMonth = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'long' }).format(
+    new Date(now - 30 * DAY)
+  );
+  assert.deepEqual(days(), ['Today', 'Yesterday', 'This week', earlierMonth]);
   assert.equal(host.querySelector('.studio-board-trigger-label').textContent, 'No board');
 
   // From All, a result's menu adds it to a board.
@@ -336,7 +327,18 @@ test('an open board shows only its results by day, takes results from All, and n
   );
   assert.deepEqual(
     menuItems().map((node) => node.textContent.trim()),
-    ['Open', 'Add to board', 'Delete asset']
+    [
+      'Open',
+      'Use as reference',
+      'To video',
+      'Regenerate',
+      'Download',
+      'Open folder',
+      'Copy prompt',
+      'Select',
+      'Add to board',
+      'Delete asset',
+    ]
   );
   await clickMenu('Add to board');
   await clickMenu('Gacha sprites');
@@ -386,6 +388,35 @@ test('an open board shows only its results by day, takes results from All, and n
   await view.unmount();
 });
 
+test('a result moves into a board named from its menu, and an empty board says how to fill it', async () => {
+  reset();
+  const calls = [];
+  const api = studioApi(calls);
+  overridePromptAction(async () => 'Trips');
+  const view = await mount(React.createElement(StudioPane, { api, tabKey: 'studio:a' }));
+  const { host } = view;
+  try {
+    const bicycle = host.querySelector('.studio-tile[data-studio-asset-id="yesterday-1"] .studio-tile-open');
+    await act(async () =>
+      bicycle.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    );
+    await clickMenu('Add to board');
+    await clickMenu('New board…');
+    await act(() => settle());
+    assert.deepEqual(calls.find((call) => call.capability === 'createMediaBoard').args, ['Trips']);
+    assert.deepEqual(calls.find((call) => call.capability === 'setMediaAssetBoard').args, [['yesterday-1'], 'b-3']);
+
+    await act(async () => {
+      boardsStore.openStudioBoard('b-icons');
+      await settle();
+    });
+    assert.equal(host.querySelector('.studio-blank--board strong')?.textContent, '“Currency icons” is empty');
+  } finally {
+    overridePromptAction(null);
+    await view.unmount();
+  }
+});
+
 test('a board list read answered before a rename does not leave the renamed board stale', async () => {
   reset();
   const host = studioApi();
@@ -429,7 +460,9 @@ test('results added outside this pane (agent tool, another window) reach a shown
   const { host } = view;
   const tiles = () =>
     [...host.querySelectorAll('.studio-tile[data-studio-asset-id]')].map((node) => node.dataset.studioAssetId);
+  const imageCount = () => host.querySelector('.studio-kind button .studio-kind-count')?.textContent;
   assert.equal(tiles().length, 4);
+  assert.equal(imageCount(), '4', 'the kind toggle counts the results the store holds');
   api.works.unshift(asset('outside-1', 'Saved by the agent media tool', 10));
   // jsdom reports a hidden document; the window coming back is a visible one.
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
@@ -442,6 +475,7 @@ test('results added outside this pane (agent tool, another window) reach a shown
     delete document.visibilityState;
   }
   assert.equal(tiles()[0], 'outside-1', 'the gallery reloads when the shown count moves');
+  assert.equal(imageCount(), '5', 'and the kind toggle counts it');
   await view.unmount();
 });
 
@@ -629,7 +663,7 @@ test('the board counts re-read on a published media change and on return, never 
   }
 });
 
-test('an outside result waits until this view’s running generation settles', async () => {
+test('an outside result folds in without waiting for an unrelated running generation to settle', async () => {
   reset();
   const calls = [];
   const base = studioApi(calls);
@@ -669,18 +703,182 @@ test('an outside result waits until this view’s running generation settles', a
     host.querySelector('button[aria-label="Generate"]').click();
     await settle();
   });
-  const assetReads = () => calls.filter((call) => call.capability === 'listMediaAssets').length;
-  const before = assetReads();
   base.works.unshift(asset('outside-1', 'Saved by the agent media tool', 10));
   await windowFocus();
-  assert.equal(shownTiles(host).includes('outside-1'), false, 'nothing folds in while the run is in flight');
-  assert.equal(assetReads(), before);
+  await act(async () => settle(50));
+  assert.equal(shownTiles(host).includes('outside-1'), true, 'outside result folds in while unrelated run is in flight');
   base.works.unshift(asset('generated-1', 'A glowing jellyfish', 5));
   await act(async () => {
     finishJob();
     await settle(100);
   });
   const tiles = shownTiles(host);
-  assert.ok(tiles.includes('generated-1') && tiles.includes('outside-1'), 'both land once the run settles');
+  assert.ok(tiles.includes('generated-1') && tiles.includes('outside-1'), 'both results remain visible once the run settles');
   await view.unmount();
+});
+
+test('a first-seen live done makes its own gallery read instead of joining an earlier page read', async () => {
+  reset();
+  const base = studioApi();
+  const value = (result) => ({ value: result, snapshot: null });
+  const published = new Set();
+  let releaseFirstRead;
+  const firstReadHold = new Promise((resolve) => (releaseFirstRead = resolve));
+  let firstReadStarted;
+  const waitForFirstRead = new Promise((resolve) => (firstReadStarted = resolve));
+  let releaseBoardsRead;
+  const boardsReadHold = new Promise((resolve) => (releaseBoardsRead = resolve));
+  let imagePageReads = 0;
+  const api = {
+    ...base,
+    sections: {
+      snapshot: async () => ({ status: 'ready', entries: [] }),
+      subscribe(listener) {
+        published.add(listener);
+        return () => published.delete(listener);
+      },
+      call: async (method, params) => {
+        if (method === 'feed/subscribe') {
+          queueMicrotask(() => {
+            for (const listener of [...published]) {
+              listener({
+                kind: 'sections',
+                changes: [],
+                scopedFeed: { feedId: params.feedId, event: 'snapshot' },
+              });
+            }
+          });
+        }
+        return { absent: false };
+      },
+    },
+    invokeCapability: async (request) => {
+      const { capability, args = [] } = request;
+      if (capability === 'listMediaAssets') {
+        const { kind, offset = 0, limit = 60 } = args[0] ?? {};
+        const rows = base.works.filter((entry) => entry.kind === kind);
+        const reply = value({ assets: rows.slice(offset, offset + limit), total: rows.length });
+        if (kind === 'image' && offset === 0) {
+          imagePageReads += 1;
+          if (imagePageReads === 1) {
+            firstReadStarted();
+            await firstReadHold;
+          }
+        }
+        return reply;
+      }
+      // Keep boards unloaded during the race so useStudioBoardSync cannot mask a stale page read.
+      if (capability === 'listMediaBoards') {
+        await boardsReadHold;
+        return value({ total: base.works.length, boards: [] });
+      }
+      return base.invokeCapability(request);
+    },
+  };
+  const view = await mount(React.createElement(StudioPane, { api, tabKey: 'studio:a' }));
+  const { host } = view;
+  try {
+    await waitForFirstRead;
+    assert.equal(imagePageReads, 1, 'initial image page read is in flight');
+
+    base.works.unshift(asset('live-done-1', 'Landed while first page read was in flight', 5));
+    await act(async () => {
+      const entry = {
+        section: 'mediaJobs',
+        key: 'ext-done-1',
+        revision: 1,
+        value: {
+          id: 'ext-done-1',
+          status: 'done',
+          kind: 'image',
+          lane: 'gemini',
+          model: 'image-model',
+          progress: 100,
+          assetId: 'live-done-1',
+          error: null,
+        },
+      };
+      for (const listener of [...published]) {
+        listener({ kind: 'sections', changes: [{ section: 'mediaJobs', key: 'ext-done-1', entry }] });
+      }
+      await settle(50);
+    });
+
+    assert.ok(shownTiles(host).includes('live-done-1'), 'the landed result appears while the earlier page read is still in flight');
+
+    releaseFirstRead();
+    await act(async () => settle(50));
+    assert.ok(shownTiles(host).includes('live-done-1'), 'the landed result stays visible after the earlier read settles');
+  } finally {
+    releaseBoardsRead();
+    releaseFirstRead();
+    await view.unmount();
+  }
+});
+
+test('a board count that arrives while the first pages are still loading is checked again once they land', async () => {
+  reset();
+  const base = studioApi();
+  const value = (result) => ({ value: result, snapshot: null });
+  let releaseFirstImagePage;
+  const firstImagePageHold = new Promise((resolve) => (releaseFirstImagePage = resolve));
+  let firstImagePageStarted;
+  const waitForFirstImagePage = new Promise((resolve) => (firstImagePageStarted = resolve));
+  let releaseBoardsRead;
+  const boardsReadHold = new Promise((resolve) => (releaseBoardsRead = resolve));
+  let imagePageReads = 0;
+  let boardsReads = 0;
+  const api = {
+    ...base,
+    invokeCapability: async (request) => {
+      const { capability, args = [] } = request;
+      if (capability === 'listMediaAssets') {
+        const { kind, offset = 0, limit = 60 } = args[0] ?? {};
+        const rows = base.works.filter((entry) => entry.kind === kind);
+        const reply = value({ assets: rows.slice(offset, offset + limit), total: rows.length });
+        if (kind === 'image' && offset === 0) {
+          imagePageReads += 1;
+          if (imagePageReads === 1) {
+            firstImagePageStarted();
+            await firstImagePageHold;
+          }
+        }
+        return reply;
+      }
+      if (capability === 'listMediaBoards') {
+        boardsReads += 1;
+        if (boardsReads === 1) await boardsReadHold;
+        return value({ total: base.works.length, boards: [] });
+      }
+      return base.invokeCapability(request);
+    },
+  };
+  const view = await mount(React.createElement(StudioPane, { api, tabKey: 'studio:a' }));
+  const { host } = view;
+  try {
+    await waitForFirstImagePage;
+    // New results are saved after the first image page read began, and the board count lands first with 6.
+    base.works.unshift(
+      asset('arrived-during-load-2', 'Saved second while first pages loaded', 4),
+      asset('arrived-during-load-1', 'Saved first while first pages loaded', 5)
+    );
+    await act(async () => {
+      releaseBoardsRead();
+      await settle(50);
+    });
+    assert.equal(shownTiles(host).length, 0, 'first image page has not landed yet');
+
+    await act(async () => {
+      releaseFirstImagePage();
+      await settle(50);
+    });
+    const tiles = shownTiles(host);
+    assert.equal(tiles.length, 6, 'board count is checked again once the first pages land');
+    assert.equal(tiles[0], 'arrived-during-load-2');
+    assert.equal(tiles[1], 'arrived-during-load-1');
+  } finally {
+    releaseBoardsRead();
+    releaseFirstImagePage();
+    await view.unmount();
+  }
 });

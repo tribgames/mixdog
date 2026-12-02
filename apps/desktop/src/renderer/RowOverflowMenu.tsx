@@ -1,11 +1,12 @@
 import { Check, ChevronRight, MoreHorizontal } from 'lucide-react';
-import { type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
 import { t } from './i18n';
 import { closeOnUserScroll, useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { useSurfaceActive } from './surface-activity';
 import { captureRowMenuAnchor, positionRowMenu, useRowMenuClamp } from './row-menu-geometry';
 import { ENABLED_MENU_ITEM_SELECTOR, isContextMenuKey, pointerMenuPoint } from './ScmContextMenu';
@@ -25,6 +26,8 @@ type RowOverflowMenuEntry = {
   /** A `checked` item that is one choice of a set: exposed as a radio. */
   radio?: boolean;
   separatorBefore?: boolean;
+  /** The name of the choices after it: drawn as a group label, never an item. */
+  heading?: boolean;
 };
 
 type RowOverflowMenuItem = RowOverflowMenuEntry & {
@@ -136,18 +139,45 @@ function rowOverflowMenuKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
 
 const hasCheckItems = (items: RowOverflowMenuEntry[]) => items.some((item) => item.checked !== undefined);
 
+/** The element id of the heading each item is one of the choices of: the last heading before it, up to a separator.
+ *  A menu holds no group element, so the heading names its choices as their description. */
+function itemGroups(items: RowOverflowMenuEntry[], menuId: string): (string | undefined)[] {
+  let group: string | undefined;
+  return items.map((item) => {
+    if (item.heading) group = `${menuId}-${item.id}`;
+    else if (item.separatorBefore) group = undefined;
+    return group;
+  });
+}
+
 function renderRowOverflowItem({
   item,
+  group,
   checkGutter,
   submenu,
   setOpen,
 }: {
   item: RowOverflowMenuItem;
+  /** itemGroups: the heading's own id, or the id of the heading the item belongs to. */
+  group: string | undefined;
   checkGutter: boolean;
   /** The menu level's submenus; absent inside a submenu. */
   submenu?: Submenu<string>;
   setOpen(open: boolean): void;
 }) {
+  if (item.heading) {
+    return (
+      <div
+        key={item.id}
+        id={group}
+        role="presentation"
+        className={item.separatorBefore ? 'row-overflow-heading menu-separator' : 'row-overflow-heading'}
+      >
+        {checkGutter && <span className="row-overflow-check" />}
+        <span className="row-overflow-label">{item.label}</span>
+      </div>
+    );
+  }
   const opener = item.children?.length && submenu ? submenu.trigger(item.id, item.disabled) : null;
   const select = () => {
     item.onSelect?.();
@@ -164,6 +194,7 @@ function renderRowOverflowItem({
       data-action-id={item.id}
       role={menuItemRole(item)}
       aria-checked={item.checked === undefined ? undefined : item.checked}
+      aria-describedby={group}
       className={
         [item.danger ? 'danger' : '', item.separatorBefore ? 'menu-separator' : ''].filter(Boolean).join(' ') ||
         undefined
@@ -186,6 +217,7 @@ function renderRowOverflowItem({
 function renderRowOverflowPanel({
   panel,
   subPanel,
+  menuId,
   label,
   items,
   placement,
@@ -195,9 +227,11 @@ function renderRowOverflowPanel({
 }: {
   panel: RefObject<HTMLDivElement | null>;
   subPanel: RefObject<HTMLDivElement | null>;
+  menuId: string;
   label: string;
   items: RowOverflowMenuItem[];
-  placement: ReturnType<typeof positionRowMenu>;
+  /** None on a phone, where the panel is a bottom sheet. */
+  placement: ReturnType<typeof positionRowMenu> | undefined;
   submenu: Submenu<string>;
   submenuId: string | null;
   setOpen(open: boolean): void;
@@ -206,25 +240,35 @@ function renderRowOverflowPanel({
   const children = parent?.children;
   const rootCheckGutter = hasCheckItems(items);
   const childCheckGutter = children ? hasCheckItems(children) : false;
+  const groups = itemGroups(items, menuId);
+  const childGroups = children ? itemGroups(children, menuId) : [];
   return createPortal(
     <div
       ref={panel}
       className="row-overflow-menu"
       role="menu"
       aria-label={t('{{label}} menu', { label })}
+      data-phone-sheet={placement ? undefined : ''}
       onKeyDown={rowOverflowMenuKeyDown}
       style={placement}
     >
-      {items.map((item) => renderRowOverflowItem({ item, checkGutter: rootCheckGutter, submenu, setOpen }))}
+      {!placement && <PhoneSheetHead title={label} />}
+      {items.map((item, index) =>
+        renderRowOverflowItem({ item, group: groups[index], checkGutter: rootCheckGutter, submenu, setOpen })
+      )}
       {parent && children?.length ? (
         <SubmenuPanel
           anchor={submenu.element(parent.id)}
           panelRef={subPanel}
           className="row-overflow-menu"
           label={t('{{label}} menu', { label: parent.label })}
+          title={parent.label}
+          onBack={() => submenu.escape()}
           onKeyDown={rowOverflowMenuKeyDown}
         >
-          {children.map((item) => renderRowOverflowItem({ item, checkGutter: childCheckGutter, setOpen }))}
+          {children.map((item, index) =>
+            renderRowOverflowItem({ item, group: childGroups[index], checkGutter: childCheckGutter, setOpen })
+          )}
         </SubmenuPanel>
       ) : null}
     </div>,
@@ -242,6 +286,7 @@ export function RowOverflowMenu({
   /** The trigger's tooltip; "Actions" by default. */
   tooltip?: string;
 }) {
+  const menuId = useId();
   const [open, setOpen] = useState(false);
   const [submenuId, setSubmenuId] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -258,6 +303,7 @@ export function RowOverflowMenu({
   // ABB: the open menu owns hardware back, so the phone's
   // back gesture closes it instead of leaving the PWA.
   useMobileBack(menuOpen, () => setOpen(false));
+  const phoneSheet = usePhoneSheet(menuOpen, () => setOpen(false));
   const submenu = useSubmenu<string>({
     menuOpen,
     openKey: submenuId,
@@ -288,7 +334,7 @@ export function RowOverflowMenu({
       window.innerWidth,
       window.innerHeight
     );
-  useRowMenuClamp(menuOpen, panel);
+  useRowMenuClamp(menuOpen && !phoneSheet, panel);
   const rememberAnchor = (element: HTMLButtonElement) => {
     anchorBounds.current = captureRowMenuAnchor(element);
   };
@@ -349,9 +395,10 @@ export function RowOverflowMenu({
         renderRowOverflowPanel({
           panel,
           subPanel,
+          menuId,
           label,
           items,
-          placement: placement(),
+          placement: phoneSheet ? undefined : placement(),
           submenu,
           submenuId,
           setOpen,

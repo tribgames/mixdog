@@ -362,9 +362,11 @@ export function useAppPersistentPaneSurfaces({
         <ReadyStudioPane
           active={utilityActive}
           tabKey={key}
+          paneLeafId={leafId}
           focused={descriptor.focused}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={toggleSidebar}
+          onOpenFile={openFileTab}
         />
       );
     } else if (utilitySelection.kind === 'terminal') {

@@ -3,14 +3,19 @@
 //! and adapters belong to the provider layer and sit behind [`MediaGenerator`]; every snapshot
 //! change is also broadcast so the scoped `media:<jobId>` section feed can push it.
 
-use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
+use super::dreamina;
+use super::edits::{self, EditRequest};
 use super::ledger::{MediaUsageCall, MediaUsageLedger};
 use super::renditions::StillRenditions;
 use super::store::MediaStore;
@@ -19,6 +24,7 @@ use super::variants;
 /// Finished jobs stay readable so a slow poller still sees the terminal state.
 const TERMINAL_TTL_MS: i64 = 10 * 60_000;
 const MAX_PROMPT_CHARS: usize = 8_000;
+/// Generations one lane runs at once; a start beyond it waits in line for a slot of that lane.
 const DEFAULT_MAX_ACTIVE_JOBS: usize = 4;
 pub(super) const MAX_REFERENCE_BYTES: usize = 12 * 1024 * 1024;
 pub use super::upstream::MAX_GENERATED_MEDIA_BYTES;
@@ -148,6 +154,105 @@ async fn validate_references(references: &mut [Reference]) -> Result<(), MediaFa
     Err(failure)
 }
 
+/// A video or audio clip a job works from: the video an edit or an extension reworks, or a clip a
+/// generation follows. A studio asset is read from the store; a picked file arrives whole.
+#[derive(Debug, Clone)]
+pub struct MediaClip {
+    /// `video` or `audio`.
+    pub kind: &'static str,
+    pub mime: String,
+    pub name: String,
+    pub bytes: Arc<[u8]>,
+    /// The index entry of the studio asset it came from.
+    pub asset: Option<Value>,
+}
+
+fn clip_kind(mime: &str) -> Option<&'static str> {
+    let mime = mime.to_ascii_lowercase();
+    if mime.starts_with("video/") {
+        Some("video")
+    } else if mime.starts_with("audio/") {
+        Some("audio")
+    } else {
+        None
+    }
+}
+
+/// The job's clips: absent (or null) is none; anything else is a list of `{ assetId }` (a video or an
+/// audio clip of the studio) or `{ base64, mime, name? }` (a picked file). The first entry that cannot
+/// be used refuses the job, by its place in the list.
+async fn clips_of(store: &Arc<MediaStore>, value: Option<&Value>) -> Result<Vec<MediaClip>, MediaFailure> {
+    let entries = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => return Err(MediaFailure::new("Nothing was sent. The clips must be given as a list. Fix it and try again.", "MEDIA_REFERENCE_INVALID")),
+    };
+    let refused = |index: usize, why: &str| MediaFailure::new(format!("Nothing was sent. Clip {} {why}", index + 1), "MEDIA_REFERENCE_INVALID");
+    let mut clips = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty());
+        let name = text("name").unwrap_or_default().to_owned();
+        if let Some(id) = text("assetId") {
+            let owned = id.to_owned();
+            let read =
+                store.run(move |store| store.read_original(&owned, MAX_GENERATED_MEDIA_BYTES as u64)).await.and_then(|read| read).map_err(
+                    |error| match error {
+                        super::store::MediaError::TooLarge => refused(index, "is larger than a studio file can be."),
+                        other => MediaFailure::new(format!("Nothing was sent. Clip {} could not be read: {other}", index + 1), "MEDIA_REFERENCE_UNAVAILABLE"),
+                    },
+                )?;
+            let Some((asset, bytes)) = read else { return Err(refused(index, "is no longer in the studio.")) };
+            let mime = asset["mime"].as_str().unwrap_or_default().to_owned();
+            let kind = match (asset["kind"].as_str(), clip_kind(&mime)) {
+                (Some("video"), Some("video")) => "video",
+                (Some("audio"), Some("audio")) => "audio",
+                _ => return Err(refused(index, "is not a video or an audio clip.")),
+            };
+            let name = if name.is_empty() { asset["id"].as_str().unwrap_or_default().to_owned() } else { name };
+            clips.push(MediaClip { kind, mime, name, bytes: bytes.into(), asset: Some(asset) });
+            continue;
+        }
+        let (Some(data), Some(mime)) = (text("base64"), text("mime")) else { return Err(refused(index, "names neither a studio file nor a picked one.")) };
+        let Some(kind) = clip_kind(mime) else { return Err(refused(index, "is not a video or an audio file.")) };
+        if data.len() > MAX_GENERATED_MEDIA_BYTES.div_ceil(3) * 4 {
+            return Err(refused(index, "is larger than a studio file can be."));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| refused(index, "could not be read."))?;
+        clips.push(MediaClip { kind, mime: mime.to_ascii_lowercase(), name, bytes: bytes.into(), asset: None });
+    }
+    Ok(clips)
+}
+
+/// Whether the model takes the job's clips: an edit or an extension reworks exactly one video, and any
+/// other generation takes at most the videos and audio clips its controls name.
+fn check_clips(clips: &[MediaClip], resolved: &ResolvedMedia, options: &Value) -> Result<(), MediaFailure> {
+    let count = |kind: &str| clips.iter().filter(|clip| clip.kind == kind).count();
+    let (videos, audios) = (count("video"), count("audio"));
+    let controls = &resolved.controls;
+    if let Some(operation) = options.get("videoOperation").and_then(Value::as_str).filter(|operation| !operation.is_empty()) {
+        let offered = controls["videoOperations"].as_array().is_some_and(|operations| operations.iter().any(|offered| offered == operation));
+        if !offered {
+            return Err(MediaFailure::new(format!("{} cannot {operation} a video.", resolved.model), "MEDIA_OPTION_UNSUPPORTED"));
+        }
+        if videos != 1 || audios != 0 {
+            return Err(MediaFailure::new(format!("A video {operation} works from exactly one video."), "MEDIA_TOO_MANY_REFERENCES"));
+        }
+        return Ok(());
+    }
+    let limit = |key: &str| controls[key].as_u64().unwrap_or(0) as usize;
+    for (given, most, what) in [(videos, limit("maxVideoReferences"), "video"), (audios, limit("maxAudioReferences"), "audio clip")] {
+        if given > most {
+            let message = if most == 0 {
+                format!("{} takes no {what} references; remove them and try again.", resolved.model)
+            } else {
+                format!("{} takes at most {most} {what} references; {given} were given.", resolved.model)
+            };
+            return Err(MediaFailure::new(message, "MEDIA_TOO_MANY_REFERENCES"));
+        }
+    }
+    Ok(())
+}
+
 /// A validated request: the lane and model a generation will really use.
 #[derive(Debug, Clone)]
 pub struct ResolvedMedia {
@@ -158,6 +263,8 @@ pub struct ResolvedMedia {
     pub max_references: usize,
     /// The model the request really names when it is not the listed one (the ChatGPT lane's orchestrator).
     pub request_model: Option<String>,
+    /// The model's effective controls as the catalog lists them.
+    pub controls: Value,
 }
 
 pub use super::references::Reference;
@@ -167,6 +274,7 @@ pub struct GenerationRequest {
     pub prompt: String,
     pub options: Value,
     pub references: Vec<Reference>,
+    pub clips: Vec<MediaClip>,
     pub cancel: CancellationToken,
     /// The connected account the whole job runs as (`mixdog exec --account`); empty: the lane's own.
     pub account: String,
@@ -176,14 +284,48 @@ pub struct GenerationRequest {
     pub progress: Arc<dyn Fn(f64) + Send + Sync>,
 }
 
-#[derive(Debug)]
-pub struct GeneratedMedia {
+/// A generation to price before it runs, as its start request would ask for it.
+pub struct PriceRequest {
+    pub resolved: ResolvedMedia,
+    /// Speech is priced by the words it reads.
+    pub prompt: String,
+    pub options: Value,
+    pub references: Vec<Reference>,
+    pub clips: Vec<MediaClip>,
+}
+
+/// One file a generation produced.
+#[derive(Debug, Clone)]
+pub struct MediaOutput {
     pub bytes: Vec<u8>,
     pub mime: String,
-    pub revised_prompt: Option<String>,
     pub duration_seconds: Option<f64>,
+    /// What the asset keeps beside the file: the search a grounded image followed, the lyrics of a song,
+    /// the Dreamina sample a draft can be promoted from.
+    pub meta: Map<String, Value>,
+}
+
+impl MediaOutput {
+    pub fn new(bytes: Vec<u8>, mime: impl Into<String>, duration_seconds: Option<f64>) -> Self {
+        Self { bytes, mime: mime.into(), duration_seconds, meta: Map::new() }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GeneratedMedia {
+    /// Every result in the provider's order: several when the generation asked for a count.
+    pub outputs: Vec<MediaOutput>,
+    pub revised_prompt: Option<String>,
     /// Normalized provider-reported usage (`media::usage`), billed once the provider has answered.
     pub usage: Option<Value>,
+    /// Credits the generation spent, on a lane that charges credits.
+    pub credits: Option<i64>,
+}
+
+impl GeneratedMedia {
+    pub fn single(bytes: Vec<u8>, mime: impl Into<String>, revised_prompt: Option<String>, duration_seconds: Option<f64>, usage: Option<Value>) -> Self {
+        Self { outputs: vec![MediaOutput::new(bytes, mime, duration_seconds)], revised_prompt, usage, credits: None }
+    }
 }
 
 #[async_trait]
@@ -198,6 +340,11 @@ pub trait MediaGenerator: Send + Sync {
         self.resolve(lane, kind, model).await
     }
     async fn generate(&self, request: GenerationRequest) -> Result<GeneratedMedia, MediaFailure>;
+    /// Credits one generation of the request would cost; `None` for a lane that names no price before it runs.
+    async fn price(&self, request: PriceRequest) -> Result<Option<i64>, MediaFailure> {
+        let _ = request;
+        Ok(None)
+    }
     /// The lane catalog (providers, models, controls) as the provider layer describes it.
     async fn lanes(&self) -> Value;
 }
@@ -209,9 +356,34 @@ struct Who {
     source_type: String,
 }
 
+/// What a job sends and how its result is finished: the request as it came, or an edit's run.
+struct Work {
+    /// What the model is asked: the request's prompt, or an edit's own instruction (the result keeps the request's).
+    ask: String,
+    options: Value,
+    references: Vec<Reference>,
+    finish: Option<edits::Finish>,
+    /// What the saved result keeps of the edit that made it.
+    meta: Map<String, Value>,
+}
+
+/// An edit's results as they are saved, each finished off the async workers.
+async fn finished(media: GeneratedMedia, finish: edits::Finish) -> Result<GeneratedMedia, MediaFailure> {
+    let GeneratedMedia { outputs, revised_prompt, usage, credits } = media;
+    let outputs = tokio::task::spawn_blocking(move || outputs.into_iter().map(|output| finish.apply(output)).collect::<Result<Vec<_>, _>>())
+        .await
+        .map_err(|_| MediaFailure::new("The edited picture could not be finished.", "MEDIA_EDIT_FAILED"))??;
+    Ok(GeneratedMedia { outputs, revised_prompt, usage, credits })
+}
+
+/// A job's whole generation, held while the job waits for a slot.
+type Launch = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 struct Job {
     snapshot: Value,
     cancel: CancellationToken,
+    /// Set exactly while the job is queued.
+    launch: Option<Launch>,
 }
 
 /// What the `mediaJobs` section follows: a job's snapshot changed, or the job left the table (its
@@ -226,8 +398,10 @@ pub enum JobEvent {
 pub struct MediaJobs {
     store: Arc<MediaStore>,
     generator: Arc<dyn MediaGenerator>,
-    jobs: Mutex<HashMap<String, Job>>,
+    /// In the order the jobs were started, which is the order a lane's queue is served in.
+    jobs: Mutex<IndexMap<String, Job>>,
     updates: broadcast::Sender<JobEvent>,
+    /// Per lane: each provider limits its own requests, so one lane's line never holds up another.
     max_active: usize,
     /// When set, each saved asset's tile rendition is built in the background.
     renditions: Option<StillRenditions>,
@@ -280,24 +454,44 @@ impl MediaJobs {
     }
 
     fn update(&self, id: &str, change: impl FnOnce(&mut Map<String, Value>)) {
-        let snapshot = {
-            let mut jobs = self.jobs.lock().unwrap();
-            let Some(job) = jobs.get_mut(id) else { return };
-            change(job.snapshot.as_object_mut().expect("snapshot is an object"));
-            job.snapshot.clone()
-        };
-        let _ = self.updates.send(JobEvent::Changed(snapshot));
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(job) = jobs.get_mut(id) else { return };
+        change(job.snapshot.as_object_mut().expect("snapshot is an object"));
+        let _ = self.updates.send(JobEvent::Changed(job.snapshot.clone()));
     }
 
     /// Drops the finished jobs past their TTL and tells the section; the table is the caller's guard.
-    fn sweep(&self, jobs: &mut HashMap<String, Job>) {
+    fn sweep(&self, jobs: &mut IndexMap<String, Job>) {
         let now = (self.store.marks().now)();
         let gone: Vec<String> =
             jobs.iter().filter(|(_, j)| j.snapshot["endedAt"].as_i64().is_some_and(|ended| now - ended > TERMINAL_TTL_MS)).map(|(id, _)| id.clone()).collect();
         for id in gone {
-            jobs.remove(&id);
+            jobs.shift_remove(&id);
             let _ = self.updates.send(JobEvent::Swept(id));
         }
+    }
+
+    /// What one generation of a start request would cost, its references checked as a start checks them:
+    /// `{ credits }`, null when the lane names no price before it runs.
+    pub async fn price(&self, input: &Value) -> Result<Value, MediaFailure> {
+        let text = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
+        let resolved = self.generator.resolve(text("lane"), text("kind"), text("model")).await?;
+        let mut references = references_of(input.get("references"), resolved.max_references)?;
+        validate_references(&mut references).await?;
+        let mut options = input.get("options").filter(|o| o.is_object()).cloned().unwrap_or_else(|| json!({}));
+        // Only a start has Dreamina enforce its limit, which uploads what its quote needs; a preview never does.
+        if let Some(map) = options.as_object_mut() {
+            map.remove(dreamina::ENFORCE_CREDIT_LIMIT_OPTION);
+        }
+        let clips = clips_of(&self.store, input.get("mediaReferences")).await?;
+        check_clips(&clips, &resolved, &options)?;
+        let prompt = mixdog_js::js_trim(text("prompt")).to_owned();
+        let credits = match self.generator.price(PriceRequest { resolved, prompt, options, references, clips }).await {
+            Ok(credits) => credits,
+            Err(failure) if failure.code.as_deref() == Some(dreamina::MEDIA_PRICE_DEFERRED) => None,
+            Err(failure) => return Err(failure),
+        };
+        Ok(json!({ "credits": credits }))
     }
 
     /// Validates and starts one generation; returns the initial snapshot at once.
@@ -312,38 +506,142 @@ impl MediaJobs {
         }
         let account = mixdog_js::js_trim(text("account")).to_owned();
         let (session_id, source_type) = (text("sessionId").to_owned(), text("sourceType").to_owned());
-        let resolved = self.generator.resolve_for(text("lane"), text("kind"), text("model"), &account).await?;
-        let mut references = references_of(input.get("references"), resolved.max_references)?;
-        validate_references(&mut references).await?;
-        let options = input.get("options").filter(|o| o.is_object()).cloned().unwrap_or_else(|| json!({}));
+        let edit = EditRequest::from_json(input.get("edit"))?;
+        let kind = if edit.is_some() { "image" } else { text("kind") };
+        let resolved = self.generator.resolve_for(text("lane"), kind, text("model"), &account).await?;
+        let (resolved, work) = match &edit {
+            Some(edit) => self.edit_work(edit, resolved, &prompt, &account).await?,
+            None => {
+                let mut references = references_of(input.get("references"), resolved.max_references)?;
+                validate_references(&mut references).await?;
+                let options = input.get("options").filter(|o| o.is_object()).cloned().unwrap_or_else(|| json!({}));
+                (resolved, Work { ask: prompt.clone(), options, references, finish: None, meta: Map::new() })
+            }
+        };
+        let clips = clips_of(&self.store, input.get("mediaReferences")).await?;
+        check_clips(&clips, &resolved, &work.options)?;
+        // Refuse an over-limit quote before queuing or returning a job snapshot, for Studio and the tool alike.
+        let mut price_options = work.options.clone();
+        if let Some(map) = price_options.as_object_mut() {
+            map.insert(dreamina::ENFORCE_CREDIT_LIMIT_OPTION.into(), json!(true));
+        }
+        match self
+            .generator
+            .price(PriceRequest {
+                resolved: resolved.clone(),
+                prompt: work.ask.clone(),
+                options: price_options,
+                references: work.references.clone(),
+                clips: clips.clone(),
+            })
+            .await
+        {
+            Ok(_) => {}
+            Err(failure) if failure.code.as_deref() == Some(dreamina::MEDIA_PRICE_DEFERRED) => {}
+            Err(failure) => return Err(failure),
+        }
         let board_id = mixdog_js::slice_utf16(text("boardId"), 64);
         let id = (self.store.marks().id)();
         let cancel = CancellationToken::new();
-        let snapshot = json!({
+        let mut snapshot = json!({
             "id": id, "status": "running", "kind": resolved.kind, "lane": resolved.lane, "model": resolved.model,
-            "prompt": prompt, "options": options, "boardId": board_id, "progress": 0,
+            "prompt": prompt, "options": work.options, "boardId": board_id, "progress": 0,
             "assetId": null, "error": null, "errorCode": null, "startedAt": (self.store.marks().now)(), "endedAt": null,
         });
-        {
-            // The ceiling check and the insert are one step, so concurrent starts cannot overshoot.
+        if let Some(edit) = &edit {
+            snapshot["edit"] = json!(edit.id.name());
+        }
+        let lane = resolved.lane.clone();
+        let launch: Launch = {
+            let (this, id, cancel) = (self.clone(), id.clone(), cancel.clone());
+            let who = Who { account, session_id, source_type };
+            // An edit runs on the model that makes it, not the one Studio was left on.
+            let remember = edit.is_none();
+            Box::pin(async move {
+                if remember {
+                    let selection = json!({"kind": resolved.kind, "lane": resolved.lane, "model": resolved.model});
+                    let _ = this.store.run(move |store| store.set_default(&selection)).await;
+                }
+                this.run(id, resolved, prompt, (work, clips), board_id, who, cancel).await;
+            })
+        };
+        let ready = {
+            // Counting the lane's running jobs, inserting, and broadcasting are one critical section so
+            // updates always publish in table-mutation order (a stale `queued` never follows `running`).
             let mut jobs = self.jobs.lock().unwrap();
             self.sweep(&mut jobs);
-            let active = jobs.values().filter(|j| j.snapshot["status"] == "running").count();
-            if active >= self.max_active {
-                return Err(MediaFailure::new(format!("too many media generations are already running ({active}/{})", self.max_active), "MEDIA_TOO_MANY_JOBS"));
+            let running = jobs.values().filter(|j| j.snapshot["lane"] == lane && j.snapshot["status"] == "running").count();
+            let queued = running >= self.max_active;
+            if queued {
+                snapshot["status"] = json!("queued");
+                snapshot["startedAt"] = Value::Null;
             }
-            jobs.insert(id.clone(), Job { snapshot: snapshot.clone(), cancel: cancel.clone() });
+            let (ready, waiting) = if queued { (None, Some(launch)) } else { (Some(launch), None) };
+            jobs.insert(id, Job { snapshot: snapshot.clone(), cancel, launch: waiting });
+            let _ = self.updates.send(JobEvent::Changed(snapshot.clone()));
+            ready
+        };
+        // Hand a job with a slot to its worker before any further await, so dropping the start cannot strand it;
+        // a queued one is handed over by the job that frees its slot.
+        if let Some(launch) = ready {
+            tokio::spawn(launch);
         }
-        let _ = self.updates.send(JobEvent::Changed(snapshot.clone()));
-        let this = self.clone();
-        let who = Who { account, session_id, source_type };
-        // Hand the registered job to its worker before any further await; dropping the start cannot strand it.
-        tokio::spawn(async move {
-            let selection = json!({"kind": resolved.kind, "lane": resolved.lane, "model": resolved.model});
-            let _ = this.store.run(move |store| store.set_default(&selection)).await;
-            this.run(id, resolved, prompt, options, references, board_id, who, cancel).await;
-        });
         Ok(snapshot)
+    }
+
+    /// Settles a job and gives its lane's freed slot to the job queued there first.
+    fn finish(&self, id: &str, change: impl FnOnce(&mut Map<String, Value>)) {
+        let next = {
+            let mut jobs = self.jobs.lock().unwrap();
+            let Some(job) = jobs.get_mut(id) else { return };
+            change(job.snapshot.as_object_mut().expect("snapshot is an object"));
+            let settled = job.snapshot.clone();
+            let _ = self.updates.send(JobEvent::Changed(settled.clone()));
+            jobs.values_mut().filter(|j| j.snapshot["lane"] == settled["lane"]).find_map(|j| {
+                let launch = j.launch.take()?;
+                j.snapshot["status"] = json!("running");
+                j.snapshot["startedAt"] = json!((self.store.marks().now)());
+                let _ = self.updates.send(JobEvent::Changed(j.snapshot.clone()));
+                Some(launch)
+            })
+        };
+        if let Some(launch) = next {
+            tokio::spawn(launch);
+        }
+    }
+
+    /// What an edit sends and how its result is finished: a Dreamina rework of the picture, or a
+    /// generation from it with the edit's own instruction.
+    async fn edit_work(&self, edit: &EditRequest, resolved: ResolvedMedia, prompt: &str, account: &str) -> Result<(ResolvedMedia, Work), MediaFailure> {
+        if !edits::offers(&edits::offered(&resolved.lane, &resolved.controls), edit) {
+            return Err(MediaFailure::new(format!("{} does not make that edit.", resolved.model), "MEDIA_OPTION_UNSUPPORTED"));
+        }
+        let asset_id = edit.asset_id.clone();
+        let source = self
+            .store
+            .run(move |store| store.read_original(&asset_id, MAX_GENERATED_MEDIA_BYTES as u64))
+            .await
+            .and_then(|read| read)
+            .map_err(|e| MediaFailure::new(e.to_string(), e.code()))?;
+        let Some((_, bytes)) = source.filter(|(entry, _)| entry["kind"] == "image") else {
+            return Err(MediaFailure::new("The picture to edit is no longer in Studio.", "MEDIA_ASSET_NOT_FOUND"));
+        };
+        let mut meta = Map::new();
+        meta.insert("edit".into(), edit.meta());
+        let encode = |picture: &[u8]| Reference::base64(base64::engine::general_purpose::STANDARD.encode(picture));
+        if let Some((model, options)) = edits::dreamina_rework(&resolved.lane, edit) {
+            let resolved = self.generator.resolve_for(&resolved.lane, "image", model, account).await?;
+            let mut references = vec![encode(&bytes)];
+            validate_references(&mut references).await?;
+            return Ok((resolved, Work { ask: prompt.to_owned(), options, references, finish: None, meta }));
+        }
+        let (asked, controls, max_pictures) = (edit.clone(), resolved.controls.clone(), resolved.max_references);
+        let prepared = tokio::task::spawn_blocking(move || edits::prepare(&asked, &controls, max_pictures, &bytes))
+            .await
+            .map_err(|_| MediaFailure::new("The picture could not be prepared for the edit.", "MEDIA_EDIT_FAILED"))??;
+        let mut references: Vec<Reference> = prepared.pictures.iter().map(|picture| encode(picture)).collect();
+        validate_references(&mut references).await?;
+        Ok((resolved, Work { ask: prepared.prompt, options: prepared.options, references, finish: Some(prepared.finish), meta }))
     }
 
     #[allow(clippy::too_many_arguments, reason = "one job's whole input")]
@@ -352,12 +650,14 @@ impl MediaJobs {
         id: String,
         resolved: ResolvedMedia,
         prompt: String,
-        options: Value,
-        references: Vec<Reference>,
+        (work, clips): (Work, Vec<MediaClip>),
         board_id: String,
         who: Who,
         cancel: CancellationToken,
     ) {
+        let Work { ask, options, references, finish, meta: edit_meta } = work;
+        let reference_count = if edit_meta.contains_key("edit") { 0 } else { references.len() };
+        let clip_count = clips.len();
         let progress = {
             let (this, id) = (self.clone(), id.clone());
             Arc::new(move |value: f64| {
@@ -379,9 +679,10 @@ impl MediaJobs {
             self.generator
                 .generate(GenerationRequest {
                     resolved: resolved.clone(),
-                    prompt: prompt.clone(),
+                    prompt: ask,
                     options: options.clone(),
                     references,
+                    clips,
                     cancel: cancel.clone(),
                     account: who.account.clone(),
                     session_id: who.session_id.clone(),
@@ -397,16 +698,30 @@ impl MediaJobs {
             Err(failure) if failure.usage.is_some() => self.bill(&resolved, failure.usage.as_deref(), &who).await,
             Err(_) => {}
         }
+        let result = match (result, finish) {
+            (Ok(media), Some(finish)) => finished(media, finish).await,
+            (result, _) => result,
+        };
         let described = (resolved.lane.clone(), resolved.model.clone(), resolved.kind.clone());
         let mut revised_if_changed: Option<String> = None;
+        enum RunOutcome {
+            Saved(Vec<Value>),
+            Failed { failure: MediaFailure, saved: Vec<Value> },
+        }
         let outcome = match result {
-            Err(failure) => Err(failure),
-            Ok(media) if media.bytes.is_empty() || media.bytes.len() > MAX_GENERATED_MEDIA_BYTES => {
-                Err(MediaFailure::new("generated media exceeds the media size limit", "MEDIA_RESULT_TOO_LARGE"))
+            Err(failure) => RunOutcome::Failed { failure, saved: Vec::new() },
+            Ok(media) if media.outputs.is_empty() || media.outputs.iter().any(|out| out.bytes.is_empty() || out.bytes.len() > MAX_GENERATED_MEDIA_BYTES) => {
+                RunOutcome::Failed { failure: MediaFailure::new("generated media exceeds the media size limit", "MEDIA_RESULT_TOO_LARGE"), saved: Vec::new() }
             }
             Ok(media) => {
-                let mut meta = Map::new();
+                let mut meta = edit_meta;
                 meta.insert("jobId".into(), json!(id));
+                if reference_count > 0 {
+                    meta.insert("referenceCount".into(), json!(reference_count));
+                }
+                if clip_count > 0 {
+                    meta.insert("clipCount".into(), json!(clip_count));
+                }
                 if !board_id.is_empty() {
                     meta.insert("boardId".into(), json!(board_id));
                 }
@@ -417,37 +732,79 @@ impl MediaJobs {
                     }
                     meta.insert("revisedPrompt".into(), json!(p));
                 }
-                if let Some(d) = media.duration_seconds.filter(|d| *d > 0.0) {
-                    meta.insert("durationSeconds".into(), mixdog_js::json_number(d));
+                // Each result carries its share, so a bundle's results add up to what the generation spent.
+                if let Some(credits) = media.credits {
+                    meta.insert("credits".into(), mixdog_js::json_number(credits as f64 / media.outputs.len() as f64));
                 }
-                let (mime, bytes) = (media.mime, media.bytes);
-                let saved = self
-                    .store
-                    .run(move |store| store.save_asset(&resolved.kind, &resolved.lane, &resolved.model, &prompt, options, &mime, &bytes, meta))
-                    .await
-                    .and_then(|saved| saved)
-                    .map_err(|e| MediaFailure::new(e.to_string(), e.code()));
-                if let (Ok(asset), Some(renditions)) = (&saved, &self.renditions) {
-                    variants::prewarm(self.store.clone(), renditions.clone(), asset["id"].as_str().unwrap_or_default().to_owned(), asset["kind"] == "video");
+                let bundle = media.outputs.len();
+                let mut assets = Vec::with_capacity(bundle);
+                let mut failure = None;
+                for (index, output) in media.outputs.into_iter().enumerate() {
+                    let mut meta = meta.clone();
+                    if bundle > 1 {
+                        meta.insert("outputIndex".into(), json!(index));
+                    }
+                    if let Some(d) = output.duration_seconds.filter(|d| *d > 0.0) {
+                        meta.insert("durationSeconds".into(), mixdog_js::json_number(d));
+                    }
+                    meta.extend(output.meta);
+                    let (resolved, prompt, options) = (resolved.clone(), prompt.clone(), options.clone());
+                    let saved = self
+                        .store
+                        .run(move |store| {
+                            store.save_asset(&resolved.kind, &resolved.lane, &resolved.model, &prompt, options, &output.mime, &output.bytes, meta)
+                        })
+                        .await
+                        .and_then(|saved| saved)
+                        .map_err(|e| MediaFailure::new(e.to_string(), e.code()));
+                    match saved {
+                        Ok(asset) => {
+                            // A sound has no picture to tile.
+                            if let Some(renditions) = self.renditions.as_ref().filter(|_| asset["kind"] != "audio") {
+                                variants::prewarm(
+                                    self.store.clone(),
+                                    renditions.clone(),
+                                    asset["id"].as_str().unwrap_or_default().to_owned(),
+                                    asset["kind"] == "video",
+                                );
+                            }
+                            assets.push(asset);
+                        }
+                        Err(error) => {
+                            failure.get_or_insert(error);
+                        }
+                    }
                 }
-                saved
+                match failure {
+                    None => RunOutcome::Saved(assets),
+                    Some(failure) => RunOutcome::Failed { failure, saved: assets },
+                }
             }
         };
-        self.update(&id, |s| {
+        self.finish(&id, |s| {
             s.insert("endedAt".into(), json!((self.store.marks().now)()));
+            let record_saved = |s: &mut Map<String, Value>, assets: &[Value]| {
+                s.insert("assetId".into(), assets[0]["id"].clone());
+                s.insert("assetIds".into(), Value::Array(assets.iter().map(|asset| asset["id"].clone()).collect()));
+                if let Some(revised) = &revised_if_changed {
+                    s.insert("revisedPrompt".into(), json!(revised));
+                }
+            };
             match outcome {
-                Ok(asset) => {
-                    s.insert("assetId".into(), asset["id"].clone());
-                    if let Some(revised) = revised_if_changed {
-                        s.insert("revisedPrompt".into(), json!(revised));
-                    }
+                RunOutcome::Saved(assets) => {
+                    record_saved(s, &assets);
                     s.insert("progress".into(), json!(100));
                     s.insert("status".into(), json!("done"));
                 }
-                Err(failure) => {
-                    let canceled = cancel.is_cancelled() || failure.code.as_deref() == Some("MEDIA_CANCELED");
+                RunOutcome::Failed { failure, saved } => {
+                    if !saved.is_empty() {
+                        record_saved(s, &saved);
+                    }
+                    let already_submitted = failure.code.as_deref() == Some(dreamina::MEDIA_ALREADY_SUBMITTED);
+                    let canceled = !already_submitted && (cancel.is_cancelled() || failure.code.as_deref() == Some("MEDIA_CANCELED"));
                     s.insert("status".into(), json!(if canceled { "canceled" } else { "failed" }));
-                    let message = if canceled { "canceled".to_owned() } else { mixdog_js::slice_utf16(&failure.message, 500) };
+                    let redacted = dreamina::redact_cli_text(&failure.message);
+                    let message = if canceled { "canceled".to_owned() } else { mixdog_js::slice_utf16(&redacted, 500) };
                     s.insert("error".into(), json!(message));
                     s.insert("errorCode".into(), json!(failure.code));
                     if let Some(resets_at) = failure.resets_at.as_deref().filter(|r| !r.is_empty()) {
@@ -457,14 +814,14 @@ impl MediaJobs {
                         s.insert("imageRefusal".into(), refusal_json(refusal));
                     }
                     if !canceled {
-                        // The snapshot is the only record of a failure and it is swept: keep the reason.
+                        // The snapshot is the only record of a failure and it is swept: keep the redacted reason.
                         mixdog_rt::node_console_error!(
                             "[media] job failed lane={} model={} kind={} code={}: {}",
                             described.0,
                             described.1,
                             described.2,
                             failure.code.as_deref().unwrap_or("none"),
-                            mixdog_js::slice_utf16(&failure.message, 500)
+                            message
                         );
                     }
                 }
@@ -498,17 +855,26 @@ impl MediaJobs {
         self.jobs.lock().unwrap().get(id).map(|j| j.snapshot.clone())
     }
 
+    /// The latest started first; a queued job has no start time, so the table's order decides.
     pub fn list(&self) -> Vec<Value> {
         let mut jobs = self.jobs.lock().unwrap();
         self.sweep(&mut jobs);
-        let mut all: Vec<Value> = jobs.values().map(|j| j.snapshot.clone()).collect();
-        all.sort_by_key(|s| std::cmp::Reverse(s["startedAt"].as_i64().unwrap_or(0)));
-        all
+        jobs.values().rev().map(|j| j.snapshot.clone()).collect()
     }
 
     pub fn cancel(&self, id: &str) -> Value {
-        let jobs = self.jobs.lock().unwrap();
-        let Some(job) = jobs.get(id) else { return json!({"id": id, "canceled": false}) };
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(job) = jobs.get_mut(id) else { return json!({"id": id, "canceled": false}) };
+        if job.launch.take().is_some() {
+            // A queued job never ran: it leaves the line settled.
+            let s = job.snapshot.as_object_mut().expect("snapshot is an object");
+            s.insert("status".into(), json!("canceled"));
+            s.insert("error".into(), json!("canceled"));
+            s.insert("errorCode".into(), json!("MEDIA_CANCELED"));
+            s.insert("endedAt".into(), json!((self.store.marks().now)()));
+            let _ = self.updates.send(JobEvent::Changed(job.snapshot.clone()));
+            return json!({"id": id, "canceled": true});
+        }
         let running = job.snapshot["status"] == "running";
         if running {
             job.cancel.cancel();
@@ -547,7 +913,7 @@ mod tests {
     #[async_trait]
     impl MediaGenerator for Fake {
         async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
-            Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 1, request_model: None })
+            Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 1, request_model: None, controls: Value::Null })
         }
         async fn lanes(&self) -> Value {
             json!([])
@@ -560,7 +926,7 @@ mod tests {
                 _ = self.gate.acquire() => if self.fail {
                     Err(MediaFailure::new("upstream said no", "UPSTREAM"))
                 } else {
-                    Ok(GeneratedMedia { bytes: b"png".to_vec(), mime: "image/png".into(), revised_prompt: None, duration_seconds: None, usage: None })
+                    Ok(GeneratedMedia::single(b"png".to_vec(), "image/png", None, None, None))
                 },
             }
         }
@@ -577,7 +943,7 @@ mod tests {
     async fn settled(jobs: &MediaJobs, id: &str) -> Value {
         loop {
             let s = jobs.get(id).unwrap();
-            if s["status"] != "running" {
+            if s["status"] != "running" && s["status"] != "queued" {
                 return s;
             }
             mixdog_rt::time::sleep(Duration::from_millis(10)).await;
@@ -650,15 +1016,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_active_ceiling_and_prompt_rules_hold() {
+    async fn a_full_lane_queues_its_starts_in_order_while_another_lane_runs() {
+        let (_d, store, jobs, fake) = jobs(false, 1);
+        let mut other_lane = request();
+        other_lane["lane"] = json!("xai");
+        let mut started = Vec::new();
+        for input in [request(), request(), request(), request(), other_lane] {
+            started.push(jobs.start(&input).await.unwrap());
+        }
+        let status: Vec<&str> = started.iter().map(|s| s["status"].as_str().unwrap()).collect();
+        assert_eq!(status, ["running", "queued", "queued", "queued", "running"]);
+        assert_eq!(started[1]["startedAt"], Value::Null);
+        let ids: Vec<String> = started.iter().map(|s| s["id"].as_str().unwrap().to_owned()).collect();
+
+        assert_eq!(jobs.cancel(&ids[3])["canceled"], true);
+        let left = jobs.get(&ids[3]).unwrap();
+        assert_eq!((left["status"].as_str(), left["errorCode"].as_str()), (Some("canceled"), Some("MEDIA_CANCELED")));
+
+        fake.gate.add_permits(1);
+        let mut ended = Vec::new();
+        for id in [&ids[0], &ids[1], &ids[2], &ids[4]] {
+            ended.push(settled(&jobs, id).await);
+        }
+        assert!(ended.iter().all(|s| s["status"] == "done"), "{ended:?}");
+        assert!(ended[1]["startedAt"].as_i64() >= ended[0]["endedAt"].as_i64(), "the second waits for the first: {ended:?}");
+        assert!(ended[2]["startedAt"].as_i64() >= ended[1]["endedAt"].as_i64(), "the third waits for the second: {ended:?}");
+        assert_eq!(store.list_assets(None, None, None, "").unwrap()["assets"].as_array().unwrap().len(), 4, "the canceled one never ran");
+        assert_eq!(jobs.get(&ids[3]).unwrap()["status"], "canceled");
+    }
+
+    #[tokio::test]
+    async fn a_blank_prompt_registers_no_job() {
         let (_d, _s, jobs, _fake) = jobs(false, 1);
-        jobs.start(&request()).await.unwrap();
-        let busy = jobs.start(&request()).await.unwrap_err();
-        assert_eq!(busy.code.as_deref(), Some("MEDIA_TOO_MANY_JOBS"));
         let mut blank = request();
         blank["prompt"] = json!("  ");
         assert_eq!(jobs.start(&blank).await.unwrap_err().code.as_deref(), Some("MEDIA_PROMPT_REQUIRED"));
-        assert_eq!(jobs.list().len(), 1);
+        assert!(jobs.list().is_empty());
     }
 
     /// A generator that answers as scripted at once, and what it was asked.
@@ -671,7 +1064,14 @@ mod tests {
     #[async_trait]
     impl MediaGenerator for Scripted {
         async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
-            Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 1, request_model: self.request_model.clone() })
+            Ok(ResolvedMedia {
+                kind: kind.into(),
+                lane: lane.into(),
+                model: model.into(),
+                max_references: 1,
+                request_model: self.request_model.clone(),
+                controls: Value::Null,
+            })
         }
         async fn resolve_for(&self, lane: &str, kind: &str, model: &str, account: &str) -> Result<ResolvedMedia, MediaFailure> {
             self.asked.lock().unwrap().push(("resolve".into(), account.into(), String::new(), String::new()));
@@ -682,16 +1082,7 @@ mod tests {
         }
         async fn generate(&self, request: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
             self.asked.lock().unwrap().push(("generate".into(), request.account, request.session_id, request.source_type));
-            match &self.outcome {
-                Ok(media) => Ok(GeneratedMedia {
-                    bytes: media.bytes.clone(),
-                    mime: media.mime.clone(),
-                    revised_prompt: media.revised_prompt.clone(),
-                    duration_seconds: media.duration_seconds,
-                    usage: media.usage.clone(),
-                }),
-                Err(failure) => Err(failure.clone()),
-            }
+            self.outcome.clone()
         }
     }
 
@@ -729,7 +1120,28 @@ mod tests {
     }
 
     fn image(usage: Option<Value>) -> GeneratedMedia {
-        GeneratedMedia { bytes: b"png".to_vec(), mime: "image/png".into(), revised_prompt: None, duration_seconds: None, usage }
+        GeneratedMedia::single(b"png".to_vec(), "image/png", None, None, usage)
+    }
+
+    #[tokio::test]
+    async fn every_result_of_a_bundle_is_kept_with_its_share_of_the_credits() {
+        let mut bundle = image(None);
+        bundle.outputs.push(MediaOutput::new(b"second".to_vec(), "image/png", None));
+        bundle.credits = Some(12);
+        let (_d, jobs, _g, _rows) = billed_jobs(Ok(bundle), None);
+        let id = jobs.start(&request()).await.unwrap()["id"].as_str().unwrap().to_owned();
+        let done = settled(&jobs, &id).await;
+        assert_eq!(done["status"], "done");
+        let ids = done["assetIds"].as_array().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(done["assetId"], ids[0]);
+        let listed = jobs.store.list_assets(None, None, None, "").unwrap()["assets"].as_array().unwrap().clone();
+        for asset_id in ids {
+            let asset = listed.iter().find(|asset| asset["id"] == *asset_id).unwrap();
+            assert_eq!((asset["jobId"].as_str(), asset["credits"].as_f64()), (Some(id.as_str()), Some(6.0)));
+        }
+        let order: Vec<_> = ids.iter().map(|asset_id| listed.iter().find(|asset| asset["id"] == *asset_id).unwrap()["outputIndex"].clone()).collect();
+        assert_eq!(order, vec![json!(0), json!(1)]);
     }
 
     #[tokio::test]
@@ -788,12 +1200,82 @@ mod tests {
     #[tokio::test]
     async fn a_result_that_cannot_be_kept_is_still_billed() {
         let mut empty = image(Some(json!({"images": 1})));
-        empty.bytes.clear();
+        empty.outputs[0].bytes.clear();
         let (_d, jobs, _g, rows) = billed_jobs(Ok(empty), None);
         let id = jobs.start(&request()).await.unwrap()["id"].as_str().unwrap().to_owned();
         let done = settled(&jobs, &id).await;
         assert_eq!(done["errorCode"], "MEDIA_RESULT_TOO_LARGE");
         assert_eq!(rows.0.lock().unwrap().len(), 1);
+    }
+
+    /// A generator whose model takes what `controls` names, and the clips each run was given:
+    /// (kind, mime, bytes, from the studio).
+    struct Clipped {
+        controls: Value,
+        got: Mutex<Vec<(String, String, Vec<u8>, bool)>>,
+    }
+
+    #[async_trait]
+    impl MediaGenerator for Clipped {
+        async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+            Ok(ResolvedMedia {
+                kind: kind.into(),
+                lane: lane.into(),
+                model: model.into(),
+                max_references: 1,
+                request_model: None,
+                controls: self.controls.clone(),
+            })
+        }
+        async fn lanes(&self) -> Value {
+            json!([])
+        }
+        async fn generate(&self, request: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+            let clips = request.clips.iter().map(|clip| (clip.kind.to_owned(), clip.mime.clone(), clip.bytes.to_vec(), clip.asset.is_some()));
+            self.got.lock().unwrap().extend(clips);
+            Ok(GeneratedMedia::single(b"mp4".to_vec(), "video/mp4", None, Some(4.0), None))
+        }
+    }
+
+    #[tokio::test]
+    async fn clips_come_from_the_studio_or_a_picked_file_within_what_the_model_takes() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let video = store.save_asset("video", "xai", "m", "p", json!({}), "video/mp4", b"source", Map::new()).unwrap();
+        let picture = store.save_asset("image", "xai", "m", "p", json!({}), "image/png", b"png", Map::new()).unwrap();
+        let run = |controls: Value| {
+            let generator = Arc::new(Clipped { controls, got: Mutex::new(Vec::new()) });
+            (MediaJobs::new(store.clone(), generator.clone(), Some(4)), generator)
+        };
+        let input = |options: Value, clips: Value| json!({"lane": "xai", "kind": "video", "model": "m", "prompt": "make it snow", "options": options, "mediaReferences": clips});
+        let from_studio = json!([{"assetId": video["id"]}]);
+
+        let (jobs, generator) = run(json!({"videoOperations": ["edit", "extend"], "maxAudioReferences": 1}));
+        let id = jobs.start(&input(json!({"videoOperation": "edit"}), from_studio.clone())).await.unwrap()["id"].as_str().unwrap().to_owned();
+        assert_eq!(settled(&jobs, &id).await["status"], "done");
+        let picked = json!([{"base64": base64::engine::general_purpose::STANDARD.encode(b"RIFF"), "mime": "Audio/WAV", "name": "voice.wav"}]);
+        let id = jobs.start(&input(json!({}), picked)).await.unwrap()["id"].as_str().unwrap().to_owned();
+        assert_eq!(settled(&jobs, &id).await["status"], "done");
+        assert_eq!(
+            *generator.got.lock().unwrap(),
+            vec![("video".to_owned(), "video/mp4".to_owned(), b"source".to_vec(), true), ("audio".to_owned(), "audio/wav".to_owned(), b"RIFF".to_vec(), false)]
+        );
+
+        let twice = json!([{"assetId": video["id"]}, {"assetId": video["id"]}]);
+        let refused = [
+            (input(json!({"videoOperation": "edit"}), twice), "A video edit works from exactly one video."),
+            (input(json!({}), from_studio.clone()), "m takes no video references; remove them and try again."),
+            (input(json!({}), json!([{"assetId": "gone"}])), "Nothing was sent. Clip 1 is no longer in the studio."),
+            (input(json!({}), json!([{"assetId": picture["id"]}])), "Nothing was sent. Clip 1 is not a video or an audio clip."),
+            (input(json!({}), json!([{"base64": "AAAA", "mime": "text/plain"}])), "Nothing was sent. Clip 1 is not a video or an audio file."),
+            (input(json!({}), json!({"assetId": video["id"]})), "Nothing was sent. The clips must be given as a list. Fix it and try again."),
+        ];
+        for (request, message) in refused {
+            assert_eq!(jobs.start(&request).await.unwrap_err().message, message);
+        }
+        let (other, _) = run(Value::Null);
+        assert_eq!(other.start(&input(json!({"videoOperation": "extend"}), from_studio)).await.unwrap_err().message, "m cannot extend a video.");
     }
 
     #[tokio::test]
@@ -817,13 +1299,7 @@ mod tests {
         assert_eq!(failed["resetsAt"], "2026-11-26T03:36:00.000Z");
 
         let ok_gen = Arc::new(Scripted {
-            outcome: Ok(GeneratedMedia {
-                bytes: b"png".to_vec(),
-                mime: "image/png".into(),
-                revised_prompt: Some("refined draw".into()),
-                duration_seconds: None,
-                usage: None,
-            }),
+            outcome: Ok(GeneratedMedia::single(b"png".to_vec(), "image/png", Some("refined draw".into()), None, None)),
             request_model: None,
             asked: Mutex::new(Vec::new()),
         });
@@ -837,5 +1313,338 @@ mod tests {
         let by_id = store.find_asset_by_job_or_id(asset_id).unwrap().unwrap();
         assert_eq!(by_job["id"], asset_id);
         assert_eq!(by_id["jobId"], job_id);
+    }
+
+    /// The attachment store as a job's pictures meet it: every inline picture accepted under its digest.
+    struct Vault;
+
+    #[async_trait]
+    impl mixdog_core_api::domain::image_supply::ImageSupply for Vault {
+        async fn inline(&self, base64: &str) -> Result<mixdog_image_egress::Manifest, mixdog_core_api::domain::image_supply::SupplyError> {
+            use base64::Engine as _;
+            use sha2::Digest as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(base64)
+                .map_err(|_| mixdog_core_api::domain::image_supply::SupplyError::NotAnImage("not base64".into()))?;
+            Ok(mixdog_image_egress::Manifest {
+                validator_version: 1,
+                original: sha2::Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect(),
+                name: String::new(),
+                encoded_len: bytes.len() as u64,
+                outcome: mixdog_image_egress::Outcome::Accepted { kind: mixdog_image_egress::ImageKind::Jpeg, width: 1, height: 1, frames: 1, rendition: None },
+            })
+        }
+        async fn stored(&self, _: &str) -> Result<mixdog_image_egress::Manifest, mixdog_core_api::domain::image_supply::SupplyError> {
+            Err(mixdog_core_api::domain::image_supply::SupplyError::Missing)
+        }
+        async fn bytes(
+            &self,
+            _: &mixdog_image_egress::Manifest,
+            _: mixdog_image_egress::Choice,
+        ) -> Result<Arc<[u8]>, mixdog_core_api::domain::image_supply::SupplyError> {
+            Err(mixdog_core_api::domain::image_supply::SupplyError::Missing)
+        }
+    }
+
+    fn png_of(width: u32, height: u32, paint: impl Fn(u32) -> [u8; 4]) -> Vec<u8> {
+        let picture = image::RgbaImage::from_fn(width, height, |x, _| image::Rgba(paint(x)));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(picture).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    }
+
+    /// A model that takes four pictures in two aspect ratios, paints everything blue, and keeps what it was asked.
+    struct Painter {
+        asked: Mutex<Vec<(String, Value, usize)>>,
+    }
+
+    #[async_trait]
+    impl MediaGenerator for Painter {
+        async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+            Ok(ResolvedMedia {
+                kind: kind.into(),
+                lane: lane.into(),
+                model: model.into(),
+                max_references: 4,
+                request_model: None,
+                controls: json!({ "aspectRatio": ["1:1", "16:9"], "maxReferences": 4 }),
+            })
+        }
+        async fn lanes(&self) -> Value {
+            json!([])
+        }
+        async fn generate(&self, request: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+            self.asked.lock().unwrap().push((request.prompt, request.options, request.references.len()));
+            Ok(GeneratedMedia::single(png_of(32, 32, |_| [0, 0, 255, 255]), "image/png", None, None, None))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_area_edit_keeps_the_picture_outside_the_painted_area_and_is_refused_where_the_model_cannot_edit() {
+        use base64::Engine as _;
+        mixdog_core_api::domain::image_supply::install(Arc::new(Vault));
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let painter = Arc::new(Painter { asked: Mutex::new(Vec::new()) });
+        let jobs = MediaJobs::new(store.clone(), painter.clone(), Some(4));
+        let red = png_of(64, 64, |_| [255, 0, 0, 255]);
+        let source = store.save_asset("image", "gemini", "m", "a red square", json!({}), "image/png", &red, Map::new()).unwrap();
+        let left_half = png_of(64, 64, |x| if x < 32 { [255, 255, 255, 255] } else { [0, 0, 0, 0] });
+        let edit = json!({
+            "id": "area", "assetId": source["id"], "instruction": "make it blue",
+            "mask": base64::engine::general_purpose::STANDARD.encode(&left_half),
+        });
+        let input = json!({ "lane": "gemini", "kind": "image", "model": "m", "prompt": "a red square", "edit": edit });
+        let started = jobs.start(&input).await.unwrap();
+        assert_eq!(started["edit"], "area");
+        let done = settled(&jobs, started["id"].as_str().unwrap()).await;
+        assert_eq!(done["status"], "done", "{done}");
+        let (ask, options, pictures) = painter.asked.lock().unwrap()[0].clone();
+        assert!(ask.contains("make it blue"), "{ask}");
+        assert_eq!((options, pictures), (json!({ "aspectRatio": "1:1" }), 2), "the picture and its highlighted copy, framed like it");
+
+        let (saved, bytes) = store.read_original(done["assetId"].as_str().unwrap(), u64::MAX).unwrap().unwrap();
+        assert_eq!(saved["prompt"], "a red square");
+        assert_eq!(saved["edit"], json!({ "id": "area", "assetId": source["id"], "instruction": "make it blue" }));
+        let picture = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(picture.dimensions(), (64, 64));
+        assert_eq!(picture.get_pixel(10, 30), &image::Rgba([0, 0, 255, 255]), "painted, so the model's");
+        assert_eq!(picture.get_pixel(54, 30), &image::Rgba([255, 0, 0, 255]), "not painted, so as it was");
+
+        let mut cutout = input.clone();
+        cutout["edit"] = json!({ "id": "cutout", "assetId": source["id"] });
+        assert_eq!(jobs.start(&cutout).await.unwrap_err().code.as_deref(), Some("MEDIA_OPTION_UNSUPPORTED"), "this model has no transparent background");
+    }
+
+    #[tokio::test]
+    async fn saved_assets_record_reference_and_clip_counts_for_non_edit_runs() {
+        use base64::Engine as _;
+        mixdog_core_api::domain::image_supply::install(Arc::new(Vault));
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let painter = Arc::new(Painter { asked: Mutex::new(Vec::new()) });
+        let jobs = MediaJobs::new(store.clone(), painter, Some(4));
+
+        // Text-only run omits both counts (matches pre-change assets).
+        let text_only = jobs.start(&json!({ "lane": "gemini", "kind": "image", "model": "m", "prompt": "a tree" })).await.unwrap();
+        let done = settled(&jobs, text_only["id"].as_str().unwrap()).await;
+        let saved = store.find_asset_by_job_or_id(done["assetId"].as_str().unwrap()).unwrap().unwrap();
+        assert!(saved.get("referenceCount").is_none());
+        assert!(saved.get("clipCount").is_none());
+
+        // Run with two reference pictures records referenceCount: 2 and omits clipCount.
+        let pic = base64::engine::general_purpose::STANDARD.encode(png_of(8, 8, |_| [255, 0, 0, 255]));
+        let with_refs = jobs
+            .start(&json!({
+                "lane": "gemini",
+                "kind": "image",
+                "model": "m",
+                "prompt": "merge these",
+                "references": [
+                    { "base64": pic, "mime": "image/png" },
+                    { "base64": pic, "mime": "image/png" }
+                ]
+            }))
+            .await
+            .unwrap();
+        let done = settled(&jobs, with_refs["id"].as_str().unwrap()).await;
+        let saved = store.find_asset_by_job_or_id(done["assetId"].as_str().unwrap()).unwrap().unwrap();
+        assert_eq!(saved["referenceCount"], 2);
+        assert!(saved.get("clipCount").is_none());
+
+        // Run with clips records clipCount and omits referenceCount.
+        let clip_gen = Arc::new(Clipped { controls: json!({ "maxAudioReferences": 2 }), got: Mutex::new(Vec::new()) });
+        let clip_jobs = MediaJobs::new(store.clone(), clip_gen, Some(4));
+        let audio = base64::engine::general_purpose::STANDARD.encode(b"RIFF");
+        let with_clips = clip_jobs
+            .start(&json!({
+                "lane": "xai",
+                "kind": "video",
+                "model": "m",
+                "prompt": "dance to beat",
+                "mediaReferences": [
+                    { "base64": audio, "mime": "audio/wav", "name": "a.wav" },
+                    { "base64": audio, "mime": "audio/wav", "name": "b.wav" }
+                ]
+            }))
+            .await
+            .unwrap();
+        let done = settled(&clip_jobs, with_clips["id"].as_str().unwrap()).await;
+        let saved = store.find_asset_by_job_or_id(done["assetId"].as_str().unwrap()).unwrap().unwrap();
+        assert!(saved.get("referenceCount").is_none());
+        assert_eq!(saved["clipCount"], 2);
+
+        // An image edit prepares synthetic reference pictures internally; it must not record referenceCount.
+        let source = store.save_asset("image", "gemini", "m", "red", json!({}), "image/png", &png_of(32, 32, |_| [255, 0, 0, 255]), Map::new()).unwrap();
+        let edited = jobs
+            .start(&json!({
+                "lane": "gemini",
+                "kind": "image",
+                "model": "m",
+                "prompt": "red",
+                "edit": { "id": "retouch", "assetId": source["id"], "instruction": "make it brighter" }
+            }))
+            .await
+            .unwrap();
+        let done = settled(&jobs, edited["id"].as_str().unwrap()).await;
+        let saved = store.find_asset_by_job_or_id(done["assetId"].as_str().unwrap()).unwrap().unwrap();
+        assert!(saved.get("referenceCount").is_none());
+        assert!(saved.get("clipCount").is_none());
+    }
+
+    #[tokio::test]
+    async fn start_refuses_over_limit_quote_before_queuing_and_price_maps_deferred_to_null() {
+        struct PricedGen {
+            response: Mutex<Result<Option<i64>, MediaFailure>>,
+        }
+        #[async_trait]
+        impl MediaGenerator for PricedGen {
+            async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+                Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 1, request_model: None, controls: json!({}) })
+            }
+            async fn generate(&self, _req: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                Ok(GeneratedMedia::single(vec![1, 2, 3], "image/png", None, None, None))
+            }
+            async fn price(&self, req: PriceRequest) -> Result<Option<i64>, MediaFailure> {
+                let enforced = req.options.get(dreamina::ENFORCE_CREDIT_LIMIT_OPTION).and_then(Value::as_bool).unwrap_or(false);
+                if enforced {
+                    return Err(MediaFailure::new("over credit limit", "MEDIA_CREDIT_LIMIT"));
+                }
+                self.response.lock().unwrap().clone()
+            }
+            async fn lanes(&self) -> Value {
+                json!([])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let generator = Arc::new(PricedGen { response: Mutex::new(Err(MediaFailure::new("deferred", dreamina::MEDIA_PRICE_DEFERRED))) });
+        let jobs = MediaJobs::new(store, generator, Some(1));
+
+        // Preview price maps MEDIA_PRICE_DEFERRED to { credits: null }.
+        let preview = jobs.price(&json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat" })).await.unwrap();
+        assert_eq!(preview, json!({ "credits": null }));
+        let mut flagged = json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat", "options": {} });
+        flagged["options"][dreamina::ENFORCE_CREDIT_LIMIT_OPTION] = json!(true);
+        assert_eq!(jobs.price(&flagged).await.unwrap(), json!({ "credits": null }), "a preview is never quoted as a start, whatever its options carry");
+
+        // start() refuses over-limit before queuing or inserting any job.
+        let err = jobs.start(&json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat" })).await.unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("MEDIA_CREDIT_LIMIT"));
+        assert!(jobs.list().is_empty(), "over-limit start must not queue or insert a job");
+    }
+
+    #[tokio::test]
+    async fn paid_submission_cancel_is_failed_and_error_is_redacted() {
+        /// Holds the run until it is canceled, then answers as Dreamina does once it took a paid submission.
+        struct SubmittedGen(Arc<tokio::sync::Notify>);
+        #[async_trait]
+        impl MediaGenerator for SubmittedGen {
+            async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+                Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 0, request_model: None, controls: json!({}) })
+            }
+            async fn generate(&self, req: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                self.0.notify_one();
+                req.cancel.cancelled().await;
+                Err(MediaFailure::new(
+                    "already submitted --credit-token=tok_secret_123 https://dreamina.example/auth/device?code=ZZZ",
+                    dreamina::MEDIA_ALREADY_SUBMITTED,
+                ))
+            }
+            async fn lanes(&self) -> Value {
+                json!([])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let submitted = Arc::new(tokio::sync::Notify::new());
+        let jobs = MediaJobs::new(store, Arc::new(SubmittedGen(submitted.clone())), Some(1));
+        let started = jobs.start(&json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "cat" })).await.unwrap();
+        let id = started["id"].as_str().unwrap();
+        submitted.notified().await;
+        jobs.cancel(id);
+        let done = settled(&jobs, id).await;
+        assert_eq!(done["status"], "failed", "paid submission must not be reported as canceled: {done}");
+        assert_eq!(done["errorCode"], dreamina::MEDIA_ALREADY_SUBMITTED);
+        let err_text = done["error"].as_str().unwrap();
+        assert!(!err_text.contains("tok_secret_123") && !err_text.contains("ZZZ"), "error must be redacted: {err_text}");
+    }
+
+    #[tokio::test]
+    async fn partial_batch_save_keeps_and_reports_saved_asset_ids() {
+        struct TwoOutputs;
+        #[async_trait]
+        impl MediaGenerator for TwoOutputs {
+            async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+                Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 0, request_model: None, controls: json!({}) })
+            }
+            async fn generate(&self, _req: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                // Output 1 is valid; output 2 has an unsupported/bad mime or triggers save failure only if store fails.
+                Ok(GeneratedMedia {
+                    outputs: vec![MediaOutput::new(vec![1, 2, 3], "image/png", None), MediaOutput::new(vec![4, 5, 6], "image/png", None)],
+                    revised_prompt: None,
+                    usage: None,
+                    credits: Some(12),
+                })
+            }
+            async fn lanes(&self) -> Value {
+                json!([])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Force asset #2 to fail by pre-creating a directory at its original file path using deterministic IDs.
+        let seq = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let next_id = {
+            let seq = seq.clone();
+            Arc::new(move || {
+                let n = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                format!("id-{n}")
+            })
+        };
+        let marks = super::super::store::Marks { now: Arc::new(|| 1_000), id: next_id };
+        let store = Arc::new(MediaStore::with_marks(dir.path(), mixdog_rt::testing::tokens().durability_io, marks));
+        // id-0 = job id, id-1 = first asset (succeeds), id-2 = second asset (blocked by non-empty dir at target file path).
+        let date = mixdog_js::time::local_fields(1_000.0).unwrap();
+        let date_dir = format!("{}-{:02}-{:02}", date.year, date.month, date.day);
+        let blocker = dir.path().join("media/assets/images/dreamina/m").join(date_dir).join("id-2.png");
+        std::fs::create_dir_all(&blocker).unwrap();
+        std::fs::write(blocker.join("keep"), b"block").unwrap();
+
+        let jobs = MediaJobs::new(store.clone(), Arc::new(TwoOutputs), Some(1));
+        let started = jobs.start(&json!({ "lane": "dreamina", "kind": "image", "model": "m", "prompt": "two cats" })).await.unwrap();
+        let done = settled(&jobs, started["id"].as_str().unwrap()).await;
+        assert_eq!(done["status"], "failed", "{done}");
+        assert_eq!(done["assetId"], "id-1", "saved assetId must be preserved: {done}");
+        assert_eq!(done["assetIds"], json!(["id-1"]), "saved assetIds must be reported: {done}");
+        assert!(store.find_asset_by_job_or_id("id-1").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn job_events_publish_queued_before_running_in_table_mutation_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let fake = Arc::new(Fake { gate: tokio::sync::Semaphore::new(0), fail: false });
+        let jobs = MediaJobs::new(store, fake.clone(), Some(1));
+        let mut rx = jobs.subscribe();
+        let first = jobs.start(&json!({ "lane": "xai", "kind": "image", "model": "m", "prompt": "first" })).await.unwrap();
+        let second = jobs.start(&json!({ "lane": "xai", "kind": "image", "model": "m", "prompt": "second" })).await.unwrap();
+        let second_id = second["id"].as_str().unwrap().to_owned();
+        assert_eq!(second["status"], "queued");
+        fake.gate.add_permits(2);
+        let _ = settled(&jobs, first["id"].as_str().unwrap()).await;
+        let _ = settled(&jobs, &second_id).await;
+        drop(gate);
+        let mut statuses = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let JobEvent::Changed(snap) = ev
+                && snap["id"] == second_id
+            {
+                statuses.push(snap["status"].as_str().unwrap().to_owned());
+            }
+        }
+        let queued_pos = statuses.iter().position(|s| s == "queued").expect("queued event");
+        let running_pos = statuses.iter().position(|s| s == "running").expect("running event");
+        assert!(queued_pos < running_pos, "queued must precede running in broadcast order: {statuses:?}");
     }
 }

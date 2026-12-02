@@ -1809,10 +1809,10 @@ html[data-mixdog-mobile-tabs] .studio-detail-nav {
   height: var(--mx-touch-main);
   opacity: 1;
 }
-html[data-mixdog-mobile-tabs] :is(.studio-detail-actions > button, .studio-detail-more > button) {
+html[data-mixdog-mobile-tabs] .studio-detail-actions > button {
   min-height: var(--mx-touch-main);
 }
-html[data-mixdog-mobile-tabs] :is(.studio-detail-block-head button, .studio-detail-menu > button) {
+html[data-mixdog-mobile-tabs] .studio-detail-block-head button {
   min-height: var(--mx-touch-row-main);
 }
 
@@ -1880,7 +1880,7 @@ html[data-mixdog-mobile-tabs]
   width: var(--mx-touch-glyph);
   height: var(--mx-touch-glyph);
 }
-html[data-mixdog-mobile-tabs] :is(.studio-detail-actions > button, .studio-detail-more > button) > svg {
+html[data-mixdog-mobile-tabs] .studio-detail-actions > button > svg {
   width: var(--mx-touch-row-glyph-main);
   height: var(--mx-touch-row-glyph-main);
 }

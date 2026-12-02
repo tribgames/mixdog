@@ -14,6 +14,12 @@ pub mod catalog_fetch;
 pub mod catalog_http;
 pub mod codex_image;
 pub mod download;
+pub mod dreamina;
+#[cfg(test)]
+mod dreamina_tests;
+pub mod edits;
+pub mod gateway_video;
+pub mod gemini_audio;
 pub mod gemini_image;
 pub mod gemini_video;
 pub mod generator;
@@ -45,6 +51,7 @@ pub use acp_image::{
 };
 pub use catalog_fetch::{Auth, CatalogHttp, FetchError, FileCatalogCache, HttpFailure, HttpReply, fetch_media_model_rows, media_catalog_timeout};
 pub use catalog_http::RoutedCatalogHttp;
+pub use dreamina::{DREAMINA_LANE, Dreamina, DreaminaCli, ProcessCli};
 pub use generator::{GeneratorParts, StudioGenerator, TokioPacer, ledger_account_of};
 pub use jobs::{GeneratedMedia, GenerationRequest, MediaFailure, MediaGenerator, MediaJobs, Reference, ResolvedMedia};
 pub use ledger::{MediaUsageCall, MediaUsageLedger, QueuedLedger};

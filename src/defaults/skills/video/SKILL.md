@@ -28,10 +28,10 @@ Use `media` for short video clips; read before first call. Tool schema and `list
 
 ## 2. Call order
 
-1. `media action:'list' kind:'video'` once per session: signed-in lanes, models, `default` (`lane`, `model`, `laneSource`: `pinned`/`remembered`/`first`, `controls` for bare generate). Add `model:` only for another model's controls; pass a control only if listed.
+1. `media action:'list' kind:'video'` once per session: signed-in lanes, models, `default` (`lane`, `model`, `laneSource`: `pinned`/`remembered`/`first`, `controls` for bare generate). Add `model:` only for another model's controls; set an `options` key only when its control is listed (same name, singular: `referenceModes` → `referenceMode`, `videoOperations` → `videoOperation`, `durationRange` → `duration`; `voices` takes voice ids). With no way named, the run takes the way that takes every picture and clip given.
 2. **Hard rule — source priority**: user-named source → pass `lane` (and `model`) from `list`; if unsigned, say so instead of swapping. `model` alone uses pinned lane if it lists it, else sole lane listing it (else pass `lane`). Otherwise omit `lane`/`model`: runtime uses `pinned` (never falls back), else `remembered`, else ChatGPT video lane, else first signed-in lane. Override for capability only when needed (references, duration).
 3. Read `references/prompting.md` before writing the prompt.
-4. `media action:'generate' kind:'video', prompt, path, aspect, duration, resolution, references, wait:true` (`wait:false` only if background work requested or independent work remains). Returns `output`, `mime`, `lane`, `model`, `laneSource` (`requested` = explicit `lane` or unique `model`, `pinned`, `remembered`, `first`), `options` (input prompt not echoed). Mismatched extension auto-adjusts (`output` is final). Wait timeout returns `ok:true`, `status:'running'`, `nextAction` (`job`, `path`).
+4. `media action:'generate' kind:'video', prompt, path, options:{aspectRatio, duration, resolution}, references, wait:true` (`wait:false` only if background work requested or independent work remains). Returns `output`, `mime`, `lane`, `model`, `laneSource` (`requested` = explicit `lane` or unique `model`, `pinned`, `remembered`, `first`), `options` (input prompt not echoed). Mismatched extension auto-adjusts (`output` is final). Wait timeout returns `ok:true`, `status:'running'`, `nextAction` (`job`, `path`).
 5. Background/resumed job: poll `media action:'status' job:<id> path:<file>` (or `assetId:<id>`, or expired `job` with saved asset) at spaced intervals; `done` writes the file. Running is pending, not done or failed — never regenerate or tight-loop; `cancel` only if user moves on.
 6. **Hard rule — inspect before use**: frame-sample or play `output`; verify opening frame, intended change, ending frame, and no unwanted text/logos/subjects.
 7. Also saved as Studio `assetId`; `output` is the working copy.
@@ -40,10 +40,11 @@ Use `media` for short video clips; read before first call. Tool schema and `list
 
 Write an active shot in labeled lines, never keywords or JSON. Normalize detailed prompts without adding; add only shot/camera/concrete environment to generic ones — never extra people, props, brands, or beats. Exclusions: `no text, no logos, no watermarks` (`no faces` only for copy fields or on request).
 
-- `aspect` from destination (`9:16` feed/story, `16:9` embed/deck, `1:1` tile), listed value; first still matches.
+- `aspectRatio` from destination (`9:16` feed/story, `16:9` embed/deck, `1:1` tile), listed value; first still matches.
 - `duration`: fits beats and model range (multiple references often shorten max duration — check controls first).
 - `resolution`: lowest listed for motion/pacing drafts, highest for delivery.
-- `references:` paths (cap `maxReferences`): user's, `image` skill still, or prior frame — never downloaded third-party images. Index + role; identity first.
+- `references:` paths or `{assetId}` gallery pictures (cap `maxReferences`): user's, `image` skill still, or prior frame — never downloaded third-party images. Index + role; identity first.
+- Ways when listed: `referenceMode` (`first_last_frame` pins `references` in order: first, keyframes, last) or `videoOperation` (`edit`/`extend` the one video in `clips`, a path or `{assetId}`). Dreamina reworks (`list` `reworks`) take their source video in `clips`.
 
 ## 4. Saving, reporting, provenance
 
@@ -53,7 +54,7 @@ Write an active shot in labeled lines, never keywords or JSON. Normalize detaile
 
 ## 5. Failure and cost
 
-Pre-start errors return `lanes`/`available`: pick or stop. Post-start failures return `job`, `code`, and optional `resetsAt`/`imageRefusal` (`MEDIA_USAGE_LIMIT`: report `resetsAt`; `MEDIA_PROMPT_TOO_LONG`: >8,000 chars). Video is expensive: one call per job, low-res drafts, no speculative variants.
+Pre-start errors return `lanes`/`available`: pick or stop. Post-start failures return `job`, `code`, and optional `resetsAt`/`imageRefusal` (`MEDIA_USAGE_LIMIT`: report `resetsAt`; `MEDIA_PROMPT_TOO_LONG`: >8,000 chars). Video is expensive: one call per job, low-res drafts, no speculative variants; `price` quotes a run's credits before it starts where the lane names them.
 
 ## Resources
 

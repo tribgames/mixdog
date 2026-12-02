@@ -31,7 +31,7 @@ pub struct MediaDefaultSetup {
 }
 
 /// `MEDIA_KINDS`.
-const KINDS: [&str; 2] = ["image", "video"];
+const KINDS: [&str; 3] = ["image", "video", "audio"];
 
 fn failed(message: impl Into<String>) -> PortError {
     PortError::Failed { capability: "setup".into(), message: message.into() }

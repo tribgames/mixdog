@@ -216,6 +216,7 @@ export const ACTION_NAMESPACES = Object.freeze({
     'getMediaDefault',
     'getMediaJob',
     'getMediaPins',
+    'getMediaPrice',
     'listMediaAssets',
     'listMediaBoards',
     'listMediaLanes',
@@ -234,6 +235,8 @@ export const ACTION_NAMESPACES = Object.freeze({
     'cacheMediaThumbnail',
     'openMediaAsset',
     'openMediaFolder',
+    'getDreaminaConnector',
+    'setDreaminaConnector',
   ],
   mcp: [
     'getMcpServerConfig',

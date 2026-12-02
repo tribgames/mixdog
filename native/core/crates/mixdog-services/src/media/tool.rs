@@ -4,6 +4,7 @@
 //! [`ToolService`] behind `ServiceTool::media`; the graph it talks to is the [`MediaGraph`] seam
 //! (Node's injectable `deps`), [`StudioGraph`] over `MediaJobs` and `MediaStore` in production.
 
+use std::cmp::Reverse;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
@@ -21,12 +22,28 @@ use mixdog_tools::orch::util::PortError;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::jobs::{MAX_REFERENCE_BYTES, MediaFailure, MediaJobs};
+use super::dreamina::{self, DREAMINA_LANE, Dreamina};
+use super::jobs::{MAX_GENERATED_MEDIA_BYTES, MAX_REFERENCE_BYTES, MediaFailure, MediaJobs};
 use super::lanes::MEDIA_KINDS;
 use super::store::MediaStore;
 use crate::lane::{in_lane, io_in_lane, on_lane};
 
-pub const MEDIA_ACTIONS: [&str; 4] = ["list", "generate", "status", "cancel"];
+pub const MEDIA_ACTIONS: [&str; 14] = [
+    "list",
+    "generate",
+    "price",
+    "status",
+    "cancel",
+    "jobs",
+    "assets",
+    "delete_assets",
+    "boards",
+    "create_board",
+    "rename_board",
+    "delete_board",
+    "set_board",
+    "dreamina",
+];
 const DEFAULT_LANE: &str = "openai-oauth";
 
 /// What the tool reads of the media graph: Node's `deps` (`lanes`, `jobs`, `store`, `defaults`,
@@ -56,6 +73,40 @@ pub trait MediaGraph: Send + Sync {
         let _ = id;
         None
     }
+    /// Every asset the job `job` saved, in the order it made them; none for a job that saved nothing.
+    async fn job_assets(&self, job: &str) -> Vec<Value>;
+    /// `getMediaPrice(input)`: `{ credits }`, null when the lane names no price before it runs.
+    async fn price(&self, input: &Value) -> Result<Value, MediaFailure>;
+    /// The job table, the latest started first.
+    fn jobs(&self) -> Vec<Value>;
+    /// One call of the Studio gallery: a page of it, a deletion, or its boards.
+    async fn gallery(&self, call: GalleryCall) -> Result<Value, String>;
+    /// `getDreaminaConnector()`; `None` where this host has no Dreamina connector.
+    async fn dreamina(&self) -> Option<Value>;
+}
+
+/// A call of the Studio gallery, as the store answers `listMediaAssets`, `deleteMediaAssets` and the board methods.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GalleryCall {
+    Assets {
+        kind: Option<String>,
+        board: String,
+        limit: Option<f64>,
+        offset: Option<f64>,
+    },
+    Delete(Vec<String>),
+    Boards,
+    CreateBoard(String),
+    RenameBoard {
+        id: String,
+        name: String,
+    },
+    DeleteBoard(String),
+    /// `None` takes the assets off any board.
+    SetBoard {
+        ids: Vec<String>,
+        board: Option<String>,
+    },
 }
 
 /// The provider-account scope of a pinned lane (`provider-auth-binding.mjs`
@@ -73,6 +124,8 @@ pub struct StudioGraph {
     pub store: Arc<MediaStore>,
     /// `None`: a pinned account is not applied (Node's `mediaLaneAccountProvider?.()` absent).
     pub accounts: Option<Arc<dyn PinnedAccounts>>,
+    /// The connector whose status `dreamina` reads; `None` where the host has none.
+    pub dreamina: Option<Arc<Dreamina>>,
 }
 
 #[async_trait]
@@ -120,6 +173,39 @@ impl MediaGraph for StudioGraph {
     async fn asset_for(&self, id: &str) -> Option<Value> {
         let id = id.to_owned();
         self.store.run(move |store| store.find_asset_by_job_or_id(&id)).await.ok()?.ok()?
+    }
+
+    async fn job_assets(&self, job: &str) -> Vec<Value> {
+        let job = job.to_owned();
+        self.store.run(move |store| store.assets_of_job(&job)).await.ok().and_then(Result::ok).unwrap_or_default()
+    }
+
+    async fn price(&self, input: &Value) -> Result<Value, MediaFailure> {
+        self.jobs.price(input).await
+    }
+
+    fn jobs(&self) -> Vec<Value> {
+        self.jobs.list()
+    }
+
+    async fn gallery(&self, call: GalleryCall) -> Result<Value, String> {
+        let answer = self
+            .store
+            .run(move |store| match call {
+                GalleryCall::Assets { kind, board, limit, offset } => store.list_assets(limit, offset, kind.as_deref(), &board),
+                GalleryCall::Delete(ids) => store.delete_assets(&json!({ "ids": ids })),
+                GalleryCall::Boards => store.list_boards(),
+                GalleryCall::CreateBoard(name) => store.create_board(Some(&json!(name))),
+                GalleryCall::RenameBoard { id, name } => store.rename_board(Some(&json!(id)), Some(&json!(name))),
+                GalleryCall::DeleteBoard(id) => store.delete_board(Some(&json!(id))),
+                GalleryCall::SetBoard { ids, board } => store.set_asset_board(&json!(ids), &json!(board)),
+            })
+            .await;
+        answer.and_then(|answer| answer).map_err(|error| error.to_string())
+    }
+
+    async fn dreamina(&self) -> Option<Value> {
+        Some(self.dreamina.as_ref()?.status().await)
     }
 }
 
@@ -201,9 +287,9 @@ pub(super) fn namespaced(path: &Path) -> PathBuf {
 }
 
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
-fn read_file(lane: &mixdog_rt::InLane<DurabilityIo>, path: &Path) -> std::io::Result<Vec<u8>> {
+fn read_file(lane: &mixdog_rt::InLane<DurabilityIo>, path: &Path, most: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    mixdog_fsio::File::open(lane, namespaced(path))?.take(MAX_REFERENCE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    mixdog_fsio::File::open(lane, namespaced(path))?.take(most as u64 + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -232,16 +318,34 @@ fn detect_media_format(lane: &mixdog_rt::InLane<DurabilityIo>, path: &Path) -> (
             return (Some(".webp"), Some("image/webp"));
         }
         if n >= 8 && &header[4..8] == b"ftyp" {
-            return (Some(".mp4"), Some("video/mp4"));
+            // One container holds mp4, mov and m4a alike: the store names its file by the type it saved.
+            return type_of_extension(extname(&path.to_string_lossy()))
+                .filter(|(ext, _)| matches!(*ext, ".mp4" | ".mov" | ".m4a" | ".m4v"))
+                .map_or((Some(".mp4"), Some("video/mp4")), |(ext, mime)| (Some(ext), Some(mime)));
         }
     }
-    match extname(&path.to_string_lossy()).to_ascii_lowercase().as_str() {
-        ".png" => (Some(".png"), Some("image/png")),
-        ".jpg" | ".jpeg" => (Some(".jpg"), Some("image/jpeg")),
-        ".webp" => (Some(".webp"), Some("image/webp")),
-        ".mp4" => (Some(".mp4"), Some("video/mp4")),
-        _ => (None, None),
-    }
+    type_of_extension(extname(&path.to_string_lossy())).map_or((None, None), |(ext, mime)| (Some(ext), Some(mime)))
+}
+
+/// The extension and type a media file's extension names, as the store names its files by their type.
+fn type_of_extension(ext: &str) -> Option<(&'static str, &'static str)> {
+    Some(match ext.to_ascii_lowercase().as_str() {
+        ".png" => (".png", "image/png"),
+        ".jpg" | ".jpeg" => (".jpg", "image/jpeg"),
+        ".webp" => (".webp", "image/webp"),
+        ".gif" => (".gif", "image/gif"),
+        ".mp4" => (".mp4", "video/mp4"),
+        ".m4v" => (".m4v", "video/x-m4v"),
+        ".mov" => (".mov", "video/quicktime"),
+        ".webm" => (".webm", "video/webm"),
+        ".mp3" => (".mp3", "audio/mpeg"),
+        ".wav" => (".wav", "audio/wav"),
+        ".m4a" => (".m4a", "audio/mp4"),
+        ".aac" => (".aac", "audio/aac"),
+        ".ogg" => (".ogg", "audio/ogg"),
+        ".flac" => (".flac", "audio/flac"),
+        _ => return None,
+    })
 }
 
 fn ext_matches_real(target_ext: &str, real_ext: &str) -> bool {
@@ -374,7 +478,7 @@ fn models_of<'a>(lane: &'a Value, kind: &str) -> &'a [Value] {
 fn model_controls(lane: &Value, kind: &str, model_id: &str) -> Option<Value> {
     let entry = models_of(lane, kind).iter().find(|model| model.get("id").and_then(Value::as_str) == Some(model_id))?;
     let mut out = Map::new();
-    for key in ["id", "label", "controls"] {
+    for key in ["id", "label", "controls", "edits"] {
         if let Some(value) = entry.get(key) {
             out.insert(key.into(), value.clone());
         }
@@ -472,10 +576,15 @@ fn list_media_catalog(lanes: &[Value], kind: &str, model: &str, pin: Option<&Val
         let lanes_out: Vec<Value> = rows
             .iter()
             .map(|lane| {
-                json!({
+                let mut row = json!({
                     "id": lane["id"], "label": lane["label"], "defaultModel": lane[kind]["defaultModel"],
                     "models": models_of(lane, kind).iter().map(|entry| entry["id"].clone()).collect::<Vec<_>>(),
-                })
+                });
+                let reworks = if text(lane, "id") == DREAMINA_LANE { dreamina::edit_offers(kind) } else { Vec::new() };
+                if !reworks.is_empty() {
+                    row["reworks"] = Value::Array(reworks);
+                }
+                row
             })
             .collect();
         out.insert("lanes".into(), Value::Array(lanes_out));
@@ -506,7 +615,8 @@ fn list_media_catalog(lanes: &[Value], kind: &str, model: &str, pin: Option<&Val
 }
 
 /// `pickLane`: the requested lane, else the one the user last chose for this kind, else the
-/// signed-in ChatGPT-subscription lane, else the first signed-in lane.
+/// signed-in ChatGPT-subscription lane, else the first signed-in lane. Implicit selection never
+/// routes to Dreamina.
 fn pick_lane<'a>(lanes: &'a [Value], kind: &str, requested: &str, remembered: Option<&Value>) -> Done<(&'a Value, &'static str)> {
     let available: Vec<&Value> = lanes.iter().filter(|lane| truthy(lane.get("authenticated")) && includes_kind(lane, kind)).collect();
     let catalog = || Value::Array(available.iter().map(|lane| compact_lane(lane)).collect());
@@ -529,7 +639,8 @@ fn pick_lane<'a>(lanes: &'a [Value], kind: &str, requested: &str, remembered: Op
             None => Err(ToolFailure::new(format!("lane \"{requested}\" is not signed in or does not generate {kind}")).with("lanes", catalog())),
         };
     }
-    if available.is_empty() {
+    let implicit: Vec<&Value> = available.iter().copied().filter(|lane| lane.get("id").and_then(Value::as_str) != Some(DREAMINA_LANE)).collect();
+    if implicit.is_empty() {
         let failures: Vec<String> = lanes.iter().filter(|lane| truthy(lane.get("catalogError"))).map(|lane| text(lane, "catalogError")).collect();
         if !failures.is_empty() {
             return Err(ToolFailure::new(failures.join("\n")).with("lanes", json!([])));
@@ -537,11 +648,11 @@ fn pick_lane<'a>(lanes: &'a [Value], kind: &str, requested: &str, remembered: Op
         return Err(ToolFailure::new(format!("No signed-in lane generates {kind} (Settings → Providers). Use user-supplied files or continue without media."))
             .with("lanes", json!([])));
     }
-    let remembered_lane = remembered.filter(|r| truthy(r.get("lane"))).and_then(|r| available.iter().copied().find(|entry| entry.get("id") == r.get("lane")));
+    let remembered_lane = remembered.filter(|r| truthy(r.get("lane"))).and_then(|r| implicit.iter().copied().find(|entry| entry.get("id") == r.get("lane")));
     if let Some(lane) = remembered_lane {
         return Ok((lane, "remembered"));
     }
-    let lane = available.iter().copied().find(|entry| entry.get("id").and_then(Value::as_str) == Some(DEFAULT_LANE)).or(available.first().copied());
+    let lane = implicit.iter().copied().find(|entry| entry.get("id").and_then(Value::as_str) == Some(DEFAULT_LANE)).or(implicit.first().copied());
     Ok((lane.expect("a lane is available"), "first"))
 }
 
@@ -567,63 +678,344 @@ fn validate_choice(controls: &Value, key: &str, value: &str, label: &str) -> Don
     Err(ToolFailure::new(format!("{label} \"{value}\" is not supported by this model{hint}")))
 }
 
-/// The tool's placement vocabulary (`aspect`, `resolution`, `duration`, `quality`,
-/// `background`) as the lane's own options, validated against the model's controls.
-struct Placement<'a> {
-    aspect: &'a str,
-    resolution: &'a str,
-    duration: Option<&'a Value>,
-    quality: &'a str,
-    background: &'a str,
+/// Each choice an option names: its key, and the control listing the values the model takes.
+const CHOICES: [(&str, &str); 11] = [
+    ("aspectRatio", "aspectRatio"),
+    ("resolution", "resolution"),
+    ("size", "size"),
+    ("quality", "quality"),
+    ("background", "background"),
+    ("thinking", "thinking"),
+    ("audio", "audio"),
+    ("format", "format"),
+    ("search", "search"),
+    ("referenceMode", "referenceModes"),
+    ("videoOperation", "videoOperations"),
+];
+
+/// The options beside the choices: speech's voice or a video's voices, how many results, a GIF's frames, the seconds,
+/// and a rework's frame rate.
+const SETTINGS: [&str; 6] = ["voice", "voices", "count", "frames", "duration", "fps"];
+
+fn whole_within(value: f64, low: f64, high: f64) -> bool {
+    value.fract() == 0.0 && value >= low && value <= high
 }
 
-fn build_options(lane_id: &str, kind: &str, controls: &Value, p: &Placement<'_>) -> Done<Value> {
+/// A count a control names, when the model names one.
+fn control_count(controls: &Value, key: &str) -> Option<usize> {
+    controls.get(key).filter(|value| !value.is_null()).map(|value| to_number(value).max(0.0) as usize)
+}
+
+/// The `[low, high]` range a control names.
+fn control_range(value: Option<&Value>) -> Option<(f64, f64)> {
+    value.and_then(Value::as_array).filter(|range| range.len() == 2).map(|range| (to_number(&range[0]), to_number(&range[1])))
+}
+
+/// `range` narrowed to `limit` where the two overlap, else `limit` (Studio's `tighterRange`).
+fn tighter(range: Option<(f64, f64)>, limit: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    match (range, limit) {
+        (range, None) => range,
+        (None, limit) => limit,
+        (Some((low, high)), Some((floor, ceiling))) => {
+            let (low, high) = (low.max(floor), high.min(ceiling));
+            Some(if low <= high { (low, high) } else { (floor, ceiling) })
+        }
+    }
+}
+
+/// Whether `way` reworks one video (an edit or an extension) rather than reading pictures.
+fn reworks_video(controls: &Value, way: &str) -> bool {
+    allowed(controls, "videoOperations").is_some_and(|operations| includes_value(operations, way))
+}
+
+/// What a run takes in its way (Studio's `studioWayRoom`): pictures, videos and audio clips, and how many in all.
+#[derive(Clone, Copy)]
+struct Room {
+    pictures: usize,
+    videos: usize,
+    audios: usize,
+    total: Option<usize>,
+}
+
+const NO_ROOM: Room = Room { pictures: 0, videos: 0, audios: 0, total: None };
+
+/// How many pictures, videos and audio clips a call gives.
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    pictures: usize,
+    videos: usize,
+    audios: usize,
+}
+
+impl Room {
+    /// How many of the inputs `counts` names the room takes.
+    fn takes(self, counts: Counts) -> usize {
+        let taken = counts.pictures.min(self.pictures) + counts.videos.min(self.videos) + counts.audios.min(self.audios);
+        self.total.map_or(taken, |total| taken.min(total))
+    }
+}
+
+fn room(kind: &str, controls: &Value, way: &str) -> Room {
+    // A model that names no picture limit takes the generator's own: seven for a video, five otherwise.
+    let pictures = control_count(controls, "maxReferences").unwrap_or(if kind == "video" { 7 } else { 5 });
+    let videos = control_count(controls, "maxVideoReferences").unwrap_or(0);
+    let takes = Room { pictures, videos, audios: control_count(controls, "maxAudioReferences").unwrap_or(0), total: None };
+    match way {
+        _ if kind != "video" => takes,
+        "first_last_frame" => Room { pictures: control_count(controls, "maxFrames").unwrap_or(1), ..NO_ROOM },
+        "" => NO_ROOM,
+        way if reworks_video(controls, way) => Room { videos: 1, ..NO_ROOM },
+        _ => Room { total: control_count(controls, "maxTotalReferences"), ..takes },
+    }
+}
+
+/// Whether a video run falls under the model's tighter `referenceLimits` (Studio's `usesReferenceLimits`): it lends a
+/// voice, follows references, or pins more than one frame.
+fn uses_reference_limits(kind: &str, controls: &Value, way: &str, voiced: bool, pictures: usize) -> bool {
+    if kind != "video" || controls.get("referenceLimits").is_none() || reworks_video(controls, way) {
+        return false;
+    }
+    if voiced && controls.get("maxVoices").is_some() {
+        return true;
+    }
+    match way {
+        "references" => pictures > 0,
+        "first_last_frame" => control_count(controls, "maxFrames").unwrap_or(1) > 1 && pictures > 1,
+        _ => false,
+    }
+}
+
+/// The seconds a run takes in its way (Studio's `studioDurationRangeFor`): an extension's own range, none for another
+/// rework, else the model's range tightened for a first and a last frame or for the reference limits.
+fn duration_range(controls: &Value, way: &str, limited: bool, pictures: usize) -> Option<(f64, f64)> {
+    if reworks_video(controls, way) {
+        return if way == "extend" { control_range(controls.get("extendRange")) } else { None };
+    }
+    let mut range = control_range(controls.get("durationRange"));
+    if way == "first_last_frame" && pictures >= 2 {
+        range = tighter(range, control_range(controls.get("firstLastFrameDurationRange")));
+    }
+    if limited {
+        range = tighter(range, control_range(controls.get("referenceLimits").and_then(|limits| limits.get("durationRange"))));
+    }
+    range
+}
+
+/// The call's `options` as the lane's own (Studio's `requestOptions`) for a run of the pictures and clips `counts`
+/// names, each checked against the model's controls, and the room the run's way leaves for them.
+fn build_options(kind: &str, controls: &Value, settings: &Value, counts: Counts) -> Done<(Value, Room)> {
     let mut options = Map::new();
-    if !p.background.is_empty() {
-        validate_choice(controls, "background", p.background, "background")?;
-        if p.background != "auto" {
-            options.insert("background".into(), json!(p.background));
+    for (key, control) in CHOICES {
+        let value = clean(settings.get(key));
+        validate_choice(controls, control, &value, key)?;
+        // An `auto` background and an `off` search are the lane's own default.
+        if !value.is_empty() && !matches!((key, value.as_str()), ("background", "auto") | ("search", "off")) {
+            options.insert(key.into(), json!(value));
         }
     }
-    if lane_id == DEFAULT_LANE {
-        if [p.aspect, p.resolution, p.quality].iter().any(|value| !value.is_empty() && *value != "auto") {
-            return Err(ToolFailure::new("ChatGPT selects image output settings; explicit size and quality are not supported on this connection."));
+    let named = |key: &str| options.get(key).and_then(Value::as_str).map(str::to_owned);
+    let picked = (named("referenceMode"), named("videoOperation"));
+    let way = match picked {
+        (Some(_), Some(_)) => return Err(ToolFailure::new("a video run has one way: pass referenceMode or videoOperation, not both")),
+        (Some(way), None) | (None, Some(way)) => way,
+        // Studio's way when none is picked, as it switches to the way new inputs need: the one taking the most of the
+        // pictures and clips given, the first among equals.
+        (None, None) if kind == "video" => {
+            let ways = ["referenceModes", "videoOperations"].into_iter().filter_map(|key| allowed(controls, key)).flatten().filter_map(Value::as_str);
+            match ways.min_by_key(|way| Reverse(room(kind, controls, way).takes(counts))) {
+                Some(way) => {
+                    options.insert((if reworks_video(controls, way) { "videoOperation" } else { "referenceMode" }).into(), json!(way));
+                    way.to_owned()
+                }
+                None => String::new(),
+            }
         }
-        return Ok(Value::Object(options));
+        (None, None) => String::new(),
+    };
+    // Speech reads in one voice and a video lends voices to its people; a model with no Auto takes its first voice
+    // (Studio's `studioSentVoice`).
+    let listed = controls.get("voices").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let lends = kind == "video";
+    let (key, other, form) =
+        if lends { ("voices", "voice", "a video takes voices: a list of voice ids") } else { ("voice", "voices", "speech takes one voice: pass voice") };
+    if settings.get(other).is_some_and(|given| !given.is_null()) {
+        return Err(ToolFailure::new(form));
     }
-    if !p.aspect.is_empty() {
-        validate_choice(controls, "aspectRatio", p.aspect, "aspect")?;
-        options.insert("aspectRatio".into(), json!(p.aspect));
+    let mut voices: Vec<String> = match settings.get(key) {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(ids)) if lends => ids.iter().map(|id| clean(Some(id))).filter(|id| !id.is_empty()).collect(),
+        Some(id) if !lends && !id.is_array() && !id.is_object() => Some(clean(Some(id))).filter(|id| !id.is_empty()).into_iter().collect(),
+        Some(_) => return Err(ToolFailure::new(form)),
+    };
+    if let Some(voice) = voices.iter().find(|voice| !listed.iter().any(|entry| entry.get("id").and_then(Value::as_str) == Some(voice.as_str()))) {
+        return Err(ToolFailure::new(format!("voice \"{voice}\" is not one of this model's voices; list with kind and model shows them")));
     }
-    if !p.resolution.is_empty() {
-        validate_choice(controls, "resolution", p.resolution, "resolution")?;
-        options.insert("resolution".into(), json!(p.resolution));
+    let most = if lends { control_count(controls, "maxVoices").unwrap_or(0) } else { 1 };
+    if voices.is_empty() && truthy(controls.get("voiceRequired")) && most > 0 {
+        voices.extend(listed.first().map(|entry| text(entry, "id")));
     }
-    if !p.quality.is_empty() {
-        validate_choice(controls, "quality", p.quality, "quality")?;
-        options.insert("quality".into(), json!(p.quality));
+    if voices.len() > most {
+        return Err(ToolFailure::new(if most == 0 {
+            "this model lends no voice to a video".to_owned()
+        } else {
+            format!("this model lends at most {most} voice(s); {} given", voices.len())
+        }));
     }
-    if kind == "video"
-        && let Some(duration) = p.duration.filter(|d| !d.is_null())
+    if let Some(first) = voices.first() {
+        options.insert(key.into(), if lends { json!(voices) } else { json!(first) });
+    }
+    let limited = uses_reference_limits(kind, controls, &way, !voices.is_empty(), counts.pictures);
+    if limited
+        && let Some(resolution) = options.get("resolution").and_then(Value::as_str)
+        && let Some(limit) = controls.get("referenceLimits").and_then(|limits| allowed(limits, "resolution"))
+        && !includes_value(limit, resolution)
+    {
+        let list = limit.iter().map(value_to_string).collect::<Vec<_>>().join(", ");
+        return Err(ToolFailure::new(format!("resolution \"{resolution}\" is not supported with references, frames or a voice; use one of {list}")));
+    }
+    let most = control_count(controls, "maxCount");
+    if let Some(count) = settings.get("count").filter(|count| !count.is_null()) {
+        let ceiling = most.unwrap_or(1).max(1);
+        let count = to_number(count);
+        if !whole_within(count, 1.0, ceiling as f64) {
+            return Err(ToolFailure::new(format!("count must be a whole number from 1 to {ceiling}")));
+        }
+        if most.is_some() {
+            options.insert("count".into(), json_number(count));
+        }
+    } else if most.is_some() {
+        // Studio asks for one result unless told otherwise; a lane's own default may make several, each one paid.
+        options.insert("count".into(), json!(1));
+    }
+    if let Some(frames) = settings.get("frames").filter(|frames| !frames.is_null()) {
+        let gif = options.get("format").and_then(Value::as_str) == Some("gif");
+        let Some(range) = controls.get("frameRange").and_then(Value::as_array).filter(|range| gif && range.len() == 2) else {
+            return Err(ToolFailure::new("frames are a gif's: pass format gif on a model that lists frameRange"));
+        };
+        let (low, high, frames) = (to_number(&range[0]), to_number(&range[1]), to_number(frames));
+        if !whole_within(frames, low, high) {
+            return Err(ToolFailure::new(format!("frames must be a whole number from {} to {}", number_to_string(low), number_to_string(high))));
+        }
+        options.insert("frames".into(), json_number(frames));
+    }
+    if kind != "image"
+        && let Some(duration) = settings.get("duration").filter(|d| !d.is_null())
     {
         let seconds = to_number(duration);
-        let shown = number_to_string(seconds);
-        if let Some(durations) = allowed(controls, "durations")
-            && !durations.iter().any(|entry| to_number(entry) == seconds && entry.is_number())
-        {
-            let list = durations.iter().map(value_to_string).collect::<Vec<_>>().join(", ");
-            return Err(ToolFailure::new(format!("duration {shown}s is not supported; use one of {list}")));
+        // A lane reads a missing or zero length as its own default, so anything else would run at a length not asked for.
+        if !(seconds > 0.0 && seconds.is_finite()) {
+            return Err(ToolFailure::new("duration must be a positive number of seconds"));
         }
-        let range = controls.get("durationRange").and_then(Value::as_array).filter(|r| r.len() == 2);
-        if let Some(range) = range {
-            let (low, high) = (to_number(&range[0]), to_number(&range[1]));
-            if seconds < low || seconds > high {
-                return Err(ToolFailure::new(format!("duration {shown}s is outside {}-{}s", number_to_string(low), number_to_string(high))));
+        let shown = number_to_string(seconds);
+        let reworked = reworks_video(controls, &way);
+        if reworked && way != "extend" {
+            return Err(ToolFailure::new(format!("a video {way} keeps the clip's length; omit duration")));
+        }
+        // The lengths one resolution takes, else the model's own (Studio's `studioDurationsFor`); an extension has a range.
+        let resolution = options.get("resolution").and_then(Value::as_str);
+        let durations = if reworked {
+            None
+        } else {
+            resolution
+                .and_then(|resolution| controls.get("durationsByResolution").and_then(|by| by.get(resolution)))
+                .and_then(Value::as_array)
+                .filter(|listed| !listed.is_empty())
+                .or_else(|| allowed(controls, "durations"))
+        };
+        if let Some(durations) = durations {
+            if !durations.iter().any(|entry| to_number(entry) == seconds && entry.is_number()) {
+                let list = durations.iter().map(value_to_string).collect::<Vec<_>>().join(", ");
+                return Err(ToolFailure::new(format!("duration {shown}s is not supported; use one of {list}")));
             }
+        } else if let Some((low, high)) = duration_range(controls, &way, limited, counts.pictures)
+            && (seconds < low || seconds > high)
+        {
+            return Err(ToolFailure::new(format!("duration {shown}s is outside {}-{}s", number_to_string(low), number_to_string(high))));
         }
         options.insert("duration".into(), json_number(seconds));
     }
-    Ok(Value::Object(options))
+    if !clean(settings.get("fps")).is_empty() {
+        return Err(ToolFailure::new("fps is for Dreamina's edit:interpolate rework"));
+    }
+    // What the way needs before it runs (Studio's `studioWayMissing`): a rework its video, any other way the pictures
+    // a model that starts from one asks for.
+    if reworks_video(controls, &way) {
+        if counts.videos == 0 {
+            return Err(ToolFailure::new(format!("a video {way} works on one video: pass it in clips")));
+        }
+    } else if let Some(least) = control_count(controls, "minReferences").filter(|least| counts.pictures < *least) {
+        return Err(ToolFailure::new(format!("this model starts from a picture: pass at least {least} in references")));
+    }
+    Ok((Value::Object(options), room(kind, controls, &way)))
+}
+
+/// The call's `options`: an object whose every key is a choice or a setting the tool takes.
+fn settings_of(args: &Value) -> Done<Value> {
+    let settings = match args.get("options") {
+        None | Some(Value::Null) => return Ok(json!({})),
+        Some(Value::Object(settings)) => settings,
+        Some(_) => return Err(ToolFailure::new("options must be an object of the model's settings")),
+    };
+    let known = || CHOICES.iter().map(|(key, _)| *key).chain(SETTINGS);
+    match settings.keys().find(|key| !known().any(|known| known == key.as_str())) {
+        Some(key) => Err(ToolFailure::new(format!("\"{key}\" is not a media option; use {}", known().collect::<Vec<_>>().join(", ")))),
+        None => Ok(Value::Object(settings.clone())),
+    }
+}
+
+/// Whether the pictures and clips fit the room the run's way leaves, judged before any file is read.
+fn check_room(room: Room, counts: Counts) -> Done<()> {
+    if counts.pictures > room.pictures {
+        return Err(ToolFailure::new(if room.pictures == 0 {
+            "this model takes no reference images".to_owned()
+        } else {
+            format!("this model takes at most {} reference image(s); {} given", room.pictures, counts.pictures)
+        }));
+    }
+    for (given, most, what) in [(counts.videos, room.videos, "video"), (counts.audios, room.audios, "audio")] {
+        if given > most {
+            return Err(ToolFailure::new(if most == 0 {
+                format!("this model takes no {what} clips")
+            } else {
+                format!("this model takes at most {most} {what} clip(s); {given} given")
+            }));
+        }
+    }
+    let given = counts.pictures + counts.videos + counts.audios;
+    if let Some(total) = room.total
+        && given > total
+    {
+        return Err(ToolFailure::new(format!("this model takes at most {total} references and clips together; {given} given")));
+    }
+    Ok(())
+}
+
+/// Whether `model` of `lane` lists `edit` among the edits it makes.
+fn makes_edit(lane: &Value, model: &str, edit: &str) -> bool {
+    models_of(lane, "image")
+        .iter()
+        .any(|entry| entry.get("id").and_then(Value::as_str) == Some(model) && entry.get("edits").and_then(|edits| edits.get(edit)).is_some())
+}
+
+/// How to follow a job still running: poll its status, which writes the file once it is done when a path was given.
+fn next_action(verb: &str, job: &str, path: &str) -> String {
+    if path.is_empty() {
+        format!("{verb} media status job:{job}; the result joins the Studio gallery when status is done (pass path to write it).")
+    } else {
+        format!("{verb} media status job:{job} path:{path}; the file is written when status is done.")
+    }
+}
+
+/// A Dreamina rework's one option, `resolution` or `fps`, as given: the rework names the values it takes.
+fn rework_options(settings: &Value) -> Value {
+    let mut options = Map::new();
+    for key in ["resolution", "fps"] {
+        let value = clean(settings.get(key));
+        if !value.is_empty() {
+            options.insert(key.into(), json!(value));
+        }
+    }
+    Value::Object(options)
 }
 
 /// `jobView`.
@@ -647,6 +1039,9 @@ fn job_view(job: &Value, now: i64) -> Map<String, Value> {
         if let Some(value) = job.get(key) {
             view.insert(name.into(), value.clone());
         }
+    }
+    if let Some(asset_ids) = job.get("assetIds").filter(|v| v.is_array()) {
+        view.insert("assetIds".into(), asset_ids.clone());
     }
     if let Some(code) = job.get("errorCode").and_then(Value::as_str).filter(|c| !c.is_empty()) {
         view.insert("code".into(), json!(code));
@@ -680,51 +1075,149 @@ fn asset_view(asset: &Value, requested_job: &str) -> Map<String, Value> {
     if let Some(id) = asset.get("id") {
         view.insert("assetId".into(), id.clone());
     }
+    // What a rerun or a reuse of the asset needs: its prompt, and the edit and board it came from.
+    for key in ["prompt", "edit", "boardId", "mime", "createdAt", "credits", "bytes", "durationSeconds", "outputIndex", "referenceCount", "clipCount"] {
+        if let Some(value) = asset.get(key).filter(|value| !value.is_null()) {
+            view.insert(key.into(), value.clone());
+        }
+    }
     if let Some(revised) = asset.get("revisedPrompt").and_then(Value::as_str).map(js_trim).filter(|r| !r.is_empty())
         && asset.get("prompt").and_then(Value::as_str).map(js_trim) != Some(revised)
     {
         view.insert("revisedPrompt".into(), json!(revised));
     }
+    if let Some(sizes) = asset.get("dreaminaDraft").and_then(|draft| draft.get("resolutions")).filter(|sizes| sizes.is_array()) {
+        view.insert("promoteTo".into(), sizes.clone());
+    }
     view
 }
 
-/// The name and bytes of each reference image (`readReferences`).
-async fn read_references(paths: Option<&Value>, cwd: &Path, controls: &Value, io: DurabilityIo) -> Done<Vec<Value>> {
-    let entries = match paths {
-        None => return Ok(Vec::new()),
-        Some(Value::Array(entries)) if entries.iter().all(Value::is_string) => entries,
-        Some(_) => return Err(ToolFailure::new("references must be an array of file paths")),
-    };
-    let list: Vec<&str> = entries.iter().filter_map(Value::as_str).map(js_trim).filter(|p| !p.is_empty()).collect();
-    if list.is_empty() {
-        return Ok(Vec::new());
-    }
-    let cap = {
-        let n = to_number(controls.get("maxReferences").unwrap_or(&Value::Null));
-        if n.is_nan() { 0 } else { n as i64 }
-    };
-    if cap == 0 {
-        return Err(ToolFailure::new("this model takes no reference images"));
-    }
-    if list.len() as i64 > cap {
-        return Err(ToolFailure::new(format!("this model takes at most {cap} reference image(s); {} given", list.len())));
-    }
-    let mut references = Vec::new();
-    for entry in list {
-        let file = full_path(entry, cwd);
-        let read = file.clone();
-        // Node's `fs` on Windows reports the namespaced path, i.e. `path.resolve`d: `\` separators.
-        let reported = mixdog_workspace::pathguard::lexical(&file);
-        let bytes =
-            io_in_lane(io, move |lane| read_file(lane, &read)).await.map_err(|e| io_tool_failure(&FsFailure { error: e, step: FsStep::Open(reported) }))?;
-        if bytes.len() > MAX_REFERENCE_BYTES {
-            return Err(ToolFailure::new(format!("reference \"{entry}\" exceeds {} MB", MAX_REFERENCE_BYTES / 1024 / 1024)));
+/// A gallery asset as an `assets` row shows it: its prompt shortened, the edit it came from by name.
+fn asset_row(asset: &Value) -> Value {
+    let mut row = Map::new();
+    row.insert("assetId".into(), asset.get("id").cloned().unwrap_or(Value::Null));
+    for key in ["kind", "lane", "model", "createdAt", "boardId"] {
+        if let Some(value) = asset.get(key).filter(|value| !value.is_null()) {
+            row.insert(key.into(), value.clone());
         }
-        // Admission inspects bytes, not extensions; the name identifies any refusal.
-        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        references.push(json!({ "base64": base64::engine::general_purpose::STANDARD.encode(&bytes), "name": name }));
     }
-    Ok(references)
+    row.insert("prompt".into(), json!(preview(&text(asset, "prompt"))));
+    if let Some(edit) = asset.get("edit").and_then(|edit| edit.get("id")) {
+        row.insert("edit".into(), edit.clone());
+    }
+    Value::Object(row)
+}
+
+/// A prompt as a list row shows it: its first 160 characters; `status` with the asset reads all of it.
+fn preview(prompt: &str) -> String {
+    let shown = mixdog_js::slice_utf16(prompt, 160);
+    if shown.len() < prompt.len() { format!("{shown}…") } else { shown }
+}
+
+/// The assets a finished job saved, in order.
+fn saved_assets(job: &Value) -> Vec<String> {
+    let listed: Vec<String> =
+        job.get("assetIds").and_then(Value::as_array).map_or_else(Vec::new, |ids| ids.iter().map(value_to_string).filter(|id| !id.is_empty()).collect());
+    if listed.is_empty() { Some(text(job, "assetId")).filter(|id| !id.is_empty()).into_iter().collect() } else { listed }
+}
+
+/// One entry of `references` or `clips`: a file, or a gallery asset by `{ assetId }`.
+enum Source {
+    File(String),
+    Asset(String),
+}
+
+/// The `references` or `clips` entries in order; an empty path is skipped and anything else malformed refused.
+fn sources(value: Option<&Value>, name: &str) -> Done<Vec<Source>> {
+    let malformed = || ToolFailure::new(format!("{name} must be an array of file paths or {{assetId}} entries"));
+    let entries = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => return Err(malformed()),
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match entry {
+            Value::String(path) if js_trim(path).is_empty() => {}
+            Value::String(path) => out.push(Source::File(js_trim(path).to_owned())),
+            Value::Object(asset) if !clean(asset.get("assetId")).is_empty() => out.push(Source::Asset(clean(asset.get("assetId")))),
+            _ => return Err(malformed()),
+        }
+    }
+    Ok(out)
+}
+
+/// The pictures and clips a request names, in order.
+struct Inputs {
+    references: Vec<Source>,
+    clips: Vec<Source>,
+}
+
+impl Inputs {
+    fn of(args: &Value) -> Done<Self> {
+        Ok(Self { references: sources(args.get("references"), "references")?, clips: sources(args.get("clips"), "clips")? })
+    }
+
+    /// The first gallery asset among them: what a rework works on.
+    fn first_asset(&self) -> Option<&str> {
+        self.references.iter().chain(&self.clips).find_map(|source| match source {
+            Source::Asset(id) => Some(id.as_str()),
+            Source::File(_) => None,
+        })
+    }
+}
+
+/// The type of a clip file by its extension, as a browser names a picked file: a video or an audio type only.
+fn clip_type(path: &str) -> Done<&'static str> {
+    type_of_extension(extname(path))
+        .map(|(_, mime)| mime)
+        .filter(|mime| mime.starts_with("video/") || mime.starts_with("audio/"))
+        .ok_or_else(|| ToolFailure::new(format!("clip \"{path}\" is not a video or an audio file")))
+}
+
+/// The kind a generate or a price makes: an edit makes a picture.
+fn kind_of(args: &Value, action: &str) -> Done<String> {
+    let kind = clean(args.get("kind"));
+    if truthy(args.get("edit")) {
+        return if kind.is_empty() || kind == "image" {
+            Ok("image".to_owned())
+        } else {
+            Err(ToolFailure::new("an edit makes a picture: omit kind or pass kind image"))
+        };
+    }
+    if MEDIA_KINDS.contains(&kind.as_str()) { Ok(kind) } else { Err(ToolFailure::new(format!("{action} requires kind: {}", MEDIA_KINDS.join(" | ")))) }
+}
+
+/// Whether `model` on `lane` is a Dreamina rework of a finished image or video, which no catalog lists.
+fn is_rework(lane: &str, model: &str) -> bool {
+    lane == DREAMINA_LANE && dreamina::is_edit(model)
+}
+
+/// The asset ids `delete_assets` and `set_board` work on: at least one.
+fn ids_of(args: &Value, action: &str) -> Done<Vec<String>> {
+    let ids: Vec<String> =
+        args.get("ids").and_then(Value::as_array).map_or_else(Vec::new, |ids| ids.iter().map(|id| clean(Some(id))).filter(|id| !id.is_empty()).collect());
+    if ids.is_empty() { Err(ToolFailure::new(format!("{action} requires ids: the gallery asset ids"))) } else { Ok(ids) }
+}
+
+/// Where the `index`-th of several results is written: `-index` before the path's extension.
+fn numbered(target: &Path, index: usize) -> PathBuf {
+    let path = target.to_string_lossy();
+    let ext = extname(&path);
+    PathBuf::from(format!("{}-{index}{ext}", &path[..path.len() - ext.len()]))
+}
+
+/// The files a reply names: the first as `output` with its `mime`, and every one as `outputs` when there are several.
+fn written(out: &mut Map<String, Value>, copied: &[CopiedAsset]) {
+    if let Some(first) = copied.first() {
+        out.insert("output".into(), json!(first.output.to_string_lossy()));
+        if let Some(mime) = first.mime {
+            out.insert("mime".into(), json!(mime));
+        }
+    }
+    if copied.len() > 1 {
+        out.insert("outputs".into(), copied.iter().map(|copy| json!(copy.output.to_string_lossy())).collect());
+    }
 }
 
 /// Node's text for a failed file operation (`ENOENT: no such file or directory, open '<path>'`),
@@ -756,6 +1249,16 @@ async fn copy_asset(graph: &dyn MediaGraph, asset_id: &str, target: PathBuf, ove
                 .with_code("MEDIA_TARGET_EXISTS")
         }
     })
+}
+
+/// Copies each saved asset to `target`; several are numbered `name-1`, `name-2`, … in order.
+async fn copy_assets(graph: &dyn MediaGraph, assets: &[String], target: &Path, overwrite: bool, io: DurabilityIo) -> Done<Vec<CopiedAsset>> {
+    let mut copied = Vec::with_capacity(assets.len());
+    for (index, asset) in assets.iter().enumerate() {
+        let to = if assets.len() > 1 { numbered(target, index + 1) } else { target.to_owned() };
+        copied.push(copy_asset(graph, asset, to, overwrite, io).await?);
+    }
+    Ok(copied)
 }
 
 // ── the service ───────────────────────────────────────────────────────────
@@ -838,8 +1341,12 @@ impl MediaToolService {
                 Ok(Value::Object(out))
             }
             "generate" => self.generate(args, cwd, session_id, cancel).await,
+            "price" => self.price(args, cwd).await,
             "status" => self.status(args, cwd).await,
-            _ => self.cancel(args),
+            "cancel" => self.cancel(args),
+            "jobs" => Ok(self.jobs()),
+            "dreamina" => self.dreamina().await,
+            _ => self.gallery(action, args).await,
         }
     }
 
@@ -848,18 +1355,22 @@ impl MediaToolService {
     }
 
     async fn wait_for_job(&self, started: Value, kind: &str, cancel: &CancellationToken) -> Done<WaitOutcome> {
-        let timeout_ms: i64 = if kind == "video" { 900_000 } else { 180_000 };
-        let deadline = self.now() + timeout_ms;
+        // A song or a long reading is composed in one call of up to ten minutes, as long as a video can take.
+        let timeout_ms: i64 = if kind == "image" { 180_000 } else { 900_000 };
         let mut job = started;
+        let mut running_since = (job.get("status").and_then(Value::as_str) == Some("running")).then(|| self.now());
         let job_id = text(&job, "id");
         let waiting = WaitingJob { graph: self.graph.as_ref(), id: &job_id, cancel };
-        while job.get("status").and_then(Value::as_str) == Some("running") {
+        while let Some(status) = job.get("status").and_then(Value::as_str).filter(|s| matches!(*s, "running" | "queued")) {
             if cancel.is_cancelled() {
                 return Err(ToolFailure::new("generation canceled"));
             }
-            if self.now() > deadline {
-                drop(waiting);
-                return Ok(WaitOutcome::TimedOut { job, timeout_s: timeout_ms / 1000 });
+            if status == "running" {
+                let since = *running_since.get_or_insert_with(|| self.now());
+                if self.now() > since + timeout_ms {
+                    drop(waiting);
+                    return Ok(WaitOutcome::TimedOut { job, timeout_s: timeout_ms / 1000 });
+                }
             }
             mixdog_rt::time::sleep(self.poll).await;
             job = self.graph.get(&job_id).unwrap_or(job);
@@ -869,30 +1380,134 @@ impl MediaToolService {
     }
 
     async fn generate(&self, args: &Value, cwd: &Path, session_id: &str, cancel: &CancellationToken) -> Done<Value> {
-        let kind = clean(args.get("kind"));
-        if !MEDIA_KINDS.contains(&kind.as_str()) {
-            return Err(ToolFailure::new(format!("generate requires kind: {}", MEDIA_KINDS.join(" | "))));
-        }
-        let prompt = clean(args.get("prompt"));
+        let kind = kind_of(args, "generate")?;
+        let inputs = Inputs::of(args)?;
+        let prompt = self.prompt_of(args, &inputs).await;
         if prompt.is_empty() {
             return Err(ToolFailure::new("generate requires prompt: the subject, the treatment, the mood, the framing, and what must not appear"));
         }
+        // Without a path the result stays in the Studio gallery, as a Studio run's does.
         let requested_path = clean(args.get("path"));
-        if requested_path.is_empty() {
-            return Err(ToolFailure::new("generate requires path: where to write the file"));
-        }
-        let target = full_path(&requested_path, cwd);
+        let target = (!requested_path.is_empty()).then(|| full_path(&requested_path, cwd));
         let overwrite = args.get("overwrite") == Some(&Value::Bool(true));
-        if !overwrite && !extname(&target.to_string_lossy()).is_empty() {
-            let check = target.clone();
-            let exists = on_lane(self.io, move || path_exists(&check)).await.map_err(|e| ToolFailure::new(e.to_string()))?;
-            if exists {
-                return Err(ToolFailure::new(format!("target \"{}\" already exists; choose a different path or pass overwrite:true", target.display()))
+        let request = self.request(&kind, &prompt, args, &inputs, cwd).await?;
+        if let Some(target) = target.as_ref().filter(|target| !overwrite && !extname(&target.to_string_lossy()).is_empty()) {
+            // Several results are written as name-1, name-2, …: each must be free before a paid run starts.
+            let count = request.options.get("count").map_or(1, |count| to_number(count) as usize);
+            let targets: Vec<PathBuf> = if count > 1 { (1..=count).map(|index| numbered(target, index)).collect() } else { vec![target.clone()] };
+            let taken = on_lane(self.io, move || targets.into_iter().find(|path| path_exists(path))).await.map_err(|e| ToolFailure::new(e.to_string()))?;
+            if let Some(path) = taken {
+                return Err(ToolFailure::new(format!("target \"{}\" already exists; choose a different path or pass overwrite:true", path.display()))
                     .with_code("MEDIA_TARGET_EXISTS"));
             }
         }
-        let requested_lane = clean(args.get("lane"));
-        let requested_model = clean(args.get("model"));
+        let Request { mut input, lane, model, lane_source, options, references, clips } = request;
+        input.insert("sessionId".into(), json!(session_id));
+        input.insert("sourceType".into(), json!((self.source_type)(session_id)));
+        let started = self.graph.start(&Value::Object(input)).await?;
+        // What runs is what the start names: an edit may run on the model that makes it, with that edit's options.
+        let lane_id = Some(text(&started, "lane")).filter(|named| !named.is_empty()).unwrap_or(lane);
+        let model_id = Some(text(&started, "model")).filter(|named| !named.is_empty()).unwrap_or(model);
+        let options = started.get("options").filter(|named| named.is_object()).cloned().unwrap_or(options);
+        let mut base = Map::new();
+        for (key, value) in [
+            ("lane", json!(lane_id)),
+            ("model", json!(model_id)),
+            ("laneSource", json!(lane_source)),
+            ("options", options),
+            ("referenceCount", json!(references)),
+        ] {
+            base.insert(key.into(), value);
+        }
+        if clips > 0 {
+            base.insert("clipCount".into(), json!(clips));
+        }
+        if args.get("wait") == Some(&Value::Bool(false)) {
+            let mut out = Map::new();
+            out.insert("ok".into(), json!(true));
+            out.extend(job_view(&started, self.now()));
+            out.extend(base);
+            out.insert("nextAction".into(), json!(next_action("Poll", &text(&started, "id"), &requested_path)));
+            return Ok(Value::Object(out));
+        }
+        let job_id = text(&started, "id");
+        let job = match self.wait_for_job(started, &kind, cancel).await? {
+            WaitOutcome::TimedOut { job, timeout_s } => {
+                let mut out = Map::new();
+                out.insert("ok".into(), json!(true));
+                out.extend(job_view(&job, self.now()));
+                out.extend(base);
+                let poll = next_action("poll", &job_id, &requested_path);
+                out.insert("nextAction".into(), json!(format!("Still {} after {timeout_s}s; {poll}", text(&job, "status"))));
+                return Ok(Value::Object(out));
+            }
+            WaitOutcome::Finished(job) => job,
+        };
+        let assets = saved_assets(&job);
+        if job.get("status").and_then(Value::as_str) != Some("done") || assets.is_empty() {
+            let why = if truthy(job.get("error")) { text(&job, "error") } else { text(&job, "status") };
+            let mut failure = ToolFailure::new(format!("generation failed on {lane_id}/{model_id}: {why}")).with("job", json!(job_id));
+            if let Some(code) = job.get("errorCode").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+                failure.code = Some(code.to_owned());
+            }
+            if let Some(resets_at) = job.get("resetsAt").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+                failure = failure.with("resetsAt", json!(resets_at));
+            }
+            if let Some(refusal) = job.get("imageRefusal").filter(|v| !v.is_null()) {
+                failure = failure.with("imageRefusal", refusal.clone());
+            }
+            return Err(failure);
+        }
+        let copied = match &target {
+            Some(target) => copy_assets(self.graph.as_ref(), &assets, target, overwrite, self.io)
+                .await
+                .map_err(|err| err.with("job", json!(job_id)).with("assetId", json!(assets[0])))?,
+            None => Vec::new(),
+        };
+        let elapsed = job_view(&job, self.now()).shift_remove("elapsedMs").unwrap_or(json!(0));
+        let mut out = Map::new();
+        out.insert("ok".into(), json!(true));
+        out.insert("status".into(), json!("done"));
+        written(&mut out, &copied);
+        out.extend(base);
+        if let Some(revised) = job.get("revisedPrompt").and_then(Value::as_str).map(js_trim).filter(|r| !r.is_empty() && *r != prompt.as_str()) {
+            out.insert("revisedPrompt".into(), json!(revised));
+        }
+        out.insert("assetId".into(), json!(assets[0]));
+        if assets.len() > 1 {
+            out.insert("assetIds".into(), json!(assets));
+        }
+        out.insert("elapsedMs".into(), elapsed);
+        Ok(Value::Object(out))
+    }
+
+    /// `price`: what the generate these arguments name would spend, quoted without starting it.
+    async fn price(&self, args: &Value, cwd: &Path) -> Done<Value> {
+        if truthy(args.get("edit")) {
+            return Err(ToolFailure::new("price quotes a generation; an edit names no price before it runs"));
+        }
+        let kind = kind_of(args, "price")?;
+        let inputs = Inputs::of(args)?;
+        let prompt = self.prompt_of(args, &inputs).await;
+        let request = self.request(&kind, &prompt, args, &inputs, cwd).await?;
+        let quote = self.graph.price(&Value::Object(request.input)).await?;
+        let mut out = Map::new();
+        for (key, value) in [
+            ("ok", json!(true)),
+            ("lane", json!(request.lane)),
+            ("model", json!(request.model)),
+            ("laneSource", json!(request.lane_source)),
+            ("options", request.options),
+            ("credits", quote.get("credits").cloned().unwrap_or(Value::Null)),
+        ] {
+            out.insert(key.into(), value);
+        }
+        Ok(Value::Object(out))
+    }
+
+    /// The lane and model a request runs on, and why that lane.
+    async fn route(&self, kind: &str, requested_lane: &str, requested_model: &str) -> Done<Route> {
+        let (kind, requested_lane, requested_model) = (kind.to_owned(), requested_lane.to_owned(), requested_model.to_owned());
         let (lanes, lane_idx, lane_source, model_id, active_account) = if !requested_lane.is_empty() {
             let lanes = self.graph.lanes(None).await.map_err(ToolFailure::new)?;
             let (lane, source) = pick_lane(&lanes, &kind, &requested_lane, None)?;
@@ -933,8 +1548,12 @@ impl MediaToolService {
                     Some(l) => l,
                     None => self.graph.lanes(None).await.map_err(ToolFailure::new)?,
                 };
-                let available_lanes: Vec<usize> =
-                    lanes.iter().enumerate().filter(|(_, l)| truthy(l.get("authenticated")) && includes_kind(l, &kind)).map(|(i, _)| i).collect();
+                let available_lanes: Vec<usize> = lanes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| truthy(l.get("authenticated")) && includes_kind(l, &kind) && l.get("id").and_then(Value::as_str) != Some(DREAMINA_LANE))
+                    .map(|(i, _)| i)
+                    .collect();
                 if available_lanes.is_empty() {
                     let _ = pick_lane(&lanes, &kind, "", None)?;
                     unreachable!()
@@ -992,109 +1611,92 @@ impl MediaToolService {
                 .unwrap_or_default();
             (lanes, idx, lane_source, model_id, scoped_pin.map(str::to_owned))
         };
-        let lane = &lanes[lane_idx];
-        let lane_id = text(lane, "id");
-        let Some(model) = model_controls(lane, &kind, &model_id) else {
-            let available: Vec<Value> = models_of(lane, &kind).iter().map(|entry| entry["id"].clone()).collect();
-            return Err(ToolFailure::new(format!("model \"{model_id}\" is not available on {lane_id} for {kind}")).with("available", Value::Array(available)));
+        Ok(Route { lanes, index: lane_idx, source: lane_source, model: model_id, account: active_account })
+    }
+
+    /// The engine an edit runs on when the call names none, as Studio picks it: the model a bare generate would use when
+    /// it makes the edit, else the first signed-in model that does. Dreamina is that engine only as the pinned one.
+    async fn edit_route(&self, edit: &str) -> Done<Route> {
+        let route = self.route("image", "", "").await?;
+        if makes_edit(&route.lanes[route.index], &route.model, edit) {
+            return Ok(route);
+        }
+        let engine = route.lanes.iter().enumerate().find_map(|(index, lane)| {
+            let open = truthy(lane.get("authenticated")) && includes_kind(lane, "image") && text(lane, "id") != DREAMINA_LANE;
+            let model = models_of(lane, "image").iter().map(|entry| text(entry, "id")).find(|model| open && makes_edit(lane, model, edit))?;
+            Some((index, model))
+        });
+        Ok(match engine {
+            Some((index, model)) => Route { index, model, source: "first", account: None, lanes: route.lanes },
+            // No signed-in model makes it: the start says the default does not.
+            None => route,
+        })
+    }
+
+    /// The start request a generate or a price makes: the lane and model chosen, the options checked against the
+    /// model's controls, the pictures and clips read in, the edit, and the board.
+    async fn request(&self, kind: &str, prompt: &str, args: &Value, inputs: &Inputs, cwd: &Path) -> Done<Request> {
+        let (lane_arg, model_arg) = (clean(args.get("lane")), clean(args.get("model")));
+        let settings = settings_of(args)?;
+        let edit = args.get("edit").filter(|edit| !edit.is_null());
+        let route = match edit.filter(|edit| edit.is_object()) {
+            Some(edit) if lane_arg.is_empty() && model_arg.is_empty() => self.edit_route(&clean(edit.get("id"))).await?,
+            _ => self.route(kind, &lane_arg, &model_arg).await?,
         };
-        let controls = model.get("controls").cloned().unwrap_or(Value::Null);
-        let (aspect, resolution, quality, background) =
-            (clean(args.get("aspect")), clean(args.get("resolution")), clean(args.get("quality")), clean(args.get("background")));
-        let options = build_options(
-            &lane_id,
-            &kind,
-            &controls,
-            &Placement { aspect: &aspect, resolution: &resolution, duration: args.get("duration"), quality: &quality, background: &background },
-        )?;
-        let references = read_references(args.get("references"), cwd, &controls, self.io).await?;
+        let lane = &route.lanes[route.index];
+        let lane_id = text(lane, "id");
+        let counts = if edit.is_some() { Counts::default() } else { self.counts(inputs).await? };
+        let (options, room) = if edit.is_some() {
+            // An edit carries its own settings and works on its one gallery picture, as Studio sends it.
+            if settings.as_object().is_some_and(|settings| !settings.is_empty()) {
+                return Err(ToolFailure::new("an edit takes its settings inside edit; omit options"));
+            }
+            if !inputs.references.is_empty() || !inputs.clips.is_empty() {
+                return Err(ToolFailure::new("an edit works on its one gallery picture; omit references and clips"));
+            }
+            (json!({}), NO_ROOM)
+        } else if is_rework(&lane_id, &route.model) {
+            // A rework takes its one picture as a reference and its one video as a clip.
+            (rework_options(&settings), if kind == "image" { Room { pictures: 1, ..NO_ROOM } } else { Room { videos: 1, ..NO_ROOM } })
+        } else {
+            let Some(model) = model_controls(lane, kind, &route.model) else {
+                let available: Vec<Value> = models_of(lane, kind).iter().map(|entry| entry["id"].clone()).collect();
+                return Err(
+                    ToolFailure::new(format!("model \"{}\" is not available on {lane_id} for {kind}", route.model)).with("available", Value::Array(available))
+                );
+            };
+            let controls = model.get("controls").cloned().unwrap_or(Value::Null);
+            build_options(kind, &controls, &settings, counts)?
+        };
+        check_room(room, counts)?;
+        let references = self.read_references(&inputs.references, cwd).await?;
+        let clips = self.read_clips(&inputs.clips, cwd).await?;
+        let edit = self.read_edit(args.get("edit"), cwd).await?;
+        let board = self.board_of(args).await?;
         let mut input = Map::new();
         for (key, value) in [
             ("lane", json!(lane_id)),
             ("kind", json!(kind)),
-            ("model", json!(model_id)),
+            ("model", json!(route.model)),
             ("prompt", json!(prompt)),
             ("options", options.clone()),
             ("references", json!(references)),
-            ("sessionId", json!(session_id)),
-            ("sourceType", json!((self.source_type)(session_id))),
         ] {
             input.insert(key.into(), value);
         }
-        if let Some(account) = active_account {
+        if !clips.is_empty() {
+            input.insert("mediaReferences".into(), json!(clips));
+        }
+        if let Some(edit) = edit {
+            input.insert("edit".into(), edit);
+        }
+        if !board.is_empty() {
+            input.insert("boardId".into(), json!(board));
+        }
+        if let Some(account) = route.account {
             input.insert("account".into(), json!(account));
         }
-        let started = self.graph.start(&Value::Object(input)).await?;
-        let mut base = Map::new();
-        for (key, value) in [
-            ("lane", json!(lane_id)),
-            ("model", json!(model_id)),
-            ("laneSource", json!(lane_source)),
-            ("options", options),
-            ("referenceCount", json!(references.len())),
-        ] {
-            base.insert(key.into(), value);
-        }
-        if args.get("wait") == Some(&Value::Bool(false)) {
-            let mut out = Map::new();
-            out.insert("ok".into(), json!(true));
-            out.extend(job_view(&started, self.now()));
-            out.extend(base);
-            out.insert(
-                "nextAction".into(),
-                json!(format!("Poll media status job:{} path:{requested_path}; the file is written when status is done.", text(&started, "id"))),
-            );
-            return Ok(Value::Object(out));
-        }
-        let job_id = text(&started, "id");
-        let job = match self.wait_for_job(started, &kind, cancel).await? {
-            WaitOutcome::TimedOut { job, timeout_s } => {
-                let mut out = Map::new();
-                out.insert("ok".into(), json!(true));
-                out.extend(job_view(&job, self.now()));
-                out.extend(base);
-                out.insert(
-                    "nextAction".into(),
-                    json!(format!(
-                        "Still running after {timeout_s}s; poll media status job:{job_id} path:{requested_path}; the file is written when status is done."
-                    )),
-                );
-                return Ok(Value::Object(out));
-            }
-            WaitOutcome::Finished(job) => job,
-        };
-        let asset_id = text(&job, "assetId");
-        if job.get("status").and_then(Value::as_str) != Some("done") || !truthy(job.get("assetId")) {
-            let why = if truthy(job.get("error")) { text(&job, "error") } else { text(&job, "status") };
-            let mut failure = ToolFailure::new(format!("generation failed on {lane_id}/{model_id}: {why}")).with("job", json!(job_id));
-            if let Some(code) = job.get("errorCode").and_then(Value::as_str).filter(|c| !c.is_empty()) {
-                failure.code = Some(code.to_owned());
-            }
-            if let Some(resets_at) = job.get("resetsAt").and_then(Value::as_str).filter(|r| !r.is_empty()) {
-                failure = failure.with("resetsAt", json!(resets_at));
-            }
-            if let Some(refusal) = job.get("imageRefusal").filter(|v| !v.is_null()) {
-                failure = failure.with("imageRefusal", refusal.clone());
-            }
-            return Err(failure);
-        }
-        let copied = copy_asset(self.graph.as_ref(), &asset_id, target, overwrite, self.io)
-            .await
-            .map_err(|err| err.with("job", json!(job_id)).with("assetId", json!(asset_id)))?;
-        let elapsed = job_view(&job, self.now()).shift_remove("elapsedMs").unwrap_or(json!(0));
-        let mut out = Map::new();
-        out.insert("ok".into(), json!(true));
-        out.insert("output".into(), json!(copied.output.to_string_lossy()));
-        if let Some(mime) = copied.mime {
-            out.insert("mime".into(), json!(mime));
-        }
-        out.extend(base);
-        if let Some(revised) = job.get("revisedPrompt").and_then(Value::as_str).map(js_trim).filter(|r| !r.is_empty() && *r != prompt.as_str()) {
-            out.insert("revisedPrompt".into(), json!(revised));
-        }
-        out.insert("assetId".into(), json!(asset_id));
-        out.insert("elapsedMs".into(), elapsed);
-        Ok(Value::Object(out))
+        Ok(Request { input, lane: lane_id, model: route.model, lane_source: route.source, options, references: references.len(), clips: clips.len() })
     }
 
     async fn status(&self, args: &Value, cwd: &Path) -> Done<Value> {
@@ -1104,33 +1706,39 @@ impl MediaToolService {
             return Err(ToolFailure::new("status requires job or assetId"));
         }
         let mut view = Map::new();
-        let (is_done, asset_id) = if !id.is_empty() {
+        let saved = |asset: &Value| Some(text(asset, "id")).filter(|id| !id.is_empty()).into_iter().collect::<Vec<_>>();
+        let (is_done, assets) = if !id.is_empty() {
             if let Some(job) = self.graph.get(&id) {
                 view.insert("ok".into(), json!(job.get("status").and_then(Value::as_str) != Some("failed")));
                 view.extend(job_view(&job, self.now()));
-                (job.get("status").and_then(Value::as_str) == Some("done") && truthy(job.get("assetId")), text(&job, "assetId"))
-            } else if let Some(asset) = self.graph.asset_for(&id).await {
-                view.insert("ok".into(), json!(true));
-                view.extend(asset_view(&asset, &id));
-                (true, text(&asset, "id"))
+                (job.get("status").and_then(Value::as_str) == Some("done"), saved_assets(&job))
             } else {
-                return Err(ToolFailure::new(format!("job \"{id}\" is not known (finished jobs expire after 10 minutes unless saved as an asset)")));
+                // An expired job is found by what it saved: every result of a batch, in order.
+                let made = self.graph.job_assets(&id).await;
+                let found = if made.is_empty() { self.graph.asset_for(&id).await.into_iter().collect() } else { made };
+                let Some(first) = found.first() else {
+                    return Err(ToolFailure::new(format!("job \"{id}\" is not known (finished jobs expire after 10 minutes unless saved as an asset)")));
+                };
+                view.insert("ok".into(), json!(true));
+                view.extend(asset_view(first, &id));
+                let made: Vec<String> = found.iter().flat_map(saved).collect();
+                if made.len() > 1 {
+                    view.insert("assetIds".into(), json!(made));
+                }
+                (true, made)
             }
         } else if let Some(asset) = self.graph.asset_for(&asset_arg).await {
             view.insert("ok".into(), json!(true));
             view.extend(asset_view(&asset, ""));
-            (true, text(&asset, "id"))
+            (true, saved(&asset))
         } else {
             return Err(ToolFailure::new(format!("asset \"{asset_arg}\" is not known")));
         };
         let path = clean(args.get("path"));
         let overwrite = args.get("overwrite") == Some(&Value::Bool(true));
-        if is_done && !asset_id.is_empty() && !path.is_empty() {
-            let copied = copy_asset(self.graph.as_ref(), &asset_id, full_path(&path, cwd), overwrite, self.io).await?;
-            view.insert("output".into(), json!(copied.output.to_string_lossy()));
-            if let Some(mime) = copied.mime {
-                view.insert("mime".into(), json!(mime));
-            }
+        if is_done && !assets.is_empty() && !path.is_empty() {
+            let copied = copy_assets(self.graph.as_ref(), &assets, &full_path(&path, cwd), overwrite, self.io).await?;
+            written(&mut view, &copied);
         }
         Ok(Value::Object(view))
     }
@@ -1153,6 +1761,227 @@ impl MediaToolService {
         out.insert("canceled".into(), json!(canceled));
         Ok(Value::Object(out))
     }
+
+    /// The prompt, else the title Studio gives an edit or a rework: its source's prompt, else the edit's name.
+    async fn prompt_of(&self, args: &Value, inputs: &Inputs) -> String {
+        let prompt = clean(args.get("prompt"));
+        if !prompt.is_empty() {
+            return prompt;
+        }
+        let model = clean(args.get("model"));
+        let (source, name) = match args.get("edit").filter(|edit| edit.is_object()) {
+            Some(edit) => (clean(edit.get("assetId")), clean(edit.get("id"))),
+            None if is_rework(&clean(args.get("lane")), &model) => (inputs.first_asset().unwrap_or_default().to_owned(), model),
+            None => return prompt,
+        };
+        let asset = if source.is_empty() { None } else { self.graph.asset_for(&source).await };
+        asset.map(|asset| js_trim(&text(&asset, "prompt")).to_owned()).filter(|title| !title.is_empty()).unwrap_or(name)
+    }
+
+    /// The bytes and file name of a picture, clip or mask: a file under `cwd`, or a gallery asset's original; at most `most` bytes.
+    async fn source_bytes(&self, source: &Source, cwd: &Path, most: usize, what: &str) -> Done<(Vec<u8>, String)> {
+        let (file, shown) = match source {
+            Source::File(path) => (full_path(path, cwd), path.as_str()),
+            Source::Asset(id) => match self.graph.original_path(id).await {
+                Some(path) => (path, id.as_str()),
+                None => return Err(ToolFailure::new(format!("{what} asset \"{id}\" is not in the studio"))),
+            },
+        };
+        let read = file.clone();
+        // Node's `fs` on Windows reports the namespaced path, i.e. `path.resolve`d: `\` separators.
+        let reported = mixdog_workspace::pathguard::lexical(&file);
+        let bytes = io_in_lane(self.io, move |lane| read_file(lane, &read, most))
+            .await
+            .map_err(|e| io_tool_failure(&FsFailure { error: e, step: FsStep::Open(reported) }))?;
+        if bytes.len() > most {
+            return Err(ToolFailure::new(format!("{what} \"{shown}\" exceeds {} MB", most / 1024 / 1024)));
+        }
+        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok((bytes, name))
+    }
+
+    /// The name and bytes of each reference image (`readReferences`).
+    async fn read_references(&self, sources: &[Source], cwd: &Path) -> Done<Vec<Value>> {
+        let mut references = Vec::with_capacity(sources.len());
+        for source in sources {
+            let (bytes, name) = self.source_bytes(source, cwd, MAX_REFERENCE_BYTES, "reference").await?;
+            // Admission inspects bytes, not extensions; the name identifies any refusal.
+            references.push(json!({ "base64": base64::engine::general_purpose::STANDARD.encode(&bytes), "name": name }));
+        }
+        Ok(references)
+    }
+
+    /// The pictures, videos and audio clips `inputs` names, each clip known by its file's type or its gallery kind.
+    async fn counts(&self, inputs: &Inputs) -> Done<Counts> {
+        let mut counts = Counts { pictures: inputs.references.len(), ..Counts::default() };
+        for source in &inputs.clips {
+            let video = match source {
+                Source::File(path) => clip_type(path)?.starts_with("video/"),
+                Source::Asset(id) => match self.graph.asset_for(id).await.map(|asset| text(&asset, "kind")).as_deref() {
+                    Some("video") => true,
+                    Some("audio") => false,
+                    Some(_) => return Err(ToolFailure::new(format!("clip asset \"{id}\" is a picture; pass it in references"))),
+                    None => return Err(ToolFailure::new(format!("clip asset \"{id}\" is not in the studio"))),
+                },
+            };
+            if video {
+                counts.videos += 1;
+            } else {
+                counts.audios += 1;
+            }
+        }
+        Ok(counts)
+    }
+
+    /// The clips as `mediaReferences`: a gallery clip by its id, a file whole with the type its extension names.
+    async fn read_clips(&self, sources: &[Source], cwd: &Path) -> Done<Vec<Value>> {
+        let mut clips = Vec::with_capacity(sources.len());
+        for source in sources {
+            let clip = match source {
+                Source::Asset(id) => json!({ "assetId": id }),
+                Source::File(path) => {
+                    let mime = clip_type(path)?;
+                    let (bytes, name) = self.source_bytes(source, cwd, MAX_GENERATED_MEDIA_BYTES, "clip").await?;
+                    json!({ "base64": base64::engine::general_purpose::STANDARD.encode(&bytes), "mime": mime, "name": name })
+                }
+            };
+            clips.push(clip);
+        }
+        Ok(clips)
+    }
+
+    /// `edit` as a start takes it, the area's mask read in from its file.
+    async fn read_edit(&self, edit: Option<&Value>, cwd: &Path) -> Done<Option<Value>> {
+        let Some(edit) = edit.filter(|edit| !edit.is_null()) else { return Ok(None) };
+        let Some(fields) = edit.as_object() else {
+            return Err(ToolFailure::new("edit must be an object: { id, assetId, resolution?, ratio?, instruction?, mask? }"));
+        };
+        let mut fields = fields.clone();
+        let mask = clean(fields.get("mask"));
+        if !mask.is_empty() {
+            let (bytes, _) = self.source_bytes(&Source::File(mask), cwd, MAX_REFERENCE_BYTES, "mask").await?;
+            fields.insert("mask".into(), json!(base64::engine::general_purpose::STANDARD.encode(&bytes)));
+        }
+        Ok(Some(Value::Object(fields)))
+    }
+
+    /// The board a generation lands on: one the gallery has, or none.
+    async fn board_of(&self, args: &Value) -> Done<String> {
+        let board = clean(args.get("boardId"));
+        if board.is_empty() {
+            return Ok(board);
+        }
+        let boards = self.graph.gallery(GalleryCall::Boards).await.map_err(ToolFailure::new)?;
+        if boards["boards"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"].as_str() == Some(board.as_str()))) {
+            Ok(board)
+        } else {
+            Err(ToolFailure::new(format!("board \"{board}\" is not known; boards lists them")))
+        }
+    }
+
+    /// `jobs`: Studio's job table, the latest first, each job as `status` shows it with its prompt shortened.
+    fn jobs(&self) -> Value {
+        let now = self.now();
+        let jobs: Vec<Value> = self
+            .graph
+            .jobs()
+            .iter()
+            .map(|job| {
+                let mut row = job_view(job, now);
+                row.insert("prompt".into(), json!(preview(&text(job, "prompt"))));
+                Value::Object(row)
+            })
+            .collect();
+        json!({ "ok": true, "jobs": jobs })
+    }
+
+    /// `dreamina`: the connection as Studio's connector settings show it, but the sign-in flow, which is the user's.
+    async fn dreamina(&self) -> Done<Value> {
+        let Some(status) = self.graph.dreamina().await else {
+            return Err(ToolFailure::new("Dreamina is not available on this host."));
+        };
+        let mut out = Map::new();
+        out.insert("ok".into(), json!(true));
+        for key in ["installed", "version", "signedIn", "connected", "needsReconnect", "account", "accountError", "creditLimit", "error", "update"] {
+            if let Some(value) = status.get(key) {
+                out.insert(key.into(), value.clone());
+            }
+        }
+        Ok(Value::Object(out))
+    }
+
+    /// The gallery actions: a page of it, a deletion, and its boards.
+    async fn gallery(&self, action: &str, args: &Value) -> Done<Value> {
+        let board = clean(args.get("boardId"));
+        let call = match action {
+            "assets" => {
+                let kind = clean(args.get("kind"));
+                if !kind.is_empty() && !MEDIA_KINDS.contains(&kind.as_str()) {
+                    return Err(ToolFailure::new(format!("kind must be one of {}", MEDIA_KINDS.join(", "))));
+                }
+                let number = |key: &str| args.get(key).filter(|value| !value.is_null()).map(to_number);
+                GalleryCall::Assets { kind: Some(kind).filter(|kind| !kind.is_empty()), board, limit: number("limit"), offset: number("offset") }
+            }
+            "delete_assets" => GalleryCall::Delete(ids_of(args, action)?),
+            "boards" => GalleryCall::Boards,
+            "create_board" => GalleryCall::CreateBoard(clean(args.get("name"))),
+            "rename_board" | "delete_board" if board.is_empty() => return Err(ToolFailure::new(format!("{action} requires boardId"))),
+            "set_board" if args.get("boardId").is_none_or(Value::is_null) => {
+                return Err(ToolFailure::new("set_board requires boardId: the board, or \"\" to take the assets off theirs"));
+            }
+            "rename_board" => GalleryCall::RenameBoard { id: board, name: clean(args.get("name")) },
+            "delete_board" => GalleryCall::DeleteBoard(board),
+            _ => GalleryCall::SetBoard { ids: ids_of(args, action)?, board: Some(board).filter(|board| !board.is_empty()) },
+        };
+        let answer = self.graph.gallery(call).await.map_err(ToolFailure::new)?;
+        let mut out = Map::new();
+        out.insert("ok".into(), json!(true));
+        match action {
+            "assets" => {
+                out.insert("total".into(), answer["total"].clone());
+                out.insert("assets".into(), answer["assets"].as_array().map_or_else(Vec::new, |assets| assets.iter().map(asset_row).collect()).into());
+            }
+            "delete_assets" => {
+                out.insert("deleted".into(), answer["ids"].clone());
+            }
+            "boards" => {
+                out.insert("boards".into(), answer["boards"].clone());
+            }
+            "create_board" | "rename_board" => {
+                out.insert("board".into(), answer);
+            }
+            "delete_board" => {
+                out.insert("boardId".into(), answer["id"].clone());
+                out.insert("removed".into(), answer["removed"].clone());
+            }
+            _ => {
+                out.insert("moved".into(), answer["ids"].clone());
+                out.insert("boardId".into(), answer["boardId"].clone());
+            }
+        }
+        Ok(Value::Object(out))
+    }
+}
+
+/// The lane and model a request runs on: the lane catalog read, the lane's place in it, why that lane, and the
+/// pinned account it runs under.
+struct Route {
+    lanes: Vec<Value>,
+    index: usize,
+    source: &'static str,
+    model: String,
+    account: Option<String>,
+}
+
+/// A start request as a generate or a price makes it, and what the reply reports of it.
+struct Request {
+    input: Map<String, Value>,
+    lane: String,
+    model: String,
+    lane_source: &'static str,
+    options: Value,
+    references: usize,
+    clips: usize,
 }
 
 enum WaitOutcome {
@@ -1184,5 +2013,150 @@ impl ToolService for MediaToolService {
     async fn call(&self, call: ServiceCall<'_>) -> Result<Vec<ToolPart>, PortError> {
         let envelope = self.execute(call.args, call.cwd.as_path(), call.thread.as_str(), call.cancel).await;
         envelope_to_parts(&envelope)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+    use super::*;
+
+    fn dreamina_lane() -> Value {
+        json!({
+            "id": "dreamina",
+            "label": "Dreamina",
+            "authType": "connector",
+            "authenticated": true,
+            "kinds": ["image"],
+            "image": {
+                "defaultModel": "seedream_4.5",
+                "models": [{ "id": "seedream_4.5", "label": "Seedream 4.5", "controls": { "aspectRatio": ["1:1"], "resolution": ["2K"] } }]
+            }
+        })
+    }
+
+    fn openai_lane() -> Value {
+        json!({
+            "id": "openai-oauth",
+            "label": "OpenAI Images",
+            "authType": "oauth",
+            "authenticated": true,
+            "kinds": ["image"],
+            "image": {
+                "defaultModel": "gpt-image-2",
+                "models": [{
+                    "id": "gpt-image-2",
+                    "label": "GPT Image 2",
+                    "controls": {
+                        "maxReferences": 5,
+                        "quality": ["auto", "low", "medium", "high"],
+                        "background": ["auto", "transparent", "opaque"]
+                    }
+                }]
+            }
+        })
+    }
+
+    #[test]
+    fn pick_lane_never_selects_dreamina_implicitly_but_allows_explicit_request() {
+        let only_dreamina = vec![dreamina_lane()];
+        assert!(pick_lane(&only_dreamina, "image", "", None).is_err(), "dreamina as only signed-in lane must not be picked implicitly");
+        assert!(
+            pick_lane(&only_dreamina, "image", "", Some(&json!({ "lane": "dreamina", "model": "seedream_4.5" }))).is_err(),
+            "remembered Studio default dreamina must not be picked implicitly"
+        );
+        let (explicit, source) = pick_lane(&only_dreamina, "image", "dreamina", None).unwrap();
+        assert_eq!((explicit["id"].as_str(), source), (Some("dreamina"), "requested"));
+
+        let both = vec![dreamina_lane(), openai_lane()];
+        let (picked, source) = pick_lane(&both, "image", "", Some(&json!({ "lane": "dreamina", "model": "seedream_4.5" }))).unwrap();
+        assert_eq!((picked["id"].as_str(), source), (Some("openai-oauth"), "first"));
+    }
+
+    #[test]
+    fn build_options_takes_the_chatgpt_size_it_lists_and_refuses_an_aspect_it_does_not() {
+        let controls = json!({ "size": ["auto", "1536x1024"], "quality": ["auto", "low", "medium", "high"], "background": ["auto", "transparent", "opaque"] });
+        let none = Counts::default();
+        let (opts, _) = build_options("image", &controls, &json!({ "size": "1536x1024", "quality": "high", "background": "transparent" }), none).unwrap();
+        assert_eq!(opts, json!({ "size": "1536x1024", "quality": "high", "background": "transparent" }));
+        assert_eq!(build_options("image", &controls, &json!({ "background": "auto" }), none).unwrap().0, json!({}), "auto is the lane's own background");
+        assert!(build_options("image", &controls, &json!({ "aspectRatio": "16:9" }), none).is_err());
+    }
+
+    #[tokio::test]
+    async fn image_wait_excludes_time_spent_queued() {
+        struct QueuedGraph {
+            polls: AtomicUsize,
+            clock: Arc<AtomicI64>,
+        }
+        #[async_trait]
+        impl MediaGraph for QueuedGraph {
+            async fn lanes(&self, _: Option<(&str, &str)>) -> Result<Vec<Value>, String> {
+                Ok(vec![openai_lane()])
+            }
+            fn account_provider(&self, _: &str) -> String {
+                String::new()
+            }
+            async fn start(&self, _: &Value) -> Result<Value, MediaFailure> {
+                Ok(json!({ "id": "j-q", "status": "queued", "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" }))
+            }
+            fn get(&self, id: &str) -> Option<Value> {
+                let n = self.polls.fetch_add(1, Ordering::SeqCst);
+                // Spend 250s queued (past the 180s image budget), then 100s running, then finish.
+                match n {
+                    0 => {
+                        self.clock.fetch_add(250_000, Ordering::SeqCst);
+                        Some(json!({ "id": id, "status": "queued" }))
+                    }
+                    1 => {
+                        self.clock.fetch_add(1_000, Ordering::SeqCst);
+                        Some(json!({ "id": id, "status": "running", "startedAt": self.clock.load(Ordering::SeqCst) }))
+                    }
+                    2 => {
+                        self.clock.fetch_add(100_000, Ordering::SeqCst);
+                        Some(json!({ "id": id, "status": "running" }))
+                    }
+                    _ => Some(json!({ "id": id, "status": "done", "assetId": "a-1" })),
+                }
+            }
+            fn cancel(&self, id: &str) -> Value {
+                json!({ "id": id, "canceled": true })
+            }
+            async fn original_path(&self, _: &str) -> Option<PathBuf> {
+                None
+            }
+            async fn remembered(&self, _: &str) -> Option<Value> {
+                None
+            }
+            async fn pin(&self, _: &str) -> Option<Value> {
+                None
+            }
+            async fn job_assets(&self, _: &str) -> Vec<Value> {
+                Vec::new()
+            }
+            async fn price(&self, _: &Value) -> Result<Value, MediaFailure> {
+                Ok(json!({ "credits": null }))
+            }
+            fn jobs(&self) -> Vec<Value> {
+                Vec::new()
+            }
+            async fn gallery(&self, _: GalleryCall) -> Result<Value, String> {
+                Ok(json!({}))
+            }
+            async fn dreamina(&self) -> Option<Value> {
+                None
+            }
+        }
+        let clock = Arc::new(AtomicI64::new(1_000_000));
+        let graph = Arc::new(QueuedGraph { polls: AtomicUsize::new(0), clock: clock.clone() });
+        let now = clock.clone();
+        let service = MediaToolService::new(graph, mixdog_rt::testing::tokens().durability_io, Arc::new(|_| String::new()))
+            .with_timing(Arc::new(move || now.load(Ordering::SeqCst)), Duration::from_millis(1));
+        let outcome = service.wait_for_job(json!({ "id": "j-q", "status": "queued" }), "image", &CancellationToken::new()).await.unwrap();
+        match outcome {
+            WaitOutcome::Finished(job) => assert_eq!(job["status"], "done"),
+            WaitOutcome::TimedOut { .. } => panic!("queued time must not count against the 180s image wait"),
+        }
     }
 }

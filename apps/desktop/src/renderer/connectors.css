@@ -172,6 +172,38 @@
 .connectors-link:hover {
   color: var(--mx-text);
 }
+/* Dreamina: the per-generation credit limit with Save on the input's line, and the device sign-in code. */
+.dreamina-credit-limit {
+  margin-top: 8px;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.dreamina-credit-limit > .schedules-field {
+  flex: 1;
+}
+.dreamina-sign-in {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dreamina-sign-in > b {
+  color: var(--mx-text);
+  font-family: var(--mx-font-mono);
+  letter-spacing: 0.08em;
+}
+/* An announced CLI update: what it brings, then the button that installs it. */
+.dreamina-update {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.dreamina-update > span {
+  flex: 1;
+  min-width: 0;
+}
 .connectors-fold {
   margin-top: 4px;
   padding: 0;
