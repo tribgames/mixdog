@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { Plus, X } from 'lucide-react';
+import { Plus } from 'lucide-react';
 
 import { t } from '../i18n';
 import { scrimDismiss } from '../scrim-dismiss';
 import { OpenSelect } from '../OpenSelect';
 import { ActionButton, CompactSwitch, ListEmpty, ResourceRow } from './capability-controls';
+import { DialogCloseGlyphs } from '../ui/primitives';
 import { providerLabel, type PanelContext, type RecordValue } from './capability-data';
 import { record, rows } from '../record-utils';
 import { useMobileBack } from '../mobile-back';
@@ -623,7 +624,7 @@ function CustomProviderForm({
             <h3 id={`${uid}-title`}>{provider ? t('Edit custom provider') : t('Add custom provider')}</h3>
           </div>
           <button type="button" aria-label={t('Close')} data-settings-nested-close disabled={disabled} onClick={close}>
-            <X size={16} aria-hidden="true" />
+            <DialogCloseGlyphs />
           </button>
         </header>
         <form

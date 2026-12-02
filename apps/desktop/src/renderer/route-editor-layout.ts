@@ -24,8 +24,8 @@ type RouteViewportBox = { left: number; top: number; width: number; height: numb
 
 /** One geometry for every pane opening: a second column beside the sheet
  *  where it fits — on its row, sized to its content up to `maxHeight` — and a
- *  drilled pane inside the sheet's own footprint where it does not (phones),
- *  so the menu never breaks into two detached panels. Either is placed at
+ *  drilled pane in the sheet's place where it does not (phones), widened to
+ *  the pane's own width, so the menu never breaks into two detached panels. Either is placed at
  *  its cap here; useRouteFlyoutFit re-places it for its content before it
  *  paints. A drilled model catalog (`catalog`) keeps its cap, so filtering
  *  the list does not move the search field. */
@@ -41,7 +41,7 @@ export function routePaneLayout(
       drilled: false,
     };
   }
-  const box = routeDrillBox(nextSheet, routeDrillHeight(size.maxHeight, viewport), viewport);
+  const box = routeDrillBox(nextSheet, routeDrillHeight(size.maxHeight, viewport), viewport, size.width);
   return { box: size.catalog ? box : routeContentFit(box), drilled: true };
 }
 
@@ -113,7 +113,10 @@ export function useRouteLayout({
   setDrill,
   dropdown = false,
   rowWide = false,
+  bottomSheet = false,
 }: {
+  /** The sheet is a phone's bottom sheet across the screen: every pane drills into it. */
+  bottomSheet?: boolean;
   /** RouteEditor `dropdown`: the sheet hangs under (or above) the trigger at
    *  its width; a pane flies out beside it where its panel has the room and
    *  otherwise takes that same box. */
@@ -185,6 +188,7 @@ export function useRouteLayout({
 
   const paneLayout = useCallback(
     (nextSheet: RoutePanelBox, next: RouteSheetPane, viewport: RouteViewportBox) => {
+      if (bottomSheet) return { box: nextSheet, drilled: true };
       const triggerRect = trigger.current?.getBoundingClientRect();
       const row = rowButtons.current[next];
       const rowTop = row ? settledTop(row) : undefined;
@@ -204,7 +208,7 @@ export function useRouteLayout({
       }
       return routePaneLayout(nextSheet, viewport, size, rowTop);
     },
-    [dropdown, dropdownBox, dropdownViewport, effortCount, rowButtons, trigger]
+    [bottomSheet, dropdown, dropdownBox, dropdownViewport, effortCount, rowButtons, trigger]
   );
 
   const measureSheet = useCallback(

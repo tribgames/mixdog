@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, X } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useMemo, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 
 import type { DesktopProjectSummary } from '../../shared/contract';
@@ -8,6 +8,7 @@ import { OpenSelect } from '../OpenSelect';
 import { contextMenuRowProps } from '../ScmContextMenu';
 import { record } from '../record-utils';
 import { SidebarDialogLayer } from '../sidebar-dialog';
+import { DialogCloseGlyphs } from '../ui/primitives';
 import { useSidebarReferences } from '../sidebar-reference-cache';
 import { SidebarResourceTitle, type SidebarResourceTag, type SidebarResourceTagTone } from '../sidebar-resource-row';
 import { CompactSwitch } from './capability-controls';
@@ -166,7 +167,7 @@ export function ExtensionDetailDialog({
                   />
                 )}
             <button type="button" aria-label={t('Close')} onClick={onClose}>
-              <X size={16} aria-hidden="true" />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>

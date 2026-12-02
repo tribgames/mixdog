@@ -223,7 +223,7 @@ async function verifyDiscoveredSources(
   const passwordOnlySources = await passwordOnlyService.sources();
   assert.equal(passwordOnlySources[0].supports.passwords, true);
   assert.equal(passwordOnlySources[0].supports.cookies, false);
-  assert.match(passwordOnlySources[0].supportReasons?.cookies || '', /native cookie importer is not installed/);
+  assert.equal(passwordOnlySources[0].supportReasons?.cookies, 'cookie-importer-missing');
 }
 
 /** Passwords never leave the source profile without explicit administrator

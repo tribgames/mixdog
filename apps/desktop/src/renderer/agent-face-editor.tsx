@@ -172,19 +172,21 @@ function AvatarStateRow({
         <b>{label}</b>
         {state === 'idle' && <small>{t('Required')}</small>}
       </span>
-      <button type="button" disabled={disabled} onClick={() => fileInput.current?.click()}>
-        {own ? t('Change') : t('Upload')}
-      </button>
-      {resettable && state === 'idle' && (
-        <button type="button" disabled={disabled} onClick={onReset}>
-          {t('Reset')}
+      <span className="agent-avatar-state-actions">
+        <button type="button" disabled={disabled} onClick={() => fileInput.current?.click()}>
+          {own ? t('Change') : t('Upload')}
         </button>
-      )}
-      {own && (
-        <button type="button" disabled={disabled} onClick={onRemove}>
-          {t('Remove')}
-        </button>
-      )}
+        {resettable && state === 'idle' && (
+          <button type="button" disabled={disabled} onClick={onReset}>
+            {t('Reset')}
+          </button>
+        )}
+        {own && (
+          <button type="button" disabled={disabled} onClick={onRemove}>
+            {t('Remove')}
+          </button>
+        )}
+      </span>
       <input
         ref={fileInput}
         type="file"

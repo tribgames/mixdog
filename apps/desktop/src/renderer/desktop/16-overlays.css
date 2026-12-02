@@ -240,6 +240,14 @@ html[data-mixdog-mobile-tabs] .remote-claim-notice button {
 .mx-toast-close {
   cursor: pointer;
 }
+/* A toast's action (Undo) sits between its words and its close button. */
+.mx-toast-action {
+  flex: none;
+  align-self: center;
+}
+html[data-mixdog-mobile-tabs] .mx-toast-action {
+  min-height: var(--mx-touch, 44px);
+}
 
 /* Tooltips. */
 .mx-tooltip {

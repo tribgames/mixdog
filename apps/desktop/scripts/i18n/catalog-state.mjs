@@ -18,6 +18,18 @@ export function developerOptionUiKeys() {
   ]).filter((text) => typeof text === 'string' && text.trim());
 }
 
+const diagnosticsUrl = new URL(
+  '../../../../native/core/crates/mixdog-core-domains/src/domains/diagnostics.rs',
+  import.meta.url
+);
+
+/** Every clause a /doctor row states (the core's `phrase("…")` and `phrase_with("…", …)` texts): the doctor surface
+ *  words a row's clauses at render time (command-surface-doctor.tsx), so no `t('…')` literal exists in source. */
+export function doctorPhraseUiKeys() {
+  const source = readFileSync(diagnosticsUrl, 'utf8');
+  return [...source.matchAll(/\bphrase(?:_with)?\(\s*("(?:[^"\\]|\\.)*")/g)].map(([, literal]) => JSON.parse(literal));
+}
+
 export const rendererUrl = new URL('../../src/renderer/', import.meta.url);
 export const localesUrl = new URL('locales/', rendererUrl);
 export const bootTemplateUrl = new URL('./boot.template.js', import.meta.url);
@@ -120,6 +132,9 @@ export function catalogState() {
   const sources = collectUiKeys(fileURLToPath(rendererUrl));
   for (const key of TOOL_RESULT_UI_KEYS) sources.set(key, 'src/runtime/shared/tool-result-summary.mjs');
   for (const key of developerOptionUiKeys()) sources.set(key, 'src/runtime/shared/developer-options.mjs');
+  for (const key of doctorPhraseUiKeys()) {
+    sources.set(key, 'native/core/crates/mixdog-core-domains/src/domains/diagnostics.rs');
+  }
   const nativeSources = collectUiKeys(fileURLToPath(new URL('../../src/main/', import.meta.url)), {
     explicitOnly: true,
   });

@@ -11,6 +11,7 @@ import { scrimDismiss } from '../scrim-dismiss';
 import { setRemoteClaimPromptActive } from '../remote-claim-prompt-state';
 import { claimDisplay, resolveClaim, useClaimQueue } from '../remote-claim-store';
 import { acquireTitleBarDim } from '../titlebar-dim';
+import { DialogBackButton } from '../ui/primitives';
 import type { CapabilityApi } from './capability-data';
 import { ConnRow, KindIcon } from './connection-ui';
 import { AddressRow, PairCodeBlock, usePairCode } from './pair-code';
@@ -20,9 +21,11 @@ import { joinHostPath, parentHostPath } from '../HostFolderBrowser';
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled)';
 
 /** The one dialog frame of the Connection page: 480 wide, 24 padding, title
- *  with a muted description, body, footer. No close button — Escape, a press
- *  on the dimmed backdrop and the cancel button close it. Focus stays inside
- *  while it shows and returns to where it was afterwards. */
+ *  with a muted description, body, footer. No close button on the card —
+ *  Escape, a press on the dimmed backdrop and the cancel button close it; a
+ *  phone fills the screen with it under a back arrow that takes the Escape
+ *  path. Focus stays inside while it shows and returns to where it was
+ *  afterwards. */
 export function ConnDialog({
   title,
   description,
@@ -112,8 +115,11 @@ export function ConnDialog({
         data-settings-nested-dialog
       >
         <header>
-          <h3 id={`${id}-title`}>{title}</h3>
-          {description && <p>{description}</p>}
+          {role === 'dialog' && <DialogBackButton onClick={() => escapeRef.current()} />}
+          <div>
+            <h3 id={`${id}-title`}>{title}</h3>
+            {description && <p>{description}</p>}
+          </div>
         </header>
         {children}
         <footer>{footer}</footer>

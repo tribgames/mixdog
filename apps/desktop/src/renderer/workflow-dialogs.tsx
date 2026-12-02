@@ -1,4 +1,3 @@
-import { X } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 
 import type { DesktopCapability, DesktopModelOption } from '../shared/contract';
@@ -9,6 +8,7 @@ import { RouteChainEditor, routeChainComplete } from './RouteChainEditor';
 import { record } from './record-utils';
 import { EditorDialogFooter, SidebarDialogLayer } from './sidebar-dialog';
 import { CompactSwitch } from './settings/capability-controls';
+import { DialogCloseGlyphs } from './ui/primitives';
 import type { RecordValue } from './desktop-types';
 
 // Popup editors for the Projects panel's Workflow tab (WorkflowsView): the
@@ -123,7 +123,7 @@ export function WorkflowEditorDialog({
           <h2 id="workflows-dialog-title">{editing ? t('Edit workflow') : t('Create workflow')}</h2>
           <div className="schedules-dialog-header-actions">
             <button type="button" aria-label={t('Close workflow editor')} onClick={onCancel}>
-              <X size={16} aria-hidden="true" />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>
@@ -253,7 +253,7 @@ export function AgentEditorDialog({
               }}
             />
             <button type="button" aria-label={t('Close agent editor')} onClick={onCancel}>
-              <X size={16} aria-hidden="true" />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>
@@ -387,7 +387,7 @@ export function RouteEditorDialog({
               />
             )}
             <button type="button" aria-label={t('Close route editor')} onClick={onCancel}>
-              <X size={16} aria-hidden="true" />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>

@@ -1,4 +1,3 @@
-import { X } from 'lucide-react';
 import { useEffect, useId, useRef } from 'react';
 import { isConversationImportJobActive } from '../../shared/contract-import';
 import { t } from '../i18n';
@@ -7,6 +6,7 @@ import { SHOW_IMPORTED_CHATS_EVENT } from '../import-conversation-events';
 import { importJobStore } from '../import-job-store';
 import { useMobileBack } from '../mobile-back';
 import { acquireTitleBarDim } from '../titlebar-dim';
+import { DialogCloseGlyphs } from '../ui/primitives';
 import { desktopApi, useImportJob, useImportListing } from './import-conversations-hooks';
 import { importSelectionPayload } from './import-conversations-model';
 import { ImportFooterContent, ImportJobView, ImportPicker, importHeading } from './import-conversations-parts';
@@ -69,7 +69,7 @@ export function ImportConversationsDialog({ onClose }: { onClose(): void }) {
         <header>
           <h3 id={titleId}>{importHeading(batchJob, running)}</h3>
           <button type="button" aria-label={t('Close import')} data-settings-nested-close onClick={close}>
-            <X aria-hidden="true" size={16} />
+            <DialogCloseGlyphs />
           </button>
         </header>
         {batchJob ? (

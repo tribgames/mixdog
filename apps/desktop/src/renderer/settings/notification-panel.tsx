@@ -1,5 +1,6 @@
-import { Globe, Monitor, Smartphone } from 'lucide-react';
+import { Check, Globe, Monitor, Smartphone } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import {
   type DesktopApi,
@@ -17,6 +18,7 @@ import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
 import { isSshConnectionWindow } from '../desktop-connection';
 import { OpenSelect } from '../OpenSelect';
+import { PhoneSheetHead, usePhoneSheet } from '../phone-sheet';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
 import { subscribeSetupChanges } from '../setup-change-refresh';
 import { ActionButton, Group, SelectRow, ToggleRow } from './capability-controls';
@@ -93,11 +95,14 @@ function DevicePicker({
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   useMobileBack(open, () => setOpen(false));
+  const sheet = usePhoneSheet(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return undefined;
     const close = (event: Event) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!root.current?.contains(target) && !list.current?.contains(target)) setOpen(false);
     };
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
@@ -136,11 +141,32 @@ function DevicePicker({
         <DeviceIcon kind={device.kind} />
         <span>{device.name}</span>
         <small>{muted ? t('Notifications off — allow them on that device') : deviceMeta(device)}</small>
+        {sheet && device.id === selected.id && <Check className="notif-device-check" size={20} aria-hidden="true" />}
       </div>
     );
   };
   const pc = devices.filter((device) => device.kind === 'pc');
   const paired = devices.filter((device) => device.kind !== 'pc');
+  const listbox = (
+    <div
+      ref={list}
+      className="notif-device-list"
+      role="listbox"
+      aria-label={t('Device to set up')}
+      data-phone-sheet={sheet ? '' : undefined}
+    >
+      {sheet && <PhoneSheetHead title={t('Device to set up')} />}
+      {pc.map(option)}
+      {paired.length > 0 && <div className="notif-device-head">{t('Connected devices')}</div>}
+      {paired.map(option)}
+      <div className="notif-device-foot">
+        {t('To add, rename, or disconnect devices, go to')}{' '}
+        <button type="button" className="conn-link" onClick={onOpenConnection}>
+          {t('Settings → Connection')}
+        </button>
+      </div>
+    </div>
+  );
   return (
     <div className="notif-device-pick">
       <span className="notif-device-label">{t('Device to set up')}</span>
@@ -157,19 +183,8 @@ function DevicePicker({
           <b>{selected.name}</b>
           <span>{deviceMeta(selected)}</span>
         </button>
-        {open && (
-          <div className="notif-device-list" role="listbox" aria-label={t('Device to set up')}>
-            {pc.map(option)}
-            {paired.length > 0 && <div className="notif-device-head">{t('Connected devices')}</div>}
-            {paired.map(option)}
-            <div className="notif-device-foot">
-              {t('To add, rename, or disconnect devices, go to')}{' '}
-              <button type="button" className="conn-link" onClick={onOpenConnection}>
-                {t('Settings → Connection')}
-              </button>
-            </div>
-          </div>
-        )}
+        {/* The settings page is a layer of its own: a sheet goes to the body to rise over the scrim. */}
+        {open && (sheet ? createPortal(listbox, document.body) : listbox)}
       </div>
     </div>
   );

@@ -538,7 +538,7 @@ export function SkillsPanel({
                         </span>
                         <span className="schedules-row-copy utilities-row-copy">
                           <SidebarResourceTitle label={t('Add skill')} />
-                          <small className="skills-row-note">{t('Skills you create appear here.')}</small>
+                          <small className="skills-row-note">{t('No skills.')}</small>
                         </span>
                       </button>
                     )}

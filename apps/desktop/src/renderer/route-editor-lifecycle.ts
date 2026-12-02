@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { useMobileBack } from './mobile-back';
 import { OPEN_MODEL_PICKER_EVENT } from './model-picker-event';
+import { usePhoneSheet } from './phone-sheet';
 import { useRouteFlyoutFit, useRouteLayout } from './route-editor-layout';
 import type { RoutePanelBox, RouteSheetPane } from './route-editor-logic';
 import { currentViewport, ROUTE_CLOSE_DURATION } from './route-editor-panes';
@@ -96,6 +97,8 @@ export function useRouteSheet({
     }
   }, []);
 
+  const phoneSheet = usePhoneSheet(open && surfaceActive, () => closeAll(true));
+
   const { measureSheet, layoutFor, layout, paneDrills } = useRouteLayout({
     trigger,
     rowButtons,
@@ -110,6 +113,7 @@ export function useRouteSheet({
     setDrill,
     dropdown,
     rowWide,
+    bottomSheet: phoneSheet,
   });
   const paneRow = () => (pane ? rowButtons.current[pane] : null);
   useRouteFlyoutFit(modelFlyout, pane === 'model' ? flyoutBox : null, setFlyoutBox, paneRow);
@@ -167,6 +171,7 @@ export function useRouteSheet({
     pane,
     setPane,
     drill,
+    phoneSheet,
     sheetBox,
     flyoutBox,
     refs: { trigger, sheet, modelFlyout, optionFlyout, rowButtons, morphFrom },
@@ -280,7 +285,9 @@ export function useRoutePaneNavigation({
         // A drilled catalog keeps the on-screen keyboard shut: the back row
         // takes focus, never the search field.
         if (drilledPane) {
-          drilledPane.querySelector<HTMLButtonElement>('.route-sheet-back')?.focus({ preventScroll: true });
+          drilledPane
+            .querySelector<HTMLButtonElement>('.route-sheet-back, .mx-sheet-back')
+            ?.focus({ preventScroll: true });
         } else {
           refs.modelFlyout.current
             ?.querySelector<HTMLInputElement>('.model-search input')

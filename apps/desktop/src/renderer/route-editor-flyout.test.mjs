@@ -124,6 +124,29 @@ test('a drilled model catalog keeps its full height, so filtering does not move 
   assert.equal(routePanelStyle(box).height, box.height);
 });
 
+test('a drilled model catalog gets the width it asks for, inside the phone screen', () => {
+  const phone = { left: 0, top: 0, width: 412, height: 870 };
+  const sheet = { left: 52, top: 420, width: 224, height: 352, maxHeight: 352, placement: 'above' };
+  const catalog = { maxHeight: 360, width: 280, catalog: true };
+  const { box, drilled } = routePaneLayout(sheet, phone, catalog, 600);
+  assert.equal(drilled, true);
+  assert.deepEqual([box.left, box.width], [52, 280]);
+  // Near the right edge it shifts left only as far as the 8px screen inset needs.
+  const nearRight = routePaneLayout({ ...sheet, left: 180 }, phone, catalog, 600).box;
+  assert.deepEqual([nearRight.left, nearRight.width], [412 - 8 - 280, 280]);
+  // A screen narrower than the catalog gives it all the room inside the insets.
+  const narrow = { left: 0, top: 0, width: 260, height: 870 };
+  const squeezed = routePaneLayout({ ...sheet, left: 8 }, narrow, catalog, 600).box;
+  assert.deepEqual([squeezed.left, squeezed.width], [8, 260 - 16]);
+  // A sheet lined up with its pill's right edge keeps that edge and grows leftwards.
+  const endAligned = routePaneLayout({ ...sheet, left: 150, align: 'end' }, phone, catalog, 600).box;
+  assert.deepEqual([endAligned.left + endAligned.width, endAligned.width], [150 + 224, 280]);
+  // A pane that does not start at the screen edge keeps the inset from its own right edge.
+  const pane = { left: 300, top: 0, width: 300, height: 870 };
+  const inPane = routePaneLayout({ ...sheet, left: 360 }, pane, catalog, 600).box;
+  assert.deepEqual([inPane.left + inPane.width, inPane.width], [300 + 300 - 8, 280]);
+});
+
 test('a measured flyout is shifted up only as far as the bounds require', () => {
   const sheet = { left: 400, top: 500, width: 224, height: 300, maxHeight: 300, placement: 'below' };
   // Placed at its cap first: 360px from a row at 700 would cross the bottom inset.

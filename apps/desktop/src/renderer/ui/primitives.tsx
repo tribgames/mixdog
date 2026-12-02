@@ -1,3 +1,4 @@
+import { ArrowLeft, X } from 'lucide-react';
 import {
   forwardRef,
   useEffect,
@@ -11,6 +12,7 @@ import {
 
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
+import { usePhoneSurfaceMarked } from '../mobile-surface';
 import { MxIcon } from '../MxIcon';
 import { acquireTitleBarDim } from '../titlebar-dim';
 
@@ -127,6 +129,29 @@ export function MenuList({ label, children, className }: { label: string; childr
     <div role="menu" aria-label={label} className={classes('mx-menu', className)}>
       {children}
     </div>
+  );
+}
+
+/** A dialog close control's glyphs: the X on a card, and the back arrow that
+ *  replaces it while the dialog fills a phone screen (07-mobile-chrome.css). */
+export function DialogCloseGlyphs() {
+  return (
+    <>
+      <X aria-hidden="true" size={16} className="dialog-close-x" />
+      <ArrowLeft aria-hidden="true" size={16} className="dialog-close-back" />
+    </>
+  );
+}
+
+/** The back arrow heading a dialog that fills a phone screen, for a dialog
+ *  whose card has no close control of its own. */
+export function DialogBackButton({ onClick, disabled }: { onClick(): void; disabled?: boolean }) {
+  const phone = usePhoneSurfaceMarked();
+  if (!phone) return null;
+  return (
+    <button type="button" className="dialog-back-button" aria-label={t('Close')} disabled={disabled} onClick={onClick}>
+      <ArrowLeft aria-hidden="true" size={16} className="dialog-close-back" />
+    </button>
   );
 }
 

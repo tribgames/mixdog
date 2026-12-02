@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Cookie, History, KeyRound, X } from 'lucide-react';
+import { AlertTriangle, Check, Cookie, History, KeyRound } from 'lucide-react';
 import { ProgressSpinner } from './ProgressSpinner';
 
 import type {
   DesktopBrowserImportItem,
   DesktopBrowserImportProgress,
   DesktopBrowserImportSource,
+  DesktopBrowserImportUnsupportedReason,
 } from '../shared/contract';
 import { t, uiFormatLocale } from './i18n';
 import { ErrorNotice, errorMessageText, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { watchBrowserDialogFocus } from './browser-dialog-focus';
 import { useMobileBack } from './mobile-back';
+import { DialogCloseGlyphs } from './ui/primitives';
 import { scrimDismiss } from './scrim-dismiss';
+import './browser-import-dialog.css';
 
 interface BrowserImportDialogProps {
   open: boolean;
@@ -24,6 +27,12 @@ interface BrowserImportDialogProps {
 function itemLabel(item: DesktopBrowserImportItem): string {
   if (item === 'passwords') return t('Saved passwords');
   return item === 'cookies' ? t('Cookies') : t('Browsing history');
+}
+
+function unsupportedReasonText(reason: DesktopBrowserImportUnsupportedReason): string {
+  if (reason === 'password-importer-missing') return t('This build cannot import saved passwords.');
+  if (reason === 'credential-encryption-unavailable') return t('Saved passwords cannot be encrypted on this device.');
+  return t('This build cannot import cookies.');
 }
 
 function itemFailure(items: readonly DesktopBrowserImportItem[], error: string): string {
@@ -96,8 +105,9 @@ function ImportItemRow({
   const selected = supported && checked;
   const showProgress = (busy || finished) && selected;
   const progressState = itemProgress?.state || (busy ? 'running' : 'failed');
-  const passwordReason = item === 'passwords' ? source?.passwordSupportReason : '';
-  const unsupportedReason = supported ? '' : source?.supportReasons?.[item] || passwordReason || '';
+  const passwordReason = item === 'passwords' ? source?.passwordSupportReason : undefined;
+  const reason = supported ? undefined : source?.supportReasons?.[item] || passwordReason;
+  const unsupportedReason = reason ? unsupportedReasonText(reason) : '';
   const importedCount = itemProgress?.count
     ? ` · ${t('{{total}} imported', { total: itemProgress.count.toLocaleString(uiFormatLocale()) })}`
     : '';
@@ -345,7 +355,7 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
               aria-label={t('Close')}
               data-settings-nested-close
             >
-              <X size={16} />
+              <DialogCloseGlyphs />
             </button>
           )}
         </header>

@@ -1,7 +1,6 @@
 // "Add my picture": after choosing a file the user marks the picture's subject
 // (the app keeps chat text off it) and picks the accent, then applies. Rides
 // the shared settings-confirm dialog skin.
-import { X } from 'lucide-react';
 import { type PointerEvent, useEffect, useId, useState } from 'react';
 import { commitCustomSkin, type PreparedSkinImage } from '../desktop-skin';
 import { t } from '../i18n';
@@ -9,6 +8,7 @@ import { focalOfPoint } from '../skin-color';
 import { useMobileBack } from '../mobile-back';
 import { scrimDismiss } from '../scrim-dismiss';
 import { acquireTitleBarDim } from '../titlebar-dim';
+import { DialogCloseGlyphs } from '../ui/primitives';
 import './skin-panel.css';
 
 /** One axis of the subject point, 0–100% of the picture. */
@@ -75,7 +75,7 @@ export function SkinCustomDialog({
         <header>
           <h3 id={titleId}>{t('Make a skin from my picture')}</h3>
           <button type="button" aria-label={t('Close')} data-settings-nested-close onClick={onClose}>
-            <X aria-hidden="true" size={16} />
+            <DialogCloseGlyphs />
           </button>
         </header>
         {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the body scrolls under a tall picture; a tab stop lets the keyboard scroll it */}

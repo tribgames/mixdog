@@ -1,4 +1,4 @@
-import { Star, X } from 'lucide-react';
+import { Star } from 'lucide-react';
 import { type FormEvent, useId, useMemo, useState } from 'react';
 import type { DesktopModelOption, DesktopModelSelection } from '../shared/contract';
 import type { AgentAvatarState } from '../shared/core-src/runtime/shared/agent-avatar.mjs';
@@ -29,6 +29,7 @@ import { customProviderDisplayNames, filterConfiguredModels } from './model-cata
 import { showDesktopToast } from './notifications';
 import { normalizeModelOptions } from './provider-display';
 import { SidebarDialogLayer } from './sidebar-dialog';
+import { DialogCloseGlyphs } from './ui/primitives';
 import { useSidebarReferences, WORKFLOW_REFERENCE_KEYS } from './sidebar-reference-cache';
 import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import { agentBodyFromBrief } from './workflow-dialogs';
@@ -151,7 +152,7 @@ export function AgentCreateForm({
           <h2 id={titleId}>{representative ? t('Create representative bot') : t('New bot')}</h2>
           <div className="schedules-dialog-header-actions">
             <button type="button" aria-label={t('Close')} onClick={onCancel}>
-              <X size={16} aria-hidden="true" />
+              <DialogCloseGlyphs />
             </button>
           </div>
         </header>

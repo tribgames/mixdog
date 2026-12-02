@@ -35,7 +35,8 @@ import { useRemoteHostOpenAccess } from '../remote-host-access';
 import { t } from '../i18n';
 import { isImeKey } from '../question-card-keys';
 import { scrimDismiss } from '../scrim-dismiss';
-import { useMobileRemoteSurface } from '../mobile-surface';
+import { useMobileRemoteSurface, usePhoneSurfaceMarked } from '../mobile-surface';
+import { useMobileBack } from '../mobile-back';
 import { acquireTitleBarDim, refreshTitleBarDim } from '../titlebar-dim';
 import { CapabilitySettings, getCachedCapabilitySettings, preloadCapabilitySettings } from './CapabilitySettings';
 import { preloadConnectionInfo } from './connection-info';
@@ -243,6 +244,12 @@ export const SettingsView = memo(function SettingsView({
   };
   const startCategory = (): SettingsCategory => (initialSection ? categoryForSettingsItem(initialSection) : 'general');
   const [category, setCategory] = useState<SettingsCategory>(surfaceCategory(startCategory()));
+  // A phone shows one screen at a time: the named category list, then the page a row opens. A page opened from the
+  // list goes back to it; one opened straight to a section (a link elsewhere) leaves Settings.
+  const phoneLayout = usePhoneSurfaceMarked();
+  const [listShown, setListShown] = useState(!initialSection);
+  const [pageFromList, setPageFromList] = useState(false);
+  const listView = phoneLayout && listShown;
   const openCategory = useCallback(
     (next: SettingsCategory) => {
       const resolved = settingsCategoryForSurface(next, remoteSettings, hostOpenAccess);
@@ -252,6 +259,7 @@ export const SettingsView = memo(function SettingsView({
           ? 'general'
           : resolved
       );
+      setListShown(false);
     },
     [remoteSettings, hostOpenAccess, serverWindow]
   );
@@ -273,6 +281,8 @@ export const SettingsView = memo(function SettingsView({
   useEffect(() => {
     if (!open) return;
     setCategory(surfaceCategory(startCategory()));
+    setListShown(!initialSection);
+    setPageFromList(false);
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [open, initialSection, remoteSettings, hostOpenAccess]);
   // Windows caption controls are native chrome, outside the DOM backdrop.
@@ -300,6 +310,8 @@ export const SettingsView = memo(function SettingsView({
     onClose();
     queueMicrotask(restoreFocus);
   };
+  const backToList = phoneLayout && !listShown && pageFromList;
+  useMobileBack(open && backToList, () => setListShown(true));
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: restoreFocus only reads refs, so one registration per open is enough.
   useLayoutEffect(() => {
@@ -363,7 +375,11 @@ export const SettingsView = memo(function SettingsView({
         className={category === item.value ? 'active' : ''}
         aria-label={t(item.label)}
         aria-current={category === item.value ? 'page' : undefined}
-        onClick={() => setCategory(item.value)}
+        onClick={() => {
+          setCategory(item.value);
+          setListShown(false);
+          setPageFromList(true);
+        }}
       >
         <Icon aria-hidden="true" size={16} />
         <span>{t(item.label)}</span>
@@ -385,6 +401,7 @@ export const SettingsView = memo(function SettingsView({
       <section
         ref={dialogRef}
         className="mixdog-settings mixdog-settings-v2"
+        data-settings-view={phoneLayout ? (listShown ? 'list' : 'page') : undefined}
         role="dialog"
         aria-modal={open ? 'true' : 'false'}
         aria-labelledby="mixdog-settings-title"
@@ -427,12 +444,14 @@ export const SettingsView = memo(function SettingsView({
           <header className="mixdog-settings__header">
             <div className="mixdog-settings__header-title">
               <h1 id="mixdog-settings-title">
-                {t(
-                  [...visibleCategories, ...DEVICE_SETTINGS_CATEGORIES].find((item) => item.value === category)
-                    ?.label || 'Settings'
-                )}
+                {listView
+                  ? t('Settings')
+                  : t(
+                      [...visibleCategories, ...DEVICE_SETTINGS_CATEGORIES].find((item) => item.value === category)
+                        ?.label || 'Settings'
+                    )}
               </h1>
-              {remoteSettings && (
+              {remoteSettings && !listView && (
                 <span className="mixdog-settings__where" data-settings-where={deviceCategory ? 'device' : 'pc'}>
                   {deviceCategory ? (
                     <>
@@ -449,8 +468,8 @@ export const SettingsView = memo(function SettingsView({
               ref={closeRef}
               type="button"
               className="mixdog-settings__close"
-              onClick={requestClose}
-              aria-label={t('Close settings')}
+              onClick={backToList ? () => setListShown(true) : requestClose}
+              aria-label={backToList ? t('Back') : t('Close settings')}
             >
               <X aria-hidden="true" size={16} className="mixdog-settings__close-x" />
               <ArrowLeft aria-hidden="true" size={16} className="mixdog-settings__close-back" />

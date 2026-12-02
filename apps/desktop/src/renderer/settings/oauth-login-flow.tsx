@@ -1,7 +1,7 @@
 // Shared OAuth login flow: the begin/follow/cancel state machine and the
 // `.settings-oauth-dialog` wait window used by the provider login and the MCP
 // server login.
-import { Copy, ExternalLink, X } from 'lucide-react';
+import { Copy, ExternalLink } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -15,6 +15,7 @@ import { registerMobileBack } from '../mobile-back';
 import { record } from '../record-utils';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
 import { settingsStatus } from './capability-controls';
+import { DialogCloseGlyphs } from '../ui/primitives';
 import type { PanelContext, RecordValue } from './capability-data';
 import { openExternalUrl } from './desktop-bridge';
 
@@ -405,7 +406,7 @@ export function OAuthLoginDialog({
             autoFocus
             onClick={onClose}
           >
-            <X aria-hidden="true" size={16} />
+            <DialogCloseGlyphs />
           </button>
         </header>
         <div className="settings-oauth-body">

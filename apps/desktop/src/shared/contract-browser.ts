@@ -9,13 +9,19 @@ export interface DesktopBrowserImportProfile {
   accountEmail?: string;
 }
 
+/** Why a source cannot hand an item over here; the dialog words it in the UI language. */
+export type DesktopBrowserImportUnsupportedReason =
+  | 'password-importer-missing'
+  | 'credential-encryption-unavailable'
+  | 'cookie-importer-missing';
+
 export interface DesktopBrowserImportSource {
   id: string;
   name: string;
   profiles: DesktopBrowserImportProfile[];
   supports: Record<DesktopBrowserImportItem, boolean>;
-  supportReasons?: Partial<Record<DesktopBrowserImportItem, string>>;
-  passwordSupportReason?: string;
+  supportReasons?: Partial<Record<DesktopBrowserImportItem, DesktopBrowserImportUnsupportedReason>>;
+  passwordSupportReason?: DesktopBrowserImportUnsupportedReason;
 }
 
 export interface DesktopBrowserImportRequest {

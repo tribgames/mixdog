@@ -1,4 +1,4 @@
-import { ChevronRight, X } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { version as appVersion } from '../../../package.json';
 import MarkdownBody from '../MarkdownBody';
@@ -8,6 +8,7 @@ import { scrimDismiss } from '../scrim-dismiss';
 import { useMobileBack } from '../mobile-back';
 import { acquireTitleBarDim } from '../titlebar-dim';
 import { CopyControl } from '../transcript-primitives';
+import { DialogCloseGlyphs } from '../ui/primitives';
 import type { ChangelogRelease } from './changelog';
 import { loadReleases } from './changelog-source';
 import './changelog-dialog.css';
@@ -69,7 +70,7 @@ export default function ChangelogDialog({ onClose }: { onClose(): void }) {
             data-settings-nested-close
             onClick={onClose}
           >
-            <X aria-hidden="true" size={16} />
+            <DialogCloseGlyphs />
           </button>
         </header>
         {/* biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable to scroll. */}
