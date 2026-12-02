@@ -11,6 +11,18 @@
 *:focus-visible {
   outline-color: var(--mx-focus);
 }
+/* Chromium 150's own sheet gives `thead, tfoot` a `break-inside` whose value
+   is an `if(media(overflow-block: paged))`, and the engine keeps one media
+   query set for every header it styles, for the life of the document: a
+   transcript that mounts tables as it scrolls grew by about 100 MB a pass.
+   Measured in the dev app: with this rule the count stays flat. Print keeps
+   the engine's rule. */
+@media screen {
+  thead,
+  tfoot {
+    break-inside: auto;
+  }
+}
 /* ONE scrollbar grammar shell-wide: the session rail's inset pill. The 8px
    track stays, but the thumb is inset 2px and fully rounded, so it reads as
    a floating pill instead of a flush block. Only `scrollbar-width: none`
